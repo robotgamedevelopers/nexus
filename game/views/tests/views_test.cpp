@@ -814,9 +814,10 @@ void test_v2_one_bindings_single_key_table() {
 
     CallOutcome ws_help = host.call("game/views/workspace.star", "workspace_binding_help_rows", R"([false, {}])");
     check_str(ws_help.ok, "workspace_binding_help_rows failed: " + ws_help.error);
-    check(ws_help.result_json.find("\"action\":\"quick_switcher\"") != std::string::npos &&
+    check(ws_help.result_json.find("\"action\":\"open_terminal\"") != std::string::npos &&
+              ws_help.result_json.find("\"action\":\"stop\"") != std::string::npos &&
               ws_help.result_json.find("\"action\":\"view.toggle_hide\"") != std::string::npos,
-          "workspace_binding_help_rows must expose window_keys and hide_mode_keys from bindings.star");
+          "workspace_binding_help_rows must expose _WINDOW_KEYS and hide_mode_keys from bindings.star");
 
     // 7. Re-review checks: Alt+M in mac_mode -> picker.model, Command+Shift++ preserved,
     //    locked groups win BEFORE active_group, and rebinding onto Command+H / Escape is refused.
@@ -837,6 +838,27 @@ void test_v2_one_bindings_single_key_table() {
     check_str(hijack_h.ok, "hijack_h call failed: " + hijack_h.error);
     check(hijack_h.result_json.find("\"handled\":false") != std::string::npos,
           "rebinding unlocked window_keys onto locked Command+H must be refused");
+
+    // 8. Final wiring checks: Command+Escape (stop) is locked against find takeover,
+    //    and off-Mac Command+1 selects tab 0 while Ctrl+Backquote does not collide with rescue.
+    CallOutcome hijack_stop = host.call(
+        "game/views/bindings.star", "resolve_binding",
+        R"(["window_keys", "Command+Escape", true, {"window_keys": {"Command+Escape": "find"}}])");
+    check_str(hijack_stop.ok, "hijack_stop call failed: " + hijack_stop.error);
+    check(hijack_stop.result_json.find("\"action\":\"stop\"") != std::string::npos,
+          "locked Command+Escape stop must not be taken over by find");
+
+    CallOutcome tab1_linux = host.call("game/views/workspace.star", "dispatch_key",
+                                       R"(["Command+1", "ai", false, false, {}, [], false, "", {}])");
+    check_str(tab1_linux.ok, "off-Mac Command+1 failed: " + tab1_linux.error);
+    check(tab1_linux.result_json.find("\"intent\":\"select_tab\"") != std::string::npos,
+          "off-Mac Command+1 must still select tab 1");
+
+    CallOutcome ctrl_bq = host.call("game/views/workspace.star", "dispatch_key",
+                                    R"(["Ctrl+Backquote", "ai", false, false, {}, [], false, "", {}])");
+    check_str(ctrl_bq.ok, "off-Mac Ctrl+Backquote failed: " + ctrl_bq.error);
+    check(ctrl_bq.result_json.find("\"intent\":\"window.rescue\"") == std::string::npos,
+          "off-Mac Ctrl+Backquote must not collide with rescue");
 }
 
 int main(int argc, char** argv) {

@@ -350,25 +350,27 @@ struct KeyBindingEntry {
     const char* action_id = "";
 };
 
-// Single C++ key-binding table loaded from config.json (window_keys / ui_keys) with locked hide_mode & dismiss.
+// Key-binding table for WidgetRenderer::route_key, initialised at startup from the shipped
+// config.json defaults (window_keys / ui_keys) with locked hide_mode, dismiss, and Command+Escape stop.
 class KeyBindingTable {
 public:
-    static constexpr std::size_t kEntryCount = 7;
+    static constexpr std::size_t kEntryCount = 8;
 
     KeyBindingTable() noexcept;
 
     // Override a non-locked action's key chord. Returns false if action_id is unknown, locked,
-    // or if the target chord collides with any locked binding (e.g. Command+H or Escape).
+    // or if the target chord collides with any locked binding (Command+H, Escape, Command+Escape).
     bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, ShiftMatch shift) noexcept;
     bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept {
         return override_binding(action_id, key, primary_mod, shift ? ShiftMatch::RequireTrue : ShiftMatch::RequireFalse);
     }
 
-    // Apply overrides from config.json text (supports window_keys chord->action and ui_keys action->chord).
-    // Locked entries and overrides colliding with locked keys are refused (returns false if any override was refused).
+    // Load startup defaults and optional config.json overrides (window_keys chord->action, ui_keys action->chord).
+    // Actions not routed by WidgetRenderer (submit, queue, paste, tab_*, zoom_*, etc.) are ignored cleanly.
+    // Returns false only if an override attempts to change a locked action or take over a locked key.
     bool apply_config_json(std::string_view config_json) noexcept;
 
-    // Resolve a shortcut key press through the single table.
+    // Resolve a shortcut key press through the table.
     bool match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept;
 
     // True when ev matches the locked dismiss binding (Escape).

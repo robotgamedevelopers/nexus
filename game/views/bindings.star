@@ -1,7 +1,7 @@
 """Game Layer S3 (t-v2-one-bindings): Canonical key-binding table and single chord normaliser."""
 
-# Canonical key-binding groups shared with config.json (window_keys, ui_keys, model_effort_keys,
-# hide_mode_keys) and modal groups (session_menu_keys, help_scroll_keys, confirm_keys, disconnected_keys).
+# Canonical key-binding groups aligned with policy/rules/client/window.star (_WINDOW_KEYS) and
+# policy/rules/config.json (ui_keys, model_effort_keys, hide_mode_keys), plus modal groups.
 BINDING_GROUP_ORDER = [
     "window_keys",
     "ui_keys",
@@ -14,15 +14,24 @@ BINDING_GROUP_ORDER = [
 ]
 
 DEFAULT_BINDING_GROUPS = {
+    # Matches policy/rules/client/window.star::_WINDOW_KEYS (lines 654-661).
     "window_keys": [
-        {"key": "Command+K", "action": "quick_switcher", "desc": "Quick switcher", "listed": True},
-        {"key": "Command+Shift+T", "action": "undo_close_tab", "desc": "Undo close tab", "listed": True},
-        {"key": "Command+T", "action": "open_terminal", "desc": "New terminal", "listed": True},
-        {"key": "Command+W", "action": "close_tab", "desc": "Close tab", "listed": True},
-        {"key": "Command+F", "action": "find", "desc": "Find in view", "listed": True},
+        {"key": "Command+1", "action": "tab_1", "desc": "Switch to tab 1", "listed": True},
+        {"key": "Command+2", "action": "tab_2", "desc": "Switch to tab 2", "listed": False},
+        {"key": "Command+3", "action": "tab_3", "desc": "Switch to tab 3", "listed": False},
+        {"key": "Command+4", "action": "tab_4", "desc": "Switch to tab 4", "listed": False},
+        {"key": "Command+5", "action": "tab_5", "desc": "Switch to tab 5", "listed": False},
+        {"key": "Command+6", "action": "tab_6", "desc": "Switch to tab 6", "listed": False},
+        {"key": "Command+7", "action": "tab_7", "desc": "Switch to tab 7", "listed": False},
+        {"key": "Command+8", "action": "tab_8", "desc": "Switch to tab 8", "listed": False},
+        {"key": "Command+9", "action": "tab_9", "desc": "Switch to tab 9", "listed": False},
+        {"key": "Command+0", "action": "tab_10", "desc": "Switch to tab 10", "listed": False},
         {"key": "Command+=", "action": "zoom_in", "desc": "Zoom in", "listed": True},
         {"key": "Command+Shift++", "action": "zoom_in", "desc": "Zoom in", "listed": False},
         {"key": "Command+-", "action": "zoom_out", "desc": "Zoom out", "listed": True},
+        {"key": "Command+T", "action": "open_terminal", "desc": "New terminal", "listed": True},
+        {"key": "Command+W", "action": "close_tab", "desc": "Close tab", "listed": True},
+        {"key": "Command+Escape", "action": "stop", "desc": "Stop AI", "listed": True, "locked": True},
     ],
     "ui_keys": [
         {"key": "Enter", "action": "submit", "desc": "Submit prompt", "listed": True, "locked": True},
@@ -149,9 +158,7 @@ def normalize_key(chord, mac_mode = True):
                 elif mapped == "Super":
                     mapped = "Option"
             else:
-                if mapped == "Command" or mapped == "Alt" or mapped == "Super":
-                    mapped = "Ctrl"
-                elif mapped == "Option":
+                if mapped == "Command" or mapped == "Alt" or mapped == "Super" or mapped == "Option":
                     mapped = "Ctrl"
             if mapped in _MODIFIER_ORDER:
                 mods_seen[mapped] = True
@@ -165,14 +172,15 @@ def normalize_key(chord, mac_mode = True):
     return "+".join(ordered)
 
 def _locked_chords(mac_mode):
+    # Only true global locks: hide_mode_keys (Command+H), model_effort_keys (Command+M/E),
+    # Escape (ui_keys.dismiss), and Command+Escape (window_keys.stop).
+    # Do NOT globally lock Enter / Command+Enter so unrelated modal groups remain usable.
     locked = {}
     for g in LOCKED_BINDING_GROUPS:
         for entry in DEFAULT_BINDING_GROUPS.get(g, []):
             locked[normalize_key(entry["key"], mac_mode)] = True
-    # Also lock Escape (ui_keys.dismiss) globally so no unlocked window_keys override can hijack Escape.
-    for entry in DEFAULT_BINDING_GROUPS.get("ui_keys", []):
-        if entry.get("locked", False):
-            locked[normalize_key(entry["key"], mac_mode)] = True
+    locked[normalize_key("Escape", mac_mode)] = True
+    locked[normalize_key("Command+Escape", mac_mode)] = True
     return locked
 
 def _coerce_override_entries(group, raw_override):
@@ -181,11 +189,9 @@ def _coerce_override_entries(group, raw_override):
     if type(raw_override) == "dict":
         out = []
         if group == "ui_keys":
-            # config.json ui_keys maps action -> chord
             for act, chord in raw_override.items():
                 out.append({"key": str(chord), "action": str(act), "desc": str(act), "listed": True})
         else:
-            # config.json window_keys / model_effort_keys / hide_mode_keys map chord -> action
             for chord, act in raw_override.items():
                 out.append({"key": str(chord), "action": str(act), "desc": str(act), "listed": True})
         return out
@@ -210,7 +216,7 @@ def _effective_group(group, config_overrides = {}, mac_mode = True):
                 continue
             norm = normalize_key(entry.get("key", ""), mac_mode)
             if not norm or norm in locked_keys:
-                # Refuse rebinding any unlocked entry onto a locked key (e.g. Command+H, Command+M, Escape).
+                # Refuse rebinding any unlocked entry onto a locked key (Command+H, Command+M/E, Escape, Command+Escape).
                 continue
             merged.append(entry)
         return merged
@@ -225,7 +231,6 @@ def resolve_binding(group, chord, mac_mode = True, config_overrides = {}, repeat
     for entry in entries:
         if normalize_key(entry["key"], mac_mode) == target:
             action = entry["action"]
-            # Confirm and disconnect actions ignore key-repeat so holding Enter/Y cannot double-fire.
             if repeat and (group == "confirm_keys" or group == "disconnected_keys"):
                 return {"handled": True, "group": group, "key": target, "action": "noop_repeat"}
             return {"handled": True, "group": group, "key": target, "action": action}
@@ -261,15 +266,20 @@ def test_bindings_table():
         fail("hide_mode_keys must stay locked against overrides")
     if resolve_binding("hide_mode_keys", "Command+H", True, locked_override)["action"] != "view.toggle_hide":
         fail("hide_mode_keys default Command+H must remain active")
-    # Rebinding an unlocked window_keys action onto locked Command+H or Escape must be refused.
-    hijack_cfg = {"window_keys": {"Command+H": "quick_switcher", "Escape": "find", "Command+J": "open_terminal"}}
+    # Rebinding onto locked Command+H, Escape, or Command+Escape (stop) must be refused; Enter in confirm_keys remains allowed.
+    hijack_cfg = {"window_keys": {"Command+H": "open_terminal", "Escape": "find", "Command+Escape": "find", "Command+J": "open_terminal"}}
     if resolve_binding("window_keys", "Command+H", True, hijack_cfg)["handled"]:
         fail("window_keys override onto locked Command+H must be refused")
     if resolve_binding("window_keys", "Escape", True, hijack_cfg)["handled"]:
         fail("window_keys override onto locked Escape must be refused")
+    if resolve_binding("window_keys", "Command+Escape", True, hijack_cfg)["action"] != "stop":
+        fail("locked Command+Escape stop must remain active and cannot be taken over by find")
     if resolve_binding("window_keys", "Command+J", True, hijack_cfg)["action"] != "open_terminal":
         fail("valid window_keys config.json map override must work")
-    # Alt+M in mac_mode hits model_effort_keys picker.model
+    # Enter is NOT globally locked across unrelated groups (confirm_keys override with Enter works).
+    custom_confirm = {"confirm_keys": [{"key": "Enter", "action": "confirm.accept", "desc": "ok", "listed": True}]}
+    if resolve_binding("confirm_keys", "Enter", True, custom_confirm)["action"] != "confirm.accept":
+        fail("Enter must not be globally locked outside ui_keys")
     if resolve_binding("model_effort_keys", "Alt+M", True)["action"] != "picker.model":
         fail("PC Alt+M in mac_mode must hit picker.model")
     r_up = resolve_binding("session_menu_keys", "Up")

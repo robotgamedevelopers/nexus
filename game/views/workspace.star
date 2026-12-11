@@ -80,7 +80,7 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
     norm = normalize_key(chord, mac_mode)
     if not norm:
         return {"handled": False, "reason": "empty_chord"}
-    if norm == "Command+Backquote" or (not mac_mode and norm == "Ctrl+Backquote"):
+    if (mac_mode and norm == "Command+Backquote") or (not mac_mode and chord.strip() == "Command+Backquote"):
         return {"handled": True, "command": "window.rescue", "intent": "window.rescue", "args": {}}
     # Locked groups (hide_mode_keys, model_effort_keys) ALWAYS win before active_group or custom_bindings.
     for locked_grp in ["hide_mode_keys", "model_effort_keys"]:
@@ -102,20 +102,24 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
         if rb_ui["handled"] and rb_ui["action"] == "dismiss":
             return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
     # R165/R166: only tab_1..tab_10 and tab_prev/tab_next repeat while held.
-    if norm in ["Command+ArrowUp", "Command+ArrowDown"]:
+    cmd_up = normalize_key("Command+ArrowUp", mac_mode)
+    cmd_dn = normalize_key("Command+ArrowDown", mac_mode)
+    if norm == cmd_up or norm == cmd_dn:
         if active_tab_kind != "ai":
             return {"handled": False, "reason": "session_step_scoped_to_ai"}
         if repeat:
             return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
-        intent = "previous_session" if norm == "Command+ArrowUp" else "next_session"
+        intent = "previous_session" if norm == cmd_up else "next_session"
         return {"handled": True, "command": "session." + intent, "intent": intent, "args": {}}
 
     # Tab numbers Command+1..9, 0
     for idx, digit in [(0, "1"), (1, "2"), (2, "3"), (3, "4"), (4, "5"), (5, "6"), (6, "7"), (7, "8"), (8, "9"), (9, "0")]:
-        if norm == "Command+" + digit:
+        if norm == normalize_key("Command+" + digit, mac_mode):
             return {"handled": True, "command": "tab.select", "intent": "select_tab", "args": {"index": idx}}
 
     for cmd in build_command_palette(surfaces, ""):
+        if cmd.get("id") == "window.rescue":
+            continue
         if normalize_key(cmd.get("shortcut", ""), mac_mode) == norm:
             is_rep = cmd.get("handler_intent") in _REPEATABLE_INTENTS
             if repeat and not is_rep:

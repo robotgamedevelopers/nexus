@@ -729,7 +729,16 @@ bool parse_chord_spec(std::string_view chord, KeyCode& out_key, bool& out_primar
         pos = next + 1;
     }
     if (out_key == KeyCode::None) return false;
-    out_shift = saw_shift ? ShiftMatch::RequireTrue : ShiftMatch::RequireFalse;
+    if (saw_shift) {
+        out_shift = ShiftMatch::RequireTrue;
+    } else if (out_key == KeyCode::CharK || out_key == KeyCode::CharW ||
+               out_key == KeyCode::CharF || out_key == KeyCode::CharH ||
+               out_key == KeyCode::Escape) {
+        // Keep v2 Shift-agnostic behaviour for K/W/F/H/Escape when loaded from config.json.
+        out_shift = ShiftMatch::Ignore;
+    } else {
+        out_shift = ShiftMatch::RequireFalse;
+    }
     return true;
 }
 
@@ -795,16 +804,34 @@ std::string_view canonical_window_action(std::string_view raw) noexcept {
 
 }  // namespace
 
+namespace {
+
+// Shipped default bindings JSON loaded at startup through the single apply_config_json path.
+inline constexpr std::string_view kShippedStartupBindingsJson =
+    R"({"window_keys":{"Command+K":"quick_switcher","Command+Shift+T":"undo_close_tab","Command+T":"open_terminal","Command+W":"close_tab","Command+F":"find","Command+Escape":"stop"},"ui_keys":{"dismiss":"Escape"}})";
+
+bool is_routed_widget_action(std::string_view canon) noexcept {
+    return canon == "quick_switcher" || canon == "undo_close_tab" || canon == "new_terminal" ||
+           canon == "close_tab" || canon == "find" || canon == "hide_mode" ||
+           canon == "dismiss_modal" || canon == "stop";
+}
+
+}  // namespace
+
 KeyBindingTable::KeyBindingTable() noexcept
     : entries_{
-          KeyBindingEntry{KeyCode::CharK, true, ShiftMatch::Ignore, false, UiActionKind::ShortcutQuickSwitcher, "quick_switcher"},
-          KeyBindingEntry{KeyCode::CharT, true, ShiftMatch::RequireTrue, false, UiActionKind::ShortcutUndoCloseTab, "undo_close_tab"},
-          KeyBindingEntry{KeyCode::CharT, true, ShiftMatch::RequireFalse, false, UiActionKind::ShortcutNewTerminal, "new_terminal"},
-          KeyBindingEntry{KeyCode::CharW, true, ShiftMatch::Ignore, false, UiActionKind::ShortcutCloseTab, "close_tab"},
-          KeyBindingEntry{KeyCode::CharF, true, ShiftMatch::Ignore, false, UiActionKind::ShortcutFind, "find"},
+          KeyBindingEntry{KeyCode::None, false, ShiftMatch::Ignore, false, UiActionKind::ShortcutQuickSwitcher, "quick_switcher"},
+          KeyBindingEntry{KeyCode::None, false, ShiftMatch::RequireTrue, false, UiActionKind::ShortcutUndoCloseTab, "undo_close_tab"},
+          KeyBindingEntry{KeyCode::None, false, ShiftMatch::RequireFalse, false, UiActionKind::ShortcutNewTerminal, "new_terminal"},
+          KeyBindingEntry{KeyCode::None, false, ShiftMatch::Ignore, false, UiActionKind::ShortcutCloseTab, "close_tab"},
+          KeyBindingEntry{KeyCode::None, false, ShiftMatch::Ignore, false, UiActionKind::ShortcutFind, "find"},
+          // Locked entries: Command+H (hide_mode), Escape (dismiss_modal), Command+Escape (owner stop).
           KeyBindingEntry{KeyCode::CharH, true, ShiftMatch::Ignore, true, UiActionKind::ShortcutToggleHideMode, "hide_mode"},
           KeyBindingEntry{KeyCode::Escape, false, ShiftMatch::Ignore, true, UiActionKind::DismissModal, "dismiss_modal"},
-      } {}
+          KeyBindingEntry{KeyCode::Escape, true, ShiftMatch::Ignore, true, UiActionKind::None, "stop"},
+      } {
+    (void)apply_config_json(kShippedStartupBindingsJson);
+}
 
 bool KeyBindingTable::collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept {
     for (const KeyBindingEntry& e : entries_) {
@@ -857,26 +884,40 @@ bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
         std::size_t pos = 0;
         std::string_view chord, act;
         while (next_json_str_pair(body, pos, chord, act)) {
-            KeyCode kc = KeyCode::None;
-            bool prim = false;
-            ShiftMatch sm = ShiftMatch::Ignore;
-            if (!parse_chord_spec(chord, kc, prim, sm)) continue;
-            if (!override_binding(act, kc, prim, sm)) all_ok = false;
-        }
-    }
-    if (extract_json_object_body(config_json, "ui_keys", body)) {
-        std::size_t pos = 0;
-        std::string_view act, chord;
-        while (next_json_str_pair(body, pos, act, chord)) {
-            if (act == "dismiss" || act == "dismiss_modal") {
-                if (!ieq_ascii(chord, "Escape")) all_ok = false;
+            const std::string_view canon = canonical_window_action(act);
+            if (!is_routed_widget_action(canon)) {
+                // Ignore actions not routed by WidgetRenderer (tab_1..tab_10, zoom_in/out, etc.).
                 continue;
             }
             KeyCode kc = KeyCode::None;
             bool prim = false;
             ShiftMatch sm = ShiftMatch::Ignore;
             if (!parse_chord_spec(chord, kc, prim, sm)) continue;
-            if (!override_binding(act, kc, prim, sm)) all_ok = false;
+            if (canon == "stop") {
+                if (!(kc == KeyCode::Escape && prim)) all_ok = false;
+                continue;
+            }
+            if (!override_binding(canon, kc, prim, sm)) all_ok = false;
+        }
+    }
+    if (extract_json_object_body(config_json, "ui_keys", body)) {
+        std::size_t pos = 0;
+        std::string_view act, chord;
+        while (next_json_str_pair(body, pos, act, chord)) {
+            const std::string_view canon = canonical_window_action(act);
+            if (canon == "dismiss_modal") {
+                if (!ieq_ascii(chord, "Escape")) all_ok = false;
+                continue;
+            }
+            if (!is_routed_widget_action(canon)) {
+                // Ignore actions not routed by WidgetRenderer (submit, queue, paste, copy, cut, etc.).
+                continue;
+            }
+            KeyCode kc = KeyCode::None;
+            bool prim = false;
+            ShiftMatch sm = ShiftMatch::Ignore;
+            if (!parse_chord_spec(chord, kc, prim, sm)) continue;
+            if (!override_binding(canon, kc, prim, sm)) all_ok = false;
         }
     }
     return all_ok;
@@ -885,7 +926,7 @@ bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
 bool KeyBindingTable::match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept {
     const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
     for (const KeyBindingEntry& e : entries_) {
-        if (e.kind == UiActionKind::DismissModal) continue;
+        if (e.kind == UiActionKind::DismissModal || e.kind == UiActionKind::None) continue;
         if (e.key == ev.key && e.primary_mod == cmd && shift_matches(e.shift, ev.shift)) {
             out = UiAction{e.kind, kInvalidNode, e.action_id, 0};
             return true;

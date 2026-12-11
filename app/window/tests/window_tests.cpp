@@ -2024,6 +2024,19 @@ int main() {
         ev_k.mac_mode = true;
         CHECK(sh2.key_press(ev_k, 5.0).kind == UiActionKind::ShortcutNewTerminal);
         CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharH), 6.0).kind == UiActionKind::ShortcutToggleHideMode);
+
+        // Locking Command+Escape (owner's stop key): find -> Command+Escape must be refused!
+        CHECK(!sh2.key_bindings().override_binding("find", KeyCode::Escape, true, ShiftMatch::Ignore));
+        CHECK(!sh2.load_key_bindings_config(R"({"window_keys":{"Command+Escape":"find"}})"));
+
+        // Real config.json containing unrouted actions (submit/queue/paste/tab_1/zoom_in/stop) must succeed (return true)
+        // AND keep Command+W / Command+F Shift-agnostic so Command-Shift-W and Command-Shift-F still work!
+        WindowShell sh3(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 600.0, false);
+        sh3.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+        CHECK(sh3.load_key_bindings_config(
+            R"({"window_keys":{"Command+1":"tab_1","Command+=":"zoom_in","Command+T":"open_terminal","Command+W":"close_tab","Command+F":"find","Command+Escape":"stop"},"ui_keys":{"submit":"Enter","queue":"Command+Enter","paste":"Command+V","dismiss":"Escape"}})"));
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 1.0).kind == UiActionKind::ShortcutCloseTab);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharF), 2.0).kind == UiActionKind::ShortcutFind);
     }
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
