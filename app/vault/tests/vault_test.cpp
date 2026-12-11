@@ -1206,6 +1206,70 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_m11_concurrent_vault_store_registry_no_lost_updates() {
+    namespace fs_std = std::filesystem;
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_m11_concurrent_registry";
+    fs_std::remove_all(root, ec);
+
+    // Simulate engine + handover opening two separate VaultStore instances over the same directory.
+    VaultStore vs_engine(root.string());
+    VaultStore vs_handover(root.string());
+    CHECK_OK(vs_engine.load());
+    CHECK_OK(vs_handover.load());
+
+    // 1. vs_engine creates seat_a; stale vs_handover registers seat_b -> neither update may be lost!
+    PqIdentity id_a, id_b, id_rec, id_c, id_d;
+    CHECK_OK(generate_pq_identity(id_b));
+    CHECK_OK(generate_pq_identity(id_rec));
+    CHECK_OK(generate_pq_identity(id_c));
+    CHECK_OK(generate_pq_identity(id_d));
+
+    CHECK_OK(vs_engine.create_seat_identity("seat_a", "alice", Owner::glenn, id_a));
+    CHECK_OK(vs_handover.register_seat("seat_b", "bob", Owner::glenn, id_b.pub.bech32));
+
+    // vs_handover must have reloaded seat_a under lock and preserved it.
+    CHECK(vs_handover.find_seat("seat_a") != nullptr);
+    CHECK(vs_handover.find_seat("seat_b") != nullptr);
+
+    // 2. Stale vs_engine sets recovery recipient -> must preserve seat_b!
+    CHECK_OK(vs_engine.set_recovery_recipient(id_rec.pub.bech32));
+    CHECK(vs_engine.find_seat("seat_a") != nullptr);
+    CHECK(vs_engine.find_seat("seat_b") != nullptr);
+    CHECK(vs_engine.recovery_recipient() == id_rec.pub.bech32);
+
+    // 3. vs_engine mints keys on seat_a while stale vs_handover registers seat_c -> minted keys & seat_c survive!
+    CHECK_OK(vs_engine.mint_identity_keys("seat_a", id_a));
+    CHECK(!vs_engine.public_keys("seat_a").empty());
+    CHECK_OK(vs_handover.register_seat("seat_c", "carol", Owner::patrick, id_c.pub.bech32));
+
+    // 4. Stale instance must still enforce one-seat-per-AI and unique-recipient invariants against live disk state.
+    CHECK_OK(vs_engine.register_seat("seat_d", "dora", Owner::glenn, id_d.pub.bech32));
+    PqIdentity id_dup_ai;
+    CHECK_OK(generate_pq_identity(id_dup_ai));
+    Status dup_ai = vs_handover.register_seat("seat_d2", "dora", Owner::glenn, id_dup_ai.pub.bech32);
+    CHECK(dup_ai.code == ErrorCode::duplicate_seat);
+    Status dup_rec = vs_handover.register_seat("seat_e", "eve", Owner::glenn, id_d.pub.bech32);
+    CHECK(dup_rec.code == ErrorCode::duplicate_recipient);
+    Status dup_recovery = vs_handover.set_recovery_recipient(id_d.pub.bech32);
+    CHECK(dup_recovery.code == ErrorCode::duplicate_recipient);
+
+    // 5. Fresh VaultStore reload sees every single update intact.
+    VaultStore vs_verify(root.string());
+    CHECK_OK(vs_verify.load());
+    CHECK(vs_verify.recovery_recipient() == id_rec.pub.bech32);
+    CHECK(vs_verify.find_seat("seat_a") != nullptr);
+    CHECK(!vs_verify.find_seat("seat_a")->minted_keys.empty());
+    CHECK(vs_verify.find_seat("seat_b") != nullptr);
+    CHECK(vs_verify.find_seat("seat_c") != nullptr);
+    CHECK(vs_verify.find_seat("seat_d") != nullptr);
+    CHECK(vs_verify.find_seat("seat_d2") == nullptr);
+    CHECK(vs_verify.find_seat("seat_e") == nullptr);
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1218,5 +1282,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_m11_concurrent_vault_store_registry_no_lost_updates();
     return check::finish("vault_unit_test");
 }
