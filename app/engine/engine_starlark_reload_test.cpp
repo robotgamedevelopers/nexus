@@ -1,5 +1,6 @@
 #include "engine/engine.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -14,10 +15,21 @@
 namespace {
 
 bool write_file(const std::filesystem::path& p, const std::string& content) {
-    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
-    ofs << content;
-    return ofs.good();
+    {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        ofs << content;
+        ofs.flush();
+        if (!ofs.good()) return false;
+    }
+    // Deterministically advance mtime without sleeping so stat-only fast path always sees edits on coarse Linux ticks.
+    static int g_mtime_step = 0;
+    std::error_code ec;
+    const auto cur = std::filesystem::last_write_time(p, ec);
+    if (!ec) {
+        std::filesystem::last_write_time(p, cur + std::chrono::seconds(++g_mtime_step * 2), ec);
+    }
+    return true;
 }
 
 } // namespace

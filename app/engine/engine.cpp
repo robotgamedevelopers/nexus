@@ -1034,6 +1034,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/game");
         bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
     }
+    if (!cfg_.game_dir.empty() && cfg_.game_dir != cfg_.repo_root) {
+        bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/policy");
+    }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     if (!cfg_.state_dir.empty()) {
         const std::string broker_dir = cfg_.state_dir + "/broker";
