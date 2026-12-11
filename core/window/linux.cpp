@@ -100,10 +100,12 @@ void on_global(void* data, wl_proxy* reg, std::uint32_t name, const char* iface,
 void on_global_remove(void*, wl_proxy*, std::uint32_t) {}
 
 class LinuxHost final : public BackendHost {
-public: BackendKind kind() const noexcept override { return wl_display_ ? BackendKind::linux_wayland : BackendKind::linux_shm; }
+public: ~LinuxHost() override { close(); }
+    BackendKind kind() const noexcept override { return wl_display_ ? BackendKind::linux_wayland : BackendKind::linux_shm; }
     bool has_native_display() const noexcept override { return wl_display_ != nullptr && wl_surface_ != nullptr; }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override {
+        close_wayland();
         in_out_geom = opts.initial; has_presented_ = false;
         const char* disp = std::getenv("WAYLAND_DISPLAY");
         if (!opts.headless && disp && disp[0] != '\0' && api_.load()) {
@@ -146,8 +148,12 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
         void* ext_map = nullptr; std::size_t ext_bytes = 0;
         const int ext_fd = native_handle.valid() ? static_cast<int>(native_handle.get()) : (b->external_handle.valid() ? static_cast<int>(b->external_handle.get()) : -1);
         if (!src_px && ext_fd >= 0) {
-            struct stat st{}; ext_bytes = static_cast<std::size_t>(desc.stride) * desc.height_px;
-            if (desc.stride < row_bytes || ::fstat(ext_fd, &st) != 0 || st.st_size < static_cast<off_t>(ext_bytes))
+            const std::uint64_t ext_need = static_cast<std::uint64_t>(desc.stride) * static_cast<std::uint64_t>(desc.height_px);
+            if (desc.stride < row_bytes || ext_need > 0x7fffffffull)
+                return Status{Code::too_long, 0, "linux surface: external shm stride overflow"};
+            ext_bytes = static_cast<std::size_t>(ext_need);
+            struct stat st{};
+            if (::fstat(ext_fd, &st) != 0 || st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) < ext_need)
                 return Status{Code::invalid, 0, "linux surface: invalid external shm size"};
             ext_map = ::mmap(nullptr, ext_bytes, PROT_READ, MAP_SHARED, ext_fd, 0);
             if (ext_map == MAP_FAILED) return Status{Code::os, 0, "linux surface: external shm mmap failed"};
@@ -205,6 +211,10 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
     Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc, std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         const auto* b = static_cast<const LinuxBacking*>(backing);
         if (!has_presented_ || !b || !b->mapped) return Status{Code::not_found, 0, "linux readback: nothing presented"};
+        if (desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px ||
+            b->mapped_bytes < static_cast<std::size_t>(b->height_px) * b->stride) {
+            return Status{Code::invalid, 0, "linux readback: dimension mismatch"};
+        }
         out_w = desc.width_px; out_h = desc.height_px;
         out_rgba.resize(static_cast<std::size_t>(out_w) * out_h * 4u);
         swizzle_rgba_bgra(b->mapped, b->stride, out_rgba.data(), out_w * 4u, out_w, out_h);

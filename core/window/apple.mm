@@ -62,7 +62,8 @@ bool gui_session_available() noexcept { CFDictionaryRef d = CGSessionCopyCurrent
     return m; }
 #endif
 
-class AppleHost final : public BackendHost { public: BackendKind kind() const noexcept override {
+class AppleHost final : public BackendHost { public: ~AppleHost() override { close(); }
+    BackendKind kind() const noexcept override {
 #if TARGET_OS_IPHONE
         return BackendKind::apple_uikit;
 #else
@@ -70,14 +71,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #endif
     } bool has_native_display() const noexcept override { return native_display_; }
 
-    Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override { in_out_geom = opts.initial; has_presented_ = false;
-        @autoreleasepool { layer_ = [CALayer layer]; layer_.frame = CGRectMake(0.0, 0.0, static_cast<CGFloat>(opts.initial.width_px) / opts.initial.scale,
-                                      static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale); layer_.contentsScale = static_cast<CGFloat>(opts.initial.scale);
+    Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override { close(); in_out_geom = opts.initial; has_presented_ = false;
+        @autoreleasepool { layer_ = [CALayer layer]; layer_.frame = CGRectMake(0.0, 0.0, static_cast<CGFloat>(opts.initial.width_px) / static_cast<CGFloat>(opts.initial.scale),
+                                      static_cast<CGFloat>(opts.initial.height_px) / static_cast<CGFloat>(opts.initial.scale)); layer_.contentsScale = static_cast<CGFloat>(opts.initial.scale);
 #if !TARGET_OS_IPHONE
             if (!opts.headless && gui_session_available()) { NSApplication* app = [NSApplication sharedApplication];
                 (void)[app setActivationPolicy:opts.overlay ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
-                const CGFloat w = static_cast<CGFloat>(opts.initial.width_px) / opts.initial.scale;
-                const CGFloat h = static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale;
+                const CGFloat w = static_cast<CGFloat>(opts.initial.width_px) / static_cast<CGFloat>(opts.initial.scale);
+                const CGFloat h = static_cast<CGFloat>(opts.initial.height_px) / static_cast<CGFloat>(opts.initial.scale);
                 const NSWindowStyleMask mask = opts.overlay ? NSWindowStyleMaskBorderless
                     : (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
                 window_ = [[NSWindow alloc] initWithContentRect:NSMakeRect(120.0, 120.0, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO];
@@ -164,7 +165,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
     Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc, const WindowGeometry& geom, bool stretch) override {
         const auto* b = static_cast<const AppleBacking*>(backing);
-        if (!b || (!b->io_surface && !b->cg_ctx) || desc.width_px == 0 || desc.height_px == 0) return Status{Code::invalid, 0, "apple present: invalid backing"};
+        if (!b || (!b->io_surface && !b->cg_ctx) || desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px) return Status{Code::invalid, 0, "apple present: invalid backing"};
         @autoreleasepool {
             CGImageRef img = (!b->io_surface && b->cg_ctx) ? CGBitmapContextCreateImage(b->cg_ctx) : nullptr;
             if (!b->io_surface && !img) return Status{Code::os, 0, "apple present: image creation failed"};
@@ -236,7 +237,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
     Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc, std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         const auto* b = static_cast<const AppleBacking*>(backing);
-        if (!has_presented_ || !b || desc.width_px == 0 || desc.height_px == 0) return Status{Code::not_found, 0, "apple readback: no surface"};
+        if (!has_presented_ || !b || desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px) return Status{Code::not_found, 0, "apple readback: no surface"};
         out_w = desc.width_px; out_h = desc.height_px;
         out_rgba.resize(static_cast<std::size_t>(out_w) * out_h * 4u);
         if (b->io_surface) {

@@ -44,7 +44,12 @@ public:
     Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc, std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         const auto* b = static_cast<const HeadlessBacking*>(backing);
         if (!has_presented_ || !b) return Status{Code::not_found, 0, "readback: nothing presented"};
-        out_w = desc.width_px; out_h = desc.height_px; out_rgba.assign(b->pixels.begin(), b->pixels.end());
+        const std::size_t need = static_cast<std::size_t>(desc.width_px) * desc.height_px * 4u;
+        if (desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px ||
+            b->pixels.size() < need) {
+            return Status{Code::invalid, 0, "readback: dimension mismatch"};
+        }
+        out_w = desc.width_px; out_h = desc.height_px; out_rgba.assign(b->pixels.begin(), b->pixels.begin() + static_cast<std::ptrdiff_t>(need));
         return Status{};
     }
 

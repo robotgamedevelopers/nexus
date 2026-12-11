@@ -422,7 +422,8 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
             }
         }
     }
-    for (std::size_t i = 0; i < n_polled; ++i) enqueue_event(polled[i]);
+    const std::size_t polled_count = std::min(n_polled, polled.size());
+    for (std::size_t i = 0; i < polled_count; ++i) enqueue_event(polled[i]);
 
     if (rescue_active_) {
         if (rescue_stream_.has_ready_surface || rescue_stream_.presented_idx >= 0) {
@@ -531,6 +532,7 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
 
 Status Presenter::readback_presented(std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) {
     if (!open_) return Status{Code::closed, 0, "readback_presented: window not open"};
+    if (!rescue_active_ && presented_owner_ == 0) return Status{Code::not_found, 0, "readback_presented: nothing presented"};
     const OwnerStream* ps = find_stream_const(presented_owner_);
     if (!ps || ps->presented_idx < 0) return Status{Code::not_found, 0, "readback_presented: nothing presented"};
     const RingSlot& slot = ps->ring[ps->presented_idx];

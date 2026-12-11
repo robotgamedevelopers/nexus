@@ -12,6 +12,9 @@
 #include <limits>
 #include <new>
 #include <vector>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <unistd.h>
+#endif
 
 #if defined(_WIN32)
 #include <malloc.h>
@@ -818,6 +821,98 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
     }
 }
 
+void test_hardening_poll_clamp_and_backend_bounds() {
+    phase("test_hardening_poll_clamp_and_backend_bounds");
+    // 1. A BackendHost returning out_count > cap MUST NOT cause a stack buffer over-read in tick_frame.
+    struct OverPollHost final : public win::BackendHost {
+        win::BackendKind kind() const noexcept override { return win::BackendKind::headless; }
+        bool has_native_display() const noexcept override { return false; }
+        platform::Status open(const win::WindowOptions& opts, win::WindowGeometry& g) override { g = opts.initial; return {}; }
+        void close() override {}
+        platform::Status upload_surface(std::unique_ptr<win::SurfaceBacking>&, const win::SurfaceDesc&,
+                                        const std::uint8_t*, platform::Handle) override { return {}; }
+        platform::Status present_surface(const win::SurfaceBacking*, const win::SurfaceDesc&,
+                                         const win::WindowGeometry&, bool) override { return {}; }
+        void clear_surface() noexcept override {}
+        platform::Status poll_events(win::WindowEvent* out, std::size_t cap, std::size_t& out_count,
+                                     win::WindowGeometry&) override {
+            for (std::size_t i = 0; i < cap; ++i) {
+                out[i] = {};
+                out[i].kind = iface::InputKind::key_down;
+                out[i].key_sym = static_cast<std::uint32_t>('a' + (i % 26));
+            }
+            out_count = cap + 32;  // deliberately exceeds cap
+            return {};
+        }
+        platform::Status readback(const win::SurfaceBacking*, const win::SurfaceDesc&,
+                                  std::uint32_t&, std::uint32_t&, std::vector<std::uint8_t>&) override {
+            return {platform::Code::not_found, 0, "none"};
+        }
+    };
+    {
+        win::Presenter p;
+        win::WindowOptions opts;
+        opts.headless = true;
+        opts.initial = {64, 64, 1.0f, {}, true};
+        CHECK_OK(p.open_with_host(opts, std::make_unique<OverPollHost>()));
+        CHECK_OK(p.activate_initial(1));
+        // Before anything is presented, readback_presented returns not_found.
+        std::uint32_t rw = 0, rh = 0;
+        std::vector<std::uint8_t> rb;
+        CHECK_REFUSED(p.readback_presented(rw, rh, rb), platform::Code::not_found);
+        iface::FrameTick tick{};
+        CHECK_OK(p.tick_frame(tick));
+        std::size_t drained = 0;
+        iface::Message msg{};
+        win::OwnerId tgt = 0;
+        bool tog = false;
+        while (p.pop_input(msg, tgt, tog)) ++drained;
+        CHECK(drained == 64);
+    }
+
+    // 2. Backend readback rejects mismatched SurfaceDesc dimensions (no OOB read).
+    for (int mode = 0; mode < 2; ++mode) {
+        auto host = (mode == 0) ? win::make_headless_backend_host() : win::make_backend_host();
+        win::WindowOptions opts;
+        opts.headless = true;
+        opts.initial = {8, 8, 1.0f, {}, true};
+        win::WindowGeometry g{};
+        CHECK_OK(host->open(opts, g));
+        std::unique_ptr<win::SurfaceBacking> backing;
+        const auto px = solid_rgba(8, 8, 0x11u, 0x22u, 0x33u, 0xFFu);
+        const win::SurfaceDesc good{1, 8, 8, 1.0f, iface::SurfaceKind::shm, 32, win::PixelFormat::rgba8};
+        CHECK_OK(host->upload_surface(backing, good, px.data(), {}));
+        CHECK_OK(host->present_surface(backing.get(), good, g, false));
+        std::uint32_t rw = 0, rh = 0;
+        std::vector<std::uint8_t> rb;
+        const win::SurfaceDesc larger{1, 64, 64, 1.0f, iface::SurfaceKind::shm, 256, win::PixelFormat::rgba8};
+        CHECK(!host->readback(backing.get(), larger, rw, rh, rb).ok());
+        CHECK_OK(host->readback(backing.get(), good, rw, rh, rb));
+        CHECK(rw == 8 && rh == 8 && rb == px);
+        host->close();
+    }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    // 3. Linux external SHM upload with overflowing stride fails closed with Code::too_long.
+    {
+        auto host = win::make_backend_host();
+        win::WindowOptions opts;
+        opts.headless = true;
+        opts.initial = {16, 16, 1.0f, {}, true};
+        win::WindowGeometry g{};
+        CHECK_OK(host->open(opts, g));
+        int fds[2] = {-1, -1};
+        CHECK(::pipe(fds) == 0);
+        platform::Handle a(static_cast<std::intptr_t>(fds[0]));
+        ::close(fds[1]);
+        std::unique_ptr<win::SurfaceBacking> backing;
+        const win::SurfaceDesc bad{1, 16, 16, 1.0f, iface::SurfaceKind::shm, 0x7FFFFFF0u, win::PixelFormat::rgba8};
+        CHECK_REFUSED(host->upload_surface(backing, bad, nullptr, std::move(a)), platform::Code::too_long);
+        host->close();
+    }
+#endif
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -829,5 +924,6 @@ int main() {
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
+    test_hardening_poll_clamp_and_backend_bounds();
     return check::finish("window");
 }

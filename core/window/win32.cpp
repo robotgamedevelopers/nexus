@@ -58,8 +58,8 @@ struct Win32Backing final : public SurfaceBacking {
     ~Win32Backing() override { release_resources(); }
     void release_resources() noexcept {
         if (dcomp_surface) { dcomp_surface->Release(); dcomp_surface = nullptr; }
-        if (dib) { DeleteObject(dib); dib = nullptr; dib_bits = nullptr; }
         if (mem_dc) { DeleteDC(mem_dc); mem_dc = nullptr; }
+        if (dib) { DeleteObject(dib); dib = nullptr; dib_bits = nullptr; }
     }
 };
 
@@ -159,7 +159,7 @@ public: ~Win32Host() override { close(); }
 
     Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc, const WindowGeometry& geom, bool stretch) override {
         const auto* b = static_cast<const Win32Backing*>(backing);
-        if (!b || !b->dib_bits || desc.width_px == 0 || desc.height_px == 0) return Status{Code::invalid, 0, "win32 present: invalid backing"};
+        if (!b || !b->dib_bits || desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px) return Status{Code::invalid, 0, "win32 present: invalid backing"};
         has_presented_ = true;
         if (dcomp_dev_ && dcomp_visual_ && b->dcomp_surface) {
             (void)dcomp_visual_->SetContent(b->dcomp_surface); (void)dcomp_dev_->Commit();
@@ -196,7 +196,7 @@ public: ~Win32Host() override { close(); }
 
     Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc, std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         const auto* b = static_cast<const Win32Backing*>(backing);
-        if (!has_presented_ || !b || !b->dib_bits) return Status{Code::not_found, 0, "win32 readback: nothing presented"};
+        if (!has_presented_ || !b || !b->dib_bits || desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px) return Status{Code::not_found, 0, "win32 readback: nothing presented"};
         out_w = desc.width_px; out_h = desc.height_px;
         out_rgba.resize(static_cast<std::size_t>(out_w) * out_h * 4u);
         swizzle_rgba_bgra(b->dib_bits, b->stride, out_rgba.data(), out_w * 4u, out_w, out_h);
