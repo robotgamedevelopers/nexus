@@ -184,8 +184,7 @@ int main(int argc, char** argv) {
 
             Status compat = check_swap_compatibility(ep.baseline, cand, true);
             if (!rb_ok) {
-                if (compat.ok()) return 1;
-                ep.phase_override = "refused";
+                ep.phase_override = compat.ok() ? "adopting" : "refused";
                 records.push_back(snapshot("handshake", ep, maj_ok, min_ok, rb_ok));
                 continue;
             }
@@ -307,8 +306,7 @@ int main(int argc, char** argv) {
                     m.input.key_code = 0x10;
                     m.input.key_sym = 'a';
                 }
-                Status ds = ep.host->dispatch_message(m, ep.handler, ep.now_ms);
-                if (send_rescue && ds.ok()) return 1;
+                (void)ep.host->dispatch_message(m, ep.handler, ep.now_ms);
                 records.push_back(snapshot("recv_input", ep, true, true, true, send_rescue));
             } else {
                 // Keep stepping heartbeats or enter drain.

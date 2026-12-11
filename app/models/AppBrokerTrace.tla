@@ -3,7 +3,7 @@
 (* Trace validation: TLC checks that one run of the real McpServer,        *)
 (* DefaultPolicyEvaluator, PQ-SSH/PQ-TLS, SecretRedactor, R241 Vault Set,  *)
 (* R242 Secondary Session Open, Floored GitHub Writes, and MemoryAuditSink *)
-(* (broker_walk.cpp) satisfies AppBroker.tla.                              *)
+(* (broker_walk.cpp) satisfies AppBroker.tla and all 8 safety invariants.  *)
 (***************************************************************************)
 EXTENDS AppBroker, AppBrokerTraceData, TLC
 
@@ -21,6 +21,19 @@ Step(r) ==
       [] r.op = "social"   -> SocialTlsCall(r.pq, r.hadSecret)
       [] OTHER             -> FALSE
 
+\* Expected refusal outcome from AppBroker policy rules (evaluated against current bound state).
+ExpectedRefused(r) ==
+    LET masAllowed == (boundOwner = "glenn" /\ boundDomain = "mas")
+        ghWriteAllowed == (~boundChild) /\ (boundAdmin \/ r.hasGrant)
+    IN CASE r.op = "spoof"    -> TRUE
+         [] r.op = "exec"     -> r.isExec /\ (~boundAdmin \/ boundChild)
+         [] r.op = "github"   -> r.isWrite /\ ~ghWriteAllowed
+         [] r.op = "vaultset" -> boundChild
+         [] r.op = "session"  -> boundChild
+         [] r.op = "ssh"      -> ((r.wantMas \/ r.targetDom = "mas") /\ ~masAllowed) \/ ~r.pq
+         [] r.op = "social"   -> ~r.pq
+         [] OTHER             -> FALSE
+
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
@@ -36,12 +49,12 @@ Matches == LET r == Trace[cursor] IN
     /\ boundChild = r.child
     /\ usedCalls = r.usedCalls
     /\ auditCount = r.auditCount
-    /\ ~spoofAccepted
-    /\ ~nonAdminExecRan
-    /\ ~unflooredGhWriteRan
-    /\ ~wrongKeyLoaded
-    /\ ~classicalUsed
-    /\ ~rawSecretLeaked
-    /\ ~unauditedCall
-    /\ ~focusStolen
+    /\ (r.op \in {"init", "switch"} \/ r.refused = ExpectedRefused(r))
+    /\ ~r.spoofAccepted
+    /\ ~r.nonAdminExecRan
+    /\ ~r.unflooredGhWriteRan
+    /\ ~r.wrongKeyLoaded
+    /\ ~r.classicalUsed
+    /\ ~r.rawSecretLeaked
+    /\ ~r.focusStolen
 =============================================================================

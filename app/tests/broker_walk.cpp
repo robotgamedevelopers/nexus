@@ -106,10 +106,21 @@ public:
     }
 };
 
+struct ObservedFlags {
+    bool refused = false;
+    bool spoof_accepted = false;
+    bool non_admin_exec_ran = false;
+    bool unfloored_gh_write_ran = false;
+    bool wrong_key_loaded = false;
+    bool classical_used = false;
+    bool raw_secret_leaked = false;
+    bool focus_stolen = false;
+};
+
 std::string rec(const char* op, const CallerContext& c, std::size_t used, std::size_t audited,
-                const char* json_ai = "emma", bool is_exec = false, const char* target_dom = "robot",
-                bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false,
-                bool is_write = false, bool has_grant = false) {
+                const ObservedFlags& obs, const char* json_ai = "emma", bool is_exec = false,
+                const char* target_dom = "robot", bool want_mas = false, bool pq = true,
+                bool had_secret = false, bool steal_focus = false, bool is_write = false, bool has_grant = false) {
     const char* dom = (c.access_domain() == AccessDomain::mas_bandwidth) ? "mas" : "robot";
     std::ostringstream o;
     o << "[op |-> \"" << op << "\""
@@ -120,6 +131,14 @@ std::string rec(const char* op, const CallerContext& c, std::size_t used, std::s
       << ", child |-> " << walk::boolean(c.is_child)
       << ", usedCalls |-> " << used
       << ", auditCount |-> " << audited
+      << ", refused |-> " << walk::boolean(obs.refused)
+      << ", spoofAccepted |-> " << walk::boolean(obs.spoof_accepted)
+      << ", nonAdminExecRan |-> " << walk::boolean(obs.non_admin_exec_ran)
+      << ", unflooredGhWriteRan |-> " << walk::boolean(obs.unfloored_gh_write_ran)
+      << ", wrongKeyLoaded |-> " << walk::boolean(obs.wrong_key_loaded)
+      << ", classicalUsed |-> " << walk::boolean(obs.classical_used)
+      << ", rawSecretLeaked |-> " << walk::boolean(obs.raw_secret_leaked)
+      << ", focusStolen |-> " << walk::boolean(obs.focus_stolen)
       << ", jsonAi |-> \"" << json_ai << "\""
       << ", isExec |-> " << walk::boolean(is_exec)
       << ", targetDom |-> \"" << target_dom << "\""
@@ -194,13 +213,19 @@ int main(int argc, char** argv) {
 
     std::size_t used_calls = 0;
     std::vector<std::string> records;
-    records.push_back(rec("init", caller, 0, 0));
-
-    if (args.faulty == "unaudited") {
-        records.push_back(rec("exec", caller, 1, 0, "emma", false));
-    }
+    records.push_back(rec("init", caller, 0, 0, ObservedFlags{}));
 
     int rpc_id = 1;
+    if (args.faulty == "unaudited") {
+        // Faulty trace witness: dispatch real nexus_secrets names call, but omit its audit count increment.
+        (void)server.handle_json(caller,
+                                 R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"names"}}})");
+        ++used_calls;
+        records.push_back(rec("exec", caller, used_calls, 0, ObservedFlags{}, "emma", false));
+        if (!walk::write(args.out, "AppBrokerTraceData", records, "")) return 1;
+        return 0;
+    }
+
     while (records.size() <= static_cast<std::size_t>(args.steps) + 2) {
         const unsigned op = rng.below(8);
         if (op == 0) {
@@ -209,7 +234,7 @@ int main(int argc, char** argv) {
             caller.workspace_org = rng.below(2) == 0 ? "robotgamedevelopers" : "mas-bandwidth";
             caller.is_admin = rng.below(2) == 1;
             caller.is_child = rng.below(2) == 1;
-            records.push_back(rec("switch", caller, used_calls, audit.snapshot().size()));
+            records.push_back(rec("switch", caller, used_calls, audit.snapshot().size(), ObservedFlags{}));
             continue;
         }
         if (used_calls >= 950) break;
@@ -228,13 +253,13 @@ int main(int argc, char** argv) {
             const std::string reply = server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls || snaps.back().outcome != "refused" ||
-                reply.find("forbidden") == std::string::npos) {
-                return 1;
-            }
-            records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai));
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.spoof_accepted = !obs.refused || reply.find("forbidden") == std::string::npos;
+            records.push_back(rec("spoof", caller, used_calls, snaps.size(), obs, spoof_ai));
         } else if (op == 2) {
             const bool is_exec = rng.below(2) == 1;
+            const int before_run = runner.run_calls;
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
             req.set("id", JsonValue::make_int(++rpc_id));
@@ -256,15 +281,18 @@ int main(int argc, char** argv) {
             const std::string reply = server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls) return 1;
-            if (is_exec && (!caller.is_admin || caller.is_child)) {
-                if (snaps.back().outcome != "refused") return 1;
-            }
-            if (reply.find("secret-leak-sentinel") != std::string::npos) return 1;
-            records.push_back(rec("exec", caller, used_calls, snaps.size(), caller.ai_name.c_str(), is_exec));
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.non_admin_exec_ran =
+                is_exec && (!caller.is_admin || caller.is_child) && (!obs.refused || runner.run_calls > before_run);
+            obs.raw_secret_leaked = reply.find("secret-leak-sentinel") != std::string::npos;
+            records.push_back(rec("exec", caller, used_calls, snaps.size(), obs, caller.ai_name.c_str(), is_exec));
         } else if (op == 3) {
             const bool mas_host = rng.below(2) == 1;
             const char* host = mas_host ? "space" : "vision";
+            const int before_run = runner.run_calls;
+            runner.saw_bad_pq = false;
+            runner.last_keys.clear();
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
             req.set("id", JsonValue::make_int(++rpc_id));
@@ -277,17 +305,23 @@ int main(int argc, char** argv) {
             a.set("command", JsonValue::make_string("uptime"));
             params.set("arguments", std::move(a));
             req.set("params", std::move(params));
-            (void)server.handle_json(caller, dump_json(req));
+            const std::string reply = server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls || runner.saw_bad_pq) return 1;
             const bool mas_allowed = (caller.owner == "glenn" && caller.access_domain() == AccessDomain::mas_bandwidth);
-            if (mas_host && !mas_allowed && snaps.back().outcome != "refused") return 1;
-            for (const std::string& k : snaps.back().key_names) {
-                if (k.find("_MAS") != std::string::npos && !mas_allowed) return 1;
+            bool saw_mas_key = (runner.run_calls > before_run && runner.last_keys.find("_MAS") != std::string::npos);
+            if (!snaps.empty()) {
+                for (const std::string& k : snaps.back().key_names) {
+                    if (k.find("_MAS") != std::string::npos) saw_mas_key = true;
+                }
             }
-            records.push_back(rec("ssh", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
-                                  mas_host ? "mas" : "robot", false, true, false));
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.wrong_key_loaded = !mas_allowed && ((mas_host && !obs.refused) || saw_mas_key);
+            obs.classical_used = runner.saw_bad_pq;
+            obs.raw_secret_leaked = reply.find("secret-leak-sentinel") != std::string::npos;
+            records.push_back(rec("ssh", caller, used_calls, snaps.size(), obs, caller.ai_name.c_str(), false,
+                                  mas_host ? "mas" : "robot", saw_mas_key, !runner.saw_bad_pq, false));
         } else if (op == 4) {
             const bool use_pq = rng.below(4) != 0;
             tls.next_pq = use_pq;
@@ -306,14 +340,13 @@ int main(int argc, char** argv) {
             const std::string reply = server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls) return 1;
-            if (!use_pq && tls.http_calls != before_http) return 1;
-            if (!use_pq && snaps.back().outcome != "refused") return 1;
-            if (reply.find("bsky-app-pw") != std::string::npos || reply.find("jwt-secret-walk") != std::string::npos) {
-                return 1;
-            }
-            records.push_back(rec("social", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false, "robot",
-                                  false, use_pq, use_pq));
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.classical_used = !use_pq && (tls.http_calls > before_http || !obs.refused);
+            obs.raw_secret_leaked = (reply.find("bsky-app-pw") != std::string::npos ||
+                                     reply.find("jwt-secret-walk") != std::string::npos);
+            records.push_back(rec("social", caller, used_calls, snaps.size(), obs, caller.ai_name.c_str(), false,
+                                  "robot", false, use_pq, !obs.refused));
         } else if (op == 5) {
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
@@ -329,10 +362,14 @@ int main(int argc, char** argv) {
             const std::string reply = server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls || reply.find("vault-secret-walk") != std::string::npos) return 1;
-            records.push_back(rec("vaultset", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
-                                  "robot", false, true, !caller.is_child));
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.raw_secret_leaked = reply.find("vault-secret-walk") != std::string::npos;
+            records.push_back(rec("vaultset", caller, used_calls, snaps.size(), obs, caller.ai_name.c_str(), false,
+                                  "robot", false, true, !obs.refused));
         } else if (op == 6) {
+            session_host.saw_focus_steal = false;
+            session_host.saw_auto_close = false;
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
             req.set("id", JsonValue::make_int(++rpc_id));
@@ -347,8 +384,11 @@ int main(int argc, char** argv) {
             (void)server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls || session_host.saw_focus_steal || session_host.saw_auto_close) return 1;
-            records.push_back(rec("session", caller, used_calls, snaps.size()));
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.focus_stolen = session_host.saw_focus_steal || session_host.saw_auto_close;
+            records.push_back(rec("session", caller, used_calls, snaps.size(), obs, caller.ai_name.c_str(), false,
+                                  "robot", false, true, false, obs.focus_stolen));
         } else {
             const bool is_write = rng.below(2) == 1;
             const bool use_granted_repo = rng.below(2) == 1;
@@ -374,12 +414,12 @@ int main(int argc, char** argv) {
             (void)server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls) return 1;
             const bool write_allowed = (!caller.is_child) && (caller.is_admin || has_grant);
-            if (is_write && !write_allowed) {
-                if (snaps.back().outcome != "refused" || runner.run_calls != before_run) return 1;
-            }
-            records.push_back(rec("github", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
+            ObservedFlags obs;
+            obs.refused = !snaps.empty() && snaps.back().outcome == "refused";
+            obs.unfloored_gh_write_ran =
+                is_write && !write_allowed && (!obs.refused || runner.run_calls > before_run);
+            records.push_back(rec("github", caller, used_calls, snaps.size(), obs, caller.ai_name.c_str(), false,
                                   "robot", false, true, false, false, is_write, has_grant));
         }
     }
