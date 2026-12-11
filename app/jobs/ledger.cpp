@@ -178,8 +178,15 @@ Status OwnedLedger::release_or_ended_work(const std::string& owner, const std::s
         if (ended_work_ == nullptr) {
             return Status{Code::invalid, 0, "nexus_own release: ended-work tracker not bound"};
         }
-        const std::string& target_session = session_id.empty() ? owner : session_id;
-        return ended_work_->release_notice_by_id(target_session, id, out_cleared_lines);
+        std::vector<EndedWorkTracker::ReleasedEndedSession> released;
+        Status s = ended_work_->release_notice_for_owner(owner, id, released, session_id);
+        if (!s.ok()) return s;
+        for (const EndedWorkTracker::ReleasedEndedSession& r : released) {
+            for (const std::string& line : r.cleared_lines) {
+                out_cleared_lines.push_back("conversation " + r.session_id + ": " + line);
+            }
+        }
+        return Status{};
     }
     return release(owner, id);
 }

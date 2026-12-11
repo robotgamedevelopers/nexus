@@ -1000,12 +1000,14 @@ void own_release_ended_work_r25() {
     //    and leaves a stale confirm_notice harmless.
     ManualClock clk(1700000000);
     AuditLog audit(clk);
-    EndedWorkTracker tracker(clk, audit);
-    OwnedLedger ledger(clk, audit, nullptr, &tracker);
+    MemoryEndedWorkStore ended_store;
+    MemoryOwnedStore owned_store;
+    EndedWorkTracker tracker(clk, audit, &ended_store);
+    OwnedLedger ledger(clk, audit, &owned_store, &tracker);
     CHECK_OK(tracker.load());
     CHECK_OK(ledger.load());
 
-    CHECK_OK(tracker.start_session("sess-1"));
+    CHECK_OK(tracker.start_session("sess-1", "emma"));
     EndedWorkLine line1;
     line1.label = "build-worker";
     line1.pid = 4242;
@@ -1053,33 +1055,114 @@ void own_release_ended_work_r25() {
     CHECK(has2 && nid2 == 2);
     CHECK(block2.find("subagent-2") != std::string::npos);
 
-    CHECK_OK(tracker.restore_after_restart());
+    // Real restart: construct a fresh EndedWorkTracker + OwnedLedger and reload from ended_store / owned_store!
+    EndedWorkTracker restarted_tracker(clk, audit, &ended_store);
+    OwnedLedger restarted_ledger(clk, audit, &owned_store, &restarted_tracker);
+    CHECK_OK(restarted_tracker.load());
+    CHECK_OK(restarted_tracker.restore_after_restart());
+    CHECK_OK(restarted_ledger.load());
+
     EndedSessionState st_after_restart;
-    CHECK(tracker.inspect("sess-1", st_after_restart));
+    CHECK(restarted_tracker.inspect("sess-1", st_after_restart));
     CHECK(st_after_restart.active_notice_id == 2 && st_after_restart.carried_notice_id == 0 && st_after_restart.repeated);
 
-    CHECK_OK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-2", cleared));
+    CHECK_OK(restarted_ledger.release_or_ended_work("emma", "sess-1", "ended-work-2", cleared));
     CHECK(cleared.size() == 1);
+    CHECK(cleared[0].find("sess-1") != std::string::npos);
     CHECK(cleared[0].find("subagent-2") != std::string::npos);
     CHECK(cleared[0].find("newer evidence") != std::string::npos);
 
     EndedSessionState st_done;
-    CHECK(tracker.inspect("sess-1", st_done));
+    CHECK(restarted_tracker.inspect("sess-1", st_done));
     CHECK(st_done.active_notice_id == 0 && st_done.pending_lines.empty() && st_done.updates.empty());
 
     // 3. Normal own-<n> declarations still release through release_or_ended_work.
     OwnedEntry entry;
-    CHECK_OK(ledger.declare("emma", "benchmark on b1", "+1h", "pkill bench", entry));
-    CHECK_OK(ledger.release_or_ended_work("emma", "sess-1", entry.id, cleared));
+    CHECK_OK(restarted_ledger.declare("emma", "benchmark on b1", "+1h", "pkill bench", entry));
+    CHECK_OK(restarted_ledger.release_or_ended_work("emma", "sess-1", entry.id, cleared));
     CHECK(cleared.empty());
-    CHECK(ledger.list("emma").empty());
+    CHECK(restarted_ledger.list("emma").empty());
 
-    // 4. Audit log recorded ended_notice released events.
+    // 4. Multi-session cross-tab release: releasing ended-work-1 from another tab clears EVERY session of that AI,
+    //    names each conversation cleared, and leaves another AI's session untouched.
+    {
+        MemoryEndedWorkStore multi_store;
+        EndedWorkTracker multi_tracker(clk, audit, &multi_store);
+        OwnedLedger multi_ledger(clk, audit, nullptr, &multi_tracker);
+        CHECK_OK(multi_tracker.load());
+        CHECK_OK(multi_ledger.load());
+
+        CHECK_OK(multi_tracker.start_session("tab-a", "emma"));
+        CHECK_OK(multi_tracker.start_session("tab-b", "emma"));
+        CHECK_OK(multi_tracker.start_session("tab-rowan", "rowan"));
+
+        EndedWorkLine la; la.label = "job-a"; la.pid = 101; la.outcome = EndedOutcome::ended; la.at_unix = 1700000100;
+        EndedWorkLine lb; lb.label = "job-b"; lb.pid = 202; lb.outcome = EndedOutcome::ended; lb.at_unix = 1700000101;
+        EndedWorkLine lr; lr.label = "job-r"; lr.pid = 303; lr.outcome = EndedOutcome::ended; lr.at_unix = 1700000102;
+        CHECK_OK(multi_tracker.note_session_ended("tab-a", {la}, "emma"));
+        CHECK_OK(multi_tracker.note_session_ended("tab-b", {lb}, "emma"));
+        CHECK_OK(multi_tracker.note_session_ended("tab-rowan", {lr}, "rowan"));
+
+        std::uint64_t id_a = 0, id_b = 0, id_r = 0;
+        std::string blk; bool has = false;
+        CHECK_OK(multi_tracker.write_notice("tab-a", id_a, blk, has)); CHECK(has && id_a == 1);
+        CHECK_OK(multi_tracker.write_notice("tab-b", id_b, blk, has)); CHECK(has && id_b == 1);
+        CHECK_OK(multi_tracker.write_notice("tab-rowan", id_r, blk, has)); CHECK(has && id_r == 1);
+
+        // Release from a third tab ("tab-c") for "emma": clears both tab-a and tab-b, naming each conversation.
+        std::vector<std::string> multi_cleared;
+        CHECK_OK(multi_ledger.release_or_ended_work("emma", "tab-c", "ended-work-1", multi_cleared));
+        CHECK(multi_cleared.size() == 2);
+        bool saw_a = false, saw_b = false;
+        for (const std::string& line : multi_cleared) {
+            if (line.find("tab-a") != std::string::npos && line.find("job-a") != std::string::npos) saw_a = true;
+            if (line.find("tab-b") != std::string::npos && line.find("job-b") != std::string::npos) saw_b = true;
+        }
+        CHECK(saw_a && saw_b);
+
+        EndedSessionState sa, sb, sr;
+        CHECK(multi_tracker.inspect("tab-a", sa) && sa.active_notice_id == 0 && sa.pending_lines.empty());
+        CHECK(multi_tracker.inspect("tab-b", sb) && sb.active_notice_id == 0 && sb.pending_lines.empty());
+        // Rowan's session is completely untouched.
+        CHECK(multi_tracker.inspect("tab-rowan", sr) && sr.active_notice_id == 1 && sr.pending_lines.size() == 1);
+    }
+
+    // 5. Persist-before-clear: if store upsert fails on release, in-memory state stays intact.
+    {
+        class FailingEndedStore final : public EndedWorkStore {
+        public:
+            bool fail_upsert = false;
+            Status load_all(std::vector<EndedSessionState>& out) override { out = states_; return Status{}; }
+            Status upsert(const EndedSessionState& st) override {
+                if (fail_upsert) return Status{Code::os, 0, "simulated disk full"};
+                for (auto& s : states_) { if (s.session_id == st.session_id) { s = st; return Status{}; } }
+                states_.push_back(st);
+                return Status{};
+            }
+            std::vector<EndedSessionState> states_;
+        } fail_store;
+        EndedWorkTracker ft(clk, audit, &fail_store);
+        CHECK_OK(ft.load());
+        CHECK_OK(ft.start_session("tab-fail", "emma"));
+        EndedWorkLine lf; lf.label = "job-fail"; lf.pid = 404; lf.outcome = EndedOutcome::ended; lf.at_unix = 1700000200;
+        CHECK_OK(ft.note_session_ended("tab-fail", {lf}, "emma"));
+        std::uint64_t id_f = 0; std::string blk; bool has = false;
+        CHECK_OK(ft.write_notice("tab-fail", id_f, blk, has)); CHECK(has && id_f == 1);
+
+        fail_store.fail_upsert = true;
+        std::vector<std::string> f_cleared;
+        CHECK(!ft.release_notice("tab-fail", 1, f_cleared).ok());
+        CHECK(f_cleared.empty());
+        EndedSessionState sf;
+        CHECK(ft.inspect("tab-fail", sf) && sf.active_notice_id == 1 && sf.pending_lines.size() == 1);
+    }
+
+    // 6. Audit log recorded ended_notice released events (2 single-session + 2 cross-tab).
     int released_audits = 0;
     for (const AuditRecord& ae : audit.entries()) {
         if (ae.kind == AuditKind::ended_notice && ae.outcome == "released") ++released_audits;
     }
-    CHECK(released_audits == 2);
+    CHECK(released_audits == 4);
 }
 
 int main(int argc, char** argv) {
