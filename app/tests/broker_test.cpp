@@ -1189,7 +1189,7 @@ void test_h7_ssh_copy_local_path_confinement() {
     auto make_srv = [&](const std::vector<std::string>& roots, RecordingProcessRunner& runner) {
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         if (!roots.empty()) cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1291,7 +1291,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         } ok_runner;
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1338,7 +1338,7 @@ void test_h7_ssh_copy_local_path_confinement() {
 
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1551,7 +1551,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
     auto make_dir = [&]() {
         BrokerDirectory d;
         d.owner = "glenn";
-        d.known_hosts_path = "/tmp/nexus-h7-kh";
+        d.known_hosts_path = "/var/nexus/known_hosts";
         d.broker_agent_socket = "/var/nexus/agent.sock";
         d.ai_work_root_base = base;
         d.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1786,7 +1786,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         BrokerConfig cfg;
         cfg.directory = eng;  // engine-shaped: the fence is on, and emma's own dir is still reachable
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ssh_hosts["vision"] =
             SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
