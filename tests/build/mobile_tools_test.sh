@@ -26,8 +26,20 @@ check "sh -n nexus-ios-gate" sh -n "$root/tools/nexus-ios-gate"
 check "sh -n ios-device-run" sh -n "$root/tools/ios-device-run"
 check "sh -n android-apk.sh" sh -n "$root/tools/android-apk.sh"
 
-# 2. nexus-ios-gate full test suite
+check "bash -n nexus-ios-gate" bash -n "$root/tools/nexus-ios-gate"
+
+# 2. nexus-ios-gate full test suite + verify LC_ALL is not overwritten when execing SHELL
 check "gate_test.sh" sh "$root/tests/ios/gate_test.sh" "$root/tools/nexus-ios-gate"
+mkdir -p "$work/gate_bin"
+cat > "$work/gate_bin/fake_shell" <<'STUB'
+#!/bin/sh
+printf 'LC_ALL=%s\n' "${LC_ALL:-}"
+STUB
+chmod +x "$work/gate_bin/fake_shell"
+gate_q="'\''"
+gate_lc_cmd=$(printf 'exec "$SHELL" -l -c '\''%s'\''' "${gate_q}nexus-server${gate_q} ${gate_q}new${gate_q}")
+gate_lc_out=$(LC_ALL=en_US.UTF-8 SHELL="$work/gate_bin/fake_shell" SSH_ORIGINAL_COMMAND="$gate_lc_cmd" sh "$root/tools/nexus-ios-gate")
+check "nexus-ios-gate preserves LC_ALL=en_US.UTF-8" test "$gate_lc_out" = "LC_ALL=en_US.UTF-8"
 
 # 3. ios-device-run argument and injection validation
 expect_rc() {
