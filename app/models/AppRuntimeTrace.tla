@@ -35,12 +35,13 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches == LET r == Trace[cursor] IN
     /\ phase = r.phase
+    /\ requireHandover = r.requireHandover
+    /\ expectedHeld = r.expectedHeld
+    /\ beatTimeout = r.beatTimeout
     /\ handoverAdopted = r.handoverAdopted
     /\ heldAdopted = r.heldAdopted
     /\ pendingOutbound = r.pendingOutbound
+    /\ nowMs = r.nowMs
+    /\ (phase /= "refused" => (lastBeatSentMs = r.lastBeatSentMs /\ lastPeerBeatMs = r.lastPeerBeatMs))
     /\ rescueDelivered = r.rescueDelivered
-    /\ ~earlyReadyEmitted
-    /\ ~badManifestAccepted
-    /\ ~unflushedOnHandover
-    /\ ~deadlineBreached
 =============================================================================

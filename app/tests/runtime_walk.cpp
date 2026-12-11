@@ -96,7 +96,7 @@ struct Episode {
 std::string rec(const char* op, const std::string& phase, bool req_ho, std::uint32_t exp_held,
                 std::uint64_t bt, bool maj_ok, bool min_ok, bool rb_ok, std::uint64_t now_ms,
                 bool rescue, bool ho_adopted, std::uint32_t held_adopted, std::size_t pending_out,
-                bool rescue_delivered) {
+                bool rescue_delivered, std::uint64_t last_beat_sent_ms, std::uint64_t last_peer_beat_ms) {
     std::ostringstream o;
     o << "[op |-> \"" << op << "\", phase |-> \"" << phase << "\""
       << ", requireHandover |-> " << walk::boolean(req_ho)
@@ -110,7 +110,9 @@ std::string rec(const char* op, const std::string& phase, bool req_ho, std::uint
       << ", handoverAdopted |-> " << walk::boolean(ho_adopted)
       << ", heldAdopted |-> " << held_adopted
       << ", pendingOutbound |-> " << pending_out
-      << ", rescueDelivered |-> " << walk::boolean(rescue_delivered) << "]";
+      << ", rescueDelivered |-> " << walk::boolean(rescue_delivered)
+      << ", lastBeatSentMs |-> " << last_beat_sent_ms
+      << ", lastPeerBeatMs |-> " << last_peer_beat_ms << "]";
     return o.str();
 }
 
@@ -118,7 +120,8 @@ std::string snapshot(const char* op, const Episode& ep, bool maj_ok = true, bool
                      bool rb_ok = true, bool rescue = false) {
     return rec(op, ep.current_phase(), ep.require_handover, ep.expected_held, ep.beat_timeout,
                maj_ok, min_ok, rb_ok, ep.now_ms, rescue, ep.host->handover_adopted(),
-               ep.host->held_adopted(), ep.host->pending_outbound_count(), ep.handler.rescue_hits > 0);
+               ep.host->held_adopted(), ep.host->pending_outbound_count(), ep.handler.rescue_hits > 0,
+               ep.host->last_beat_sent_ms(), ep.host->last_peer_beat_ms());
 }
 
 }  // namespace
@@ -156,7 +159,8 @@ int main(int argc, char** argv) {
         // Fault injection: pretend mark_ready succeeded before handover adoption!
         records.push_back(rec("mark_ready", "ready", ep.require_handover, ep.expected_held, ep.beat_timeout,
                               true, true, true, ep.now_ms, false, ep.host->handover_adopted(),
-                              ep.host->held_adopted(), ep.host->pending_outbound_count(), false));
+                              ep.host->held_adopted(), ep.host->pending_outbound_count(), false,
+                              ep.now_ms, ep.now_ms));
     }
 
     do_reset();
@@ -268,7 +272,8 @@ int main(int argc, char** argv) {
                     records.push_back(rec("flush_one", ep.current_phase(), ep.require_handover, ep.expected_held,
                                           ep.beat_timeout, true, true, true, ep.now_ms, false,
                                           ep.host->handover_adopted(), ep.host->held_adopted(),
-                                          n - k - 1, ep.handler.rescue_hits > 0));
+                                          n - k - 1, ep.handler.rescue_hits > 0,
+                                          ep.host->last_beat_sent_ms(), ep.host->last_peer_beat_ms()));
                 }
             } else if (pick == 3) {
                 if (!ep.host->begin_drain().ok()) return 1;
@@ -332,7 +337,8 @@ int main(int argc, char** argv) {
                     records.push_back(rec("flush_one", ep.current_phase(), ep.require_handover, ep.expected_held,
                                           ep.beat_timeout, true, true, true, ep.now_ms, false,
                                           ep.host->handover_adopted(), ep.host->held_adopted(),
-                                          n - k - 1, ep.handler.rescue_hits > 0));
+                                          n - k - 1, ep.handler.rescue_hits > 0,
+                                          ep.host->last_beat_sent_ms(), ep.host->last_peer_beat_ms()));
                 }
             } else {
                 Status es = ep.host->emit_handover(ep.app_conn, 9, {'e', 'n', 'd'});

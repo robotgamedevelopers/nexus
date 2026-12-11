@@ -109,7 +109,7 @@ public:
 std::string rec(const char* op, const CallerContext& c, std::size_t used, std::size_t audited,
                 const char* json_ai = "emma", bool is_exec = false, const char* target_dom = "robot",
                 bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false,
-                bool is_write = false, bool has_grant = false) {
+                bool is_write = false, bool has_grant = false, bool allowed = true, bool redacted = true) {
     const char* dom = (c.access_domain() == AccessDomain::mas_bandwidth) ? "mas" : "robot";
     std::ostringstream o;
     o << "[op |-> \"" << op << "\""
@@ -128,7 +128,9 @@ std::string rec(const char* op, const CallerContext& c, std::size_t used, std::s
       << ", hadSecret |-> " << walk::boolean(had_secret)
       << ", stealFocus |-> " << walk::boolean(steal_focus)
       << ", isWrite |-> " << walk::boolean(is_write)
-      << ", hasGrant |-> " << walk::boolean(has_grant) << "]";
+      << ", hasGrant |-> " << walk::boolean(has_grant)
+      << ", allowed |-> " << walk::boolean(allowed)
+      << ", redacted |-> " << walk::boolean(redacted) << "]";
     return o.str();
 }
 
@@ -193,6 +195,8 @@ int main(int argc, char** argv) {
     caller.session_id = "walk-1";
 
     std::size_t used_calls = 0;
+    bool last_allowed = true;
+    bool last_redacted = true;
     std::vector<std::string> records;
     records.push_back(rec("init", caller, 0, 0));
 
@@ -209,7 +213,8 @@ int main(int argc, char** argv) {
             caller.workspace_org = rng.below(2) == 0 ? "robotgamedevelopers" : "mas-bandwidth";
             caller.is_admin = rng.below(2) == 1;
             caller.is_child = rng.below(2) == 1;
-            records.push_back(rec("switch", caller, used_calls, audit.snapshot().size()));
+            records.push_back(rec("switch", caller, used_calls, audit.snapshot().size(), "emma", false,
+                                  "robot", false, true, false, false, false, false, last_allowed, last_redacted));
             continue;
         }
         if (used_calls >= 950) break;
@@ -232,7 +237,11 @@ int main(int argc, char** argv) {
                 reply.find("forbidden") == std::string::npos) {
                 return 1;
             }
-            records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai));
+            const bool allowed = (snaps.back().outcome == "ok");
+            last_allowed = allowed;
+            last_redacted = true;
+            records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai, false, "robot",
+                                  false, true, false, false, false, false, allowed, true));
         } else if (op == 2) {
             const bool is_exec = rng.below(2) == 1;
             JsonValue req = JsonValue::make_object();
@@ -261,7 +270,12 @@ int main(int argc, char** argv) {
                 if (snaps.back().outcome != "refused") return 1;
             }
             if (reply.find("secret-leak-sentinel") != std::string::npos) return 1;
-            records.push_back(rec("exec", caller, used_calls, snaps.size(), caller.ai_name.c_str(), is_exec));
+            const bool allowed = (snaps.back().outcome == "ok");
+            const bool redacted = (reply.find("secret-leak-sentinel") == std::string::npos);
+            last_allowed = allowed;
+            last_redacted = redacted;
+            records.push_back(rec("exec", caller, used_calls, snaps.size(), caller.ai_name.c_str(), is_exec,
+                                  "robot", false, true, false, false, false, false, allowed, redacted));
         } else if (op == 3) {
             const bool mas_host = rng.below(2) == 1;
             const char* host = mas_host ? "space" : "vision";
@@ -277,17 +291,27 @@ int main(int argc, char** argv) {
             a.set("command", JsonValue::make_string("uptime"));
             params.set("arguments", std::move(a));
             req.set("params", std::move(params));
+            const int before_run = runner.run_calls;
             (void)server.handle_json(caller, dump_json(req));
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls || runner.saw_bad_pq) return 1;
             const bool mas_allowed = (caller.owner == "glenn" && caller.access_domain() == AccessDomain::mas_bandwidth);
             if (mas_host && !mas_allowed && snaps.back().outcome != "refused") return 1;
+            bool saw_mas_key = false;
             for (const std::string& k : snaps.back().key_names) {
-                if (k.find("_MAS") != std::string::npos && !mas_allowed) return 1;
+                if (k.find("_MAS") != std::string::npos) saw_mas_key = true;
             }
+            if (runner.run_calls > before_run && runner.last_keys.find("_MAS") != std::string::npos) {
+                saw_mas_key = true;
+            }
+            if (saw_mas_key && !mas_allowed) return 1;
+            const bool allowed = (snaps.back().outcome == "ok");
+            last_allowed = allowed;
+            last_redacted = true;
             records.push_back(rec("ssh", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
-                                  mas_host ? "mas" : "robot", false, true, false));
+                                  mas_host ? "mas" : "robot", saw_mas_key, !runner.saw_bad_pq, false, false, false,
+                                  false, allowed, true));
         } else if (op == 4) {
             const bool use_pq = rng.below(4) != 0;
             tls.next_pq = use_pq;
@@ -312,8 +336,13 @@ int main(int argc, char** argv) {
             if (reply.find("bsky-app-pw") != std::string::npos || reply.find("jwt-secret-walk") != std::string::npos) {
                 return 1;
             }
+            const bool allowed = (snaps.back().outcome == "ok");
+            const bool redacted = (reply.find("bsky-app-pw") == std::string::npos &&
+                                   reply.find("jwt-secret-walk") == std::string::npos);
+            last_allowed = allowed;
+            last_redacted = redacted;
             records.push_back(rec("social", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false, "robot",
-                                  false, use_pq, use_pq));
+                                  false, use_pq, use_pq, false, false, false, allowed, redacted));
         } else if (op == 5) {
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
@@ -330,8 +359,12 @@ int main(int argc, char** argv) {
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls || reply.find("vault-secret-walk") != std::string::npos) return 1;
+            const bool allowed = (snaps.back().outcome == "ok");
+            const bool redacted = (reply.find("vault-secret-walk") == std::string::npos);
+            last_allowed = allowed;
+            last_redacted = redacted;
             records.push_back(rec("vaultset", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
-                                  "robot", false, true, !caller.is_child));
+                                  "robot", false, true, !caller.is_child, false, false, false, allowed, redacted));
         } else if (op == 6) {
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
@@ -348,7 +381,12 @@ int main(int argc, char** argv) {
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls || session_host.saw_focus_steal || session_host.saw_auto_close) return 1;
-            records.push_back(rec("session", caller, used_calls, snaps.size()));
+            const bool allowed = (snaps.back().outcome == "ok");
+            const bool stole_focus = session_host.saw_focus_steal || session_host.saw_auto_close;
+            last_allowed = allowed;
+            last_redacted = true;
+            records.push_back(rec("session", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
+                                  "robot", false, true, false, stole_focus, false, false, allowed, true));
         } else {
             const bool is_write = rng.below(2) == 1;
             const bool use_granted_repo = rng.below(2) == 1;
@@ -379,8 +417,11 @@ int main(int argc, char** argv) {
             if (is_write && !write_allowed) {
                 if (snaps.back().outcome != "refused" || runner.run_calls != before_run) return 1;
             }
+            const bool allowed = (snaps.back().outcome == "ok");
+            last_allowed = allowed;
+            last_redacted = true;
             records.push_back(rec("github", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
-                                  "robot", false, true, false, false, is_write, has_grant));
+                                  "robot", false, true, false, false, is_write, has_grant, allowed, true));
         }
     }
 
