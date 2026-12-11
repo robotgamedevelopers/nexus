@@ -866,7 +866,6 @@ bool KeyBindingTable::override_binding(std::string_view action_id, KeyCode key, 
     target->primary_mod = primary_mod;
     target->shift = shift;
     return true;
-    return false;
 }
 
 bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {

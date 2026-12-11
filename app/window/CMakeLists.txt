@@ -32,6 +32,9 @@ if(NOT TARGET nexus_app_sync)
 endif()
 
 set(APP_WINDOW_BINDINGS_STAR "${CMAKE_CURRENT_SOURCE_DIR}/../../game/views/bindings.star")
+if(NOT EXISTS "${APP_WINDOW_BINDINGS_STAR}")
+    message(FATAL_ERROR "nexus_app_window requires ${APP_WINDOW_BINDINGS_STAR} (ensure game/views is checked out)")
+endif()
 set(APP_WINDOW_BINDINGS_HDR "${CMAKE_CURRENT_BINARY_DIR}/generated_bindings_fallback.h")
 add_custom_command(
     OUTPUT "${APP_WINDOW_BINDINGS_HDR}"
@@ -43,6 +46,7 @@ add_custom_command(
     COMMENT "Generating generated_bindings_fallback.h from game/views/bindings.star"
     VERBATIM
 )
+add_custom_target(app_window_generated_bindings DEPENDS "${APP_WINDOW_BINDINGS_HDR}")
 
 add_library(nexus_app_window STATIC
     "${APP_WINDOW_BINDINGS_HDR}"
@@ -62,6 +66,7 @@ add_library(nexus_app_window STATIC
     window_shell.h
     window_shell.cpp
 )
+add_dependencies(nexus_app_window app_window_generated_bindings)
 target_include_directories(nexus_app_window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 # app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
 target_include_directories(nexus_app_window PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
