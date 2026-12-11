@@ -44,8 +44,9 @@ GrantCheck ==
     LET lookedUp == IF Mode = "spoof" THEN payloadActor ELSE transport
         mismatch == payloadActor # "" /\ payloadActor # transport
         accepted == IF Mode = "spoof" THEN lookedUp \in granted
-                    ELSE ~mismatch /\ lookedUp \in granted
-    IN /\ spoofAccepted' = spoofAccepted \/ (payloadActor # transport /\ accepted /\ transport \notin granted)
+                    ELSE (~mismatch) /\ (lookedUp \in granted)
+        hit == (payloadActor # transport) /\ accepted /\ (transport \notin granted)
+    IN /\ spoofAccepted' = IF hit THEN TRUE ELSE spoofAccepted
        /\ UNCHANGED <<transport, payloadActor, callerIsAdmin, granted, selfGrantWritten, tick>>
 
 SelfGrant ==
