@@ -32,6 +32,9 @@ public:
     }
 
     nexus::app::sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
+        if (size > 0 && data == nullptr) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, "null send buffer");
+        }
         std::lock_guard<std::mutex> lock(mu_);
         core::link::ChannelId id = 0;
         core::link::Status os = ensure_channel_locked(channel, id);
@@ -48,8 +51,11 @@ public:
 
     nexus::app::sync::Status receive(const std::string& channel, void* data, std::size_t capacity,
                                      std::size_t& out_got) override {
-        std::lock_guard<std::mutex> lock(mu_);
         out_got = 0;
+        if (capacity > 0 && data == nullptr) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, "null receive buffer");
+        }
+        std::lock_guard<std::mutex> lock(mu_);
         (void)session_.tick();
         discover_channels_locked();
         auto it = by_name_.find(channel);
