@@ -14,7 +14,7 @@ ASSUME Len(Trace) >= 1
 modelVars == <<runsAs, owner, acl, driverAs, busy, signin, step, held, live, store, file, seeded, holders, spent>>
 
 \* A switch or back the code refused: one the model does not take either, nothing changed.
-Refused == ~ENABLED (Q!Switch \/ Q!Back) /\ UNCHANGED modelVars
+Refused == ~ENABLED (Q!Switch \/ Q!Back \/ Q!BackFinish) /\ UNCHANGED modelVars
 
 Step(r) ==
     CASE r.op = "start_turn"   -> Q!StartTurn
@@ -25,6 +25,7 @@ Step(r) ==
       [] r.op = "refused"      -> Refused
       [] r.op = "switch"       -> Q!Switch
       [] r.op = "back"         -> Q!Back
+      [] r.op = "back_finish"  -> Q!BackFinish
       [] r.op = "hold"         -> Q!Hold
       [] r.op = "acl"          -> Q!GrantAcl
       [] r.op = "chown"        -> Q!Chown
@@ -33,6 +34,7 @@ Step(r) ==
       [] r.op = "back_acl"     -> Q!BackAcl
       [] r.op = "back_apply"   -> Q!BackApply
       [] r.op = "release"      -> Q!Release
+      [] r.op = "expire"       -> Q!Expire
       [] r.op = "launch"       -> Q!Launch
       [] r.op = "join"         -> Q!Join
       [] r.op = "use"          -> Q!Use
@@ -67,7 +69,8 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == Q!TypeOK
 PersonKeeps == Q!PersonKeeps
 TurnCanWrite == Q!TurnCanWrite
-NoDriverDuringWalk == Q!NoDriverDuringWalk
+NoDriverDuringWalk ==
+    [][(owner' # owner \/ acl' # acl \/ runsAs' # runsAs) => (held /\ driverAs = "none")]_traceVars
 NeverSpent == Q!NeverSpent
 LiveKept == Q!LiveKept
 =============================================================================

@@ -6,7 +6,9 @@
 //     in the moment between the listing and the open (the swap that makes a by-path chown root's);
 //   - a file with two names, a pipe, and an object of an owner the order does not name are left as they are, named;
 //   - a folder whose own path holds a link is refused;
-//   - take takes every ACL off again.
+//   - give keeps only the person's allow entry and reports the ACL it found; take takes every ACL off again, or puts
+//     back the one reported, strips others' write and the set-id bits, takes the AI user's files with more names and
+//     removes the AI user's links (never what they point to).
 
 #include <fcntl.h>
 #include <membership.h>
@@ -57,6 +59,18 @@ bool hasAce(const std::string& path, uid_t uid) {
         if (q != nullptr && ::uuid_compare(*static_cast<uuid_t*>(q), uu) == 0) found = true;
         if (q != nullptr) ::acl_free(q);
     }
+    ::acl_free(acl);
+    return found;
+}
+
+// Whether the object carries an allow entry for the group everyone.
+bool hasEveryone(const std::string& path) {
+    acl_t acl = ::acl_get_link_np(path.c_str(), ACL_TYPE_EXTENDED);
+    if (acl == nullptr) return false;
+    ssize_t n = 0;
+    char* t = ::acl_to_text(acl, &n);
+    const bool found = t != nullptr && std::string(t, static_cast<std::size_t>(n)).find(":everyone:") != std::string::npos;
+    if (t != nullptr) ::acl_free(t);
     ::acl_free(acl);
     return found;
 }
@@ -158,6 +172,35 @@ int main() {
     TreeResult back;
     CHECK(walkTree(root, take, &back));
     CHECK(!hasAce(root, me) && !hasAce(root + "/a", me) && !hasAce(root + "/a/file", me));
+
+    // 5. Give keeps only the person's allow entry, and reports the ACL it found; take puts that back, strips others'
+    //    write and the set-id bits (mode & 0750), takes the AI user's files with more names, and removes its links.
+    const std::string t2 = base + "/t2";
+    ::mkdir(t2.c_str(), 0755);
+    write(t2 + "/shared", 0644);
+    write(t2 + "/wide", 0664);
+    write(base + "/elsewhere", 0644);
+    CHECK(std::system(("/bin/chmod +a 'group:everyone allow read' '" + t2 + "/shared'").c_str()) == 0);
+    CHECK(hasEveryone(t2 + "/shared"));
+    TreeResult g2;
+    CHECK(walkTree(t2, give, &g2));
+    CHECK(!hasEveryone(t2 + "/shared") && hasAce(t2 + "/shared", me));
+    CHECK(g2.snapshot.size() == 1 && g2.snapshot[0].first == "shared");
+    ::chmod((t2 + "/wide").c_str(), 02777);
+    ::symlink((base + "/elsewhere").c_str(), (t2 + "/its-link").c_str());
+    ::link((base + "/elsewhere").c_str(), (t2 + "/two").c_str());
+    TreeOrder take2 = take;
+    take2.userUid = me;
+    take2.restore = g2.snapshot;
+    TreeResult t2r;
+    CHECK(walkTree(t2, take2, &t2r));
+    CHECK(hasEveryone(t2 + "/shared") && !hasAce(t2 + "/shared", me));
+    CHECK(modeOf(t2 + "/wide") == 0750);
+    CHECK(t2r.removedLinks.size() == 1 && t2r.removedLinks[0].first == "its-link" &&
+          t2r.removedLinks[0].second == base + "/elsewhere");
+    struct stat ls {};
+    CHECK(::lstat((t2 + "/its-link").c_str(), &ls) != 0 && modeOf(base + "/elsewhere") == 0640);   // taken via "two"
+    CHECK(!skippedHas(t2r, "two"));
 
     const std::string rm = "/bin/rm -rf '" + base + "'";
     if (std::system(rm.c_str()) != 0) std::fprintf(stderr, "ai_tree_test: could not remove %s\n", base.c_str());

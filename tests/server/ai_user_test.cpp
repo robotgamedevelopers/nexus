@@ -402,9 +402,18 @@ void testBack() {
     CHECK(p.stages.size() == 7 && p.stages[0].kind == K::Hold);
     CHECK(p.stages[1].kind == K::EndUser &&
           (p.stages[1].argv == std::vector<std::string>{"/usr/bin/sudo", "-n", "/usr/bin/pkill", "-KILL", "-u", "stella"}));
-    CHECK(p.stages[2].argv == tree("take", "stella", "/Volumes/ai/stella", "staff"));
-    CHECK(p.stages[4].argv == tree("unread", "stella", "/Volumes/ai/old-stella"));
-    CHECK(p.stages[5].kind == K::Apply && p.stages[6].kind == K::Release);
+    // ais.json before the walks: a back stopped half way leaves the AI running as the person (TurnCanWrite).
+    CHECK(p.stages[2].kind == K::Apply);
+    CHECK(p.stages[3].argv == tree("take", "stella", "/Volumes/ai/stella", "staff"));
+    CHECK(p.stages[5].argv == tree("unread", "stella", "/Volumes/ai/old-stella"));
+    CHECK(p.stages[6].kind == K::Release);
+    // --finish: a back stopped half way, the AI already the person's in ais.json, its folders taken from the user.
+    const SwitchPlan fin = planBack(registry(), "stella", "p", "staff", kHome, "studio", {}, look(), true, "stella");
+    CHECK(fin.refusals.empty() && fin.user == "stella" && fin.stages.size() == 7 &&
+          fin.stages[3].argv == tree("take", "stella", "/Volumes/ai/stella", "staff"));
+    CHECK(has(planBack(r, "stella", "p", "staff", kHome, "studio", {}, look(), true, "johnny").refusals, "not johnny"));
+    CHECK(has(planBack(registry(), "stella", "p", "staff", kHome, "studio", {}, look(), true, "p").refusals,
+              "not an AI's Unix user"));
     CHECK(has(planBack(r, "stella", "p", "staff", kHome, "studio", {}, look(), false).refusals, "macOS only"));
     CHECK(has(planBack(registry(), "stella", "p", "staff", kHome, "studio", {}, look(), true).refusals, "already"));
     Busy b;

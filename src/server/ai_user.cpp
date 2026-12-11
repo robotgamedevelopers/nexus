@@ -588,7 +588,7 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
 
 SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, const std::string& person,
                     const std::string& personGroup, const std::string& home, const std::string& machine,
-                    const Busy& busy, const SwitchLook& look, bool macos) {
+                    const Busy& busy, const SwitchLook& look, bool macos, const std::string& finishUser) {
     SwitchPlan p;
     p.ai = ai;
     p.person = person;
@@ -599,11 +599,20 @@ SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, con
         p.refusals.push_back("ais.json has no AI named " + ai);
         return p;
     }
-    if (a->unixUser.empty()) {
-        p.refusals.push_back(ai + " runs as " + person + " already: nothing to do");
+    if (a->unixUser.empty() && finishUser.empty()) {
+        p.refusals.push_back(ai + " runs as " + person + " already: nothing to do (a back that stopped half way is "
+                             "finished with `nexus-server ai-user back " + ai + " --finish <user>`)");
         return p;
     }
-    p.user = a->unixUser;
+    if (!a->unixUser.empty() && !finishUser.empty() && finishUser != a->unixUser) {
+        p.refusals.push_back(ai + " runs as " + a->unixUser + ", not " + finishUser);
+        return p;
+    }
+    p.user = a->unixUser.empty() ? finishUser : a->unixUser;
+    if (!accounts::isUnixUser(p.user) || p.user == person) {
+        p.refusals.push_back("\"" + p.user + "\" is not an AI's Unix user name");
+        return p;
+    }
     if (!macos) {
         p.refusals.push_back("the switch-over is built for macOS only so far (its folder walk sets macOS ACLs by "
                              "descriptor: docs/ai-users.md)");
@@ -637,12 +646,14 @@ SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, con
         p.commands.push_back(treeArgv(look.program, TreeOp::Unread, p.user, person, personGroup, d));
         p.steps.push_back("take back " + p.user + "'s reading of the old home " + d);
     }
-    p.steps.push_back("take \"unix_user\" out of " + ai + "'s entry in ais.json and apply it");
+    // ais.json first, before the folders: a back the hold's lapse stops half way leaves an AI that runs as the
+    // person, who has the ACL on what is not taken yet and owns what is (TurnCanWrite); --finish completes it.
+    p.steps.insert(p.steps.begin() + 2, "take \"unix_user\" out of " + ai + "'s entry in ais.json and apply it");
     p.steps.push_back("let " + ai + " go: its next turn starts as " + person);
     p.stages.push_back({SwitchPlan::Stage::Kind::Hold, {}});
     p.stages.push_back({SwitchPlan::Stage::Kind::EndUser, end});
-    for (const auto& c : p.commands) p.stages.push_back({SwitchPlan::Stage::Kind::Run, c});
     p.stages.push_back({SwitchPlan::Stage::Kind::Apply, {}});
+    for (const auto& c : p.commands) p.stages.push_back({SwitchPlan::Stage::Kind::Run, c});
     p.stages.push_back({SwitchPlan::Stage::Kind::Release, {}});
     return p;
 }

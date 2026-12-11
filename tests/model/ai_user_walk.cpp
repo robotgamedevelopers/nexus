@@ -8,7 +8,8 @@
 // sign-in waiting), and each accepted plan's stages run one by one in the code's order: Hold holds the AI and ends its
 // idle driver (refused, nothing changed, when a turn began meanwhile, as Drivers::holdAI is), each Run command is read
 // for its walk (ai-tree give: the person's ACL, then the owner; take: the owner, then the ACLs off), Apply sets
-// ais.json, Release lets the AI go; no driver starts while it is held. The login is seedDecision at a launch and takeAway at the last
+// ais.json, Release lets the AI go; no driver starts while it is held. The hold may run out at any step (expire); a
+// walk or ais.json's write after that stops the command, as its renew is refused. The login is seedDecision at a launch and takeAway at the last
 // launch's leave, over tokens the walk's provider hands out.
 //
 // The faults, for the tests that show the check can fail:
@@ -165,6 +166,17 @@ struct Walk {
             advance();   // the user's processes ended, the reads, the memory's copy: no step of the model's
             return stageStep();
         }
+        // A walk or ais.json's write renews the hold first (the command's renew, Drivers::renewAI): gone (it ran
+        // out), the command stops there, nothing more done.
+        if (!held && (s.kind == K::Apply || (s.kind == K::Run && (walkOf(s) == "give" || walkOf(s) == "take")))) {
+            const std::string name = s.kind == K::Apply ? (backing ? "back_apply" : "apply")
+                                   : walkOf(s) == "give" ? (fault == Fault::ChownFirst ? "chown" : "acl")
+                                                         : "back_chown";
+            stages.clear();
+            step = "idle";
+            record(name);
+            return true;
+        }
         if (s.kind == K::Run) {
             // One walk, object by object, is the model's two steps over the folder, in the walk's order.
             const bool give = walkOf(s) == "give";
@@ -254,6 +266,11 @@ struct Walk {
                     }
                     break;
                 case 3:
+                    if (held && rnd() % 4 == 0) {   // the hold's lease runs out (Drivers::serve lets the AI go)
+                        held = false;
+                        record("expire");
+                        return;
+                    }
                     signin = !signin;
                     record(signin ? "signin_begin" : "signin_end");
                     return;

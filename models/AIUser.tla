@@ -9,9 +9,12 @@
 \* switch or back is refused while a sign-in waits or the AI is at work. Both begin by holding the AI in the server
 \* (held: its idle driver retired with its whole tree, no driver started while held; refused, nothing changed, if a
 \* turn began meanwhile); then the folders are walked (a switch: the person's ACL, then the owner; back: every process
-\* of the user ended, then the owner, then the ACL off); then ais.json; then the AI is let go. The rules: the person
-\* never loses the AI's folders (PersonKeeps), a turn can always write the AI's folders (TurnCanWrite), and nothing of
-\* the AI runs while root walks its folders (NoDriverDuringWalk: a driver could swap a name for a link under the walk).
+\* of the user ended, ais.json first, then the owner, then the ACL off, so that a back stopped half way leaves an AI that
+\* runs as the person, who can write every folder; `back --finish` completes it); then the AI is let go. The hold is a lease: it
+\* may run out at any moment (Expire: the command hung, or was slow), and each walk step and ais.json's write renew it
+\* first, stopping the command (nothing more done) when it is gone. The rules: the person never loses the AI's folders
+\* (PersonKeeps), a turn can always write the AI's folders (TurnCanWrite), and nothing of the AI runs when root walks
+\* its folders or ais.json changes (NoDriverDuringWalk: a driver could swap a name for a link under the walk).
 \*
 \* The login a launch hands over (spawnAsUser, launchMain). The provider accepts one token, live; a harness that renews
 \* it makes live the next one, and a token used after that is spent (the account's login ended under it: the rule
@@ -25,7 +28,8 @@
 \*
 \* Fault, for the reversed witnesses: "chown_first" (the owner before the ACL), "no_busy_check" (a switch or back
 \* while a turn runs), "always_take" (the server's copy always written over the file), "no_hold" (the walk begun with
-\* the AI neither held nor its driver ended).
+\* the AI neither held nor its driver ended), "no_renew" (a walk step taken without renewing the hold, which may have
+\* run out mid-walk).
 EXTENDS Naturals, TLC
 
 CONSTANTS Fault, MaxToken
@@ -85,6 +89,13 @@ Back ==
     /\ step' = "back_hold"
     /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, held, loginVars>>
 
+\* `back --finish <user>`: a back the hold's lapse stopped after ais.json (the AI runs as the person, its folders not all
+\* taken back yet) is run again to its end.
+BackFinish ==
+    /\ step = "idle" /\ runsAs = "person" /\ (owner = "user" \/ acl) /\ Quiet
+    /\ step' = "back_hold"
+    /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, held, loginVars>>
+
 \* The hold (Drivers::holdAI, then the command waits for `left` to be empty; back also ends the user's processes):
 \* refused while a turn runs (it began after the plan), and then nothing changed; else the AI held and its idle driver
 \* ended. The faulty hold holds nothing and ends nothing.
@@ -94,35 +105,58 @@ Hold ==
        THEN step' = "idle" /\ UNCHANGED <<driverAs, held>>
        ELSE /\ held' = (Fault # "no_hold")
             /\ driverAs' = IF Fault = "no_hold" THEN driverAs ELSE "none"
-            /\ step' = IF step = "back_hold" THEN "back_chown"
+            /\ step' = IF step = "back_hold" THEN "back_apply"
                        ELSE IF Fault = "chown_first" THEN "chown" ELSE "acl"
     /\ UNCHANGED <<runsAs, owner, acl, busy, signin, loginVars>>
 
+\* A walk step, or ais.json's write, renews the hold first (ai-user renew): gone, the command stops there.
+Renewed == held \/ Fault \in {"no_hold", "no_renew"}
+Stop == step' = "idle" /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, held, loginVars>>
+
 GrantAcl ==
-    /\ step = "acl" /\ acl' = TRUE
-    /\ step' = IF Fault = "chown_first" THEN "apply" ELSE "chown"
-    /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, held, loginVars>>
+    /\ step = "acl"
+    /\ IF Renewed
+       THEN /\ acl' = TRUE
+            /\ step' = IF Fault = "chown_first" THEN "apply" ELSE "chown"
+            /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, held, loginVars>>
+       ELSE Stop
 
 Chown ==
-    /\ step = "chown" /\ owner' = "user"
-    /\ step' = IF Fault = "chown_first" THEN "acl" ELSE "apply"
-    /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, held, loginVars>>
+    /\ step = "chown"
+    /\ IF Renewed
+       THEN /\ owner' = "user"
+            /\ step' = IF Fault = "chown_first" THEN "acl" ELSE "apply"
+            /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, held, loginVars>>
+       ELSE Stop
 
 Apply ==
-    /\ step = "apply" /\ runsAs' = "user" /\ step' = "release"
-    /\ UNCHANGED <<owner, acl, driverAs, busy, signin, held, loginVars>>
+    /\ step = "apply"
+    /\ IF Renewed
+       THEN runsAs' = "user" /\ step' = "release" /\ UNCHANGED <<owner, acl, driverAs, busy, signin, held, loginVars>>
+       ELSE Stop
 
 BackChown ==
-    /\ step = "back_chown" /\ owner' = "person" /\ step' = "back_acl"
-    /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, held, loginVars>>
+    /\ step = "back_chown"
+    /\ IF Renewed
+       THEN owner' = "person" /\ step' = "back_acl" /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, held, loginVars>>
+       ELSE Stop
 
 BackAcl ==
-    /\ step = "back_acl" /\ acl' = FALSE /\ step' = "back_apply"
-    /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, held, loginVars>>
+    /\ step = "back_acl"
+    /\ IF Renewed
+       THEN acl' = FALSE /\ step' = "release" /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, held, loginVars>>
+       ELSE Stop
 
 BackApply ==
-    /\ step = "back_apply" /\ runsAs' = "person" /\ step' = "release"
-    /\ UNCHANGED <<owner, acl, driverAs, busy, signin, held, loginVars>>
+    /\ step = "back_apply"
+    /\ IF Renewed
+       THEN runsAs' = "person" /\ step' = "back_chown" /\ UNCHANGED <<owner, acl, driverAs, busy, signin, held, loginVars>>
+       ELSE Stop
+
+\* The hold's lease runs out unrenewed (Drivers::serve lets the AI go): at any moment, the walk's included.
+Expire ==
+    /\ held /\ held' = FALSE
+    /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, step, loginVars>>
 
 \* Let go (Drivers::releaseAI): its next turn starts a driver as it runs now.
 Release ==
@@ -178,7 +212,7 @@ SignIn ==
 
 Next ==
     \/ StartTurn \/ EndTurn \/ DriverExit \/ SignInBegin \/ SignInEnd
-    \/ Switch \/ Back \/ Hold \/ GrantAcl \/ Chown \/ Apply \/ BackChown \/ BackAcl \/ BackApply \/ Release
+    \/ Switch \/ Back \/ BackFinish \/ Hold \/ GrantAcl \/ Chown \/ Apply \/ BackChown \/ BackAcl \/ BackApply \/ Release \/ Expire
     \/ Launch \/ Join \/ Use \/ Renew \/ SendBack \/ Leave \/ Crash \/ SignIn
 
 Spec == Init /\ [][Next]_vars
@@ -197,8 +231,10 @@ NeverSpent == ~spent
 \* The live token is always somewhere nexus can hand it over from.
 LiveKept == live = store \/ live = file
 
-\* Nothing of the AI runs while its folders are walked.
-NoDriverDuringWalk == step \in {"acl", "chown", "back_chown", "back_acl"} => driverAs = "none"
+\* Nothing of the AI runs, and it is held, whenever root changes its folders or ais.json changes whom it runs as: with
+\* the hold's expiry modelled, an action property (a lapse may leave the command at a walk step, which then stops).
+NoDriverDuringWalk ==
+    [][(owner' # owner \/ acl' # acl \/ runsAs' # runsAs) => (held /\ driverAs = "none")]_vars
 
 \* A switch or back begins only with no turn running and no sign-in waiting.
 SwitchOnlyQuiet == [][(step = "idle" /\ step' # "idle") => (~busy /\ ~signin)]_vars

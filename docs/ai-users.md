@@ -124,7 +124,7 @@ program's folder, so the AI users can read the AI roster and the policy.
 
     nexus-server ai-user plan <ai> <user> [--memory DIR]    # print what switch would do, change nothing
     nexus-server ai-user switch <ai> <user> [--memory DIR]
-    nexus-server ai-user back <ai> [--plan]
+    nexus-server ai-user back <ai> [--plan] [--finish <user>]
     nexus-server ai-user show [<ai>]
     nexus-server ai-user sudoers [<user>...]
     nexus-server ai-user publish [--force]
@@ -133,33 +133,53 @@ program's folder, so the AI users can read the AI roster and the policy.
 person, does not exist here, is not in `nexus-ai` (nor the person), or is another AI's; a provider of the AI's accounts
 cannot run as another user; a sign-in is waiting or the AI is at work (a turn open, a driver starting, work queued:
 asked of the running server); one of its folders is under the person's home (the memory folder by default is:
-`--memory DIR` copies it out, to a new absolute path outside the home); a folder is not a directory or its parents do
-not let the user through.
+`--memory DIR` copies it out, to a new absolute path outside the home); a folder (or `--memory`, or an old home) is,
+holds or sits inside a place that is not the AI's alone: another AI's folder on this machine, the runtime root, `/`, a
+volume's root (or `/Volumes`), `/opt`, `/usr`, `/Library`, `/Applications`, `/System`, `/private`, `/Users/Shared`,
+`/etc`, `/var`, `/tmp` and the like, or the person's home; a folder is not a directory or its parents do not let the
+user through.
+
+Every sudo the command runs is `sudo -n`, which never asks for a password: run `sudo -v` first. The command checks,
+and stops before anything if sudo would ask.
 
 Then, in this order (`models/AIUser.tla`):
 
-1. **Hold.** The running server holds the AI (`ai-user hold`): its idle drivers are retired, the end of each ends its
-   whole tree (`server/driver_jobs.h`), the command waits (up to 30 s) until nothing of the AI that nexus started is
-   left running (`ai-user left`), and no driver of the AI starts until the command lets it go (a start is refused,
-   saying why; a hold a crashed command left ends by itself after 10 minutes). Refused, with nothing changed, if a turn
-   began since the plan. Nothing of the AI runs while its folders are walked (`NoDriverDuringWalk`).
-2. **The walk**, per folder: `sudo -n <nexus> server ai-tree give <user> <person> <folder>` (`server/ai_tree.h`). Root
+1. **Hold.** The running server holds the AI (`ai-user hold`): each of its sessions is told the AI is out, as one
+   taken out of ais.json is, so its idle drivers are retired (the end of each ends its whole tree,
+   `server/driver_jobs.h`) and no driver of the AI starts, and none is counted as a failed start; the command waits (up
+   to 30 s) until nothing of the AI that nexus started is left running (`ai-user left`). Refused, with nothing changed,
+   if a turn began since the plan. The hold is a lease of 2 minutes: the command renews it (`ai-user renew`) before
+   each folder walk, every 30 s while one runs, and before ais.json is written; a renewal refused (the lease ran out:
+   the command hung, or the machine slept) stops the walk that runs and the command, and a hold no command renews ends
+   by itself. Nothing of the AI runs when root changes its folders or ais.json (`NoDriverDuringWalk`, with the lease's
+   expiry in the model).
+2. **The user's processes ended**, `sudo -n pkill -KILL -u <user>` again until `pgrep` finds none (up to 10 s). The
+   AI users have ssh logins of their own (their keys in their homes, the fleet's `ai-users-macos`), so a login could
+   still begin during the walk and rename what is in the folders; the walk is safe against that, as it changes
+   nothing by name and follows no link, and ending what runs keeps what the walk sees what the person meant.
+3. **The walk**, per folder: `sudo -n <nexus> server ai-tree give <user> <person> <folder>` (`server/ai_tree.h`). Root
    opens the folder from `/` down, one directory from the one above, never through a link (`O_NOFOLLOW`), and changes
-   each object through the descriptor it opened: the person's ACL first (full control, inherited), then the owner (the
-   user and its group), then nothing for others, so the person never loses the folder (`PersonKeeps`). A link, a pipe,
-   a device, a mount, a file with more than one name, and an object not the person's or the user's are left as they
-   are and named; nothing is ever changed by name, so a name swapped for a link in the middle of the walk changes
+   each object through the descriptor it opened: the person's ACL first (full control, inherited; every other allow
+   entry taken off, the ACL found kept for `back` in `~/.nexus/server/ai-users/<ai>/acl-snapshot`), then the owner
+   (the user and its group), then nothing for others, so the person never loses the folder (`PersonKeeps`). A link, a
+   pipe, a device, a mount, a file with more than one name, and an object not the person's or the user's are left as
+   they are and named; nothing is ever changed by name, so a name swapped for a link in the middle of the walk changes
    nothing outside the folder. Old homes the AI keeps reading get the user's read ACL (`ai-tree read`).
-3. ais.json gets `"unix_user"` and the server reloads its config; then the AI is let go, and its next turn starts as
+4. ais.json gets `"unix_user"` and the server reloads its config; then the AI is let go, and its next turn starts as
    the user.
 
-`back`: hold the AI, end every process of the user (`pkill -KILL -u <user>`, again until `pgrep` finds none, up to
-10 s: none can plant a link while the walk runs, and the walk follows none if one could), the walk back (`ai-tree
-take`: the owner the person's again, every ACL off; `ai-tree unread` for old homes), then ais.json, then let go.
+`back`: hold the AI, end every process of the user as above, then ais.json (the AI runs as the person from here), then
+the walk back (`ai-tree take`): the owner the person's again, its mode `& 0750` (no writing by others, no set-id bit),
+the ACL the snapshot kept put back (or none); the AI user's files with more than one name are taken too (giving to the
+person is the safe direction); the AI user's links are removed, each printed as the `ln -s` that makes it again
+(`unlinkat` on the directory held by descriptor removes the name and never reaches what it points to); `ai-tree
+unread` for old homes; then let go.
 
-A step that fails stops the command with nothing after it done and the AI let go; ais.json is changed last, so the AI
-still runs as before, and every step is safe to run again. The switch is built for macOS only so far (its ACLs are
-macOS's, set by descriptor); on Linux `switch` and `back` refuse, saying so.
+A step that fails stops the command with nothing after it done and the AI let go. A switch changes ais.json last, so
+the AI still runs as before and every step is safe to run again. A back that stops after ais.json leaves the AI running
+as the person, with the folders not yet taken back still the user's under the person's ACL, so its turns can write
+them (`TurnCanWrite`); `nexus-server ai-user back <ai> --finish <user>` takes the rest. The switch is built for macOS
+only so far (its ACLs are macOS's, set by descriptor); on Linux `switch` and `back` refuse, saying so.
 
 The commands that change owners run through the person's own sudo, once, at the switch: the person's admin rights at
 that step, never kept. `check-ais` gains a "runs as" column when any AI runs as a user of its own.
@@ -167,7 +187,8 @@ that step, never kept. `check-ais` gains a "runs as" column when any AI runs as 
 ## The users and the sudo rule
 
 Each AI user is a hidden user: uid from the fleet's fixed range, its own private group (gid = uid), in the shared group
-`nexus-ai` with the person, home 0700, no password (`*`), no login, no GUI, shell `/bin/zsh`. On the fleet the users
+`nexus-ai` with the person, home 0700, no password (`*`), no GUI, shell `/bin/zsh`; it logs in only by ssh with its
+own key (the fleet's play puts it and `authorized_keys` in its home), never with a password. On the fleet the users
 are made by the nova-tools play (`ai-users-macos`); a new setup makes them itself (below).
 
 `nexus-server ai-user sudoers <user>...` prints the sudo rule for the person running it:

@@ -1690,11 +1690,13 @@ foreach(fault keep-read memory)
 endforeach()
 # An AI run as its own Unix user (models/AIUser.tla, docs/ai-users.md): the switch-over never takes the AI's folders
 # from the person or from a turn that runs, and a launch never spends a login token; its reversed witnesses, the owner
-# changed before the person's ACL, the folders walked with the AI neither held nor its driver ended, a switch begun under a turn,
+# changed before the person's ACL, the folders walked with the AI neither held nor its driver ended, a walk step taken
+# without renewing a hold that ran out, a switch begun under a turn,
 # and a launch writing the server's copy over a renewal a cut launch left.
 tlc_test(tlc_ai_user_spec AIUser AIUser.cfg pass)
 tlc_test(tlc_ai_user_chown_first_rejected AIUser witnesses/WAIUserChownFirst.cfg invariant PROPERTY PersonKeeps)
-tlc_test(tlc_ai_user_no_hold_rejected AIUser witnesses/WAIUserNoHold.cfg invariant PROPERTY NoDriverDuringWalk)
+tlc_test(tlc_ai_user_no_hold_rejected AIUser witnesses/WAIUserNoHold.cfg action PROPERTY NoDriverDuringWalk)
+tlc_test(tlc_ai_user_no_renew_rejected AIUser witnesses/WAIUserNoRenew.cfg action PROPERTY NoDriverDuringWalk)
 tlc_test(tlc_ai_user_no_busy_check_rejected AIUser witnesses/WAIUserNoBusyCheck.cfg action PROPERTY SwitchOnlyQuiet)
 tlc_test(tlc_ai_user_always_take_rejected AIUser witnesses/WAIUserAlwaysTake.cfg invariant PROPERTY NeverSpent)
 # Bound to the code: ai_user_walk (planSwitch and planBack, their stages in order, seedDecision, takeAway), each a

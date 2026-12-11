@@ -220,10 +220,12 @@ struct SwitchPlan {
 SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, const std::string& user,
                       const std::string& person, const std::string& home, const std::string& machine,
                       const std::string& memoryTo, const Busy& busy, const SwitchLook& look, bool macos);
-// Back to the person: the AI's folders the person's again, the ACLs taken off, "unix_user" out of ais.json.
+// Back to the person: "unix_user" out of ais.json, then the AI's folders the person's again, the ACLs taken off (or put
+// back as they were before the switch). finishUser: finish a back that stopped half way (the AI runs as the person
+// already; its folders are taken back from finishUser).
 SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, const std::string& person,
                     const std::string& personGroup, const std::string& home, const std::string& machine,
-                    const Busy& busy, const SwitchLook& look, bool macos);
+                    const Busy& busy, const SwitchLook& look, bool macos, const std::string& finishUser = {});
 
 // The AI's folders on this machine: its instance directories here, its memory directory (when on), its cairns.
 std::vector<std::string> aiFolders(const accounts::Registry& registry, const std::string& ai, const std::string& home,

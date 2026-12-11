@@ -492,24 +492,28 @@ AI's user) and may carry the person's ACL; the AI runs as `runsAs` (ais.json's `
 runs as the user it was started as (`driverAs`) until it ends, and a turn runs in it. A switch begins only with no turn
 open and no sign-in waiting, then holds the AI (`held`: its idle driver ended, no driver started while held; refused,
 nothing changed, if a turn began meanwhile), grants the person's ACL, changes the owner, writes ais.json and lets the
-AI go; back holds the AI, takes the folders back, then writes ais.json and lets it go. The login a launch hands over (`src/server/ai_launch.cpp`, `seedDecision`, `takeAway`): the provider's one live
+AI go; back holds the AI, writes ais.json, takes the folders back and lets it go; `BackFinish` completes a back that
+stopped after ais.json. The hold is a lease that may run out at any moment (`Expire`); each walk step and ais.json's
+write renews it first and stops the command when it is gone. The login a launch hands over (`src/server/ai_launch.cpp`, `seedDecision`, `takeAway`): the provider's one live
 token, the server's copy, the copy in the user's harness home, the stamp it was seeded with, the launches holding it;
 a harness renews (the next token is live, the old one dead), a renewal is sent back and taken, the last launch to leave
 takes the file away when the server holds it, a crash leaves it, a sign-in makes a new token in the store.
 
 Invariants: `PersonKeeps` (the person never loses the AI's folders: they are the person's or carry the person's ACL),
-`TurnCanWrite` (a running turn can write the AI's folders), `NoDriverDuringWalk` (nothing of the AI runs while its
-folders are walked: a driver could swap a name for a link under root's walk), `NeverSpent` (no token is used after the provider moved
-past it), `LiveKept` (the live token is always in the store or the file), `TypeOK`. Action property: `SwitchOnlyQuiet`
-(a switch or back begins only with no turn open and no sign-in waiting).
+`TurnCanWrite` (a running turn can write the AI's folders, a lapse mid-back included), `NeverSpent` (no token is used after the provider moved
+past it), `LiveKept` (the live token is always in the store or the file), `TypeOK`. Action properties: `SwitchOnlyQuiet`
+(a switch or back begins only with no turn open and no sign-in waiting), `NoDriverDuringWalk` (nothing of the AI runs,
+and it is held, whenever root changes its folders or ais.json changes whom it runs as: a driver could swap a name for a
+link under root's walk; an action property, since a lapse may leave the command at a walk step, which then stops).
 
-Instance: `AIUser.cfg`, tokens to 4 (2,904 states, 2 s). Reversed witnesses: `WAIUserChownFirst` (the owner before the
+Instance: `AIUser.cfg`, tokens to 4 (7,568 distinct states, about 2 s). Reversed witnesses: `WAIUserChownFirst` (the owner before the
 ACL: `PersonKeeps`), `WAIUserNoHold` (the walk begun with the AI neither held nor its driver ended:
+`NoDriverDuringWalk`), `WAIUserNoRenew` (a walk step taken without renewing a hold that ran out mid-walk:
 `NoDriverDuringWalk`),
 `WAIUserNoBusyCheck` (a switch while a turn runs: `SwitchOnlyQuiet`), `WAIUserAlwaysTake` (the server's copy always
 written over a renewal left by a cut launch: `NeverSpent`). Trace binding: `AIUserTrace.tla` checks that
 `tests/model/ai_user_walk.cpp` (seeds 1 to 3, 400 steps), which runs the code's plans stage by stage (each command read
-for its walk, a refused hold included) and the code's seed and take-away decisions, is a behaviour of the spec, and rejects the walk with
+for its walk, a refused hold and a lapsed one included) and the code's seed and take-away decisions, is a behaviour of the spec, and rejects the walk with
 each switch's commands reversed (`chown_first`) and with every launch taking the server's copy (`always_take`).
 
 Not modelled: the launcher's process handling (the driver's tree ended when sudo goes, the signals relayed), which the

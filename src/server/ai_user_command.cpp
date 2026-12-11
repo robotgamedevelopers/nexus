@@ -41,7 +41,8 @@ int usage() {
     std::fprintf(stderr,
         "usage: nexus-server ai-user plan <ai> <user> [--memory <dir>]   (a dry run: what switch would do)\n"
         "       nexus-server ai-user switch <ai> <user> [--memory <dir>] (run <ai>'s harness as the Unix user <user>)\n"
-        "       nexus-server ai-user back <ai> [--plan]                  (run it as you again)\n"
+        "       nexus-server ai-user back <ai> [--plan] [--finish <user>] (run it as you again; --finish: a back that\n"
+        "                                                                stopped half way)\n"
         "       nexus-server ai-user show [<ai>]                         (the user each AI runs as)\n"
         "       nexus-server ai-user sudoers [<user>...]                 (the sudo rule to install, as text)\n"
         "       nexus-server ai-user publish [--force]                   (this build, where the AI users run it from)\n"
@@ -314,7 +315,7 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
     }
     const bool back = verb == "back";
     if ((verb != "plan" && verb != "switch" && !back) || args.size() < 2) return usage();
-    std::string user, memoryTo;
+    std::string user, memoryTo, finishUser;
     bool dry = verb == "plan";
     std::size_t i = 2;
     if (!back) {
@@ -325,6 +326,7 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
     for (; i < args.size(); ++i) {
         if (!back && args[i] == "--memory" && i + 1 < args.size()) memoryTo = args[++i];
         else if (back && args[i] == "--plan") dry = true;
+        else if (back && args[i] == "--finish" && i + 1 < args.size()) finishUser = args[++i];
         else return usage();
     }
     std::string pendingWhy;
@@ -340,7 +342,8 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
     aiuser::SwitchLook look = realLook();
     look.program = aiuser::thisProgram();
     const aiuser::SwitchPlan plan = back
-        ? aiuser::planBack(registry, args[1], person, aiuser::personGroup(), p.home, machine, busy, look, kMacos)
+        ? aiuser::planBack(registry, args[1], person, aiuser::personGroup(), p.home, machine, busy, look, kMacos,
+                           finishUser)
         : aiuser::planSwitch(registry, args[1], user, person, p.home, machine, memoryTo, busy, look, kMacos);
     for (const std::string& r : plan.refusals) std::fprintf(stderr, "nexus-server: ai-user: refused: %s\n", r.c_str());
     if (!plan.refusals.empty()) return 1;
@@ -373,9 +376,18 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
         release();
         return fail(why);
     };
-    const std::string unchanged = "ais.json is not changed, so " + args[1] + " still runs as " +
-                                  (back ? plan.user : person) + "; the steps are safe to run again: run this again "
-                                  "once the cause is fixed";
+    // What a stop leaves: before ais.json, nothing of it changed; back writes ais.json before its walks, so a back
+    // stopped after it leaves the AI running as the person, with the folders not yet taken back still the user's under
+    // the person's ACL, finished by `back --finish`.
+    bool applied = false;
+    const std::string again = back ? "nexus-server ai-user back " + args[1] + " --finish " + plan.user
+                                   : "nexus-server ai-user switch " + args[1] + " " + plan.user;
+    auto left = [&]() {
+        return applied ? "ais.json says " + args[1] + " runs as " + person + " now; the folders not yet taken back "
+                         "stay " + plan.user + "'s, with " + person + "'s ACL: once the cause is fixed, `" + again + "`"
+                       : "ais.json is not changed, so " + args[1] + " still runs as " + (back ? plan.user : person) +
+                         "; the steps are safe to run again: once the cause is fixed, `" + again + "`";
+    };
     // Every sudo here is `sudo -n`: one that would ask for a password fails instead, so ask now, before anything.
     if (run({aiuser::kSudo, "-n", "/usr/bin/true"}) != 0) {
         return fail("sudo asks for a password here, and this runs sudo -n: run `sudo -v` first, then run this again "
@@ -390,8 +402,7 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
         return askControl(p, "ai-user renew " + args[1], &reply, &why) && reply.rfind("OK", 0) == 0;
     };
     const std::string lapsed = args[1] + "'s hold in the server ran out or was let go, so a driver of it may have "
-                               "started: the command stopped before going on; " + "ais.json is not changed, so " +
-                               args[1] + " still runs as " + (back ? plan.user : person) + "; run this again";
+                               "started: the command stopped before going on";
     // The ACLs give finds on the folders, kept for back, and back's own copy of them.
     std::string snapshot, kept;
     if (back) {
@@ -436,37 +447,38 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
             for (int tries = 0; tries < 40 && !none; ++tries) {
                 const int code = run(stage.argv);
                 if (code != 0 && code != 1) {   // pkill: 1 is none to end
-                    return stop("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + "): " + unchanged);
+                    return stop("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + "): " + left());
                 }
                 none = run({"/usr/bin/pgrep", "-u", plan.user}) == 1;
                 if (!none) ::usleep(250 * 1000);
             }
-            if (!none) return stop("processes of " + plan.user + " kept running after 10 s of ending them: " + unchanged);
+            if (!none) return stop("processes of " + plan.user + " kept running after 10 s of ending them: " + left());
         } else if (stage.kind == Kind::Run) {
-            if (!renew()) return stop(lapsed);
+            if (!renew()) return stop(lapsed + "; " + left());
             const bool walk = stage.argv.size() > 5 && stage.argv[4] == aiuser::kTreeVerb;
             std::string out;
             const std::string folder = stage.argv.back();
             const int code = walk ? runWalk(stage.argv, stage.argv[5] == "take" ? snapshotOf(kept, folder) : "", &out,
                                             renew)
                                   : run(stage.argv);
-            if (code == kStoppedUnheld) return stop(lapsed);
+            if (code == kStoppedUnheld) return stop(lapsed + "; " + left());
             if (walk && stage.argv[5] == "give" && !out.empty()) snapshot += "folder " + hexOf(folder) + "\n" + out;
             if (code != 0) {
                 return stop("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + ") after " +
                             std::to_string(ran) + " of " + std::to_string(plan.commands.size()) + " folder steps: " +
-                            unchanged);
+                            left());
             }
             ++ran;
         } else if (stage.kind == Kind::Apply) {
-            if (!renew()) return stop(lapsed);
+            if (!renew()) return stop(lapsed + "; " + left());
             // The ACLs the folders had before, for back to put back (the person's own file; never in the folders).
             if (!back) {
                 std::error_code ec;
                 std::filesystem::create_directories(std::filesystem::path(snapshotPath(p, args[1])).parent_path(), ec);
-                if (!writeWorking(snapshotPath(p, args[1]), snapshot, &why)) return stop(why + ": " + unchanged);
+                if (!writeWorking(snapshotPath(p, args[1]), snapshot, &why)) return stop(why + ": " + left());
             }
-            if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return stop(why);
+            if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return stop(why + ": " + left());
+            applied = back;
             if (serving && (!askControl(p, "config reload", &reply, &why) || reply.size() < 3 ||
                             reply.compare(reply.size() - 3, 3, "OK\n") != 0)) {
                 std::fputs(reply.c_str(), stderr);
