@@ -447,6 +447,15 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
+# The person's restart of an AI's driver (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart), with its
+# fairness: 162,899 distinct states, 20 s on eight workers of the Studio, so nightly; and its reversed witnesses, per
+# commit: a restart taken while a turn is open cuts it (RestartNeverCutsWork), and one whose owed driver no start gives
+# leaves the AI with none (RestartRelaunches).
+tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_supervisor_witness_restart_cuts_work WSupRestartCutsWork WSupRestartCutsWork.cfg invariant
+         PROPERTY RestartNeverCutsWork)
+tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSupRestartNeverStarts.cfg liveness
+         PROPERTY RestartRelaunches)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.
