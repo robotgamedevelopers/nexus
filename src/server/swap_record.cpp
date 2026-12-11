@@ -415,6 +415,17 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     if (s.turnAnswered) w.flag("turn-answered", true);
     if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
     if (s.lastNow != 0) w.num("last-now", s.lastNow);
+    // The settings the transcript last said (DriverState::shownKnown, store tag 0xAF) and the open turn's, not yet
+    // said (Supervisor::settingsInEffect): written only when known or pending, so a record without them reads in a
+    // build before them; one with them is refused there and the swap goes back, as `ended-work`'s.
+    if (s.state.shownKnown) {
+        w.put("shown-model", s.state.shownModel);
+        w.put("shown-effort", s.state.shownEffort);
+    }
+    if (s.turnSettingsPending) {
+        w.put("turn-model", s.turnModel);
+        w.put("turn-effort", s.turnEffort);
+    }
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -511,6 +522,10 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("turn-answered", &s->turnAnswered) &&
            (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
            (!r.next("last-now") || r.num("last-now", &s->lastNow)) &&
+           (!r.next("shown-model") || (r.str("shown-model", &s->state.shownModel) &&
+                                       r.str("shown-effort", &s->state.shownEffort) && (s->state.shownKnown = true))) &&
+           (!r.next("turn-model") || (r.str("turn-model", &s->turnModel) && r.str("turn-effort", &s->turnEffort) &&
+                                      (s->turnSettingsPending = true))) &&
            // An older server's record may still carry the flags of the removed delivery notice: read and set aside
            // (docs/formats.md, "The removed delivery notice").
            r.flagIfThere("delivery-status-shown", &retired) && r.flagIfThere("person-waits", &retired);

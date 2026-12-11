@@ -3286,7 +3286,7 @@ void testCreditsAtStart() {
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
     CHECK(s.creditsHeld() && s.held() && o.commands.empty());
     CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
-    CHECK(s.shownActivity() == sync::Activity::Idle);  // the bubble is the one status: no red (GreyWhileOut)
+    CHECK(s.shownActivity() == sync::Activity::Idle);  // the bubble is the one status: not down: the window draws the red itself (RedWhileOut)
     // A prompt of the server's (a bus message): not taken.
     o = s.prompt("from the bus", kStart + 1, false);
     CHECK(o.effects.empty() && o.commands.empty());

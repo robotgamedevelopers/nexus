@@ -3101,9 +3101,9 @@ void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
         const CursorState cursor = sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &v->activity), v->credits);
         CHECK(v->activity == sync::Activity::Idle);
         CHECK((v->credits == sync::Credits{true, resetSec, "user@example.test"}));
-        // The grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if
-        // out of credits."), never the working strip.
-        CHECK(cursor == CursorState::Idle && cursorLook(cursor) == CursorLook::Grey);
+        // The red cell under the bubble (Glenn, 2026-12-10: "When an AI is out of credits, they should have a red
+        // prompt"), never the working strip.
+        CHECK(cursor == CursorState::OutOfCredits && cursorLook(cursor) == CursorLook::Red);
         CHECK(sync::showsOutOfCredits(cursor, v->credits));
     };
 

@@ -691,6 +691,10 @@ public:
         bool turnAnswered = false;
         std::uint64_t lastWokeResetAt = 0;
         Millis lastNow = 0;
+        // The open turn's settings, not yet said (settingsInEffect); the swap record's optional `turn-settings` lines.
+        bool turnSettingsPending = false;
+        std::string turnModel;
+        std::string turnEffort;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;

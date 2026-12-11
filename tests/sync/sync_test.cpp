@@ -1684,7 +1684,9 @@ void hub_model_limit_choice() {
         CHECK(store.applied("w") == select.num);
         Hub restarted(store);
         CHECK(!restarted.apply(select));
-        CHECK(store.find(1)->transcript.size() == 1);
+        // The account choice says "Switched to <account>" at once; the model choice says its model once the work goes
+        // on there (Supervisor::settingsInEffect), so nothing at the choice (Glenn, 2026-12-11).
+        CHECK(store.find(1)->transcript.size() == (changeAccount ? 1u : 0u));
     }
 }
 
@@ -3347,13 +3349,13 @@ void session_names() {
     auto label = [&] { return sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label; };
     CHECK(label() == "Profile the physics step");
     const auto sent = responder.sentTo.size();
-    // Silent: /name and a bare /name change the name and write nothing into the transcript, no answer and no notice
-    // (Glenn, 2026-12-04: "i don't want to see shit like that."), and nothing goes to the driver (1.0.19 sent
-    // "/name inky" to the AI as a message).
+    // /name <words> names the session and says "Renamed to <words>", one answer (Glenn, 2026-12-11: "Let's do:
+    // 'Renamed to <name>' for /name", replacing 2026-12-04's "i don't want to see shit like that." for this), and
+    // nothing goes to the driver (1.0.19 sent "/name inky" to the AI as a message).
     const auto lines = store.find(1)->transcript.size();
     hub.apply(act(ActionKind::Send, 1, "/name Physics"));
     CHECK(store.find(1)->info.name == "Physics" && label() == "Physics");
-    CHECK(store.find(1)->transcript.size() == lines);
+    CHECK(store.find(1)->transcript.size() == lines + 1 && store.find(1)->transcript.back()->text == "Renamed to Physics");
     CHECK(responder.sentTo.size() == sent);
     // A bare /name changes nothing and answers with the name the session menu shows, in one answer bubble like
     // /usage's (Glenn, 2026-12-05: "when I go "/name" without a name, I want you to just print out the name in a

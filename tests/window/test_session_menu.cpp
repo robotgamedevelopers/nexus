@@ -148,6 +148,7 @@ struct Window {
     sync::Readiness readiness = sync::Readiness::Unknown;   // rowan's, as the server's health check last found it
     std::map<sync::SessionId, sync::Activity> activity;     // a session's AI's, where not idle
     std::map<sync::SessionId, std::uint32_t> agents;        // a session's agents at work, where any
+    std::map<sync::SessionId, sync::Credits> credits;       // a session's, where out
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
@@ -201,6 +202,7 @@ struct Window {
             v->info = {"rowan", "claude", "", "", ""};
             if (const auto a = activity.find(id); a != activity.end()) v->activity = a->second;
             if (const auto n = agents.find(id); n != agents.end()) v->activeAgents = n->second;
+            if (const auto c = credits.find(id); c != credits.end()) v->credits = c->second;
             if (const auto whole = history.find(id); whole != history.end()) {
                 v->first = tailFrom.contains(id) ? tailFrom[id] : 0;
                 for (std::size_t k = v->first; k < whole->second.size(); ++k)
@@ -637,6 +639,51 @@ void eachLightIsItsCursorsColour() {
     const PrColor red = light(1);
     CHECK(red.r > red.g + 0.2f && red.r > red.b + 0.2f); // down: the cursor's red
     CHECK(same(light(0), grey));                        // stopped: grey
+}
+
+// Out of credits is red (Glenn, 2026-12-10: "When an AI is out of credits, they should have a red prompt, and their
+// circle in the menu should be red."; 2026-12-11: "when an AI is out of credits, I would like the cursor to be red.
+// Thanks-! Also, the circle in their tab menu red as well."): at rest out of credits, the cursor is OutOfCredits, drawn
+// Red, and the session's light in the menu is that red (ui_style cursor_credits_*, one source: cursorFill); a session
+// out of credits that tries (Busy) stays blue; one not out stays grey; and when the credits come back, both are grey
+// again. Plant: withCredits returning Idle while out (the grey of re-5627d95c), and the red checks fail.
+void outOfCreditsIsRed() {
+    Window w({{1, "out"}, {2, "normal"}, {3, "trying"}});
+    w.credits[1] = sync::Credits{true, 1796090400, "work@example.test"};
+    w.credits[3] = sync::Credits{true, 1796090400, "work@example.test"};
+    w.activity[3] = sync::Activity::Busy;
+    w.publish();
+    w.frames(2);
+    // The shown session (the first, "out"): its cursor under the transcript is red.
+    const std::size_t tab = w.model.tab(w.tabOf("rowan")).id;
+    CHECK(w.view.cursor && w.view.cursor(tab) == CursorState::OutOfCredits && cursorLook(w.view.cursor(tab)) == CursorLook::Red);
+    w.click(w.tabNode("rowan"));
+    CHECK((w.rows() == std::vector<std::string>{"trying", "normal", "out"}));
+    if (w.view.sessionMenu.rowNodes.size() != 3) return;
+    const auto light = [&](std::size_t row) {
+        const PrLayoutNode dot = prLayoutNodeFirstChild(w.tree, w.view.sessionMenu.rowNodes[row]);
+        const auto record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, dot));
+        return PrColor(prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background);
+    };
+    const auto same = [](PrColor a, PrColor b) {
+        return std::fabs(a.r - b.r) < 0.01f && std::fabs(a.g - b.g) < 0.01f && std::fabs(a.b - b.b) < 0.01f;
+    };
+    const PrColor blue = PrColor(prColor16FromColor(style::rgb(w.look.transcriptStyle.scannerInk.value_or(w.look.tabs.selectedFill))));
+    const PrColor grey = PrColor(prColor16FromColor(style::rgb(w.look.tabs.ink)));
+    CHECK(same(light(0), blue));                         // out of credits and trying: blue
+    CHECK(same(light(1), grey));                         // not out: grey
+    const PrColor red = light(2);
+    CHECK(red.r > red.g + 0.2f && red.r > red.b + 0.2f); // out of credits at rest: red
+    // The credits come back: grey again, the cursor and the light.
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.credits.clear();
+    w.activity.erase(3);
+    w.publish();
+    w.frames(2);
+    CHECK(w.view.cursor(tab) == CursorState::Idle && cursorLook(w.view.cursor(tab)) == CursorLook::Grey);
+    w.click(w.tabNode("rowan"));
+    if (w.view.sessionMenu.rowNodes.size() != 3) return;
+    CHECK(same(light(2), grey) && same(light(1), grey));
 }
 
 // A click on a row shows that session, its transcript and its own draft; the menu closes; nothing is sent but the
@@ -3265,6 +3312,7 @@ int main(int argc, char** argv) {
     theTabIsTheAINameAlone();
     clickOnTheSelectedTabOpensTheMenu();
     eachLightIsItsCursorsColour();
+    outOfCreditsIsRed();
     clickOnARowShowsIt();
     keysPickAndEscapeCloses();
     aClickOffTheMenuCloses();

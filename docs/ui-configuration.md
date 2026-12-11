@@ -363,6 +363,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `cursor_down_lightness` | `0.62` |
 | `cursor_down_chroma` | `0.21` |
 | `cursor_down_hue` | `27` |
+| `cursor_credits_lightness` / `cursor_credits_chroma` / `cursor_credits_hue` | `0.62` / `0.21` / `27`: the cursor at rest out of credits, and its session's circle in the session menu (Glenn, 2026-12-10; AGENTS.md) |
 | `cursor_lost_lightness` | `0.42` |
 | `cursor_lost_chroma` | `0` |
 | `cursor_lost_hue` | `0` |

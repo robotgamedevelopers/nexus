@@ -77,6 +77,7 @@ const char* cursorName(CursorState c) {
         case CursorState::Working: return "working";
         case CursorState::Down: return "down";
         case CursorState::Lost: return "lost";
+        case CursorState::OutOfCredits: return "credits";
         case CursorState::None: return "none";
     }
     return "?";

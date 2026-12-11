@@ -1887,15 +1887,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             p->broken = s.process->broken;
             p->brokenTold = s.process->brokenTold;
         }
-        // The settings the transcript last said (DriverState::shownKnown) ride in the store, not the swap record: taken
-        // from the store's state, which holds every step the old image committed.
-        Supervisor::Snapshot snapshot = s.sup;
-        if (const sync::StoredSession* stored = store_.find(s.id)) {
-            snapshot.state.shownKnown = stored->driver.shownKnown;
-            snapshot.state.shownModel = stored->driver.shownModel;
-            snapshot.state.shownEffort = stored->driver.shownEffort;
-        }
-        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), std::move(snapshot)));
+        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
         if (slot.sup.credits().out && slot.sup.credits().resetAt != 0 && !slot.sup.credits().account.empty())
             slot.booked = slot.sup.credits().account;
         slot.proc = std::move(p);

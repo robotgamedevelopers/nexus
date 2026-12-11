@@ -310,7 +310,9 @@ server's state is.
   which a build from before it reads last. Written only once one is known. Absent: **none known**, as in every older
   record, and the next turn's settings are taken silently (no bubble), which claims least. An older reader skips it as
   any trailing extension; an older server that rewrites the store drops it, and the next turn after that says nothing.
-  The swap record does not carry it: the adopting image takes it from the store's state (`Drivers::adopt`). Not in
+  The swap record carries it as a session's optional trailing `shown-model` and `shown-effort` lines, and the open
+  turn's settings not yet said as `turn-model` and `turn-effort` (each written only when known or pending, so a record
+  without them reads in a build before them; one with them is refused there and the swap goes back). Not in
   `schema/Nexus.schema`: `sync::kSchemaBuild` does not move.
 - The swap record's optional `written-persons` id list, after a session's written messages: those positively the
   person's (`Supervisor::Written::person`; stay stopped, Glenn 2026-12-09: only the person's own words given back by a

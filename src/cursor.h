@@ -15,6 +15,11 @@ enum class CursorState : std::uint8_t {
     Idle,   // waiting for the person: steady dark blue
     Down,   // the AI is down (its driver crashed, keeps failing to start, or has no login): steady red
     Lost,   // the window has lost the server: a hollow outline, never blue and never the idle square (stale)
+    // At rest out of credits (sync::withCredits; Glenn, 2026-12-10: "When an AI is out of credits, they should have a red
+    // prompt, and their circle in the menu should be red."; 2026-12-11: "when an AI is out of credits, I would like the
+    // cursor to be red"): steady red, ui_style cursor_credits_*, under the "Out of credits" bubble; its own state, so
+    // nothing reads it as a crash (Down).
+    OutOfCredits,
 };
 
 // How the window draws each state (view.cpp; docs/policy.md "The state cursor"; models/GreyCursor.tla LookOf). Grey,

@@ -22,7 +22,7 @@
 // look are what the hub sends a window (Hub::state).
 //
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
-//                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
+//                                          --faulty-lost | --faulty-switch | --faulty-grey | --faulty-stale |
 //                                          --faulty-blind | --faulty-reset | --faulty-modelout |
 //                                          --faulty-modelkept | --faulty-waitsent | --faulty-forget]
 //
@@ -146,7 +146,7 @@ struct Layer : sync::Responder {
 } // namespace
 
 int main(int argc, char** argv) {
-    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
+    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, grey = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
          waitSentFault = false, forgetFault = false, tryingFault = false;
     std::vector<const char*> args;
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-sent") == 0) sentFault = true;
         else if (std::strcmp(argv[i], "--faulty-lost") == 0) lost = true;
         else if (std::strcmp(argv[i], "--faulty-switch") == 0) switchFault = true;
-        else if (std::strcmp(argv[i], "--faulty-red") == 0) red = true;
+        else if (std::strcmp(argv[i], "--faulty-grey") == 0) grey = true;
         else if (std::strcmp(argv[i], "--faulty-stale") == 0) staleFault = true;
         else if (std::strcmp(argv[i], "--faulty-blind") == 0) blind = true;
         else if (std::strcmp(argv[i], "--faulty-reset") == 0) resetFault = true;
@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
+            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-grey | --faulty-stale | "
             "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept | --faulty-waitsent]\n");
         return 2;
     }
@@ -314,10 +314,9 @@ int main(int argc, char** argv) {
     const auto look = [&] {
         // --faulty-blind: the window before the check, which knew only the supervisor's own bubble.
         const sync::Credits shown = blind ? sup->credits() : sentCredits();
-        // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
-        if (red && (shown.out || (running() && sup->credits().out)))
-            return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
-                ? std::string("redpulse") : std::string("red");
+        // --faulty-grey: the window before Glenn's 2026-12-10 "When an AI is out of credits, they should have a red
+        // prompt": the grey pip at rest while out.
+        if (grey && shown.out && !running() && cursorState() == CursorState::OutOfCredits) return std::string("grey");
         return std::string(lookName(cursorLook(cursorState())));
     };
     const auto bubbleShown = [&] {
@@ -439,7 +438,7 @@ int main(int argc, char** argv) {
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
         busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0, calledCleared = 0;
-    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
+    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || grey || staleFault ||
         blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
@@ -881,7 +880,7 @@ int main(int argc, char** argv) {
     std::printf("credits_walk: the model limit: %d Fable limits (%d by the driver's own reading), %d switched to Opus "
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
-    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
+    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || grey || staleFault || blind ||
         resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
@@ -896,7 +895,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the model limit\n");
         return 1;
     }
-    if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
+    if (!(stack || said || stays || sentFault || lost || switchFault || grey || staleFault || blind || resetFault ||
           modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||

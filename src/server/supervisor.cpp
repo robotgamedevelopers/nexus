@@ -238,7 +238,8 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
-        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_};
+        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_, turnSettingsPending_,
+        turnModel_, turnEffort_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -275,6 +276,9 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.driverReads_ = std::move(s.driverReads);
     sup.driverKeepsOut_ = std::move(s.driverKeepsOut);
     sup.driverModel_ = std::move(s.driverModel);
+    sup.turnSettingsPending_ = s.turnSettingsPending;
+    sup.turnModel_ = std::move(s.turnModel);
+    sup.turnEffort_ = std::move(s.turnEffort);
     sup.driverEffort_ = std::move(s.driverEffort);
     sup.driverAdmin_ = s.driverAdmin;
     sup.retiring_ = s.retiring;
@@ -747,7 +751,7 @@ sync::Activity Supervisor::shownActivity() const {
     if (!credits_.out()) return a;
     // Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
     // fine." and "red prompt is just a convenient way to signal ai is broken somehow"): the window's bubble is the one
-    // status, over the grey pip (sync::withCredits, OutOfCredits.tla GreyWhileOut). So the limit's own marks,
+    // status, over the red cell the window draws (sync::withCredits, OutOfCredits.tla RedWhileOut). So the limit's own marks,
     // the turn that ended in it (turnErrored_) and the start held after it (held_, rotationExhausted), show idle here;
     // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
     // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
@@ -760,15 +764,18 @@ sync::Activity Supervisor::shownActivity() const {
 void Supervisor::settingsInEffect() {
     if (!turnSettingsPending_ || state_.openTurn == 0) return;
     turnSettingsPending_ = false;
-    const bool model = state_.shownKnown && turnModel_ != state_.shownModel;
-    const bool effort = state_.shownKnown && turnEffort_ != state_.shownEffort;
+    // Said once: the turn's values go (nothing is kept that a swap would not carry).
+    const std::string turnModel = std::exchange(turnModel_, std::string());
+    const std::string turnEffort = std::exchange(turnEffort_, std::string());
+    const bool model = state_.shownKnown && turnModel != state_.shownModel;
+    const bool effort = state_.shownKnown && turnEffort != state_.shownEffort;
     // Model first, then effort: a /model that also changed the effort (or put it back to the default) says both.
-    if (model) effect(Effect::What::ModelShown, turnModel_, state_.openTurn);
-    if (effort) effect(Effect::What::EffortShown, turnEffort_, state_.openTurn);
+    if (model) effect(Effect::What::ModelShown, turnModel, state_.openTurn);
+    if (effort) effect(Effect::What::EffortShown, turnEffort, state_.openTurn);
     if (state_.shownKnown && !model && !effort) return;
     state_.shownKnown = true;
-    state_.shownModel = turnModel_;
-    state_.shownEffort = turnEffort_;
+    state_.shownModel = turnModel;
+    state_.shownEffort = turnEffort;
     out_.durable = true;
 }
 

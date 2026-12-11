@@ -1492,11 +1492,14 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
 - **Nothing more.** The bubble is the server's state, sent with the session, never a transcript entry, so it cannot
   stack. Nothing else about credits goes in the transcript: the limit's error is a failure the cursor tells, and the
   rotation's "no other signed-in account" goes to the server log.
-- **Grey at rest; blue while trying.** Glenn, 2026-12-10 (re-5627d95c): "I always want to see the grey pip, even if out
-  of credits.", which supersedes 2026-11-30's "No cursor is fine." (its "I don't need to see a red cursor when out of
-  credits." and "red prompt is just a convenient way to signal ai is broken somehow" stand); the owner, 2026-12-06: as
+- **Red at rest; blue while trying.** Glenn, 2026-12-10: "When an AI is out of credits, they should have a red
+  prompt, and their circle in the menu should be red."; 2026-12-11: "when an AI is out of credits, I would like the
+  cursor to be red", which supersede re-5627d95c's grey pip. At rest while out, the cursor is a steady red cell
+  (`CursorState::OutOfCredits`, `ui_style` `cursor_credits_lightness`, `_chroma`, `_hue`, shipped as the down
+  cursor's red) and the session's circle in the session menu is the same red; stopped or not, as the window knows no
+  stop; the server still shows the session idle, never down, for the credits alone. The owner, 2026-12-06: as
   soon as a prompt is sent to try again, the "Out of credits" bubble hides and the blue working strip pulses from the
-  press while the turn runs. At rest while out, the grey pip shows under the bubble, never the working strip for what
+  press while the turn runs. At rest while out, the red cell shows under the bubble, never the working strip for what
   is only pending (stay stopped's one rule, `sync::pendingShowsWork`); while a prompt or a wake runs a turn, the bubble hides and the blue working cursor pulses, returning to
   the bubble if the turn reaches the limit again. The server shows a session out of credits as idle or busy, never down for the
   credits; it is down, and red, only for a break besides them: no driver, the AI's place gone, a crash, starts that
@@ -1530,12 +1533,12 @@ out, with its bubble and its reset time, and holds what the person did not ask f
 (`Config::outAtStart`). `nexus-server check-ais` and the window's readiness say "out of credits until <time>", not
 signed out (Studio, 2026-12-03: an Antigravity account out for days read as signed out after a restart whose first
 start found no network). Out with no reset time is held in memory, like the activity. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
-`GreyWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
+`RedWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
 `AccountNamed`, `BlockedOnlyByItsAccount`), with a reversed witness for each of `OneBubble`, `NothingSaidWhileOut`,
 `BubbleOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`, `AccountNamed` and
 `BlockedOnlyByItsAccount` (`WCreditsStack`, `WCreditsSaid`, `WCreditsStays`, `WCreditsSent`, `WCreditsResetLost`,
 `WCreditsResetUnheld`, `WCreditsSwitch`, `WCreditsBlocked`), bound to the code by `OutOfCreditsTrace.tla`
-(`credits_walk`, whose `--faulty-red` walk, the window drawing the old red, TLC rejects); `supervisor_unit_out_of_credits`, `supervisor_unit_credits_held`, `supervisor_unit_credits_kept`,
+(`credits_walk`, whose `--faulty-grey` walk, the window drawing the grey pip of before 2026-12-11, TLC rejects); `supervisor_unit_out_of_credits`, `supervisor_unit_credits_held`, `supervisor_unit_credits_kept`,
 `supervisor_unit_credits_switch`, `supervisor_unit_credits_cursor`, `sync_unit` `out_of_credits_reaches_the_window` and
 `window_functional_out_of_credits` test it. A swap keeps the hold (the reset time travels with the credits; the
 account is the session's), and so does a restart, by the credits book (`HoldOutlivesRestart`, witness

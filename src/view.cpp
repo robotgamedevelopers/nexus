@@ -763,6 +763,7 @@ PrColor cursorFill(const Look& look, CursorState state, int level) {
         case CursorState::Working: c = {s.cursor_working_lightness, s.cursor_working_chroma, s.cursor_working_hue}; break;
         case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
         case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
+        case CursorState::OutOfCredits: c = {s.cursor_credits_lightness, s.cursor_credits_chroma, s.cursor_credits_hue}; break;
         case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
         case CursorState::None: break;
     }

@@ -38,9 +38,10 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 }
 
 CursorState withCredits(CursorState state, const Credits& credits) {
-    // Out of credits at rest is grey, as any stop (Glenn, 2026-12-10, re-5627d95c): the bubble says why.
-    (void)credits;
-    return state;
+    // Out of credits at rest is red (Glenn, 2026-12-10: "When an AI is out of credits, they should have a red prompt,
+    // and their circle in the menu should be red."; 2026-12-11), which supersedes re-5627d95c's grey pip; trying stays
+    // blue, a break stays Down, a lost link stays Lost.
+    return credits.out && state == CursorState::Idle ? CursorState::OutOfCredits : state;
 }
 
 bool showsOutOfCredits(CursorState state, const Credits& credits) {
