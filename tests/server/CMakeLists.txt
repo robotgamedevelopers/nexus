@@ -396,7 +396,7 @@ endif()
 
 # Each case in a directory of its own under the build tree.
 if(NOT WIN32)
-    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route primary_admin restart
+    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume restart_ai primary_route primary_admin restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
                  stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
                  usage_card_claude usage_card_claude_no_fable usage_card_codex usage_card_antigravity usage_card_grok
