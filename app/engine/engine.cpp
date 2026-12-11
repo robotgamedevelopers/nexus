@@ -859,8 +859,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     jobs_audit_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     for (const auto& bad : bad_seat_reasons) {
-        (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
-                                  "vault.seat.unusable", "refused", bad.second);
+        // The seat is refused whatever its record did; a record that was not written is said on stderr.
+        if (Status as = jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first, "vault.seat.unusable",
+                                            "refused", bad.second);
+            !as.ok()) {
+            std::fprintf(stderr, "nexus: audit not written for unusable seat '%s': %s\n", bad.first.c_str(),
+                         as.what.c_str());
+        }
     }
     jobs_ended_store_ = std::make_unique<A2EndedWorkStore>(*store_);
     jobs_record_store_ = std::make_unique<A2JobStore>(*store_);
@@ -935,8 +940,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
             std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
                          safe_key.c_str(), safe_err.c_str());
             if (jobs_audit_) {
-                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
-                                          "driver_session:" + safe_key, "quarantined", safe_err);
+                // Quarantine keeps a corrupt session out; it is never held back by the audit log (audit_gate.h).
+                if (Status as = jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                                    "driver_session:" + safe_key, "quarantined", safe_err);
+                    !as.ok()) {
+                    std::fprintf(stderr, "nexus engine: audit not written for quarantine of '%s': %s\n",
+                                 safe_key.c_str(), scrub_str(as.what).c_str());
+                }
             }
         }
     }
@@ -1681,9 +1691,12 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const std::string tool = (obj.count("tool") && obj.at("tool").as_string()) ? *obj.at("tool").as_string() : "";
         if (cfg_.bridge_caps == nullptr || caller_ai.empty() ||
             !cfg_.bridge_caps->granted(caller_ai, "nova.cli.bridge")) {
-            if (jobs_audit_ != nullptr) {
-                (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai,
-                                          "nova.cli.bridge", "refused", tool);
+            // The refusal stands whatever its record did; when the record was not written, the answer says so.
+            if (jobs_audit_ != nullptr &&
+                !jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai, "nova.cli.bridge", "refused", tool)
+                     .ok()) {
+                return "{\"ok\":false,\"error\":\"nova.cli.bridge requires nova.cli.bridge capability; audit not "
+                       "written\"}";
             }
             return "{\"ok\":false,\"error\":\"nova.cli.bridge requires nova.cli.bridge capability\"}";
         }
