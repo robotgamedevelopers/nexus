@@ -1,7 +1,7 @@
 # Folded nexus-tools (was the Go helper tools/toolkit). Standalone or under app/.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.20)
-    project(nexus_tools LANGUAGES CXX)
+    project(nexus_tools LANGUAGES C CXX)
     set(CMAKE_CXX_STANDARD 17)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
@@ -20,6 +20,12 @@ if(NOT DEFINED app_warnings)
 endif()
 
 set(toolkit_repo "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+if(NOT TARGET nexus_core_platform)
+    set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${toolkit_repo}/core" core_build EXCLUDE_FROM_ALL)
+endif()
+
 set(toolkit_assets_header "${CMAKE_CURRENT_BINARY_DIR}/toolkit_assets.h")
 file(GLOB_RECURSE toolkit_asset_inputs CONFIGURE_DEPENDS
     "${toolkit_repo}/tools/toolkit/assets/*")
@@ -45,8 +51,18 @@ set_target_properties(nexus_app_toolkit PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF)
 
+add_library(nexus_app_toolkit_host STATIC
+    host_runner.h
+    host_runner.cpp)
+target_link_libraries(nexus_app_toolkit_host PUBLIC nexus_app_toolkit nexus_core_platform)
+target_compile_options(nexus_app_toolkit_host PRIVATE ${app_warnings})
+set_target_properties(nexus_app_toolkit_host PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+
 add_executable(nexus-tools main.cpp)
-target_link_libraries(nexus-tools PRIVATE nexus_app_toolkit)
+target_link_libraries(nexus-tools PRIVATE nexus_app_toolkit_host)
 target_compile_options(nexus-tools PRIVATE ${app_warnings})
 set_target_properties(nexus-tools PROPERTIES
     OUTPUT_NAME "nexus-tools"
@@ -63,7 +79,7 @@ elseif(NEXUS_APP_TESTS)
 endif()
 if(_toolkit_tests AND NOT CMAKE_CROSSCOMPILING)
     add_executable(app_toolkit_test tests/toolkit_test.cpp)
-    target_link_libraries(app_toolkit_test PRIVATE nexus_app_toolkit)
+    target_link_libraries(app_toolkit_test PRIVATE nexus_app_toolkit_host)
     target_compile_options(app_toolkit_test PRIVATE ${app_warnings})
     target_compile_definitions(app_toolkit_test PRIVATE NEXUS_REPO_ROOT="${toolkit_repo}")
     set_target_properties(app_toolkit_test PROPERTIES

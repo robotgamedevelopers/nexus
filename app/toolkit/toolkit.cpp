@@ -1,5 +1,6 @@
 // nexus-tools, folded from tools/toolkit (Go). Bundled catalog, help, plays, show, and schema.
-// plan/check (fleet) and check/probe/plan (sandbox) fail closed: this layer does not run ansible or spawn nexus-sandbox.
+// In-process callers (no HostRunner) keep fleet plan/check and sandbox check/probe/plan strictly fail-closed;
+// standalone nexus-tools provides a HostRunner for those fixed host diagnostics.
 #include "app/toolkit/toolkit.h"
 
 #include "app/broker/json.h"
@@ -472,20 +473,121 @@ bool play_known(const std::string& plays, std::string_view name) {
     return false;
 }
 
-CallResult fleet_closed(std::string_view action, std::string_view name, const std::string& plays) {
-    const bool known = play_known(plays, name);
-    if (action == "check" && name.empty()) {
-        return fail("fleet controller refused: the application layer does not run ansible");
+std::string parent_dir(std::string_view path) {
+    while (path.size() > 1 && (path.back() == '/' || path.back() == '\\')) {
+        path.remove_suffix(1);
     }
-    if (action == "plan" && known) {
-        return fail("fleet controller refused: the application layer does not run ansible");
-    }
-    return fail("unknown fleet operation or play");
+    const std::size_t slash = path.find_last_of("/\\");
+    if (slash == std::string_view::npos) return ".";
+    if (slash == 0) return std::string(path.substr(0, 1));
+    return std::string(path.substr(0, slash));
 }
 
-CallResult sandbox_closed(std::string_view action) {
-    return fail("sandbox " + std::string(action) +
-                " refused: the application layer does not spawn nexus-sandbox");
+std::string path_join(std::string_view dir, std::string_view rel) {
+    if (dir.empty()) return std::string(rel);
+    if (rel.empty()) return std::string(dir);
+    std::string out(dir);
+#if defined(_WIN32)
+    constexpr char kSep = '\\';
+#else
+    constexpr char kSep = '/';
+#endif
+    if (out.back() != '/' && out.back() != '\\') out.push_back(kSep);
+    for (char c : rel) {
+        out.push_back(c == '/' ? kSep : c);
+    }
+    return out;
+}
+
+std::string output_error_reason(const HostOutput& out) {
+    if (!out.error.empty()) return out.error;
+    if (out.timed_out) return "timed out";
+    return "exit status " + std::to_string(out.exit_code);
+}
+
+CallResult fleet_run(std::string_view action, std::string_view name, const std::string& plays, const HostRunner* runner) {
+    const bool known = play_known(plays, name);
+    const bool is_check = (action == "check" && name.empty());
+    const bool is_plan = (action == "plan" && known);
+    if (!is_check && !is_plan) {
+        return fail("unknown fleet operation or play");
+    }
+    if (runner == nullptr) {
+        return fail("fleet controller refused: the application layer does not run ansible");
+    }
+    std::string exe;
+    std::string err;
+    if (!runner->executable_path(exe, err)) {
+        return fail("fleet controller: " + err);
+    }
+    const std::string root = path_join(parent_dir(parent_dir(exe)), "drivers/fleet");
+    std::string tmp;
+    if (!runner->make_temp_dir("nexus-fleet-", tmp, err)) {
+        return fail("fleet controller: " + err);
+    }
+    struct TempDirGuard {
+        const HostRunner* runner;
+        std::string dir;
+        ~TempDirGuard() { runner->remove_dir(dir); }
+    } guard{runner, tmp};
+
+    HostCommand cmd;
+    cmd.program = path_join(root, "python/bin/python3.13");
+    cmd.argv = {cmd.program, "-IB", "-m", "ansible.cli.playbook"};
+    if (is_check) {
+        cmd.argv.emplace_back("--version");
+    } else {
+        cmd.argv.emplace_back("--list-tasks");
+        cmd.argv.emplace_back("-i");
+        cmd.argv.push_back(path_join(root, "inventory.ini"));
+        cmd.argv.push_back(path_join(root, "plays/" + std::string(name) + ".yml"));
+    }
+    cmd.cwd = tmp;
+    cmd.env = {
+        "HOME=" + tmp,
+        "TMPDIR=" + tmp,
+        "PATH=/usr/bin:/bin",
+        "LANG=C.UTF-8",
+        "ANSIBLE_CONFIG=" + path_join(root, "ansible.cfg"),
+        "ANSIBLE_COLLECTIONS_PATH=" + path_join(root, "collections"),
+        "ANSIBLE_NOCOLOR=1",
+    };
+    cmd.timeout_seconds = 10;
+    const HostOutput out = runner->run(cmd);
+    if (!out.error.empty() || out.timed_out || out.exit_code != 0) {
+        const std::string why = output_error_reason(out);
+        const std::string trimmed = trim_copy(out.combined_output);
+        if (trimmed.empty()) return fail("fleet controller: " + why);
+        return fail("fleet controller: " + why + " " + trimmed);
+    }
+    return ok_text(out.combined_output);
+}
+
+CallResult sandbox_run(std::string_view action, const HostRunner* runner) {
+    if (runner == nullptr) {
+        return fail("sandbox " + std::string(action) +
+                    " refused: the application layer does not spawn nexus-sandbox");
+    }
+    std::string exe;
+    std::string err;
+    if (!runner->executable_path(exe, err)) {
+        return fail("sandbox " + std::string(action) + " failed: (" + err + ")");
+    }
+    HostCommand cmd;
+#if defined(_WIN32)
+    cmd.program = path_join(parent_dir(exe), "nexus-sandbox.exe");
+#else
+    cmd.program = path_join(parent_dir(exe), "nexus-sandbox");
+#endif
+    cmd.argv = {cmd.program, std::string(action)};
+    cmd.env = {"PATH=/usr/bin:/bin"};
+    cmd.timeout_seconds = 12;
+    const HostOutput out = runner->run(cmd);
+    if (!out.error.empty() || out.timed_out || out.exit_code != 0) {
+        const std::string why = output_error_reason(out);
+        return fail("sandbox " + std::string(action) + " failed: " + trim_copy(out.combined_output) + " (" + why + ")");
+    }
+    return ok_text(out.combined_output);
 }
 
 CallResult unsupported(std::string_view action, std::string_view tool, std::string_view name) {
@@ -496,6 +598,11 @@ CallResult unsupported(std::string_view action, std::string_view tool, std::stri
 }  // namespace
 
 CallResult call_fields(std::string_view action, std::string_view tool, std::string_view name, bool full) {
+    return call_fields(action, tool, name, full, nullptr);
+}
+
+CallResult call_fields(std::string_view action, std::string_view tool, std::string_view name, bool full,
+                       const HostRunner* runner) {
     const Catalog& cat = catalog();
     if (!cat.error.empty()) return fail(cat.error);
     if (action == "catalog") {
@@ -526,13 +633,17 @@ CallResult call_fields(std::string_view action, std::string_view tool, std::stri
     } else if (action == "schema") {
         if (tool == "config" && name.empty()) return ok_text(head_of(cat.schema, "schema.sql", full));
     } else if (action == "plan" || action == "check" || action == "probe") {
-        if (tool == "fleet" && action != "probe") return fleet_closed(action, name, cat.plays);
-        if (tool == "sandbox" && name.empty()) return sandbox_closed(action);
+        if (tool == "fleet" && action != "probe") return fleet_run(action, name, cat.plays, runner);
+        if (tool == "sandbox" && name.empty()) return sandbox_run(action, runner);
     }
     return unsupported(action, tool, name);
 }
 
 CallResult call_json(std::string_view raw) {
+    return call_json(raw, nullptr);
+}
+
+CallResult call_json(std::string_view raw, const HostRunner* runner) {
     if (raw.size() > kMaxRequest) return fail("invalid toolkit request");
     broker::JsonValue root;
     std::string why;
@@ -553,25 +664,30 @@ CallResult call_json(std::string_view raw) {
         if (key == "action" || key == "tool" || key == "name") {
             bool& saw = key == "action" ? saw_action : (key == "tool" ? saw_tool : saw_name);
             std::string& dst = key == "action" ? action : (key == "tool" ? tool : name);
-            if (saw || !val.is_string()) return fail("invalid toolkit request");
+            if (saw) return fail("invalid toolkit request");
             saw = true;
+            if (val.is_null()) continue;
+            if (!val.is_string()) return fail("invalid toolkit request");
             dst = val.string_val;
         } else if (key == "full") {
-            if (saw_full || !val.is_bool()) return fail("invalid toolkit request");
+            if (saw_full) return fail("invalid toolkit request");
             saw_full = true;
+            if (val.is_null()) continue;
+            if (!val.is_bool()) return fail("invalid toolkit request");
             full = val.bool_val;
         } else {
             return fail("invalid toolkit request");
         }
     }
-    return call_fields(action, tool, name, full);
+    return call_fields(action, tool, name, full, runner);
 }
 
-int mcp_main(int argc, char** argv, std::string_view stdin_data, std::string& stdout_text, std::string& stderr_text) {
+int mcp_main(int argc, char** argv, std::string_view stdin_data, std::string& stdout_text, std::string& stderr_text,
+             const HostRunner* runner) {
     stdout_text.clear();
     stderr_text.clear();
     if (argc != 2 || argv == nullptr || argv[1] == nullptr || std::string_view(argv[1]) != "mcp-call") return 2;
-    const CallResult ran = call_json(stdin_data);
+    const CallResult ran = call_json(stdin_data, runner);
     if (!ran.ok) {
         stderr_text = ran.text;
         if (stderr_text.empty() || stderr_text.back() != '\n') stderr_text.push_back('\n');

@@ -1,11 +1,15 @@
 // nexus-tools unit tests. No clock, sockets, or network: the answers are the embedded catalog.
+#include "app/toolkit/host_runner.h"
 #include "app/toolkit/toolkit.h"
 #include "app/broker/json.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -247,7 +251,6 @@ void test_edge_cases() {
              "{\"action\":\"help\",\"tool\":123}",
              "{\"action\":\"help\",\"name\":true}",
              "{\"action\":\"help\",\"full\":\"yes\"}",
-             "{\"action\":\"help\",\"tool\":null}",
          }) {
         const auto res = nexus::app::toolkit::call_json(bad_json);
         CHECK(!res.ok);
@@ -291,6 +294,228 @@ void test_edge_cases() {
           ask("catalog", "reserve", "nope").text == "unknown upstream tool or verb");
 }
 
+void test_null_optional_fields() {
+    const auto bare = ask("help", "", "");
+    CHECK(bare.ok);
+
+    for (const char* req : {
+             "{\"action\":\"help\",\"tool\":null}",
+             "{\"action\":\"help\",\"tool\":null,\"name\":null,\"full\":null}",
+         }) {
+        const auto res = nexus::app::toolkit::call_json(req);
+        CHECK(res.ok);
+        CHECK(res.text == bare.text);
+    }
+
+    const auto cat_one = nexus::app::toolkit::call_json(
+        "{\"action\":\"catalog\",\"tool\":\"reserve\",\"name\":null,\"full\":null}");
+    CHECK(cat_one.ok);
+    CHECK(cat_one.text.find("reserve.set") != std::string::npos);
+
+    const auto cat_full = nexus::app::toolkit::call_json(
+        "{\"action\":\"catalog\",\"tool\":null,\"name\":null,\"full\":true}");
+    CHECK(cat_full.ok);
+    CHECK(cat_full.text.size() > 24u * 1024u);
+
+    const auto null_action = nexus::app::toolkit::call_json("{\"action\":null}");
+    CHECK(!null_action.ok);
+    CHECK(starts_with(null_action.text, "unsupported toolkit operation"));
+
+    for (const char* dup_req : {
+             "{\"action\":\"help\",\"tool\":null,\"Tool\":\"reserve\"}",
+             "{\"action\":\"help\",\"name\":null,\"Name\":\"set\"}",
+             "{\"action\":\"help\",\"full\":null,\"Full\":true}",
+             "{\"action\":null,\"Action\":\"help\"}",
+         }) {
+        const auto res = nexus::app::toolkit::call_json(dup_req);
+        CHECK(!res.ok);
+        CHECK(res.text == "invalid toolkit request");
+    }
+}
+
+class FakeHostRunner final : public nexus::app::toolkit::HostRunner {
+public:
+    std::string exe_path = "/opt/stage/bin/nexus-tools";
+    bool exe_ok = true;
+    bool temp_ok = true;
+    mutable int next_tmp_id = 0;
+    mutable std::set<std::string> live_temps;
+    mutable std::vector<std::string> created_temps;
+    mutable std::vector<nexus::app::toolkit::HostCommand> ran;
+    nexus::app::toolkit::HostOutput reply;
+
+    bool executable_path(std::string& out, std::string& error) const override {
+        if (!exe_ok) {
+            error = "no exe";
+            return false;
+        }
+        out = exe_path;
+        return true;
+    }
+
+    bool make_temp_dir(std::string_view prefix, std::string& out, std::string& error) const override {
+        if (!temp_ok) {
+            error = "no tmp";
+            return false;
+        }
+        out = "/tmp/" + std::string(prefix) + std::to_string(++next_tmp_id);
+        live_temps.insert(out);
+        created_temps.push_back(out);
+        return true;
+    }
+
+    void remove_dir(const std::string& path) const override { live_temps.erase(path); }
+
+    nexus::app::toolkit::HostOutput run(const nexus::app::toolkit::HostCommand& cmd) const override {
+        ran.push_back(cmd);
+        return reply;
+    }
+};
+
+void test_host_runner_fleet_and_sandbox() {
+    FakeHostRunner fake;
+    fake.reply.exit_code = 0;
+    fake.reply.combined_output = "ansible-playbook [core 2.21.6]\n";
+
+    // Fleet check runs python3.13 -IB -m ansible.cli.playbook --version with isolated env and cleans temp dir.
+    const auto fcheck = nexus::app::toolkit::call_fields("check", "fleet", "", false, &fake);
+    CHECK(fcheck.ok);
+    CHECK(fcheck.text.find("2.21.6") != std::string::npos);
+    CHECK(fake.ran.size() == 1u);
+    CHECK(fake.live_temps.empty());
+    CHECK(fake.created_temps.size() == 1u);
+    {
+        const auto& c = fake.ran.back();
+        const std::string& tmp = fake.created_temps.back();
+        CHECK(c.program.find("drivers") != std::string::npos && c.program.find("python3.13") != std::string::npos);
+        CHECK(c.argv.size() == 5u && c.argv[1] == "-IB" && c.argv[2] == "-m" &&
+              c.argv[3] == "ansible.cli.playbook" && c.argv[4] == "--version");
+        CHECK(c.cwd == tmp);
+        CHECK(c.timeout_seconds == 10);
+        CHECK(std::find(c.env.begin(), c.env.end(), "HOME=" + tmp) != c.env.end());
+        CHECK(std::find(c.env.begin(), c.env.end(), "TMPDIR=" + tmp) != c.env.end());
+        CHECK(std::find(c.env.begin(), c.env.end(), "PATH=/usr/bin:/bin") != c.env.end());
+        CHECK(std::find(c.env.begin(), c.env.end(), "LANG=C.UTF-8") != c.env.end());
+        CHECK(std::find(c.env.begin(), c.env.end(), "ANSIBLE_NOCOLOR=1") != c.env.end());
+    }
+
+    // Fleet plan on a known play passes --list-tasks, -i inventory.ini, and plays/<name>.yml.
+    fake.reply.combined_output = "playbook: prompt.yml\n  tasks:\n    1\n";
+    const auto fplan = nexus::app::toolkit::call_fields("plan", "fleet", "prompt", false, &fake);
+    CHECK(fplan.ok);
+    CHECK(fplan.text.find("tasks:") != std::string::npos);
+    CHECK(fake.ran.size() == 2u);
+    CHECK(fake.live_temps.empty());
+    {
+        const auto& c = fake.ran.back();
+        CHECK(c.argv.size() == 8u && c.argv[4] == "--list-tasks" && c.argv[5] == "-i");
+        CHECK(c.argv[6].find("inventory.ini") != std::string::npos);
+        CHECK(c.argv[7].find("prompt.yml") != std::string::npos);
+    }
+
+    // Invalid fleet play/action fails before creating temp dirs or running anything.
+    const std::size_t before = fake.ran.size();
+    CHECK(!nexus::app::toolkit::call_fields("plan", "fleet", "not-a-play", false, &fake).ok);
+    CHECK(!nexus::app::toolkit::call_fields("check", "fleet", "prompt", false, &fake).ok);
+    CHECK(fake.ran.size() == before);
+
+    // Fleet failure & timeout still clean up the temp directory and format like Go.
+    fake.reply.exit_code = 2;
+    fake.reply.combined_output = " bad inventory \n";
+    const auto ffail = nexus::app::toolkit::call_fields("check", "fleet", "", false, &fake);
+    CHECK(!ffail.ok);
+    CHECK(ffail.text == "fleet controller: exit status 2 bad inventory");
+    CHECK(fake.live_temps.empty());
+
+    fake.reply.exit_code = -1;
+    fake.reply.timed_out = true;
+    fake.reply.combined_output.clear();
+    const auto ftimeout = nexus::app::toolkit::call_fields("check", "fleet", "", false, &fake);
+    CHECK(!ftimeout.ok);
+    CHECK(ftimeout.text == "fleet controller: timed out");
+    CHECK(fake.live_temps.empty());
+
+    // Sandbox check, probe, and plan run <exe_dir>/nexus-sandbox <action>.
+    fake.reply = nexus::app::toolkit::HostOutput{0, false, "landlock abi 6\n", ""};
+    for (const char* act : {"check", "probe", "plan"}) {
+        const auto sb = nexus::app::toolkit::call_fields(act, "sandbox", "", false, &fake);
+        CHECK(sb.ok);
+        CHECK(sb.text == "landlock abi 6\n");
+        const auto& c = fake.ran.back();
+        CHECK(c.program.find("nexus-sandbox") != std::string::npos);
+        CHECK(c.argv.size() == 2u && c.argv[1] == act);
+        CHECK(c.env.size() == 1u && c.env[0] == "PATH=/usr/bin:/bin");
+        CHECK(c.timeout_seconds == 12);
+    }
+
+    fake.reply = nexus::app::toolkit::HostOutput{125, false, "SANDBOX REFUSED: old kernel\n", ""};
+    const auto sbfail = nexus::app::toolkit::call_fields("probe", "sandbox", "", false, &fake);
+    CHECK(!sbfail.ok);
+    CHECK(sbfail.text == "sandbox probe failed: SANDBOX REFUSED: old kernel (exit status 125)");
+
+    // Sandbox with non-empty name is refused without running.
+    const std::size_t sb_before = fake.ran.size();
+    CHECK(!nexus::app::toolkit::call_fields("check", "sandbox", "extra", false, &fake).ok);
+    CHECK(fake.ran.size() == sb_before);
+
+    // mcp_main with runner executes host diagnostics; mcp_main without runner (in-process) stays fail-closed.
+    fake.reply = nexus::app::toolkit::HostOutput{0, false, "ok-probe\n", ""};
+    char arg0[] = "nexus-tools";
+    char arg1[] = "mcp-call";
+    char* argv[] = {arg0, arg1, nullptr};
+    std::string out;
+    std::string err;
+    CHECK(nexus::app::toolkit::mcp_main(2, argv, "{\"action\":\"probe\",\"tool\":\"sandbox\"}", out, err, &fake) == 0);
+    CHECK(out == "ok-probe\n" && err.empty());
+    CHECK(nexus::app::toolkit::mcp_main(2, argv, "{\"action\":\"probe\",\"tool\":\"sandbox\"}", out, err) == 1);
+    CHECK(starts_with(err, "sandbox probe refused"));
+
+    // StandaloneHostRunner real OS process & temp-dir smoke test.
+    nexus::app::toolkit::StandaloneHostRunner real_runner;
+    std::string exe;
+    std::string rerr;
+    CHECK(real_runner.executable_path(exe, rerr) && !exe.empty());
+    std::string tmp;
+    CHECK(real_runner.make_temp_dir("nexus-tk-test-", tmp, rerr) && !tmp.empty());
+    real_runner.remove_dir(tmp);
+#if !defined(_WIN32)
+    {
+        nexus::app::toolkit::HostCommand ok_cmd;
+        ok_cmd.program = "/bin/sh";
+        ok_cmd.argv = {"/bin/sh", "-c", "echo out1; echo err2 >&2"};
+        ok_cmd.env = {"PATH=/usr/bin:/bin"};
+        ok_cmd.timeout_seconds = 5;
+        const auto ro = real_runner.run(ok_cmd);
+        CHECK(ro.error.empty() && !ro.timed_out && ro.exit_code == 0);
+        CHECK(ro.combined_output.find("out1") != std::string::npos);
+        CHECK(ro.combined_output.find("err2") != std::string::npos);
+
+        nexus::app::toolkit::HostCommand nz_cmd;
+        nz_cmd.program = "/bin/sh";
+        nz_cmd.argv = {"/bin/sh", "-c", "exit 7"};
+        nz_cmd.env = {"PATH=/usr/bin:/bin"};
+        nz_cmd.timeout_seconds = 5;
+        const auto nz = real_runner.run(nz_cmd);
+        CHECK(nz.error.empty() && !nz.timed_out && nz.exit_code == 7);
+
+        nexus::app::toolkit::HostCommand miss_cmd;
+        miss_cmd.program = "/nonexistent/nexus-toolkit-missing-bin";
+        miss_cmd.argv = {miss_cmd.program};
+        miss_cmd.timeout_seconds = 5;
+        const auto ms = real_runner.run(miss_cmd);
+        CHECK(!ms.error.empty());
+
+        nexus::app::toolkit::HostCommand slow_cmd;
+        slow_cmd.program = "/bin/sh";
+        slow_cmd.argv = {"/bin/sh", "-c", "sleep 5"};
+        slow_cmd.env = {"PATH=/usr/bin:/bin"};
+        slow_cmd.timeout_seconds = 1;
+        const auto sl = real_runner.run(slow_cmd);
+        CHECK(sl.timed_out);
+    }
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -302,6 +527,8 @@ int main() {
     test_default_answers_are_small();
     test_fail_closed_no_spawn();
     test_edge_cases();
+    test_null_optional_fields();
+    test_host_runner_fleet_and_sandbox();
     if (g_passes + g_fails == 0) {
         std::fprintf(stderr, "app_toolkit_test: no check ran\n");
         return 1;

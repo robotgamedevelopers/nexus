@@ -104,6 +104,7 @@ set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_toolkit)
+app_check_link_libraries(nexus_app_toolkit_host)
 app_check_link_libraries(nexus-tools)
 app_check_link_libraries(nexus_app_broker)
 app_check_link_libraries(nexus_application)

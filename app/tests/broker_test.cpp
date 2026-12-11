@@ -1183,6 +1183,31 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
         call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":123})"), is_err);
     CHECK(is_err && tools_bad_type.find("invalid toolkit request") != std::string::npos);
 
+    // Empty/null action normalizes to help (matching policy check) and null optional fields are treated as absent.
+    const std::string tools_empty_act = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({})"), is_err);
+    CHECK(!is_err && tools_empty_act.find("reserve (nova-reserve)") != std::string::npos);
+
+    const std::string tools_nulls = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"help","tool":null,"name":null,"full":null})"), is_err);
+    CHECK(!is_err && tools_nulls.find("reserve (nova-reserve)") != std::string::npos);
+
+    const std::string tools_null_act = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":null,"tool":"reserve","name":null,"full":null})"), is_err);
+    CHECK(!is_err && tools_null_act.find("reserve (nova-reserve)") != std::string::npos);
+
+    const std::string tools_fleet_check = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"check","tool":"fleet"})"), is_err);
+    CHECK(is_err && tools_fleet_check.find("fleet controller refused") != std::string::npos);
+
+    const std::string tools_sb_probe = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"probe","tool":"sandbox"})"), is_err);
+    CHECK(is_err && tools_sb_probe.find("sandbox probe refused") != std::string::npos);
+
+    const std::string tools_sb_plan = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"plan","tool":"sandbox"})"), is_err);
+    CHECK(is_err && tools_sb_plan.find("sandbox plan refused") != std::string::npos);
+
     for (const auto& b : binaries) ::unlink((bin_dir + "/" + b).c_str());
     ::rmdir(bin_dir.c_str());
 #endif
