@@ -820,27 +820,40 @@ T1Receipt run_t1_client_against_transport(
     const auto* lbl_node = ui.find_by_key("main", "accent.lbl");
     CUTOVER_CHECK(lbl_node != nullptr && lbl_node->label == "#38bdf8");
 
-    // 5. Live Starlark Policy Edit Round-Trip:
+    // 5. < 100 ms Live Starlark Policy Edit Round-Trip:
     //    First verify broken Starlark edit is rejected while keeping last_good ("allow:ssh=v1"),
-    //    and pump it through before timing the valid edit so it does not pollute the RTT measurement.
-    CUTOVER_CHECK(win.send_command("policy.reload", str_bytes("def policy_banner(\n  broken syntax")).is_ok());
-    for (int i = 0; i < 8; ++i) {
-        pump_peer();
-        (void)transport.pump();
-        CUTOVER_CHECK(win.tick().is_ok());
-        std::this_thread::sleep_for(std::chrono::microseconds(250));
-    }
+    //    draining its rejection ack before timing the valid edit so it does not pollute the RTT measurement.
+    std::uint64_t bad_policy_seq = 0;
+    CUTOVER_CHECK(win.send_command("policy.reload", str_bytes("def policy_banner(\n  broken syntax"), &bad_policy_seq).is_ok());
+    bool bad_policy_rejected = false;
+    wait_until([&]() {
+        for (const auto& r : win.take_command_results()) {
+            if (r.cmd_seq == bad_policy_seq) {
+                CUTOVER_CHECK(!r.accepted);
+                CUTOVER_CHECK(r.code == 422u);
+                bad_policy_rejected = true;
+            }
+        }
+        const auto pol = win.get("policy", "banner");
+        return bad_policy_rejected &&
+               pol.has_value() &&
+               bytes_str(pol->value) == "allow:ssh=v1";
+    }, 5000, "broken Starlark policy rejection");
 
     //    Now time a valid live Starlark S2 policy edit round-trip end-to-end over UDP SSP!
-    //    Use a 2000 ms upper bound so shared CI runners under fsync/scheduler load do not flake
-    //    (actual RTT is still printed in the receipt).
-    constexpr double kMaxStarlarkRttMs = 2000.0;
+    //    The 2.0 release gate enforces < 100 ms end-to-end (docs/ROADMAP.md, docs/design/nexus-2.md);
+    //    keep the polling deadline strictly independent so slow completions report exact RTT.
+    constexpr double kMaxStarlarkRttMs = 100.0;
+    constexpr double kStarlarkPollDeadlineMs = 2000.0;
     const double t0 = steady_ms_precise();
     const std::string next_policy =
         "def policy_banner():\n"
         "    return \"allow:ssh=v2-cutover-live\"\n";
     CUTOVER_CHECK(win.send_command("policy.reload", str_bytes(next_policy)).is_ok());
-    while (steady_ms_precise() - t0 < kMaxStarlarkRttMs) {
+    while (steady_ms_precise() - t0 < kStarlarkPollDeadlineMs) {
+        CUTOVER_CHECK(win.tick().is_ok());
+        (void)transport.pump();
+        pump_peer();
         pump_peer();
         (void)transport.pump();
         CUTOVER_CHECK(win.tick().is_ok());
@@ -848,7 +861,9 @@ T1Receipt run_t1_client_against_transport(
         if (pol.has_value() && bytes_str(pol->value).find("allow:ssh=v2-cutover-live") != std::string::npos) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(250));
+        if (steady_ms_precise() - t0 >= kMaxStarlarkRttMs) {
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+        }
     }
     const double t1 = steady_ms_precise();
     const auto pol_final = win.get("policy", "banner");
@@ -856,7 +871,7 @@ T1Receipt run_t1_client_against_transport(
                   bytes_str(pol_final->value).find("allow:ssh=v2-cutover-live") != std::string::npos);
     receipt.starlark_rtt_ms = t1 - t0;
     CUTOVER_CHECK_MSG(receipt.starlark_rtt_ms < kMaxStarlarkRttMs,
-                      "Starlark live edit RTT exceeded 2000ms: " + std::to_string(receipt.starlark_rtt_ms));
+                      "Starlark live edit RTT exceeded 100ms: " + std::to_string(receipt.starlark_rtt_ms));
 
     CUTOVER_CHECK(win.send_command("cutover.t1_done", str_bytes("1")).is_ok());
     for (int i = 0; i < 10; ++i) {
