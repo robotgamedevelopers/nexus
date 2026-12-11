@@ -293,9 +293,39 @@ void testSwitch() {
     CHECK(p.commands[1] == tree("give", "stella", "/Volumes/ai/stella-memory"));
     CHECK(p.commands[2] == tree("read", "stella", "/Volumes/ai/old-stella"));
     using K = SwitchPlan::Stage::Kind;
-    CHECK(p.stages.size() == 6 && p.stages[0].kind == K::Hold && p.stages[1].kind == K::Run &&
-          p.stages[1].argv == p.commands[0] && p.stages[3].kind == K::Run && p.stages[4].kind == K::Apply &&
-          p.stages[5].kind == K::Release);
+    CHECK(p.stages.size() == 7 && p.stages[0].kind == K::Hold && p.stages[1].kind == K::EndUser &&
+          (p.stages[1].argv == std::vector<std::string>{"/usr/bin/sudo", "-n", "/usr/bin/pkill", "-KILL", "-u",
+                                                         "stella"}) &&
+          p.stages[2].kind == K::Run && p.stages[2].argv == p.commands[0] && p.stages[4].kind == K::Run &&
+          p.stages[5].kind == K::Apply && p.stages[6].kind == K::Release);
+    // A folder that is, holds or sits inside a place not the AI's alone: refused, each.
+    auto withFolder = [&](const std::string& d) {
+        accounts::Registry x = r;
+        x.aiNamed("stella")->instances[0].dir = d;
+        return planSwitch(x, "stella", "stella", "p", kHome, "studio", "", {}, look(), true);
+    };
+    CHECK(has(withFolder("/Volumes/ai/johnny").refusals, "johnny's folder"));
+    CHECK(has(withFolder("/Volumes/ai/johnny/sub").refusals, "johnny's folder"));
+    CHECK(has(withFolder("/Volumes/ai").refusals, "volume's root"));
+    CHECK(has(withFolder("/Volumes").refusals, "volume's root"));
+    CHECK(has(withFolder("/").refusals, "root of the file system"));
+    CHECK(has(withFolder("/Users/Shared/nexus-p").refusals, "/Users/Shared"));
+    CHECK(has(withFolder("/Users/Shared/nexus-p/bin").refusals, "runtime root") ||
+          has(withFolder("/Users/Shared/nexus-p/bin").refusals, "/Users/Shared"));
+    CHECK(has(withFolder("/Users").refusals, "holds the home"));
+    for (const char* sys : {"/opt", "/usr", "/Library", "/Applications", "/System", "/private", "/Users/Shared"}) {
+        CHECK(has(withFolder(sys).refusals, "a place of the system's"));
+        CHECK(has(withFolder(std::string(sys) + "/x").refusals, "a place of the system's"));
+    }
+    accounts::Registry memoryHome = r;
+    memoryHome.aiNamed("stella")->memory.clear();
+    CHECK(has(planSwitch(memoryHome, "stella", "stella", "p", kHome, "studio", "/usr/local/m", {}, look(), true)
+                  .refusals, "--memory /usr/local/m is, holds or sits inside /usr"));
+    // The memory's own folder (stella's) is no other AI's: a folder holding johnny's is.
+    accounts::Registry holder = r;
+    holder.aiNamed("johnny")->instances[0].dir = "/Volumes/ai/stella/johnny";
+    CHECK(has(planSwitch(holder, "stella", "stella", "p", kHome, "studio", "", {}, look(), true).refusals,
+              "johnny's folder"));
     // Linux: not built yet (its ACLs), refused, saying so.
     CHECK(has(planSwitch(r, "stella", "stella", "p", kHome, "studio", "", {}, look(), false).refusals, "macOS only"));
 

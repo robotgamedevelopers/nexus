@@ -5,14 +5,20 @@
 #include <grp.h>
 #include <pwd.h>
 #include <spawn.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include "server/ai_launch.h"
 #include "server/ai_user.h"
@@ -60,7 +66,8 @@ bool writeWorking(const std::string& path, const std::string& text, std::string*
     return true;
 }
 
-// Run argv with this process's terminal (sudo may ask for the person's password once); its exit.
+// Run argv with this process's terminal; its exit. Every sudo here is `sudo -n`, which never asks for a password: the
+// person runs `sudo -v` first (the command checks, and says so).
 int run(const std::vector<std::string>& argv) {
     std::vector<std::string> args = argv;
     std::vector<char*> raw;
@@ -72,6 +79,101 @@ int run(const std::vector<std::string>& argv) {
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+// Run a folder walk: `in` written to its standard input, its standard output kept in *out, its standard error this
+// process's. Every kRenewMs while it runs, renew() is asked; when it answers false (the AI's hold is gone) the walk is
+// stopped (SIGTERM to sudo, which hands it on) and kStoppedUnheld returned.
+constexpr int kStoppedUnheld = 250;
+constexpr int kRenewMs = 30'000;
+int runWalk(const std::vector<std::string>& argv, const std::string& in, std::string* out,
+            const std::function<bool()>& renew) {
+    int toChild[2] = {-1, -1}, fromChild[2] = {-1, -1};
+    if (::pipe(toChild) != 0 || ::pipe(fromChild) != 0) return 127;
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_adddup2(&files, toChild[0], 0);
+    posix_spawn_file_actions_adddup2(&files, fromChild[1], 1);
+    for (int fd : {toChild[0], toChild[1], fromChild[0], fromChild[1]}) posix_spawn_file_actions_addclose(&files, fd);
+    std::vector<std::string> args = argv;
+    std::vector<char*> raw;
+    for (std::string& a : args) raw.push_back(a.data());
+    raw.push_back(nullptr);
+    pid_t pid = -1;
+    const int spawned = posix_spawnp(&pid, raw[0], &files, nullptr, raw.data(), environ);
+    posix_spawn_file_actions_destroy(&files);
+    ::close(toChild[0]);
+    ::close(fromChild[1]);
+    if (spawned != 0) {
+        ::close(toChild[1]);
+        ::close(fromChild[0]);
+        return 127;
+    }
+    std::size_t at = 0;
+    while (at < in.size()) {
+        const ssize_t n = ::write(toChild[1], in.data() + at, in.size() - at);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        at += static_cast<std::size_t>(n);
+    }
+    ::close(toChild[1]);
+    bool stopped = false;
+    auto nextRenew = std::chrono::steady_clock::now() + std::chrono::milliseconds(kRenewMs);
+    for (;;) {
+        struct pollfd pf {fromChild[0], POLLIN, 0};
+        const int r = ::poll(&pf, 1, 1000);
+        if (r > 0) {
+            char buf[65536];
+            const ssize_t n = ::read(fromChild[0], buf, sizeof buf);
+            if (n > 0) {
+                out->append(buf, static_cast<std::size_t>(n));
+                continue;
+            }
+            if (n == 0) break;
+            if (errno != EINTR) break;
+        }
+        if (!stopped && std::chrono::steady_clock::now() >= nextRenew) {
+            nextRenew = std::chrono::steady_clock::now() + std::chrono::milliseconds(kRenewMs);
+            if (!renew()) {
+                stopped = true;
+                ::kill(pid, SIGTERM);
+            }
+        }
+    }
+    ::close(fromChild[0]);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    if (stopped) return kStoppedUnheld;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+// The ACLs give found, kept by folder for back: "folder <hex>" then that folder's "acl ..." lines.
+std::string snapshotPath(const Paths& p, const std::string& ai) { return p.dir + "/ai-users/" + ai + "/acl-snapshot"; }
+
+std::string hexOf(const std::string& s) {
+    static const char* d = "0123456789abcdef";
+    std::string out;
+    for (unsigned char c : s) {
+        out += d[c >> 4];
+        out += d[c & 15];
+    }
+    return out;
+}
+
+// The snapshot's lines for `folder` (as give printed them), from the file's text.
+std::string snapshotOf(const std::string& text, const std::string& folder) {
+    std::string out;
+    bool mine = false;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const auto nl = text.find('\n', at);
+        const std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? text.size() : nl + 1;
+        if (line.rfind("folder ", 0) == 0) mine = line.substr(7) == hexOf(folder);
+        else if (mine && line.rfind("acl ", 0) == 0) out += line + "\n";
+    }
+    return out;
 }
 
 std::string shown(const std::vector<std::string>& argv) {
@@ -274,6 +376,30 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
     const std::string unchanged = "ais.json is not changed, so " + args[1] + " still runs as " +
                                   (back ? plan.user : person) + "; the steps are safe to run again: run this again "
                                   "once the cause is fixed";
+    // Every sudo here is `sudo -n`: one that would ask for a password fails instead, so ask now, before anything.
+    if (run({aiuser::kSudo, "-n", "/usr/bin/true"}) != 0) {
+        return fail("sudo asks for a password here, and this runs sudo -n: run `sudo -v` first, then run this again "
+                    "(nothing was changed)");
+    }
+    // The hold is renewed before each folder walk, every 30 s while one runs, and before ais.json is written: a hold
+    // that ran out (the server let the AI go) stops the command there, with ais.json not changed (models/AIUser.tla
+    // NoDriverDuringWalk, with the hold's expiry).
+    auto renew = [&]() -> bool {
+        if (!held) return !serving;
+        std::string reply, why;
+        return askControl(p, "ai-user renew " + args[1], &reply, &why) && reply.rfind("OK", 0) == 0;
+    };
+    const std::string lapsed = args[1] + "'s hold in the server ran out or was let go, so a driver of it may have "
+                               "started: the command stopped before going on; " + "ais.json is not changed, so " +
+                               args[1] + " still runs as " + (back ? plan.user : person) + "; run this again";
+    // The ACLs give finds on the folders, kept for back, and back's own copy of them.
+    std::string snapshot, kept;
+    if (back) {
+        std::ifstream in(snapshotPath(p, args[1]));
+        std::ostringstream all;
+        all << in.rdbuf();
+        kept = all.str();
+    }
     std::size_t ran = 0;
     for (const aiuser::SwitchPlan::Stage& stage : plan.stages) {
         std::string why, reply;
@@ -317,7 +443,15 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
             }
             if (!none) return stop("processes of " + plan.user + " kept running after 10 s of ending them: " + unchanged);
         } else if (stage.kind == Kind::Run) {
-            const int code = run(stage.argv);
+            if (!renew()) return stop(lapsed);
+            const bool walk = stage.argv.size() > 5 && stage.argv[4] == aiuser::kTreeVerb;
+            std::string out;
+            const std::string folder = stage.argv.back();
+            const int code = walk ? runWalk(stage.argv, stage.argv[5] == "take" ? snapshotOf(kept, folder) : "", &out,
+                                            renew)
+                                  : run(stage.argv);
+            if (code == kStoppedUnheld) return stop(lapsed);
+            if (walk && stage.argv[5] == "give" && !out.empty()) snapshot += "folder " + hexOf(folder) + "\n" + out;
             if (code != 0) {
                 return stop("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + ") after " +
                             std::to_string(ran) + " of " + std::to_string(plan.commands.size()) + " folder steps: " +
@@ -325,6 +459,13 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
             }
             ++ran;
         } else if (stage.kind == Kind::Apply) {
+            if (!renew()) return stop(lapsed);
+            // The ACLs the folders had before, for back to put back (the person's own file; never in the folders).
+            if (!back) {
+                std::error_code ec;
+                std::filesystem::create_directories(std::filesystem::path(snapshotPath(p, args[1])).parent_path(), ec);
+                if (!writeWorking(snapshotPath(p, args[1]), snapshot, &why)) return stop(why + ": " + unchanged);
+            }
             if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return stop(why);
             if (serving && (!askControl(p, "config reload", &reply, &why) || reply.size() < 3 ||
                             reply.compare(reply.size() - 3, 3, "OK\n") != 0)) {

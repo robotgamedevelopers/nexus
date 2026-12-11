@@ -1564,6 +1564,11 @@ void Server::control(int fd) {
         }
         return;
     }
+    if (request.starts_with("ai-user renew ")) {
+        const std::string why = drivers_ ? drivers_->renewAI(request.substr(14), nowMs()) : std::string("no drivers");
+        writeAll(fd, why.empty() ? std::string("OK\n") : "ERROR " + why + "\n");
+        return;
+    }
     if (request.starts_with("ai-user left ")) {
         std::string reply;
         if (drivers_)
@@ -1573,7 +1578,7 @@ void Server::control(int fd) {
     }
     if (request.starts_with("ai-user release ")) {
         const std::string ai = request.substr(16);
-        if (drivers_) drivers_->releaseAI(ai);
+        if (drivers_) drivers_->releaseAI(ai, nowMs());
         std::fprintf(stderr, "nexus-server: %s is let go: its drivers start again (nexus-server ai-user)\n", ai.c_str());
         writeAll(fd, "OK\n");
         return;

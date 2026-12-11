@@ -163,8 +163,10 @@ struct Busy {
 inline constexpr const char* kTreeVerb = "ai-tree";
 
 enum class TreeOp {
-    Give,     // the person's full-control ACL (inherited), then the owner the user's, then nothing for others
-    Take,     // the owner the person's again, every ACL taken off
+    Give,     // the person's full-control ACL (inherited) the only allow entry, then the owner the user's, then nothing
+              // for others; an object's ACL before it is printed (`acl` lines: the snapshot back restores)
+    Take,     // the owner the person's again (mode & 0750), the ACL the snapshot's (stdin) or none; the user's links
+              // inside removed, each printed as the command that makes it again
     Read,     // the user's read ACL (inherited): an old home it may read
     Unread,   // the user's ACL taken off
 };

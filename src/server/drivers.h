@@ -330,15 +330,19 @@ public:
     // each said as "session <id>": the switch of the AI's Unix user waits for none (docs/ai-users.md).
     std::vector<std::string> aiAtWork(const std::string& ai) const;
     // The switch-over's hold (`nexus-server ai-user`, docs/ai-users.md; models/AIUser.tla Hold): refused, with why,
-    // while one of the AI's sessions is at work; else the AI is held until releaseAI or kAIHoldMs from now, whichever
-    // comes first, its idle drivers retired (each driver's end ends its whole tree, server/driver_jobs.h), and no
-    // driver of its is started while it is held (a start is refused, saying so).
-    static constexpr Millis kAIHoldMs = 10 * 60 * 1000;
+    // while one of the AI's sessions is at work; else the AI is held for kAIHoldMs, renewed by renewAI, until releaseAI
+    // or the lease runs out unrenewed (serve lets it go then). Held, each of its sessions' supervisors is told the AI is
+    // out (Supervisor::setPresent false, as an AI taken out of ais.json): its idle drivers are retired (each driver's
+    // end ends its whole tree, server/driver_jobs.h) and no driver starts, so nothing is counted as a failed start; let
+    // go, what waited goes on.
+    static constexpr Millis kAIHoldMs = 2 * 60 * 1000;
     std::string holdAI(const std::string& ai, Millis now);
+    // The hold renewed for kAIHoldMs from now; refused, with why, when it is no longer held (it ran out, or was let go).
+    std::string renewAI(const std::string& ai, Millis now);
     // What of the held AI still runs: its drivers, and what their ends signalled and is not yet gone, one line each
     // ("driver <pid>", "process <pid> <name>"). Empty: nothing of the AI runs that nexus started.
     std::vector<std::string> aiLeft(const std::string& ai) const;
-    void releaseAI(const std::string& ai);
+    void releaseAI(const std::string& ai, Millis now);
     bool aiHeld(const std::string& ai, Millis now) const;
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;

@@ -386,6 +386,37 @@ std::vector<std::string> aiFolders(const accounts::Registry& registry, const std
 
 namespace {
 
+// Why root must never walk `d` as one of ai's folders (empty: it may): it is, holds or sits inside a place that is
+// not the AI's alone. Another AI's folder (on this machine), the runtime root, the system's places, the Users/Shared
+// directory every user writes, a volume's root (or what holds one) and the person's home are each refused whether the
+// folder is one of them, holds one, or (but for a volume's root, under which AI folders live) sits inside one.
+std::string placeRefusal(const std::string& d, const accounts::Registry& registry, const std::string& ai,
+                         const std::string& person, const std::string& home, const std::string& machine, bool macos,
+                         bool reading) {
+    const std::string f = trimmed(d);
+    auto overlaps = [&](const std::string& place) { return under(f, place) || under(place, f); };
+    if (f == "/" || f.empty()) return d + " is the root of the file system";
+    if (f == "/Volumes" || (under(f, "/Volumes") && f.find('/', 9) == std::string::npos)) {
+        return d + " is a volume's root (or holds every volume)";
+    }
+    if (under(home, f)) return d + " holds the home of " + person + ", " + home;
+    for (const char* sys : {"/opt", "/usr", "/Library", "/Applications", "/System", "/private", "/Users/Shared", "/bin",
+                            "/sbin", "/etc", "/var", "/tmp", "/dev", "/cores"}) {
+        if (overlaps(sys)) return d + " is, holds or sits inside " + std::string(sys) + ", a place of the system's";
+    }
+    if (const std::string root = runtimeRoot(person, macos); !root.empty() && overlaps(root)) {
+        return d + " is, holds or sits inside the runtime root " + root;
+    }
+    if (!reading) {
+        for (const accounts::AI& other : registry.ais) {
+            if (other.name == ai) continue;
+            for (const std::string& o : aiFolders(registry, other.name, home, machine))
+                if (overlaps(trimmed(o))) return d + " is, holds or sits inside " + other.name + "'s folder " + o;
+        }
+    }
+    return {};
+}
+
 void refuseBusy(const Busy& busy, const std::string& ai, std::vector<std::string>* refusals) {
     if (busy.signInWaiting) {
         refusals->push_back("a sign-in is waiting: finish it or cancel it in the window, then run this again");
@@ -472,6 +503,9 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
                 } else if (under(memoryTo, home)) {
                     p.refusals.push_back("--memory " + memoryTo + " is under " + home + ", which " + user +
                                          " cannot enter: name a directory outside it");
+                } else if (const std::string why = placeRefusal(memoryTo, before, ai, person, home, machine, macos,
+                                                                false); !why.empty()) {
+                    p.refusals.push_back("--memory " + why);
                 } else if (look.exists(memoryTo)) {
                     p.refusals.push_back("--memory " + memoryTo + " is there already: name a new directory (nothing "
                                          "is ever copied over one)");
@@ -487,6 +521,10 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
                                  ", is under " + home + ", which " + user + " cannot enter: " +
                                  (memory ? "give --memory <a new directory outside it> to copy it there"
                                          : "move it out first (docs/one-home.md), then run this again"));
+            continue;
+        }
+        if (const std::string why = placeRefusal(d, before, ai, person, home, machine, macos, false); !why.empty()) {
+            p.refusals.push_back(why + ": root never walks it as " + ai + "'s folder; give " + ai + " a folder of its own");
             continue;
         }
         if (!look.isDirectory(d)) {
@@ -507,6 +545,10 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
     for (const std::string& old : a->oldHomes) {
         if (!under(old, home) && look.isDirectory(old)) p.reads.push_back(old);
     }
+    for (const std::string& d : p.reads)
+        if (const std::string why = placeRefusal(d, before, ai, person, home, machine, macos, true); !why.empty())
+            p.refusals.push_back(why + ": root never walks it as an old home of " + ai + "'s; take it out of "
+                                 "\"old_homes\"");
     if (!p.refusals.empty()) return p;
 
     next->unixUser = user;
@@ -532,7 +574,12 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
                    "they started ended, none started again until this ends (refused while it is at work)");
     p.steps.push_back("set " + ai + "'s \"unix_user\" to \"" + user + "\" in ais.json and apply it");
     p.steps.push_back("let " + ai + " go: its next turn starts as " + user);
+    // Every process of the user ended too, until none is left: the user may have an ssh login of its own (its key
+    // in its home) that could change its folders' names as root walks them. The walk is safe against that anyway
+    // (it follows no name), and this keeps what the walk sees what the person meant.
+    p.steps.insert(p.steps.begin() + 1, "end every process running as " + user + ", until none is left");
     p.stages.push_back({SwitchPlan::Stage::Kind::Hold, {}});
+    p.stages.push_back({SwitchPlan::Stage::Kind::EndUser, {kSudo, "-n", "/usr/bin/pkill", "-KILL", "-u", user}});
     for (const auto& c : p.commands) p.stages.push_back({SwitchPlan::Stage::Kind::Run, c});
     p.stages.push_back({SwitchPlan::Stage::Kind::Apply, {}});
     p.stages.push_back({SwitchPlan::Stage::Kind::Release, {}});
@@ -566,12 +613,19 @@ SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, con
         if (look.isDirectory(d)) p.folders.push_back(d);
     for (const std::string& old : a->oldHomes)
         if (!under(old, home) && look.isDirectory(old)) p.reads.push_back(old);
+    for (const std::string& d : p.folders)
+        if (const std::string why = placeRefusal(d, before, ai, person, home, machine, macos, false); !why.empty())
+            p.refusals.push_back(why + ": root never walks it as " + ai + "'s folder; take it back by hand");
+    for (const std::string& d : p.reads)
+        if (const std::string why = placeRefusal(d, before, ai, person, home, machine, macos, true); !why.empty())
+            p.refusals.push_back(why + ": root never walks it as an old home of " + ai + "'s");
     if (!p.refusals.empty()) return p;
     p.after.aiNamed(ai)->unixUser.clear();
     p.steps.push_back("hold " + ai + " in the running server: its idle drivers retired and every process they started "
                       "ended, none started again until this ends (refused while it is at work)");
-    // Every process of the user ended before its folders are taken, again until none is left: none can plant a link
-    // while the walk runs (and the walk follows none if one could).
+    // Every process of the user ended before its folders are taken, again until none is left. An ssh login of the
+    // user's (its key is in its home) could still begin during the walk and swap names in its folders; the walk is
+    // safe against that, as it changes nothing by name and follows no link.
     const std::vector<std::string> end = {kSudo, "-n", "/usr/bin/pkill", "-KILL", "-u", p.user};
     p.steps.push_back("end every process running as " + p.user + ", until none is left");
     for (const std::string& d : p.folders) {

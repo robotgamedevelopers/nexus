@@ -1709,12 +1709,23 @@ std::string Drivers::holdAI(const std::string& ai, Millis now) {
         return ai + " is at work (" + busy.front() + "): wait for the turn to end, or stop it, then run this again";
     }
     aiHolds_[ai] = now + kAIHoldMs;
-    for (auto& [id, slot] : slots_)
-        if (aiOf(id) == ai && slot.sup.alive() && slot.sup.phase() == Phase::Idle &&
-                !run(id, slot.sup.retireIdleLogin(now, "retired at idle: its AI's Unix user is changing"), now, false)) {
-            aiHolds_.erase(ai);
-            return "nexus could not retire " + ai + "'s driver of session " + std::to_string(id);
+    for (auto& [id, slot] : slots_) {
+        if (aiOf(id) != ai) continue;
+        log(id, "held while `nexus-server ai-user` changes the Unix user " + ai + " runs as: its idle driver is "
+            "retired and none starts until it is let go");
+        if (!run(id, slot.sup.setPresent(false, now), now, false)) {
+            releaseAI(ai, now);
+            return "nexus could not hold " + ai + "'s session " + std::to_string(id);
         }
+    }
+    return {};
+}
+
+std::string Drivers::renewAI(const std::string& ai, Millis now) {
+    if (!aiHeld(ai, now)) {
+        return ai + " is no longer held (its hold ran out, or was let go): a driver of it may have started";
+    }
+    aiHolds_[ai] = now + kAIHoldMs;
     return {};
 }
 
@@ -1733,7 +1744,14 @@ std::vector<std::string> Drivers::aiLeft(const std::string& ai) const {
     return out;
 }
 
-void Drivers::releaseAI(const std::string& ai) { aiHolds_.erase(ai); }
+void Drivers::releaseAI(const std::string& ai, Millis now) {
+    if (aiHolds_.erase(ai) == 0) return;
+    for (auto& [id, slot] : slots_) {
+        if (aiOf(id) != ai) continue;
+        log(id, "let go by `nexus-server ai-user`: what waits goes on");
+        run(id, slot.sup.setPresent(listed(id), now), now, false);
+    }
+}
 
 bool Drivers::aiHeld(const std::string& ai, Millis now) const {
     const auto it = aiHolds_.find(ai);
@@ -2516,13 +2534,6 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 home.here = true;   // a driver this server starts works on this machine
                 if (health::makeDefaultHome(home)) log(id, "made " + home.cwd + ", " + aiOf(id) + "'s home as added");
             }
-            if (aiHeld(aiOf(id), now)) {
-                const std::string why = aiOf(id) + " is held while `nexus-server ai-user` changes the Unix user it runs "
-                                        "as; it starts again when that ends (docs/ai-users.md)";
-                log(id, "the driver was not started: " + why);
-                more.push_back(t.sup.exited("could not be started: " + why, now));
-                return;
-            }
             auto proc = std::make_unique<Process>();
             std::string why;
             if (const std::string user = unixUserOf(id); !user.empty()) {
@@ -3160,6 +3171,13 @@ int Drivers::waitMs(Millis now) const {
 }
 
 bool Drivers::serve(Millis now, bool* changed) {
+    // A switch-over's hold its command did not renew in time (it ended, or hangs): let go.
+    for (auto it = aiHolds_.begin(); it != aiHolds_.end();) {
+        const std::string ai = it->first;
+        const bool lapsed = now >= it->second;
+        ++it;
+        if (lapsed) releaseAI(ai, now);
+    }
     if (!unresolved_.empty() && now >= resolveAt_) {
         resolveAt_ = now + kResolveMs;
         const std::set<sync::SessionId> ids = unresolved_;
