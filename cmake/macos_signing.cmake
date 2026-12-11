@@ -39,8 +39,11 @@ if(NEXUS_MAC_SIGN_IDENTITY STREQUAL "" OR NEXUS_MAC_SIGN_IDENTITY STREQUAL "auto
         message(STATUS "nexus: signing ad hoc (a CI run; NEXUS_MAC_SIGN_IDENTITY=auto)")
     else()
         execute_process(COMMAND /usr/bin/security find-identity -v -p codesigning
-            OUTPUT_VARIABLE identities ERROR_QUIET TIMEOUT 30)
-        string(REGEX MATCHALL "[0-9A-F]+ \"Apple Development: [^\"]+\"" found "${identities}")
+            RESULT_VARIABLE sec_rc OUTPUT_VARIABLE identities ERROR_QUIET TIMEOUT 30)
+        set(found "")
+        if(sec_rc EQUAL 0)
+            string(REGEX MATCHALL "[0-9A-F]+ \"Apple Development: [^\"]+\"" found "${identities}")
+        endif()
         if(found)
             # By name, so the choice is the same whatever order the keychain lists them in.
             set(names "")
@@ -76,17 +79,18 @@ endif()
 # A trial signature, so a keychain that cannot sign now (locked, as from ssh) is found at configure, in one line, not
 # as a failed link; and the team the requirement names is read from it.
 if(NOT NEXUS_MAC_SIGN STREQUAL "-")
-    set(trial ${CMAKE_BINARY_DIR}/nexus-sign-trial)
-    file(COPY_FILE /usr/bin/true ${trial})
-    execute_process(COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" --timestamp=none ${trial}
+    set(trial "${CMAKE_BINARY_DIR}/nexus-sign-trial")
+    file(COPY_FILE /usr/bin/true "${trial}")
+    execute_process(COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" --timestamp=none "${trial}"
         RESULT_VARIABLE signed OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 60)
     if(signed EQUAL 0)
-        execute_process(COMMAND /usr/bin/codesign -dv ${trial} ERROR_VARIABLE shown OUTPUT_QUIET TIMEOUT 30)
-        if(shown MATCHES "TeamIdentifier=([A-Z0-9]+)")
+        execute_process(COMMAND /usr/bin/codesign -dv "${trial}" RESULT_VARIABLE dv_rc
+            ERROR_VARIABLE shown OUTPUT_QUIET TIMEOUT 30)
+        if(dv_rc EQUAL 0 AND shown MATCHES "TeamIdentifier=([A-Z0-9]+)")
             set(NEXUS_MAC_SIGN_TEAM "${CMAKE_MATCH_1}")
         endif()
     endif()
-    file(REMOVE ${trial})
+    file(REMOVE "${trial}")
     if(NOT signed EQUAL 0 OR NEXUS_MAC_SIGN_TEAM STREQUAL "")
         # codesign's last line, without the file's name: "errSecInternalComponent" for a locked keychain.
         string(STRIP "${err}" err)

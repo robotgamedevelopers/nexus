@@ -278,7 +278,7 @@ function(nexus_link_tailscale target)
     if(WIN32)
         target_sources(${target} PRIVATE ${nexus_ts_root}/cmake/windows10.manifest)
         add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${nexus_ts_dll_${variant}} $<TARGET_FILE_DIR:${target}>
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${nexus_ts_dll_${variant}}" "$<TARGET_FILE_DIR:${target}>"
             VERBATIM)
     endif()
 endfunction()
