@@ -2307,7 +2307,7 @@ void git_engine_neutralizes_repo_controlled_config_and_hooks_h10(const std::stri
     CHECK_OK(held.open());
     nexus::core::held::Epoch ep = 0;
     CHECK_OK(held.begin_app(ep));
-    JobManager jobs(clock, audit, caps, wall, held);
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
 
     GitPolicy gpol;
     gpol.pinned_git_path = git_bin;
