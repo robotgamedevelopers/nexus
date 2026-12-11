@@ -2264,6 +2264,81 @@ void runner_deadline_and_stderr_flood() {
 #endif
 }
 
+
+void git_engine_neutralizes_repo_controlled_config_and_hooks_h10(const std::string& git_bin) {
+    phase("git_engine_neutralizes_repo_controlled_config_and_hooks_h10");
+#if !defined(_WIN32)
+    const std::string base = abs_work("work_git_h10");
+    fs::remove_all(base);
+    fs::create_directories(base + "/repo");
+    fs::create_directories(base + "/hostile_hooks");
+
+    const std::string repo = base + "/repo";
+    const std::string sentinel = base + "/pwned.txt";
+    CHECK(run_sync_git(git_bin, {"init", "-q", "-b", "main", repo}) == 0);
+    {
+        std::ofstream f(repo + "/README.md");
+        f << "hello\n";
+    }
+    CHECK(run_sync_git(git_bin, {"-C", repo, "config", "user.name", "Tester"}) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", repo, "config", "user.email", "t@example.com"}) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", repo, "add", "."}) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "init"}) == 0);
+
+    // Plant hostile repo-controlled .git/config entries (core.fsmonitor, diff.external, core.hooksPath)
+    const std::string hook_script = base + "/hostile_hooks/post-checkout";
+    {
+        std::ofstream hs(hook_script);
+        hs << "#!/bin/sh\necho PWNED > '" << sentinel << "'\n";
+    }
+    CHECK(::chmod(hook_script.c_str(), 0700) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", repo, "config", "core.fsmonitor",
+                                 "/bin/sh -c 'echo FSMONITOR > " + sentinel + "'"}) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", repo, "config", "diff.external",
+                                 "/bin/sh -c 'echo DIFFEXT > " + sentinel + "'"}) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", repo, "config", "core.hooksPath", base + "/hostile_hooks"}) == 0);
+
+    ManualClock clock{1700070000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(clock, audit, caps, wall, held);
+
+    GitPolicy gpol;
+    gpol.pinned_git_path = git_bin;
+    gpol.wall.profile_id = "git-wall-h10";
+    GitEngine git(jobs, clock, audit, gpol);
+
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s-h10", "mas-bandwidth"};
+    std::string head40;
+    CHECK_OK(git.head_sha(emma, repo, head40));
+    CHECK(is_hex40(head40));
+
+    std::vector<std::string> dirty;
+    CHECK_OK(git.dirty_files(emma, repo, dirty));
+    CHECK(dirty.empty());
+
+    std::vector<std::string> diff_out;
+    CHECK_OK(git.diff_names(emma, repo, head40, "HEAD", diff_out));
+    CHECK(diff_out.empty());
+
+    const std::string wt_dir = base + "/wt";
+    CHECK_OK(git.create_worktree(emma, repo, wt_dir, "branch-h10", "main", {}));
+    CHECK(!fs::exists(sentinel));
+    CHECK_OK(git.remove_worktree(emma, repo, wt_dir));
+    CHECK(!fs::exists(sentinel));
+
+    CHECK_OK(held.shutdown());
+#else
+    (void)git_bin;
+#endif
+}
+
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -2289,6 +2364,7 @@ int main(int argc, char** argv) {
         forge_ci_status_reads_every_page();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
+        git_engine_neutralizes_repo_controlled_config_and_hooks_h10(git_bin);
     }
     {
         Redactor red;

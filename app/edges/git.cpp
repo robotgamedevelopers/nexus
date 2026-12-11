@@ -461,6 +461,11 @@ Status GitEngine::prepare_env(const CallerIdentity& caller, const DomainDecision
     out_env.push_back("PATH=/usr/bin:/bin");
     out_env.push_back("GIT_TERMINAL_PROMPT=0");
     out_env.push_back("GIT_CONFIG_NOSYSTEM=1");
+#if defined(_WIN32)
+    out_env.push_back("GIT_CONFIG_GLOBAL=NUL");
+#else
+    out_env.push_back("GIT_CONFIG_GLOBAL=/dev/null");
+#endif
     if (!policy_.git_home_dir.empty()) {
         out_env.push_back("HOME=" + policy_.git_home_dir);
     }
@@ -508,6 +513,28 @@ Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_na
 
     std::vector<std::string> argv;
     argv.push_back(policy_.pinned_git_path);
+    // security.md H10 / fable-whole.md H13: neutralize repo-controlled .git/config execution hooks
+    // (core.fsmonitor, core.hooksPath, protocol.ext.allow, credential.helper, diff.external, pager)
+    // on every GitEngine subprocess. When with_push_guard is true, prepare_env pins core.hooksPath
+    // to the verified push-guard hooks directory via GIT_CONFIG_KEY_0.
+    argv.emplace_back("-c");
+    argv.emplace_back("protocol.ext.allow=never");
+    argv.emplace_back("-c");
+    argv.emplace_back("core.fsmonitor=false");
+    argv.emplace_back("-c");
+    argv.emplace_back("credential.helper=");
+    argv.emplace_back("-c");
+    argv.emplace_back("core.pager=cat");
+    argv.emplace_back("-c");
+    argv.emplace_back("diff.external=");
+    if (!with_push_guard) {
+        argv.emplace_back("-c");
+#if defined(_WIN32)
+        argv.emplace_back("core.hooksPath=NUL");
+#else
+        argv.emplace_back("core.hooksPath=/dev/null");
+#endif
+    }
     for (const std::string& a : git_args) argv.push_back(a);
 
     Status rs = run_walled_command(jobs_, clock_, caller.principal, "git-" + op_name, caller.session_id,
