@@ -40,6 +40,7 @@ jobs:
             app/store
             app/sync
             app/window
+            game/views
             .github
       - name: Build app/window (${{ matrix.name }})
         run: |
@@ -71,6 +72,7 @@ jobs:
             app/store
             app/sync
             app/window
+            game/views
             .github
       - name: Build app/window (macos)
         run: |
@@ -109,6 +111,7 @@ jobs:
             app/store
             app/sync
             app/window
+            game/views
             .github
       - name: Build app/window (windows-${{ matrix.compiler }})
         env:

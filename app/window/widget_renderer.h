@@ -335,6 +335,52 @@ struct UiAction {
     std::uint32_t diag_index = 0;
 };
 
+enum class ShiftMatch : std::uint8_t {
+    Ignore,        // Matches regardless of Shift (preserves v2 Command-Shift-K/W/F/H)
+    RequireFalse,  // Matches only when Shift is NOT held (e.g. Command+T new_terminal)
+    RequireTrue,   // Matches only when Shift IS held (e.g. Command+Shift+T undo_close_tab)
+};
+
+struct KeyBindingEntry {
+    KeyCode key = KeyCode::None;
+    bool primary_mod = false;  // Cmd on macOS, Ctrl/Alt on Linux/Windows
+    ShiftMatch shift = ShiftMatch::Ignore;
+    bool locked = false;       // Locked bindings (hide_mode_keys, ui_keys.dismiss) refuse override
+    UiActionKind kind = UiActionKind::None;
+    const char* action_id = "";
+};
+
+// Key-binding table for WidgetRenderer::route_key, initialised at startup from the shipped
+// config.json defaults (window_keys / ui_keys) with locked hide_mode, dismiss, and Command+Escape stop.
+class KeyBindingTable {
+public:
+    static constexpr std::size_t kEntryCount = 8;
+
+    KeyBindingTable() noexcept;
+
+    // Override a non-locked action's key chord. Returns false if action_id is unknown, locked,
+    // or if the target chord collides with any locked binding (Command+H, Escape, Command+Escape).
+    bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, ShiftMatch shift) noexcept;
+    bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept {
+        return override_binding(action_id, key, primary_mod, shift ? ShiftMatch::RequireTrue : ShiftMatch::RequireFalse);
+    }
+
+    // Load startup defaults and optional config.json overrides (window_keys chord->action, ui_keys action->chord).
+    // Actions not routed by WidgetRenderer (submit, queue, paste, tab_*, zoom_*, etc.) are ignored cleanly.
+    // Returns false only if an override attempts to change a locked action or take over a locked key.
+    bool apply_config_json(std::string_view config_json) noexcept;
+
+    // Resolve a shortcut key press through the table.
+    bool match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept;
+
+    // True when ev matches the locked dismiss binding (Escape).
+    bool matches_dismiss(const KeyEvent& ev) const noexcept;
+
+private:
+    bool collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept;
+    KeyBindingEntry entries_[kEntryCount];
+};
+
 class WidgetRenderer {
 public:
     static constexpr std::size_t kGridDim = 16;
@@ -364,6 +410,8 @@ public:
     void set_focused_widget_id(std::uint32_t id) noexcept { focused_widget_id_ = id; }
     std::uint32_t prompt_widget_id() const noexcept { return prompt_widget_id_; }
     void set_prompt_widget_id(std::uint32_t id) noexcept { prompt_widget_id_ = id; }
+    KeyBindingTable& key_bindings() noexcept { return key_bindings_; }
+    const KeyBindingTable& key_bindings() const noexcept { return key_bindings_; }
     void set_active_modal_id(std::uint32_t id) noexcept { active_modal_id_ = id; }
     std::uint32_t active_modal_id() const noexcept { return active_modal_id_; }
     void set_active_menu_open(bool open) noexcept { active_menu_open_ = open; }
@@ -415,6 +463,7 @@ private:
     std::uint32_t pre_popup_focus_id_ = kInvalidNode;
     bool active_menu_open_ = false;
     bool popup_active_in_frame_ = false;
+    KeyBindingTable key_bindings_{};
 };
 
 }  // namespace nexus::app::window

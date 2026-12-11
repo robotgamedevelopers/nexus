@@ -1905,8 +1905,14 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
             std::fprintf(stderr, "nexus window: Starlark load_game_tree failed (keeping window alive): %s\n",
                          rep.error.c_str());
         } else {
-            std::lock_guard<std::mutex> sl(starlark_state_mu_);
-            starlark_last_error_.clear();
+            {
+                std::lock_guard<std::mutex> sl(starlark_state_mu_);
+                starlark_last_error_.clear();
+            }
+            const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
+            if (kb.ok && !kb.result_json.empty()) {
+                (void)shell_.load_key_bindings_config(kb.result_json);
+            }
         }
     }
     open_ = true;
@@ -2001,6 +2007,12 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_.clear();
         } else if (!rep.error.empty()) {
             starlark_last_error_ = rep.error;
+        }
+    }
+    if (rep.ok && changed) {
+        const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
+        if (kb.ok && !kb.result_json.empty()) {
+            (void)shell_.load_key_bindings_config(kb.result_json);
         }
     }
     if (out_changed) *out_changed = changed;

@@ -586,6 +586,7 @@ private:
             }
             for (const char* rel : {
                      "game/views/ui_dsl.star",
+                     "game/views/bindings.star",
                      "game/views/theme.star",
                      "game/views/workspace.star",
                      "game/sprint/schema.star"}) {
@@ -606,7 +607,14 @@ private:
         mods.push_back(starlark::ModuleSource{"nexus_bridge_panel.star", kBridgePanelStar});
         const auto res = starlark_host_.load_modules(mods);
         starlark_ready_ = res.ok;
-        if (!res.ok) has_views_workspace_ = false;
+        if (!res.ok) {
+            has_views_workspace_ = false;
+        } else {
+            const auto kb = starlark_host_.call("game/views/bindings.star", "export_config_json", "[]");
+            if (kb.ok && !kb.result_json.empty()) {
+                (void)shell_.load_key_bindings_config(kb.result_json);
+            }
+        }
         panel_.reserve_steady_state();
     }
 
