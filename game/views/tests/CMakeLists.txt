@@ -1,7 +1,7 @@
 if(MSVC)
     set(views_test_warnings /W4 /WX /permissive- /utf-8)
 else()
-    set(views_test_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(views_test_warnings -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 endif()
 
 set(NEXUS_VIEWS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")

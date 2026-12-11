@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -740,6 +741,51 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+static void test_json_lite_overflow_nonfinite_and_const_host() {
+    // 1. Float-to-int64 conversion must never trigger UBSan float-cast-overflow on NaN, Inf, or >= 2^63.
+    check(detail::JsonValue(1e20).as_int_or(42) == 42, "1e20 double must fall back to default");
+    check(detail::JsonValue(-1e20).as_int_or(42) == 42, "-1e20 double must fall back to default");
+    check(detail::JsonValue(9223372036854775808.0).as_int_or(42) == 42, "2^63 double must fall back to default");
+    check(detail::JsonValue(-9223372036854775808.0).as_int_or(42) == std::numeric_limits<int64_t>::min(),
+          "-2^63 double is exact INT64_MIN");
+    check(detail::JsonValue(std::numeric_limits<double>::quiet_NaN()).as_int_or(7) == 7,
+          "NaN must fall back to default");
+    check(detail::JsonValue(std::numeric_limits<double>::infinity()).as_int_or(7) == 7,
+          "+Inf must fall back to default");
+    check(detail::JsonValue(-std::numeric_limits<double>::infinity()).as_int_or(7) == 7,
+          "-Inf must fall back to default");
+
+    // 2. Oversized integer parsed from JSON falls back to double and must still convert safely via as_int_or.
+    detail::JsonValue parsed_big;
+    std::string jerr;
+    check(detail::parse_json("100000000000000000000", parsed_big, jerr), "parse oversized integer as double");
+    check(parsed_big.is_double(), "oversized integer should parse as double");
+    check(parsed_big.as_int_or(-1) == -1, "oversized parsed double must not trigger float-cast-overflow");
+
+    // 3. json_dump sanitizes non-finite doubles to null and preserves high-bit bytes in json_escape.
+    check_str(detail::json_dump(detail::JsonValue(std::numeric_limits<double>::quiet_NaN())) == "null",
+              "NaN dumps to null");
+    check_str(detail::json_dump(detail::JsonValue(std::numeric_limits<double>::infinity())) == "null",
+              "Inf dumps to null");
+    check_str(detail::json_escape(std::string("\x80\xff", 2)) == std::string("\"\x80\xff\"", 4),
+              "json_escape preserves high-bit UTF-8 bytes");
+
+    // 4. store_cas_tx rejects negative expected version as conflict, and const ViewsHost::call works without UB.
+    CapabilityHost caps;
+    std::string out;
+    check(caps.dispatch("store_cas_tx", R"({"expected":{"k":-1},"writes":{"k":"v"}})", out),
+          "store_cas_tx negative expected dispatches");
+    check_str(out.find("\"ok\":false") != std::string::npos,
+              "negative expected version must conflict: " + out);
+
+    ViewsHost host;
+    CompileReport rep = host.load_from_directory(g_repo_root, false);
+    check_str(rep.ok, "const ViewsHost load failed: " + rep.error);
+    const ViewsHost& const_host = host;
+    CallOutcome co = const_host.call("game/views/theme.star", "resolve_theme", "[{}]");
+    check_str(co.ok, "const ViewsHost::call failed: " + co.error);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +805,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_json_lite_overflow_nonfinite_and_const_host();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

@@ -105,7 +105,8 @@ std::string join_rel(const std::string& root, const std::string& rel) {
 }
 
 uint64_t fnv1a_update(uint64_t h, const std::string& data) {
-    for (unsigned char c : data) {
+    for (char raw : data) {
+        const unsigned char c = static_cast<unsigned char>(raw);
         h ^= static_cast<uint64_t>(c);
         h *= 1099511628211ull;
     }
@@ -327,10 +328,10 @@ bool CapabilityHost::dispatch(
         }
 
         for (const auto& kv : exp_map) {
-            uint64_t want = static_cast<uint64_t>(kv.second.as_int_or(0));
+            const int64_t want_i = kv.second.as_int_or(0);
             auto it = records_.find(kv.first);
-            uint64_t cur = (it != records_.end()) ? it->second.first : 0u;
-            if (cur != want) {
+            const uint64_t cur = (it != records_.end()) ? it->second.first : 0u;
+            if (want_i < 0 || cur != static_cast<uint64_t>(want_i)) {
                 detail::JsonObject resp;
                 resp["ok"] = detail::JsonValue(false);
                 resp["conflict"] = detail::JsonValue(kv.first);
@@ -999,7 +1000,7 @@ CallOutcome ViewsHost::call_snapshot(
     const std::string& fn_name,
     const std::string& args_json,
     EvalLimits limits) const {
-    CapabilityHost& caps = const_cast<CapabilityHost&>(live_caps_);
+    CapabilityHost& caps = live_caps_;
     CallOutcome out =
         eval_fn(snap.bundle ? snap.bundle->raw() : nullptr, caps, module_name, fn_name, args_json, limits);
     out.generation = snap.generation;
