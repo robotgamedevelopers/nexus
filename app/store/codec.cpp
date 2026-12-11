@@ -49,7 +49,7 @@ void put_u64(std::uint8_t* p, std::uint64_t v) {
 }
 
 std::uint16_t get_u16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8);
+    return static_cast<std::uint16_t>(static_cast<unsigned>(p[0]) | (static_cast<unsigned>(p[1]) << 8));
 }
 
 std::uint32_t get_u32(const std::uint8_t* p) {

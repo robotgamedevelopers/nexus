@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,6 +51,8 @@ void test_codec_and_crc32c() {
     Writer w;
     w.u8(0xABu);
     w.u16(0x1234u);
+    w.u16(0xFFFFu);
+    w.u16(0x8001u);
     w.u32(0xDEADBEEFu);
     w.u64(0x0123456789ABCDEFULL);
     w.str("hello-a2");
@@ -58,6 +61,8 @@ void test_codec_and_crc32c() {
     Reader r(encoded);
     CHECK(r.u8() == 0xABu);
     CHECK(r.u16() == 0x1234u);
+    CHECK(r.u16() == 0xFFFFu);
+    CHECK(r.u16() == 0x8001u);
     CHECK(r.u32() == 0xDEADBEEFu);
     CHECK(r.u64() == 0x0123456789ABCDEFULL);
     CHECK(r.str() == "hello-a2");
@@ -1204,9 +1209,37 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
         CHECK(pst.message().find("resync") != std::string::npos);
         CHECK(evs.empty());
 
-        // A caught-up watcher at seq() is NOT truncated.
+        // A caught-up watcher at seq() or UINT64_MAX MUST NOT wrap around and falsely report truncation.
         CHECK(s->poll_watches(s->seq(), evs).is_ok() && evs.empty());
+        CHECK(s->poll_watches(std::numeric_limits<std::uint64_t>::max(), evs).is_ok() && evs.empty());
         CHECK(s->close().is_ok());
+    }
+
+    // 5. Hardening regression: snapshot header payload_bytes near UINT32_MAX fails cleanly and
+    //    truncate_and_sync refuses out-of-range sizes before narrowing to off_t/LONGLONG.
+    {
+        MemFs mem;
+        CHECK(mem.make_dir("snap_u32_wrap").is_ok());
+        Bytes bad_snap(Journal::kSnapshotHeaderBytes, 0);
+        put_u32(bad_snap.data() + 0, 0x32414E53u);
+        put_u16(bad_snap.data() + 4, Journal::kFormatMajor);
+        put_u16(bad_snap.data() + 6, 1);
+        put_u64(bad_snap.data() + 8, 1);
+        put_u32(bad_snap.data() + 16, 0);
+        put_u32(bad_snap.data() + 20, 0xFFFFFFE0u);
+        put_u32(bad_snap.data() + 24, crc32c(ByteSpan{}));
+        put_u32(bad_snap.data() + 28, crc32c(ByteSpan(bad_snap.data(), 28)));
+        CHECK(mem.write_new("snap_u32_wrap/snapshot", bad_snap).is_ok());
+        CHECK(mem.sync_dir("snap_u32_wrap").is_ok());
+        OpenOptions opts;
+        opts.fault_skip_lock = true;
+        opts.create_if_missing = false;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "snap_u32_wrap", opts, s).code() == Status::Code::Failed);
+
+        auto os_fs = make_os_fs();
+        CHECK(os_fs->truncate_and_sync("nonexistent_for_range_check", std::numeric_limits<std::uint64_t>::max()).code() ==
+              Status::Code::Refused);
     }
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits>
 #include <map>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -425,6 +426,9 @@ public:
     }
 
     Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
+        if (bytes > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
+            return Status::refused("truncate_and_sync size out of range for " + path);
+        }
         Fd opened;
         Status s = open_pinned(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0, opened);
         if (!s.is_ok()) {
@@ -482,7 +486,8 @@ public:
                     return Status::busy(dir + " is being opened by another writer holding its gate");
                 }
                 ::flock(gate.get(), LOCK_UN);
-                if (options_.now_ms() - start >= options_.reader_wait_ms) {
+                const std::uint64_t now = options_.now_ms();
+                if (now >= start && now - start >= options_.reader_wait_ms) {
                     return Status::busy(dir + " is held by readers past timeout");
                 }
                 options_.sleep_ms(kLockRetryMs);
@@ -505,7 +510,8 @@ public:
             if (!exclusive || !shared_free) {
                 return Status::busy(dir + " is locked by another writer");
             }
-            if (options_.now_ms() - start >= options_.reader_wait_ms) {
+            const std::uint64_t now = options_.now_ms();
+                if (now >= start && now - start >= options_.reader_wait_ms) {
                 return Status::busy(dir + " is held by readers past timeout");
             }
             options_.sleep_ms(kLockRetryMs);

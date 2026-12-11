@@ -30,7 +30,7 @@ if(MSVC)
         set(app_store_warnings /W4 /WX /permissive- /utf-8 /external:anglebrackets /external:W0 /w44061 /w44062)
     endif()
 else()
-    set(app_store_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+    set(app_store_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-enum)
 endif()
 
 if(WIN32)
