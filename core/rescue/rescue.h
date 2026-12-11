@@ -173,6 +173,7 @@ private: void emit(const char* action) const noexcept;
 
 std::uint32_t resolve_rgb(const Color& c, bool is_fg) noexcept;
 FrameLayout compute_layout(std::uint32_t width_px, std::uint32_t height_px, std::uint8_t scale) noexcept;
+std::uint8_t clamp_display_scale(float scale) noexcept;
 BannerInfo banner_from_snapshot(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget = 0) noexcept;
 void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&line0)[kMaxCols + 1], char (&line1)[kMaxCols + 1]) noexcept;
 Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarget& target, bool show_cursor = true) noexcept;

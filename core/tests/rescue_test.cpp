@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <utility>
@@ -29,17 +30,22 @@ thread_local bool g_track_allocs = false;
 thread_local std::size_t g_alloc_count = 0;
 } // namespace
 
-void* operator new(std::size_t sz) {
+#if defined(__GNUC__) && !defined(__clang__)
+#define NEXUS_TEST_NOINLINE __attribute__((noinline))
+#else
+#define NEXUS_TEST_NOINLINE
+#endif
+NEXUS_TEST_NOINLINE void* operator new(std::size_t sz) {
     if (g_track_allocs) ++g_alloc_count;
     void* p = std::malloc(sz == 0 ? 1 : sz);
     if (!p) throw std::bad_alloc();
     return p;
 }
-void* operator new[](std::size_t sz) { return ::operator new(sz); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+NEXUS_TEST_NOINLINE void* operator new[](std::size_t sz) { return ::operator new(sz); }
+NEXUS_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+NEXUS_TEST_NOINLINE void operator delete[](void* p) noexcept { std::free(p); }
+NEXUS_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+NEXUS_TEST_NOINLINE void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 #endif
 
 using namespace nexus::core;
@@ -613,6 +619,105 @@ void test_shell_terminal_spawn_options() {
     }
 }
 
+void test_ub_overflow_and_vt_bounds_guards() {
+    // 1. DECSTBM CSI 65537;10r must clamp top to 65535 (not wrap modulo 65536 to 0).
+    {
+        rescue::Grid g;
+        CHECK(g.init(20, 12, 16).ok());
+        rescue::VtParser vt;
+        const char* seq = "\x1b[3;8r\x1b[65537;10r";
+        vt.feed(g, reinterpret_cast<const std::uint8_t*>(seq), std::strlen(seq));
+        // top=65535 >= bottom=9 resets scroll region to full screen (0..11) instead of wrapping to 0..9.
+        CHECK(g.scroll_top() == 0 && g.scroll_bottom() == 11);
+    }
+
+    // 2. Grid::move_cursor and move_cursor_rel guard INT32_MAX / INT32_MIN against signed overflow UB.
+    {
+        rescue::Grid g;
+        CHECK(g.init(20, 12, 16).ok());
+        g.set_scroll_region(2, 9);
+        g.set_origin_mode(true);
+        g.move_cursor(std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max());
+        CHECK(g.cursor_row() == 9 && g.cursor_col() == 19);
+        g.move_cursor(std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::min());
+        CHECK(g.cursor_row() == 2 && g.cursor_col() == 0);
+        g.move_cursor_rel(std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max());
+        CHECK(g.cursor_row() == 9 && g.cursor_col() == 19);
+        g.move_cursor_rel(std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::min());
+        CHECK(g.cursor_row() == 2 && g.cursor_col() == 0);
+    }
+
+    // 3. RescueSession::on_input(scroll) ignores NaN/Inf and clamps extreme floats without UBSan float-cast-overflow.
+    {
+        rescue::RescueSession s;
+        CHECK(s.init(20, 6, 32).ok());
+        s.activate_chord();
+        for (int i = 0; i < 12; ++i) {
+            const char* line = "scroll-line\n";
+            s.feed_pty(reinterpret_cast<const std::uint8_t*>(line), std::strlen(line));
+        }
+        interface::RescueChord chord{};
+        rescue::InputResult res{};
+        std::uint8_t pty_out[32]{};
+        for (float dy : {std::numeric_limits<float>::quiet_NaN(),
+                         std::numeric_limits<float>::infinity(),
+                         -std::numeric_limits<float>::infinity(),
+                         1e20f,
+                         -1e20f}) {
+            interface::Input in{};
+            in.kind = interface::InputKind::scroll;
+            in.dy = dy;
+            CHECK(s.on_input(in, chord, pty_out, sizeof(pty_out), res).ok());
+            CHECK(res.consumed);
+        }
+        CHECK(s.grid().viewport_offset() == 0);
+    }
+
+    // 4. render_frame checks stride_bytes against width_px * 4 without uint32_t wraparound.
+    {
+        rescue::Grid g;
+        CHECK(g.init(4, 4, 8).ok());
+        rescue::BannerInfo banner{};
+        std::uint8_t px[16]{};
+        rescue::RenderTarget bad{px, 0x40000000u, 16, 16, 1, rescue::RenderTarget::PixelFormat::bgra8};
+        const rescue::Status st = rescue::render_frame(g, banner, bad);
+        CHECK(!st.ok() && st.code == rescue::Code::invalid);
+        CHECK(st.what.find("stride") != std::string::npos);
+    }
+
+    // 5. Display scale clamp restores +inf -> 4 while keeping NaN/-inf/non-positive clamped to 1.
+    {
+        CHECK(rescue::clamp_display_scale(std::numeric_limits<float>::infinity()) == 4);
+        CHECK(rescue::clamp_display_scale(-std::numeric_limits<float>::infinity()) == 1);
+        CHECK(rescue::clamp_display_scale(std::numeric_limits<float>::quiet_NaN()) == 1);
+        CHECK(rescue::clamp_display_scale(0.0f) == 1);
+        CHECK(rescue::clamp_display_scale(-3.0f) == 1);
+        CHECK(rescue::clamp_display_scale(2.5f) == 2);
+        CHECK(rescue::clamp_display_scale(8.0f) == 4);
+
+        auto check_runtime_scale = [](float in_scale, bool expect_ok, std::uint16_t exp_cols, std::uint16_t exp_pty_rows) {
+            rescue::DisplayRuntime dr;
+            window::WindowOptions wopts;
+            wopts.headless = true;
+            wopts.rescue_width_px = 640;
+            wopts.rescue_height_px = 360;
+            wopts.initial.scale = in_scale;
+            const platform::Status st = dr.open(wopts);
+            CHECK(st.ok() == expect_ok);
+            if (expect_ok) {
+                CHECK(dr.rescue().grid().cols() == exp_cols);
+                CHECK(dr.rescue().grid().rows() == exp_pty_rows);
+            }
+            dr.close();
+        };
+        check_runtime_scale(2.0f, true, 40, 9);
+        check_runtime_scale(8.0f, true, 20, 3);
+        check_runtime_scale(std::numeric_limits<float>::infinity(), false, 0, 0);
+        check_runtime_scale(-std::numeric_limits<float>::infinity(), false, 0, 0);
+        check_runtime_scale(std::numeric_limits<float>::quiet_NaN(), false, 0, 0);
+    }
+}
+
 int main() {
     test_macos_keys_type_once();
     test_font_and_hidpi_pixels();
@@ -625,6 +730,7 @@ int main() {
     test_zero_steady_state_allocs();
     test_slice1_bracketed_paste_breakout_and_display_cap();
     test_shell_terminal_spawn_options();
+    test_ub_overflow_and_vt_bounds_guards();
     std::printf("core_rescue_test: %d failures\n", g_fails);
     return g_fails == 0 ? 0 : 1;
 }

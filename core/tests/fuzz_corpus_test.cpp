@@ -14,6 +14,7 @@
 #include "fuzz_crypto_ocb.h"
 #include "fuzz_interface_frame.h"
 #include "fuzz_link_packet.h"
+#include "fuzz_rescue_vt.h"
 
 namespace fs = std::filesystem;
 
@@ -93,6 +94,10 @@ int main() {
     nexus::core::fuzz::fuzz_crypto_ocb_core_one(max_case_256, sizeof(max_case_256));
     nexus::core::fuzz::fuzz_crypto_ocb_core_one(max_case_128, sizeof(max_case_128));
     total += 2;
+
+    total += replay_target("rescue_vt", dir + "/rescue_vt.corpus", [](const std::uint8_t* p, std::size_t n) {
+        nexus::core::fuzz::fuzz_rescue_vt_one(p, n);
+    });
 
     std::printf("fuzz_corpus_test: %zu inputs replayed clean\n", total);
     return total > 0 ? 0 : 1;
