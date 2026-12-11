@@ -37,8 +37,46 @@ std::string mas_key_name(std::string_view seat_or_ai) {
     return "ID_" + upper_ident(seat_or_ai) + "_MAS";
 }
 
+std::string signing_key_name(std::string_view seat_or_ai) {
+    return "SIGN_" + upper_ident(seat_or_ai);
+}
+
 bool is_mas_key_name(std::string_view key_name) {
     return key_name.size() > 4 && key_name.substr(key_name.size() - 4) == "_MAS";
+}
+
+const char* scope_token(KeyScope scope) {
+    switch (scope) {
+    case KeyScope::primary: return "primary";
+    case KeyScope::mas: return "mas";
+    case KeyScope::signing: return "signing";
+    }
+    return "primary";
+}
+
+bool parse_scope_token(std::string_view token, KeyScope& out) {
+    if (token == "primary") {
+        out = KeyScope::primary;
+        return true;
+    }
+    if (token == "mas") {
+        out = KeyScope::mas;
+        return true;
+    }
+    if (token == "signing") {
+        out = KeyScope::signing;
+        return true;
+    }
+    return false;
+}
+
+const char* scope_comment(KeyScope scope) {
+    switch (scope) {
+    case KeyScope::primary: return "default";
+    case KeyScope::mas: return "mas";
+    case KeyScope::signing: return "sign";
+    }
+    return "default";
 }
 
 } // namespace
@@ -138,7 +176,10 @@ Status VaultStore::load() {
             }
             MintedKeyPublic mk;
             mk.key_name = f[2];
-            mk.scope = (f[3] == "mas") ? KeyScope::mas : KeyScope::primary;
+            if (!parse_scope_token(f[3], mk.scope)) {
+                return Status::fail(ErrorCode::tampered_or_corrupt,
+                                    "minted key has unknown scope '" + f[3] + "'", f[1]);
+            }
             mk.algorithm = f[4];
             mk.fingerprint = f[5];
             mk.public_line = f[6];
@@ -188,7 +229,7 @@ Status VaultStore::save_registry_unlocked() {
         }
         for (const auto& mk : rec.minted_keys) {
             oss << "K\t" << rec.seat << "\t" << mk.key_name << "\t"
-                << (mk.scope == KeyScope::mas ? "mas" : "primary") << "\t" << mk.algorithm << "\t" << mk.fingerprint
+                << scope_token(mk.scope) << "\t" << mk.algorithm << "\t" << mk.fingerprint
                 << "\t" << mk.public_line << "\n";
         }
     }
@@ -239,8 +280,12 @@ Status VaultStore::recover_intents() {
                         start = tab + 1;
                     }
                     if (f.size() == 7) {
-                        minted.push_back(MintedKeyPublic{
-                            f[2], f[4], f[6], f[5], (f[3] == "mas") ? KeyScope::mas : KeyScope::primary});
+                        KeyScope scope = KeyScope::primary;
+                        if (!parse_scope_token(f[3], scope)) {
+                            return Status::fail(ErrorCode::tampered_or_corrupt,
+                                                "mint intent has unknown key scope '" + f[3] + "'", seat);
+                        }
+                        minted.push_back(MintedKeyPublic{f[2], f[4], f[6], f[5], scope});
                     }
                 }
             }
@@ -896,13 +941,6 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
 }
 
 Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& identity, std::string_view algorithm) {
-    if (algorithm != "ml-dsa-65+ed25519" && algorithm != crypto::kHybridSshKeyAlg) {
-        return Status::fail(ErrorCode::classical_algorithm_refused,
-                            "classical-only or unsupported signing algorithm '" + std::string(algorithm) +
-                                "' refused; minted AI SSH/signing keys require post-quantum hybrid ml-dsa-65+ed25519",
-                            std::string(seat), "ml-dsa-65+ed25519", std::string(algorithm),
-                            "mint keys using default post-quantum hybrid ml-dsa-65+ed25519");
-    }
     SeatRecord rec;
     Status vs = verify_seat_identity({}, seat, identity, &rec);
     if (!vs.ok()) return vs;
@@ -911,9 +949,31 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
 
+    // Fail closed: never invent a vault while minting. create_seat_identity writes the
+    // envelope first; a seat with no vault file, or a vault file that disappeared, stops here.
     VaultPayload payload;
-    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
-    if (!load_s.ok()) return load_s;
+    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/false);
+    if (!load_s.ok()) {
+        if (load_s.code == ErrorCode::missing_key || load_s.code == ErrorCode::tampered_or_corrupt) {
+            const std::string fix = load_s.fix.empty()
+                                        ? "create seat '" + std::string(seat) +
+                                              "' with its vault file before minting ssh and signing keys"
+                                        : load_s.fix;
+            return Status::fail(load_s.code,
+                                "refusing to mint ssh and signing keys for seat '" + std::string(seat) +
+                                    "': seat vault is missing or unreadable",
+                                std::string(seat), load_s.expected_recipient, load_s.got_recipient, fix,
+                                load_s.os_error);
+        }
+        return load_s;
+    }
+    if (algorithm != "ml-dsa-65+ed25519" && algorithm != crypto::kHybridSshKeyAlg) {
+        return Status::fail(ErrorCode::classical_algorithm_refused,
+                            "classical-only or unsupported signing algorithm '" + std::string(algorithm) +
+                                "' refused; minted AI SSH and signing keys require post-quantum hybrid ml-dsa-65+ed25519",
+                            std::string(seat), "ml-dsa-65+ed25519", std::string(algorithm),
+                            "mint keys using default post-quantum hybrid ml-dsa-65+ed25519");
+    }
 
     std::vector<MintedKeyPublic> minted;
     auto mint_one = [&](const std::string& key_name, KeyScope scope) -> Status {
@@ -932,16 +992,19 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
         mk.key_name = key_name;
         mk.scope = scope;
         mk.algorithm = std::string(crypto::kHybridSshKeyAlg);
-        const std::string comment =
-            "nexus:" + rec.seat + ":" + (scope == KeyScope::mas ? std::string("mas") : std::string("default"));
+        const std::string comment = std::string("nexus:") + rec.seat + ":" + scope_comment(scope);
         mk.public_line = crypto::format_pq_ssh_public_line(pk, comment);
         mk.fingerprint = crypto::sha256_fingerprint(pk.data(), pk.size());
         minted.push_back(std::move(mk));
         return Status::success();
     };
 
+    // SSH and signing keys, named from this seat's AI. The extra SSH key follows the
+    // recorded owner, not a hardcoded AI name.
     Status m1 = mint_one(primary_key_name(rec.ai_name), KeyScope::primary);
     if (!m1.ok()) return m1;
+    Status m_sign = mint_one(signing_key_name(rec.ai_name), KeyScope::signing);
+    if (!m_sign.ok()) return m_sign;
     if (rec.owner == Owner::glenn) {
         Status m2 = mint_one(mas_key_name(rec.ai_name), KeyScope::mas);
         if (!m2.ok()) return m2;
@@ -977,7 +1040,7 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     intent_oss << "OP=mint\nSEAT=" << seat << "\n";
     for (const auto& mk : minted) {
         intent_oss << "K\t" << seat << "\t" << mk.key_name << "\t"
-                   << (mk.scope == KeyScope::mas ? "mas" : "primary") << "\t" << mk.algorithm << "\t"
+                   << scope_token(mk.scope) << "\t" << mk.algorithm << "\t"
                    << mk.fingerprint << "\t" << mk.public_line << "\n";
     }
     const std::string intent = intent_oss.str();
@@ -1027,6 +1090,7 @@ Status VaultStore::select_ssh_keys(std::string_view seat, SshKeySelection& out) 
     out.ai_name = rec->ai_name;
     out.owner = rec->owner;
     for (const auto& mk : rec->minted_keys) {
+        if (mk.scope == KeyScope::signing) continue;
         if (mk.scope == KeyScope::mas && rec->owner != Owner::glenn) continue;
         out.key_names.push_back(mk.key_name);
     }

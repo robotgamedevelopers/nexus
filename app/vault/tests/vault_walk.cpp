@@ -209,9 +209,13 @@ int main(int argc, char** argv) {
             const bool try_classic_alg = (rnd.below(4) == 0);
             const std::string alg = try_classic_alg ? "ed25519" : "ml-dsa-65+ed25519";
             Status ms = store.mint_identity_keys(seat, pq_ids.at(seat), alg);
+            std::string outcome = "refused_pq";
+            if (ms.ok()) outcome = "minted";
+            else if (ms.code == ErrorCode::missing_key || ms.code == ErrorCode::tampered_or_corrupt)
+                outcome = "refused_missing";
             emit_state("op |-> \"mint\", seat |-> \"" + seat + "\", alg |-> \"" +
                            (try_classic_alg ? "ed25519_only" : "mldsa65_ed25519") + "\"",
-                       ms.ok() ? "minted" : "refused_pq", true, false, false, false, false);
+                       outcome, true, false, false, false, false);
         } else if (pick == 7 && !reg_seats.empty()) {
             const std::string caller = kSeats[rnd.below(2)];
             if (reg_seats.count(caller) == 0) {

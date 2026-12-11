@@ -380,9 +380,16 @@ void test_seats_durability_minting_broker_and_exec() {
 
     // Public key exposure check (contains PQ algorithm + SHA256 fingerprint, zero private key bytes)
     auto pubs = reloaded.public_keys("emma");
-    CHECK(pubs.size() == 2);
-    CHECK(pubs[0].algorithm == crypto::kHybridSshKeyAlg && contains(pubs[0].fingerprint, "SHA256:"));
-    CHECK(!contains(pubs[0].public_line, "NXKEY-SECRET"));
+    CHECK(pubs.size() == 3);
+    bool saw_id = false, saw_mas = false, saw_sign = false;
+    for (const auto& pub : pubs) {
+        CHECK(pub.algorithm == crypto::kHybridSshKeyAlg && contains(pub.fingerprint, "SHA256:"));
+        CHECK(!contains(pub.public_line, "NXKEY-SECRET"));
+        if (pub.key_name == "ID_EMMA" && pub.scope == KeyScope::primary) saw_id = true;
+        if (pub.key_name == "ID_EMMA_MAS" && pub.scope == KeyScope::mas) saw_mas = true;
+        if (pub.key_name == "SIGN_EMMA" && pub.scope == KeyScope::signing) saw_sign = true;
+    }
+    CHECK(saw_id && saw_mas && saw_sign);
 
     // Sign inside vault boundary & refuse _MAS for Patrick's AI
     std::vector<std::uint8_t> sig;
@@ -1011,11 +1018,14 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
 
         VaultStore mrec(root.string());
         CHECK_OK(mrec.load());
-        CHECK(mrec.public_keys("emma").size() == 2);
+        CHECK(mrec.public_keys("emma").size() == 3);
         std::vector<std::uint8_t> sig;
         const std::string msg = "atomic-mint-check";
         CHECK_OK(mrec.sign_with_minted_key("emma", "emma", "ID_EMMA", id2, msg.data(), msg.size(), "ssh", sig));
         CHECK(mrec.verify_with_minted_key("emma", "ID_EMMA", msg.data(), msg.size(), "ssh", sig));
+        std::vector<std::uint8_t> sig_sign;
+        CHECK_OK(mrec.sign_with_minted_key("emma", "emma", "SIGN_EMMA", id2, msg.data(), msg.size(), "sign", sig_sign));
+        CHECK(mrec.verify_with_minted_key("emma", "SIGN_EMMA", msg.data(), msg.size(), "sign", sig_sign));
 
         // 5. Missing seat vault file for an initialized seat MUST fail as tampered_or_corrupt (no silent gen-1 reset)!
         fs_std::remove(root / "seats" / "emma.nv2", ec);
@@ -1206,6 +1216,93 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_id_keys_minted_into_seat_or_refused() {
+    phase("id-keys: ssh and signing keys in the seat, fail closed");
+    const fs_std::path root = fs_std::current_path() / "vault-id-keys-dir";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    VaultStore store(root.string());
+    CHECK_OK(store.load());
+
+    PqIdentity stranger;
+    CHECK_OK(generate_pq_identity(stranger));
+    // No seat and no vault: refuse. Names are not a built-in list.
+    CHECK_REFUSED(store.mint_identity_keys("seat-q", stranger), ErrorCode::unknown_seat);
+
+    PqIdentity id_q;
+    CHECK_OK(generate_pq_identity(id_q));
+    // Registered seat with no vault file is not a place to mint.
+    CHECK_OK(store.register_seat("seat-q", "quinn", Owner::patrick, id_q.pub.bech32));
+    CHECK_REFUSED(store.mint_identity_keys("seat-q", id_q), ErrorCode::missing_key);
+    CHECK_REFUSED(store.mint_identity_keys("seat-q", id_q, "ed25519"), ErrorCode::missing_key);
+
+    // A different AI, seat name not equal to the AI name, owner not a hardcoded person-name.
+    PqIdentity id_n;
+    CHECK_OK(store.create_seat_identity("seat-n", "nia", Owner::unknown, id_n, false, false));
+    CHECK_OK(store.mint_identity_keys("seat-n", id_n));
+    SshKeySelection sel;
+    CHECK_OK(store.select_ssh_keys("seat-n", sel));
+    CHECK(sel.ai_name == "nia");
+    CHECK(sel.owner == Owner::unknown);
+    CHECK(sel.key_names == (std::vector<std::string>{"ID_NIA"}));
+
+    const auto pubs = store.public_keys("seat-n");
+    CHECK(pubs.size() == 2);
+    const MintedKeyPublic* ssh = nullptr;
+    const MintedKeyPublic* sign = nullptr;
+    for (const auto& pub : pubs) {
+        if (pub.key_name == "ID_NIA" && pub.scope == KeyScope::primary) ssh = &pub;
+        if (pub.key_name == "SIGN_NIA" && pub.scope == KeyScope::signing) sign = &pub;
+    }
+    CHECK(ssh != nullptr && sign != nullptr);
+    CHECK(ssh->fingerprint != sign->fingerprint);
+    CHECK(ssh->public_line != sign->public_line);
+    CHECK(contains(ssh->public_line, "nexus:seat-n:default"));
+    CHECK(contains(sign->public_line, "nexus:seat-n:sign"));
+
+    const std::string msg = "package-manifest-v1";
+    std::vector<std::uint8_t> sig_ssh, sig_sign;
+    CHECK_OK(store.sign_with_minted_key("nia", "seat-n", "ID_NIA", id_n, msg.data(), msg.size(), "ssh", sig_ssh));
+    CHECK_OK(store.sign_with_minted_key("nia", "seat-n", "SIGN_NIA", id_n, msg.data(), msg.size(), "sign", sig_sign));
+    CHECK(sig_ssh != sig_sign);
+    CHECK(store.verify_with_minted_key("seat-n", "ID_NIA", msg.data(), msg.size(), "ssh", sig_ssh));
+    CHECK(store.verify_with_minted_key("seat-n", "SIGN_NIA", msg.data(), msg.size(), "sign", sig_sign));
+    CHECK(!store.verify_with_minted_key("seat-n", "SIGN_NIA", msg.data(), msg.size(), "sign", sig_ssh));
+    CHECK(!store.verify_with_minted_key("seat-n", "ID_NIA", msg.data(), msg.size(), "ssh", sig_sign));
+
+    // Recorded owner glenn (the owner enum, not an AI named glenn) also gets the mas SSH key.
+    PqIdentity id_s;
+    CHECK_OK(store.create_seat_identity("seat-s", "sam", Owner::glenn, id_s, false, false));
+    CHECK_OK(store.mint_identity_keys("seat-s", id_s));
+    SshKeySelection sel_s;
+    CHECK_OK(store.select_ssh_keys("seat-s", sel_s));
+    CHECK(sel_s.key_names == (std::vector<std::string>{"ID_SAM", "ID_SAM_MAS"}));
+    bool saw_sign_s = false;
+    for (const auto& pub : store.public_keys("seat-s")) {
+        if (pub.key_name == "SIGN_SAM" && pub.scope == KeyScope::signing) saw_sign_s = true;
+    }
+    CHECK(saw_sign_s);
+
+    // Vault file removed after the seat was created: refuse, do not reseal an empty vault.
+    fs_std::remove(root / "seats" / "seat-n.nv2", ec);
+    CHECK_REFUSED(store.mint_identity_keys("seat-n", id_n), ErrorCode::tampered_or_corrupt);
+
+    VaultStore reloaded(root.string());
+    CHECK_OK(reloaded.load());
+    PqIdentity id_s2;
+    CHECK_OK(reloaded.load_local_identity("seat-s", id_s2));
+    std::vector<std::uint8_t> sig2;
+    CHECK_OK(reloaded.sign_with_minted_key("sam", "seat-s", "SIGN_SAM", id_s2, msg.data(), msg.size(), "sign", sig2));
+    CHECK(reloaded.verify_with_minted_key("seat-s", "SIGN_SAM", msg.data(), msg.size(), "sign", sig2));
+    SshKeySelection sel_s2;
+    CHECK_OK(reloaded.select_ssh_keys("seat-s", sel_s2));
+    CHECK(sel_s2.key_names == (std::vector<std::string>{"ID_SAM", "ID_SAM_MAS"}));
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1218,5 +1315,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_id_keys_minted_into_seat_or_refused();
     return check::finish("vault_unit_test");
 }
