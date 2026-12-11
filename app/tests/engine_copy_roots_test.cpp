@@ -92,9 +92,11 @@ void test_engine_copy_roots_wiring() {
     }
     const broker::BrokerDirectory& dir = eng.broker().directory();
 
-    // The engine made work/emma; make rowan's dir and a sibling of work/ for the checks below.
+    // The engine creates work/ and one directory per configured AI. This test has no roster, so it makes the
+    // seat directories the copy checks use.
     const std::string work = canon(state_dir + "/work");
     CHECK(!work.empty());
+    fs::create_directories(work + "/emma");
     fs::create_directories(work + "/rowan");
     fs::create_directories(canon(state_dir) + "/tmp");
     write_file(work + "/emma/mine.txt", "emma\n");
