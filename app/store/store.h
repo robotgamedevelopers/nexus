@@ -210,7 +210,7 @@ public:
     std::uint64_t history_floor_seq() const;
     std::uint64_t next_history_seq() const;
     std::uint64_t log_bytes() const;
-    const std::map<std::string, SchemaVersion>& disk_kinds() const;
+    std::map<std::string, SchemaVersion> disk_kinds() const;
     bool failed() const;
     int lock_descriptor() const;
 

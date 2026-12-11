@@ -884,7 +884,8 @@ std::uint64_t Store::log_bytes() const {
     return journal_.log_bytes();
 }
 
-const std::map<std::string, SchemaVersion>& Store::disk_kinds() const {
+std::map<std::string, SchemaVersion> Store::disk_kinds() const {
+    std::lock_guard<std::mutex> g(mu_);
     return disk_kinds_;
 }
 

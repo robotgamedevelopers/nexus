@@ -937,7 +937,73 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+void test_concurrent_shared_bus_engine_tsan() {
+    std::printf("-- concurrent_shared_bus_engine_tsan\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusOptions opts;
+    opts.auto_commit_sink = true;
+    BusEngine bus(store, clock, scanner, sink, opts);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "tsan bus init");
+    check(bus.add_ai("emma").ok, "tsan add emma");
+    check(bus.add_ai("rowan").ok, "tsan add rowan");
+    std::uint64_t se = 0, sr = 0;
+    check(bus.open_session("emma", se, {}, "local", true).ok, "tsan open emma");
+    check(bus.open_session("rowan", sr, {}, "local", true).ok, "tsan open rowan");
+
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> workers;
+    workers.emplace_back([&]() {
+        for (int i = 0; i < 60 && !stop.load(); ++i) {
+            SendRequest req;
+            req.from_ai = "emma";
+            req.from_session = se;
+            req.to = "rowan";
+            req.subject = "s-" + std::to_string(i);
+            req.body = "b-" + std::to_string(i);
+            (void)bus.send(req);
+            clock.advance(100);
+        }
+    });
+    workers.emplace_back([&]() {
+        for (int i = 0; i < 60; ++i) {
+            (void)bus.dispatch_all();
+            (void)bus.tick();
+        }
+    });
+    workers.emplace_back([&]() {
+        for (int i = 0; i < 60; ++i) {
+            RuntimeAvailability ra;
+            ra.signed_out = (i % 2 == 0);
+            ra.out_of_credits = (i % 3 == 0);
+            bus.set_availability("rowan", ra);
+            bus.on_driver_state(sr, DriverSessionState{true, i % 2 == 0, false, 0, 0});
+            FriendStatus fs;
+            fs.name = "emma";
+            fs.state = "working";
+            bus.update_friends({fs}, {});
+            (void)bus.take_ready_friend_notes("rowan");
+            (void)bus.friends_to_wake([](const std::string&) { return false; });
+        }
+    });
+    workers.emplace_back([&]() {
+        for (int i = 0; i < 60; ++i) {
+            (void)bus.who();
+            (void)bus.board("emma");
+            (void)bus.presence("rowan");
+            (void)bus.snapshot();
+            (void)bus.migrate_legacy();
+            bus.set_fault_for_test(BusFault::None);
+        }
+    });
+    for (auto& t : workers) t.join();
+    check(bus.snapshot().messages.size() == 60, "tsan shared bus delivered/stored all 60 messages");
+}
+
 int main() {
+    test_concurrent_shared_bus_engine_tsan();
     test_addressing_and_sessions();
     test_secret_scanner_gate();
     test_dynamic_redactor_hook_refuses_send_wake_board();
