@@ -301,7 +301,10 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(work, "link")); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp"}
+	// The scratch root stands for /tmp: on Linux t.TempDir is under /tmp, where a wall naming /tmp itself would hold
+	// work/../.. and the link's target, and the refusals below would test nothing.
+	scratch := t.TempDir()
+	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":" + scratch, "NEXUS_WALL_WRITE=" + work + ":" + scratch}
 	refused := func(raw string, env []string) {
 		t.Helper()
 		var got ran
@@ -327,7 +330,7 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	refused(`{"action":"run","read":["`+work+`"],"argv":["/bin/ls"]}`, []string{"NEXUS_WALL_READ=" + work})
 	for _, raw := range []string{
 		`{"action":"run","argv":["/bin/ls"]}`,
-		`{"action":"run","read":["/usr/share","` + work + `/sub"],"write":["` + work + `","/tmp"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["/usr/share","` + work + `/sub"],"write":["` + work + `","` + scratch + `"],"argv":["/bin/ls"]}`,
 	} {
 		var got ran
 		code, _ := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
@@ -436,6 +439,35 @@ func TestSandboxIsNeverGrantedAKeepOut(t *testing.T) {
 	want := []string{"--deny", keep, "--write", work, "--", "/bin/ls"}
 	if code != 0 || !reflect.DeepEqual(got.args, want) || got.dir != work {
 		t.Errorf("exit %d %q: args %v in %s, want %v in %s", code, out, got.args, got.dir, want, work)
+	}
+}
+
+// A keep-out spelt another way that the file system takes for it (another case on a case-insensitive volume, macOS's
+// default) is still the keep-out: refused by what it is, not by its letters.
+func TestAKeepOutSpeltAnotherWayIsStillKeptOut(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
+	keep := filepath.Join(work, "emma")
+	if err := os.MkdirAll(filepath.Join(keep, "in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(work, "EMMA")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this volume is case-sensitive: EMMA is not emma here")
+	}
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("granted a keep-out by another spelling")
+		return 0, nil
+	}
+	env := []string{"HOME=/h", "PATH=/usr/bin", "NEXUS_WALL_READ=" + work, "NEXUS_WALL_WRITE=" + work, "NEXUS_WALL_DENY=" + keep}
+	for _, grant := range []string{other, other + "/in", filepath.Join(work, "Emma", "IN")} {
+		code, out := call(t, "sandbox", []string{"/srv/nexus/bin/nexus-sandbox"}, `{"action":"run","read":["`+grant+`"],"argv":["/bin/ls"]}`, env, never)
+		if code != 2 || !strings.Contains(out, "kept out") {
+			t.Errorf("read %s: exit %d %q, want refused as kept out", grant, code, out)
+		}
 	}
 }
 
