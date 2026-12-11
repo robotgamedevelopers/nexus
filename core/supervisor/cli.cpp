@@ -288,7 +288,7 @@ std::string trim_ascii_cli(std::string v) {
 }
 
 std::string sha256_hex_str(const std::string& data) {
-    const auto h = crypto::sha256(crypto::Bytes(data.begin(), data.end()));
+    const auto h = crypto::sha256(std::string_view(data));
     return crypto::bytes_to_hex(h.data(), h.size());
 }
 
