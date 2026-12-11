@@ -97,17 +97,25 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
 
 namespace {
 
-Status write_and_sync_append(const std::string& path, const std::string& line) {
+Status write_and_sync_append(const std::string& path, const std::string& line, bool& out_bytes_written) {
+    out_bytes_written = false;
 #if defined(_WIN32)
-    const DWORD attrs = ::GetFileAttributesA(path.c_str());
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return Status{Code::invalid, 0, "audit: refusing symlink/reparse point " + path};
-    }
-    HANDLE h = ::CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // FILE_FLAG_OPEN_REPARSE_POINT opens the reparse point itself so GetFileInformationByHandle
+    // rejects symlinks/reparse points on the opened handle without a TOCTOU pre-open stat.
+    HANDLE h = ::CreateFileA(path.c_str(), FILE_APPEND_DATA | FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return Status{Code::os, static_cast<int>(::GetLastError()), "audit: cannot open " + path};
     }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        ::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        return Status{Code::invalid, 0, "audit: refusing non-regular or reparse-point file " + path};
+    }
+    LARGE_INTEGER pre_size{};
+    const bool have_pre_size = ::GetFileSizeEx(h, &pre_size) != 0;
     const char* p = line.data();
     std::size_t rem = line.size();
     while (rem > 0) {
@@ -115,12 +123,16 @@ Status write_and_sync_append(const std::string& path, const std::string& line) {
         DWORD written = 0;
         if (!::WriteFile(h, p, chunk, &written, nullptr) || written == 0) {
             const int err = static_cast<int>(::GetLastError());
+            if (have_pre_size && ::SetFilePointerEx(h, pre_size, nullptr, FILE_BEGIN)) {
+                (void)::SetEndOfFile(h);
+            }
             ::CloseHandle(h);
             return Status{Code::os, err, "audit: write failed on " + path};
         }
         p += written;
         rem -= static_cast<std::size_t>(written);
     }
+    out_bytes_written = true;
     if (!::FlushFileBuffers(h)) {
         const int err = static_cast<int>(::GetLastError());
         ::CloseHandle(h);
@@ -129,7 +141,8 @@ Status write_and_sync_append(const std::string& path, const std::string& line) {
     ::CloseHandle(h);
     return Status{};
 #else
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    // O_NOFOLLOW guards the final path component against symlinks; O_NONBLOCK prevents hanging on a FIFO.
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) {
         return Status{Code::os, errno, "audit: cannot open " + path};
     }
@@ -138,6 +151,10 @@ Status write_and_sync_append(const std::string& path, const std::string& line) {
         ::close(fd);
         return Status{Code::invalid, 0, "audit: refusing non-regular file " + path};
     }
+    if ((st.st_mode & 0777) != 0600) {
+        (void)::fchmod(fd, 0600);
+    }
+    const off_t pre_size = st.st_size;
     const char* p = line.data();
     std::size_t rem = line.size();
     while (rem > 0) {
@@ -145,16 +162,19 @@ Status write_and_sync_append(const std::string& path, const std::string& line) {
         if (n < 0) {
             if (errno == EINTR) continue;
             const int err = errno;
+            (void)::ftruncate(fd, pre_size);
             ::close(fd);
             return Status{Code::os, err, "audit: write failed on " + path};
         }
         if (n == 0) {
+            (void)::ftruncate(fd, pre_size);
             ::close(fd);
             return Status{Code::os, EIO, "audit: short write on " + path};
         }
         p += n;
         rem -= static_cast<std::size_t>(n);
     }
+    out_bytes_written = true;
 #if defined(__APPLE__)
     if (::fcntl(fd, F_FULLFSYNC) != 0 && ::fsync(fd) != 0)
 #else
@@ -170,20 +190,63 @@ Status write_and_sync_append(const std::string& path, const std::string& line) {
 #endif
 }
 
+bool read_checked_regular_file(const std::string& path, std::string& out_contents) {
+    out_contents.clear();
+#if defined(_WIN32)
+    HANDLE h = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        ::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(h, buf, sizeof(buf), &got, nullptr)) {
+            ::CloseHandle(h);
+            return false;
+        }
+        if (got == 0) break;
+        out_contents.append(buf, static_cast<std::size_t>(got));
+    }
+    ::CloseHandle(h);
+    return true;
+#else
+    // O_NOFOLLOW guards the final path component; O_NONBLOCK avoids hanging on a FIFO.
+    // Read directly from the checked fd (never reopen by path).
+    const int rfd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (rfd < 0) return false;
+    struct stat st{};
+    if (::fstat(rfd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(rfd);
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(rfd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(rfd);
+            return false;
+        }
+        if (n == 0) break;
+        out_contents.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(rfd);
+    return true;
+#endif
+}
+
 }  // namespace
 
 FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
-#if !defined(_WIN32)
-    // Never follow symlinks when loading an existing audit log (fable-whole.md L11).
-    const int rfd = ::open(path_.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (rfd < 0) return;
-    struct stat st{};
-    const bool regular = (::fstat(rfd, &st) == 0 && S_ISREG(st.st_mode));
-    ::close(rfd);
-    if (!regular) return;
-#endif
-    std::ifstream in(path_, std::ios::binary);
-    if (!in) return;
+    std::string raw;
+    if (!read_checked_regular_file(path_, raw)) return;
+    std::istringstream in(raw);
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty()) continue;
@@ -224,9 +287,13 @@ Status FileAuditSink::append(const AuditRecord& record) {
     oss << record.seq << '\t' << record.timestamp << '\t' << audit_kind_name(record.kind) << '\t'
         << sanitize_field(record.actor) << '\t' << sanitize_field(record.subject) << '\t'
         << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
-    Status ws = write_and_sync_append(path_, oss.str());
+    bool bytes_written = false;
+    Status ws = write_and_sync_append(path_, oss.str(), bytes_written);
+    if (bytes_written) {
+        // Latch record in cache even if fsync failed so the sequence number already written is never reused.
+        cache_.push_back(record);
+    }
     if (!ws.ok()) return ws;
-    cache_.push_back(record);
     return Status{};
 }
 
@@ -252,7 +319,13 @@ Status AuditLog::record(AuditKind kind, const std::string& actor, const std::str
     rec.outcome = scrubber_ ? scrubber_(outcome) : outcome;
     rec.detail = scrubber_ ? scrubber_(detail) : detail;
     Status s = sink_->append(rec);
-    if (s.ok()) ++next_seq_;
+    if (s.ok()) {
+        ++next_seq_;
+    } else {
+        for (const AuditRecord& r : sink_->all()) {
+            if (r.seq >= next_seq_) next_seq_ = r.seq + 1;
+        }
+    }
     return s;
 }
 

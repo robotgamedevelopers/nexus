@@ -255,6 +255,16 @@ void audit_append_and_file_persistence() {
         std::string content;
         CHECK(static_cast<bool>(std::getline(verify_target, content)) && content == "untouched");
         CHECK(!std::getline(verify_target, content));
+
+        // FIFO at audit path must fail immediately without hanging (O_NONBLOCK + S_ISREG).
+        const std::string fifo = "work/audit_fifo.log";
+        fs::remove(fifo);
+        CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+        FileAuditSink fifo_sink(fifo);
+        AuditLog fifo_audit(clock, &fifo_sink);
+        CHECK(!fifo_audit.record(AuditKind::job_spawn, "emma", "job-fifo", "ok", "").ok());
+        CHECK(fifo_audit.count() == 0);
+        fs::remove(fifo);
     }
 #endif
 }
