@@ -439,6 +439,35 @@ func TestSandboxIsNeverGrantedAKeepOut(t *testing.T) {
 	}
 }
 
+// A keep-out spelt another way that the file system takes for it (another case on a case-insensitive volume, macOS's
+// default) is still the keep-out: refused by what it is, not by its letters.
+func TestAKeepOutSpeltAnotherWayIsStillKeptOut(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
+	keep := filepath.Join(work, "emma")
+	if err := os.MkdirAll(filepath.Join(keep, "in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(work, "EMMA")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this volume is case-sensitive: EMMA is not emma here")
+	}
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("granted a keep-out by another spelling")
+		return 0, nil
+	}
+	env := []string{"HOME=/h", "PATH=/usr/bin", "NEXUS_WALL_READ=" + work, "NEXUS_WALL_WRITE=" + work, "NEXUS_WALL_DENY=" + keep}
+	for _, grant := range []string{other, other + "/in", filepath.Join(work, "Emma", "IN")} {
+		code, out := call(t, "sandbox", []string{"/srv/nexus/bin/nexus-sandbox"}, `{"action":"run","read":["`+grant+`"],"argv":["/bin/ls"]}`, env, never)
+		if code != 2 || !strings.Contains(out, "kept out") {
+			t.Errorf("read %s: exit %d %q, want refused as kept out", grant, code, out)
+		}
+	}
+}
+
 // A Go build cache as the go command leaves one: the README it writes into every cache it opens.
 func goCacheDir(t *testing.T) string {
 	dir := filepath.Join(t.TempDir(), "go-build")
