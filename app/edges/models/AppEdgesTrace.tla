@@ -16,8 +16,9 @@ Step(r) ==
       [] r.op = "bench_rel"     -> BenchRelease
       [] r.op = "bench_start"   -> BenchStart(r.pq)
       [] r.op = "bench_finish"  -> BenchFinish(r.pathsOk)
-      [] r.op = "play_run"      -> PlayRun(r.pid, r.ck, r.pq)
-      [] r.op = "play_cancel"   -> PlayCancel(r.pid)
+      [] r.op = "play_start"     -> PlayStart(r.pid, r.c, r.pq)
+      [] r.op = "play_finish"    -> PlayFinish(r.pid, r.ck)
+      [] r.op = "play_cancel_by" -> PlayCancelBy(r.pid, r.c, r.adm)
       [] OTHER                  -> FALSE
 
 TraceInit == Init /\ cursor = 1 /\ lastAudit = 0
@@ -38,5 +39,7 @@ Matches == LET r == Trace[cursor] IN
     /\ benchActive = r.benchActive
     /\ benchResult = r.benchResult
     /\ playState = r.playState
+    /\ playOwner = r.playOwner
+    /\ playPersisted = r.playPersisted
     /\ r.auditLen >= lastAudit
 =============================================================================

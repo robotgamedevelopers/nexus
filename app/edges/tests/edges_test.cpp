@@ -170,9 +170,9 @@ int run_builtin_helper(int argc, char** argv) {
                 std::string vp = std::string(argv[++i] + 1);
                 std::string content;
                 if (nexus::core::platform::read_file(vp, 65536, content).ok()) {
-                    const std::size_t k = content.find("\"count_file\":\"");
+                    const std::size_t k = content.find("\"count_file\": !unsafe \"");
                     if (k != std::string::npos) {
-                        const std::size_t v0 = k + 14;
+                        const std::size_t v0 = k + 23;
                         const std::size_t v1 = content.find('"', v0);
                         if (v1 != std::string::npos) count_file = content.substr(v0, v1 - v0);
                     }
@@ -2248,10 +2248,53 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     CHECK_REFUSED(runner.run(spec, res), Code::invalid);
     fs::remove(repo + "/uncommitted.txt");
 
+    // security.md H12: ansible_* control variables and hostvars/groups in extra_vars MUST be refused!
+    for (const std::string& bad_key : {
+             std::string("ansible_connection"),
+             std::string("ANSIBLE_SSH_EXECUTABLE"),
+             std::string("ansible_ssh_common_args"),
+             std::string("ansible_become_exe"),
+             std::string("hostvars"),
+             std::string("groups"),
+         }) {
+        PlaySpec bad_ev = spec;
+        bad_ev.extra_vars.push_back({bad_key, "local"});
+        CHECK_REFUSED(runner.run(bad_ev, res), Code::invalid);
+    }
+
+    // security.md H12: authoritative host_registry overrides caller-supplied domain and refuses unregistered hosts!
+    {
+        PlaysConfig reg_cfg = cfg;
+        reg_cfg.host_registry = {{"vision", h_robot}, {"studio", h_mas}};
+        reg_cfg.require_registered_hosts = true;
+        MemoryPlayRunStore reg_store;
+        PlaysRunner reg_runner(jobs, git, clock, audit, reg_cfg, &reg_store);
+
+        FleetHostRecord spoofed_mas = h_mas;
+        spoofed_mas.domain = AccessDomain::robot;  // caller tries to downgrade mas -> robot
+        PlaySpec spoof_spec = spec;
+        spoof_spec.run_id = "run-spoof-dom";
+        spoof_spec.caller = patrick;
+        spoof_spec.hosts = {spoofed_mas};
+        CHECK_REFUSED(reg_runner.run(spoof_spec, res), Code::invalid);
+
+        FleetHostRecord unknown_host{"rogue-box", "10.0.0.99", "root", 22, {}, AccessDomain::robot, ""};
+        PlaySpec unk_spec = spec;
+        unk_spec.run_id = "run-unknown-host";
+        unk_spec.hosts = {unknown_host};
+        CHECK_REFUSED(reg_runner.run(unk_spec, res), Code::invalid);
+    }
+
     // Clean --check run succeeds, captures 40-hex HEAD and writes PQ SSH inventory.
     CHECK_OK(runner.run(spec, res));
     CHECK(res.state == "completed" && res.check_mode && !res.idempotent_replay && res.exit_code == 0);
     CHECK(is_hex40(res.playbook_head_sha));
+    // fable-whole.md M22: pinned ssh binary must be wired into the generated inventory.
+    {
+        std::string inv_contents;
+        CHECK_OK(nexus::core::platform::read_file(res.inventory_path, 16384, inv_contents));
+        CHECK(inv_contents.find("\"ansible_ssh_executable\":\"" + ssh_bin + "\"") != std::string::npos);
+    }
 
     // Re-running identical run_id replays idempotently WITHOUT invoking playbook twice!
     PlayRunResult replay;
@@ -2266,9 +2309,138 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     conflict.check_mode = false;
     CHECK_REFUSED(runner.run(conflict, replay), Code::exists);
 
-    // Cancel marks state cancelled cleanly.
-    CHECK_OK(runner.cancel("run-check-1", replay));
+    // Jinja template expressions in extra_vars values must be refused (controller lookup/pipe RCE).
+    for (const std::string& bad_val : {std::string("{{ lookup('pipe', 'id') }}"),
+                                       std::string("{% if 1 %}x{% endif %}"),
+                                       std::string("{# comment #}")}) {
+        PlaySpec jinja_spec = spec;
+        jinja_spec.run_id = "run-jinja-bad";
+        jinja_spec.extra_vars = {{"msg", bad_val}};
+        PlayRunResult jres;
+        CHECK_REFUSED(runner.run(jinja_spec, jres), Code::invalid);
+    }
+
+    // limit_hosts must reject @file and Ansible pattern metacharacters.
+    for (const std::string& bad_lim : {std::string("@hosts.txt"), std::string("web*"), std::string("!db"),
+                                       std::string("web&db"), std::string("~regex"), std::string("a:b"),
+                                       std::string("web[0]")}) {
+        PlaySpec lim_spec = spec;
+        lim_spec.run_id = "run-limit-bad";
+        lim_spec.limit_hosts = {bad_lim};
+        PlayRunResult lres;
+        CHECK_REFUSED(runner.run(lim_spec, lres), Code::invalid);
+    }
+
+    // Verify extra-vars YAML file tags every value with !unsafe and properly quotes YAML strings.
+    {
+        std::string vars_yml;
+        CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-check-1.yml", 65536, vars_yml));
+        CHECK(vars_yml.find("---\n") == 0);
+        CHECK(vars_yml.find(": !unsafe \"") != std::string::npos);
+    }
+
+    // Non-vacuous owner authorization on replay and cancel:
+    // Use a robot-only play spec where BOTH robot_a and robot_b pass the domain check (is_admin=false,
+    // different principals), proving the owner check itself refuses replay/cancel. Also verify a second
+    // AiOwner::glenn non-admin AI is refused (owner==glenn is NOT admin), while is_admin=true is allowed.
+    {
+        CallerIdentity robot_a{"robot-a", "robot", AiOwner::patrick, "s-ra", "robot", false};
+        CallerIdentity robot_b{"robot-b", "robot", AiOwner::patrick, "s-rb", "robot", false};
+        CallerIdentity non_admin_glenn{"other-glenn-ai", "mas", AiOwner::glenn, "s-og", "mas", false};
+        CallerIdentity real_admin{"glenn-admin", "mas", AiOwner::glenn, "s-adm", "mas", true};
+
+        PlaySpec robot_spec = spec;
+        robot_spec.run_id = "run-robot-owner-check";
+        robot_spec.caller = robot_a;
+        robot_spec.extra_vars = {{"tag", "val\"with\\quote"}};
+        robot_spec.hosts = {h_robot};
+        CHECK(!robot_spec.hosts.empty());
+        PlayRunResult r_own;
+        CHECK_OK(runner.run(robot_spec, r_own));
+        CHECK(r_own.state == "completed");
+
+        std::string robot_vars_yml;
+        CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-robot-owner-check.yml", 65536, robot_vars_yml));
+        CHECK(robot_vars_yml.find("\"tag\": !unsafe \"val\\\"with\\\\quote\"\n") != std::string::npos);
+
+        // YAML key injection via Unicode line breaks (U+0085, U+2028, U+2029) and non-identifier chars MUST fail closed!
+        for (const std::string& bad_key : std::vector<std::string>{
+                 std::string("zz:\xc2\x85") + "ansible_ssh_common_args",
+                 std::string("zz:\xe2\x80\xa8") + "ansible_connection",
+                 std::string("zz:\xe2\x80\xa9") + "ansible_user",
+                 "bad:key",
+                 "bad key",
+                 "1leading_digit",
+                 "",
+             }) {
+            PlaySpec bk_spec = robot_spec;
+            bk_spec.run_id = "run-bad-key-check";
+            bk_spec.extra_vars = {{bad_key, "safe_val"}};
+            PlayRunResult bk_res;
+            CHECK_REFUSED(runner.run(bk_spec, bk_res), Code::invalid);
+        }
+
+        // Values containing U+0085 / U+2028 / U+2029 MUST be escaped as \u0085 / \u2028 / \u2029 in double-quoted YAML!
+        {
+            PlaySpec nel_spec = robot_spec;
+            nel_spec.run_id = "run-nel-escape-check";
+            nel_spec.extra_vars = {{"nel_val", std::string("a\xc2\x85") + "b\xe2\x80\xa8" + "c\xe2\x80\xa9" + "d"}};
+            PlayRunResult nel_res;
+            CHECK_OK(runner.run(nel_spec, nel_res));
+            std::string nel_yml;
+            CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-nel-escape-check.yml", 65536, nel_yml));
+            CHECK(nel_yml.find("\"nel_val\": !unsafe \"a\\u0085b\\u2028c\\u2029d\"\n") != std::string::npos);
+        }
+
+        // robot_b passes domain check on robot host, so refusal proves owner check itself blocks replay & cancel.
+        PlaySpec robot_b_replay = robot_spec;
+        robot_b_replay.caller = robot_b;
+        PlayRunResult bres;
+        CHECK_REFUSED(runner.run(robot_b_replay, bres), Code::invalid);
+        CHECK_REFUSED(runner.cancel(robot_b, "run-robot-owner-check", bres), Code::invalid);
+
+        // Non-admin AiOwner::glenn AI must ALSO be refused (owner==glenn is NOT admin).
+        PlaySpec glenn_ai_replay = robot_spec;
+        glenn_ai_replay.caller = non_admin_glenn;
+        CHECK_REFUSED(runner.run(glenn_ai_replay, bres), Code::invalid);
+        CHECK_REFUSED(runner.cancel(non_admin_glenn, "run-robot-owner-check", bres), Code::invalid);
+
+        // Owner replay succeeds idempotently.
+        PlayRunResult owner_replay;
+        CHECK_OK(runner.run(robot_spec, owner_replay));
+        CHECK(owner_replay.idempotent_replay);
+
+        // Explicit admin (is_admin=true) is authorized to cancel.
+        PlayRunResult admin_cancel;
+        CHECK_OK(runner.cancel(real_admin, "run-robot-owner-check", admin_cancel));
+        CHECK(admin_cancel.state == "cancelled");
+    }
+
+    // Cancel by owner marks state cancelled cleanly.
+    CHECK_OK(runner.cancel(spec.caller, "run-check-1", replay));
     CHECK(replay.state == "cancelled");
+
+    // Stale "running" run persisted before a crash is reconciled to "interrupted" on load().
+    {
+        MemoryPlayRunStore crash_store;
+        PlayRunResult stale;
+        stale.run_id = "run-stale-crash";
+        stale.spec_fingerprint = "deadbeef";
+        stale.owner_principal = "emma";
+        stale.owner = AiOwner::glenn;
+        stale.state = "running";
+        stale.reason = "running";
+        CHECK_OK(crash_store.upsert(stale));
+
+        PlaysRunner restarted(jobs, git, clock, audit, cfg, &crash_store);
+        CHECK_OK(restarted.load());
+        PlayRunResult inspected;
+        CHECK_OK(restarted.inspect("run-stale-crash", inspected));
+        CHECK(inspected.state == "interrupted");
+        std::vector<PlayRunResult> persisted;
+        CHECK_OK(crash_store.load_all(persisted));
+        CHECK(persisted.size() == 1 && persisted[0].state == "interrupted");
+    }
 
     CHECK_OK(held.shutdown());
 }

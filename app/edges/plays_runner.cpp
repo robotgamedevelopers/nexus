@@ -24,10 +24,54 @@ std::string json_esc(const std::string& s) {
     return out;
 }
 
-std::string fingerprint_spec(const PlaySpec& spec) {
+bool ci_eq(std::string_view a, std::string_view lower_b) noexcept {
+    if (a.size() != lower_b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(a[i]);
+        const char lc = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+        if (lc != lower_b[i]) return false;
+    }
+    return true;
+}
+
+bool is_forbidden_ansible_extra_var_key(std::string_view key) noexcept {
+    if (key.empty() || key.size() > 128) return true;
+    for (char ch : key) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu || c == ' ' || c == '\t' || c == '=') return true;
+    }
+    if (key.size() >= 8 && ci_eq(key.substr(0, 8), "ansible_")) return true;
+    return ci_eq(key, "hostvars") || ci_eq(key, "groups") || ci_eq(key, "group_names") ||
+           ci_eq(key, "inventory_hostname") || ci_eq(key, "inventory_hostname_short");
+}
+
+bool contains_jinja_template(std::string_view val) noexcept {
+    return val.find("{{") != std::string_view::npos ||
+           val.find("{%") != std::string_view::npos ||
+           val.find("{#") != std::string_view::npos;
+}
+
+bool is_safe_limit_host_token(std::string_view tok) noexcept {
+    if (tok.empty() || tok[0] == '-' || tok[0] == '@') return false;
+    for (char ch : tok) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c <= 0x20u || c == 0x7Fu || c == ',' || c == ';' || c == '@' ||
+            c == '*' || c == '!' || c == '&' || c == '~' || c == ':' || c == '[' || c == ']') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool caller_authorized_for_run(const CallerIdentity& caller, const PlayRunResult& rec) noexcept {
+    if (caller.is_admin) return true;
+    return !rec.owner_principal.empty() && caller.principal == rec.owner_principal;
+}
+
+std::string fingerprint_spec(const PlaySpec& spec, const std::vector<FleetHostRecord>& resolved_hosts) {
     std::ostringstream oss;
     oss << spec.playbook_repo_dir << "|" << spec.playbook_path << "|" << (spec.check_mode ? "1" : "0") << "|";
-    for (const FleetHostRecord& h : spec.hosts) {
+    for (const FleetHostRecord& h : resolved_hosts) {
         oss << h.name << ":" << h.ansible_host << ":" << h.ansible_user << ":" << h.ssh_port << ":"
             << access_domain_name(h.domain) << ";";
     }
@@ -55,7 +99,8 @@ std::string build_ssh_common_args(const std::vector<std::string>& opts) {
     return out;
 }
 
-std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, const std::vector<std::string>& ssh_opts) {
+std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, const std::vector<std::string>& ssh_opts,
+                                 const std::string& pinned_ssh_bin) {
     std::vector<std::string> group_names;
     for (const FleetHostRecord& h : hosts) {
         for (const std::string& g : h.groups) {
@@ -74,6 +119,7 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
             << "\"ansible_host\":" << json_esc(h.ansible_host) << ","
             << "\"ansible_user\":" << json_esc(h.ansible_user) << ","
             << "\"ansible_port\":" << h.ssh_port << ","
+            << "\"ansible_ssh_executable\":" << json_esc(pinned_ssh_bin) << ","
             << "\"ansible_ssh_common_args\":" << json_esc(common_args);
         if (!h.identity_key_path.empty()) {
             oss << ",\"ansible_ssh_private_key_file\":" << json_esc(h.identity_key_path);
@@ -102,14 +148,80 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
     return oss.str();
 }
 
-std::string build_vars_json(const std::vector<std::pair<std::string, std::string>>& vars) {
-    std::ostringstream oss;
-    oss << "{";
-    for (std::size_t i = 0; i < vars.size(); ++i) {
-        if (i > 0) oss << ",";
-        oss << json_esc(vars[i].first) << ":" << json_esc(vars[i].second);
+// Strictly ASCII identifier `^[A-Za-z_][A-Za-z0-9_]*$` — rejects Unicode line breaks (U+0085, U+2028, U+2029),
+// YAML mapping separators (`:`), whitespace, quotes, and non-ASCII bytes.
+bool is_valid_extra_var_key(std::string_view key) {
+    if (key.empty()) return false;
+    const unsigned char c0 = static_cast<unsigned char>(key[0]);
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (std::size_t i = 1; i < key.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(key[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
     }
-    oss << "}\n";
+    return true;
+}
+
+std::string yaml_double_quote(std::string_view v) {
+    std::string out;
+    out.reserve(v.size() + 2);
+    out.push_back('"');
+    for (std::size_t i = 0; i < v.size(); ) {
+        const unsigned char c = static_cast<unsigned char>(v[i]);
+        // Escape YAML Unicode line-break characters so PyYAML never folds U+0085/U+2028/U+2029.
+        if (c == 0xC2u && i + 1 < v.size() && static_cast<unsigned char>(v[i + 1]) == 0x85u) {
+            out += "\\u0085";
+            i += 2;
+        } else if (c == 0xE2u && i + 2 < v.size() && static_cast<unsigned char>(v[i + 1]) == 0x80u &&
+                   static_cast<unsigned char>(v[i + 2]) == 0xA8u) {
+            out += "\\u2028";
+            i += 3;
+        } else if (c == 0xE2u && i + 2 < v.size() && static_cast<unsigned char>(v[i + 1]) == 0x80u &&
+                   static_cast<unsigned char>(v[i + 2]) == 0xA9u) {
+            out += "\\u2029";
+            i += 3;
+        } else if (c == '\\') {
+            out += "\\\\";
+            ++i;
+        } else if (c == '"') {
+            out += "\\\"";
+            ++i;
+        } else if (c == '\n') {
+            out += "\\n";
+            ++i;
+        } else if (c == '\r') {
+            out += "\\r";
+            ++i;
+        } else if (c == '\t') {
+            out += "\\t";
+            ++i;
+        } else if (c < 0x20u || c == 0x7Fu) {
+            char buf[5];
+            std::snprintf(buf, sizeof buf, "\\x%02x", static_cast<unsigned>(c));
+            out += buf;
+            ++i;
+        } else {
+            out.push_back(static_cast<char>(c));
+            ++i;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+// Write extra-vars as YAML with double-quoted keys and every value tagged `!unsafe` so Ansible never evaluates
+// Jinja templates (defense-in-depth alongside rejecting Jinja delimiters, closing split-`{{` bypasses too).
+std::string build_vars_yaml(const std::vector<std::pair<std::string, std::string>>& vars) {
+    std::ostringstream oss;
+    oss << "---\n";
+    if (vars.empty()) {
+        oss << "{}\n";
+        return oss.str();
+    }
+    for (const auto& kv : vars) {
+        oss << yaml_double_quote(kv.first) << ": !unsafe " << yaml_double_quote(kv.second) << "\n";
+    }
     return oss.str();
 }
 
@@ -137,7 +249,20 @@ PlaysRunner::PlaysRunner(JobManager& jobs, GitEngine& git, Clock& clock, AuditLo
       store_(store != nullptr ? store : &fallback_store_),
       redactor_(redactor != nullptr ? redactor : &owned_redactor_) {}
 
-Status PlaysRunner::load() { return store_->load_all(runs_); }
+Status PlaysRunner::load() {
+    Status ls = store_->load_all(runs_);
+    if (!ls.ok()) return ls;
+    // Reconcile stale in-flight "running" records left by a crash/restart so they never stick forever.
+    for (PlayRunResult& r : runs_) {
+        if (r.state == "running") {
+            r.state = "interrupted";
+            r.reason = "plays: interrupted by restart";
+            Status us = store_->upsert(r);
+            if (!us.ok()) return us;
+        }
+    }
+    return Status{};
+}
 
 PlayRunResult* PlaysRunner::find_run(const std::string& run_id) {
     for (PlayRunResult& r : runs_) if (r.run_id == run_id) return &r;
@@ -169,14 +294,54 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
                       "refused", ssh_why);
         return Status{Code::invalid, 0, ssh_why};
     }
+    // security.md H12: resolve hosts against authoritative host_registry when configured so
+    // caller-supplied domains/endpoints cannot bypass domain ownership checks.
+    std::vector<FleetHostRecord> resolved_hosts;
+    resolved_hosts.reserve(spec.hosts.size());
+    const bool use_registry = !cfg_.host_registry.empty() || cfg_.require_registered_hosts;
     for (const FleetHostRecord& h : spec.hosts) {
+        if (use_registry) {
+            const auto it = cfg_.host_registry.find(h.name);
+            if (it == cfg_.host_registry.end()) {
+                (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
+                              "refused", "unregistered host");
+                return Status{Code::invalid, 0, "plays: host '" + h.name + "' is not in authoritative host_registry"};
+            }
+            resolved_hosts.push_back(it->second);
+        } else {
+            resolved_hosts.push_back(h);
+        }
+    }
+    for (const FleetHostRecord& h : resolved_hosts) {
         if (h.domain == AccessDomain::mas && spec.caller.owner != AiOwner::glenn) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
                           "refused", "non-glenn owner denied mas host");
             return Status{Code::invalid, 0, "plays: robot/patrick caller denied mas host '" + h.name + "'"};
         }
     }
+    for (const std::string& lim : spec.limit_hosts) {
+        if (!is_safe_limit_host_token(lim)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:limit:" + lim,
+                          "refused", "invalid limit_hosts token");
+            return Status{Code::invalid, 0, "plays: invalid limit_hosts entry"};
+        }
+    }
     for (const auto& kv : spec.extra_vars) {
+        if (!is_valid_extra_var_key(kv.first)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:invalid_key",
+                          "refused", "invalid extra_vars key");
+            return Status{Code::invalid, 0, "plays: extra_vars key must match ^[A-Za-z_][A-Za-z0-9_]*$"};
+        }
+        if (is_forbidden_ansible_extra_var_key(kv.first)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
+                          "refused", "ansible control variable forbidden");
+            return Status{Code::invalid, 0, "plays: ansible control variable forbidden in extra_vars: " + kv.first};
+        }
+        if (contains_jinja_template(kv.second)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
+                          "refused", "jinja template forbidden");
+            return Status{Code::invalid, 0, "plays: Jinja template expressions forbidden in extra_vars: " + kv.first};
+        }
         if (Redactor::contains_secret_shape(kv.second)) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
                           "refused", "raw secret forbidden");
@@ -184,8 +349,15 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         }
     }
 
-    const std::string fp = fingerprint_spec(spec);
+    const std::string fp = fingerprint_spec(spec, resolved_hosts);
     if (const PlayRunResult* prev = find_run(spec.run_id)) {
+        if (!caller_authorized_for_run(spec.caller, *prev)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:replay:" + spec.run_id,
+                          "refused", "caller not authorized for run");
+            return Status{Code::invalid, 0,
+                          "plays: caller '" + spec.caller.principal + "' is not authorized to replay run '" +
+                              spec.run_id + "'"};
+        }
         if (prev->spec_fingerprint != fp) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
                           "refused", "conflicting spec");
@@ -219,13 +391,13 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     if (!os.ok()) return os;
 
     const std::string inv_path = spec.scratch_dir + "/inv-" + spec.run_id + ".json";
-    const std::string vars_path = spec.scratch_dir + "/vars-" + spec.run_id + ".json";
-    const std::string inv_json = build_inventory_json(spec.hosts, ssh_opts);
-    const std::string vars_json = build_vars_json(spec.extra_vars);
+    const std::string vars_path = spec.scratch_dir + "/vars-" + spec.run_id + ".yml";
+    const std::string inv_json = build_inventory_json(resolved_hosts, ssh_opts, cfg_.pinned_ssh_bin);
+    const std::string vars_yaml = build_vars_yaml(spec.extra_vars);
 
     Status ws = core::platform::durable_replace(inv_path, inv_json.data(), inv_json.size(), false);
     if (!ws.ok()) return ws;
-    ws = core::platform::durable_replace(vars_path, vars_json.data(), vars_json.size(), false);
+    ws = core::platform::durable_replace(vars_path, vars_yaml.data(), vars_yaml.size(), false);
     if (!ws.ok()) return ws;
 
     std::vector<std::string> argv = {
@@ -258,13 +430,27 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         "PATH=/usr/bin:/bin",
         "ANSIBLE_HOST_KEY_CHECKING=True",
         "ANSIBLE_LOCAL_TEMP=" + spec.scratch_dir,
+        "ANSIBLE_SSH_EXECUTABLE=" + cfg_.pinned_ssh_bin,
     };
 
     out.run_id = spec.run_id;
     out.spec_fingerprint = fp;
+    out.owner_principal = spec.caller.principal;
+    out.owner = spec.caller.owner;
     out.check_mode = spec.check_mode;
     out.playbook_head_sha = head40;
     out.inventory_path = inv_path;
+    out.state = "running";
+    out.reason = "running";
+
+    // fable-whole.md M22: persist the run record BEFORE spawning the playbook so crash recovery
+    // and idempotency observe in-flight runs.
+    runs_.push_back(out);
+    Status pre_ss = store_->upsert(out);
+    if (!pre_ss.ok()) {
+        runs_.pop_back();
+        return pre_ss;
+    }
 
     const std::int64_t deadline = spec.deadline_seconds > 0 ? spec.deadline_seconds : cfg_.default_deadline_seconds;
     CommandResult cr;
@@ -277,7 +463,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     if (!rs.ok()) {
         out.state = "failed";
         out.reason = rs.what;
-        runs_.push_back(out);
+        if (PlayRunResult* slot = find_run(spec.run_id)) *slot = out;
         (void)store_->upsert(out);
         return rs;
     }
@@ -296,7 +482,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         out.reason = "plays: non-zero exit";
     }
 
-    runs_.push_back(out);
+    if (PlayRunResult* slot = find_run(spec.run_id)) *slot = out;
     Status ss = store_->upsert(out);
     if (!ss.ok()) return ss;
     (void)audit_.record(AuditKind::job_exit, spec.caller.principal, "edge:plays:" + spec.run_id, out.state,
@@ -304,9 +490,16 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     return Status{};
 }
 
-Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
+Status PlaysRunner::cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out) {
     PlayRunResult* r = find_run(run_id);
     if (r == nullptr) return Status{Code::not_found, 0, "plays cancel: unknown run_id"};
+    if (!caller_authorized_for_run(caller, *r)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "plays:cancel:" + run_id,
+                      "refused", "caller not authorized for run");
+        return Status{Code::invalid, 0,
+                      "plays cancel: caller '" + caller.principal + "' is not authorized to cancel run '" +
+                          run_id + "'"};
+    }
     if (r->job_id > 0) {
         JobRecord jr;
         Status gs = jobs_.get(r->job_id, jr);
