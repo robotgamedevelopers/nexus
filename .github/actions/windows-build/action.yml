@@ -8,7 +8,8 @@
 # and D:\nexus-ci\cargo, shared by the machine's runners: rustup-init, from rustup's own site and checked against the
 # sha256 published beside it, is fetched once when the machine has no rustup. Nothing is restored from GitHub's cache.
 # With fresh ON (nightly.yml's windows-wsl2-test, whose output runs as the Windows account) none of it is shared: all
-# of it lives under the job's RUNNER_TEMP, emptied first, Rust is installed there anew, and ccache is off.
+# of it lives under the job's RUNNER_TEMP, emptied first, Rust is installed there anew and named to the configure
+# (-DNEXUS_CARGO), and ccache is off.
 #
 # The build directory is configured on every run with every NEXUS_* option (the configure step), then built: MSBuild
 # rebuilds what is newer than its outputs. The runner's one checkout is shared by its build directories (build-x64,
@@ -114,6 +115,8 @@ runs:
         "$cargoHome\bin" >> $env:GITHUB_PATH
         "RUSTUP_HOME=$rustupHome" >> $env:GITHUB_ENV
         "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
+        # fresh: the configure names this cargo, so no cargo found on a profile or $HOME hint (cmake/policy.cmake) is used
+        if ($env:FRESH -eq 'ON') { "NEXUS_CARGO_FRESH=$cargoHome\bin\cargo.exe" >> $env:GITHUB_ENV }
         "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
         "PRAX_PIN=$pin" >> $env:GITHUB_ENV
         "PRAX_OWNER=$praxOwner" >> $env:GITHUB_ENV
@@ -196,7 +199,9 @@ runs:
           Write-Output "::warning::$why; its $($stale.Count) fetched dependency directories are fetched again"
         }
         function Configure {
-          cmake -S . -B $env:NEXUS_BUILD -A x64 "-DFETCHCONTENT_SOURCE_DIR_PRAX=$env:PRAX_SOURCE" `
+          $cargo = @()
+          if ($env:NEXUS_CARGO_FRESH) { $cargo = @("-DNEXUS_CARGO=$env:NEXUS_CARGO_FRESH") }
+          cmake -S . -B $env:NEXUS_BUILD -A x64 "-DFETCHCONTENT_SOURCE_DIR_PRAX=$env:PRAX_SOURCE" @cargo `
             -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=OFF "-DNEXUS_LTO=$env:NEXUS_LTO" "-DNEXUS_TLC_UNCAPPED=$env:TLC_UNCAPPED" 2>&1 |
             Tee-Object -Variable script:configureOutput | Out-Host
           return $LASTEXITCODE
