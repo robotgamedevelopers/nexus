@@ -1915,13 +1915,6 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
             }
         }
     }
-    if (!cfg_.state_dir.empty()) {
-        std::ifstream cfg_in(std::filesystem::path(cfg_.state_dir) / "config.json");
-        if (cfg_in) {
-            std::string cfg_json((std::istreambuf_iterator<char>(cfg_in)), std::istreambuf_iterator<char>());
-            if (!cfg_json.empty()) (void)shell_.load_key_bindings_config(cfg_json);
-        }
-    }
     open_ = true;
     return Status{};
 }
@@ -2014,6 +2007,12 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_.clear();
         } else if (!rep.error.empty()) {
             starlark_last_error_ = rep.error;
+        }
+    }
+    if (rep.ok && changed) {
+        const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
+        if (kb.ok && !kb.result_json.empty()) {
+            (void)shell_.load_key_bindings_config(kb.result_json);
         }
     }
     if (out_changed) *out_changed = changed;

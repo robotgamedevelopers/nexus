@@ -1,4 +1,5 @@
 #include "widget_renderer.h"
+#include "generated_bindings_fallback.h"
 #include "transcript.h"
 
 #include <algorithm>
@@ -825,7 +826,10 @@ KeyBindingTable::KeyBindingTable() noexcept
           KeyBindingEntry{KeyCode::CharH, true, ShiftMatch::Ignore, true, UiActionKind::ShortcutToggleHideMode, "hide_mode"},
           KeyBindingEntry{KeyCode::Escape, false, ShiftMatch::Ignore, true, UiActionKind::DismissModal, "dismiss_modal"},
           KeyBindingEntry{KeyCode::Escape, true, ShiftMatch::Ignore, true, UiActionKind::None, "stop"},
-      } {}
+      } {
+    // Load build-time generated fallback straight from game/views/bindings.star (zero hand-typed C++ copy).
+    (void)apply_config_json(kGeneratedBindingsFallbackJson);
+}
 
 bool KeyBindingTable::collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept {
     for (const KeyBindingEntry& e : entries_) {

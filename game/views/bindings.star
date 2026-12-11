@@ -1,7 +1,6 @@
 """Game Layer S3 (t-v2-one-bindings): Canonical key-binding table and single chord normaliser."""
 
-# Canonical key-binding groups aligned with policy/rules/client/window.star (_WINDOW_KEYS) and
-# policy/rules/config.json (ui_keys, model_effort_keys, hide_mode_keys), plus modal groups.
+# Single canonical v2 window key-binding table (source for both Starlark dispatch and build-time C++ fallback).
 BINDING_GROUP_ORDER = [
     "window_keys",
     "ui_keys",
@@ -14,7 +13,7 @@ BINDING_GROUP_ORDER = [
 ]
 
 DEFAULT_BINDING_GROUPS = {
-    # Matches policy/rules/client/window.star::_WINDOW_KEYS (lines 654-661).
+    # Canonical v2 window shortcuts (shared with C++ WidgetRenderer via build-time generated fallback & live export).
     "window_keys": [
         {"key": "Command+1", "action": "tab_1", "desc": "Switch to tab 1", "listed": True},
         {"key": "Command+2", "action": "tab_2", "desc": "Switch to tab 2", "listed": False},
