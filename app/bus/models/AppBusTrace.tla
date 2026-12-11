@@ -4,9 +4,36 @@ EXTENDS AppBus, AppBusTraceData, TLC
 VARIABLE cursor
 allVars == <<cursor, vars>>
 
+DispatchBlockedOff(s, M) ==
+    /\ duty[Owner[s]] = "off"
+    /\ M # {}
+    /\ M \subseteq 1..msgCount
+    /\ \A m \in M : msgTo[m] = s /\ msgState[m] = "held"
+    /\ UNCHANGED vars
+
+DispatchBlockedAvail(s, M) ==
+    /\ duty[Owner[s]] = "available"
+    /\ turn[s] = TRUE
+    /\ M # {}
+    /\ M \subseteq 1..msgCount
+    /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in {"queued", "wake_failed"}
+    /\ UNCHANGED vars
+
+LeaseExpireSet(M) ==
+    /\ M # {}
+    /\ M \subseteq 1..msgCount
+    /\ \A m \in M : msgState[m] = "pending"
+    /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "queued" ELSE msgState[m]]
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
 Step(r) ==
     CASE r.op = "send_clean"    -> SendClean(r.sess)
       [] r.op = "dispatch"      -> DispatchSet(r.sess, r.msgs)
+      [] r.op = "dispatch_off"  -> DispatchBlockedOff(r.sess, r.msgs)
+      [] r.op = "dispatch_avail_midturn" -> DispatchBlockedAvail(r.sess, r.msgs)
+      [] r.op = "lease_expire"  -> LeaseExpireSet(r.msgs)
       [] r.op = "deliver"       -> DeliverSet(r.msgs)
       [] r.op = "wake_fail"     -> WakeFailSet(r.msgs)
       [] r.op = "reconcile_neg" -> ReconcileNegSet(r.msgs)
