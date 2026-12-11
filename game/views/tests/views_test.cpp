@@ -742,7 +742,7 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
 
 void test_v2_one_list_menu_anchored_rows_and_modes() {
     ViewsHost host;
-    LoadReport rep = host.load(load_sources(ViewsHost::default_module_paths(true)));
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
     check_str(rep.ok, "load failed: " + rep.error);
 
     // 1. Session menu (anchored, click mode) + Account menu + Phone list menu (centred, hold mode) share one schema
@@ -750,7 +750,7 @@ void test_v2_one_list_menu_anchored_rows_and_modes() {
         "game/views/list_menu.star", "build_session_menu",
         R"([[{"id":"s1","label":"Main","light":"idle"},{"id":"s2","label":"Audit","light":"busy"}], "s2"])");
     check_str(sm.ok, "build_session_menu failed: " + sm.error);
-    check(sm.result_json.find("\"kind\":\"list_menu\"") != std::string::npos &&
+    check_str(sm.result_json.find("\"kind\":\"list_menu\"") != std::string::npos &&
               sm.result_json.find("\"placement\":\"anchored\"") != std::string::npos &&
               sm.result_json.find("\"mode\":\"click\"") != std::string::npos &&
               sm.result_json.find("\"selected_index\":1") != std::string::npos &&
@@ -761,7 +761,7 @@ void test_v2_one_list_menu_anchored_rows_and_modes() {
         "game/views/list_menu.star", "build_account_menu",
         R"([[{"id":"a1","label":"acct-1","light":"idle"},{"id":"a2","label":"acct-2","light":"down"}], "a1"])");
     check_str(am.ok, "build_account_menu failed: " + am.error);
-    check(am.result_json.find("\"menu_id\":\"account\"") != std::string::npos &&
+    check_str(am.result_json.find("\"menu_id\":\"account\"") != std::string::npos &&
               am.result_json.find("\"action\":\"account.select:a1\"") != std::string::npos,
           "unexpected account list_menu: " + am.result_json);
 
@@ -769,7 +769,7 @@ void test_v2_one_list_menu_anchored_rows_and_modes() {
         "game/views/list_menu.star", "build_phone_list_menu",
         R"([[{"id":"t1","label":"One","light":"idle"},{"id":"t2","label":"Two","light":"busy"}], "t1"])");
     check_str(pm.ok, "build_phone_list_menu failed: " + pm.error);
-    check(pm.result_json.find("\"placement\":\"centred\"") != std::string::npos &&
+    check_str(pm.result_json.find("\"placement\":\"centred\"") != std::string::npos &&
               pm.result_json.find("\"mode\":\"hold\"") != std::string::npos,
           "unexpected phone list_menu: " + pm.result_json);
 
