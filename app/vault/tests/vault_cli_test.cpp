@@ -212,7 +212,7 @@ int main() {
 
         const auto u_wrong_key = run_cli({"unseal", "--seat", "seat-a", "--key", key_b, "--in", vault_a});
         CHECK(u_wrong_key.rc == 1);
-        CHECK(u_wrong_key.err.find("auth_failed") != std::string::npos);
+        CHECK(u_wrong_key.err.find("seat_mismatch") != std::string::npos);
     }
 
     // Classical and mixed recipients must be refused on seal
