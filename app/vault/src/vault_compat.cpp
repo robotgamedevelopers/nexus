@@ -222,6 +222,7 @@ Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_s
     std::size_t off = 16;
     std::uint64_t chunk_ctr = 0;
     std::vector<std::uint8_t> plain_buf;
+    plain_buf.reserve(payload.size());
     constexpr std::size_t kMaxChunk = 65536 + crypto::kTagBytes;
     while (off < payload.size()) {
         const std::size_t rem = payload.size() - off;

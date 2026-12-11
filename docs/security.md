@@ -96,3 +96,20 @@ the AI starts as before and the server log says, once at the server's start, tha
 it goes; a guard another user owns or could change refuses the start. Placing it is an operator step: neither
 `nexus-server install` nor `tools/nexus-deploy-main` creates `~/.nexus/server/push-guard`, and the fleet's `push-guard`
 play writes the hooks for each seat login's own git (`~/.config/nova-fleet`, `core.hooksPath`), not this directory.
+
+## Vault generation high-water mark (rollback protection)
+
+Each encrypted seat vault (`seats/<seat>.nv2`) carries a monotonically increasing `generation` authenticated in both the
+envelope header and the decrypted payload, and the vault registry (`registry.nvmeta`, format `nexus-vault-registry-v3`)
+persists a per-seat generation high-water mark (`G` line, `min_generation`). `open_vault_v2` refuses any envelope whose
+header and payload generations disagree or whose generation is below `min_generation`.
+
+**Threat-model scope (M8):** Rollback enforcement relies on the owner-uid integrity of `registry.nvmeta` on the server
+host. Walled AIs run inside their sandbox without write access to the server's vault directory and cannot modify or
+truncate `registry.nvmeta`; a root or same-uid attacker with write access to the vault directory can already replace
+host state and is outside M8's scope. In `nexus-vault-registry-v3`, any seat with a durable vault marker (`V`) must also
+carry a positive `G` line—deleting a `G` line fails closed on `load()`. Writes commit the new encrypted blob durably
+*before* raising `min_generation` (blob-then-HWM, modeled in `app/vault/models/AppVault.tla`) so a crash between steps
+never locks out the vault, and opening a newer blob immediately persists the raised `min_generation` to close the
+one-generation crash window. Under the registry lock, `save_registry` merges `max(on_disk_min_gen, in_mem_min_gen)` so
+a stale `VaultStore` instance can never lower a seat's high-water mark.

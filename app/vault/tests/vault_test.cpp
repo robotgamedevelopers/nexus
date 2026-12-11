@@ -1413,6 +1413,150 @@ void test_m8_persistent_min_generation_rollback_refused() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_m8_v3_registry_open_catchup_deferred_hwm_and_stale_store() {
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_m8_v3_followups";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    PqIdentity id_a, id_b;
+    CHECK_OK(generate_pq_identity(id_b));
+
+    // 1. Registry header is nexus-vault-registry-v3; deleting G line on a seat with V fails closed.
+    {
+        VaultStore store(root.string());
+        CHECK_OK(store.load());
+        CHECK_OK(store.create_seat_identity("alice", "alice", Owner::glenn, id_a));
+        CHECK_OK(store.accept_secret("alice", "K1", SecretBytes("val-1"), id_a, 256));
+        CHECK(store.find_seat("alice")->min_generation == 2);
+
+        std::string reg_raw;
+        CHECK_OK(fs::secure_read_public_file((root / "registry.nvmeta").string(), 1024u * 1024u, reg_raw));
+        CHECK(reg_raw.find("# nexus-vault-registry-v3\n") == 0);
+        CHECK(reg_raw.find("V\talice\t1\n") != std::string::npos);
+        CHECK(reg_raw.find("G\talice\t2\n") != std::string::npos);
+
+        // Strip the G line from the v3 registry -> load() MUST fail closed loudly.
+        std::string stripped;
+        std::istringstream iss(reg_raw);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind("G\talice\t", 0) == 0) continue;
+            stripped += line + "\n";
+        }
+        CHECK_OK(fs::durable_replace((root / "registry.nvmeta").string(), stripped.data(), stripped.size()));
+        VaultStore refused_v3(root.string());
+        CHECK_REFUSED(refused_v3.load(), ErrorCode::tampered_or_corrupt);
+
+        // Legacy v2 registry without G line still loads and upgrades to v3 on open (Item 3).
+        std::string legacy_v2 = stripped;
+        const auto pos = legacy_v2.find("# nexus-vault-registry-v3");
+        CHECK(pos == 0);
+        legacy_v2.replace(pos, std::string("# nexus-vault-registry-v3").size(), "# nexus-vault-registry-v2");
+        CHECK_OK(fs::durable_replace((root / "registry.nvmeta").string(), legacy_v2.data(), legacy_v2.size()));
+        VaultStore upgraded(root.string());
+        CHECK_OK(upgraded.load());
+        CHECK(upgraded.find_seat("alice")->min_generation == 0);
+        VaultPayload pl;
+        CHECK_OK(upgraded.load_seat_payload("alice", "alice", id_a, pl));
+        CHECK(pl.generation == 2);
+        CHECK(upgraded.find_seat("alice")->min_generation == 2);
+
+        std::string reg_after_upgrade;
+        CHECK_OK(fs::secure_read_public_file((root / "registry.nvmeta").string(), 1024u * 1024u, reg_after_upgrade));
+        CHECK(reg_after_upgrade.find("# nexus-vault-registry-v3\n") == 0);
+        CHECK(reg_after_upgrade.find("G\talice\t2\n") != std::string::npos);
+    }
+
+    // 2. Item 4 + Item 3: Fault registry.nvmeta during accept_secret AFTER blob commit.
+    // Must NOT misreport held_pending_durability; secret is durably committed on disk,
+    // pending_count() == 0, audit log records deferred hwm_update, and reopening on a
+    // fresh VaultStore persists the raised HWM (closing the 1-generation crash window).
+    SecretBytes gen2_snapshot;
+    CHECK_OK(fs::secure_read_file((root / "seats" / "alice.nv2").string(), 16u * 1024u * 1024u, gen2_snapshot, false));
+    {
+        VaultStore store(root.string());
+        CHECK_OK(store.load());
+        CHECK(store.find_seat("alice")->min_generation == 2);
+
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+                return Status::fail(ErrorCode::io_error, "simulated registry fault after blob commit");
+            }
+            return Status::success();
+        });
+        Status as = store.accept_secret("alice", "K2", SecretBytes("val-2"), id_a, 256);
+        fs::set_fault_hook_for_test(nullptr);
+
+        CHECK_OK(as);
+        CHECK(store.pending_count() == 0);
+        CHECK(store.find_seat("alice")->min_generation == 3);
+        bool saw_deferred = false;
+        for (const auto& ev : store.audit_log()) {
+            if (ev.action == "hwm_update" && ev.outcome == "deferred") saw_deferred = true;
+        }
+        CHECK(saw_deferred);
+
+        // On disk, registry.nvmeta still has G=2 (before open catch-up), while blob is gen=3.
+        VaultStore fresh(root.string());
+        CHECK_OK(fresh.load());
+        CHECK(fresh.find_seat("alice")->min_generation == 2);
+        SecretBytes out_k2;
+        CHECK_OK(fresh.unwrap_secret("alice", "alice", "K2", id_a, out_k2));
+        CHECK(out_k2.view_utf8() == "val-2");
+        // Item 3: open persisted the raised HWM=3 to registry.nvmeta!
+        CHECK(fresh.find_seat("alice")->min_generation == 3);
+
+        // Verify persistence by replaying gen2_snapshot on a brand new VaultStore: MUST be refused!
+        CHECK_OK(fs::durable_replace((root / "seats" / "alice.nv2").string(), gen2_snapshot.data(), gen2_snapshot.size()));
+        VaultStore after_catchup(root.string());
+        CHECK_OK(after_catchup.load());
+        CHECK(after_catchup.find_seat("alice")->min_generation == 3);
+        VaultPayload pl;
+        CHECK_REFUSED(after_catchup.load_seat_payload("alice", "alice", id_a, pl), ErrorCode::tampered_or_corrupt);
+
+        // Restore gen-3 blob by writing K2 again? Better: re-create a clean gen-3 store for step 3.
+    }
+
+    // 3. Item 6: Two VaultStore instances — stale second VaultStore saving registry NEVER lowers G.
+    {
+        const fs_std::path root2 = fs_std::temp_directory_path() / "nexus_vault_test_m8_stale_store";
+        fs_std::remove_all(root2, ec);
+        PqIdentity id1, id2;
+        CHECK_OK(generate_pq_identity(id2));
+
+        VaultStore store_a(root2.string());
+        CHECK_OK(store_a.load());
+        CHECK_OK(store_a.create_seat_identity("alice", "alice", Owner::glenn, id1));
+        CHECK(store_a.find_seat("alice")->min_generation == 1);
+
+        // Second VaultStore loads while alice is at gen=1.
+        VaultStore store_b(root2.string());
+        CHECK_OK(store_b.load());
+        CHECK(store_b.find_seat("alice")->min_generation == 1);
+
+        // store_a advances alice to gen=3 on disk.
+        CHECK_OK(store_a.accept_secret("alice", "S1", SecretBytes("one"), id1, 256));
+        CHECK_OK(store_a.accept_secret("alice", "S2", SecretBytes("two"), id1, 256));
+        CHECK(store_a.find_seat("alice")->min_generation == 3);
+
+        // Stale store_b (still holding in-mem min_generation == 1 for alice) saves registry
+        // by registering a second seat "bob". Under the registry lock, save_registry MUST merge
+        // max(on_disk=3, in_mem=1) = 3 and NEVER lower alice's G!
+        CHECK_OK(store_b.register_seat("bob", "bob", Owner::glenn, id2.pub.bech32));
+        CHECK(store_b.find_seat("alice")->min_generation == 3);
+
+        VaultStore verifier(root2.string());
+        CHECK_OK(verifier.load());
+        CHECK(verifier.find_seat("alice")->min_generation == 3);
+        CHECK(verifier.find_seat("bob") != nullptr);
+
+        fs_std::remove_all(root2, ec);
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1426,5 +1570,6 @@ int main() {
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
     test_m8_persistent_min_generation_rollback_refused();
+    test_m8_v3_registry_open_catchup_deferred_hwm_and_stale_store();
     return check::finish("vault_unit_test");
 }

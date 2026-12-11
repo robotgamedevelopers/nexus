@@ -32,7 +32,9 @@ ASSUME AdminSeat \in Seats
 ASSUME Owners = {"glenn", "patrick"}
 ASSUME PQRecipients \cap ClassicRecipients = {}
 ASSUME "none" \notin (Seats \cup PQRecipients \cup ClassicRecipients \cup Values \cup Owners)
-ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat"}
+ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat", "ignorereplay", "hwmbeforeblob"}
+
+MaxGen == 2
 
 AllRecipients == PQRecipients \cup ClassicRecipients
 SigAlgs == {"mldsa65_ed25519", "ed25519_only"}
@@ -52,10 +54,15 @@ VARIABLES
     lastOut,            \* [rawSecret : BOOLEAN, pemKey : BOOLEAN]
     lastExec,           \* [caller : Seats, granted : BOOLEAN]
     privateKeyExposed, \* BOOLEAN
-    seatKey             \* C13: durable keys/<seat>.nxkey exists on disk
+    seatKey,            \* C13: durable keys/<seat>.nxkey exists on disk
+    blobGen,            \* M8: durable vault blob generation on disk for AdminSeat (0..MaxGen)
+    minGen,             \* M8: persisted min_generation HWM in registry.nvmeta for AdminSeat (0..MaxGen)
+    hwmStage,           \* M8: two-phase blob-then-HWM write stage ("idle", "blob_written", "hwm_written")
+    lastReplayAccepted  \* M8: TRUE iff open accepted a rolled-back blob (< minGen)
 
 vars == <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
-          diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey>>
+          diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey,
+          blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 Init ==
     /\ seatReg = [s \in Seats |-> "none"]
@@ -76,6 +83,10 @@ Init ==
     /\ lastExec = [caller |-> AdminSeat, granted |-> FALSE]
     /\ privateKeyExposed = FALSE
     /\ seatKey = [s \in Seats |-> FALSE]
+    /\ blobGen = 0
+    /\ minGen = 0
+    /\ hwmStage = "idle"
+    /\ lastReplayAccepted = FALSE
 
 TypeOK ==
     /\ seatReg \in [Seats -> AllRecipients \cup {"none"}]
@@ -86,12 +97,16 @@ TypeOK ==
     /\ lastLeak \in BOOLEAN
     /\ privateKeyExposed \in BOOLEAN
     /\ seatKey \in [Seats -> BOOLEAN]
+    /\ blobGen \in 0..MaxGen
+    /\ minGen \in 0..MaxGen
+    /\ hwmStage \in {"idle", "blob_written", "hwm_written"}
+    /\ lastReplayAccepted \in BOOLEAN
 
 FlipDisk ==
     /\ diskOk' = ~diskOk
     /\ lastOutcome' = "disk"
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
-                   lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey>>
+                   lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 RegisterSeat(s, r, owner) ==
     /\ s \in Seats /\ r \in AllRecipients /\ owner \in Owners
@@ -109,7 +124,7 @@ RegisterSeat(s, r, owner) ==
               /\ UNCHANGED <<seatReg, seatOwner, seatKey, vaultFile>>
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
-    /\ UNCHANGED <<pending, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed>>
+    /\ UNCHANGED <<pending, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 AcceptSecret(s, sec, val, bits) ==
     /\ s \in Seats /\ sec \in Secrets /\ val \in Values /\ bits \in {128, 256}
@@ -139,7 +154,7 @@ AcceptSecret(s, sec, val, bits) ==
                         /\ UNCHANGED <<accepted, vaultFile, pending>>
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
-    /\ UNCHANGED <<seatReg, seatOwner, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, seatKey>>
+    /\ UNCHANGED <<seatReg, seatOwner, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 ImportLegacy(s, sec, val) ==
     AcceptSecret(s, sec, val, 256)
@@ -156,7 +171,7 @@ FlushPending(s, sec) ==
     /\ lastOutcome' = "flushed"
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
-    /\ UNCHANGED <<seatReg, seatOwner, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, seatKey>>
+    /\ UNCHANGED <<seatReg, seatOwner, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 UnwrapSecret(callerKeySeat, targetSeat, sec) ==
     /\ callerKeySeat \in Seats /\ targetSeat \in Seats /\ sec \in Secrets
@@ -176,7 +191,7 @@ UnwrapSecret(callerKeySeat, targetSeat, sec) ==
                 /\ lastRefusalFix' = TRUE
                 /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastOut, lastExec, privateKeyExposed, seatKey>>
+                   lastOut, lastExec, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 MintAIKeys(s, alg) ==
     /\ s \in Seats /\ alg \in SigAlgs /\ seatReg[s] # "none" /\ seatOwner[s] \in Owners
@@ -193,7 +208,7 @@ MintAIKeys(s, alg) ==
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, diskOk,
-                   lastOut, lastExec, privateKeyExposed, seatKey>>
+                   lastOut, lastExec, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 AuthorizeExec(caller) ==
     /\ caller \in Seats
@@ -205,7 +220,7 @@ AuthorizeExec(caller) ==
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastOut, privateKeyExposed, seatKey>>
+                   lastOut, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
 
 EmitToolOrBus(hasSecret, isPem) ==
     /\ hasSecret \in BOOLEAN /\ isPem \in BOOLEAN
@@ -216,7 +231,64 @@ EmitToolOrBus(hasSecret, isPem) ==
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastExec, privateKeyExposed, seatKey>>
+                   lastExec, privateKeyExposed, seatKey, blobGen, minGen, hwmStage, lastReplayAccepted>>
+
+\* M8: Two-phase crash-safe generation update (blob-then-HWM) with explicit crash points.
+\* Normal order: BeginWriteGen persists blobGen + 1 first, then CommitHwm persists minGen.
+\* Faulty order (BadMode = "hwmbeforeblob"): BeginWriteGen persists minGen first, so a crash
+\* before the blob is written leaves minGen > blobGen (lockout).
+BeginWriteGen ==
+    /\ seatReg[AdminSeat] # "none"
+    /\ diskOk
+    /\ hwmStage = "idle"
+    /\ blobGen < MaxGen
+    /\ IF BadMode = "hwmbeforeblob"
+         THEN /\ minGen' = blobGen + 1
+              /\ hwmStage' = "hwm_written"
+              /\ UNCHANGED blobGen
+         ELSE /\ blobGen' = blobGen + 1
+              /\ hwmStage' = "blob_written"
+              /\ UNCHANGED minGen
+    /\ lastReplayAccepted' = FALSE
+    /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
+                   diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey>>
+
+CommitHwm ==
+    /\ seatReg[AdminSeat] # "none"
+    /\ diskOk
+    /\ hwmStage \in {"blob_written", "hwm_written"}
+    /\ IF hwmStage = "blob_written"
+         THEN /\ minGen' = IF blobGen > minGen THEN blobGen ELSE minGen
+              /\ UNCHANGED blobGen
+         ELSE /\ blobGen' = minGen
+              /\ UNCHANGED minGen
+    /\ hwmStage' = "idle"
+    /\ lastReplayAccepted' = FALSE
+    /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
+                   diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey>>
+
+CrashBetweenSteps ==
+    /\ hwmStage \in {"blob_written", "hwm_written"}
+    /\ hwmStage' = "idle"
+    /\ lastReplayAccepted' = FALSE
+    /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
+                   diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey, blobGen, minGen>>
+
+OpenBlob(presentedGen) ==
+    /\ seatReg[AdminSeat] # "none"
+    /\ hwmStage = "idle"
+    /\ blobGen > 0
+    /\ presentedGen \in 1..blobGen
+    /\ IF presentedGen < minGen
+         THEN IF BadMode = "ignorereplay"
+                THEN /\ lastReplayAccepted' = TRUE
+                     /\ UNCHANGED minGen
+                ELSE /\ lastReplayAccepted' = FALSE
+                     /\ UNCHANGED minGen
+         ELSE /\ lastReplayAccepted' = FALSE
+              /\ minGen' = IF presentedGen > minGen THEN presentedGen ELSE minGen
+    /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
+                   diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey, blobGen, hwmStage>>
 
 Next ==
     \/ FlipDisk
@@ -227,6 +299,10 @@ Next ==
     \/ \E s \in Seats, alg \in SigAlgs : MintAIKeys(s, alg)
     \/ \E c \in Seats : AuthorizeExec(c)
     \/ \E hs, ip \in BOOLEAN : EmitToolOrBus(hs, ip)
+    \/ BeginWriteGen
+    \/ CommitHwm
+    \/ CrashBetweenSteps
+    \/ \E g \in 1..MaxGen : OpenBlob(g)
 
 Spec == Init /\ [][Next]_vars
 
@@ -265,8 +341,17 @@ OutputAlwaysRedacted ==
 ExecAdminOnly ==
     lastExec.granted => (lastExec.caller = AdminSeat)
 
+\* M8: A rolled-back blob with generation < minGen is never accepted on open.
+NoRollbackReplay ==
+    ~lastReplayAccepted
+
+\* M8: Crash-safe blob-then-HWM ordering never leaves persisted minGen > blobGen after a crash.
+NoCrashLockout ==
+    hwmStage = "idle" => (blobGen >= minGen)
+
 AllSafe ==
     /\ TypeOK
+    /\ RegisteredSeatHasKey
     /\ PostQuantumOnly
     /\ OneSeatPerAI
     /\ SeatIsolation
@@ -274,4 +359,6 @@ AllSafe ==
     /\ PrivateKeysStayInVault
     /\ OutputAlwaysRedacted
     /\ ExecAdminOnly
+    /\ NoRollbackReplay
+    /\ NoCrashLockout
 =============================================================================

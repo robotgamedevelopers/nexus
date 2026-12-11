@@ -38,6 +38,8 @@ vault_tlc(vault_tlc_dropped_paste AppVault witnesses/WAppVaultDroppedPaste.cfg i
 vault_tlc(vault_tlc_unredacted AppVault witnesses/WAppVaultUnredacted.cfg invariant PROPERTY OutputAlwaysRedacted)
 vault_tlc(vault_tlc_nonadmin_exec AppVault witnesses/WAppVaultNonAdminExec.cfg invariant PROPERTY ExecAdminOnly)
 vault_tlc(vault_tlc_unbacked_seat AppVault witnesses/WAppVaultUnbackedSeat.cfg invariant PROPERTY RegisteredSeatHasKey)
+vault_tlc(vault_tlc_rollback_replay AppVault witnesses/WAppVaultRollbackReplay.cfg invariant PROPERTY NoRollbackReplay)
+vault_tlc(vault_tlc_crash_lockout AppVault witnesses/WAppVaultCrashLockout.cfg invariant PROPERTY NoCrashLockout)
 
 foreach(seed 1 2 3)
     vault_tlc(vault_tlc_trace_${seed} AppVaultTrace AppVaultTrace.cfg pass
