@@ -167,11 +167,11 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `check` | available | nexus_roadmap check | Supplied text only | tools/roadmap/call_test.go |
-| `example` | available | nexus_roadmap example | Supplied text only | tools/roadmap/call_test.go |
+| `check` | available | nexus_roadmap check | Supplied text only | tools/roadmap/roadmap_test.cpp |
+| `example` | available | nexus_roadmap example | Supplied text only | tools/roadmap/roadmap_test.cpp |
 | `help` | available | nexus_roadmap help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `render` | available | nexus_roadmap render | Supplied text only | tools/roadmap/call_test.go |
-| `version` | available | nexus_roadmap version | Supplied text only | tools/roadmap/call_test.go |
+| `render` | available | nexus_roadmap render | Supplied text only | tools/roadmap/roadmap_test.cpp |
+| `version` | available | nexus_roadmap version | Supplied text only | tools/roadmap/roadmap_test.cpp |
 
 ## nova-sandbox
 

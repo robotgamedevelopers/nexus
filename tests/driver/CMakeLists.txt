@@ -522,11 +522,9 @@ function(nexus_go_tests_compiled name dir)
     add_custom_target(nexus_go_tests_${name} ALL DEPENDS ${stamp})
 endfunction()
 
-if(TARGET nexus_roadmap_tool)
-    nexus_go_tests_compiled(roadmap ${PROJECT_SOURCE_DIR}/tools/roadmap)
-    add_test(NAME driver_roadmap COMMAND ${NEXUS_GO} test ./...)
-    set_tests_properties(driver_roadmap PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/roadmap
-        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+if(TARGET nexus_roadmap_test)
+    add_test(NAME driver_roadmap COMMAND nexus_roadmap_test "${PROJECT_SOURCE_DIR}/tools/roadmap")
+    set_tests_properties(driver_roadmap PROPERTIES LABELS unit TIMEOUT 120)
 endif()
 
 if(TARGET nexus_cairn_tool)

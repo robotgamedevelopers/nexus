@@ -101,6 +101,44 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # nova-roadmap (tools/roadmap): the C++ helper. The binary is nexus-roadmap.
+    if(UNIX)
+        if(MSVC)
+            set(nexus_roadmap_warnings /W4 /WX)
+        else()
+            set(nexus_roadmap_warnings -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        add_executable(nexus_roadmap_tool
+            tools/roadmap/main.cpp
+            tools/roadmap/cli.cpp
+            tools/roadmap/roadmap.cpp
+            tools/roadmap/sexp.cpp)
+        target_compile_options(nexus_roadmap_tool PRIVATE ${nexus_roadmap_warnings})
+        set_target_properties(nexus_roadmap_tool PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            OUTPUT_NAME nexus-roadmap
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        find_package(ZLIB QUIET)
+        if(ZLIB_FOUND)
+            add_executable(nexus_roadmap_test
+                tools/roadmap/roadmap_test.cpp
+                tools/roadmap/cli.cpp
+                tools/roadmap/roadmap.cpp
+                tools/roadmap/sexp.cpp)
+            target_compile_options(nexus_roadmap_test PRIVATE ${nexus_roadmap_warnings})
+            target_link_libraries(nexus_roadmap_test PRIVATE ZLIB::ZLIB)
+            set_target_properties(nexus_roadmap_test PROPERTIES
+                CXX_STANDARD 17
+                CXX_STANDARD_REQUIRED ON
+                CXX_EXTENSIONS OFF)
+            add_test(NAME roadmap_test
+                COMMAND nexus_roadmap_test "${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap")
+            set_tests_properties(roadmap_test PROPERTIES LABELS unit TIMEOUT 120)
+        endif()
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -869,14 +907,33 @@ if(NEXUS_LINK)
         nexus_test_seams_off nexus_house nexus_housekeeping
         nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
-    set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
-        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
-        WORKING_DIRECTORY ${roadmap_src}
-        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/paths.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
-        VERBATIM)
-    add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
+    # nova-roadmap, folded to C++. Same target name and the same output path the server finds beside itself.
+    add_executable(nexus_roadmap_tool
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/main.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/cli.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/roadmap.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/sexp.cpp)
+    target_compile_options(nexus_roadmap_tool PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_roadmap_tool PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_NAME nexus-roadmap
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    find_package(ZLIB QUIET)
+    if(ZLIB_FOUND)
+        add_executable(nexus_roadmap_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/roadmap_test.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/cli.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/roadmap.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap/sexp.cpp)
+        target_compile_options(nexus_roadmap_test PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_roadmap_test PRIVATE ZLIB::ZLIB)
+        set_target_properties(nexus_roadmap_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+    endif()
     set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
