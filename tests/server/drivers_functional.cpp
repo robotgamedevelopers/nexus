@@ -126,6 +126,13 @@ std::string readFile(const std::string& path) {
     return all.str();
 }
 
+// What the scripted driver's `record` writes of a start in `path`: `cwd=` is the --cwd the server gave, as given, and
+// `dir=` the directory the driver works in as the kernel reports it (getcwd), which resolves symlinks: under macOS's
+// /tmp, a symlink to /private/tmp, the two differ though the driver works in the very directory it was given.
+std::string startedIn(const std::string& path) {
+    return "cwd=" + path + "\ndir=" + std::filesystem::canonical(path).string() + "\nresume=\n";
+}
+
 // The children of this process not yet collected, and those still running: on macOS from libproc, on Linux from each
 // process's parent in /proc (a child not yet collected is still there, a zombie).
 #if defined(__APPLE__)
@@ -1172,12 +1179,16 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
     const std::string actual = s.sup().driverAccount();
     CHECK(!s.drivers->retireForSignOut(actual).empty());
     CHECK(s.drivers->retireForSignOut("unrelated").empty());
-    // the turn open runs on under the account it started with
-    CHECK(s.drivers->pid(kAda) == before && s.sup().gathering());
+    // the turn open runs on under the account it started with. The switch notice is a mid-turn notice: the text the
+    // turn streamed so far is sealed above it first (Hub::commitNoticeOrdered, Supervisor::flushOpen; v1.0.37's
+    // mid-turn order, sync_test mid_turn_commands_render_below_growing_text), so nothing is gathering now, and the
+    // turn's text stands before the notice in the transcript.
+    CHECK(s.drivers->pid(kAda) == before && s.sup().state().openTurn != 0 && s.sup().continuing() &&
+          !s.sup().gathering());
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0; }, 10));
     CHECK(s.sup().failedStarts() == 0);
-    CHECK((s.transcript() == std::vector<std::string>{"P first", "N Switched to play", "F one"}));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", "F one", "N Switched to play"}));
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     CHECK(s.drivers->pid(kAda) != before && s.drivers->pid(kAda) > 0);
@@ -2012,7 +2023,7 @@ void aiBackMoved(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(second != std::string::npos);
     if (second != std::string::npos) {
         const std::string secondStart = starts.substr(second);
-        CHECK(has(secondStart, "cwd=" + dir + "/b\ndir=" + dir + "/b\nresume=\n"));
+        CHECK(has(secondStart, startedIn(dir + "/b")));
         CHECK(has(secondStart, "limit=cwd\n"));
         CHECK(!has(secondStart, "cwd=" + dir + "/a\n"));
     }
@@ -2137,8 +2148,8 @@ void instanceMoved(Server& s, const std::string& dir, const std::string& fake) {
     s.send("r");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     const std::string log = readFile(dir + "/starts.log");
-    CHECK(has(log, "cwd=" + dir + "/a\ndir=" + dir + "/a\nresume=\n"));
-    CHECK(has(log, "cwd=" + dir + "/b\ndir=" + dir + "/b\nresume=\n"));
+    CHECK(has(log, startedIn(dir + "/a")));
+    CHECK(has(log, startedIn(dir + "/b")));
     CHECK(!told(s, "ada now works in " + dir + "/b"));     // the fresh start is in the log, not the transcript
     CHECK(s.driver().sessionDir == dir + "/b" && !s.driver().summary);
     CHECK(readFile(dir + "/starts") == "2\n");
