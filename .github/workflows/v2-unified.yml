@@ -73,6 +73,20 @@ jobs:
           # NEXUS_UNIFIED_ENGINE is off, so these legs are the ones that build the engine.
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|app_engine_.*)$"
+      - name: Run EngineGrant TLC model, reversed witnesses, and production trace walk
+        if: matrix.target == 'linux-clang'
+        shell: bash
+        run: |
+          set -euo pipefail
+          jar="${TLA2TOOLS_JAR:-/opt/nova/sdk/tla/tla2tools.jar}"
+          if [ ! -f "$jar" ]; then
+            echo "::error::tla2tools.jar not found at $jar" >&2
+            exit 1
+          fi
+          export TLA2TOOLS_JAR="$jar"
+          cmake -S . -B "$NEXUS_BUILD" -DNEXUS_ENGINE_MODELS=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_grant_walk
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" --output-on-failure -R "^app_engine_tlc_grant"
 
   macos:
     name: v2-unified (macos-arm64)

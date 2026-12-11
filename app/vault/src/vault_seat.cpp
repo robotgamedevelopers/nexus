@@ -430,6 +430,31 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     return Status::success();
 }
 
+Status VaultStore::set_seat_admin(std::string_view seat, bool is_admin) {
+    if (!is_valid_seat_name(seat)) {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat name", std::string(seat));
+    }
+    auto it = seats_.find(std::string(seat));
+    if (it == seats_.end()) {
+        return Status::fail(ErrorCode::unknown_seat, "unknown vault seat '" + std::string(seat) + "'",
+                            std::string(seat));
+    }
+    if (it->second.is_server && is_admin) {
+        return Status::fail(ErrorCode::invalid_argument, "server seat cannot be marked admin", std::string(seat));
+    }
+    if (it->second.is_admin == is_admin) return Status::success();
+    const bool prev = it->second.is_admin;
+    it->second.is_admin = is_admin;
+    Status rs = save_registry();
+    if (!rs.ok()) {
+        it->second.is_admin = prev;
+        return rs;
+    }
+    record_audit({"set_seat_admin", it->second.ai_name, it->second.seat, owner_name(it->second.owner),
+                  {it->second.pq_recipient}, is_admin ? "admin" : "member", ""});
+    return Status::success();
+}
+
 Status VaultStore::load_local_identity(std::string_view seat, PqIdentity& identity_out) const {
     if (Status us = check_seat_usable(seat); !us.ok()) return us;
     if (!is_valid_seat_name(seat)) {

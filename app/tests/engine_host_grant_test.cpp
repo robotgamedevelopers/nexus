@@ -225,6 +225,144 @@ int main() {
         (void)platform::remove_tree(roster_dir);
     }
 
+
+    auto write_str = [](const std::string& path, const std::string& data) {
+        return platform::durable_replace(path, data.data(), data.size());
+    };
+
+    // L2 (0)+(a)+(d): Admin demotion re-walls the AI (vault is_admin follows roster on restart),
+    // removed admin is demoted, and seat_account comes from the seat registry (never payload).
+    {
+        const std::string demote_dir = "host-grant-demote-state";
+        (void)platform::remove_tree(demote_dir);
+        CHECK(platform::durable_make_directory(demote_dir).ok());
+        CHECK(platform::durable_make_directory(demote_dir + "/nexus-config").ok());
+        const std::string accounts_json =
+            R"({"version":2,"owner":"pat","accounts":[{"name":"ada-acct","provider":"claude"},{"name":"bobby-acct","provider":"codex"}]})";
+        CHECK(write_str(demote_dir + "/nexus-config/accounts.json", accounts_json).ok());
+        const std::string ais_v1 =
+            R"({"version":2,"ais":[{"name":"ada","admin":true,"accounts":["ada-acct"]},{"name":"bobby","admin":false,"accounts":["bobby-acct"]}]})";
+        CHECK(write_str(demote_dir + "/nexus-config/ais.json", ais_v1).ok());
+
+        {
+            engine::EngineConfig cfg;
+            cfg.state_dir = demote_dir;
+            cfg.repo_root = NEXUS_REPO_ROOT;
+            engine::UnifiedServerEngine eng(cfg);
+            CHECK(eng.open().ok());
+            CHECK(eng.seat_is_admin("ada"));
+            CHECK(!eng.seat_is_admin("bobby"));
+            CHECK(eng.vault().find_seat("ada") != nullptr && eng.vault().find_seat("ada")->is_admin);
+            CHECK(eng.vault().find_seat("bobby") != nullptr && !eng.vault().find_seat("bobby")->is_admin);
+            CHECK(eng.seat_account("ada") == "ada-acct");
+            CHECK(eng.seat_account("bobby") == "bobby-acct");
+            eng.close();
+        }
+
+        // Demote `ada` to non-admin, promote `bobby` to admin -> reopen MUST update vault is_admin so `ada` is re-walled!
+        const std::string ais_v2 =
+            R"({"version":2,"ais":[{"name":"ada","admin":false,"accounts":["ada-acct"]},{"name":"bobby","admin":true,"accounts":["bobby-acct"]}]})";
+        CHECK(write_str(demote_dir + "/nexus-config/ais.json", ais_v2).ok());
+        {
+            engine::EngineConfig cfg;
+            cfg.state_dir = demote_dir;
+            cfg.repo_root = NEXUS_REPO_ROOT;
+            engine::UnifiedServerEngine eng(cfg);
+            CHECK(eng.open().ok());
+            CHECK(!eng.seat_is_admin("ada"));
+            CHECK(eng.seat_is_admin("bobby"));
+            CHECK(eng.vault().find_seat("ada") != nullptr && !eng.vault().find_seat("ada")->is_admin);
+            CHECK(eng.vault().find_seat("bobby") != nullptr && eng.vault().find_seat("bobby")->is_admin);
+            eng.close();
+        }
+
+        // Remove `bobby` (former admin) from roster -> reopen MUST demote removed vault seat so it cannot stay unwalled!
+        const std::string ais_v3 =
+            R"({"version":2,"ais":[{"name":"ada","admin":true,"accounts":["ada-acct"]}]})";
+        CHECK(write_str(demote_dir + "/nexus-config/ais.json", ais_v3).ok());
+        {
+            engine::EngineConfig cfg;
+            cfg.state_dir = demote_dir;
+            cfg.repo_root = NEXUS_REPO_ROOT;
+            engine::UnifiedServerEngine eng(cfg);
+            CHECK(eng.open().ok());
+            CHECK(eng.seat_is_admin("ada"));
+            CHECK(!eng.seat_is_admin("bobby"));
+            CHECK(eng.vault().find_seat("bobby") != nullptr && !eng.vault().find_seat("bobby")->is_admin);
+            eng.close();
+        }
+        (void)platform::remove_tree(demote_dir);
+    }
+
+    // L2 (b): Owner/AI name collision refused at roster load.
+    {
+        const std::string col_dir = "host-grant-owner-collision";
+        (void)platform::remove_tree(col_dir);
+        CHECK(platform::durable_make_directory(col_dir).ok());
+        CHECK(platform::durable_make_directory(col_dir + "/nexus-config").ok());
+        CHECK(write_str(
+                  col_dir + "/nexus-config/accounts.json",
+                  R"({"version":2,"owner":"ada","accounts":[{"name":"a1","provider":"claude"}]})")
+                  .ok());
+        CHECK(write_str(
+                  col_dir + "/nexus-config/ais.json",
+                  R"({"version":2,"ais":[{"name":"ada","admin":true,"accounts":["a1"]}]})")
+                  .ok());
+        engine::ConfiguredRoster r;
+        const auto st = engine::load_configured_roster(col_dir, r);
+        CHECK(!st.ok());
+        CHECK(st.what.find("collides with owner") != std::string::npos);
+        (void)platform::remove_tree(col_dir);
+    }
+
+    // L2 (e): Unnamed roster (claude, codex) accepted cleanly.
+    {
+        const std::string unnamed_dir = "host-grant-unnamed-roster";
+        (void)platform::remove_tree(unnamed_dir);
+        CHECK(platform::durable_make_directory(unnamed_dir).ok());
+        CHECK(platform::durable_make_directory(unnamed_dir + "/nexus-config").ok());
+        CHECK(write_str(
+                  unnamed_dir + "/nexus-config/accounts.json",
+                  R"({"version":2,"owner":"pat","accounts":[{"name":"a1","provider":"claude"},{"name":"a2","provider":"codex"}]})")
+                  .ok());
+        CHECK(write_str(
+                  unnamed_dir + "/nexus-config/ais.json",
+                  R"({"version":2,"ais":[{"name":"claude","admin":true,"accounts":["a1"]},{"name":"codex","admin":false,"accounts":["a2"]}]})")
+                  .ok());
+        engine::EngineConfig cfg;
+        cfg.state_dir = unnamed_dir;
+        cfg.repo_root = NEXUS_REPO_ROOT;
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        CHECK(eng.seat_is_admin("claude"));
+        CHECK(!eng.seat_is_admin("codex"));
+        CHECK(eng.seat_account("claude") == "a1");
+        CHECK(eng.seat_account("codex") == "a2");
+        eng.close();
+        (void)platform::remove_tree(unnamed_dir);
+    }
+
+    // L2 (f): Mixed named/harness roster collision refused cleanly.
+    {
+        const std::string mixed_dir = "host-grant-mixed-roster";
+        (void)platform::remove_tree(mixed_dir);
+        CHECK(platform::durable_make_directory(mixed_dir).ok());
+        CHECK(platform::durable_make_directory(mixed_dir + "/nexus-config").ok());
+        CHECK(write_str(
+                  mixed_dir + "/nexus-config/accounts.json",
+                  R"({"version":2,"owner":"pat","accounts":[{"name":"a1","provider":"claude"},{"name":"a2","provider":"codex"}]})")
+                  .ok());
+        CHECK(write_str(
+                  mixed_dir + "/nexus-config/ais.json",
+                  R"({"version":2,"ais":[{"name":"ada","admin":true,"accounts":["a1"]},{"name":"claude","admin":false,"accounts":["a2"]}]})")
+                  .ok());
+        engine::ConfiguredRoster r;
+        const auto st = engine::load_configured_roster(mixed_dir, r);
+        CHECK(!st.ok());
+        CHECK(st.what.find("harness") != std::string::npos);
+        (void)platform::remove_tree(mixed_dir);
+    }
+
     (void)platform::remove_tree(dir);
     return check::finish("app_engine_host_grant_test");
 }

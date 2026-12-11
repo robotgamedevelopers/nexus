@@ -675,8 +675,24 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (list == nullptr || !list->is_array() || list->arr.size() != reg.ais.size()) {
         return Status{Code::invalid, 0, "roster: ais.json admin flags do not match the parsed AI list"};
     }
+    auto ascii_lower = [](std::string_view sv) {
+        std::string low;
+        low.reserve(sv.size());
+        for (char ch : sv) {
+            const unsigned char c = static_cast<unsigned char>(ch);
+            low.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
+        }
+        return low;
+    };
+    auto is_harness_name = [&](std::string_view sv) {
+        const std::string low = ascii_lower(sv);
+        return low == "claude" || low == "codex" || low == "gemini" || low == "antigravity" || low == "opencode";
+    };
+    const std::string owner_low = ascii_lower(owner);
     std::vector<int> explicit_admin(reg.ais.size(), -1);
     bool any_admin = false;
+    bool has_harness_ai = false;
+    bool has_named_ai = false;
     for (std::size_t i = 0; i < list->arr.size(); ++i) {
         const migration::JsonValue& item = list->arr[i];
         if (!item.is_object()) {
@@ -685,6 +701,16 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         if (roster_name_unsafe(reg.ais[i].name)) {
             return Status{Code::invalid, 0, "roster: refused AI name \"" + reg.ais[i].name + "\""};
         }
+        const std::string ai_low = ascii_lower(reg.ais[i].name);
+        if (ai_low == owner_low) {
+            return Status{Code::invalid, 0,
+                          "roster: AI name \"" + reg.ais[i].name + "\" collides with owner \"" + owner + "\""};
+        }
+        if (ai_low == "server") {
+            return Status{Code::invalid, 0, "roster: AI name \"server\" is reserved"};
+        }
+        if (is_harness_name(ai_low)) has_harness_ai = true;
+        else has_named_ai = true;
         const migration::JsonValue* adm = item.find("admin");
         if (adm == nullptr) continue;
         if (!adm->is_bool()) {
@@ -693,16 +719,24 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         explicit_admin[i] = adm->b ? 1 : 0;
         if (adm->b) any_admin = true;
     }
+    if (has_harness_ai && has_named_ai) {
+        return Status{Code::invalid, 0,
+                      "roster: mixed named and harness-named AIs are refused (harness name collision)"};
+    }
 
     out.files_present = true;
     out.owner = std::move(owner);
     if (org_found && !org.empty()) out.workspace_org = std::move(org);
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
+    out.accounts.reserve(reg.ais.size());
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);
         out.is_admin.push_back(admin);
+        std::string acc = reg.ais[i].preferred;
+        if (acc.empty() && !reg.ais[i].accounts.empty()) acc = reg.ais[i].accounts.front();
+        out.accounts.push_back(std::move(acc));
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
     if (out.ais.empty()) {
@@ -983,6 +1017,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     roster_admin_ = std::move(loaded.admin_name);
     roster_ais_ = std::move(loaded.ais);
     roster_is_admin_ = std::move(loaded.is_admin);
+    roster_accounts_ = std::move(loaded.accounts);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1036,13 +1071,32 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
     for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
         const std::string& ai_name = roster_ais_[i];
-        if (vault_->find_seat(ai_name) != nullptr) continue;
-        vault::PqIdentity ai_id;
         const bool is_admin = i < roster_is_admin_.size() && roster_is_admin_[i];
+        if (const auto* existing = vault_->find_seat(ai_name); existing != nullptr) {
+            if (existing->is_admin != is_admin) {
+                if (const auto sa = vault_->set_seat_admin(ai_name, is_admin); !sa.ok()) {
+                    return Status{Code::os, 0, "A3 set_seat_admin failed: " + sa.message};
+                }
+            }
+            continue;
+        }
+        vault::PqIdentity ai_id;
         if (const auto cs = vault_->create_seat_identity(
                 ai_name, ai_name, vault::parse_owner(roster_owner_), ai_id, is_admin, false);
             !cs.ok()) {
             return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
+        }
+    }
+    if (!roster_ais_.empty()) {
+        // Demote any non-server vault seat removed from the roster so it can never remain unwalled.
+        for (const auto& seat_rec : vault_->list_seats()) {
+            if (seat_rec.is_server || !seat_rec.is_admin) continue;
+            const bool in_roster = std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
+            if (!in_roster) {
+                if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
+                    return Status{Code::os, 0, "A3 demote removed seat failed: " + sa.message};
+                }
+            }
         }
     }
 
@@ -1518,6 +1572,28 @@ Status UnifiedServerEngine::revoke_capability(const std::string& actor, const st
     return Status{};
 }
 
+bool UnifiedServerEngine::seat_is_admin(const std::string& ai_name) const {
+    if (ai_name.empty()) return false;
+    if (vault_) {
+        const auto* rec = vault_->find_seat(ai_name);
+        if (rec != nullptr && !rec->is_server) return rec->is_admin;
+    }
+    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+        if (roster_ais_[i] == ai_name) return i < roster_is_admin_.size() && roster_is_admin_[i];
+    }
+    return false;
+}
+
+std::string UnifiedServerEngine::seat_account(const std::string& ai_name) const {
+    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+        if (roster_ais_[i] == ai_name) {
+            if (i < roster_accounts_.size() && !roster_accounts_[i].empty()) return roster_accounts_[i];
+            break;
+        }
+    }
+    return roster_owner_;
+}
+
 bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string& grant) const {
     if (!store_ || actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
         return false;
@@ -1872,7 +1948,13 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "jobs_reserve_claim") {
         handled = true;
         std::lock_guard<std::mutex> g(game_mu_);
-        const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        const std::string payload_seat =
+            (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        if (!rpc_caller_.empty() && !payload_seat.empty() && payload_seat != rpc_caller_) {
+            out_json = "false";
+            return true;
+        }
+        const std::string seat = !rpc_caller_.empty() ? rpc_caller_ : payload_seat;
         const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
         active_reserves_[seat] = card;
         jobs::OwnedEntry oe;
@@ -1884,7 +1966,13 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "jobs_reserve_release") {
         handled = true;
         std::lock_guard<std::mutex> g(game_mu_);
-        const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        const std::string payload_seat =
+            (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        if (!rpc_caller_.empty() && !payload_seat.empty() && payload_seat != rpc_caller_) {
+            out_json = "false";
+            return true;
+        }
+        const std::string seat = !rpc_caller_.empty() ? rpc_caller_ : payload_seat;
         active_reserves_.erase(seat);
         out_json = "true";
         return true;
@@ -2067,6 +2155,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         broker::CallerContext caller;
         caller.ai_name = caller_ai;
         caller.owner = roster_owner_;
+        caller.account = seat_account(caller_ai);
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
         caller.session_id = "1";

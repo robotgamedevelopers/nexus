@@ -88,6 +88,7 @@ struct ConfiguredRoster {
     std::string workspace_org;
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
+    std::vector<std::string> accounts;
     std::string admin_name;
 };
 
@@ -186,6 +187,8 @@ public:
     [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
+    [[nodiscard]] bool seat_is_admin(const std::string& ai_name) const;
+    [[nodiscard]] std::string seat_account(const std::string& ai_name) const;
 
     // Window and SSP principal: the human owner bound at open. The SSP shared key
     // authenticates the window, not an AI seat. Never the admin seat, and never a name
@@ -278,6 +281,7 @@ private:
     mutable std::mutex driver_cred_mu_;
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
+    std::vector<std::string> roster_accounts_;
     std::string rpc_caller_;
 };
 
