@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -701,6 +702,73 @@ void slice1_corrupt_zero_legacy_and_locked_ballast(const std::string& base) {
     CHECK(rel2 && fs::file_size(dir + "/ballast") == 0);
 }
 
+void slot_arithmetic_and_overflow_hardening(const std::string& base) {
+    phase("slot_arithmetic_and_overflow_hardening");
+
+    // 1. ballast_bytes > UINT64_MAX / 2 must not wrap 2 * opts.ballast_bytes in init_survival_storage.
+    {
+        const std::string dir = base + "-ballast-wrap";
+        fs::remove_all(dir);
+        record::SurvivalOptions wrap_opts;
+        wrap_opts.slot_bytes = record::min_slot_bytes;
+        wrap_opts.ballast_bytes = (std::uint64_t(1) << 63) + 4096;
+        CHECK_OK(record::init_survival_storage(dir, wrap_opts));
+        CHECK(fs::exists(dir + "/record.slot.a") && !fs::exists(dir + "/ballast"));
+        fs::remove_all(dir);
+    }
+
+    // 2. Crafted slot frame with plen = 0xffffffffu must be refused cleanly without overflow/OOB read.
+    {
+        const std::string dir = base + "-plen-wrap";
+        fs::remove_all(dir);
+        CHECK_OK(record::init_survival_storage(dir, {0, record::min_slot_bytes}));
+        std::string frame(record::min_slot_bytes, '\0');
+        auto* p = reinterpret_cast<std::uint8_t*>(frame.data());
+        std::memcpy(p, "NXRS", 4);
+        nexuscorerecordnext::TableFixedPut32(p + 4, 2);
+        for (int i = 0; i < 8; ++i) p[8 + i] = static_cast<std::uint8_t>(i == 0 ? 1 : 0);
+        nexuscorerecordnext::TableFixedPut32(p + 16, 0xffffffffu);
+        nexuscorerecordnext::TableFixedPut32(p + 28, nexuscorerecordnext::schema_crc32c(p, 28));
+        write_raw(dir + "/record.slot.a", frame);
+        write_raw(dir + "/record.slot.b", frame);
+        record::CoreRecord out;
+        CHECK_REFUSED(record::load(dir, out), Code::invalid);
+        fs::remove_all(dir);
+    }
+
+    // 3. Valid slot at generation UINT64_MAX must refuse next save cleanly rather than wrapping generation to 0.
+    {
+        const std::string dir = base + "-gen-max";
+        fs::remove_all(dir);
+        CHECK_OK(record::init_survival_storage(dir, {0, record::min_slot_bytes}));
+        record::CoreRecord rec;
+        rec.last_good = {"b1", "apps/b1", 1, 0, 1, 1};
+        rec.good_ring = {rec.last_good};
+        CHECK_OK(record::save(dir, rec));
+        std::string slot_bytes = read_raw(dir + "/record.slot.a");
+        CHECK(slot_bytes.size() == record::min_slot_bytes);
+        auto* p = reinterpret_cast<std::uint8_t*>(slot_bytes.data());
+        const std::uint32_t plen = nexuscorerecordnext::TableFixedGet32(p + 16);
+        const std::uint64_t max_gen = std::numeric_limits<std::uint64_t>::max();
+        for (int i = 0; i < 8; ++i) p[8 + i] = static_cast<std::uint8_t>((max_gen >> (8 * i)) & 0xffu);
+        std::uint64_t h = 14695981039346656037ull;
+        auto mix = [&](std::uint8_t b) { h ^= b; h *= 1099511628211ull; };
+        for (int i = 0; i < 8; ++i) mix(static_cast<std::uint8_t>((max_gen >> (8 * i)) & 0xffu));
+        for (std::uint32_t i = 0; i < plen; ++i) mix(p[32 + i]);
+        for (int i = 0; i < 8; ++i) p[20 + i] = static_cast<std::uint8_t>((h >> (8 * i)) & 0xffu);
+        nexuscorerecordnext::TableFixedPut32(p + 28, nexuscorerecordnext::schema_crc32c(p, 28));
+        write_raw(dir + "/record.slot.a", slot_bytes);
+        record::CoreRecord loaded;
+        record::LoadInfo linfo;
+        CHECK_OK(record::load(dir, loaded, &linfo));
+        CHECK(linfo.slot_generation == max_gen);
+        CHECK_REFUSED(record::save(dir, rec), Code::invalid);
+        CHECK_OK(record::load(dir, loaded, &linfo));
+        CHECK(linfo.slot_generation == max_gen && loaded.last_good.id == "b1");
+        fs::remove_all(dir);
+    }
+}
+
 }  // namespace
 
 // A fresh install whose first write is torn by a power loss is not bricked; an unreadable record is reset by hand,
@@ -836,5 +904,6 @@ int main() {
     good_ring_and_ping_pong_slots(root);
     slice1_corrupt_zero_legacy_and_locked_ballast(root);
     torn_first_write_reset_and_ballast(root);
+    slot_arithmetic_and_overflow_hardening(root);
     return check::finish("core_record_test");
 }
