@@ -126,6 +126,13 @@ std::string readFile(const std::string& path) {
     return all.str();
 }
 
+// What the scripted driver's `record` writes of a start in `path`: `cwd=` is the --cwd the server gave, as given, and
+// `dir=` the directory the driver works in as the kernel reports it (getcwd), which resolves symlinks: under macOS's
+// /tmp, a symlink to /private/tmp, the two differ though the driver works in the very directory it was given.
+std::string startedIn(const std::string& path) {
+    return "cwd=" + path + "\ndir=" + std::filesystem::canonical(path).string() + "\nresume=\n";
+}
+
 // The children of this process not yet collected, and those still running: on macOS from libproc, on Linux from each
 // process's parent in /proc (a child not yet collected is still there, a zombie).
 #if defined(__APPLE__)
@@ -1936,7 +1943,7 @@ void aiBackMoved(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(second != std::string::npos);
     if (second != std::string::npos) {
         const std::string secondStart = starts.substr(second);
-        CHECK(has(secondStart, "cwd=" + dir + "/b\ndir=" + dir + "/b\nresume=\n"));
+        CHECK(has(secondStart, startedIn(dir + "/b")));
         CHECK(has(secondStart, "limit=cwd\n"));
         CHECK(!has(secondStart, "cwd=" + dir + "/a\n"));
     }
@@ -2061,8 +2068,8 @@ void instanceMoved(Server& s, const std::string& dir, const std::string& fake) {
     s.send("r");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     const std::string log = readFile(dir + "/starts.log");
-    CHECK(has(log, "cwd=" + dir + "/a\ndir=" + dir + "/a\nresume=\n"));
-    CHECK(has(log, "cwd=" + dir + "/b\ndir=" + dir + "/b\nresume=\n"));
+    CHECK(has(log, startedIn(dir + "/a")));
+    CHECK(has(log, startedIn(dir + "/b")));
     CHECK(!told(s, "ada now works in " + dir + "/b"));     // the fresh start is in the log, not the transcript
     CHECK(s.driver().sessionDir == dir + "/b" && !s.driver().summary);
     CHECK(readFile(dir + "/starts") == "2\n");
