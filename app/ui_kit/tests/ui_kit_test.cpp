@@ -539,9 +539,9 @@ void test_h7_broken_view_at_start_renders_error_panel_not_blank() {
 
     // 1. Broken syntax at startup: mount fails with compile error, yet panel is NOT blank.
     const std::string broken_star = R"STAR(
-load("ui.star", "surface", "text")
+load("ui.star", "ui")
 def view(ctx):
-    return surface("broken", "Broken", text("x",
+    return ui.surface(id = "broken", root = ui.text("x",
 )STAR";
     CHECK(!h.reload_modules({ModuleSource{"broken.star", broken_star}}));
     CHECK(!h.mount_panel("broken", "broken.star", "view"));
