@@ -98,7 +98,16 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # #141). Each is an empty stand-in here, so the configure goes through and each target that still needs one fails
     # in its own compile (its headers are gone) rather than the whole configure failing: the prax-upstream job's
     # per-target table then says which targets compile. The fork pin has the real libraries.
-    foreach(gone studio_app studio_kit studio_terminal html_quickjs svg_quickjs url_quickjs)
+    # The board's script engine moved from QuickJS (prax::html_quickjs + svg/url binds) to Prax's own lib/js
+    # (prax::html_js, V2-PORT-PLAN N5), which binds SVG and URL itself. At the main pin prax::html_quickjs stands
+    # for prax::html_js so desktop, iOS and Android board targets are written once for both pins.
+    if(NOT TARGET prax::html_quickjs)
+        add_library(nexus_prax_moved_html_quickjs INTERFACE)
+        target_link_libraries(nexus_prax_moved_html_quickjs INTERFACE prax::html_js)
+        add_library(prax::html_quickjs ALIAS nexus_prax_moved_html_quickjs)
+    endif()
+
+    foreach(gone studio_app studio_kit studio_terminal svg_quickjs url_quickjs)
         if(NOT TARGET prax::${gone})
             add_library(nexus_prax_gone_${gone} INTERFACE)
             add_library(prax::${gone} ALIAS nexus_prax_gone_${gone})
