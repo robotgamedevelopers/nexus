@@ -742,14 +742,14 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
 
 void test_v2_one_surfaces_named_styles() {
     ViewsHost host;
-    LoadReport rep = host.load(load_sources(ViewsHost::default_module_paths(true)));
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
     check_str(rep.ok, "load failed: " + rep.error);
 
     // 1. All five named surfaces resolve cleanly in canonical order
     CallOutcome all_s = host.call("game/views/surfaces.star", "list_surfaces", R"([])");
     check_str(all_s.ok, "list_surfaces failed: " + all_s.error);
     for (const char* name : {"card", "bubble", "menu", "pill", "chip"}) {
-        check(all_s.result_json.find(std::string("\"surface\":\"") + name + "\"") != std::string::npos,
+        check_str(all_s.result_json.find(std::string("\"surface\":\"") + name + "\"") != std::string::npos,
               std::string("missing canonical surface: ") + name);
     }
 
