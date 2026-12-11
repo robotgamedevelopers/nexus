@@ -143,8 +143,8 @@ int main(int argc, char** argv) {
 
     BrokerDirectory dir;
     dir.owner = "glenn";
-    dir.known_hosts_path = "/tmp/nexus-known-hosts";
-    dir.broker_agent_socket = "/tmp/nexus-agent.sock";
+    dir.known_hosts_path = "/var/nexus/known_hosts";
+    dir.broker_agent_socket = "/var/nexus/agent.sock";
     {
         std::error_code ec;
         // In the working directory, which tlc.cmake gives each trace test of its own (WORK/walk): a fixed

@@ -118,10 +118,13 @@ BrokerDirectory sample_directory() {
     d.broker_agent_socket = "/var/nexus/agent.sock";
     static const std::string gh_dir = []() {
         std::error_code ec;
-        const std::filesystem::path p = std::filesystem::temp_directory_path(ec) / "nexus-broker-test-gh-0700";
-        std::filesystem::remove_all(p, ec);
+        const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
+        const std::filesystem::path parent = tmp_root / "nexus-broker-test-priv";
+        const std::filesystem::path p = parent / "gh-0700";
+        std::filesystem::remove_all(parent, ec);
         std::filesystem::create_directories(p, ec);
 #if !defined(_WIN32)
+        ::chmod(parent.c_str(), 0700);
         ::chmod(p.c_str(), 0700);
 #endif
         return p.string();
@@ -1186,7 +1189,7 @@ void test_h7_ssh_copy_local_path_confinement() {
     auto make_srv = [&](const std::vector<std::string>& roots, RecordingProcessRunner& runner) {
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         if (!roots.empty()) cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1288,7 +1291,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         } ok_runner;
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1335,7 +1338,7 @@ void test_h7_ssh_copy_local_path_confinement() {
 
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1548,7 +1551,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
     auto make_dir = [&]() {
         BrokerDirectory d;
         d.owner = "glenn";
-        d.known_hosts_path = "/tmp/nexus-h7-kh";
+        d.known_hosts_path = "/var/nexus/known_hosts";
         d.broker_agent_socket = "/var/nexus/agent.sock";
         d.ai_work_root_base = base;
         d.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1783,7 +1786,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         BrokerConfig cfg;
         cfg.directory = eng;  // engine-shaped: the fence is on, and emma's own dir is still reachable
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ssh_hosts["vision"] =
             SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -2353,6 +2356,116 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
 #endif
 }
 
+void test_h9_no_tmp_defaults_for_github_and_ssh() {
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0; runner.next_output.stdout_text = "ok\n";
+
+    // 1. Empty github_config_dir / known_hosts_path / broker_agent_socket MUST refuse fail-closed (never /tmp!).
+    BrokerConfig cfg_empty;
+    cfg_empty.directory = sample_directory();
+    cfg_empty.directory.github_config_dir.clear();
+    cfg_empty.directory.known_hosts_path.clear();
+    cfg_empty.directory.broker_agent_socket.clear();
+    cfg_empty.process_runner = &runner;
+    cfg_empty.inherited_env = {"PATH=/usr/bin:/bin"};  // no HOME
+    McpServer srv_empty(std::move(cfg_empty));
+
+    CallerContext emma;
+    emma.ai_name = "emma";
+    emma.owner = "glenn";
+    emma.session_id = "sess-h9-empty";
+    bool is_err = false;
+
+    const std::string gh_empty = extract_text(
+        call_tool_json(srv_empty, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(runner.specs.empty());
+    CHECK(gh_empty.find("github_config_dir") != std::string::npos);
+
+    const std::string ssh_empty = extract_text(
+        call_tool_json(srv_empty, emma, 2, "nexus_ssh",
+                       R"({"action":"run","host":"vision","command":"echo hi"})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(runner.specs.empty());
+    CHECK(ssh_empty.find("known_hosts_path") != std::string::npos ||
+          ssh_empty.find("broker_agent_socket") != std::string::npos);
+
+    // 2. Shared /tmp direct child (e.g. /tmp/nexus-gh-empty) MUST be refused!
+    RecordingProcessRunner runner_tmp;
+    BrokerConfig cfg_tmp;
+    cfg_tmp.directory = sample_directory();
+    cfg_tmp.directory.github_config_dir = "/tmp/nexus-gh-empty";
+    cfg_tmp.process_runner = &runner_tmp;
+    McpServer srv_tmp(std::move(cfg_tmp));
+    const std::string gh_tmp = extract_text(
+        call_tool_json(srv_tmp, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(runner_tmp.specs.empty());
+
+#if !defined(_WIN32)
+    // 3. World-writable existing directory MUST be refused; private 0700 directory SUCCEEDS with safe env + cwd!
+    char tmpl[] = "/tmp/nexus-h9-test-XXXXXX";
+    char* base_raw = ::mkdtemp(tmpl);
+    CHECK(base_raw != nullptr);
+    std::error_code h9_ec;
+    const std::string base = std::filesystem::weakly_canonical(std::filesystem::path(base_raw), h9_ec).string();
+    const std::string bad_dir = base + "/world_writable";
+    const std::string good_dir = base + "/gh_private";
+    CHECK(::mkdir(bad_dir.c_str(), 0777) == 0);
+    CHECK(::chmod(bad_dir.c_str(), 0777) == 0);
+    CHECK(::mkdir(good_dir.c_str(), 0700) == 0);
+    CHECK(::chmod(good_dir.c_str(), 0700) == 0);
+
+    RecordingProcessRunner r_bad;
+    BrokerConfig cfg_bad;
+    cfg_bad.directory = sample_directory();
+    cfg_bad.directory.github_config_dir = bad_dir;
+    cfg_bad.process_runner = &r_bad;
+    McpServer srv_bad(std::move(cfg_bad));
+    const std::string gh_bad = extract_text(
+        call_tool_json(srv_bad, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(r_bad.specs.empty());
+
+    RecordingProcessRunner r_good;
+    r_good.next_output.exit_code = 0; r_good.next_output.stdout_text = "pr-list-ok\n";
+    BrokerConfig cfg_good;
+    cfg_good.directory = sample_directory();
+    cfg_good.directory.github_config_dir = good_dir;
+    cfg_good.process_runner = &r_good;
+    cfg_good.inherited_env = {"PATH=/usr/bin:/bin"};  // no HOME
+    McpServer srv_good(std::move(cfg_good));
+    const std::string gh_good = extract_text(
+        call_tool_json(srv_good, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(r_good.specs.size() == 1);
+    CHECK(r_good.specs[0].cwd == good_dir);
+    bool saw_cfg = false, saw_nonexistent_home = false, saw_no_git_disc = false;
+    for (const auto& e : r_good.specs[0].env) {
+        if (e == "GH_CONFIG_DIR=" + good_dir) saw_cfg = true;
+        if (e == "HOME=/nonexistent") saw_nonexistent_home = true;
+        if (e == "GIT_DISCOVERY_ACROSS_FILESYSTEM=0") saw_no_git_disc = true;
+        CHECK(e != "HOME=/tmp");
+        CHECK(e.find("/tmp/nexus-gh-empty") == std::string::npos);
+    }
+    CHECK(saw_cfg && saw_nonexistent_home && saw_no_git_disc);
+
+    ::rmdir(good_dir.c_str());
+    ::rmdir(bad_dir.c_str());
+    ::rmdir(base.c_str());
+#endif
+}
+
+
 }  // namespace
 
 int main() {
@@ -2375,5 +2488,6 @@ int main() {
     test_h7_ssh_copy_name_aliases_and_missing_fence();
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
+    test_h9_no_tmp_defaults_for_github_and_ssh();
     return check::finish("app_broker_test");
 }
