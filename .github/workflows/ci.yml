@@ -204,6 +204,7 @@ jobs:
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start tests/tools
 
   # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
   # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
