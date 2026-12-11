@@ -82,14 +82,14 @@ possible in Starlark.
 | (d) /merge and /close all parity (v1 #1209, #1293, #1302): stop busy sessions immediately, never wait, and durably persist /merge dropped and stopped lists across server restart (A2, A8, A9) | ❌ |
 | (d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8) | ❌ |
 | (d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging) | ❌ |
-| (d) Restart AI immediately, preserve queued work and sign-in authority; /restart window is separate (unreleased v1.0.70) | ❌ |
+| (d) Restart runs the full stop path, clears queued/in-flight work, then starts its own AI driver; context/transcript/draft stay; restart-ai keeps sign-in hold (new source pending) | ❌ |
 | (d) Stopped, turn-ended, session-broke and off-duty are distinct friend states (v1 source pin) | ❌ |
 | (d) Red credits indicator: decided but not built at the source pin; preserve the implementation distinction | ❌ |
 | (d) Quote and copy reply images at original resolution with native clipboard behavior (v1 source pin) | ❌ |
 | (d) Extra scoped Git routes per AI, exact repos or owner/*, parsed before connecting (v1 source pin) | ❌ |
-| (d) Every stop by the person (/stop, Command-Escape, stop-turn) is the blank slate: it ends every turn of the AI, drops its queued prompts and given-back steers, cancels its own wakes and timers, drops its declarations, stops its sub-agents and turns the pip grey, and keeps only the conversation context (v1 #1295, #1223, #1219) | ❌ |
+| (d) Every stop by the person (/stop, Command-Escape, stop-turn) is the blank slate: it ends every turn of the AI, drops its queued prompts, queued peer messages and given-back steers, cancels its own wakes and timers, drops its declarations, stops its sub-agents and turns the pip grey, and keeps only the conversation context (v1 #1295, #1223, #1219) | ❌ |
 | (d) /stop all and closing an AI's last tab give the same blank slate as /stop, while closing one tab of several stops only that session's turn and stops no AI (v1 #1219, #1223, #1295) | ❌ |
-| (d) A stopped AI stays stopped until the person acts (a prompt, queue, empty Enter, limit choice or Command-N): no timer, wake, recovery, limit wake, goal reminder or other AI's message opens a turn, senders get a STOPPED receipt, and held messages follow the person's prompt, which goes first (v1 #1272, #1295) | ❌ |
+| (d) A stopped AI stays stopped until the person acts (a prompt, queue, empty Enter, limit choice or Command-N): no timer, wake, recovery, limit wake, goal reminder or other AI's message opens a turn, senders get a STOPPED receipt, and newly arriving held messages follow the person's prompt, which goes first (v1 #1272, #1295) | ❌ |
 | (d) The pip is grey whenever an AI is stopped or nothing of its runs, out of credits included; work that is only pending (a wake, a declaration, a waiting prompt, an owed recovery) never shows blue while stopped (v1 #1219, #1272) | ❌ |
 | (d) A fresh conversation drops the old conversation's declarations, and a finished nexus_ssh job's declaration is released by itself (v1 #1219) | ❌ |
 | (d) Shipped in v1.0.65: a stop also clears the harness's own tasks and timers by ending the driver at its first idle point and resuming the same harness session on the next prompt, and Claude durable crons and RemoteTrigger are refused when made (v1 #1301, merged) | ❌ |
