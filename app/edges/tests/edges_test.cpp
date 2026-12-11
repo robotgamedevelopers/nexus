@@ -138,7 +138,8 @@ int run_builtin_helper(int argc, char** argv) {
         if (!proc.wait(es).ok()) return 126;
         return es.signaled ? 125 : es.code;
     }
-    if (mode == "bench-card-good" || mode == "bench-card-escape") {
+    if (mode == "bench-card-good" || mode == "bench-card-escape" || mode == "bench-card-move-base" ||
+        mode == "bench-card-replace-bypass") {
         // argv[2] = git binary
         const std::string git_bin = argc > 2 ? argv[2] : "";
         if (git_bin.empty()) return 2;
@@ -151,7 +152,26 @@ int run_builtin_helper(int argc, char** argv) {
         if (run_sync_git(git_bin, {"config", "user.email", "worker@example.com"}) != 0) return 4;
         if (run_sync_git(git_bin, {"add", target}) != 0) return 5;
         if (run_sync_git(git_bin, {"commit", "-q", "-m", "card work"}) != 0) return 6;
+        if (mode == "bench-card-move-base") {
+            // Attempt to defeat PATHS diff by fast-forwarding mutable base_ref `main` to HEAD
+            (void)run_sync_git(git_bin, {"update-ref", "refs/heads/main", "HEAD"});
+        } else if (mode == "bench-card-replace-bypass") {
+            // Attempt to hide core/held/hack.cpp modification via refs/replace/*
+            if (run_sync_git(git_bin, {"replace", "HEAD", "HEAD^"}) != 0) return 7;
+        }
         std::printf("helper committed %s\n", target);
+        return 0;
+    }
+    if (mode == "bench-card-rename-delete" || mode == "bench-card-rename-delete-dirty") {
+        const std::string git_bin = argc > 2 ? argv[2] : "";
+        if (git_bin.empty()) return 2;
+        if (run_sync_git(git_bin, {"config", "user.name", "Worker"}) != 0) return 3;
+        if (run_sync_git(git_bin, {"config", "user.email", "worker@example.com"}) != 0) return 4;
+        if (run_sync_git(git_bin, {"mv", "core/held/x", "app/edges/x"}) != 0) return 5;
+        if (mode == "bench-card-rename-delete") {
+            if (run_sync_git(git_bin, {"commit", "-q", "-m", "rename delete"}) != 0) return 6;
+        }
+        std::printf("helper %s\n", mode.c_str());
         return 0;
     }
     if (mode == "bench-card-fail") {
@@ -2022,8 +2042,11 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     fs::remove_all(base);
     fs::create_directories(base + "/mirrors/mas");
     fs::create_directories(base + "/worktrees");
+    const std::string mas_root = base + "/mas_repos";
+    fs::create_directories(mas_root);
 
-    const std::string repo_dir = base + "/repo";
+    const std::string repo_dir = mas_root + "/repo";
+    const std::string outside_repo = base + "/outside_repo";
     const std::string mirror_mas = base + "/mirrors/mas/nexus.git";
     CHECK(run_sync_git(git_bin, {"init", "-q", "-b", "main", repo_dir}) == 0);
     fs::create_directories(repo_dir + "/app/edges");
@@ -2035,6 +2058,10 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     {
         std::ofstream f(repo_dir + "/core/held/hack.cpp");
         f << "core\n";
+    }
+    {
+        std::ofstream f(repo_dir + "/core/held/x");
+        f << "protected held file with enough content for git rename detection to match 100%\n";
     }
     CHECK(run_sync_git(git_bin, {"-C", repo_dir, "config", "user.name", "Base"}) == 0);
     CHECK(run_sync_git(git_bin, {"-C", repo_dir, "config", "user.email", "base@example.com"}) == 0);
@@ -2061,9 +2088,15 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     gpol.mirrors.push_back({AccessDomain::mas, base + "/mirrors/mas", "cache-mas", ""});
     GitEngine git(jobs, clock, audit, gpol);
 
-    BenchConfig bcfg;
-    bcfg.machine_name = "vision";
-    bcfg.worker_wall.profile_id = "bench-wall";
+    // security.md H11: default BenchConfig MUST fail closed when allowed_repo_roots is empty.
+    BenchConfig default_cfg;
+    default_cfg.machine_name = "vision";
+    default_cfg.worker_wall.profile_id = "bench-wall";
+    CHECK(default_cfg.require_repo_root_binding);
+    BenchWorker default_worker(git, jobs, reserve, clock, audit, default_cfg);
+
+    BenchConfig bcfg = default_cfg;
+    bcfg.allowed_repo_roots[AccessDomain::mas] = {mas_root};
     BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
 
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
@@ -2071,6 +2104,16 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
     RepoRef robot_repo{"robotgamedevelopers", "arena"};
     TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+
+    // 0. Default-constructed BenchConfig without allowed_repo_roots fails closed on root binding.
+    {
+        WorkDealRequest unconfigured{"d-default", "c0", emma, pq_tls,
+                                     mas_repo, repo_dir, mirror_mas, "main", "deal-default", base + "/worktrees",
+                                     {self_exe, "bench-card-good", git_bin}, {"app/edges/"}, 1, false, 60};
+        WorkDealResult def_res;
+        CHECK_REFUSED(default_worker.run_deal(unconfigured, def_res), Code::invalid);
+        CHECK(def_res.verdict == Verdict::refused);
+    }
 
     // 1. Classical channel TLS refused.
     WorkDealRequest bad_tls{"d0", "c0", emma, {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true},
@@ -2154,6 +2197,93 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     CHECK_OK(worker.run_deal(cmd_fail, res));
     CHECK(res.verdict == Verdict::fail && res.exit_code == 2);
     CHECK(reserve.active_leases().empty());
+
+    // 7. security.md H11: moving mutable base_ref `main` to HEAD inside the deal command MUST NOT bypass PATHS!
+    {
+        WorkDealRequest move_base = good;
+        move_base.deal_id = "d-move-base";
+        move_base.branch = "deal/move-base";
+        move_base.command_argv = {self_exe, "bench-card-move-base", git_bin};
+        CHECK_OK(worker.run_deal(move_base, res));
+        CHECK(res.verdict == Verdict::fail);
+        CHECK(std::find(res.violated_paths.begin(), res.violated_paths.end(), "core/held/hack.cpp") !=
+              res.violated_paths.end());
+        CHECK(reserve.active_leases().empty());
+    }
+
+    // 8. security.md H11: deal_id with '/', cross-domain spoofing, `..` traversal, symlink escape,
+    // `git replace` bypass, and `git mv` rename-deletion MUST all fail closed / be caught!
+    {
+        WorkDealRequest bad_id = good;
+        bad_id.deal_id = "nested/escape";
+        CHECK_REFUSED(worker.run_deal(bad_id, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+
+        CHECK(run_sync_git(git_bin, {"clone", "-q", repo_dir, outside_repo}) == 0);
+
+        BenchConfig bound_cfg = bcfg;
+        bound_cfg.allowed_repo_roots[AccessDomain::mas] = {mas_root};
+        bound_cfg.allowed_repo_roots[AccessDomain::robot] = {base + "/robot_repos"};
+        BenchWorker bound_worker(git, jobs, reserve, clock, audit, bound_cfg);
+
+        WorkDealRequest cross_repo = good;
+        cross_repo.deal_id = "d-cross-repo";
+        cross_repo.caller = patrick;
+        cross_repo.repo = robot_repo;
+        cross_repo.mirror_path = base + "/mirrors/robot";
+        cross_repo.source_repo_dir = repo_dir;  // mas repo dir under robot repo authorization -> refused!
+        CHECK_REFUSED(bound_worker.run_deal(cross_repo, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+
+        // 8a. `<root>/../repo` traversal refused even when targeting a real repo or looping back under root.
+        for (const std::string& trav_path : {mas_root + "/../outside_repo", mas_root + "/../mas_repos/repo"}) {
+            WorkDealRequest trav = good;
+            trav.deal_id = "d-trav";
+            trav.source_repo_dir = trav_path;
+            CHECK_REFUSED(bound_worker.run_deal(trav, res), Code::invalid);
+            CHECK(res.verdict == Verdict::refused);
+        }
+
+#if !defined(_WIN32)
+        // 8b. Symlink escaping allowed root refused (direct leaf symlink and intermediate symlink).
+        const std::string leaf_escape = mas_root + "/escape_link";
+        fs::create_directory_symlink(outside_repo, leaf_escape);
+        fs::create_directories(mas_root + "/nested");
+        const std::string dir_escape = mas_root + "/nested/escape_dir";
+        fs::create_directory_symlink(base, dir_escape);
+        for (const std::string& sym_path : {leaf_escape, leaf_escape + "/", dir_escape + "/outside_repo"}) {
+            WorkDealRequest sym_req = good;
+            sym_req.deal_id = "d-symlink";
+            sym_req.source_repo_dir = sym_path;
+            CHECK_REFUSED(bound_worker.run_deal(sym_req, res), Code::invalid);
+            CHECK(res.verdict == Verdict::refused);
+        }
+#endif
+
+        // 8c. `git replace HEAD HEAD^` hiding core/held/hack.cpp edit MUST be caught by `--no-replace-objects`.
+        WorkDealRequest rep_bypass = good;
+        rep_bypass.deal_id = "d-replace-bypass";
+        rep_bypass.branch = "deal/replace-bypass";
+        rep_bypass.command_argv = {self_exe, "bench-card-replace-bypass", git_bin};
+        CHECK_OK(bound_worker.run_deal(rep_bypass, res));
+        CHECK(res.verdict == Verdict::fail);
+        CHECK(std::find(res.violated_paths.begin(), res.violated_paths.end(), "core/held/hack.cpp") !=
+              res.violated_paths.end());
+        CHECK(reserve.active_leases().empty());
+
+        // 8d. `git mv core/held/x app/edges/x` (committed and uncommitted) MUST report core/held/x deletion.
+        for (const char* mv_mode : {"bench-card-rename-delete", "bench-card-rename-delete-dirty"}) {
+            WorkDealRequest mv_req = good;
+            mv_req.deal_id = std::string("d-") + mv_mode;
+            mv_req.branch = std::string("deal/") + mv_mode;
+            mv_req.command_argv = {self_exe, mv_mode, git_bin};
+            CHECK_OK(bound_worker.run_deal(mv_req, res));
+            CHECK(res.verdict == Verdict::fail);
+            CHECK(std::find(res.violated_paths.begin(), res.violated_paths.end(), "core/held/x") !=
+                  res.violated_paths.end());
+            CHECK(reserve.active_leases().empty());
+        }
+    }
 
     CHECK_OK(held.shutdown());
 }
