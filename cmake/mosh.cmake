@@ -86,7 +86,7 @@ configure_file("${CMAKE_CURRENT_LIST_DIR}/mosh_config.h.in" "${mosh_config_dir}/
 # here: on iOS this file is read before CMakeLists.txt sets NEXUS_WARNINGS; mosh never builds on Windows).
 add_library(nexus_mosh_instruction STATIC "${PROJECT_SOURCE_DIR}/src/link/instruction/transportinstruction.cpp")
 target_include_directories(nexus_mosh_instruction PUBLIC "${PROJECT_SOURCE_DIR}/src/link/instruction")
-target_compile_options(nexus_mosh_instruction PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(nexus_mosh_instruction PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 
 add_library(mosh_transport STATIC
     ${mosh_SOURCE_DIR}/src/network/network.cc

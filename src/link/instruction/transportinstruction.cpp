@@ -164,6 +164,8 @@ bool Instruction::ParseFromString(const std::string& bytes) {
 
 bool Instruction::ParseFromArray(const void* data, std::size_t size) {
     Clear();
+    if (size > 0 && data == nullptr)
+        return false;
     const auto* begin = static_cast<const unsigned char*>(data);
     Reader in(begin, begin + size);
     while (!in.done()) {

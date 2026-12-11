@@ -156,7 +156,7 @@ std::string sshError(LIBSSH2_SESSION* session) {
     char* message = nullptr;
     int length = 0;
     libssh2_session_last_error(session, &message, &length, 0);
-    return message != nullptr ? std::string(message, std::size_t(length)) : std::string("unknown error");
+    return message != nullptr && length > 0 ? std::string(message, std::size_t(length)) : std::string("unknown error");
 }
 
 void initLibssh2() {
@@ -220,7 +220,14 @@ int dial(const std::string& host, int port, int timeoutMs, std::string* why) {
     for (const addrinfo* a = found; a != nullptr && fd < 0; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) continue;
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        const int fl = fcntl(fd, F_GETFL, 0);
+        if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+            last = std::strerror(errno);
+            close(fd);
+            fd = -1;
+            continue;
+        }
         int r = connect(fd, a->ai_addr, a->ai_addrlen);
         if (r != 0 && errno == EINPROGRESS) {
             pollfd p{fd, POLLOUT, 0};
@@ -244,7 +251,12 @@ int dial(const std::string& host, int port, int timeoutMs, std::string* why) {
         *why = "cannot connect to " + host + " port " + std::to_string(port) + ": " + last;
         return -1;
     }
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    const int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
+        *why = "cannot configure socket to " + host + " port " + std::to_string(port) + ": " + std::strerror(errno);
+        close(fd);
+        return -1;
+    }
     return fd;
 }
 
@@ -267,6 +279,10 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     const int fd = dial(call.host, o.port, 10000, &why);
     if (fd < 0) return failed(255, why);
     LIBSSH2_SESSION* session = libssh2_session_init();
+    if (session == nullptr) {
+        close(fd);
+        return failed(255, "ssh to " + where + ": libssh2 made no session");
+    }
     LIBSSH2_CHANNEL* channel = nullptr;
     CommandResult result;
     auto finish = [&](CommandResult r) {

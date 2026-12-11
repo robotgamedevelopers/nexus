@@ -59,8 +59,11 @@ ClientLink::ClientLink(Options options) : options_(std::move(options)) {
     if (pipe(fds) == 0) {
         wakeRead_ = fds[0];
         wakeWrite_ = fds[1];
-        fcntl(wakeRead_, F_SETFL, O_NONBLOCK);
-        fcntl(wakeWrite_, F_SETFL, O_NONBLOCK);
+        for (int fd : {wakeRead_, wakeWrite_}) {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            const int fl = fcntl(fd, F_GETFL, 0);
+            fcntl(fd, F_SETFL, (fl >= 0 ? fl : 0) | O_NONBLOCK);
+        }
     }
     thread_ = std::thread([this] { run(); });
 }
