@@ -1,4 +1,5 @@
 #include "views_host.h"
+#include "walk_harness.h"
 
 #include <atomic>
 #include <chrono>
@@ -740,6 +741,31 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_walk_harness() {
+    // 1. Deterministic LCG RNG & TLA+ formatters
+    uint32_t r = 1;
+    check(walk::next_rng(r) == 1015568748u, "walk::next_rng deterministic LCG step 1");
+    check(walk::tla_bool(true) == "TRUE" && walk::tla_bool(false) == "FALSE", "walk::tla_bool");
+    check(walk::tla_set({"k1", "k2"}) == "{\"k1\", \"k2\"}", "walk::tla_set");
+
+    // 2. CLI parser handles --root, positional <seed> <steps> <out.tla>, and --faulty-*
+    char p0[] = "test_walk";
+    char p1[] = "--root";
+    char p2[] = "/repo";
+    char p3[] = "42";
+    char p4[] = "15";
+    char p5[] = "trace.tla";
+    char p6[] = "--faulty-stale";
+    char* argv_ok[] = {p0, p1, p2, p3, p4, p5, p6};
+    walk::WalkArgs wa;
+    check(walk::parse_walk_args(7, argv_ok, "test_walk", wa), "parse_walk_args valid");
+    check(wa.repo_root == "/repo" && wa.seed == 42u && wa.steps == 15u &&
+              wa.out_path == "trace.tla" && wa.faulty == "stale",
+          "parse_walk_args fields");
+    char* argv_bad[] = {p0, p3};
+    check(!walk::parse_walk_args(2, argv_bad, "test_walk", wa), "parse_walk_args refuses missing args");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +785,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_walk_harness();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
