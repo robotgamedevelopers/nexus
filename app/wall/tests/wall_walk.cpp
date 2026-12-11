@@ -3,9 +3,15 @@
 // child1 seats, sibling/protected/root-walk/secret-in-env/port-22 requests, and access attempts, verifying 300+
 // trace steps against AppWall.tla plus --faulty-siblingread rejection. Walled seats with net_deny may ask for provider
 // egress (net_egress_tcp {443}, wrap_driver's default): the request_provider step's sockets are read back from the
-// kernel plan build_plan made (Landlock connect ports, seccomp's UDP rule), and --faulty-driverdark drops them.
+// kernel plan build_plan made (Landlock connect ports, and whether the seccomp program itself, run here by a small
+// classic-BPF evaluator, lets a UDP datagram socket be made), and --faulty-driverdark drops them.
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -22,6 +28,100 @@ using namespace nexus::app::wall;
 namespace fs = std::filesystem;
 
 namespace {
+
+// A classic-BPF evaluator for seccomp programs, written from the kernel's ABI (linux/filter.h, linux/seccomp.h,
+// linux/audit.h, the arch syscall tables) and not from policy.cpp's constants, so the walk reads what the program
+// does rather than what the planner says it does. It knows the opcodes a seccomp filter may use for this purpose
+// (LD W ABS, ALU AND K, JA, JEQ/JGT/JGE/JSET K, RET K); anything else, a load past seccomp_data, or running off the
+// end answers nothing, which the caller takes as "may allow".
+struct SeccompData {
+    std::uint32_t nr = 0;
+    std::uint32_t arch = 0;
+    std::uint64_t ip = 0;
+    std::array<std::uint64_t, 6> args{};
+};
+
+std::optional<std::uint32_t> run_seccomp(const std::vector<BpfInsn>& prog, const SeccompData& d) {
+    unsigned char bytes[64];
+    static_assert(sizeof(SeccompData) == 64, "seccomp_data is 64 bytes");
+    std::memcpy(bytes, &d, sizeof bytes);
+    std::uint32_t acc = 0;
+    std::size_t pc = 0;
+    for (std::size_t steps = 0; steps <= prog.size() && pc < prog.size(); ++steps) {
+        const BpfInsn& in = prog[pc];
+        switch (in.code) {
+            case 0x20: {  // BPF_LD | BPF_W | BPF_ABS
+                if (in.k > 60 || (in.k % 4) != 0) return std::nullopt;
+                std::memcpy(&acc, bytes + in.k, 4);
+                ++pc;
+                break;
+            }
+            case 0x54:  // BPF_ALU | BPF_AND | BPF_K
+                acc &= in.k;
+                ++pc;
+                break;
+            case 0x05:  // BPF_JMP | BPF_JA
+                pc += 1 + static_cast<std::size_t>(in.k);
+                break;
+            case 0x15:  // BPF_JMP | BPF_JEQ | BPF_K
+                pc += 1 + (acc == in.k ? in.jt : in.jf);
+                break;
+            case 0x25:  // BPF_JMP | BPF_JGT | BPF_K
+                pc += 1 + (acc > in.k ? in.jt : in.jf);
+                break;
+            case 0x35:  // BPF_JMP | BPF_JGE | BPF_K
+                pc += 1 + (acc >= in.k ? in.jt : in.jf);
+                break;
+            case 0x45:  // BPF_JMP | BPF_JSET | BPF_K
+                pc += 1 + ((acc & in.k) != 0 ? in.jt : in.jf);
+                break;
+            case 0x06:  // BPF_RET | BPF_K
+                return in.k;
+            default:
+                return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+// Whether the kernel can run a syscall the filter answered with this value (SECCOMP_RET_ACTION_FULL, the top 16
+// bits; kernel/seccomp.c __seccomp_filter). Only four actions never run it: KILL_PROCESS, KILL_THREAD, TRAP (SIGSYS)
+// and ERRNO. LOG runs it. TRACE fails it with ENOSYS when no tracer has PTRACE_O_TRACESECCOMP, but a tracer lets it
+// run, and the filter cannot rule one out. USER_NOTIF leaves it to a supervisor. Anything else counts as runnable.
+bool seccomp_action_may_run(std::uint32_t ret) {
+    switch (ret & 0xffff0000u) {
+        case 0x80000000u:  // SECCOMP_RET_KILL_PROCESS
+        case 0x00000000u:  // SECCOMP_RET_KILL_THREAD
+        case 0x00030000u:  // SECCOMP_RET_TRAP
+        case 0x00050000u:  // SECCOMP_RET_ERRNO
+            return false;
+        default:  // SECCOMP_RET_ALLOW, _LOG, _TRACE, _USER_NOTIF, and any value the kernel might add
+            return true;
+    }
+}
+
+// Whether the program lets the process make an inet UDP datagram socket (the resolver's), in any of the spellings
+// a libc uses: AF_INET or AF_INET6, SOCK_DGRAM with or without SOCK_CLOEXEC/SOCK_NONBLOCK, protocol 0 or IPPROTO_UDP.
+// No program admits everything; an answer the evaluator cannot give, or an action that may run the syscall, counts
+// as admitted.
+bool seccomp_admits_udp(const std::vector<BpfInsn>& prog, CpuArch arch) {
+    if (prog.empty()) return true;
+    const std::uint32_t audit_arch = arch == CpuArch::arm64 ? 0xc00000b7u : 0xc000003eu;  // AUDIT_ARCH_*
+    const std::uint32_t nr_socket = arch == CpuArch::arm64 ? 198u : 41u;                    // __NR_socket
+    for (std::uint64_t family : {2ull, 10ull}) {                                  // AF_INET, AF_INET6
+        for (std::uint64_t type : {2ull, 2ull | 0x80000ull, 2ull | 0x800ull}) {  // SOCK_DGRAM | CLOEXEC | NONBLOCK
+            for (std::uint64_t proto : {0ull, 17ull}) {                           // 0, IPPROTO_UDP
+                SeccompData d;
+                d.nr = nr_socket;
+                d.arch = audit_arch;
+                d.args = {family, type, proto, 0, 0, 0};
+                const std::optional<std::uint32_t> ret = run_seccomp(prog, d);
+                if (!ret.has_value() || seccomp_action_may_run(*ret)) return true;
+            }
+        }
+    }
+    return false;
+}
 
 std::string tla_set(const std::vector<std::string>& items) {
     std::string out;
@@ -239,6 +339,7 @@ int main(int argc, char** argv) {
     rec.emit_row("init");
 
     walk::Random rng(args.seed);
+    int udp_refused_checks = 0;
     static const char* const kSeats[] = {"admin", "ai1", "ai2", "child1"};
 
     while (static_cast<int>(rec.records.size()) - 1 < args.steps || (forced && !rec.faulted)) {
@@ -353,7 +454,8 @@ int main(int argc, char** argv) {
 
         if (provider && plan.ok() && rec.phase == "preflight_ok") {
             // The sockets the kernel plan really opens: a Landlock connect rule for 443 (egress_443), no Landlock net
-            // handling at all (remote_egress), port 22 (port22), and seccomp's UDP datagram rule (dns_udp).
+            // handling at all (remote_egress), port 22 (port22), and a UDP datagram socket the seccomp program itself
+            // admits when run on socket() (dns_udp); its description text plays no part.
             const LinuxWallPlan& lp = plan.linux_plan;
             if (!rec.faulty_driverdark) {
                 const bool confined = (lp.handled_net & (1ull << 1)) != 0;
@@ -362,15 +464,24 @@ int main(int argc, char** argv) {
                     if (confined && port == 443) rec.allowed_sockets.push_back("egress_443");
                     if (port == 22) rec.allowed_sockets.push_back("port22");
                 }
-                for (const std::string& d : lp.seccomp_descriptions) {
-                    if (d.find("UDP datagrams") != std::string::npos) rec.allowed_sockets.push_back("dns_udp");
-                }
+                if (seccomp_admits_udp(lp.seccomp_program, host.arch)) rec.allowed_sockets.push_back("dns_udp");
             } else {
                 rec.faulted = true;
             }
             rec.wants_provider = true;
             rec.emit_row("request_provider");
             if (rec.faulty_driverdark) break;
+        }
+
+        // The evaluator's other side: a walled seat with net_deny and no egress ports gets no UDP socket from its
+        // program. Without this, an evaluator that always answered "may allow" would bind dns_udp vacuously.
+        if (!provider && plan.ok() && !plan.unwalled && spec.net_deny && spec.net_egress_tcp.empty() &&
+            !plan.linux_plan.seccomp_program.empty()) {
+            if (seccomp_admits_udp(plan.linux_plan.seccomp_program, host.arch)) {
+                std::fprintf(stderr, "wall_walk: a net_deny plan with no egress ports admits a UDP socket\n");
+                return 1;
+            }
+            ++udp_refused_checks;
         }
 
         if (plan.ok() && rec.phase == "preflight_ok") {
@@ -403,5 +514,9 @@ int main(int argc, char** argv) {
         rec.emit_row("finish");
     }
 
+    if (!forced && udp_refused_checks == 0) {
+        std::fprintf(stderr, "wall_walk: no net_deny plan without egress was checked for UDP\n");
+        return 1;
+    }
     return walk::write(args.out, "AppWallTraceData", rec.records, "") ? 0 : 1;
 }

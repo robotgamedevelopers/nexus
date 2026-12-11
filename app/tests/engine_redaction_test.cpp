@@ -555,6 +555,8 @@ void test_driver_turn_stream_redaction() {
     scfg.ai_name = "emma";
     scfg.harness = drv::Harness::Mock;
     scfg.binary = "/bin/mock";
+    // The engine links the library as shipped, which starts a Mock driver (never walled) only for an admin AI; emma's
+    // vault seat is admin (created with is_admin above). Redaction does not depend on the seat.
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
 
     // Turn 1: stream chunk-split registered + live + Bearer JWT + PEM secrets, then normal Done.
@@ -673,6 +675,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     scfg.ai_name = "emma";
     scfg.harness = drv::Harness::Mock;
     scfg.binary = "/bin/mock";
+    // The engine links the library as shipped, which starts a Mock driver (never walled) only for an admin AI; emma's
+    // vault seat is admin (created with is_admin above). Redaction does not depend on the seat.
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
 
     // 1. UserPrompt + queued prompt must be scrubbed before persisting
@@ -714,7 +718,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         CHECK(snap->mcp_wait_tool.find(live_secret) == std::string::npos);
         CHECK(snap->last_return_notice.find(live_secret) == std::string::npos);
         for (const auto& q : snap->queue) {
-            CHECK(q.find(live_secret) == std::string::npos);
+            CHECK(q.text.find(live_secret) == std::string::npos);
         }
         for (const auto& ti : snap->transcript) {
             CHECK(ti.text.find(reg_secret) == std::string::npos);

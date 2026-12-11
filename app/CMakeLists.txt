@@ -394,6 +394,18 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_no_debug_crash_test COMMAND app_engine_no_debug_crash_test)
             set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         endif()
+
+        # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
+        # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.
+        get_property(app_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+        set(app_engine_test_targets)
+        foreach(t IN LISTS app_dir_targets)
+            get_target_property(t_type ${t} TYPE)
+            if(t_type STREQUAL "EXECUTABLE" AND t MATCHES "^(app_)?engine_")
+                list(APPEND app_engine_test_targets ${t})
+            endif()
+        endforeach()
+        add_custom_target(app_engine_tests DEPENDS ${app_engine_test_targets})
     endif()
 endif()
 

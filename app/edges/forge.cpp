@@ -426,6 +426,10 @@ Status ForgeClient::list_prs(const CallerIdentity& caller, const RepoRef& repo, 
     return Status{};
 }
 
+bool check_not_verified(const std::string& check_name) {
+    return !check_name.empty() && check_name.back() == ')' && check_name.find(" (not verified: ") != std::string::npos;
+}
+
 Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
                               CiStatusReport& out) {
     out = CiStatusReport{};
@@ -434,20 +438,47 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
     }
     out.head_sha = head_sha40;
 
-    HttpResponse cr_resp;
-    const std::string cr_path = "/repos/" + repo.org + "/" + repo.name + "/commits/" + head_sha40 + "/check-runs";
-    Status s = call_json(caller, repo, "ci_check_runs", "GET", cr_path, {}, cr_resp);
-    if (!s.ok()) return s;
-
-    JsonVal cr_json;
-    if (!JsonParser(cr_resp.body).parse(cr_json)) {
-        return Status{Code::invalid, 0, "forge ci_status: invalid check-runs JSON"};
-    }
-
+    // Every page of check runs is read: v2 commits carry more than 100, and a failed or not-verified check on a later
+    // page must still refuse the merge. Pages are asked for at 100 a page and read until one comes back short; a page
+    // that cannot be read, or a read that ends short of the total GitHub gave, refuses: the CI is not known.
     bool any_failed = false;
     bool any_pending = false;
     bool any_passed = false;
-    if (const JsonVal* arr = cr_json.get("check_runs"); arr != nullptr && arr->kind == JKind::arr_v) {
+    bool any_unverified = false;
+    const auto unreadable = [&](const std::string& why_unread, Code code = Code::invalid, int os_error = 0) {
+        out.overall_state = "unreadable";
+        out.all_passed = false;
+        return Status{code, os_error,
+                      "forge ci_status: check runs at " + head_sha40 + " could not all be read (" + why_unread +
+                          "): CI not verified, refused"};
+    };
+    constexpr std::size_t kPerPage = 100;
+    constexpr int kMaxPages = 50;
+    const std::string cr_base = "/repos/" + repo.org + "/" + repo.name + "/commits/" + head_sha40 + "/check-runs";
+    std::size_t runs_read = 0;
+    long long total_count = -1;
+    for (int page = 1;; ++page) {
+        if (page > kMaxPages) {
+            return unreadable("more than " + std::to_string(kMaxPages * kPerPage) + " check runs");
+        }
+        HttpResponse cr_resp;
+        const std::string cr_path =
+            cr_base + "?per_page=" + std::to_string(kPerPage) + "&page=" + std::to_string(page);
+        Status s = call_json(caller, repo, "ci_check_runs", "GET", cr_path, {}, cr_resp);
+        if (!s.ok()) return unreadable("page " + std::to_string(page) + ": " + s.what, s.code, s.os_error);
+
+        JsonVal cr_json;
+        if (!JsonParser(cr_resp.body).parse(cr_json)) {
+            return unreadable("page " + std::to_string(page) + ": invalid check-runs JSON");
+        }
+        const JsonVal* arr = cr_json.get("check_runs");
+        if (arr == nullptr || arr->kind != JKind::arr_v) {
+            return unreadable("page " + std::to_string(page) + ": no check_runs array");
+        }
+        if (const JsonVal* tc = cr_json.get("total_count"); tc != nullptr && tc->kind == JKind::num_v &&
+                                                            std::isfinite(tc->num) && tc->num >= 0) {
+            total_count = static_cast<long long>(tc->num);
+        }
         for (const JsonVal& run : arr->arr) {
             CheckRunStatus chk;
             chk.name = run.get_str("name");
@@ -455,13 +486,23 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
             chk.conclusion = run.get_str("conclusion");
             if (chk.status != "completed") {
                 any_pending = true;
-            } else if (chk.conclusion == "success" || chk.conclusion == "neutral" || chk.conclusion == "skipped") {
-                any_passed = true;
-            } else {
+            } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
                 any_failed = true;
+            } else if (check_not_verified(chk.name)) {
+                // An -everywhere check whose legs did not all finish (.github/everywhere.py): green, but no verdict on
+                // the code. Never read as passed: it is to be run again.
+                any_unverified = true;
+            } else {
+                any_passed = true;
             }
             out.checks.push_back(std::move(chk));
         }
+        runs_read += arr->arr.size();
+        if (arr->arr.size() < kPerPage) break;
+        if (total_count >= 0 && runs_read >= static_cast<std::size_t>(total_count)) break;
+    }
+    if (total_count >= 0 && runs_read < static_cast<std::size_t>(total_count)) {
+        return unreadable("read " + std::to_string(runs_read) + " of " + std::to_string(total_count));
     }
 
     HttpResponse st_resp;
@@ -480,6 +521,9 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
 
     if (any_failed) {
         out.overall_state = "failure";
+        out.all_passed = false;
+    } else if (any_unverified) {
+        out.overall_state = "not_verified";
         out.all_passed = false;
     } else if (any_pending || !any_passed) {
         out.overall_state = "pending";
@@ -518,7 +562,11 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
             (void)audit_.record(AuditKind::capability_refused, caller.principal,
                           "forge:pr#" + std::to_string(req.pr_number), "refused",
                           "ci=" + ci.overall_state);
-            return Status{Code::invalid, 0, "forge merge_pr: CI is not green at " + req.expected_head_sha};
+            return Status{Code::invalid, 0,
+                          ci.overall_state == "not_verified"
+                              ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
+                                    " (a check's legs did not all finish): run it again"
+                              : "forge merge_pr: CI is not green at " + req.expected_head_sha};
         }
         for (const std::string& req_name : req.required_checks) {
             bool ok = false;

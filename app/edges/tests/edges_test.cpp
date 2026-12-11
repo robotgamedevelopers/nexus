@@ -238,6 +238,7 @@ public:
     std::string ci_sha = "1111111111111111111111111111111111111111";
     std::string ci_status_name = "completed";
     std::string ci_conclusion = "success";
+    std::string ci_check_name = "ci/linux";
     std::vector<HttpRequest> seen;
 
     struct MockSession final : public Session {
@@ -291,7 +292,7 @@ protected:
         }
         if (req.method == "GET" && req.url.find("/check-runs") != std::string::npos) {
             if (req.url.find(ci_sha) != std::string::npos) {
-                resp.body = "{\"check_runs\":[{\"name\":\"ci/linux\",\"status\":\"" + ci_status_name +
+                resp.body = "{\"check_runs\":[{\"name\":\"" + ci_check_name + "\",\"status\":\"" + ci_status_name +
                             "\",\"conclusion\":\"" + ci_conclusion + "\"}]}";
             } else {
                 resp.body = "{\"check_runs\":[]}";
@@ -855,10 +856,236 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     MergePrRequest m_red{mas_repo, 42, sha2, MergeMethod::squash, "merge a12", true, {"ci/linux"}};
     CHECK_REFUSED(forge.merge_pr(emma, m_red, mres), Code::invalid);
 
-    // 8. CI green at sha2 -> merge SUCCEEDS cleanly!
+    // 8. A check green but not verified (an -everywhere check whose legs did not all finish: .github/everywhere.py's
+    //    title marker) -> never read as passed: CI not verified, merge REFUSED, by green-CI and by required check.
+    CHECK(check_not_verified("ci/linux (not verified: 1 timed out at 2m, 2 did not run)"));
+    CHECK(check_not_verified("app-edges-everywhere (not verified: the verdict did not run)"));
+    CHECK(!check_not_verified("ci/linux"));
+    CHECK(!check_not_verified("app (linux-gcc)"));
     http.ci_conclusion = "success";
+    http.ci_check_name = "ci/linux (not verified: 2 did not run)";
+    CHECK_OK(forge.ci_status(emma, mas_repo, sha2, ci));
+    CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+    CHECK_REFUSED(forge.merge_pr(emma, m_red, mres), Code::invalid);
+    MergePrRequest m_unverified_required{mas_repo, 42, sha2, MergeMethod::squash, "merge a12", false, {"ci/linux"}};
+    CHECK_REFUSED(forge.merge_pr(emma, m_unverified_required, mres), Code::invalid);
+    CHECK(!mres.merged);
+    http.ci_check_name = "ci/linux";
+
+    // 9. CI green at sha2 -> merge SUCCEEDS cleanly!
     CHECK_OK(forge.merge_pr(emma, m_red, mres));
     CHECK(mres.merged && mres.sha == sha2);
+}
+
+// A fake GitHub that pages check runs the way the REST API does: per_page (default 30, at most 100) and page (from 1),
+// with total_count on every page. No sockets, no clock, no network.
+class PagedChecksHttp final : public PqHttpsClient {
+public:
+    struct Run {
+        std::string name;
+        std::string status;
+        std::string conclusion;
+    };
+    TlsHandshakeInfo tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+    std::string sha = "3333333333333333333333333333333333333333";
+    std::vector<Run> runs;
+    int fail_page = 0;            // this page answers HTTP 502
+    int garbage_page = 0;         // this page answers unparseable JSON
+    long long total_override = -1;  // total_count reported, when not the true count
+    int merges = 0;
+    std::vector<std::string> check_urls;
+
+    struct Sess final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        out_tls = tls;
+        out_session = std::make_unique<Sess>();
+        return Status{};
+    }
+
+    static long long query_int(const std::string& url, const std::string& key, long long def) {
+        const std::size_t q = url.find('?');
+        if (q == std::string::npos) return def;
+        std::size_t at = q + 1;
+        while (at < url.size()) {
+            std::size_t amp = url.find('&', at);
+            if (amp == std::string::npos) amp = url.size();
+            const std::string kv = url.substr(at, amp - at);
+            if (kv.rfind(key + "=", 0) == 0) return std::atoll(kv.c_str() + key.size() + 1);
+            at = amp + 1;
+        }
+        return def;
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
+        resp = HttpResponse{};
+        resp.tls = tls;
+        resp.status_code = 200;
+        if (req.method == "GET" && req.url.find("/check-runs") != std::string::npos) {
+            check_urls.push_back(req.url);
+            long long per_page = query_int(req.url, "per_page", 30);
+            if (per_page > 100) per_page = 100;
+            if (per_page < 1) per_page = 30;
+            const long long page = query_int(req.url, "page", 1);
+            if (page == fail_page) {
+                resp.status_code = 502;
+                resp.body = "{\"message\":\"bad gateway\"}";
+                return Status{};
+            }
+            if (page == garbage_page) {
+                resp.body = "{\"total_count\": 7, \"check_runs\": [";
+                return Status{};
+            }
+            const long long total = total_override >= 0 ? total_override : static_cast<long long>(runs.size());
+            std::string body = "{\"total_count\":" + std::to_string(total) + ",\"check_runs\":[";
+            const long long first = (page - 1) * per_page;
+            bool comma = false;
+            for (long long i = first; i < first + per_page && i < static_cast<long long>(runs.size()); ++i) {
+                if (comma) body += ",";
+                comma = true;
+                const Run& r = runs[static_cast<std::size_t>(i)];
+                body += "{\"name\":\"" + r.name + "\",\"status\":\"" + r.status + "\",\"conclusion\":\"" +
+                        r.conclusion + "\"}";
+            }
+            body += "]}";
+            resp.body = body;
+            return Status{};
+        }
+        if (req.method == "GET" && req.url.find("/status") != std::string::npos) {
+            resp.body = "{\"state\":\"success\",\"statuses\":[]}";
+            return Status{};
+        }
+        if (req.method == "GET" && req.url.find("/pulls/7") != std::string::npos) {
+            resp.body = "{\"number\":7,\"state\":\"open\",\"title\":\"paged\",\"mergeable\":true,"
+                        "\"head\":{\"ref\":\"feat/paged\",\"sha\":\"" + sha + "\"},\"base\":{\"ref\":\"v2\"}}";
+            return Status{};
+        }
+        if (req.method == "PUT" && req.url.find("/pulls/7/merge") != std::string::npos) {
+            ++merges;
+            resp.body = "{\"merged\":true,\"sha\":\"" + sha + "\",\"message\":\"merged\"}";
+            return Status{};
+        }
+        resp.status_code = 404;
+        resp.body = "{\"message\":\"not found\"}";
+        return Status{};
+    }
+};
+
+// ci_status reads every page of check runs. A v2 commit carries 116 or more: a not-verified or failed check past the
+// first page must refuse the merge, and so must a page that cannot be read.
+void forge_ci_status_reads_every_page() {
+    phase("forge_ci_status_reads_every_page");
+    ManualClock clock{1700035000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    StaticCreds creds;
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp", "mas-bandwidth"};
+    RepoRef repo{"mas-bandwidth", "nexus"};
+
+    const auto green_runs = [](std::size_t n) {
+        std::vector<PagedChecksHttp::Run> v;
+        for (std::size_t i = 0; i < n; ++i) v.push_back({"leg-" + std::to_string(i), "completed", "success"});
+        return v;
+    };
+    const auto merge_refused = [&](PagedChecksHttp& http) {
+        ForgeClient forge(http, creds, audit);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        MergeResult res;
+        const Status s = forge.merge_pr(emma, m, res);
+        return !s.ok() && !res.merged && http.merges == 0;
+    };
+
+    // 1. All green across three pages: read in full at 100 a page, passes, and merges.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(250);
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK(ci.checks.size() == 250);
+        CHECK(http.check_urls.size() == 3);
+        CHECK(!http.check_urls.empty() && http.check_urls[0].find("per_page=100") != std::string::npos);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        MergeResult res;
+        CHECK_OK(forge.merge_pr(emma, m, res));
+        CHECK(res.merged && http.merges == 1);
+    }
+
+    // 2. A not-verified check on page 2 (check 120 of 121): not passed, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(121);
+        http.runs[119] = {"app-ui-kit-everywhere (not verified: 2 did not run)", "completed", "success"};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK(merge_refused(http));
+    }
+
+    // 3. A failed check on page 3 (check 230 of 250): failure, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(250);
+        http.runs[229] = {"app-vault (windows-msvc)", "completed", "failure"};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+        CHECK(merge_refused(http));
+    }
+
+    // 4. A red check that carries the marker counts as a failure, not as not verified.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(140);
+        http.runs[130] = {"core-everywhere (not verified: 1 timed out at 2m)", "completed", "failure"};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+    }
+
+    // 5. Page 2 cannot be read (HTTP 502): refused with the reason, never passed, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(121);
+        http.fail_page = 2;
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        const Status s = forge.ci_status(emma, repo, http.sha, ci);
+        CHECK(!s.ok());
+        CHECK(s.what.find("could not all be read") != std::string::npos);
+        CHECK(!ci.all_passed && ci.overall_state == "unreadable");
+        CHECK(merge_refused(http));
+    }
+
+    // 6. Page 3 comes back as broken JSON: refused, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(250);
+        http.garbage_page = 3;
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
+        CHECK(!ci.all_passed);
+        CHECK(merge_refused(http));
+    }
+
+    // 7. The pages end short of the total GitHub gave (runs not all served): refused, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(100);
+        http.total_override = 121;
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
+        CHECK(!ci.all_passed);
+        CHECK(merge_refused(http));
+    }
 }
 
 void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
@@ -1204,6 +1431,7 @@ int main(int argc, char** argv) {
     if (!git_bin.empty() && !ssh_bin.empty()) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
+        forge_ci_status_reads_every_page();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }
