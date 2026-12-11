@@ -276,6 +276,22 @@ void pass_refusals() {
     CHECK_OK(write_all(a, "Xnothing!", 9));
     CHECK_REFUSED(recv_handle(b, received), Code::invalid);
     CHECK(!received.valid());
+
+    // core.md H13: a forged 'H' frame carrying an unstaged open handle must be refused without closing it.
+    Handle c, d;
+    CHECK_OK(local_pair(c, d));
+    unsigned char forged[9] = {'H'};
+    const std::uint64_t raw = static_cast<std::uint64_t>(static_cast<std::uintptr_t>(c.get()));
+    std::memcpy(forged + 1, &raw, sizeof raw);
+    CHECK_OK(write_all(a, forged, sizeof forged));
+    CHECK_REFUSED(recv_handle(b, received), Code::invalid);
+    CHECK(!received.valid());
+    // Verify `c` was not closed by recv_handle.
+    CHECK_OK(write_all(c, "ok", 2));
+    char buf[2] = {};
+    std::size_t got = 0;
+    CHECK_OK(read_some(d, buf, sizeof buf, got));
+    CHECK(got == 2 && buf[0] == 'o' && buf[1] == 'k');
 }
 #endif
 

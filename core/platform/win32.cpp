@@ -1391,13 +1391,26 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
         if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
         out = Handle(as_native(wire)); return Status{};
     }
-    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, ack_name(peer, as_native(wire)).c_str()), fresh = nullptr;
+    // core.md H13: require the sender's unsignaled per-(pid, handle) staging ACK event before calling
+    // DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE). If the sender exited and its PID was recycled by an
+    // unrelated process, or if the peer sent an unstaged/already-consumed handle value, OpenEventW fails
+    // (or the event is already signaled) and we refuse without touching any handle in `source`.
+    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, ack_name(peer, as_native(wire)).c_str());
+    if (ack == nullptr) {
+        return refuse(Code::invalid, 0, "recv_handle: the message carried no staged handle");
+    }
+    if (WaitForSingleObject(ack, 0) != WAIT_TIMEOUT) {
+        CloseHandle(ack);
+        return refuse(Code::invalid, 0, "recv_handle: staged handle already consumed");
+    }
+    HANDLE fresh = nullptr;
     if (!DuplicateHandle(as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
-        if (ack != nullptr) CloseHandle(ack);
+        CloseHandle(ack);
         DWORD err = GetLastError(); bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
         return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
     }
-    if (ack != nullptr) { SetEvent(ack); CloseHandle(ack); }
+    SetEvent(ack);
+    CloseHandle(ack);
     out = Handle(as_native(fresh)); return Status{};
 }
 Status recv_handle(const Handle& connection, Handle& out) { return recv_handle_timeout(connection, out, -1); }
