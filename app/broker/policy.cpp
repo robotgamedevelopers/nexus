@@ -1642,10 +1642,31 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
-        if (query.tool == "nexus_cairn" && query.caller.is_child &&
-            (query.action == "open" || query.action == "append")) {
+        // security.md H8: enforce child confinement and write gates on the host nova bridge.
+        if (query.caller.is_child) {
+            if (query.writes) {
+                dec.allowed = false;
+                dec.reason = "SEC REFUSED: child subagents cannot perform mutating host bridge operations";
+                return dec;
+            }
+            if (query.tool == "nexus_cairn") {
+                dec.allowed = false;
+                dec.reason = "SEC REFUSED: child subagents cannot access session cairns";
+                return dec;
+            }
+            if (query.tool == "nexus_bus_send" || query.tool == "nexus_fleet" ||
+                query.tool == "nexus_registry" || query.tool == "nexus_config" ||
+                query.tool == "nexus_sandbox" || query.tool == "nexus_go_cache_clean") {
+                dec.allowed = false;
+                dec.reason = "SEC REFUSED: child subagents are restricted from host bridge tool '" + query.tool + "'";
+                return dec;
+            }
+        }
+        if (query.writes && !query.caller.is_admin &&
+            (query.tool == "nexus_fleet" || query.tool == "nexus_registry" || query.tool == "nexus_config" ||
+             query.tool == "nexus_sandbox" || query.tool == "nexus_go_cache_clean")) {
             dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
+            dec.reason = "POLICY REFUSED: mutating '" + query.tool + "' requires an admin caller";
             return dec;
         }
         dec.allowed = true;
