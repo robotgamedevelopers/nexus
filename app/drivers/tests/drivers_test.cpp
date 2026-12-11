@@ -4240,6 +4240,143 @@ void test_handover_keeps_only_a_matching_decision() {
     std::printf("  PASS test_handover_keeps_only_a_matching_decision\n");
 }
 
+static void test_h5_claude_background_agents_shells_and_monitors() {
+    std::printf("  [unit] H5: Claude background agents, shells, Monitors, and task lifecycle\n");
+    HarnessAdapter claude(Harness::Claude);
+    std::vector<proto::DriverMessage> evs;
+
+    // 1. Background Agent: tool_use (run_in_background=true) -> task_started -> tool_result (launch ack)
+    //    MUST stay counted (count == 1) after launch tool_result and after turn result!
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_bg_ag","name":"Agent","input":{"description":"bg audit","run_in_background":true}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_ag_1","run_id":"r1","tool_use_id":"tu_bg_ag","task_type":"local_agent","is_backgrounded":true,"description":"bg audit"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+
+    // Launch tool_result arrives immediately: MUST NOT drop child_count to 0!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_bg_ag","content":"launched"}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+
+    // 2. Background Bash shell: task_started (local_bash, is_backgrounded=true) -> count == 2
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_bg_sh","name":"Bash","input":{"command":"sleep 10","run_in_background":true}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_sh_1","run_id":"r2","tool_use_id":"tu_bg_sh","task_type":"local_bash","is_backgrounded":true,"description":"sleep 10"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_bg_sh","content":"running"}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+
+    // 3. Monitor (is_backgrounded omitted, task_type != local_bash) -> count == 3
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_mon","name":"Monitor","input":{"description":"watch ci"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_mon_1","run_id":"r3","tool_use_id":"tu_mon","task_type":"monitor","description":"watch ci"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_mon","content":"watching"}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+
+    // 4. Ambient task MUST be ignored (count stays 3), and foreground local_bash (is_backgrounded=false) stays 3 until task_updated!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_amb","ambient":true,"task_type":"local_agent","description":"housekeep"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_fg_sh","run_id":"r4","task_type":"local_bash","is_backgrounded":false,"description":"fg cmd"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_updated","task_id":"task_fg_sh","run_id":"r4","patch":{"is_backgrounded":true}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 4);
+
+    // 5. Turn ends (active_turn -> 0): all 4 background tasks remain counted.
+    //    Reconcile via background_tasks_changed dropping task_mon_1 & task_fg_sh -> count == 2.
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"task_ag_1","run_id":"r1","task_type":"local_agent","description":"bg audit"},{"task_id":"task_sh_1","run_id":"r2","task_type":"local_bash","description":"sleep 10"}]})",
+        0, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+
+    // 6. task_notification (stopped) drops task_sh_1 -> count == 1 (wake_required == false).
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_notification","task_id":"task_sh_1","run_id":"r2","status":"stopped","summary":"stopped"})",
+        0, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
+    CHECK(!std::get<proto::ChildAgents>(evs.back()).wake_required);
+
+    // 7. task_notification (completed) drops last background agent task_ag_1 -> count == 0 AND wake_required == true!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_notification","task_id":"task_ag_1","run_id":"r1","status":"completed","summary":"done"})",
+        0, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+    CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
+    CHECK(std::get<proto::ChildAgents>(evs.back()).wake_required);
+
+    // 8. Foreground Agent (run_in_background absent/false): increments to 1 on tool_use/task_started
+    //    and MUST drop back to 0 on tool_result!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_fg_ag","name":"Agent","input":{"description":"fg check"}}]}})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_fg_ag","run_id":"r5","tool_use_id":"tu_fg_ag","task_type":"local_agent","is_backgrounded":false,"description":"fg check"})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_fg_ag","content":"done"}]}})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+
+    // 9. Background Bash & Monitor whose launch tool_result has is_error=true (no task_started)
+    //    MUST release cleanly back to 0!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_err_sh","name":"Bash","input":{"command":"bad","run_in_background":true}},{"type":"tool_use","id":"tu_err_mon","name":"Monitor","input":{"description":"bad mon"}}]}})",
+        3, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_err_sh","is_error":true,"content":"denied"},{"type":"tool_result","tool_use_id":"tu_err_mon","is_error":true,"content":"failed"}]}})",
+        3, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+    // 10. Pending background launch tool_use set MUST not retain finished entries!
+    CHECK(claude.claude_bg_tool_use_count() == 0);
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -4294,6 +4431,7 @@ int main(int argc, char** argv) {
         test_admin_from_authority_not_record();
         test_live_driver_restarts_when_its_wall_changes();
         test_handover_keeps_only_a_matching_decision();
+        test_h5_claude_background_agents_shells_and_monitors();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
