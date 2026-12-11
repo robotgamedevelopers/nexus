@@ -25,6 +25,7 @@ allVars == <<cursor, vars>>
 
 Step(r) ==
     CASE r.op = "start"      -> Start /\ target' = r.c /\ lpc' = r.next
+      [] r.op = "judgebusy"  -> JudgeBusy /\ target' = r.c /\ lpc' = r.next
       [] r.op = "prepromote" -> PrePromote /\ fallback' = r.c
       [] r.op = "spawnfirst" -> SpawnFirst /\ core' = r.c
       [] r.op = "spawn"      -> Spawn /\ core' = r.c

@@ -600,7 +600,42 @@ void test_control_channel_keeps_first_client() {
 
 }  // namespace
 
+void test_judge_lock_busy_fallback_visibility() {
+    std::printf("-- judge.lock busy fallback marker visible in supervisor, control status, and cli status\n");
+    Rig rig("judge_busy_vis");
+    write_file(rig.root + "/boot.fallback",
+               "reason=judge_lock_busy\ncurrent=0123456789abcdef\nfallback=" + rig.core_id +
+                   "\ndetail=judge.lock busy for current 0123456789abcdef\n");
+    supervisor::Daemon daemon = rig.daemon();
+    daemon.start();
+    const supervisor::StatusSnapshot snap = rig.sup.snapshot();
+    CHECK(snap.boot_judge_lock_busy);
+    CHECK(snap.boot_fallback_notice.find("judge.lock busy for 0123456789abcdef") != std::string::npos);
+    CHECK(snap.boot_fallback_notice.find(rig.core_id) != std::string::npos);
+    const std::string ctrl = daemon.control("status");
+    CHECK(ctrl.find("boot_fallback=judge_lock_busy") != std::string::npos);
+    CHECK(ctrl.find("boot_notice=") != std::string::npos);
+
+    const std::string out_path = rig.root + "/status_out.txt";
+    const std::string err_path = rig.root + "/status_err.txt";
+    std::FILE* out_f = std::fopen(out_path.c_str(), "wb");
+    std::FILE* err_f = std::fopen(err_path.c_str(), "wb");
+    CHECK(out_f != nullptr && err_f != nullptr);
+    char arg0[] = "core";
+    char arg1[] = "status";
+    std::string root_copy = rig.root;
+    char* argv[] = {arg0, arg1, root_copy.data()};
+    CHECK(supervisor::cli_main(3, argv, out_f, err_f) == 0);
+    std::fclose(out_f);
+    std::fclose(err_f);
+    const std::string cli_out = read_text(out_path);
+    CHECK(cli_out.find("boot.fallback_reason=judge_lock_busy") != std::string::npos);
+    CHECK(cli_out.find("boot.fallback_current=0123456789abcdef") != std::string::npos);
+    CHECK(cli_out.find("boot.fallback_target=" + rig.core_id) != std::string::npos);
+}
+
 int main() {
+    test_judge_lock_busy_fallback_visibility();
     test_mark_good_retries_after_error();
     test_control_channel_keeps_first_client();
     test_promotion_save_retried();

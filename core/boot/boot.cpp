@@ -71,6 +71,34 @@ Status probe_good(const std::string& root, const std::string& id, bool& is_good)
 
 Status write_text(const std::string& path, const std::string& text) { return durable_replace(path, text.data(), text.size()); }
 
+std::string sanitize_single_line(std::string text) {
+    for (char& c : text) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    return text;
+}
+
+void write_fallback_notice(const std::string& root, const std::string& current, const std::string& fallback,
+                           const std::string& detail) {
+    const std::string body = "reason=judge_lock_busy\ncurrent=" + current + "\nfallback=" + fallback +
+                             "\ndetail=" + sanitize_single_line(detail) + "\n";
+    if (Status ws = write_text(root + "/boot.fallback", body); !ws.ok()) {
+        std::fprintf(stderr, "nexus core boot: fallback notice write failed (%s)\n", ws.what.c_str());
+    }
+}
+
+void clear_fallback_notice(const std::string& root) { (void)remove_file(root + "/boot.fallback"); }
+
+Status acquire_judge_lock(const std::string& root, const std::string& id, Clock& clock, Lock& out) {
+    Status js;
+    for (int tries = 0; tries < 50; ++tries) {
+        js = Lock::try_acquire(build(root, id) + "/judge.lock", out);
+        if (js.code != Code::busy) break;
+        clock.sleep_ms(1);
+    }
+    return js;
+}
+
 // How many first starts of a build may begin before one that was cut short (its launcher or the host died) gets it
 // refused: a power loss is not the build's fault, and a build that takes the host down every time is refused all the
 // same, after this many (CoreBoot.tla's FirstStarts).
@@ -206,6 +234,36 @@ int first_starts(const std::string& root, const std::string& id) {
     return n < 1 ? 1 : n;
 }
 
+Status read_fallback_status(const std::string& root, FallbackStatus& out) {
+    out = FallbackStatus{};
+    std::string text;
+    Status s = read_file(root + "/boot.fallback", 4096, text);
+    if (s.code == Code::not_found) return Status{};
+    if (!s.ok()) return s;
+    for (std::size_t pos = 0; pos < text.size();) {
+        const std::size_t nl = text.find('\n', pos);
+        std::string line = nl == std::string::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::size_t eq = line.find('=');
+        if (eq != std::string::npos) {
+            const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+            if (key == "reason") {
+                out.active = !val.empty();
+                out.judge_lock_busy = (val == "judge_lock_busy");
+            } else if (key == "current") {
+                out.current_id = val;
+            } else if (key == "fallback") {
+                out.fallback_id = val;
+            } else if (key == "detail") {
+                out.detail = val;
+            }
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return Status{};
+}
+
 void install_stop_signals() {
     g_stop = 0;
     std::signal(SIGTERM, on_stop_signal);
@@ -245,11 +303,16 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
     };
     // The fallback in place of `current`: started only when it is good.
-    auto start_fallback = [&](const std::string& why) {
+    auto start_fallback = [&](const std::string& why, bool judge_busy = false) {
         bool fallback_good = false;
         Status r = probe_good(root, fallback, fallback_good); if (!r.ok()) return r;
         if (!fallback_good) return refuse(Code::not_found, "launch " + root + ": no bootable core: " + why + ", and no good fallback");
-        if (!(r = spawn(fallback)).ok()) return r;
+        if (judge_busy) write_fallback_notice(root, current, fallback, why);
+        else clear_fallback_notice(root);
+        if (!(r = spawn(fallback)).ok()) {
+            if (judge_busy) clear_fallback_notice(root);
+            return r;
+        }
         return report(Step::spawn, fallback) ? stopped(Step::spawn) : finish(fallback);
     };
     auto promote = [&](const std::string& id) {
@@ -264,6 +327,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             std::fprintf(stderr, "nexus core boot: promote fallback failed (%s); booting good current\n", s.what.c_str());
         }
         if (report(Step::prepromote, current)) return stopped(Step::prepromote);
+        clear_fallback_notice(root);
         if (!(s = spawn(current)).ok()) return s;
         return report(Step::spawn, current) ? stopped(Step::spawn) : finish(current);
     }
@@ -284,16 +348,11 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         // core.md M10: serialize refused-mark writes with mark_good() via judge.lock and re-check good
         // so a build can never end up both good and refused.
         Lock jlock;
-        Status js;
-        for (int tries = 0; tries < 50; ++tries) {
-            js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
-            if (js.code != Code::busy) break;
-            clock.sleep_ms(1);
-        }
+        Status js = acquire_judge_lock(root, current, clock, jlock);
         if (js.code == Code::busy) {
             std::fprintf(stderr, "nexus core boot: judge.lock busy for %s; booting good fallback without writing refused\n", current.c_str());
-            if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
-            return start_fallback("judge.lock busy for current " + current);
+            if (report(Step::judgebusy, fallback, "spawn")) return stopped(Step::judgebusy);
+            return start_fallback("judge.lock busy for current " + current, true);
         }
         if (!js.ok()) return js;
         bool current_good_now = false;
@@ -305,6 +364,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
                 std::fprintf(stderr, "nexus core boot: promote fallback failed (%s); booting good current\n", s.what.c_str());
             }
             if (report(Step::prepromote, current)) return stopped(Step::prepromote);
+            clear_fallback_notice(root);
             if (!(s = spawn(current)).ok()) return s;
             return report(Step::spawn, current) ? stopped(Step::spawn) : finish(current);
         }
@@ -355,16 +415,12 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (g_stop) { Status r = reap_child(ended, true); return !r.ok() ? r : (report(Step::termstop, current) ? stopped(Step::termstop) : Status{}); }
     if (!seen) {
         (void)reap_child(ended);
-        Lock jlock; Status js;
-        for (int tries = 0; tries < 50; ++tries) {
-            js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
-            if (js.code != Code::busy) break;
-            clock.sleep_ms(1);
-        }
+        Lock jlock;
+        Status js = acquire_judge_lock(root, current, clock, jlock);
         if (js.code == Code::busy) {
             std::fprintf(stderr, "nexus core boot: judge.lock busy for %s; booting good fallback without writing refused\n", current.c_str());
-            if (report(Step::judge, current, "spawn")) return stopped(Step::judge);
-            return start_fallback("judge.lock busy for current " + current + " (" + why + ")");
+            if (report(Step::judgebusy, fallback, "spawn")) return stopped(Step::judgebusy);
+            return start_fallback("judge.lock busy for current " + current + (why.empty() ? "" : " (" + why + ")"), true);
         }
         if (!js.ok()) return js;
         bool current_good_now = false;
@@ -373,11 +429,13 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             if (!(s = write_text(mark(root, current, "refused"), why + "\n")).ok()) {
                 std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
             }
+            jlock.release();
             if (report(Step::judge, current, "spawn")) return stopped(Step::judge);
             return start_fallback("current " + current + " failed its first start: " + why);
         }
         if (report(Step::judge, current, "promote")) return stopped(Step::judge);
     }
+    clear_fallback_notice(root);
     if (!(s = promote(current)).ok()) std::fprintf(stderr, "nexus core boot: promote fallback failed (%s)\n", s.what.c_str());
     if (report(Step::promote, current)) return stopped(Step::promote);
     return process.running() ? finish(current) : Status{};

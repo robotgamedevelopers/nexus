@@ -43,8 +43,9 @@ enum class Trigger : std::uint8_t { none = 0, chord, no_good_build, crash_loop }
 struct BannerInfo {
     nexus::core::supervisor::Phase phase = nexus::core::supervisor::Phase::rescue;
     std::uint32_t crash_count = 0, restart_budget = 0, shun_count = 0;
-    bool no_good_build = false, crash_loop = false;
+    bool no_good_build = false, crash_loop = false, boot_judge_lock_busy = false;
     char reason[160]{}, active_build[64]{}, last_good_build[64]{}, chord_hint[48]{"Ctrl+Alt+Shift+Esc"};
+    char boot_notice[128]{};
 };
 
 enum class KeyCode : std::uint16_t {

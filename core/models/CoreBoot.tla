@@ -167,6 +167,16 @@ Judge ==
               /\ lpc' = "spawn"
     /\ UNCHANGED <<placedMem, placedDisk, current, fallback, good, tried, core, ipc, inst, crashes, starts, appBad, placeRefused>>
 
+\* Outside world holds judge.lock when the launcher is about to refuse a build (either at Start after FirstStarts
+\* cut-short starts, or at Judge after a failed first start): boots fallback without writing `refused` (M10).
+JudgeBusy ==
+    /\ \/ (lpc = "down" /\ current \notin good /\ current \notin refused /\ current \in tried /\ starts[current] >= FirstStarts)
+       \/ (lpc = "judge" /\ target \notin good)
+    /\ lpc' = "spawn"
+    /\ target' = fallback
+    /\ UNCHANGED <<placedMem, placedDisk, current, fallback, good, tried, refused, core, ipc, inst, crashes, starts,
+                   appBad, placeRefused>>
+
 Promote ==
     /\ lpc = "promote"
     /\ fallback' = target
@@ -273,7 +283,7 @@ PowerLoss ==
     /\ UNCHANGED <<placedDisk, current, fallback, good, tried, refused, starts, appBad, placeRefused>>
 
 Next ==
-    \/ Start \/ PrePromote \/ SpawnFirst \/ Spawn \/ SeeGood \/ Deadline \/ Judge \/ Promote
+    \/ Start \/ JudgeBusy \/ PrePromote \/ SpawnFirst \/ Spawn \/ SeeGood \/ Deadline \/ Judge \/ Promote
     \/ CoreMarkGood \/ CoreExit \/ KillsHost
     \/ \E n \in Cores : Place(n)
     \/ Link \/ FlushPlace \/ LauncherDie \/ TermStop \/ PlaceAppAfterStop \/ InstallDie \/ PowerLoss \/ AppTurns

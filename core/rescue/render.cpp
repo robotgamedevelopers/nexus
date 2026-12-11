@@ -151,6 +151,8 @@ BannerInfo banner_from_snapshot(const nexus::core::supervisor::StatusSnapshot& s
     b.phase = snap.phase; b.crash_count = static_cast<std::uint32_t>(snap.lg_crashes_in_window);
     b.restart_budget = restart_budget; b.shun_count = static_cast<std::uint32_t>(snap.shun_count);
     b.no_good_build = snap.last_good.empty(); b.crash_loop = snap.phase == nexus::core::supervisor::Phase::rescue && !snap.last_good.empty();
+    b.boot_judge_lock_busy = snap.boot_judge_lock_busy;
+    copy_cstr(b.boot_notice, sizeof(b.boot_notice), snap.boot_fallback_notice.c_str());
     copy_cstr(b.reason, sizeof(b.reason), snap.rescue_reason.empty() ? phase_label(snap.phase) : snap.rescue_reason.c_str());
     copy_cstr(b.active_build, sizeof(b.active_build), !snap.rescue_build.empty() ? snap.rescue_build.c_str() : (!snap.candidate.empty() ? snap.candidate.c_str() : "none"));
     copy_cstr(b.last_good_build, sizeof(b.last_good_build), snap.last_good.empty() ? "none" : snap.last_good.c_str());
@@ -160,8 +162,16 @@ BannerInfo banner_from_snapshot(const nexus::core::supervisor::StatusSnapshot& s
 void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&l0)[kMaxCols + 1], char (&l1)[kMaxCols + 1]) noexcept {
     const char* act = info.active_build[0] ? info.active_build : "none", *lg = info.last_good_build[0] ? info.last_good_build : "none";
     const char* rsn = info.reason[0] ? info.reason : phase_label(info.phase), *tag = info.no_good_build ? "NO-GOOD-BUILD" : (info.crash_loop ? "CRASH-LOOP" : "MANUAL");
-    std::snprintf(l0, sizeof(l0), "RESCUE [%s|%s] build:%s crashes:%u/%u shun:%u", phase_label(info.phase), tag, act, info.crash_count, info.restart_budget, info.shun_count);
-    std::snprintf(l1, sizeof(l1), "reason:%s | last-good:%s | cmds: status logs rollback last-good | %s", rsn, lg, info.chord_hint[0] ? info.chord_hint : "Ctrl+Alt+Shift+Esc");
+    if (info.boot_judge_lock_busy) {
+        std::snprintf(l0, sizeof(l0), "RESCUE [%s|%s] build:%s crashes:%u/%u shun:%u boot:judge_lock_busy", phase_label(info.phase), tag, act, info.crash_count, info.restart_budget, info.shun_count);
+    } else {
+        std::snprintf(l0, sizeof(l0), "RESCUE [%s|%s] build:%s crashes:%u/%u shun:%u", phase_label(info.phase), tag, act, info.crash_count, info.restart_budget, info.shun_count);
+    }
+    if (info.boot_notice[0] != '\0') {
+        std::snprintf(l1, sizeof(l1), "reason:%s | boot:%s | last-good:%s | cmds: status logs rollback last-good | %s", rsn, info.boot_notice, lg, info.chord_hint[0] ? info.chord_hint : "Ctrl+Alt+Shift+Esc");
+    } else {
+        std::snprintf(l1, sizeof(l1), "reason:%s | last-good:%s | cmds: status logs rollback last-good | %s", rsn, lg, info.chord_hint[0] ? info.chord_hint : "Ctrl+Alt+Shift+Esc");
+    }
     std::uint16_t lim = cols <= kMaxCols ? cols : kMaxCols;
     char* lines[2] = {l0, l1};
     for (char* b : lines) { std::size_t n = std::strlen(b); if (n < lim) std::memset(b + n, ' ', lim - n); b[lim] = '\0'; }

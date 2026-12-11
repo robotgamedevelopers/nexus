@@ -613,7 +613,34 @@ void test_shell_terminal_spawn_options() {
     }
 }
 
+void test_boot_judge_lock_busy_banner() {
+    std::printf("-- rescue banner reports judge.lock busy fallback notice with zero allocs\n");
+    supervisor::StatusSnapshot snap{};
+    snap.phase = supervisor::Phase::rescue;
+    snap.last_good = "build-lg-42";
+    snap.rescue_reason = "crash loop";
+    snap.boot_judge_lock_busy = true;
+    snap.boot_fallback_notice = "judge.lock busy for 1111222233334444; booted fallback build-lg-42";
+
+    RescueSession sess;
+    CHECK(sess.init(160, 24, 64).ok());
+#if !NEXUS_HAS_SANITIZER
+    g_alloc_count = 0;
+    g_track_allocs = true;
+#endif
+    sess.sync_supervisor(snap, 3);
+    char l0[kMaxCols + 1]{}, l1[kMaxCols + 1]{};
+    format_banner_lines(sess.banner(), 160, l0, l1);
+#if !NEXUS_HAS_SANITIZER
+    g_track_allocs = false;
+    CHECK(g_alloc_count == 0);
+#endif
+    CHECK(std::strstr(l0, "boot:judge_lock_busy") != nullptr);
+    CHECK(std::strstr(l1, "boot:judge.lock busy for 1111222233334444; booted fallback build-lg-42") != nullptr);
+}
+
 int main() {
+    test_boot_judge_lock_busy_banner();
     test_macos_keys_type_once();
     test_font_and_hidpi_pixels();
     test_sgr_utf8_and_alt_screen();

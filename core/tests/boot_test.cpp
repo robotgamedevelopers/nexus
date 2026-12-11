@@ -266,10 +266,12 @@ int main() {
 
     // core.md M10 & L10 (no-brick rule & CoreBoot.tla Install):
     // 1) When judge.lock stays busy on starts >= kFirstStarts, boot::launch boots the good fallback without
-    //    writing `refused` (an orphan holding judge.lock can never brick core; retries next boot).
-    // 2) boot::install never clears `tried` (matching CoreBoot.tla's Install).
+    //    writing `refused` (an orphan holding judge.lock can never brick core; retries next boot), emits Step::judgebusy,
+    //    and records the advisory boot.fallback marker.
+    // 2) Same when judge.lock stays busy on the second site (!seen first-start failure).
+    // 3) boot::install never clears `tried` (matching CoreBoot.tla's Install).
     {
-        std::printf("-- core.md M10/L10: judge.lock busy boots fallback without refused; install preserves tried\n");
+        std::printf("-- core.md M10/L10: judge.lock busy (both sites) boots fallback without refused; install preserves tried\n");
 #if !defined(_WIN32)
         // Install a real runnable good fallback so boot::launch can boot it when judge.lock is busy on current.
         write("build-m10-good-fb", "#!/bin/sh\nexit 0\n");
@@ -286,14 +288,66 @@ int main() {
             platform::Lock jlock;
             CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + m10_id + "/judge.lock", jlock));
             platform::ExitStatus ended{};
+            Stopper obs;
 #if !defined(_WIN32)
-            CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended));
+            CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs));
             CHECK(!ended.signaled && ended.code == 0);
+            CHECK(obs.steps.size() == 3 && obs.steps[0] == boot::Step::judgebusy &&
+                  obs.steps[1] == boot::Step::spawn && obs.steps[2] == boot::Step::ended);
+            boot::FallbackStatus fbs;
+            CHECK_OK(boot::read_fallback_status(root, fbs));
+            CHECK(fbs.active && fbs.judge_lock_busy && fbs.current_id == m10_id && fbs.fallback_id == fb_id);
 #else
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::not_found);
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs), Code::not_found);
+            CHECK(obs.steps.size() == 1 && obs.steps[0] == boot::Step::judgebusy);
 #endif
             CHECK(!fs::exists(root + "/cores/" + m10_id + "/refused"));
         }
+
+        // Second judge.lock busy site: !seen first-start failure with busy lock.
+#if !defined(_WIN32)
+        write("build-m10-site2", "#!/bin/sh\nexit 3\n");
+#else
+        write("build-m10-site2", "core-m10-site2-unrunnable-bytes");
+#endif
+        std::string site2_id;
+        CHECK_OK(boot::install(root, "build-m10-site2", site2_id));
+        CHECK(!fs::exists(root + "/cores/" + site2_id + "/tried"));
+        {
+            platform::Lock jlock;
+            CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + site2_id + "/judge.lock", jlock));
+            platform::ExitStatus ended{};
+            Stopper obs;
+#if !defined(_WIN32)
+            CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs));
+            CHECK(!ended.signaled && ended.code == 0);
+            CHECK(obs.steps.size() == 6 && obs.steps[0] == boot::Step::start &&
+                  obs.steps[1] == boot::Step::spawnfirst && obs.steps[2] == boot::Step::ended &&
+                  obs.steps[3] == boot::Step::judgebusy && obs.steps[4] == boot::Step::spawn &&
+                  obs.steps[5] == boot::Step::ended);
+            boot::FallbackStatus fbs;
+            CHECK_OK(boot::read_fallback_status(root, fbs));
+            CHECK(fbs.active && fbs.judge_lock_busy && fbs.current_id == site2_id && fbs.fallback_id == fb_id);
+#else
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs), Code::not_found);
+            CHECK(obs.steps.size() >= 4 && obs.steps[0] == boot::Step::start &&
+                  obs.steps[1] == boot::Step::spawnfirst && obs.steps[2] == boot::Step::ended &&
+                  obs.steps[3] == boot::Step::judgebusy);
+#endif
+            CHECK(!fs::exists(root + "/cores/" + site2_id + "/refused"));
+            CHECK(boot::first_starts(root, site2_id) == 1);
+        }
+
+#if !defined(_WIN32)
+        // Normal boot of a good current clears the advisory boot.fallback marker.
+        CHECK_OK(boot::install(root, "build-m10-good-fb", fb_id));
+        platform::ExitStatus good_ended{};
+        CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, good_ended));
+        CHECK(!good_ended.signaled && good_ended.code == 0);
+        boot::FallbackStatus cleared_fbs;
+        CHECK_OK(boot::read_fallback_status(root, cleared_fbs));
+        CHECK(!cleared_fbs.active && !cleared_fbs.judge_lock_busy);
+#endif
 
         // CoreBoot.tla Install never clears `tried`.
         write("build-l10-other", "core-l10-other-binary-bytes");
