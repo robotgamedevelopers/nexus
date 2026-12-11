@@ -12,6 +12,9 @@
 #               server's tests start) as a real child process over pipes, in a working directory of its own
 
 set(warnings ${NEXUS_WARNINGS})
+if(NOT MSVC)
+    list(APPEND warnings -Wconversion)
+endif()
 
 if(APPLE)
     add_test(NAME driver_bus_listener_idle

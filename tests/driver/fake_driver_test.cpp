@@ -333,7 +333,7 @@ void ignoreSigterm() {
 void order() {
     writeFile("order.script", std::string(kHello) + "send\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
         "send\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
-    for (std::uint64_t again : {5, 4}) {
+    for (std::uint64_t again : {std::uint64_t{5}, std::uint64_t{4}}) {
         Driver d("order.script");
         if (!d.started())
             return;
