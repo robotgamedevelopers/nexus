@@ -1097,29 +1097,30 @@ def test_card_machine_post_done_land_rate_and_refuted():
 def test_h5_reviewer_slot_uniqueness_and_land_guards():
     # game.md H5: second reviewer dealt after first finishes must get slot 2 (never overwrite .r1.<attempt>),
     # and land_card must enforce read_ok_count >= reviews_required.
-    store_reset()
-    base = "a" * 40
-    head = "b" * 40
-    create_stream("s-h5", base)
-    upsert_row("coord", "coordinator", "s0", True)
-    upsert_row("w1", "worker", "s1", True)
-    upsert_row("r1", "worker", "s2", True)
-    upsert_row("r2", "worker", "s3", True)
-    add_card("s-h5", "c-h5", ["app/a.cpp"], ["ctest"], reviews_required = 2)
-    d = deal_consumer("c-h5", "work", "w1", 1000, 60000)
+    base_sha = _setup_basic_sprint()
+    head_sha = "bbbb222222222222222222222222222222222222"
+    bus_set_session("w3", "sess-w3-1")
+    assert_true(hook_seat("w3", "worker")["ok"], "w3 hook")
+    assert_true(add_card("s1", "c-h5", ["game/sprint/a.star"], ["ok"], [], "pro", 50, "producer", 2)["ok"], "add c-h5 with 2 reviews")
+
+    d = deal_card("c-h5", "w1", "work", 100)
     assert_true(d["ok"], "deal work")
-    assert_true(take_consumer(d["value"]["id"], d["value"]["gen"], "w1", 1100)["ok"], "take work")
-    assert_true(finish_work("w1", d["value"]["id"], d["value"]["gen"], "b/h5", head, ["app/a.cpp"], True, "ok", 1200)["ok"], "finish work")
-    assert_true(judge_gates("c-h5", 1300)["ok"], "judge gates")
+    edges_setup_head("s1", "sprint/s1/c-h5", base_sha, head_sha, ["game/sprint/a.star"], "Emma Antigravity", "emma@example.com", {"ok": True})
+    assert_true(finish_work(d["value"]["id"], d["value"]["gen"], "w1", head_sha, "Verdict: LAND\nHead: " + head_sha)["ok"], "finish work")
 
     # Deal reviewer 1 -> completes review (slot 1)
-    rv1 = deal_consumer("c-h5", "read", "r1", 1400, 60000)
+    rv1 = deal_card("c-h5", "w2", "read", 110)
     assert_true(rv1["ok"] and rv1["value"]["review_slot"] == 1, "reviewer 1 gets slot 1")
-    assert_true(take_consumer(rv1["value"]["id"], rv1["value"]["gen"], "r1", 1500)["ok"], "take r1")
-    assert_true(finish_read("r1", rv1["value"]["id"], rv1["value"]["gen"], "ok", [], "lgtm", 1600)["ok"], "finish r1")
+    assert_true(submit_read(rv1["value"]["id"], rv1["value"]["gen"], "w2", "yes")["ok"], "submit r1 yes")
 
     # Deal reviewer 2 after r1 is done -> MUST get slot 2 (distinct consumer id, r1 preserved!)
-    rv2 = deal_consumer("c-h5", "read", "r2", 1700, 60000)
+    rv2 = deal_card("c-h5", "w3", "read", 120)
     assert_true(rv2["ok"] and rv2["value"]["review_slot"] == 2 and rv2["value"]["id"] != rv1["value"]["id"], "reviewer 2 must get slot 2 without overwriting r1")
     r1_rec = store_get(KEY_CONSUMER + rv1["value"]["id"])
     assert_true(r1_rec["exists"] and r1_rec["value"]["state"] == "done", "reviewer 1 record preserved")
+
+    # Before r2 finishes, landing must still be refused; after r2 + gates, landing succeeds
+    assert_true(not land_card("c-h5", "", False, head_sha, "", 125)["ok"], "cannot land before required reviews complete")
+    assert_true(submit_read(rv2["value"]["id"], rv2["value"]["gen"], "w3", "yes")["ok"], "submit r2 yes")
+    assert_true(judge_gates("c-h5", 130)["ok"], "gates green")
+    assert_true(land_card("c-h5", "", False, head_sha, "", 140)["ok"], "land succeeds once 2 reviews ok")
