@@ -407,7 +407,11 @@ Status ServerSync::send_snapshot(ClientSession& client) {
     std::map<std::string, store::SchemaVersion> snap_kinds;
     std::vector<store::Record> records;
 
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    const int max_attempts = opts_.max_snapshot_attempts > 0 ? opts_.max_snapshot_attempts : 4;
+    bool captured = false;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        snap_kinds.clear();
+        records.clear();
         snap_seq = store_.seq();
         std::set<std::string> kinds_to_scan;
         {
@@ -427,6 +431,9 @@ Status ServerSync::send_snapshot(ClientSession& client) {
                 assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
             }
         }
+        if (opts_.on_snapshot_attempt_for_tests) {
+            opts_.on_snapshot_attempt_for_tests(attempt);
+        }
         std::vector<store::WatchEvent> tail;
         if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
         for (const auto& ev : tail) {
@@ -445,7 +452,12 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             (void)rk;
             records.push_back(std::move(rec));
         }
+        captured = true;
         break;
+    }
+    if (!captured) {
+        emit_sync_error(Code::Busy, "snapshot capture exhausted retries under store churn");
+        return Status::make(Code::Busy, "snapshot capture exhausted retries under store churn");
     }
 
     std::size_t chunk_cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;

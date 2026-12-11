@@ -2831,6 +2831,76 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+
+void test_m24_m6_snapshot_retry_exhaustion_never_sends_empty_snapshot() {
+    store_ns::MemFs fs;
+    store_ns::OpenOptions st_opts;
+    st_opts.max_history_entries = 2;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "m24", st_opts, store).is_ok());
+
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        CHECK(tx.put("sessions", "s1", bytes_of("alpha")).is_ok());
+        return tx.put("sessions", "s2", bytes_of("beta"));
+    }).is_ok());
+
+    sync_ns::InMemoryChannelPair channels;
+    bool inject_churn = false;
+    int churn_seq = 0;
+    sync_ns::ServerOptions sopt;
+    sopt.max_snapshot_attempts = 4;
+    sopt.on_snapshot_attempt_for_tests = [&](int) {
+        if (!inject_churn) return;
+        // Write 4 transactions (> max_history_entries=2) so poll_watches(snap_seq) fails on every attempt.
+        for (int k = 0; k < 4; ++k) {
+            ++churn_seq;
+            (void)store->transact([&](store_ns::Transaction& tx) {
+                return tx.put("churn", "k" + std::to_string(churn_seq), bytes_of("v"));
+            });
+        }
+    };
+    sync_ns::ServerSync srv(*store, channels.server_side(), sopt);
+    CHECK(srv.start().is_ok());
+
+    sync_ns::WindowOptions wopt;
+    wopt.client_id = "win-m24";
+    sync_ns::WindowSync win(channels.window_side(), wopt);
+    CHECK(win.open().is_ok());
+    pump(srv, win);
+    CHECK(win.ready());
+    CHECK(win.list("sessions").size() == 2);
+    CHECK(str_of(win.get("sessions", "s1")->value) == "alpha");
+    const std::uint64_t snaps_before = srv.snapshots_sent();
+
+    // Force a resync gap while churn trims watch history on every snapshot attempt.
+    for (int k = 0; k < 4; ++k) {
+        ++churn_seq;
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("churn", "pre" + std::to_string(churn_seq), bytes_of("v"));
+        }).is_ok());
+    }
+    inject_churn = true;
+    win.on_link_reconnected();
+    CHECK(win.tick().is_ok());
+    const sync_ns::Status srv_st = srv.tick();
+    CHECK(srv_st.code == sync_ns::Code::Busy);
+    CHECK(srv.snapshots_sent() == snaps_before);
+
+    // Window must keep its existing replica intact (never wiped by a bogus empty snapshot).
+    (void)win.tick();
+    CHECK(win.list("sessions").size() == 2);
+    CHECK(str_of(win.get("sessions", "s1")->value) == "alpha");
+    CHECK(str_of(win.get("sessions", "s2")->value) == "beta");
+
+    // Once churn stops, a reconnect snapshot succeeds cleanly.
+    inject_churn = false;
+    win.on_link_reconnected();
+    pump(srv, win);
+    CHECK(srv.snapshots_sent() == snaps_before + 1);
+    CHECK(win.list("sessions").size() == 2);
+    CHECK(caught_up(*store, win));
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2880,6 +2950,7 @@ int main(int argc, char** argv) {
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
         review_r5_outbox_past_cap_drops_link();
+        test_m24_m6_snapshot_retry_exhaustion_never_sends_empty_snapshot();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
