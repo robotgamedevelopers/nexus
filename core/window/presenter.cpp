@@ -94,6 +94,7 @@ Status Presenter::open_with_host(const WindowOptions& opts, std::unique_ptr<Back
     Status st = validate_geometry(opts.initial);
     if (!st.ok()) return st;
     if (!is_valid_dim(opts.rescue_width_px, opts.rescue_height_px)) return Status{Code::invalid, 0, "window open: invalid rescue dimensions"};
+    if (!interface::valid_rescue_chord(opts.interface_rescue)) return Status{Code::invalid, 0, "window open: invalid rescue chord"};
     opts_ = opts; geom_ = opts.initial;
     host_ = host ? std::move(host) : (opts.headless ? make_headless_backend_host() : make_backend_host());
     if (!host_) return Status{Code::os, 0, "window open: backend alloc failed"};
