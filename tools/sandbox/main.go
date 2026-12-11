@@ -40,10 +40,16 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         unix sockets with or without it: only a connected stream pair
                         (socketpair) can be made, so /dev/log, NSS sockets, agents and
                         local daemons fail.
-  --net-allow <h:port>  under --net-deny, reopen connect to one loopback port. Linux: TCP
-                        connect only, on every address with that port; UDP stays closed,
-                        and listen, accept and TCP Fast Open are refused on every socket.
-                        macOS: TCP and UDP to localhost on that port. Repeatable.
+                        macOS, with or without --net-deny: no TCP or UDP to this
+                        machine's own addresses (loopback, and every address of its
+                        interfaces: LAN, link-local, tailnet), so no local service is
+                        reached; --net-allow reopens a port. Linux cannot filter by
+                        address: without --net-deny they stay reachable.
+  --net-allow <h:port>  reopen connect to one loopback port. Linux: only under --net-deny;
+                        TCP connect only, on every address with that port; UDP stays
+                        closed, and listen, accept and TCP Fast Open are refused on every
+                        socket. macOS: with or without --net-deny; TCP and UDP to that
+                        port on every address of this machine. Repeatable.
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
@@ -78,6 +84,10 @@ WALL grants=none net=open, or WALL with the read and write paths and net=open or
 If a signal kills the command, nova-sandbox prints command killed by signal N and exits 128+N.
 Point HOME and TMPDIR inside a --write. Pass TMPDIR with --env; PATH, HOME, LANG and TERM
 are kept, and an unset --env name is refused.
+No exec of a program that changes privilege: macOS denies sudo, su, login, newgrp,
+authopen, security_authtrampoline, dscl, dseditgroup, dsenableroot, sysadminctl and
+visudo by name, and refuses every setuid program; Linux sets no_new_privs, so a setuid
+program (sudo among them) runs without its privilege.
 Linux needs Landlock abi 6 (kernel 6.12) or newer, which keeps signals inside the wall;
 below it every run is refused. /opt is not a system root there (--read what you need in
 it), /dev gives only null, tty, zero, full, random and urandom, and /dev/shm is writable

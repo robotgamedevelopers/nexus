@@ -1552,6 +1552,12 @@ tlc_test(tlc_process_wall MCProcessWall MCProcessWall.cfg pass)
 tlc_test(tlc_process_wall_witness_home MCProcessWall witnesses/WProcessWallHome.cfg invariant PROPERTY NoPrivateReached)
 tlc_test(tlc_process_wall_witness_whole_system MCProcessWall witnesses/WProcessWallWholeSystem.cfg invariant PROPERTY NoPrivateReached)
 tlc_test(tlc_process_wall_witness_above MCProcessWall witnesses/WProcessWallAbove.cfg invariant PROPERTY NoWalkAbove)
+# The process wall's exec and IP rules (ProcessWallReach.tla), the last match deciding: no program that changes
+# privilege runs and nothing on this machine is reached but a --net-allow port, while the rest stays open; and its
+# reversed witnesses, each a deny written before the allow it must win over.
+tlc_test(tlc_process_wall_reach MCProcessWallReach MCProcessWallReach.cfg pass)
+tlc_test(tlc_process_wall_reach_witness_local_first MCProcessWallReach witnesses/WProcessWallReachLocalFirst.cfg invariant PROPERTY NoLocalConnect)
+tlc_test(tlc_process_wall_reach_witness_privileged_first MCProcessWallReach witnesses/WProcessWallReachPrivilegedFirst.cfg invariant PROPERTY NoPrivilegedExec)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)

@@ -152,7 +152,14 @@ func probe(stdout io.Writer, env []string) int {
 		}
 	}
 	a, o := allowed.Addr().String(), other.Addr().String()
-	run(probeStep{name: "net_control", expect: "allow", flags: readSelf, argv: client("dial", a)})
+	// macOS closes this machine's own addresses on an open network too: the controls name their port with --net-allow,
+	// and local_deny is a connect to one it does not name, the listener judging.
+	openTo := func(addr string) []string { return readSelf }
+	if !linux {
+		openTo = func(addr string) []string { return append(slices.Clone(readSelf), "--net-allow", addr) }
+		run(probeStep{name: "local_deny", expect: "deny", flags: readSelf, argv: client("dial", o), arrived: arrivedOn(accepted)})
+	}
+	run(probeStep{name: "net_control", expect: "allow", flags: openTo(a), argv: client("dial", a)})
 	run(probeStep{name: "net_deny", expect: "deny", flags: append(readSelf, deny...), argv: client("dial", a)})
 	run(probeStep{name: "tcp_allow", expect: "allow", flags: append(readSelf, allowTo(a)...), argv: client("dial", a)})
 	run(probeStep{name: "tcp_other_deny", expect: "deny", flags: append(readSelf, allowTo(a)...), argv: client("dial", o), arrived: arrivedOn(accepted)})
@@ -177,7 +184,10 @@ func probe(stdout io.Writer, env []string) int {
 			}
 		}()
 		ua := u.LocalAddr().String()
-		run(probeStep{name: "udp_control", expect: "allow", flags: readSelf, argv: client("udp", ua), arrived: arrivedOn(datagrams)})
+		run(probeStep{name: "udp_control", expect: "allow", flags: openTo(ua), argv: client("udp", ua), arrived: arrivedOn(datagrams)})
+		if !linux {
+			run(probeStep{name: "udp_local_deny", expect: "deny", flags: readSelf, argv: client("udp", ua), arrived: arrivedOn(datagrams)})
+		}
 		run(probeStep{name: "udp_deny", expect: "deny", flags: append(readSelf, deny...), argv: client("udp", ua), arrived: arrivedOn(datagrams)})
 		run(probeStep{name: "udp_deny_allowmode", expect: "deny", flags: append(readSelf, allowTo(a)...), argv: client("udp", ua), arrived: arrivedOn(datagrams)})
 	}
@@ -264,6 +274,7 @@ func probeClient(args []string) int {
 		return 2
 	}
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err) // the cause, for a test that tells the wall's refusal from the far side's
 		return 1
 	}
 	return 0

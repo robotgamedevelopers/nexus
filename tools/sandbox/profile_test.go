@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -157,8 +159,12 @@ func TestDarwinDenyWinsOverEveryGrant(t *testing.T) {
 	text, params, err := darwinProfile(w)
 	require.NoError(t, err)
 	got := lines(text)
-	assert.Equal(t, `(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY1")))`, got[len(got)-1],
-		"the denies come last, so they win")
+	// Last but for the privilege deny (TestDarwinNoRoot), which grants nothing: no allow follows them.
+	at := slices.Index(got, `(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY1")))`)
+	require.GreaterOrEqual(t, at, 0)
+	for _, l := range got[at+1:] {
+		assert.True(t, strings.HasPrefix(l, "(deny "), "the denies come last, so they win: %s follows", l)
+	}
 	assert.Contains(t, got, `(deny file-write* (subpath (param "DENYWRITE0")))`)
 	assert.Contains(t, got, `(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY0")))`)
 	assert.Contains(t, params, "DENYWRITE0="+filepath.Join(job, ".git/config"))
@@ -179,7 +185,11 @@ func TestDenySocketsKeepsTheWriteAndClosesItsSockets(t *testing.T) {
 	text, params, err := darwinProfile(w)
 	require.NoError(t, err)
 	got := strings.Split(strings.TrimSpace(text), "\n")
-	assert.Equal(t, `(deny network-outbound (subpath (param "NOSOCK0")))`, got[len(got)-1], "last, so it wins over the --write's")
+	at := slices.Index(got, `(deny network-outbound (subpath (param "NOSOCK0")))`)
+	require.GreaterOrEqual(t, at, 0)
+	for _, l := range got[at+1:] {
+		assert.False(t, strings.HasPrefix(l, "(allow network-outbound"), "the last network rule, so it wins over the --write's: %s follows", l)
+	}
 	assert.Contains(t, got, `(allow file-read* file-write* (subpath (param "WRITE0")))`)
 	assert.Contains(t, params, "NOSOCK0="+job)
 }
@@ -212,4 +222,107 @@ func TestDarwinRootsAreTheModels(t *testing.T) {
 		assert.NotContains(t, []string{"/", "/System", "/Library", "/Users", "/Volumes", "/private", "/System/Volumes/Data", "/Applications"}, r)
 		assert.False(t, underAny(r, []string{"/Users", "/Volumes", "/System/Volumes/Data"}), "%s is a person's data", r)
 	}
+}
+
+// filled is the profile for w as its rule lines, comments and blanks left out.
+func filled(t *testing.T, w *wall) []string {
+	t.Helper()
+	text, _, err := darwinProfile(w)
+	require.NoError(t, err)
+	return lines(text)
+}
+
+// TestDarwinNoRoot: the exec of every program that changes privilege is denied by name, in the profile's last rule,
+// so no grant before it (a --read of /usr/bin, a --write) reopens one, with the network open or closed and the GPU on.
+func TestDarwinNoRoot(t *testing.T) {
+	t.Parallel()
+	for _, w := range []*wall{darwinWall(), {netDeny: true, netPorts: []uint16{1}}, {gpu: true, reads: []string{"/usr/bin"}}} {
+		got := filled(t, w)
+		at := slices.IndexFunc(got, func(l string) bool { return strings.HasPrefix(l, "(deny process-exec* (literal") })
+		require.GreaterOrEqual(t, at, 0, "the privilege deny is in the profile")
+		for _, p := range privilegedPrograms {
+			assert.Contains(t, got[at], `(literal "`+p+`")`)
+		}
+		if !w.gpu {
+			assert.Equal(t, len(got)-1, at, "the last rule of the profile")
+		}
+		for _, l := range got[at+1:] { // --gpu's Metal grants follow, and they open no exec
+			assert.NotContains(t, l, "process-exec")
+		}
+		assert.Contains(t, got[at], `(literal "/usr/bin/sudo")`)
+	}
+}
+
+// TestDarwinNoLocalAddresses: this machine's own addresses are closed after the IP allow, so the deny wins, with or
+// without --net-deny, and each --net-allow port is reopened after the deny.
+func TestDarwinNoLocalAddresses(t *testing.T) {
+	t.Parallel()
+	const local = `(deny network-outbound (remote ip "localhost:*"))`
+	open := darwinWall()
+	open.netPorts = []uint16{8080}
+	got := filled(t, open)
+	ip := slices.Index(got, `(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))`)
+	deny := slices.Index(got, local)
+	allow := slices.Index(got, `(allow network-outbound (remote ip "localhost:8080"))`)
+	require.True(t, ip >= 0 && deny > ip && allow > deny, "IP allow %d, then the local deny %d, then --net-allow %d", ip, deny, allow)
+	for _, l := range got[deny+1:] {
+		if strings.HasPrefix(l, "(allow network-outbound (remote") {
+			assert.Regexp(t, `^\(allow network-outbound \(remote ip "localhost:[0-9]+"\)\)$`, l, "only a named port is reopened")
+		}
+	}
+	closed := &wall{netDeny: true}
+	assert.Contains(t, filled(t, closed), local, "under --net-deny too")
+}
+
+// modelSet reads `name == { "a", "b" }` from models/<module>.tla.
+func modelSet(t *testing.T, module, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "models", module+".tla"))
+	require.NoError(t, err)
+	m := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(name) + ` == [{<]{1,2}(.*?)[}>]{1,2}`).FindStringSubmatch(string(b))
+	require.NotNil(t, m, "%s.tla defines %s", module, name)
+	return regexp.MustCompile(`"([^"]*)"`).FindAllString(m[1], -1)
+}
+
+func unquote(xs []string) []string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = strings.Trim(x, `"`)
+	}
+	return out
+}
+
+// The programs denied are the model's (models/ProcessWallReach.tla, MCPrivileged), entry for entry.
+func TestDarwinPrivilegedAreTheModels(t *testing.T) {
+	t.Parallel()
+	assert.ElementsMatch(t, unquote(modelSet(t, "MCProcessWallReach", "MCPrivileged")), privilegedPrograms)
+}
+
+// The profile's exec and IP rules, in the order sandbox-exec reads them, are the model's MCRules (the last rule that
+// matches decides): the code's order is the one TLC checked, and a reordering that let the IP allow win over the
+// local deny, or the exec allow over the privilege deny, fails here as its witness fails in TLC.
+func TestDarwinExecAndNetRulesAreTheModels(t *testing.T) {
+	t.Parallel()
+	w := darwinWall()
+	w.netPorts = []uint16{8080}
+	w.denies = []string{"/d"} // a --deny only denies, so it matches no kind below
+	var order []string
+	for _, l := range filled(t, w) {
+		switch {
+		case l == "(allow process-exec* process-fork)":
+			order = append(order, "exec")
+		case strings.HasPrefix(l, "(deny process-exec* (literal"):
+			order = append(order, "privileged")
+		case strings.HasPrefix(l, "(allow network-outbound (remote ip)"):
+			order = append(order, "ip")
+		case l == `(deny network-outbound (remote ip "localhost:*"))`:
+			order = append(order, "local")
+		case strings.HasPrefix(l, `(allow network-outbound (remote ip "localhost:`):
+			order = append(order, "netallow")
+		case strings.Contains(l, "process-exec") || strings.Contains(l, "(remote "):
+			assert.True(t, strings.HasPrefix(l, "(deny "), "an exec or IP rule the model does not know: %s", l)
+		}
+	}
+	model := unquote(modelSet(t, "MCProcessWallReach", "MCRuleOrder"))
+	assert.Equal(t, model, order)
 }
