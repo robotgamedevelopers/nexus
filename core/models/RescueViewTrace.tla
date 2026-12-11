@@ -6,8 +6,8 @@
 (***************************************************************************)
 EXTENDS RescueView, RescueViewTraceData, TLC
 
-VARIABLE cursor
-allVars == <<cursor, vars>>
+VARIABLES cursor, traceOk
+allVars == <<cursor, traceOk, vars>>
 
 Step(r) ==
     CASE r.op = "ActivateByChord"     -> ActivateByChord
@@ -27,14 +27,20 @@ Step(r) ==
       [] r.op = "OscTerminate"        -> OscTerminate
       [] OTHER                        -> FALSE
 
-TraceInit == Init /\ cursor = 1
+TraceInit == Init /\ cursor = 1 /\ traceOk = TRUE
 TraceNext == IF cursor < Len(Trace)
-    THEN /\ cursor' = cursor + 1
-         /\ Step(Trace[cursor'])
+    THEN LET r == Trace[cursor + 1] IN
+         /\ cursor' = cursor + 1
+         /\ IF ENABLED Step(r)
+            THEN /\ Step(r)
+                 /\ traceOk' = traceOk
+            ELSE /\ UNCHANGED vars
+                 /\ traceOk' = FALSE
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches == LET r == Trace[cursor] IN
+    /\ traceOk
     /\ RescueSafety
     /\ mode = r.mode
     /\ trigger = r.trigger

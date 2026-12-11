@@ -18,8 +18,8 @@
 (***************************************************************************)
 EXTENDS CoreReap, CoreReapTraceData, TLC
 
-VARIABLE cursor
-allVars == <<cursor, vars>>
+VARIABLES cursor, traceOk
+allVars == <<cursor, traceOk, vars>>
 
 Step(r) ==
     CASE r.op = "spawn"   -> Spawn(r.c)
@@ -31,12 +31,17 @@ Step(r) ==
       [] r.op = "drop"    -> Drop(r.c)
       [] OTHER            -> FALSE
 
-TraceInit == Init /\ cursor = 1
+TraceInit == Init /\ cursor = 1 /\ traceOk = TRUE
 TraceNext == IF cursor < Len(Trace)
-    THEN /\ cursor' = cursor + 1
-         /\ Step(Trace[cursor'])
+    THEN LET r == Trace[cursor + 1] IN
+         /\ cursor' = cursor + 1
+         /\ IF ENABLED Step(r)
+            THEN /\ Step(r)
+                 /\ traceOk' = traceOk
+            ELSE /\ UNCHANGED vars
+                 /\ traceOk' = FALSE
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
-Matches == state = Trace[cursor].state
+Matches == traceOk /\ state = Trace[cursor].state
 =============================================================================
