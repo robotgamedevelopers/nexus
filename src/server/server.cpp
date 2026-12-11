@@ -41,6 +41,7 @@
 #include "policy/stale.h"
 #include "server/ai_check.h"
 #include "server/ai_health.h"
+#include "server/ai_launch.h"
 #include "server/credits_book.h"
 #include "server/one_home.h"
 #include "server/usage_lookup.h"
@@ -1536,6 +1537,28 @@ void Server::control(int fd) {
             std::fprintf(stderr, "nexus-server: session %llu: stop asked for by nexus-server stop-turn\n",
                 static_cast<unsigned long long>(id));
             writeAll(fd, "OK session " + std::to_string(id) + "\n");
+        }
+        return;
+    }
+    // `nexus-server ai-user` (docs/ai-users.md): what holds the AI now, and its idle drivers retired after a switch.
+    if (request.starts_with("ai-user busy ")) {
+        const std::string ai = request.substr(13);
+        std::string reply;
+        if (hub_->signInProcessRuns()) reply += "signin\n";
+        if (drivers_)
+            for (const std::string& w : drivers_->aiAtWork(ai)) reply += "work " + w + "\n";
+        writeAll(fd, reply + "END\n");
+        return;
+    }
+    if (request.starts_with("ai-user retire ")) {
+        const std::string ai = request.substr(15);
+        const std::string why = drivers_ ? drivers_->retireAI(ai) : std::string();
+        if (why.empty()) {
+            std::fprintf(stderr, "nexus-server: %s's idle drivers retired: its Unix user changed (nexus-server ai-user)\n",
+                ai.c_str());
+            writeAll(fd, "OK\n");
+        } else {
+            writeAll(fd, "ERROR " + why + "\n");
         }
         return;
     }
@@ -3709,6 +3732,16 @@ int home(const Paths& p, const std::vector<std::string>& args) {
     return homeCommand(p, args, serverMachine(settings.machine, hostName()));
 }
 
+int aiUser(const Paths& p, const std::vector<std::string>& args) {
+    ServerSettings settings;
+    std::string why;
+    if (!readConfig(p.config, &settings, &why)) {
+        std::fprintf(stderr, "nexus-server: ai-user: %s\n", why.c_str());
+        return 1;
+    }
+    return aiUserCommand(p, args, serverMachine(settings.machine, hostName()));
+}
+
 int config(const Paths& p, const std::vector<std::string>& args) {
     signal(SIGPIPE, SIG_IGN);
     ConfigRepo repo(p.dir + "/nexus-config");
@@ -4384,6 +4417,14 @@ bool askLines(const Paths& p, const std::string& request, std::string* reply, st
     return true;
 }
 
+} // namespace
+
+bool askControl(const Paths& p, const std::string& request, std::string* reply, std::string* why) {
+    return askLines(p, request, reply, why);
+}
+
+namespace {
+
 // Where a check run in this process reads (server/ai_check.h CheckPlace): the server directory's paths.
 health::CheckPlace checkPlace(const Paths& p) {
     return health::CheckPlace{p.dir, p.home, p.drivers, p.accounts};
@@ -4580,6 +4621,18 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
             return 2;
         }
         std::printf("checked from this process%s\n", startNothing ? ", starting nothing" : "");
+    }
+    // The user each AI runs as (docs/ai-users.md): ais.json's "unix_user", or the person running nexus.
+    {
+        ConfigRepo repo(p.dir + "/nexus-config");
+        accounts::Registry registry;
+        std::vector<std::string> errors;
+        const bool read = repo.working(&registry, &errors);
+        const std::string person = aiuser::personName();
+        for (health::Row& r : rows) {
+            const accounts::AI* ai = read ? registry.aiNamed(r.name) : nullptr;
+            r.user = ai != nullptr && !ai->unixUser.empty() ? ai->unixUser : person;
+        }
     }
     std::fputs(health::table(rows).c_str(), stdout);
     // The primary conversation (the drivers file's `primary` line, docs/setup.md) is not one of the AIs above: say so,
