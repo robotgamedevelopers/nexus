@@ -12,6 +12,7 @@
 
 #include "boot/boot.h"
 #include "rescue/rescue.h"
+#include "rescue/terminal.h"
 #include "supervisor/supervisor.h"
 
 namespace nexus::core::supervisor {
@@ -27,36 +28,6 @@ struct DaemonOptions {
     int max_inputs_per_frame = 64;
 };
 
-// The terminal behind the rescue view: a shell on a pseudo-terminal (ShellTerminal), so a person at the window can
-// recover by hand (`core status`, `core rollback`, `core swap`, ...). A test or a walk gives a fake.
-class RescueTerminal {
-public:
-    virtual ~RescueTerminal() = default;
-    virtual Status start(std::uint16_t cols, std::uint16_t rows) = 0;
-    // Whether the shell runs; false once it has ended (it is started again while rescue shows).
-    virtual bool running() = 0;
-    // What the shell wrote since the last call, appended to `out`.
-    virtual void read(std::vector<std::uint8_t>& out) = 0;
-    virtual Status write(const std::vector<std::uint8_t>& bytes) = 0;
-};
-
-// The person's shell ($SHELL, else /bin/sh), interactive, in the root, with TERM=xterm, NEXUS_CORE_ROOT set and this
-// core build's directory first on PATH, so `core status "$NEXUS_CORE_ROOT"` runs this core. POSIX; on Windows start
-// refuses (the pseudoconsole is not wired yet) and the rescue view says so.
-class ShellTerminal final : public RescueTerminal {
-public:
-    ShellTerminal(std::string root, std::string core_id);
-    Status start(std::uint16_t cols, std::uint16_t rows) override;
-    bool running() override;
-    void read(std::vector<std::uint8_t>& out) override;
-    Status write(const std::vector<std::uint8_t>& bytes) override;
-
-private:
-    std::string root_, core_id_;
-    platform::Handle controller_;
-    platform::Process shell_;
-};
-
 class DaemonObserver {
 public:
     virtual ~DaemonObserver() = default;
@@ -67,7 +38,7 @@ public:
 class Daemon {
 public:
     Daemon(DaemonOptions options, Supervisor& supervisor, AppPeer& peer, rescue::DisplayRuntime& runtime,
-           boot::Clock& clock, std::FILE* log, DaemonObserver* observer = nullptr, RescueTerminal* terminal = nullptr);
+           boot::Clock& clock, std::FILE* log, DaemonObserver* observer = nullptr, rescue::RescueTerminal* terminal = nullptr);
 
     // Loads the record and starts the last good application. Any fault (a record that cannot be read or is held, an
     // application that will not start) leaves the supervisor in rescue, and the daemon up.
@@ -105,7 +76,7 @@ private:
     boot::Clock& clock_;
     std::FILE* log_;
     DaemonObserver* observer_;
-    RescueTerminal* terminal_;
+    rescue::RescueTerminal* terminal_;
     bool terminal_was_running_ = false;
     bool terminal_refused_ = false;
     std::int64_t terminal_started_ms_ = 0;

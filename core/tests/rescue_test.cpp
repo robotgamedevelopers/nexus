@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "rescue/rescue.h"
+#include "rescue/terminal.h"
 #include "vendor/rescue_font/rescue_font.h"
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -552,6 +553,66 @@ void test_macos_keys_type_once() {
     CHECK(std::string(reinterpret_cast<const char*>(pty), ir.bytes_written) == "ls\npwd\n");
 }
 
+void test_shell_terminal_spawn_options() {
+    const std::vector<std::string> base_env = {
+        "HOME=/var/tmp/home",
+        "TERM=vt100",
+        "PATH=/usr/bin",
+        "NEXUS_CORE_ROOT=/old/root",
+        "LANG=C",
+    };
+
+    // Absolute $SHELL with core_id: prepends <root>/cores/<core_id> to PATH, replaces TERM/PATH/NEXUS_CORE_ROOT.
+    {
+        const platform::SpawnOptions sp = rescue::build_shell_spawn_options(
+            "/srv/nexus-root", "core-abc", "/bin/zsh", "/usr/bin:/bin", base_env, 42);
+        CHECK(sp.argv.size() == 2 && sp.argv[0] == "/bin/zsh" && sp.argv[1] == "-i");
+        CHECK(!sp.inherit_environment);
+        CHECK(sp.terminal);
+        CHECK(sp.directory == "/srv/nexus-root");
+        CHECK(sp.handles.size() == 3);
+        CHECK(sp.handles[0].first == 0 && sp.handles[0].second == 42);
+        CHECK(sp.handles[1].first == 1 && sp.handles[1].second == 42);
+        CHECK(sp.handles[2].first == 2 && sp.handles[2].second == 42);
+        int term_n = 0, path_n = 0, root_n = 0, home_n = 0, lang_n = 0;
+        for (const std::string& e : sp.environment) {
+            if (e == "TERM=xterm") ++term_n;
+            else if (e == "PATH=/srv/nexus-root/cores/core-abc:/usr/bin:/bin") ++path_n;
+            else if (e == "NEXUS_CORE_ROOT=/srv/nexus-root") ++root_n;
+            else if (e == "HOME=/var/tmp/home") ++home_n;
+            else if (e == "LANG=C") ++lang_n;
+            else CHECK(false);
+        }
+        CHECK(term_n == 1 && path_n == 1 && root_n == 1 && home_n == 1 && lang_n == 1);
+    }
+
+    // Relative or empty $SHELL falls back to /bin/sh; empty env_path produces no trailing colon.
+    {
+        const platform::SpawnOptions sp = rescue::build_shell_spawn_options(
+            "/srv/nexus-root", "core-xyz", "zsh", "", {}, 7);
+        CHECK(sp.argv.size() == 2 && sp.argv[0] == "/bin/sh" && sp.argv[1] == "-i");
+        bool has_path = false;
+        for (const std::string& e : sp.environment) {
+            if (e == "PATH=/srv/nexus-root/cores/core-xyz") has_path = true;
+        }
+        CHECK(has_path);
+    }
+
+    // Empty core_id preserves env_path unchanged, and fresh ShellTerminal reports not running without spawning.
+    {
+        const platform::SpawnOptions sp = rescue::build_shell_spawn_options(
+            "/srv/nexus-root", "", "", "/usr/local/bin", {}, 9);
+        CHECK(sp.argv.size() == 2 && sp.argv[0] == "/bin/sh");
+        bool has_path = false;
+        for (const std::string& e : sp.environment) {
+            if (e == "PATH=/usr/local/bin") has_path = true;
+        }
+        CHECK(has_path);
+        rescue::ShellTerminal term("/srv/nexus-root", "");
+        CHECK(!term.running());
+    }
+}
+
 int main() {
     test_macos_keys_type_once();
     test_font_and_hidpi_pixels();
@@ -563,6 +624,7 @@ int main() {
     test_oversized_paste_and_small_pty_cap();
     test_zero_steady_state_allocs();
     test_slice1_bracketed_paste_breakout_and_display_cap();
+    test_shell_terminal_spawn_options();
     std::printf("core_rescue_test: %d failures\n", g_fails);
     return g_fails == 0 ? 0 : 1;
 }

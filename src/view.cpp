@@ -34,6 +34,9 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/text_layout.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/text_select.h"
+#endif
 #include "pr/text_shaping.h"
 #include "pr/text.h"
 #include "pr/ui_records.h"

@@ -182,8 +182,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" 
     endif()
 endif()
 
-# Prax options: leave out what this window does not use. The sprint tab's page runs its scripts in QuickJS (PR_JS).
-set(PR_JS ON CACHE BOOL "" FORCE)
+# Prax options: leave out what this window does not use. PR_JS is set in cmake/prax.cmake for the fork pin only
+# (it no longer exists upstream).
 set(PR_CHARSET_LEGACY OFF CACHE BOOL "" FORCE)
 
 # Prax's Linux desktop backends (lib/app's X11 and Wayland, lib/font's fontconfig; on by default in Prax on Linux) link
@@ -779,7 +779,7 @@ if(NEXUS_WINDOW_LOGIC)
         src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
+    target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::process_select prax::core_cpp)
     if(WIN32)
         # /restart's new window's command line, quoted as the relay's is (src/relay/relay_words.h windowsCommandLine).
         target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire)
@@ -803,14 +803,14 @@ if(NEXUS_WINDOW)
     target_compile_definitions(nexus_view PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
-        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::font_select prax::text prax::text_select prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
     add_library(nexus_terminals STATIC src/terminals.cpp)
     target_include_directories(nexus_terminals PUBLIC src)
     target_compile_options(nexus_terminals PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch nexus_foreground
-        prax::studio_terminal prax::process prax::vterm prax::core prax::core_cpp)
+        prax::studio_terminal prax::process prax::process_select prax::vterm prax::core prax::core_cpp)
 
     # The sprint tab's page over Prax's HTML view, scripts and network (view.h Board): built by the app, and run by the
     # functional test on pages it serves from memory.
@@ -819,7 +819,8 @@ if(NEXUS_WINDOW)
     target_include_directories(nexus_board PUBLIC src)
     target_compile_options(nexus_board PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_board PUBLIC nexus_view prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs
-        prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select prax::compress_select prax::text prax::font prax::draw
+        prax::dom prax::fetch prax::fetch_select prax::net prax::net_select prax::tls prax::tls_select prax::http prax::http_select prax::task_select
+        prax::image_select prax::compress_select prax::text prax::text_select prax::font prax::font_select prax::draw
         prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
 
     # What the window does around the view each frame (src/frame_host.h), and its links opened in the system's browser
@@ -1103,7 +1104,7 @@ if(NEXUS_PROGRAM_CLIENT)
         target_link_libraries(nexus PRIVATE nexus_ui_audio_pcm ${CMAKE_DL_LIBS})
     else()
         target_sources(nexus PRIVATE src/ui_audio_prax.cpp)
-        target_link_libraries(nexus PRIVATE prax::audio)
+        target_link_libraries(nexus PRIVATE prax::audio prax::audio_select)
     endif()
     # Every app that ships has its voice and a real output (cmake/ui_audio_packaged.cmake), checked after each link.
     add_custom_command(TARGET nexus POST_BUILD
@@ -1112,7 +1113,7 @@ if(NEXUS_PROGRAM_CLIENT)
     target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue nexus_sound_choices)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
-        prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
+        prax::studio_app prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
     if(NEXUS_LINK)
         target_compile_definitions(nexus PRIVATE NEXUS_LINK=1)
         target_link_libraries(nexus PRIVATE nexus_link nexus_sync)

@@ -93,6 +93,9 @@
 #include "pr/draw_renderer.h"
 #include "pr/file.h"
 #include "pr/font_set.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#endif
 #include "pr/gpu.h"
 #include "pr/image.h"
 #include "pr/kit.h"

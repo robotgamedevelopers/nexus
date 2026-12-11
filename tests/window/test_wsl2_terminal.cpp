@@ -19,6 +19,9 @@
 #include <vector>
 
 #include "pr/process.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/process_select.h"
+#endif
 
 #include "foreground.h"
 #include "terminal_launch.h"

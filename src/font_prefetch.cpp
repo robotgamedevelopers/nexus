@@ -10,6 +10,9 @@
 #include "pr/kit_text.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/text_select.h"
+#endif
 #include "pr/ui.h"
 
 #include "view.h"
