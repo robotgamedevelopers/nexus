@@ -73,6 +73,7 @@ std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool in
         "game/views/theme.star",
         "game/views/workspace.star",
         "game/views/fleet_app.star",
+        "game/views/list_menu.star",
         "game/views/mail_app.star",
     };
     std::vector<ModuleSource> out;

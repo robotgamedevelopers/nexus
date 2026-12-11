@@ -740,6 +740,54 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_list_menu_anchored_rows_and_modes() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
+    check_str(rep.ok, "load failed: " + rep.error);
+
+    // 1. Session menu (anchored, click mode) + Account menu + Phone list menu (centred, hold mode) share one schema
+    CallOutcome sm = host.call(
+        "game/views/list_menu.star", "build_session_menu",
+        R"([[{"id":"s1","label":"Main","light":"idle"},{"id":"s2","label":"Audit","light":"busy"}], "s2"])");
+    check_str(sm.ok, "build_session_menu failed: " + sm.error);
+    check_str(sm.result_json.find("\"kind\":\"list_menu\"") != std::string::npos &&
+              sm.result_json.find("\"placement\":\"anchored\"") != std::string::npos &&
+              sm.result_json.find("\"mode\":\"click\"") != std::string::npos &&
+              sm.result_json.find("\"selected_index\":1") != std::string::npos &&
+              sm.result_json.find("\"action\":\"session.select:s2\"") != std::string::npos,
+          "unexpected session list_menu: " + sm.result_json);
+
+    CallOutcome am = host.call(
+        "game/views/list_menu.star", "build_account_menu",
+        R"([[{"id":"a1","label":"acct-1","light":"idle"},{"id":"a2","label":"acct-2","light":"down"}], "a1"])");
+    check_str(am.ok, "build_account_menu failed: " + am.error);
+    check_str(am.result_json.find("\"menu_id\":\"account\"") != std::string::npos &&
+              am.result_json.find("\"action\":\"account.select:a1\"") != std::string::npos,
+          "unexpected account list_menu: " + am.result_json);
+
+    CallOutcome pm = host.call(
+        "game/views/list_menu.star", "build_phone_list_menu",
+        R"([[{"id":"t1","label":"One","light":"idle"},{"id":"t2","label":"Two","light":"busy"}], "t1"])");
+    check_str(pm.ok, "build_phone_list_menu failed: " + pm.error);
+    check_str(pm.result_json.find("\"placement\":\"centred\"") != std::string::npos &&
+              pm.result_json.find("\"mode\":\"hold\"") != std::string::npos,
+          "unexpected phone list_menu: " + pm.result_json);
+
+    // 2. Click-mode reducer wraps cleanly and selects on menu.select; hold-mode selects on hover + lift and cancels outside
+    CallOutcome step1 = host.call("game/views/list_menu.star", "step_list_menu",
+                                  std::string("[") + sm.result_json + R"(, {"type":"menu.next"}])");
+    check_str(step1.ok, "step_list_menu next failed: " + step1.error);
+    check(step1.result_json.find("\"selected_index\":0") != std::string::npos &&
+              step1.result_json.find("\"closed\":false") != std::string::npos,
+          "menu.next from last row must wrap to 0");
+
+    CallOutcome h_out = host.call("game/views/list_menu.star", "step_list_menu",
+                                  std::string("[") + pm.result_json + R"(, {"type":"hover","index":-1}])");
+    check_str(h_out.ok, "step_list_menu hover outside failed: " + h_out.error);
+    check(h_out.result_json.find("\"selected_index\":-1") != std::string::npos,
+          "hover outside rows must clear selection");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +807,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_list_menu_anchored_rows_and_modes();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
