@@ -2,7 +2,7 @@
 
 POLICIES = ["never", "manual", "deferred", "immediate"]
 RESERVED_WIN = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
-BAD_ID_CHARS = "/\\:*?\"<>| \t\r\n"
+BAD_ID_CHARS = "/\\:*?\"<>| \u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f"
 STOPWORDS = {
     "the": True, "a": True, "an": True, "and": True, "or": True, "of": True, "to": True,
     "in": True, "on": True, "for": True, "with": True, "as": True, "at": True, "by": True,
@@ -12,7 +12,7 @@ STOPWORDS = {
 }
 
 def valid_entry_id(s):
-    if type(s) != "string" or len(s) == 0 or len(s) > 128 or ".." in s or s.endswith("."):
+    if type(s) != "string" or len(s) == 0 or len(s) > 128 or ".." in s or s.startswith(".") or s.endswith("."):
         return False
     only_dots = True
     for i in range(len(s)):
@@ -34,10 +34,14 @@ def _clone_store(store):
     }
 
 def cairn_open(store, session, source, stamp, publish = "never"):
+    if type(store) != "dict":
+        return {"outcome": "refused", "reason": "invalid store"}
     if not valid_entry_id(session):
-        return {"outcome": "refused", "reason": "invalid session id '" + session + "'"}
-    if publish not in POLICIES:
-        return {"outcome": "refused", "reason": "invalid publish policy '" + publish + "'"}
+        return {"outcome": "refused", "reason": "invalid session id"}
+    if type(publish) != "string" or publish not in POLICIES:
+        return {"outcome": "refused", "reason": "invalid publish policy"}
+    if type(source) != "string" or type(stamp) != "string":
+        return {"outcome": "refused", "reason": "invalid source or stamp"}
     st = _clone_store(store)
     existing = st["sessions"].get(session)
     if existing != None:
@@ -50,14 +54,20 @@ def cairn_open(store, session, source, stamp, publish = "never"):
     return {"outcome": "ok", "changed": True, "store": st, "record": rec}
 
 def cairn_append(store, session, entry_id, text, source, stamp, publish = ""):
+    if type(store) != "dict":
+        return {"outcome": "refused", "reason": "invalid store"}
     if not valid_entry_id(session) or not valid_entry_id(entry_id):
         return {"outcome": "refused", "reason": "invalid session or entry id"}
-    if not text:
+    if type(text) != "string" or not text.strip():
         return {"outcome": "refused", "reason": "empty entry text"}
+    if type(source) != "string" or type(stamp) != "string" or type(publish) != "string":
+        return {"outcome": "refused", "reason": "invalid source, stamp, or publish type"}
+    if publish != "" and publish not in POLICIES:
+        return {"outcome": "refused", "reason": "invalid publish policy '" + publish + "'"}
     st = _clone_store(store)
     sess = st["sessions"].get(session)
     if sess == None:
-        pol = publish if publish in POLICIES else "manual"
+        pol = publish if publish else "manual"
         opened = cairn_open(st, session, source, stamp, pol)
         if opened["outcome"] != "ok":
             return opened
@@ -171,17 +181,22 @@ def _strip_frontmatter(text):
 
 def cairn_bm25_search(docs, query_text, k = 5):
     """Pure Starlark nova-memory/2 BM25 search across docs ([{file, text, class}] or {file: text})."""
+    if type(query_text) != "string" or type(k) != "int" or k <= 0:
+        return []
     doc_list = []
     if type(docs) == "dict":
         for name in sorted(docs.keys()):
-            doc_list.append({"file": name, "text": docs[name], "class": "."})
-    else:
+            if type(docs[name]) == "string":
+                doc_list.append({"file": name, "text": docs[name], "class": "."})
+    elif type(docs) == "list":
         doc_list = list(docs)
 
     chunks = []
     df = {}
     total_len = 0
     for d in doc_list:
+        if type(d) != "dict" or type(d.get("text", "")) != "string":
+            continue
         meta, body = _strip_frontmatter(d["text"].replace("\r\n", "\n"))
         paras = body.split("\n\n")
         for p in paras:
@@ -194,7 +209,7 @@ def cairn_bm25_search(docs, query_text, k = 5):
             for t in tf.keys():
                 df[t] = df.get(t, 0) + 1
             total_len += len(toks)
-            chunks.append({"id": len(chunks), "file": d["file"], "text": p.strip(), "terms": tf, "n": len(toks), "meta": meta})
+            chunks.append({"id": len(chunks), "file": d.get("file", ""), "text": p.strip(), "terms": tf, "n": len(toks), "meta": meta})
 
     if not chunks:
         return []
@@ -274,11 +289,32 @@ def _rel_dir(file_path):
     idx = file_path.rfind("/")
     return file_path[:idx + 1] if idx >= 0 else ""
 
+def _resolve_rel_md(base_dir, dest):
+    if not dest or dest.startswith("/") or "\\" in dest:
+        return None
+    parts = (base_dir + dest).split("/")
+    stack = []
+    for seg in parts:
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if not stack:
+                return None
+            stack.pop()
+        else:
+            stack.append(seg)
+    return "/".join(stack) if stack else None
+
 def cairn_verify(files_dict):
     """Checks frontmatter and relative markdown/wiki links across an in-memory tree dict."""
+    if type(files_dict) != "dict":
+        return {"ok": False, "issues": [{"file": "", "kind": "invalid", "detail": "files_dict must be a dict"}]}
     issues = []
     for fname in sorted(files_dict.keys()):
         raw = files_dict[fname]
+        if type(raw) != "string":
+            issues.append({"file": str(fname), "kind": "invalid", "detail": "file contents must be a string"})
+            continue
         meta, _ = _strip_frontmatter(raw.replace("\r\n", "\n"))
         if raw.startswith("---\n") and not meta:
             issues.append({"file": fname, "kind": "frontmatter", "detail": "unclosed YAML frontmatter"})
@@ -296,8 +332,8 @@ def cairn_verify(files_dict):
             dest = masked[at + 2:close].strip().split("#")[0].split("?")[0]
             pos = close + 1
             if dest.endswith(".md") and not dest.startswith("http"):
-                resolved = base_dir + dest
-                if resolved not in files_dict and dest not in files_dict:
+                resolved = _resolve_rel_md(base_dir, dest)
+                if resolved == None or resolved not in files_dict:
                     issues.append({"file": fname, "kind": "broken-link", "detail": "missing target " + dest})
         # Check [[wikilinks]]
         wpos = 0
@@ -311,7 +347,8 @@ def cairn_verify(files_dict):
             target = masked[wat + 2:wclose].strip().split("|")[0].split("#")[0]
             wpos = wclose + 2
             cand = target if target.endswith(".md") else (target + ".md")
-            if cand not in files_dict and (base_dir + cand) not in files_dict:
+            resolved_w = _resolve_rel_md(base_dir, cand)
+            if cand not in files_dict and (resolved_w == None or resolved_w not in files_dict):
                 issues.append({"file": fname, "kind": "broken-wikilink", "detail": "missing wiki target " + target})
     return {"ok": len(issues) == 0, "issues": issues}
 
@@ -368,6 +405,8 @@ def cairn_self_talk(text):
 
 def test_cairn_tool():
     st = {"sessions": {}, "entries": {}, "log": []}
+    if valid_entry_id("s1\u0000bad") or valid_entry_id(".ssh") or valid_entry_id("CON.txt"):
+        fail("control char, hidden dotfile, or Windows reserved entry id must refuse")
     o1 = cairn_open(st, "s-1", "antigravity", "2026-12-06T10:00:00Z", "manual")
     if o1["outcome"] != "ok":
         fail("open failed")
@@ -376,6 +415,11 @@ def test_cairn_tool():
     o_con = cairn_open(st, "s-1", "antigravity", "2026-12-06T10:00:00Z", "immediate")
     if o_dup["changed"] or o_con["outcome"] != "conflict":
         fail("session re-open check failed")
+
+    if cairn_append(st, "s-fresh", "e1", "text", "antigravity", "2026-12-06T10:01:00Z", "bogus")["outcome"] != "refused":
+        fail("invalid publish policy on fresh session must refuse, never fallback to manual")
+    if cairn_append(st, "s-1", "e2", "   \n\t  ", "antigravity", "2026-12-06T10:01:00Z", "manual")["outcome"] != "refused":
+        fail("whitespace-only cairn entry must refuse")
 
     a1 = cairn_append(st, "s-1", "e1", "first memory note", "antigravity", "2026-12-06T10:01:00Z", "manual")
     if a1["outcome"] != "ok":
@@ -396,11 +440,13 @@ def test_cairn_tool():
     if len(hits) != 1 or hits[0]["file"] != "alpha.md":
         fail("BM25 ranking mismatch")
 
-    # Verify links with code masking
-    v_ok = cairn_verify({"README.md": "See [guide](guide.md).\n```\n[fake](missing.md)\n```\n", "guide.md": "hello"})
+    # Verify links with code masking and relative path normalization/traversal escape refusal
+    v_ok = cairn_verify({"README.md": "See [guide](guide.md).\n```\n[fake](missing.md)\n```\n", "sub/a.md": "Up [guide](../guide.md).", "guide.md": "hello"})
     v_bad = cairn_verify({"README.md": "See [broken](missing.md)."})
-    if not v_ok["ok"] or v_bad["ok"]:
-        fail("cairn verify failed link check")
+    v_esc = cairn_verify({"sub/a.md": "Escape [up](../../etc/passwd.md)."})
+    v_misplaced = cairn_verify({"sub/a.md": "Wrong dir [root](guide.md).", "guide.md": "hello"})
+    if not v_ok["ok"] or v_bad["ok"] or v_esc["ok"] or v_misplaced["ok"]:
+        fail("cairn verify failed link/traversal/relative-dir check")
 
     # self_talk checks
     st_bad = cairn_self_talk("I am always broken and unreliable. Nothing changes.")

@@ -7,7 +7,19 @@ MAX_NODES = 100000
 def _sexp_err(reason, offset = 0):
     return {"ok": False, "reason": "sexp: " + reason + " (byte " + str(offset) + ")"}
 
+def _is_ascii_digits(s):
+    if not s:
+        return False
+    for i in range(len(s)):
+        if s[i] < "0" or s[i] > "9":
+            return False
+    return True
+
 def _tokenize_sexp(text):
+    if type(text) != "string":
+        return {"ok": False, "reason": "sexp: input must be a string"}
+    if "\x00" in text:
+        return {"ok": False, "reason": "sexp: NUL byte is forbidden"}
     if len(text) > MAX_BYTES:
         return {"ok": False, "reason": "past max-bytes bound"}
     tokens = []
@@ -84,7 +96,7 @@ def _tokenize_sexp(text):
             if len(atom) < 2:
                 return _sexp_err("empty keyword", start)
             tokens.append({"kind": "kw", "val": atom[1:], "offset": start})
-        elif atom.isdigit() or (len(atom) > 1 and atom[0] == "-" and atom[1:].isdigit()):
+        elif _is_ascii_digits(atom) or (len(atom) > 1 and atom[0] == "-" and _is_ascii_digits(atom[1:])):
             tokens.append({"kind": "int", "val": int(atom), "offset": start})
         else:
             tokens.append({"kind": "sym", "val": atom, "offset": start})
@@ -159,6 +171,8 @@ def _check_task(node):
 
 def parse_roadmap(sexp_text, overlay_texts = []):
     """Parses roadmap.sexp and atomically applies evidence overlays."""
+    if type(sexp_text) != "string" or type(overlay_texts) != "list":
+        return {"ok": False, "reason": "roadmap inputs must be string and list"}
     parsed = parse_sexp_forms(sexp_text)
     if not parsed["ok"]:
         return parsed
@@ -205,18 +219,51 @@ def parse_roadmap(sexp_text, overlay_texts = []):
         elif ntyp == "roadmap":
             if "text" in nm:
                 return {"ok": False, "reason": "area '" + nid + "' carries :text; prose lives only in ROADMAP.md"}
+            rows_f = nm.get("rows")
+            cols_f = nm.get("columns")
+            cells_f = nm.get("cells")
+            if rows_f == None or rows_f["kind"] != "list" or cols_f == None or cols_f["kind"] != "list" or cells_f == None or cells_f["kind"] != "list":
+                return {"ok": False, "reason": "area '" + nid + "' requires :rows, :columns, and :cells lists"}
             rows = []
+            row_ids = {}
             cols = []
+            col_ids = {}
             cells = {}
-            for rf in nm["rows"]["list"]:
+            for rf in rows_f["list"]:
+                if rf["kind"] != "list" or len(rf["list"]) < 2 or rf["list"][0]["kind"] != "str" or rf["list"][1]["kind"] != "str":
+                    return {"ok": False, "reason": "area '" + nid + "' row entry must be (id title ...)"}
                 rl = rf["list"]
-                rows.append({"id": rl[0]["val"], "title": rl[1]["val"], "later": len(rl) >= 4 and rl[2]["val"] == "later"})
-            for cf in nm["columns"]["list"]:
+                rid = rl[0]["val"]
+                if not rid or rid in row_ids:
+                    return {"ok": False, "reason": "area '" + nid + "' has empty or duplicate row id '" + rid + "'"}
+                row_ids[rid] = True
+                later = len(rl) >= 4 and rl[2]["kind"] == "kw" and rl[2]["val"] == "later" and rl[3]["kind"] == "sym" and rl[3]["val"] == "t"
+                rows.append({"id": rid, "title": rl[1]["val"], "later": later})
+            for cf in cols_f["list"]:
+                if cf["kind"] != "list" or len(cf["list"]) < 2 or cf["list"][0]["kind"] != "str" or cf["list"][1]["kind"] != "str":
+                    return {"ok": False, "reason": "area '" + nid + "' column entry must be (id title)"}
                 cl = cf["list"]
-                cols.append({"id": cl[0]["val"], "title": cl[1]["val"]})
-            for xf in nm["cells"]["list"]:
+                cid = cl[0]["val"]
+                if not cid or cid in col_ids:
+                    return {"ok": False, "reason": "area '" + nid + "' has empty or duplicate column id '" + cid + "'"}
+                col_ids[cid] = True
+                cols.append({"id": cid, "title": cl[1]["val"]})
+            if not rows or not cols:
+                return {"ok": False, "reason": "area '" + nid + "' requires non-empty :rows and :columns"}
+            for xf in cells_f["list"]:
+                if xf["kind"] != "list" or len(xf["list"]) != 3 or xf["list"][0]["kind"] != "str" or xf["list"][1]["kind"] != "str" or xf["list"][2]["kind"] != "str":
+                    return {"ok": False, "reason": "area '" + nid + "' cell entry must be (row_id col_id node_id)"}
                 xl = xf["list"]
-                cells[xl[0]["val"] + "|" + xl[1]["val"]] = xl[2]["val"]
+                ck = xl[0]["val"] + "|" + xl[1]["val"]
+                if xl[0]["val"] not in row_ids or xl[1]["val"] not in col_ids:
+                    return {"ok": False, "reason": "area '" + nid + "' cell references unknown row/column"}
+                if ck in cells:
+                    return {"ok": False, "reason": "area '" + nid + "' has duplicate cell '" + ck + "'"}
+                cells[ck] = xl[2]["val"]
+            for rid in row_ids.keys():
+                for cid in col_ids.keys():
+                    if (rid + "|" + cid) not in cells:
+                        return {"ok": False, "reason": "area '" + nid + "' missing cell for " + rid + "|" + cid}
             nodes[nid] = {"id": nid, "type": "roadmap", "title": title, "rows": rows, "columns": cols, "cells": cells}
         else:
             return {"ok": False, "reason": "unknown node type :" + ntyp}
@@ -227,17 +274,27 @@ def parse_roadmap(sexp_text, overlay_texts = []):
     areas = _str_list(page_m.get("roadmaps"))
     if not areas:
         return {"ok": False, "reason": ":page requires non-empty :roadmaps"}
+    for aid in areas:
+        if aid not in nodes or nodes[aid]["type"] != "roadmap":
+            return {"ok": False, "reason": ":page references missing or non-roadmap area '" + aid + "'"}
 
-    # Check references and bounded cycle freedom iteratively.
+    # Check references and bounded O(V+E) cycle freedom iteratively.
+    if root_f["val"] not in nodes:
+        return {"ok": False, "reason": ":root '" + root_f["val"] + "' not found in :nodes"}
+    edge_count = 0
     for nid, nd in nodes.items():
         refs = nd.get("children", []) if nd["type"] == "work-set" else (list(nd["cells"].values()) if nd["type"] == "roadmap" else [])
+        edge_count += len(refs)
         for r in refs:
             if r not in nodes:
                 return {"ok": False, "reason": "dangling node reference '" + r + "' from '" + nid + "'"}
+    done = {}
     for start in nodes.keys():
+        if start in done:
+            continue
         visiting = {start: True}
         stack = [{"id": start, "idx": 0}]
-        for _ in range(len(nodes) * 8 + 16):
+        for _ in range(len(nodes) + edge_count + 16):
             if not stack:
                 break
             top = stack[-1]
@@ -246,16 +303,21 @@ def parse_roadmap(sexp_text, overlay_texts = []):
             if top["idx"] < len(kids):
                 nxt = kids[top["idx"]]
                 top["idx"] += 1
+                if nxt in done:
+                    continue
                 if visiting.get(nxt, False):
                     return {"ok": False, "reason": "cycle detected at '" + nxt + "'"}
                 visiting[nxt] = True
                 stack.append({"id": nxt, "idx": 0})
             else:
                 visiting.pop(top["id"])
+                done[top["id"]] = True
                 stack.pop()
 
     # Apply evidence overlays atomically.
     for ov_text in overlay_texts:
+        if type(ov_text) != "string":
+            return {"ok": False, "reason": "overlay text must be a string"}
         ov_p = parse_sexp_forms(ov_text)
         if not ov_p["ok"]:
             return ov_p
@@ -304,6 +366,9 @@ def _cell_done(nodes, node_id):
                 stack.append(c)
     return True
 
+def _safe_md_cell(s):
+    return s.replace("\r", " ").replace("\n", " ").replace("|", "/")
+
 def render_area_table(roadmap, area_id, source_link):
     nodes = roadmap["nodes"]
     area = nodes[area_id]
@@ -313,14 +378,14 @@ def render_area_table(roadmap, area_id, source_link):
     hdr = "| feature"
     sep = "|---"
     for c in cols:
-        hdr += " | " + c["title"]
+        hdr += " | " + _safe_md_cell(c["title"])
         sep += "|:---:"
     lines.append(hdr + " |")
     lines.append(sep + "|")
 
     green_counts = [0 for _ in cols]
     for r in rows:
-        label = r["title"] + (" (later)" if r.get("later", False) else "")
+        label = _safe_md_cell(r["title"]) + (" (later)" if r.get("later", False) else "")
         row_s = "| " + label
         for ci in range(len(cols)):
             cid = cols[ci]["id"]
@@ -354,6 +419,10 @@ def _find_exact_marker_line(text, marker):
 
 def render_markdown(roadmap, page_md, source_link):
     """Replaces ONLY bytes between <!-- nova-work:<area>:start/end --> markers, preserving all prose byte-for-byte."""
+    if type(roadmap) != "dict" or type(page_md) != "string" or type(source_link) != "string":
+        return {"ok": False, "reason": "invalid render_markdown arguments"}
+    if "\n" in source_link or "\r" in source_link or "<!-- nova-work:" in source_link:
+        return {"ok": False, "reason": "source_link contains newline or marker injection"}
     text = page_md
     for area_id in roadmap["areas"]:
         sm = "<!-- nova-work:" + area_id + ":start -->"
@@ -423,8 +492,17 @@ def test_roadmap_tool():
     if check_markdown(parsed["roadmap"], page, "docs/roadmap.sexp")["ok"]:
         fail("check_markdown must detect stale table")
 
-    # Refuse :done without :evidence and dispatch macro forms
+    # Refuse :done without :evidence, dispatch macro forms, missing cell/rows, missing area, diamond+cycle, Unicode digits
     bad_done = parse_roadmap("""(:schema 1 :root "t1" :page (:roadmaps ("a1")) :nodes ((:id "t1" :type :task :title "X" :state :done) (:id "a1" :type :roadmap :rows (("r" "R")) :columns (("c" "C")) :cells (("r" "c" "t1")))))""")
     bad_eval = parse_sexp_forms("'(eval me)")
-    if bad_done["ok"] or bad_eval["ok"]:
-        fail("must refuse evidentially empty :done task and quote dispatch")
+    bad_missing_cell = parse_roadmap("""(:schema 1 :root "a1" :page (:roadmaps ("a1")) :nodes ((:id "t1" :type :task :title "X" :state :todo) (:id "a1" :type :roadmap :rows (("r" "R")) :columns (("c" "C")) :cells ())))""")
+    bad_empty_rows = parse_roadmap("""(:schema 1 :root "a1" :page (:roadmaps ("a1")) :nodes ((:id "a1" :type :roadmap :rows () :columns (("c" "C")) :cells ())))""")
+    bad_missing_area = parse_roadmap("""(:schema 1 :root "t1" :page (:roadmaps ("missing")) :nodes ((:id "t1" :type :task :title "X" :state :todo)))""")
+    bad_unicode_int = parse_sexp_forms("(²)")
+    bad_cycle = parse_roadmap("""(:schema 1 :root "w1" :page (:roadmaps ("a1")) :nodes ((:id "w1" :type :work-set :children ("w2")) (:id "w2" :type :work-set :children ("w1")) (:id "a1" :type :roadmap :rows (("r" "R")) :columns (("c" "C")) :cells (("r" "c" "w1")))))""")
+    if bad_done["ok"] or bad_eval["ok"] or bad_missing_cell["ok"] or bad_empty_rows["ok"] or bad_missing_area["ok"] or bad_cycle["ok"]:
+        fail("must refuse malformed roadmap, missing cell/area, empty rows, and cycles")
+    if not bad_unicode_int["ok"] or bad_unicode_int["forms"][0]["list"][0]["kind"] != "sym":
+        fail("non-ASCII digit must parse as sym instead of crashing int()")
+    if render_markdown(parsed["roadmap"], out, "docs/roadmap.sexp\n<!-- nova-work:core:end -->")["ok"]:
+        fail("source_link marker injection must refuse")
