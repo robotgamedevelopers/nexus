@@ -1,6 +1,7 @@
 #include "jobs/jobs.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -298,17 +299,21 @@ std::string format_line(const EndedWorkLine& l) {
 
 }  // namespace
 
-Status EndedWorkTracker::start_session(const std::string& session_id) {
+Status EndedWorkTracker::start_session(const std::string& session_id, const std::string& owner) {
     if (session_id.empty()) return Status{Code::invalid, 0, "ended-work: empty session_id"};
     EndedSessionState& st = get_or_create(session_id);
-    if (st.live) return Status{};
+    const bool owner_changed = !owner.empty() && st.owner != owner;
+    if (owner_changed) st.owner = owner;
+    if (st.live && !owner_changed) return Status{};
     st.live = true;
     return persist(st);
 }
 
-Status EndedWorkTracker::note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines) {
+Status EndedWorkTracker::note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines,
+                                            const std::string& owner) {
     if (session_id.empty()) return Status{Code::invalid, 0, "ended-work: empty session_id"};
     EndedSessionState& st = get_or_create(session_id);
+    if (!owner.empty()) st.owner = owner;
     st.live = false;
     for (const EndedWorkLine& l : lines) push_capped(st.pending_lines, st.overflow_count, l);
     if (st.carried_notice_id != 0) {
@@ -438,6 +443,104 @@ Status EndedWorkTracker::confirm_notice(const std::string& session_id, std::uint
     Status s = persist(*st);
     if (!s.ok()) return s;
     return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "confirmed");
+}
+
+bool parse_ended_work_id(std::string_view id, std::uint64_t& out_notice_id) noexcept {
+    out_notice_id = 0;
+    constexpr std::string_view kPrefix = "ended-work-";
+    if (id.size() <= kPrefix.size() || id.compare(0, kPrefix.size(), kPrefix) != 0) return false;
+    const std::string_view num = id.substr(kPrefix.size());
+    if (num.empty() || num.size() > 20 || num[0] == '0') return false;
+    for (char ch : num) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    std::uint64_t parsed = 0;
+    const char* begin = num.data();
+    const char* end = begin + num.size();
+    auto r = std::from_chars(begin, end, parsed);
+    if (r.ec != std::errc{} || r.ptr != end || parsed == 0) return false;
+    out_notice_id = parsed;
+    return true;
+}
+
+Status EndedWorkTracker::release_notice(const std::string& session_id, std::uint64_t notice_id,
+                                        std::vector<std::string>& out_cleared_lines) {
+    out_cleared_lines.clear();
+    if (session_id.empty() || notice_id == 0) {
+        return Status{Code::invalid, 0, "ended-work release: invalid session_id or notice_id"};
+    }
+    EndedSessionState* st = find(session_id);
+    if (st == nullptr || st->active_notice_id != notice_id ||
+        (st->pending_lines.empty() && st->updates.empty())) {
+        return Status{Code::not_found, 0,
+                      "No notice ended-work-" + std::to_string(notice_id) +
+                          " waits for session " + session_id + "."};
+    }
+    std::vector<std::string> cleared;
+    for (const EndedWorkLine& l : st->pending_lines) cleared.push_back(format_line(l));
+    for (const EndedWorkLine& u : st->updates) cleared.push_back(format_line(u));
+    if (st->overflow_count > 0) {
+        cleared.push_back("(" + std::to_string(st->overflow_count) +
+                          " older ended-work lines omitted; see server audit log)");
+    }
+    EndedSessionState next = *st;
+    next.pending_lines.clear();
+    next.updates.clear();
+    next.overflow_count = 0;
+    next.carried_notice_id = 0;
+    next.active_notice_id = 0;
+    next.arrived = false;
+    next.repeated = false;
+    promote_later(next);
+    Status s = persist(next);
+    if (!s.ok()) return s;
+    *st = std::move(next);
+    out_cleared_lines = std::move(cleared);
+    return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "released");
+}
+
+Status EndedWorkTracker::release_notice_by_id(const std::string& session_id, std::string_view id,
+                                              std::vector<std::string>& out_cleared_lines) {
+    out_cleared_lines.clear();
+    std::uint64_t notice_id = 0;
+    if (!parse_ended_work_id(id, notice_id)) {
+        return Status{Code::invalid, 0, "ended-work release: invalid id " + std::string(id)};
+    }
+    return release_notice(session_id, notice_id, out_cleared_lines);
+}
+
+Status EndedWorkTracker::release_notice_for_owner(const std::string& owner, std::string_view id,
+                                                  std::vector<ReleasedEndedSession>& out_released,
+                                                  const std::string& preferred_session_id) {
+    out_released.clear();
+    std::uint64_t notice_id = 0;
+    if (!parse_ended_work_id(id, notice_id)) {
+        return Status{Code::invalid, 0, "ended-work release: invalid id " + std::string(id)};
+    }
+    std::vector<std::string> target_sessions;
+    for (const EndedSessionState& st : sessions_) {
+        const bool owner_match = !owner.empty() && st.owner == owner;
+        const bool legacy_session_match =
+            st.owner.empty() && !preferred_session_id.empty() && st.session_id == preferred_session_id;
+        if (!owner_match && !legacy_session_match) continue;
+        if (st.active_notice_id == notice_id && (!st.pending_lines.empty() || !st.updates.empty())) {
+            target_sessions.push_back(st.session_id);
+        }
+    }
+    if (target_sessions.empty()) {
+        const std::string who = !owner.empty() ? owner : preferred_session_id;
+        return Status{Code::not_found, 0,
+                      "No notice ended-work-" + std::to_string(notice_id) + " waits for " + who + "."};
+    }
+    for (const std::string& sid : target_sessions) {
+        std::vector<std::string> cleared;
+        Status s = release_notice(sid, notice_id, cleared);
+        if (!cleared.empty()) {
+            out_released.push_back(ReleasedEndedSession{sid, std::move(cleared)});
+        }
+        if (!s.ok()) return s;
+    }
+    return Status{};
 }
 
 bool EndedWorkTracker::inspect(const std::string& session_id, EndedSessionState& out) const {
@@ -664,7 +767,7 @@ void JobManager::record_end_line(const Entry& e, EndedOutcome outcome) {
     line.outcome = outcome;
     line.at_unix = e.record.ended_unix > 0 ? e.record.ended_unix : clock_.now_seconds();
     line.verified_at_unix = line.outcome == EndedOutcome::ended ? line.at_unix : 0;
-    (void)ended_work_->note_session_ended(e.record.session_id, {line});
+    (void)ended_work_->note_session_ended(e.record.session_id, {line}, e.record.principal);
 }
 
 Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
@@ -788,7 +891,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return ss;
     }
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
-        (void)ended_work_->start_session(spec.session_id);
+        (void)ended_work_->start_session(spec.session_id, spec.principal);
     }
     out = entry.record;
     entries_.push_back(std::move(entry));

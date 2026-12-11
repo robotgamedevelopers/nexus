@@ -203,6 +203,7 @@ struct EndedWorkLine {
 
 struct EndedSessionState {
     std::string session_id;
+    std::string owner;
     bool live = false;
     std::uint64_t next_notice_seq = 1;
     std::uint64_t active_notice_id = 0;
@@ -235,8 +236,9 @@ class EndedWorkTracker {
 public:
     explicit EndedWorkTracker(Clock& clock, AuditLog& audit, EndedWorkStore* store = nullptr);
     [[nodiscard]] Status load();
-    [[nodiscard]] Status start_session(const std::string& session_id);
-    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines);
+    [[nodiscard]] Status start_session(const std::string& session_id, const std::string& owner = {});
+    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines,
+                                            const std::string& owner = {});
     [[nodiscard]] Status restore_after_restart();
     // Preserves live = true for sessions reattached across an intentional Engine swap while marking only un-adopted live sessions driver_unknown.
     [[nodiscard]] Status adopt_across_swap(const std::set<std::string>& adopted_live_sessions);
@@ -246,6 +248,22 @@ public:
                         bool& out_has_notice);
     [[nodiscard]] Status mark_pipe_arrived(const std::string& session_id);
     [[nodiscard]] Status confirm_notice(const std::string& session_id, std::uint64_t notice_id);
+    // Releases an active ended-work-<n> notice as a confirmation does (R25 / v1.0.55 #1168, t-v2-own-release-ended-work):
+    // copies every cleared formatted line into `out_cleared_lines`, clears the active/carried notice, promotes any newer
+    // evidence seen while in flight (`later_updates`) to become the next notice, persists, and records an audit event.
+    [[nodiscard]] Status release_notice(const std::string& session_id, std::uint64_t notice_id,
+                                        std::vector<std::string>& out_cleared_lines);
+    struct ReleasedEndedSession {
+        std::string session_id;
+        std::vector<std::string> cleared_lines;
+    };
+    [[nodiscard]] Status release_notice_by_id(const std::string& session_id, std::string_view id,
+                                              std::vector<std::string>& out_cleared_lines);
+    // Releases `ended-work-<n>` across every session owned by `owner` (never falling back to `owner` as a session id).
+    // For legacy sessions without an owner set, matches `preferred_session_id` if non-empty.
+    [[nodiscard]] Status release_notice_for_owner(const std::string& owner, std::string_view id,
+                                                  std::vector<ReleasedEndedSession>& out_released,
+                                                  const std::string& preferred_session_id = {});
     bool inspect(const std::string& session_id, EndedSessionState& out) const;
     std::vector<EndedSessionState> all() const { return sessions_; }
 
@@ -526,13 +544,21 @@ private:
 // Parses `+<n>m`, `+<n>h`, or UTC RFC3339 `YYYY-MM-DDTHH:MM:SSZ`. Empty spec sets `out_unix = 0`.
 [[nodiscard]] Status parse_until_spec(const std::string& spec, std::int64_t now_unix, std::int64_t& out_unix);
 
+// Parses `ended-work-<n>` with `<n>` in [1..UINT64_MAX] and no leading zeros (R25 / t-v2-own-release-ended-work).
+bool parse_ended_work_id(std::string_view id, std::uint64_t& out_notice_id) noexcept;
+
 class OwnedLedger {
 public:
-    OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store = nullptr);
+    OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store = nullptr, EndedWorkTracker* ended_work = nullptr);
     Status load();
     [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                    const std::string& how_to_stop, OwnedEntry& out);
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
+    // Releases either a declared `own-<n>` entry or an `ended-work-<n>` notice (t-v2-own-release-ended-work).
+    // For `ended-work-<n>`, clears across every session of `owner` via the bound EndedWorkTracker and returns
+    // every cleared line prefixed with the conversation it cleared.
+    [[nodiscard]] Status release_or_ended_work(const std::string& owner, const std::string& session_id,
+                                               const std::string& id, std::vector<std::string>& out_cleared_lines);
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
@@ -545,6 +571,7 @@ private:
     AuditLog& audit_;
     MemoryOwnedStore fallback_store_;
     OwnedStore* store_;
+    EndedWorkTracker* ended_work_ = nullptr;
     std::uint64_t next_id_ = 1;
     std::vector<OwnedEntry> entries_;
 };

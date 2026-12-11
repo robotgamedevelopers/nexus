@@ -882,7 +882,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (Status js = job_mgr_->adopt_swap(); !js.ok()) return js;
     timer_wheel_ = std::make_unique<jobs::TimerWheel>(*jobs_clock_, *jobs_audit_, jobs_timer_store_.get());
     if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
-    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
+    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get(), ended_work_.get());
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;

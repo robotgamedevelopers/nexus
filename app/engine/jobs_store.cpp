@@ -166,6 +166,7 @@ Status A2EndedWorkStore::load_all(std::vector<jobs::EndedSessionState>& out) {
         if (!parse_record_obj(rec, o)) continue;
         jobs::EndedSessionState st;
         st.session_id = get_str(o, "session_id", rec.key);
+        st.owner = get_str(o, "owner", "");
         st.live = get_bool(o, "live");
         st.next_notice_seq = get_u64(o, "next_notice_seq", 1);
         st.active_notice_id = get_u64(o, "active_notice_id", 0);
@@ -184,6 +185,7 @@ Status A2EndedWorkStore::load_all(std::vector<jobs::EndedSessionState>& out) {
 Status A2EndedWorkStore::upsert(const jobs::EndedSessionState& st) {
     jl::JsonObject o;
     o["session_id"] = jl::JsonValue(st.session_id);
+    o["owner"] = jl::JsonValue(st.owner);
     o["live"] = jl::JsonValue(st.live);
     o["next_notice_seq"] = jl::JsonValue(static_cast<std::int64_t>(st.next_notice_seq));
     o["active_notice_id"] = jl::JsonValue(static_cast<std::int64_t>(st.active_notice_id));

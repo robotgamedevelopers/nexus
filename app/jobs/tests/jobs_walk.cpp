@@ -72,7 +72,7 @@ public:
         for (std::uint64_t k = 0; k < n; ++k) {
             EndedSessionState st;
             std::uint64_t ov = 0, np = 0, nu = 0, nl = 0;
-            if (!get_str(in, st.session_id) || !get_bool(in, st.live) || !get_u64(in, st.next_notice_seq) ||
+            if (!get_str(in, st.session_id) || !get_str(in, st.owner) || !get_bool(in, st.live) || !get_u64(in, st.next_notice_seq) ||
                 !get_u64(in, st.active_notice_id) || !get_u64(in, st.carried_notice_id) ||
                 !get_bool(in, st.arrived) || !get_bool(in, st.repeated) || !get_u64(in, ov)) break;
             st.overflow_count = static_cast<std::size_t>(ov);
@@ -101,7 +101,7 @@ public:
         if (!out) return Status{Code::os, 0, "disk ended write"};
         put_u64(out, static_cast<std::uint64_t>(all.size()));
         for (const auto& st : all) {
-            put_str(out, st.session_id); put_bool(out, st.live); put_u64(out, st.next_notice_seq);
+            put_str(out, st.session_id); put_str(out, st.owner); put_bool(out, st.live); put_u64(out, st.next_notice_seq);
             put_u64(out, st.active_notice_id); put_u64(out, st.carried_notice_id);
             put_bool(out, st.arrived); put_bool(out, st.repeated); put_u64(out, static_cast<std::uint64_t>(st.overflow_count));
             put_u64(out, static_cast<std::uint64_t>(st.pending_lines.size()));
@@ -351,7 +351,7 @@ struct WalkDiskSet {
         reserve_store = std::make_unique<DiskReserveStore>((dir / "reserve.bin").string());
         ended = std::make_unique<EndedWorkTracker>(clock, *audit, ended_store.get());
         timers = std::make_unique<TimerWheel>(clock, *audit, timer_store.get());
-        ledger = std::make_unique<OwnedLedger>(clock, *audit, owned_store.get());
+        ledger = std::make_unique<OwnedLedger>(clock, *audit, owned_store.get(), ended.get());
         reserve = std::make_unique<ReservePool>(clock, *audit, reserve_store.get(), &caps);
         jobs = std::make_unique<JobManager>(held, clock, *audit, job_store.get(), &caps, wall, nullptr);
     }
@@ -630,7 +630,7 @@ int main(int argc, char** argv) {
             line.pid = jr.pid;
             line.outcome = EndedOutcome::ended;
             line.at_unix = env.clock.now_seconds();
-            if (!ds.ended->note_session_ended("s1", {line}).ok()) return 1;
+            if (!ds.ended->note_session_ended("s1", {line}, "walk-owner").ok()) return 1;
             env.job_state = "ended";
             env.carried = false;
             env.arrived = false;
@@ -642,15 +642,33 @@ int main(int argc, char** argv) {
             EndedSessionState est;
             const bool has = ds.ended->inspect("s1", est) && !est.pending_lines.empty();
             if (has && !env.carried) {
-                std::string blk;
-                bool ok = false;
-                if (!ds.ended->write_notice("s1", env.cur_notice_id, blk, ok).ok() || !ok) return 1;
-                env.carried = true;
-                emit_clean("notice_write");
+                if (est.active_notice_id != 0 && rnd.below(2) == 0) {
+                    std::vector<std::string> cleared;
+                    const std::string eid = "ended-work-" + std::to_string(est.active_notice_id);
+                    if (!ds.ledger->release_or_ended_work("walk-owner", "other-tab", eid, cleared).ok() || cleared.empty()) return 1;
+                    env.carried = false;
+                    env.arrived = false;
+                    emit_clean("notice_rel");
+                } else {
+                    std::string blk;
+                    bool ok = false;
+                    if (!ds.ended->write_notice("s1", env.cur_notice_id, blk, ok).ok() || !ok) return 1;
+                    env.carried = true;
+                    emit_clean("notice_write");
+                }
             } else if (env.carried && !env.arrived) {
-                if (!ds.ended->mark_pipe_arrived("s1").ok()) return 1;
-                env.arrived = true;
-                emit_clean("notice_pipe");
+                if (est.active_notice_id != 0 && rnd.below(2) == 0) {
+                    std::vector<std::string> cleared;
+                    const std::string eid = "ended-work-" + std::to_string(est.active_notice_id);
+                    if (!ds.ledger->release_or_ended_work("walk-owner", "other-tab", eid, cleared).ok() || cleared.empty()) return 1;
+                    env.carried = false;
+                    env.arrived = false;
+                    emit_clean("notice_rel");
+                } else {
+                    if (!ds.ended->mark_pipe_arrived("s1").ok()) return 1;
+                    env.arrived = true;
+                    emit_clean("notice_pipe");
+                }
             } else if (env.arrived) {
                 if (!ds.ended->confirm_notice("s1", env.cur_notice_id).ok()) return 1;
                 env.carried = false;
