@@ -3,7 +3,7 @@
 (* nexus engine, layer A6: jobs, timers, reserve slots, ledger & audit log *)
 (* (app/jobs/jobs.h, docs/design/nexus-2-layers.md A6).                    *)
 (*                                                                         *)
-(* Mode "ok" is the implementation. Nine reversed witnesses:               *)
+(* Mode "ok" is the implementation. Ten reversed witnesses:               *)
 (*   "overcapacity"   Reserve admits slots above capacity or beside excl   *)
 (*   "stacktimer"     Duplicate-key timer stacks instead of replacing      *)
 (*   "dropendedwork"  Server crash/restart drops unconfirmed ended-work    *)
@@ -17,6 +17,11 @@
 (*   "drainfirst3"    Drain reads lent indices 1..2 by position (the       *)
 (*                    drain_end = 3 cap): a plan lent before stdout is     *)
 (*                    eaten, and an output after it is never drained       *)
+(*   "unauditedaction" A guarded action (a spawn, a timer post or fire, a  *)
+(*                    declaration, an ended-work notice or confirmation)   *)
+(*                    happens while the audit log cannot be written        *)
+(*                    (app/jobs/audit_gate.h: before this, the result of   *)
+(*                    audit_.record was discarded or told after the act)   *)
 (*                                                                         *)
 (* Channel layout: a walled job lends stdin, stdout, stderr and the wall   *)
 (* plan (the memfd nexus-wall-exec reads with --plan-fd, one open file     *)
@@ -29,7 +34,7 @@ EXTENDS Integers, FiniteSets, Sequences
 CONSTANTS Owners, Capacity, Timers, Keys, Mode, MaxRestarts, MaxNow, MaxJobs
 
 ASSUME Mode \in {"ok", "overcapacity", "stacktimer", "dropendedwork", "autostart", "symlinkescape", "unwalledjob",
-                 "loseonrestart", "drainplan", "drainfirst3"}
+                 "loseonrestart", "drainplan", "drainfirst3", "unauditedaction"}
 ASSUME Capacity >= 2 /\ MaxNow >= 1 /\ MaxJobs >= 1
 
 VARIABLES
@@ -60,14 +65,17 @@ VARIABLES
     faultTimerBurst,
     jobChans,         \* the lent channel names, in lend order (<<>> before a spawn)
     planLeft,         \* the wall plan's bytes are still unread in the description the child shares
-    faultPlanDrained  \* the engine read the wall plan (the child then finds EOF: exit 126)
+    faultPlanDrained, \* the engine read the wall plan (the child then finds EOF: exit 126)
+    auditUp,          \* the audit sink can write a record (a full disk or a broken file makes it FALSE)
+    faultUnaudited    \* a guarded action happened with no audit record
 
 chanVars == <<jobChans, planLeft, faultPlanDrained>>
+auditVars == <<auditUp, faultUnaudited>>
 
 vars == <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
           timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
           faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
-          faultLedgerDropped, faultTimerBurst, jobChans, planLeft, faultPlanDrained>>
+          faultLedgerDropped, faultTimerBurst, jobChans, planLeft, faultPlanDrained, auditUp, faultUnaudited>>
 
 \* The layouts a walled job may lend: the plan after the three standard channels (Linux today), after a further
 \* channel, or before stdout (a wall that appends in another order). An unwalled job lends no plan.
@@ -121,6 +129,34 @@ Init ==
     /\ jobChans = <<>>
     /\ planLeft = FALSE
     /\ faultPlanDrained = FALSE
+    /\ auditUp = TRUE
+    /\ faultUnaudited = FALSE
+
+\* A guarded action fails closed (app/jobs/audit_gate.h): it happens only when its record is written. A stop (job
+\* exit, timer cancel, release) and a refusal are never held back by the log, so they are not guarded.
+Audited ==
+    /\ (auditUp \/ Mode = "unauditedaction")
+    /\ faultUnaudited' = (faultUnaudited \/ ~auditUp)
+    /\ UNCHANGED auditUp
+
+\* The audit sink stops writing (a full disk, a removed file) and comes back.
+AuditFails ==
+    /\ auditUp /\ auditUp' = FALSE
+    /\ UNCHANGED faultUnaudited
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
+                   faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
+                   faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED chanVars
+
+AuditRecovers ==
+    /\ ~auditUp /\ auditUp' = TRUE
+    /\ UNCHANGED faultUnaudited
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
+                   faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
+                   faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED chanVars
 
 ----------------------------------------------------------------------------
 \* Walled held-process jobs & EndedWork durable notices
@@ -140,6 +176,7 @@ SpawnJob(walled) ==
     /\ UNCHANGED <<up, restarts, now, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+    /\ Audited
 
 BeginSpawn(walled) ==
     /\ up /\ jobState = "none" /\ jobsStarted < MaxJobs
@@ -156,6 +193,7 @@ BeginSpawn(walled) ==
     /\ UNCHANGED <<up, restarts, now, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+    /\ Audited
 
 FinishSpawn ==
     /\ up /\ jobState = "starting"
@@ -164,6 +202,7 @@ FinishSpawn ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 JobExit ==
     /\ up /\ jobState = "running"
@@ -176,6 +215,7 @@ JobExit ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 RetireJob ==
     /\ up /\ jobState = "ended"
@@ -185,6 +225,7 @@ RetireJob ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 AutoRestartEnded ==
     /\ Mode = "autostart" /\ up /\ jobState = "ended"
@@ -195,6 +236,7 @@ AutoRestartEnded ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 NoticeWrite ==
     /\ up /\ endedOwed > 0 /\ ~endedCarried
@@ -203,6 +245,7 @@ NoticeWrite ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ Audited
 
 NoticePipe ==
     /\ up /\ endedCarried /\ ~endedArrived
@@ -211,6 +254,7 @@ NoticePipe ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 NoticeConfirm ==
     /\ up /\ endedArrived
@@ -221,6 +265,7 @@ NoticeConfirm ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ Audited
 
 ----------------------------------------------------------------------------
 \* Engine restart/swap
@@ -242,6 +287,7 @@ EngineStopCrash ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 EngineStart ==
     /\ ~up
@@ -251,6 +297,7 @@ EngineStart ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ----------------------------------------------------------------------------
 \* Repeating/keyed timers
@@ -265,6 +312,7 @@ PostTimer(t, k) ==
                    timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ Audited
 
 DeliverTimer(t) ==
     /\ up /\ timerDue[t] # 0 /\ timerDue[t] <= now
@@ -276,6 +324,7 @@ DeliverTimer(t) ==
                    timerKey, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped>>
     /\ UNCHANGED chanVars
+    /\ Audited
 
 CancelTimer(t) ==
     /\ up /\ timerDue[t] # 0
@@ -285,6 +334,7 @@ CancelTimer(t) ==
                    timerKey, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ----------------------------------------------------------------------------
 \* Reserve pool
@@ -299,6 +349,7 @@ ReserveAcquire(o, n) ==
                    timerKey, timerDue, timerLastAt, resExcl, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ReserveAcquireExcl(o) ==
     /\ up /\ resHeld[o] = 0
@@ -311,6 +362,7 @@ ReserveAcquireExcl(o) ==
                    timerKey, timerDue, timerLastAt, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ReserveRelease(o) ==
     /\ up /\ resHeld[o] > 0
@@ -322,6 +374,7 @@ ReserveRelease(o) ==
                    timerKey, timerDue, timerLastAt, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ----------------------------------------------------------------------------
 \* Owned ledger & time tick
@@ -334,6 +387,7 @@ OwnDeclare ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ Audited
 
 OwnRelease ==
     /\ up /\ ownActive
@@ -343,6 +397,7 @@ OwnRelease ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 Tick ==
     /\ now < MaxNow /\ now' = now + 1
@@ -350,6 +405,7 @@ Tick ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ----------------------------------------------------------------------------
 \* Safe housekeeping
@@ -366,6 +422,7 @@ HousekeepStep(isSymlink) ==
                        timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                        faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
+    /\ UNCHANGED auditVars
 
 ----------------------------------------------------------------------------
 \* Draining a job's lent channels, and the walled child reading its plan
@@ -382,6 +439,7 @@ EngineDrain(i) ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
                    faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED auditVars
 
 HelperReadsPlan ==
     /\ jobState = "running" /\ HasPlan(jobChans) /\ planLeft
@@ -391,6 +449,7 @@ HelperReadsPlan ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
                    faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED auditVars
 
 Next ==
     \/ BeginSpawn(TRUE) \/ BeginSpawn(FALSE) \/ FinishSpawn \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
@@ -402,6 +461,7 @@ Next ==
     \/ OwnDeclare \/ OwnRelease \/ Tick \/ HousekeepStep(TRUE)
     \/ \E i \in 1..5 : EngineDrain(i)
     \/ HelperReadsPlan
+    \/ AuditFails \/ AuditRecovers
 
 Spec == Init /\ [][Next]_vars
 
@@ -419,6 +479,7 @@ TypeOK ==
     /\ auditKinds \subseteq {"job", "timer", "reserve", "own", "hk", "restart"}
     /\ jobChans \in WalledLayouts \cup {UnwalledLayout, <<>>}
     /\ planLeft \in BOOLEAN /\ faultPlanDrained \in BOOLEAN
+    /\ auditUp \in BOOLEAN /\ faultUnaudited \in BOOLEAN
 
 ReserveWithinCapacity == SumOver(resHeld, Owners) <= Capacity
 ReserveExclusiveAlone == \A o \in Owners : resExcl[o] => \A p \in Owners \ {o} : resHeld[p] = 0
@@ -439,4 +500,6 @@ CommittedJobSurvivesRestart == (jobCommitted /\ up) => jobState # "none"
 PlanNeverDrained == ~faultPlanDrained
 \* Every stdout and stderr the job lends is drained, wherever it sits in the layout.
 OutputsAllDrained == \A i \in 1..Len(jobChans) : jobChans[i] \in Outputs => i \in DrainIdx(jobChans)
+\* An action that must be audited never happens without its record: it waits for the log, or is undone.
+GuardedActionsAudited == ~faultUnaudited
 =============================================================================
