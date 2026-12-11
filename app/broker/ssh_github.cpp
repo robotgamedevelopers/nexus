@@ -1387,8 +1387,11 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_fleet") {
         bin_name = "nova-fleet";
-        if (!action.empty()) split_ws_words(action, cli_argv);
-        else if (extra_args.empty()) cli_argv = {"help"};
+        if (action_tokens.empty()) {
+            return make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                                "nexus_fleet requires a non-empty action");
+        }
+        cli_argv = action_tokens;
         auto to_ascii_lower = [](std::string_view sv) {
             std::string out;
             out.reserve(sv.size());
@@ -1406,12 +1409,14 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
             if (!tok.empty() && tok[0] != '-') fleet_pos.push_back(to_ascii_lower(tok));
         }
         const std::string lower_verb = fleet_pos.empty() ? std::string("help") : fleet_pos[0];
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
+        if (lower_verb != "rented") {
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+        }
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         // Fail-closed READ allowlist: every play name (up, health, runner-packages, commit-guard, APPLY, etc.)
         // and every unknown verb counts as a write (admin-only, refused for non-admins & children; no grant widens).
-        // `rented` is read-only only with no mutating subcommand.
+        // `rented` is read-only only with no mutating subcommand; `nova-fleet rented` accepts only `--json` (no `--as`).
         bool is_read = (lower_verb == "help" || lower_verb == "version" || lower_verb == "plays" ||
                         lower_verb == "show" || lower_verb == "check" || lower_verb == "status" ||
                         lower_verb == "list");
