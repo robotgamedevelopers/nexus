@@ -80,6 +80,8 @@ struct BrokerDirectory {
     std::map<std::string, MailAccountEntry> mail_accounts;
     std::map<std::string, DiscordAccountEntry> discord_accounts;
     std::map<std::string, std::string> raw_secrets_for_tests;
+    // Optional deterministic UTC ISO-8601 timestamp for nexus_bsky records in unit tests (empty = real UTC clock).
+    std::string bsky_now_iso_for_tests;
 };
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
