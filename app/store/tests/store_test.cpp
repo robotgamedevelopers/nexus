@@ -10,6 +10,8 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -1211,6 +1213,137 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+
+void test_compact_rename_failure_cleans_log_new() {
+    class FailLogRenameFs : public Fs {
+    public:
+        explicit FailLogRenameFs(Fs& inner) : inner_(inner) {}
+        Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
+        Status list(const std::string& d, std::vector<std::string>& n) override { return inner_.list(d, n); }
+        Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
+        Status write_new(const std::string& p, ByteSpan d) override { return inner_.write_new(p, d); }
+        Status rename(const std::string& from, const std::string& to) override {
+            if (fail_log_rename && from.size() >= 7 && from.compare(from.size() - 7, 7, "log.new") == 0) {
+                return Status::failed("injected rename(log.new -> log) failure");
+            }
+            return inner_.rename(from, to);
+        }
+        Status remove(const std::string& p) override { return inner_.remove(p); }
+        Status sync_dir(const std::string& d) override { return inner_.sync_dir(d); }
+        Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* sz) override {
+            return inner_.open_append(p, o, sz);
+        }
+        Status truncate_and_sync(const std::string& p, std::uint64_t b) override {
+            return inner_.truncate_and_sync(p, b);
+        }
+        Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override {
+            return inner_.lock(d, m, o);
+        }
+        Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override {
+            return inner_.adopt_lock(d, fd, o);
+        }
+        bool fail_log_rename = false;
+
+    private:
+        Fs& inner_;
+    };
+
+    MemFs mem;
+    FailLogRenameFs fs(mem);
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(fs, "/compact_rename_fail", OpenOptions{}, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "a", bytes_of("v1")); }).is_ok());
+    fs.fail_log_rename = true;
+    Status cs = s->compact();
+    CHECK(!cs.is_ok());
+    CHECK(s->failed());
+
+    // Orphan log.new must have been cleaned up on failed rename.
+    std::vector<std::string> names;
+    CHECK(mem.list("/compact_rename_fail", names).is_ok());
+    for (const auto& name : names) {
+        CHECK(name != "log.new");
+    }
+    CHECK(s->close().is_ok());
+    std::printf("  PASS test_compact_rename_failure_cleans_log_new\n");
+}
+
+#if !defined(_WIN32)
+void test_posix_fifo_symlink_and_adopt_lock_hardening() {
+    namespace fs_std = std::filesystem;
+    const fs_std::path base = fs_std::temp_directory_path() / "nexus_store_posix_hardening_test";
+    std::error_code ec;
+    fs_std::remove_all(base, ec);
+    auto fs = make_os_fs();
+
+    // 1. make_dir creates new store dir and syncs parent cleanly.
+    const fs_std::path d1 = base / "fifo_cases";
+    fs_std::create_directories(base, ec);
+    CHECK(fs->make_dir(d1.string()).is_ok());
+
+    // 2. FIFO at log -> open_append refuses immediately without hanging.
+    const fs_std::path fifo_log = d1 / "log";
+    CHECK(::mkfifo(fifo_log.c_str(), 0600) == 0);
+    std::unique_ptr<AppendFile> af;
+    CHECK(!fs->open_append(fifo_log.string(), af, nullptr).is_ok());
+    CHECK(af == nullptr);
+
+    // 3. FIFO at snapshot.tmp -> write_new refuses immediately without hanging.
+    const fs_std::path fifo_snap = d1 / "snapshot.tmp";
+    CHECK(::mkfifo(fifo_snap.c_str(), 0600) == 0);
+    CHECK(!fs->write_new(fifo_snap.string(), bytes_of("data")).is_ok());
+
+    // 4. FIFO at store.gate -> Store::open (both read-only and read-write) refuses immediately without hanging.
+    const fs_std::path d_gate_fifo = base / "gate_fifo";
+    CHECK(fs->make_dir(d_gate_fifo.string()).is_ok());
+    CHECK(::mkfifo((d_gate_fifo / kGateName).c_str(), 0600) == 0);
+    {
+        std::unique_ptr<Store> s;
+        OpenOptions ro;
+        ro.read_only = true;
+        ro.create_if_missing = false;
+        CHECK(!Store::open(*fs, d_gate_fifo.string(), ro, s).is_ok());
+        OpenOptions rw;
+        rw.create_if_missing = false;
+        CHECK(!Store::open(*fs, d_gate_fifo.string(), rw, s).is_ok());
+    }
+
+    // 5. Symlink at store.gate, log, snapshot.tmp -> refused loudly via O_NOFOLLOW.
+    const fs_std::path d_sym = base / "sym_cases";
+    CHECK(fs->make_dir(d_sym.string()).is_ok());
+    const fs_std::path target = base / "outside_target";
+    CHECK(fs->write_new(target.string(), bytes_of("outside")).is_ok());
+    CHECK(::symlink(target.c_str(), (d_sym / kGateName).c_str()) == 0);
+    {
+        std::unique_ptr<Store> s;
+        OpenOptions rw;
+        rw.create_if_missing = false;
+        CHECK(!Store::open(*fs, d_sym.string(), rw, s).is_ok());
+    }
+    CHECK(::symlink(target.c_str(), (d_sym / "log").c_str()) == 0);
+    CHECK(!fs->open_append((d_sym / "log").string(), af, nullptr).is_ok());
+    CHECK(::symlink(target.c_str(), (d_sym / "snapshot.tmp").c_str()) == 0);
+    CHECK(!fs->write_new((d_sym / "snapshot.tmp").string(), bytes_of("x")).is_ok());
+
+    // 6. adopt_lock refuses forced unlockable filesystem (NFS).
+    const fs_std::path d_adopt = base / "adopt_nfs";
+    CHECK(fs->make_dir(d_adopt.string()).is_ok());
+    const int dfd = ::open(d_adopt.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(dfd >= 0);
+    PosixFsOptions nfs_opts;
+    nfs_opts.test_fs_type = "nfs";
+    auto nfs_fs = make_os_fs(nfs_opts);
+    std::unique_ptr<FileLock> adopted;
+    Status as = nfs_fs->adopt_lock(d_adopt.string(), dfd, adopted);
+    CHECK(!as.is_ok());
+    CHECK(adopted == nullptr);
+    ::close(dfd);
+
+    fs_std::remove_all(base, ec);
+    std::printf("  PASS test_posix_fifo_symlink_and_adopt_lock_hardening\n");
+}
+#endif
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1238,11 +1371,15 @@ int main(int argc, char** argv) {
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
+        test_compact_rename_failure_cleans_log_new();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");
         test_os_real_flock_and_persistence();
         test_concurrent_threads_single_store();
+#if !defined(_WIN32)
+        test_posix_fifo_symlink_and_adopt_lock_hardening();
+#endif
     }
 
     CHECK(g_checks.load() > 0);

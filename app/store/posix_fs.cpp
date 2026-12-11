@@ -104,6 +104,9 @@ Status write_all(int fd, ByteSpan data, const std::string& path) {
         if (w < 0) {
             return os_error("write", path);
         }
+        if (w == 0) {
+            return Status::failed("write " + path + ": zero-byte short write");
+        }
         done += static_cast<std::size_t>(w);
     }
     return Status::ok();
@@ -275,8 +278,18 @@ public:
     }
 
     Status make_dir(const std::string& dir) override {
-        if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        if (::mkdir(dir.c_str(), 0700) != 0) {
+            if (errno == EEXIST) {
+                return Status::ok();
+            }
             return os_error("mkdir", dir);
+        }
+        const std::string parent = dir_of(dir);
+        if (!parent.empty()) {
+            Status ps = sync_dir(parent);
+            if (!ps.is_ok()) {
+                return ps;
+            }
         }
         return Status::ok();
     }
@@ -300,7 +313,17 @@ public:
             return os_error("fdopendir", dir);
         }
         dirfd.release();
-        while (struct dirent* e = ::readdir(d)) {
+        for (;;) {
+            errno = 0;
+            struct dirent* e = ::readdir(d);
+            if (e == nullptr) {
+                if (errno != 0) {
+                    const Status err = os_error("readdir", dir);
+                    ::closedir(d);
+                    return err;
+                }
+                break;
+            }
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) {
                 continue;
             }
@@ -349,9 +372,16 @@ public:
 
     Status write_new(const std::string& path, ByteSpan data) override {
         Fd opened;
-        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
+        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600, opened);
         if (!s.is_ok()) {
             return s;
+        }
+        struct stat st{};
+        if (::fstat(opened.get(), &st) != 0) {
+            return os_error("fstat", path);
+        }
+        if (!S_ISREG(st.st_mode)) {
+            return Status::failed(path + " is not a regular file");
         }
         Status w = write_all(opened.get(), data, path);
         if (!w.is_ok()) {
@@ -406,7 +436,7 @@ public:
                        std::uint64_t* size_out) override {
         out.reset();
         Fd opened;
-        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
+        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600, opened);
         if (!s.is_ok()) {
             return s;
         }
@@ -450,17 +480,26 @@ public:
         const std::uint64_t start = options_.now_ms();
         Fd gate;
         if (!options_.test_no_gate) {
-            int gfd = ::openat(fd.get(), kGateName, (exclusive ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC);
+            int gfd = ::openat(fd.get(), kGateName, (exclusive ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
             for (int tries = 0; exclusive && gfd < 0 && errno == ENOENT && tries < 64; ++tries) {
-                gfd = ::openat(fd.get(), kGateName, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                gfd = ::openat(fd.get(), kGateName, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
                 if (gfd < 0 && errno == EEXIST) {
-                    gfd = ::openat(fd.get(), kGateName, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+                    gfd = ::openat(fd.get(), kGateName, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
                 }
             }
             if (gfd < 0 && (exclusive || errno != ENOENT)) {
                 return os_error("openat(gate)", dir);
             }
-            gate.reset(gfd);
+            if (gfd >= 0) {
+                gate.reset(gfd);
+                struct stat gst{};
+                if (::fstat(gate.get(), &gst) != 0) {
+                    return os_error("fstat(gate)", dir + "/" + kGateName);
+                }
+                if (!S_ISREG(gst.st_mode)) {
+                    return Status::failed(dir + "/" + kGateName + " is not a regular file");
+                }
+            }
         }
         if (gate.get() >= 0 && !exclusive) {
             while (::flock(gate.get(), LOCK_SH | LOCK_NB) != 0) {
@@ -530,8 +569,16 @@ public:
         if (::stat(dir.c_str(), &named) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
             return Status::failed("handed lock descriptor does not match " + dir);
         }
-        if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
-            return Status::busy("store " + dir + " is held by another process");
+        const std::string bad_fs = unlockable_filesystem(descriptor, options_.test_fs_type);
+        if (!bad_fs.empty()) {
+            return Status::failed(dir + " is on " + bad_fs + "; keep nexus store on a local disk");
+        }
+        while (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+            if (errno == EINTR) continue;
+            if (errno == EWOULDBLOCK) {
+                return Status::busy("store " + dir + " is held by another process");
+            }
+            return os_error("flock", dir);
         }
         Status kept = verify_lock_enforced(descriptor, dir, options_.test_locks_ignored);
         if (!kept.is_ok()) {
