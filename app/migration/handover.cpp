@@ -1369,6 +1369,13 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     };
 
     if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
+    if (!health_probe) {
+        rep.status = Status::Refused(
+            "live cutover requires a non-empty health_probe (t-v2-cutover-n1)",
+            "supply a health_probe callback that verifies v2 booted and served a real check");
+        fill_rep();
+        return rep;
+    }
     v1_bootable_ = opts.v1_bootable_on_rollback;
     Status qst = acquire_quiesce_locks(opts.v1);
     if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
@@ -1541,7 +1548,10 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     } else if (Status eq_st = verify_v2_stores_equivalence(world, opts); !eq_st.ok()) {
         healthy = false;
         health_err = "v2 store-equivalence probe failed: " + eq_st.message;
-    } else if (health_probe) {
+    } else if (!health_probe) {
+        healthy = false;
+        health_err = "missing required L7 health_probe (t-v2-cutover-n1)";
+    } else {
         healthy = health_probe(opts.v2_root_dir, health_err);
     }
 
