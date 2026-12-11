@@ -1291,6 +1291,65 @@ void test_claude_steer_emits_stream_json() {
 }
 
 #if !defined(_WIN32)
+void test_posix_spawn_closes_unpreserved_fds() {
+    // A driver child gets stdin, stdout, stderr and the fds the caller names in preserve_fds, nothing else. The
+    // engine is multi-threaded and some of its descriptors are open without close-on-exec for a moment (a pipe()
+    // or socketpair() before its fcntl on macOS, a std::ofstream, another spawn's pipes): a driver forked in that
+    // moment must not keep one, since a walled driver can read an inherited fd whatever its wall says (on macOS
+    // sandbox-exec closes nothing). Simulated here by a non-close-on-exec fd 9 holding a synthetic secret.
+    TempDir tmp("fdinherit");
+    const fs::path secret_file = tmp.path / "secret.txt";
+    {
+        std::ofstream out(secret_file, std::ios::binary);
+        out << "SYNTH-SECRET-FD-1c9e4a77\n";
+    }
+    const fs::path kept_file = tmp.path / "kept.txt";
+    {
+        std::ofstream out(kept_file, std::ios::binary);
+        out << "KEPT-FD-OK\n";
+    }
+    const int raw_secret = ::open(secret_file.c_str(), O_RDONLY);  // deliberately no O_CLOEXEC
+    const int raw_kept = ::open(kept_file.c_str(), O_RDONLY | O_CLOEXEC);
+    CHECK(raw_secret >= 0 && raw_kept >= 0);
+    CHECK(::dup2(raw_secret, 9) == 9);  // dup2 clears FD_CLOEXEC: fd 9 is inheritable
+    CHECK(::dup2(raw_kept, 8) == 8);
+    CHECK(::fcntl(8, F_SETFD, FD_CLOEXEC) == 0);  // fd 8 close-on-exec, but named in preserve_fds
+    ::close(raw_secret);
+    ::close(raw_kept);
+
+    auto host = make_os_process_host();
+    CHECK(host != nullptr);
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c",
+                 "if cat <&9 2>/dev/null; then :; else echo FD9_CLOSED; fi; "
+                 "if cat <&8 2>/dev/null; then :; else echo FD8_CLOSED; fi"};
+    spec.env = {{"PATH", "/usr/bin:/bin"}};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {8}, proc).is_ok());
+    CHECK(proc != nullptr);
+    std::vector<std::string> lines;
+    for (int i = 0; i < 200; ++i) {
+        std::vector<std::string> batch;
+        bool eof = false;
+        (void)proc->read_lines(50, batch, eof);
+        for (auto& l : batch) lines.push_back(std::move(l));
+        if (eof) break;
+    }
+    bool saw_secret = false, saw_fd9_closed = false, saw_kept = false;
+    for (const auto& l : lines) {
+        if (l.find("SYNTH-SECRET-FD-1c9e4a77") != std::string::npos) saw_secret = true;
+        if (l == "FD9_CLOSED") saw_fd9_closed = true;
+        if (l == "KEPT-FD-OK") saw_kept = true;
+        std::printf("    child: %s\n", l.c_str());
+    }
+    ::close(9);
+    ::close(8);
+    CHECK(saw_kept);
+    CHECK(!saw_secret);
+    CHECK(saw_fd9_closed);
+    std::printf("  PASS test_posix_spawn_closes_unpreserved_fds\n");
+}
+
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
     // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
@@ -5416,6 +5475,7 @@ int main(int argc, char** argv) {
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
+        test_posix_spawn_closes_unpreserved_fds();
 #endif
     }
 
