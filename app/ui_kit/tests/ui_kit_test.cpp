@@ -558,9 +558,11 @@ def view(ctx):
 
     // 2. Subsequent valid reload replaces the fallback error panel cleanly.
     const std::string good_star = R"STAR(
-load("ui.star", "surface", "text")
 def view(ctx):
-    return surface("broken", "Fixed", text("ok", "recovered"))
+    return ui.surface(
+        id = "broken",
+        root = ui.column([ui.text("recovered", key = "ok")]),
+    )
 )STAR";
     CHECK(h.reload_modules({ModuleSource{"broken.star", good_star}}));
     CHECK(rt->has_last_good());
