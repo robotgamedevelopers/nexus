@@ -15,3 +15,7 @@ drivers/rpc test_muse_account.NativeMuseTests.test_real_login_and_cold_subscript
 drivers/rpc test_muse_account.NativeMuseTests.test_approved_login_survives_mint_outage_and_missing_receipt
 drivers/rpc test_muse_account.NativeMuseTests.test_unsubscribed_replacement_keeps_original_grant
 drivers/rpc test_muse_account.NativeMuseTests.test_empty_toolset_replaces_old_session_toolset_on_resume
+
+# Manual qualification on a dedicated Mac with NEXUS_TEST_CODEX_SEATBELT_NESTING=1.
+# This checks a proposed outer profile, outside the current launch contract.
+drivers/rpc test_codex_account.Accounts.test_native_seatbelt_nesting
