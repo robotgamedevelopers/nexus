@@ -469,6 +469,8 @@ private:
         mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
         // An admin AI asked to start this session's driver again (adminStart): who, run at the slot's next serve.
         std::string startAskedBy;
+        // The person asked to restart this session's driver (restartAI): who, run at the slot's next serve.
+        std::string restartAskedBy;
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""
     };
 
@@ -644,6 +646,20 @@ private:
     // the start is asked of its slot (startAskedBy, run at its next serve: Supervisor::adminStart) and logged; down for
     // another reason, what mends it. Refused, in one line, for an AI without admin.
     std::string adminStart(sync::SessionId from, const std::string& name);
+public:
+    // The person's restart of AI `name`'s driver (/restart in its tab: restartAI(SessionId); `nexus-server restart-ai
+    // <ai>`), so that a new launch reads the files as they are now: the drivers file, the launcher's profile and the
+    // grants in its config.json (docs/continuity.md, "Restarting an AI's driver"; Supervisor.tla PersonRestart). Only
+    // that AI's live sessions, never another AI's. All or none: when any of them is at no quiet point (a turn open,
+    // prompts waiting, child agents or the harness's own work running: Supervisor::restartRefusal), none is restarted,
+    // nothing changes, and the answer says what runs in each and what to do. Else each session with a driver alive, or
+    // none while it shows down, is asked to restart (restartAskedBy, run at its next serve: Supervisor::restart), and
+    // the answer says so; a session with no driver alive and nothing down has nothing to end, and its next prompt
+    // starts a driver on the files as they are then. `by` says who asked, for the log. The answer is one plain
+    // paragraph for the person (or the verb's caller); `restarted` (when given) is set when any session was asked.
+    std::string restartAI(const std::string& name, const std::string& by, bool* restarted = nullptr);
+    std::string restartAI(sync::SessionId id) override;
+private:
     // A board file copy running off the loop, and what the loop does when it is done: the answer, or empty with why.
     struct FileJob {
         sync::SessionId id = 0;

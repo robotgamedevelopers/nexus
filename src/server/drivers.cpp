@@ -2956,6 +2956,66 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
     return answer;
 }
 
+std::string Drivers::restartAI(sync::SessionId id) {
+    const sync::StoredSession* s = store_.find(id);
+    if (s == nullptr) return "This session is gone: there is nothing to restart.";
+    return restartAI(s->info.aiName, "the person's /restart in session " + std::to_string(id));
+}
+
+std::string Drivers::restartAI(const std::string& name, const std::string& by, bool* restarted) {
+    if (restarted != nullptr) *restarted = false;
+    std::vector<std::pair<sync::SessionId, Slot*>> live;
+    for (auto& [sid, slot] : slots_) {
+        const sync::StoredSession* s = store_.find(sid);
+        if (s == nullptr || s->info.aiName != name || store_.closed(sid)) continue;
+        live.emplace_back(sid, &slot);
+    }
+    const auto where = [&](sync::SessionId sid) {
+        return live.size() > 1 ? "in session " + std::to_string(sid) + ", " : std::string();
+    };
+    if (live.empty())
+        return name + " has no session running on this server, so there is no driver to restart. Its next prompt "
+               "starts one, which reads the drivers file and its launcher's files as they are then.";
+    // All or none (Supervisor.tla RestartNeverCutsWork): a restart that cut one session's work is not taken for another.
+    std::vector<std::string> refused;
+    bool work = false;
+    for (const auto& [sid, slot] : live) {
+        const Supervisor& sup = slot->sup;
+        if (!sup.restartHasDriver()) continue;
+        if (const std::string why = sup.restartRefusal(); !why.empty()) {
+            refused.push_back(where(sid) + why);
+            work = work || sup.restartWaitsForWork();
+        }
+    }
+    if (!refused.empty()) {
+        std::string line = name + " was not restarted: ";
+        for (std::size_t i = 0; i < refused.size(); ++i) line += (i ? "; " : "") + refused[i];
+        line += ". A restart ends its driver, so it is taken only when nothing of " + name + "'s runs, and nothing "
+                "was changed.";
+        if (work)
+            line += " Wait for the work to finish, or stop it with /stop, then /restart again.";
+        log(live.front().first, by + " asked to restart " + name + "'s driver: not restarted (" + refused.front() + ")");
+        return line;
+    }
+    std::size_t asked = 0;
+    bool down = false;
+    for (const auto& [sid, slot] : live) {
+        if (!slot->sup.restartHasDriver()) continue;
+        down = down || !slot->sup.alive();
+        slot->restartAskedBy = by;
+        log(sid, by + " asked to restart " + name + "'s driver" +
+                 (slot->sup.alive() ? std::string() : "; it was down: " + slot->sup.downWhy()));
+        ++asked;
+    }
+    if (asked == 0)
+        return name + " has no driver running, so there is nothing to restart. Its next prompt starts one, which reads "
+               "the drivers file and its launcher's files as they are then.";
+    if (restarted != nullptr) *restarted = true;
+    return "Restarting " + name + (asked > 1 ? "'s " + std::to_string(asked) + " drivers" : "'s driver") + ": " +
+           (down ? "it starts again now" : "it ends now and starts again") + " on the drivers file and its launcher's "
+           "files as they are now, resuming this conversation. Nothing is sent to " + name + ".";
+}
+
 // The driver's exit, if it has exited: what it wrote before, then the exit.
 void Drivers::collect(sync::SessionId id, Slot& t, Output& out, Millis now) {
     Process& p = *t.proc;
@@ -3090,6 +3150,16 @@ bool Drivers::serve(Millis now, bool* changed) {
         if (const std::string by = std::exchange(t.startAskedBy, {}); !by.empty() && t.sup.adminStartable()) {
             t.sup.noteStartedBy(by + " asked nexus to start your driver again. It was down: " + t.sup.downWhy() + ".");
             append(out, t.sup.adminStart(now));
+        }
+        // The person's restart (restartAI), asked since the last serve: taken if the AI is still at a quiet point, else
+        // logged and dropped (what runs now is the AI's, and a restart never cuts it).
+        if (const std::string by = std::exchange(t.restartAskedBy, {}); !by.empty()) {
+            if (t.sup.restartRefusal().empty() && t.sup.restartHasDriver()) {
+                append(out, t.sup.restart(now));
+            } else {
+                log(id, "the restart " + by + " asked for was not taken: " +
+                        (t.sup.restartHasDriver() ? t.sup.restartRefusal() : std::string("no driver runs now")));
+            }
         }
         retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.

@@ -796,6 +796,12 @@ public:
     // Whether a restart has anything to do: a driver alive, or none while the AI shows down. With no driver alive and
     // nothing down, the next prompt starts one, which reads the files then.
     bool restartHasDriver() const { return phase_ != Phase::None || activity() == sync::Activity::Down; }
+    // Whether what keeps a restart from being taken is the AI's work (restartRefusal: a turn open, prompts or a
+    // continuation waiting, child agents or the harness's own work running), which ends by itself or by a stop.
+    bool restartWaitsForWork() const {
+        return state_.openTurn != 0 || !state_.waiting.empty() || !state_.continuationPrompt.empty() ||
+            childAgents_ != 0 || harnessBusy_;
+    }
     // When restartRefusal() is empty and restartHasDriver(): an idle driver is ended quietly, as an account change ends
     // one (never counted as a failed start, nothing in the transcript), and a driver is owed (relaunchOwed) that the
     // next start gives once none is alive, with nothing waiting: it opens no turn and so sends nothing to the account.

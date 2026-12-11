@@ -45,6 +45,14 @@ bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, 
                    std::string* why, std::string_view text = "/merge",
                    const std::optional<std::string>& capabilities = std::nullopt);
 
+// /restart on the tab of AI `ai` that shows session `shown` (docs/continuity.md, "Restarting an AI's driver"): the send
+// of "/restart" to that session, for the server to restart the AI's driver (Drivers::restartAI), which answers in it.
+// False, nothing to send, and `why` for the person: for a tab that shows no session yet, and for a server whose
+// `capabilities` (its Hello's; none: this link does not know, and it is sent) do not say "restart-ai"
+// (sync::kCapRestartAI), which would hand "/restart" to the AI as a prompt.
+bool restartAI(std::string_view ai, SessionId shown, Action* send, std::string* why,
+               const std::optional<std::string>& capabilities = std::nullopt);
+
 // One row of the menu of an AI's live sessions under its tab (view.cpp sessionDropMenu): the session, its label, what
 // its AI is doing, and whether the tab shows it.
 struct SessionRow {

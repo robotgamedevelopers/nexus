@@ -120,6 +120,10 @@ inline constexpr char kCapBlankSlate[] = "blank-slate";
 // a plain stop (Command-Escape, /stop) stops the whole AI, so an archive's own stop says kArchiveClose (sync/client.h
 // closeActions) to stop that session's turn alone. To a server known to lack it, the archive's stop is plain, as before.
 inline constexpr char kCapStopBlank[] = "stop-blank";
+// A server that carries out /restart (Drivers::restartAI: the tab's AI's driver ended at a quiet point and started
+// again): a window sends "/restart" only to a server whose Hello names it, since an older one would hand it to the AI as
+// a prompt; to one known to lack it, the window says to update nexus-server and sends nothing.
+inline constexpr char kCapRestartAI[] = "restart-ai";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 
