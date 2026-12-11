@@ -25,18 +25,19 @@
 #include "pr/layout_tree.h"
 #include "pr/net.h"
 #include "pr/net_null.h"
-#include "pr/svg_quickjs.h"
 #include "pr/time.h"
 #include "pr/tls.h"
 #include "pr/ui.h"
-#include "pr/url_quickjs.h"
-#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#if NEXUS_PRAX_IS_UPSTREAM
 #include "pr/fetch_select.h"
 #include "pr/http_select.h"
 #include "pr/net_select.h"
 #include "pr/task_select.h"
 #include "pr/text_select.h"
 #include "pr/tls_select.h"
+#else
+#include "pr/svg_quickjs.h"
+#include "pr/url_quickjs.h"
 #endif
 
 #include "prax_compat.h"
@@ -807,11 +808,18 @@ void PraxBoard::openPage() {
 
     // A task posted to the agent (a fetch's answer, say) ends the page's thread's wait by itself (prDomAgentWait).
     agent_ = prDomAgentCreate(nullptr);
+#if NEXUS_PRAX_IS_UPSTREAM
+    // Prax's lib/js engine (prax::html_js) binds SVG, URL, Intl and fetch itself.
+    PrHtmlJsEngineDesc engine{.context = this, .realmOpened = realmOpened, .report = nullptr,
+        .console = nullptr, .wait = nullptr};
+    engine_ = prHtmlJsEngineCreate(&engine);
+#else
     // The board draws its charts with SVG made by createElementNS, and reads URLs.
     static PrJsHtmlBind* const kBinds[] = {prJsSvgBind, prJsUrlBind};
     PrJsHtmlEngineDesc engine{.binds = kBinds, .bindCount = 2, .console = nullptr, .context = this,
         .realmOpened = realmOpened, .wait = nullptr};
     engine_ = prJsHtmlEngineCreate(&engine);
+#endif
 
     PrHtmlHost host = prHtmlHostDefault();
     host.context = this;
@@ -828,7 +836,11 @@ void PraxBoard::openPage() {
     host.sessionStorage = sessionStorage_;
     host.now = desc_.now != nullptr ? clockNow : nullptr;
     host.wallNow = desc_.wallNow != nullptr ? clockWallNow : nullptr;
+#if NEXUS_PRAX_IS_UPSTREAM
+    PrHtmlHost scripted = prHtmlJsEngineHost(engine_, &host, true);
+#else
     PrHtmlHost scripted = prJsHtmlEngineHost(engine_, &host, PrJsHtmlScripting_Enabled);
+#endif
     page_ = prHtmlPageCreate(&scripted);
     // The compositor's frame records the page's canvas fill (the board's own --bg), so the page is opaque over the
     // window's see-through background (the owner 2026-11-10: a see-through page is hard to read). It runs the page's
@@ -851,7 +863,11 @@ void PraxBoard::closePage() {
     prHtmlViewDestroy(view_);
     prLayoutCompositorDestroy(compositor_);
     compositor_ = nullptr;
+#if NEXUS_PRAX_IS_UPSTREAM
+    prHtmlJsEngineDestroy(engine_);
+#else
     prJsHtmlEngineDestroy(engine_);
+#endif
     prHtmlPageDestroy(page_);
     prDomAgentDestroy(agent_);
     if (net_ != nullptr) {
@@ -992,6 +1008,15 @@ void PraxBoard::linkClicked(void* context, PrDomEvent* event) {
     }
 }
 
+#if NEXUS_PRAX_IS_UPSTREAM
+void PraxBoard::realmOpened(void* context, PrJsRealm* realm, PrHtmlPage* page, void*) {
+    if (page == nullptr) {
+        return;
+    }
+    PraxBoard& b = *static_cast<PraxBoard*>(context);
+    prHtmlJsEngineRun(b.engine_, realm, sv(b.prelude_), PrStringView{"nexus:prelude", 13});
+}
+#else
 void PraxBoard::realmOpened(void* context, JSContext* ctx, PrHtmlPage* page) {
     if (page == nullptr) {
         return;
@@ -999,6 +1024,7 @@ void PraxBoard::realmOpened(void* context, JSContext* ctx, PrHtmlPage* page) {
     const PraxBoard& b = *static_cast<const PraxBoard*>(context);
     prJsHtmlEngineRun(ctx, sv(b.prelude_), PrStringView{"nexus:prelude", 13}, 1, 1);
 }
+#endif
 
 void PraxBoard::runTasks() {
     if (nullNet_) {

@@ -59,7 +59,12 @@
 #include "pr/fetch_intercept.h"
 #include "pr/font_set.h"
 #include "pr/html_page.h"
+#include "prax_compat.h"
+#if NEXUS_PRAX_IS_UPSTREAM
+#include "pr/html_js.h"
+#else
 #include "pr/html_quickjs.h"
+#endif
 #include "pr/html_view.h"
 #include "pr/kit.h"
 #include "pr/text.h"
@@ -212,7 +217,11 @@ private:
     static void windowOpened(void* context, PrHtmlPage* page);
     static void openWindow(void* context, PrHtmlPage* page, PrStringView url);
     static void linkClicked(void* context, PrDomEvent* event);
+#if NEXUS_PRAX_IS_UPSTREAM
+    static void realmOpened(void* context, PrJsRealm* realm, PrHtmlPage* page, void* hostContext);
+#else
     static void realmOpened(void* context, JSContext* ctx, PrHtmlPage* page);
+#endif
 
     Desc desc_;
     PrKit* kit_;
@@ -277,7 +286,11 @@ private:
     PrHtmlStorageProvider* localStorage_ = nullptr;
     PrHtmlStorageProvider* sessionStorage_ = nullptr;
     PrDomAgent* agent_ = nullptr;
+#if NEXUS_PRAX_IS_UPSTREAM
+    PrHtmlJsEngine* engine_ = nullptr;
+#else
     PrJsHtmlEngine* engine_ = nullptr;
+#endif
     PrHtmlPage* page_ = nullptr;
     // The view commits the page's scenes here, on the page's thread, and paint() records the compositor's frame of them
     // into the frozen list: a compositor of the board's own, with no thread and no presenting, on the page's clock.
