@@ -101,9 +101,11 @@ public:
         out_tls = next_tls;
         if (proto == "IMAP") {
             if (!cmds.empty() && cmds[2].find("BODY.PEEK[HEADER]") != std::string::npos) {
-                out_resps = {"From: glenn@mas-bandwidth.com", "Subject: Kernel Review", "Message-ID: <orig-1@mas>"};
+                out_resps = {"A001 OK LOGIN", "A002 OK EXAMINE", "From: glenn@mas-bandwidth.com",
+                             "Subject: Kernel Review", "Message-ID: <orig-1@mas>", "A003 OK FETCH", "A004 OK LOGOUT"};
             } else {
-                out_resps = {"UID 101 Subject: Hello from mail-secret-pass"};
+                out_resps = {"A001 OK LOGIN", "A002 OK EXAMINE", "UID 101 Subject: Hello from mail-secret-pass",
+                             "A003 OK SEARCH", "A004 OK LOGOUT"};
             }
         } else {
             out_resps = {"250 Ok queued"};
@@ -2507,6 +2509,33 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             "Subject: =?ISO-8859-1?Q?caf=E9?=\r\n",
         });
         CHECK(h_latin1.subject == "caf\xc3\xa9");
+        // Strict UTF-8 sanitization: reject surrogates, overlongs, and > U+10FFFF
+        CHECK(sanitize_utf8(std::string("\xED\xA0\x80", 3)) == "???");
+        CHECK(sanitize_utf8(std::string("\xE0\x80\x80", 3)) == "???");
+        CHECK(sanitize_utf8(std::string("\xF0\x80\x80\x80", 4)) == "????");
+        CHECK(sanitize_utf8(std::string("\xF4\x90\x80\x80", 4)) == "????");
+        // RFC 2047 outbound folding: 300+ byte UTF-8 subject -> every encoded-word line <= 75 chars & round-trips!
+        std::string long_utf8;
+        for (int k = 0; k < 60; ++k) long_utf8 += "Caf\xc3\xa9 ";
+        CHECK(long_utf8.size() > 300u);
+        const std::string encoded_long = encode_rfc2047_if_non_ascii(long_utf8);
+        CHECK(encoded_long.find("\r\n ") != std::string::npos);
+        std::size_t line_start = 0;
+        while (line_start < encoded_long.size()) {
+            const std::size_t crlf = encoded_long.find("\r\n", line_start);
+            const std::string_view seg = (crlf == std::string::npos)
+                                             ? std::string_view(encoded_long).substr(line_start)
+                                             : std::string_view(encoded_long).substr(line_start, crlf - line_start);
+            CHECK(seg.size() <= 75u);
+            if (crlf == std::string::npos) break;
+            line_start = crlf + 2;
+        }
+        // Unfold "\r\n " -> " " as RFC 5322 does, then decode back to exact original UTF-8
+        std::string unfolded = encoded_long;
+        for (std::size_t p = 0; (p = unfolded.find("\r\n ", p)) != std::string::npos; ) {
+            unfolded.replace(p, 3, " ");
+        }
+        CHECK(decode_rfc2047(unfolded) == long_utf8);
     }
 
     // 2. Pure RFC 3501 SEARCH UID parsing + limit cap + tagged error check + SMTP 4xx/5xx check
@@ -2536,6 +2565,22 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             "A001 OK LOGIN completed",
             "A003 OK FETCH completed",
         }, err));
+        // IMAP {N} literal skipping: "A001 NO" inside a literal is NEVER parsed as a tagged rejection!
+        CHECK(check_imap_tagged_responses({
+            "A001 OK LOGIN",
+            "A002 OK EXAMINE",
+            "* 1 FETCH (UID 42 BODY[] {22}",
+            "A001 NO inside literal",
+            ")",
+            "A003 OK FETCH completed",
+            "A004 OK LOGOUT",
+        }, err, 4));
+        // Fail closed when an expected sent tag never receives a tagged OK completion (cut-off fetch)
+        CHECK(!check_imap_tagged_responses({
+            "A001 OK LOGIN",
+            "A002 OK EXAMINE",
+            "* 1 FETCH (UID 42)",
+        }, err, 4));
 
         CHECK(check_smtp_responses({"220 mail.example.org ESMTP", "250 OK", "354 End data with <CR><LF>.<CR><LF>", "250 Queued"}, err));
         CHECK(!check_smtp_responses({"220 mail", "535 5.7.8 Authentication credentials invalid"}, err));
@@ -2564,11 +2609,19 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
             if (proto == "IMAP") {
                 imap_cmds.push_back(cmds);
-                if (cmds.size() >= 3 && cmds[2].find("UID SEARCH") != std::string::npos) {
-                    out_resps = next_imap_search_resps;
-                } else {
-                    out_resps = next_imap_fetch_resps;
+                const auto& src = (cmds.size() >= 3 && cmds[2].find("UID SEARCH") != std::string::npos)
+                                      ? next_imap_search_resps
+                                      : next_imap_fetch_resps;
+                bool has_a001 = false, has_a002 = false, has_a004 = false;
+                for (const std::string& l : src) {
+                    if (l.rfind("A001 ", 0) == 0) has_a001 = true;
+                    if (l.rfind("A002 ", 0) == 0) has_a002 = true;
+                    if (l.rfind("A004 ", 0) == 0) has_a004 = true;
                 }
+                if (!has_a001) out_resps.push_back("A001 OK LOGIN");
+                if (!has_a002) out_resps.push_back("A002 OK EXAMINE");
+                out_resps.insert(out_resps.end(), src.begin(), src.end());
+                if (!has_a004) out_resps.push_back("A004 OK LOGOUT");
             } else {
                 smtp_cmds.push_back(cmds);
                 out_resps = next_smtp_resps;
