@@ -630,6 +630,8 @@ def submit_read(consumer_id, gen, seat_name, answer, finding = "", usage = "", c
             return _fail("missing_state", "missing card or row")
         card = dict(p_rec["value"])
         row = dict(r_rec["value"])
+        if card["state"] != "reading":
+            return _fail("not_reading", "card " + card["id"] + " is not in reading state (" + card["state"] + ")")
         if seat_name in card["author_seats"]:
             return _fail("self_review_forbidden", "you wrote the head; cannot submit read")
 
@@ -649,7 +651,7 @@ def submit_read(consumer_id, gen, seat_name, answer, finding = "", usage = "", c
             card["reworks"] = card["reworks"] + 1
             card["attempt"] = card["attempt"] + 1
             card["state"] = "queued"
-            # Withdraw any other concurrent open reviews for this attempt cleanly
+            # Withdraw any other concurrent open reviews for this attempt cleanly and clear their seat hands
             for item in _all_records(KEY_CONSUMER):
                 oc = item["value"]
                 if oc["id"] != consumer_id and oc["card_id"] == card["id"] and oc["kind"] == "read" and oc["state"] in ["dealt", "taken"]:
@@ -657,6 +659,22 @@ def submit_read(consumer_id, gen, seat_name, answer, finding = "", usage = "", c
                     occ["state"] = "returned"
                     expected[item["key"]] = item["version"]
                     writes[item["key"]] = occ
+                    other_seat = oc["seat"]
+                    if other_seat == seat_name:
+                        row["hand"] = [x for x in row["hand"] if x != oc["id"]]
+                    else:
+                        or_key = KEY_ROW + other_seat
+                        if or_key in writes:
+                            orow = dict(writes[or_key])
+                            orow["hand"] = [x for x in orow["hand"] if x != oc["id"]]
+                            writes[or_key] = orow
+                        else:
+                            or_rec = store_get(or_key)
+                            if or_rec["exists"]:
+                                orow = dict(or_rec["value"])
+                                orow["hand"] = [x for x in orow["hand"] if x != oc["id"]]
+                                expected[or_key] = or_rec["version"]
+                                writes[or_key] = orow
         else:
             card["read_ok_count"] = card["read_ok_count"] + 1
             if card["read_ok_count"] >= card["reviews_required"]:
@@ -1082,3 +1100,38 @@ def test_card_machine_post_done_land_rate_and_refuted():
     assert_true(store_cas_tx({KEY_JUDGE + jid: 0}, {KEY_JUDGE + jid: j})["ok"], "seed land-rate judgement")
     assert_eq(retry_judgement("emma", jid)["code"], "post_done_land_rate_retry_blocked", "no retry after stream done")
     assert_eq(judge_decision("emma", jid, "retry", "try again")["code"], "post_done_land_rate_retry_blocked", "judge retry blocked after stream done")
+
+def test_card_machine_submit_read_guards_and_cleans_concurrent_hands():
+    b0 = _setup_basic_sprint()
+    bus_set_session("w3", "s3")
+    assert_true(hook_seat("w3", "worker")["ok"], "hook w3")
+    assert_true(add_card("s1", "c-rev", ["game/sprint/a.star"], ["ok"], [], "pro", 50, "producer", 2)["ok"], "add card")
+    dw = deal_card("c-rev", "w1", "work", 10)
+    h1 = "1234567890abcdef1234567890abcdef12345678"
+    edges_setup_head("s1", "sprint/s1/c-rev", b0, h1, ["game/sprint/a.star"], "Emma Antigravity", "emma@example.com", {"ok": True})
+    assert_true(finish_work(dw["value"]["id"], dw["value"]["gen"], "w1", h1, "Verdict: LAND\nHead: " + h1)["ok"], "finish")
+
+    # Deal two concurrent reviews to w2 and w3; w2 submits fix -> w3's hand must be cleared too!
+    r2 = deal_card("c-rev", "w2", "read", 20)
+    r3 = deal_card("c-rev", "w3", "read", 21)
+    assert_true(r2["ok"] and r3["ok"], "two concurrent reviews dealt")
+    assert_true(r3["value"]["id"] in store_get(KEY_ROW + "w3")["value"]["hand"], "w3 has review in hand")
+    sr = submit_read(r2["value"]["id"], r2["value"]["gen"], "w2", "fix", "a.star:1: defect")
+    assert_true(sr["ok"], "fix accepted")
+    assert_eq(store_get(KEY_ROW + "w3")["value"]["hand"], [], "withdrawn concurrent review removed from w3 hand")
+
+    # Once a card leaves reading (e.g. concurrent yes review advances a 1-review card to judging),
+    # a second open review cannot submit_read and corrupt state back to queued.
+    assert_true(add_card("s1", "c-one", ["game/sprint/a.star"], ["ok"], [], "pro", 50, "producer", 1)["ok"], "add c-one")
+    dw2 = deal_card("c-one", "w1", "work", 30)
+    h2 = "abcdef1234567890abcdef1234567890abcdef12"
+    edges_setup_head("s1", "sprint/s1/c-one", b0, h2, ["game/sprint/a.star"], "Emma Antigravity", "emma@example.com", {"ok": True})
+    assert_true(finish_work(dw2["value"]["id"], dw2["value"]["gen"], "w1", h2, "Verdict: LAND\nHead: " + h2)["ok"], "finish2")
+    r4 = deal_card("c-one", "w2", "read", 40)
+    r5 = deal_card("c-one", "w3", "read", 41)
+    assert_true(r4["ok"] and r5["ok"], "deal r4 and r5")
+    assert_true(submit_read(r4["value"]["id"], r4["value"]["gen"], "w2", "yes")["ok"], "r4 approves -> judging")
+    assert_eq(store_get(KEY_CARD + "c-one")["value"]["state"], "judging", "card now judging")
+    stale = submit_read(r5["value"]["id"], r5["value"]["gen"], "w3", "fix", "a.star:2: late fix")
+    assert_true(not stale["ok"] and stale["code"] == "not_reading", "judging card refuses late submit_read")
+    assert_eq(store_get(KEY_CARD + "c-one")["value"]["state"], "judging", "card stays judging")
