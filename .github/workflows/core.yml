@@ -18,9 +18,9 @@
 # not run or was cancelled leaves it not verified (its title says so), never passed and never red.
 #
 # Core's TLA+ checks (core/models: each model, its reversed witnesses, and the code's trace checks with their reversed
-# trace witnesses) run in PR CI in the 3-shard `models` matrix (`fast`, `supervisor`, `link-epoch`; 168 checks total,
-# each < 60s real, timeout-minutes: 10 and -DNEXUS_TLC_UNCAPPED=ON so runner load never causes false timeouts). The
-# 40-seed nightly run (`NEXUS_CORE_TRACE_SEEDS=40`) continues to run in nightly.yml.
+# trace witnesses) run in no job here: no pull request starts TLC (Glenn, 2026-12-04: "There is no need to run TLC in
+# each PR. We run them nightly only."). They run every night in core-models-v2, in main's nightly.yml (a schedule runs
+# only from the default branch), which checks out this branch, with no time limit and NEXUS_TLC_UNCAPPED=ON.
 
 name: core
 
@@ -140,89 +140,6 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  models:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: fast
-            label: ^model$
-            run_re: ""
-            skip_re: ^core_tlc_(link_epoch|supervisor)
-          - shard: supervisor
-            label: ^model$
-            run_re: ^core_tlc_supervisor
-            skip_re: ""
-          - shard: link-epoch
-            label: ^model$
-            run_re: ^core_tlc_link_epoch
-            skip_re: ""
-    name: core (models-${{ matrix.shard }})
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
-          sparse-checkout: |
-            core
-            .github
-      - name: Java and the pinned TLC jar from the runner's machine
-        run: |
-          set -euo pipefail
-          java=""
-          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
-            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
-          done
-          if [ -z "$java" ]; then
-            echo "::error::no working java on $(hostname -s) (looked on PATH, at \$HOME/sdk/bin/java, /opt/nova/sdk/bin/java and /usr/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
-            exit 1
-          fi
-          "$java" -version
-          echo "JAVA=$java" >> "$GITHUB_ENV"
-          dirname "$java" >> "$GITHUB_PATH"
-          jar=""
-          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar /opt/nova/sdk/tla/tla2tools.jar; do
-            if [ -f "$c" ]; then jar=$c; break; fi
-          done
-          if [ -z "$jar" ]; then
-            echo "::error::no TLC jar on $(hostname -s) (looked at \$HOME/sdk/tla/tla2tools.jar, /opt/tla/tla2tools.jar and /opt/nova/sdk/tla/tla2tools.jar): place tla2tools.jar v1.7.4 there (sha256 in .github/tla2tools.sha256), then re-run"
-            exit 1
-          fi
-          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
-          have=$(sha256sum "$jar" | cut -d' ' -f1)
-          if [ "$want" != "$have" ]; then
-            echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar v1.7.4 (sha256 $have, want $want): replace it with the pinned jar, then re-run"
-            exit 1
-          fi
-          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
-      - name: Configure and build core walks (with TLC models)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "core-models-${{ matrix.shard }}")
-          eval "$v2env"
-          cmake -S core -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DNEXUS_CORE_TESTS=OFF -DNEXUS_CORE_MODELS=ON -DNEXUS_TLC_UNCAPPED=ON
-          cmake --build "$V2_BUILD" --parallel "$JOBS"
-      - name: Run core TLC models (${{ matrix.shard }})
-        env:
-          MODEL_LABEL: ${{ matrix.label }}
-          MODEL_RUN_RE: ${{ matrix.run_re }}
-          MODEL_SKIP_RE: ${{ matrix.skip_re }}
-        run: |
-          set -euo pipefail
-          args=(-L "$MODEL_LABEL")
-          if [ -n "$MODEL_RUN_RE" ]; then args+=(-R "$MODEL_RUN_RE"); fi
-          if [ -n "$MODEL_SKIP_RE" ]; then args+=(-E "$MODEL_SKIP_RE"); fi
-          n=$(ctest --test-dir "$V2_BUILD" -N "${args[@]}" | sed -n 's/^Total Tests: //p')
-          if [ "${n:-0}" -le 0 ]; then
-            echo "::error::expected core/models checks for ${{ matrix.shard }}, ctest lists ${n:-none}"
-            exit 1
-          fi
-          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
-          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD" "${args[@]}" -j "$cjobs" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -233,7 +150,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   core-everywhere-legs:
     name: core-everywhere-legs
-    needs: [build, apple, windows, models]
+    needs: [build, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
