@@ -208,7 +208,27 @@ def check_locked(key):
     return {"ok": True}
 
 def _is_num(v):
-    return type(v) in ["int", "float"]
+    if type(v) == "int":
+        return True
+    if type(v) == "float":
+        return str(v) not in ["nan", "-nan", "inf", "-inf"] and v >= -1e300 and v <= 1e300
+    return False
+
+def _check_locked_tree(obj, prefix = ""):
+    if type(obj) != "dict":
+        return {"ok": True}
+    for k, v in obj.items():
+        if type(k) != "string":
+            return {"ok": False, "error": "layer keys must be strings"}
+        full = (prefix + "." + k) if prefix else k
+        lk = check_locked(full)
+        if not lk["ok"]:
+            return lk
+        if type(v) == "dict":
+            sub = _check_locked_tree(v, full)
+            if not sub["ok"]:
+                return sub
+    return {"ok": True}
 
 def _merge_dict(base, overlay):
     out = dict(base)
@@ -221,9 +241,11 @@ def _merge_dict(base, overlay):
 
 def _validate_merged(merged):
     mode = merged.get("theme_mode", "dark")
-    if mode not in PALETTES:
+    if type(mode) != "string" or mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
-    ts = merged["tab_style"]
+    ts = merged.get("tab_style", {})
+    if type(ts) != "dict":
+        return {"ok": False, "error": "tab_style must be a dict"}
     h = ts.get("height", 52)
     th = ts.get("tab_height", 42)
     if not _is_num(h) or h < 12 or h > 256:
@@ -241,23 +263,36 @@ def _validate_merged(merged):
     if lock_mins != None and (type(lock_mins) != "int" or lock_mins < 1 or lock_mins > 1440):
         return {"ok": False, "error": "lock_idle_minutes must be null or integer [1, 1440]"}
     pal = dict(PALETTES[mode])
-    for pk, pv in merged.get("ui_palette", {}).items():
+    ui_pal = merged.get("ui_palette", {})
+    if type(ui_pal) != "dict":
+        return {"ok": False, "error": "ui_palette must be a dict"}
+    for pk, pv in ui_pal.items():
         if pk not in pal or not is_hex_color(pv):
             return {"ok": False, "error": "invalid ui_palette entry: " + str(pk)}
         pal[pk] = pv
     colors = merged.get("ui_colors", {})
+    if type(colors) != "dict":
+        return {"ok": False, "error": "ui_colors must be a dict"}
     for ck, cv in colors.items():
         if not is_hex_color(cv):
-            return {"ok": False, "error": "ui_colors." + ck + " must be hex color"}
+            return {"ok": False, "error": "ui_colors." + str(ck) + " must be hex color"}
     bg = colors.get("background", pal["bg0"])
     fg = colors.get("control_ink", pal["text1"])
     min_ratio = 7.0 if mode == "high_contrast" else 4.5
     if contrast_ratio(fg, bg) < min_ratio:
         return {"ok": False, "error": "contrast ratio below minimum " + str(min_ratio)}
-    hm = merged.get("transcript_style", {}).get("hide_mode", {})
+    tstyle = merged.get("transcript_style", {})
+    if type(tstyle) != "dict":
+        return {"ok": False, "error": "transcript_style must be a dict"}
+    hm = tstyle.get("hide_mode", {})
+    if type(hm) != "dict":
+        return {"ok": False, "error": "transcript_style.hide_mode must be a dict"}
     if hm.get("peer_talk", "show") not in ["show", "fold"]:
         return {"ok": False, "error": "transcript_style.hide_mode.peer_talk must be show or fold"}
-    for k in hm.get("kinds", []):
+    kinds = hm.get("kinds", [])
+    if type(kinds) != "list":
+        return {"ok": False, "error": "transcript_style.hide_mode.kinds must be a list"}
+    for k in kinds:
         if k not in ["tool", "bus", "notice"]:
             return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
     return {"ok": True, "palette": pal}
@@ -265,6 +300,9 @@ def _validate_merged(merged):
 def resolve_theme(layer = {}, palette_name = "dark"):
     if type(layer) != "dict":
         return {"ok": False, "error": "layer must be a dict"}
+    lk = _check_locked_tree(layer)
+    if not lk["ok"]:
+        return lk
     eff_mode = layer.get("theme_mode", palette_name)
     pal_def = PALETTES.get(eff_mode, PALETTES.get(palette_name, PALETTES["dark"]))
     base = {
@@ -431,3 +469,22 @@ def test_theme_tokens_and_locked_refusals():
         bad = apply_layer_op({}, [], "set", k, v, "emma", "bad")
         if bad["ok"]:
             fail("expected refusal for " + k + "=" + str(v))
+
+def test_theme_rejects_nan_type_confusion_and_direct_locked_bypass():
+    for bad_layer in [
+        {"tab_style": "not-a-dict"},
+        {"ui_palette": "not-a-dict"},
+        {"ui_colors": 42},
+        {"transcript_style": "not-a-dict"},
+        {"transcript_style": {"hide_mode": "not-a-dict"}},
+        {"transcript_style": {"hide_mode": {"kinds": 42}}},
+        {"tab_style": {"height": float("nan")}},
+        {"tab_style": {"opacity": float("nan")}},
+        {"overlay_opacity": float("inf")},
+        {"client_lock": {"enabled": False}},
+        {"rescue_chord": "none"},
+        {"ui_flags": {"show_security_banner": False}},
+    ]:
+        r = resolve_theme(bad_layer)
+        if r["ok"]:
+            fail("expected resolve_theme to refuse " + str(bad_layer))

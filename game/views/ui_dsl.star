@@ -310,11 +310,18 @@ def cursor_pip(state_or_inputs, label = "", size = "md", key = None):
     look = resolve_cursor_pip(state_or_inputs)
     return _node("cursor_pip", {"look": look, "label": label, "size": size}, [], key)
 
+def _is_finite_num(v):
+    if type(v) == "int":
+        return True
+    if type(v) == "float":
+        return str(v) not in ["nan", "-nan", "inf", "-inf"] and v >= -1e300 and v <= 1e300
+    return False
+
 def resolve_knight_rider(lamps = 1, row_width = 0.0, cell_width = 17.3, gap = 4.2, max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, person_max_percent = 50.0, badge_width = 0.0):
     """R246 + Aurora ceiling: cap active agents at 4097 (4096 children + parent), bar at <= 2/3 width + +N pill room."""
-    requested = max(1, min(MAX_ACTIVE_AGENTS, int(lamps)))
-    frac = MAX_KNIGHT_RIDER_FRACTION if max_width_fraction == None else min(MAX_KNIGHT_RIDER_FRACTION, max(0.05, float(max_width_fraction)))
-    visible, above, rw = requested, False, (0.0 if row_width == None else float(row_width))
+    requested = max(1, min(MAX_ACTIVE_AGENTS, int(lamps))) if _is_finite_num(lamps) else 1
+    frac = MAX_KNIGHT_RIDER_FRACTION if (max_width_fraction == None or not _is_finite_num(max_width_fraction)) else min(MAX_KNIGHT_RIDER_FRACTION, max(0.05, float(max_width_fraction)))
+    visible, above, rw = requested, False, (0.0 if (row_width == None or not _is_finite_num(row_width)) else float(row_width))
     if rw > 0.0:
         budget, beside = rw * frac, rw * max(0.0, min(100.0, 100.0 - float(person_max_percent))) / 100.0
         cw, gp = float(cell_width), float(gap)
@@ -347,7 +354,12 @@ def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label =
     return _node("knight_rider", props, children, key)
 
 def meter(value, max_value = 100, label = "", tone = "accent", show_percent = True, key = None):
-    pct = int((float(value) * 100.0) / float(max_value)) if max_value > 0 else 0
+    if _is_finite_num(value) and _is_finite_num(max_value) and float(max_value) > 0.0:
+        ratio = float(value) / float(max_value)
+        clamped = max(0.0, min(1.0, ratio))
+        pct = int(clamped * 100.0)
+    else:
+        pct = 0
     return _node("meter", {"value": value, "max_value": max_value, "percent": max(0, min(100, pct)), "label": label, "tone": tone, "show_percent": bool(show_percent)}, [], key)
 
 def sparkline(values = [], label = "", tone = "accent", min_value = None, max_value = None, empty_text = "—", key = None):
@@ -420,7 +432,10 @@ def _has_open_overlay_node(root):
             return True
         if np.get("menu_open", False) and ntype != "composer":
             return True
-        for ch in node.get("children", []):
+        kids = node.get("children", [])
+        if type(kids) != "list":
+            return {"ok": False, "error": "widget children must be a list"}
+        for ch in kids:
             work.append(ch)
     return False
 
@@ -531,17 +546,19 @@ def validate_surface(surf):
         node = work.pop()
         if type(node) != "dict" or node.get("type") not in ALL_WIDGET_TYPES:
             return {"ok": False, "error": "unknown widget node: " + str(node)}
+        np = node.get("props", {})
+        if type(np) != "dict":
+            return {"ok": False, "error": "widget props must be a dict"}
         if node.get("type") == "knight_rider":
-            np = node.get("props", {})
             mw = np.get("max_width_fraction", MAX_KNIGHT_RIDER_FRACTION)
-            if mw == None or float(mw) <= 0.0 or float(mw) > MAX_KNIGHT_RIDER_FRACTION + 1e-6:
+            if not _is_finite_num(mw) or float(mw) <= 0.0 or float(mw) > MAX_KNIGHT_RIDER_FRACTION + 1e-6:
                 return {"ok": False, "error": "R246 violation: knight_rider max_width_fraction must be in (0, 2/3]"}
-            if int(np.get("requested_lamps", 1)) > MAX_ACTIVE_AGENTS:
-                return {"ok": False, "error": "Aurora ceiling: knight_rider requested_lamps exceeds kMaxActiveAgents (4097)"}
+            rl = np.get("requested_lamps", 1)
+            if not _is_finite_num(rl) or int(rl) < 1 or int(rl) > MAX_ACTIVE_AGENTS:
+                return {"ok": False, "error": "Aurora ceiling: knight_rider requested_lamps out of bounds [1, 4097]"}
             if np.get("wrap", False):
                 return {"ok": False, "error": "R246 violation: knight_rider must not wrap"}
         if node.get("type") == "composer":
-            np = node.get("props", {})
             if overlay_open or np.get("menu_open", False):
                 if np.get("show_caret", False) or np.get("show_selection", False) or np.get("focused", False):
                     return {"ok": False, "error": "R248 violation: composer must suppress focus, caret, and selection highlight while a modal or menu is open"}
@@ -904,3 +921,23 @@ def test_v1044_passive_waits_1024_defaults_and_agents_table():
     expected_muse = "| Model | Agents | medium | high |\n|:--|:-:|:-:|:-:|\n| muse-spark-1.3 | 100 | 100 |  |\n| muse-wonder-1.0 | 1 |  | 1 |\n| **Total** | ==**101**== | **100** | **1** |"
     if muse_tbl != expected_muse:
         fail("unexpected Muse /agents table: " + muse_tbl)
+
+def test_ui_dsl_rejects_nan_and_malformed_widget_trees():
+    bad_kr = {"type": "knight_rider", "props": {"max_width_fraction": float("nan"), "requested_lamps": 4, "wrap": False}, "children": []}
+    if validate_surface({"id": "s", "title": "S", "root": bad_kr})["ok"]:
+        fail("NaN max_width_fraction must be rejected by validate_surface")
+    bad_props = {"type": "text", "props": "not-a-dict", "children": []}
+    if validate_surface({"id": "s", "title": "S", "root": bad_props})["ok"]:
+        fail("non-dict widget props must be rejected")
+    bad_kids = {"type": "row", "props": {}, "children": "not-a-list"}
+    if validate_surface({"id": "s", "title": "S", "root": bad_kids})["ok"]:
+        fail("non-list widget children must be rejected")
+    m_nan = meter(float("nan"), 100)
+    if m_nan["props"]["percent"] != 0:
+        fail("meter(NaN) must clamp to 0%")
+    m_inf = meter(float("inf"), 100)
+    if m_inf["props"]["percent"] != 0:
+        fail("meter(Inf) must clamp to 0%")
+    kr_nan = resolve_knight_rider(lamps = 4, row_width = float("nan"), max_width_fraction = float("nan"))
+    if kr_nan["visible_lamps"] != 4 or kr_nan["max_width_fraction"] != MAX_KNIGHT_RIDER_FRACTION:
+        fail("resolve_knight_rider must survive NaN inputs cleanly")
