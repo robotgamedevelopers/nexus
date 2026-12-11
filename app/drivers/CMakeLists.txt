@@ -27,6 +27,13 @@ else()
     set(app_drivers_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 
+if(NOT TARGET nexus_core_crypto)
+    if(NOT DEFINED NEXUS_CORE_TESTS)
+        set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${CMAKE_CURRENT_BINARY_DIR}/core" EXCLUDE_FROM_ALL)
+endif()
+
 if(NOT TARGET nexus_app_store)
     set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
     set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
@@ -68,7 +75,7 @@ add_library(nexus_app_drivers_base STATIC
 )
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store)
+target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store PRIVATE nexus_core_crypto)
 target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
 
 add_library(nexus_app_drivers STATIC sessions.h sessions.cpp)
