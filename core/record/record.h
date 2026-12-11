@@ -61,6 +61,8 @@ struct WriteOptions {
     int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr;
     platform::EmergencyFdReserve* fd_reserve = nullptr;
     bool allow_minor_downgrade = false; bool allow_corrupt_overwrite = false;
+    // Optional explicit write budget (0 resolves from disk slots when present, or default_slot_bytes otherwise).
+    std::uint64_t slot_bytes = 0;
 };
 using SaveOptions = WriteOptions;
 struct Config {
@@ -73,20 +75,22 @@ struct Config {
 
 // Pure validation, state transitions, and versioned envelope + schema wire codec.
 Status validate(const CoreRecord& rec);
+Status validate_fields(const CoreRecord& rec);
 Status validate_for_slot(const CoreRecord& rec, std::uint64_t slot_bytes = default_slot_bytes);
 bool is_shunned(const CoreRecord& rec, const std::string& id);
-Status set_last_good(CoreRecord& rec, const BuildInfo& build);
-Status begin_probation(CoreRecord& rec, const BuildInfo& candidate, std::int64_t started_at_ms, std::int64_t deadline_ms);
-Status commit_probation(CoreRecord& rec);
-Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64_t at_ms);
-Status step_back_good_ring(CoreRecord& rec, const std::string& reason, std::int64_t at_ms);
-Status shun_build(CoreRecord& rec, const std::string& id, const std::string& reason, std::int64_t at_ms);
+Status set_last_good(CoreRecord& rec, const BuildInfo& build, std::uint64_t slot_bytes = default_slot_bytes);
+Status begin_probation(CoreRecord& rec, const BuildInfo& candidate, std::int64_t started_at_ms, std::int64_t deadline_ms, std::uint64_t slot_bytes = default_slot_bytes);
+Status commit_probation(CoreRecord& rec, std::uint64_t slot_bytes = default_slot_bytes);
+Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64_t at_ms, std::uint64_t slot_bytes = default_slot_bytes);
+Status step_back_good_ring(CoreRecord& rec, const std::string& reason, std::int64_t at_ms, std::uint64_t slot_bytes = default_slot_bytes);
+Status shun_build(CoreRecord& rec, const std::string& id, const std::string& reason, std::int64_t at_ms, std::uint64_t slot_bytes = default_slot_bytes);
 Status unshun_build(CoreRecord& rec, const std::string& id);
-Status upsert_held(CoreRecord& rec, const HeldProcess& proc);
+Status upsert_held(CoreRecord& rec, const HeldProcess& proc, std::uint64_t slot_bytes = default_slot_bytes);
 Status remove_held(CoreRecord& rec, const std::string& id);
-Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes);
+Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes, std::uint64_t slot_bytes = default_slot_bytes);
 bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out);
 Status encode(const CoreRecord& rec, std::string& out);
+Status encode_for_slot(const CoreRecord& rec, std::string& out, std::uint64_t slot_bytes = default_slot_bytes);
 Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info = nullptr);
 
 // Locked atomic disk persistence (`<root>/record`, `<root>/record.slot.a|b`, `<root>/ballast`, `<root>/record.lock`)

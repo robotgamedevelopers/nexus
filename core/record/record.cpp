@@ -106,8 +106,17 @@ std::vector<std::uint8_t> get_b(const wire::TableRef& ref) {
 BuildInfo get_build(const wire::BuildInfo& s) {
     return {get_s(s.id), get_s(s.path), s.iface_major, s.iface_minor, s.store_version, s.min_store_version};
 }
-Status commit(CoreRecord& dst, CoreRecord&& next) {
-    Status s = validate(next);
+std::uint64_t raw_payload_bytes(const CoreRecord& rec) {
+    std::uint64_t raw = rec.has_handover ? rec.handover.size() : 0;
+    raw += rec.last_good.id.size() + rec.last_good.path.size() + rec.rescue_build.size() + rec.rescue_reason.size();
+    raw += rec.probation.candidate.id.size() + rec.probation.candidate.path.size() + rec.probation.previous_last_good.size();
+    for (const auto& g : rec.good_ring) raw += g.id.size() + g.path.size();
+    for (const auto& s : rec.shun) raw += s.id.size() + s.reason.size();
+    for (const auto& h : rec.held_processes) raw += h.id.size() + h.kind.size() + h.tag.size() + h.metadata.size();
+    return raw;
+}
+Status commit(CoreRecord& dst, CoreRecord&& next, std::uint64_t slot_bytes) {
+    Status s = validate_for_slot(next, slot_bytes);
     if (s.ok()) dst = std::move(next);
     return s;
 }
@@ -255,23 +264,49 @@ template <typename Fn> Status with_ballast_retry(const std::string& root, Fn&& f
     return s;
 }
 
-Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& other_path, const std::string& frame) {
+Status resolve_slot_capacity(const std::string& slot_path, const std::string& other_path,
+                             std::uint64_t& cap_out, bool& need_prealloc_out) {
     std::uint64_t cap = 0, other_cap = 0;
     Status cs = platform::file_size(slot_path, cap);
     const bool have_other = !other_path.empty() && platform::file_size(other_path, other_cap).ok();
     if ((cs.code == Code::not_found && have_other) || (cs.ok() && have_other && cap < other_cap) || (cs.ok() && cap < min_slot_bytes && have_other)) {
-        cap = std::min<std::uint64_t>(std::max<std::uint64_t>(other_cap, min_slot_bytes), max_record_bytes);
+        cap_out = std::min<std::uint64_t>(std::max<std::uint64_t>(other_cap, min_slot_bytes), max_record_bytes);
+        need_prealloc_out = true;
+        return {};
+    }
+    if (!cs.ok()) return cs;
+    cap_out = cap;
+    need_prealloc_out = false;
+    return {};
+}
+
+Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& other_path, const std::string& frame) {
+    std::uint64_t cap = 0;
+    bool need_prealloc = false;
+    if (Status cs = resolve_slot_capacity(slot_path, other_path, cap, need_prealloc); !cs.ok()) return cs;
+    if (need_prealloc) {
         if (Status s = with_ballast_retry(root, [&]() { return platform::preallocate_file(slot_path, cap); }); !s.ok()) return s;
-    } else if (!cs.ok()) return cs;
+    }
     if (frame.size() > cap) return refuse(Code::too_long, "record: encoded frame (" + std::to_string(frame.size()) + " bytes) exceeds pre-allocated slot (" + std::to_string(cap) + " bytes)");
     return with_ballast_retry(root, [&]() { return platform::overwrite_file_inplace(slot_path, frame.data(), frame.size()); });
 }
+
+Status encode_body_raw(const CoreRecord& rec, std::string& out);
 
 Status persist(const std::string& root, const std::function<Status(CoreRecord&)>& fn, const CoreRecord* direct, const WriteOptions& opts) {
     if (bad_str({root}, true) || opts.stop_after_step < 0 || opts.stop_after_step > platform::internal::sync_dir) {
         return refuse(Code::invalid, "record: invalid root or stop_after_step");
     }
-    if (direct) { Status vs = validate(*direct); if (!vs.ok()) return vs; }
+    if (opts.slot_bytes != 0 && (opts.slot_bytes < min_slot_bytes || opts.slot_bytes > max_record_bytes)) {
+        return refuse(Code::invalid, "record: invalid slot_bytes");
+    }
+    if (direct) {
+        Status vs = validate_fields(*direct);
+        if (!vs.ok()) return vs;
+        if (opts.slot_bytes != 0 && raw_payload_bytes(*direct) > opts.slot_bytes - kSlotHdr - kHdr) {
+            return refuse(Code::too_long, "record: payload exceeds slot capacity (" + std::to_string(opts.slot_bytes) + " bytes)");
+        }
+    }
     if (opts.fd_reserve != nullptr) {
         EmergencyFdReserve::ScopedLoan loan(*opts.fd_reserve, 4);
         WriteOptions inner = opts;
@@ -293,17 +328,34 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     if (s.ok() && (li.newer_minor || li.unknown_fields > 0) && !opts.allow_minor_downgrade) {
         return refuse(Code::invalid, "record: newer minor fields present; allow_minor_downgrade required");
     }
-    if (direct) rec = *direct;
-    else if (!(s = fn(rec)).ok()) return s;
+    const CoreRecord* src = direct;
+    if (!direct) {
+        if (!(s = fn(rec)).ok()) return s;
+        src = &rec;
+    }
 
     std::string bytes;
-    if (!(s = encode(rec, bytes)).ok()) return s;
     if (any_slot) {
         // The slot not holding the record read: so a torn write leaves that one. With none valid, the empty slot
         // (a corrupt one, a torn first write, is kept until the next write).
         const bool write_b = (active_slot == 1) || (active_slot == 0 && (sb_kind == SlotKind::missing || sa_kind == SlotKind::corrupt));
         const std::string target = root + (write_b ? "/record.slot.b" : "/record.slot.a");
         const std::string other  = root + (write_b ? "/record.slot.a" : "/record.slot.b");
+        std::uint64_t cap = 0;
+        bool need_prealloc = false;
+        if (!(s = resolve_slot_capacity(target, other, cap, need_prealloc)).ok()) return s;
+        if (cap < min_slot_bytes) {
+            if (!(s = validate_fields(*src)).ok()) return s;
+            if (!(s = encode_body_raw(*src, bytes)).ok()) return s;
+            if (kSlotHdr + bytes.size() > cap || (opts.slot_bytes != 0 && kSlotHdr + bytes.size() > opts.slot_bytes)) {
+                return refuse(Code::too_long, "record: encoded slot frame (" + std::to_string(kSlotHdr + bytes.size()) +
+                                              " bytes) exceeds slot capacity (" + std::to_string(cap) + " bytes)");
+            }
+        } else {
+            const std::uint64_t clamped_cap = std::min<std::uint64_t>(cap, max_record_bytes);
+            const std::uint64_t budget = opts.slot_bytes != 0 ? std::min(clamped_cap, opts.slot_bytes) : clamped_cap;
+            if (!(s = encode_for_slot(*src, bytes, budget)).ok()) return s;
+        }
         const std::string frame = build_slot_frame(max_gen + 1, bytes);
         if (opts.stop_after_step != 0) {
             // The power fails half way through the frame: its first half over the slot, the rest as it was.
@@ -312,10 +364,11 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
         }
         return write_slot_with_ballast(root, target, other, frame);
     }
+    const std::uint64_t budget = opts.slot_bytes != 0 ? opts.slot_bytes : default_slot_bytes;
+    if (!(s = encode_for_slot(*src, bytes, budget)).ok()) return s;
     auto do_replace = [&]() { return platform::internal::durable_replace_until(root + "/record", bytes.data(), bytes.size(), opts.stop_after_step, opts.step_seen, opts.step_context); };
     return opts.stop_after_step == 0 ? with_ballast_retry(root, do_replace) : do_replace();
 }
-
 }  // namespace
 
 bool is_shunned(const CoreRecord& rec, const std::string& id) {
@@ -325,55 +378,7 @@ bool is_shunned(const CoreRecord& rec, const std::string& id) {
 
 namespace {
 
-Status validate_fields(const CoreRecord& rec, std::uint64_t slot_bytes) {
-    if (slot_bytes < min_slot_bytes || slot_bytes > max_record_bytes) {
-        return refuse(Code::invalid, "record: invalid slot_bytes");
-    }
-    if (rec.handover.size() > max_handover_bytes) return refuse(Code::too_long, "record: handover exceeds 2 MiB limit");
-    if (bad_str({rec.last_good.id, rec.last_good.path, rec.probation.previous_last_good,
-                 rec.probation.candidate.id, rec.probation.candidate.path, rec.rescue_build, rec.rescue_reason})) {
-        return refuse(Code::invalid, "record: NUL byte");
-    }
-    if (rec.good_ring.size() > max_good_ring) return refuse(Code::invalid, "record: good_ring exceeds depth 3");
-    if (has_dup_id(rec.good_ring) || has_dup_id(rec.shun) || has_dup_id(rec.held_processes)) {
-        return refuse(Code::invalid, "record: duplicate id");
-    }
-    std::uint64_t raw_payload = rec.has_handover ? rec.handover.size() : 0;
-    raw_payload += rec.last_good.id.size() + rec.last_good.path.size() + rec.rescue_build.size() + rec.rescue_reason.size();
-    for (const auto& g : rec.good_ring) {
-        if (bad_str({g.id}, true) || bad_str({g.path}) || is_shunned(rec, g.id)) {
-            return refuse(Code::invalid, "record: invalid or shunned good_ring entry");
-        }
-        raw_payload += g.id.size() + g.path.size();
-    }
-    if (rec.last_good.id.empty() && !rec.good_ring.empty()) {
-        return refuse(Code::invalid, "record: good_ring non-empty while last_good empty");
-    }
-    if (!rec.last_good.id.empty() && !rec.good_ring.empty() && rec.good_ring[0].id != rec.last_good.id) {
-        return refuse(Code::invalid, "record: good_ring[0] disagrees with last_good");
-    }
-    for (const auto& s : rec.shun) {
-        if (bad_str({s.id}, true) || bad_str({s.reason}) || s.id == rec.last_good.id) {
-            return refuse(Code::invalid, "record: invalid or forbidden shun entry");
-        }
-        raw_payload += s.id.size() + s.reason.size();
-    }
-    for (const auto& h : rec.held_processes) {
-        if (bad_str({h.id}, true) || bad_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes)
-            return refuse(h.metadata.size() > max_handover_bytes ? Code::too_long : Code::invalid, "record: invalid held_process");
-        raw_payload += h.id.size() + h.kind.size() + h.tag.size() + h.metadata.size();
-    }
-    const auto& p = rec.probation;
-    if (p.active && (p.candidate.id.empty() || p.candidate.id == rec.last_good.id || is_shunned(rec, p.candidate.id) ||
-                     p.deadline_ms < p.started_at_ms || p.previous_last_good != rec.last_good.id)) return refuse(Code::invalid, "record: invalid probation state");
-    if (!p.active && (!p.candidate.id.empty() || !p.previous_last_good.empty())) return refuse(Code::invalid, "record: inactive probation has leftover fields");
-    if (raw_payload > slot_bytes - kSlotHdr - kHdr) {
-        return refuse(Code::too_long, "record: payload exceeds slot capacity (" + std::to_string(slot_bytes) + " bytes)");
-    }
-    return {};
-}
-
-Status encode_body(const CoreRecord& rec, std::string& out) {
+Status encode_body_raw(const CoreRecord& rec, std::string& out) {
     wire::CoreRecordBuilder b; auto* r = b.GetRoot(); if (!r) return refuse(Code::os, "encode_record: alloc failed");
     RecEncoder enc{b.main, true};
     enc.build(r->last_good, rec.last_good);
@@ -411,44 +416,93 @@ Status encode_body(const CoreRecord& rec, std::string& out) {
 
 }  // namespace
 
-Status validate_for_slot(const CoreRecord& rec, std::uint64_t slot_bytes) {
-    if (Status s = validate_fields(rec, slot_bytes); !s.ok()) return s;
-    std::string encoded;
-    if (Status s = encode_body(rec, encoded); !s.ok()) return s;
-    if (kSlotHdr + encoded.size() > slot_bytes) {
-        return refuse(Code::too_long, "record: encoded slot frame (" + std::to_string(kSlotHdr + encoded.size()) +
+Status validate_fields(const CoreRecord& rec) {
+    if (rec.handover.size() > max_handover_bytes) return refuse(Code::too_long, "record: handover exceeds 2 MiB limit");
+    if (bad_str({rec.last_good.id, rec.last_good.path, rec.probation.previous_last_good,
+                 rec.probation.candidate.id, rec.probation.candidate.path, rec.rescue_build, rec.rescue_reason})) {
+        return refuse(Code::invalid, "record: NUL byte");
+    }
+    if (rec.good_ring.size() > max_good_ring) return refuse(Code::invalid, "record: good_ring exceeds depth 3");
+    if (has_dup_id(rec.good_ring) || has_dup_id(rec.shun) || has_dup_id(rec.held_processes)) {
+        return refuse(Code::invalid, "record: duplicate id");
+    }
+    for (const auto& g : rec.good_ring) {
+        if (bad_str({g.id}, true) || bad_str({g.path}) || is_shunned(rec, g.id)) {
+            return refuse(Code::invalid, "record: invalid or shunned good_ring entry");
+        }
+    }
+    if (rec.last_good.id.empty() && !rec.good_ring.empty()) {
+        return refuse(Code::invalid, "record: good_ring non-empty while last_good empty");
+    }
+    if (!rec.last_good.id.empty() && !rec.good_ring.empty() && rec.good_ring[0].id != rec.last_good.id) {
+        return refuse(Code::invalid, "record: good_ring[0] disagrees with last_good");
+    }
+    for (const auto& s : rec.shun) {
+        if (bad_str({s.id}, true) || bad_str({s.reason}) || s.id == rec.last_good.id) {
+            return refuse(Code::invalid, "record: invalid or forbidden shun entry");
+        }
+    }
+    for (const auto& h : rec.held_processes) {
+        if (bad_str({h.id}, true) || bad_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes)
+            return refuse(h.metadata.size() > max_handover_bytes ? Code::too_long : Code::invalid, "record: invalid held_process");
+    }
+    const auto& p = rec.probation;
+    if (p.active && (p.candidate.id.empty() || p.candidate.id == rec.last_good.id || is_shunned(rec, p.candidate.id) ||
+                     p.deadline_ms < p.started_at_ms || p.previous_last_good != rec.last_good.id)) return refuse(Code::invalid, "record: invalid probation state");
+    if (!p.active && (!p.candidate.id.empty() || !p.previous_last_good.empty())) return refuse(Code::invalid, "record: inactive probation has leftover fields");
+    return {};
+}
+
+Status encode_for_slot(const CoreRecord& rec, std::string& out, std::uint64_t slot_bytes) {
+    if (slot_bytes < min_slot_bytes || slot_bytes > max_record_bytes) {
+        return refuse(Code::invalid, "record: invalid slot_bytes");
+    }
+    if (Status s = validate_fields(rec); !s.ok()) return s;
+    if (raw_payload_bytes(rec) > slot_bytes - kSlotHdr - kHdr) {
+        return refuse(Code::too_long, "record: payload exceeds slot capacity (" + std::to_string(slot_bytes) + " bytes)");
+    }
+    std::string buf;
+    if (Status s = encode_body_raw(rec, buf); !s.ok()) return s;
+    if (kSlotHdr + buf.size() > slot_bytes) {
+        return refuse(Code::too_long, "record: encoded slot frame (" + std::to_string(kSlotHdr + buf.size()) +
                                       " bytes) exceeds slot capacity (" + std::to_string(slot_bytes) + " bytes)");
     }
+    out = std::move(buf);
     return {};
+}
+
+Status validate_for_slot(const CoreRecord& rec, std::uint64_t slot_bytes) {
+    std::string encoded;
+    return encode_for_slot(rec, encoded, slot_bytes);
 }
 
 Status validate(const CoreRecord& rec) {
     return validate_for_slot(rec, default_slot_bytes);
 }
 
-Status set_last_good(CoreRecord& rec, const BuildInfo& b) {
+Status set_last_good(CoreRecord& rec, const BuildInfo& b, std::uint64_t slot_bytes) {
     if (b.id.empty() || rec.probation.active || is_shunned(rec, b.id)) {
         return refuse(Code::invalid, "set_last_good: empty id, shunned, or active probation");
     }
     CoreRecord n = rec;
     push_ring(n, b);
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
-Status begin_probation(CoreRecord& rec, const BuildInfo& c, std::int64_t s_ms, std::int64_t d_ms) {
+Status begin_probation(CoreRecord& rec, const BuildInfo& c, std::int64_t s_ms, std::int64_t d_ms, std::uint64_t slot_bytes) {
     if (rec.probation.active) return refuse(Code::invalid, "begin_probation: probation already active");
     CoreRecord n = rec; n.probation = {true, c, s_ms, d_ms, rec.last_good.id};
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
-Status commit_probation(CoreRecord& rec) {
+Status commit_probation(CoreRecord& rec, std::uint64_t slot_bytes) {
     if (!rec.probation.active) return refuse(Code::invalid, "commit_probation: no active probation");
     CoreRecord n = rec;
     push_ring(n, n.probation.candidate);
     n.probation = {};
     n.rescue_build.clear();
     n.rescue_reason.clear();
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
-Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64_t at_ms) {
+Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64_t at_ms, std::uint64_t slot_bytes) {
     if (!rec.probation.active) return refuse(Code::invalid, "rollback_probation: no active probation");
     CoreRecord n = rec;
     const std::string bad_id = n.probation.candidate.id;
@@ -457,9 +511,9 @@ Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64
         if (it->id == bad_id) it = n.good_ring.erase(it); else ++it;
     }
     n.probation = {};
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
-Status step_back_good_ring(CoreRecord& rec, const std::string& reason, std::int64_t at_ms) {
+Status step_back_good_ring(CoreRecord& rec, const std::string& reason, std::int64_t at_ms, std::uint64_t slot_bytes) {
     if (rec.probation.active) return refuse(Code::invalid, "step_back_good_ring: roll back active probation first");
     const std::string failing = !rec.good_ring.empty() ? rec.good_ring[0].id : rec.last_good.id;
     if (failing.empty()) return refuse(Code::not_found, "step_back_good_ring: no known-good build in ring");
@@ -467,9 +521,9 @@ Status step_back_good_ring(CoreRecord& rec, const std::string& reason, std::int6
     if (!n.good_ring.empty()) n.good_ring.erase(n.good_ring.begin());
     n.last_good = n.good_ring.empty() ? BuildInfo{} : n.good_ring[0];
     add_shun(n, failing, reason, at_ms);
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
-Status shun_build(CoreRecord& rec, const std::string& id, const std::string& reason, std::int64_t at_ms) {
+Status shun_build(CoreRecord& rec, const std::string& id, const std::string& reason, std::int64_t at_ms, std::uint64_t slot_bytes) {
     if (rec.probation.active && id == rec.probation.candidate.id) {
         return refuse(Code::invalid, "shun_build: roll back active candidate instead");
     }
@@ -478,22 +532,22 @@ Status shun_build(CoreRecord& rec, const std::string& id, const std::string& rea
         if (it->id == id && id != n.last_good.id) it = n.good_ring.erase(it); else ++it;
     }
     add_shun(n, id, reason, at_ms);
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
 Status unshun_build(CoreRecord& rec, const std::string& id) { return erase_id(rec.shun, id, "unshun_build"); }
-Status upsert_held(CoreRecord& rec, const HeldProcess& proc) {
+Status upsert_held(CoreRecord& rec, const HeldProcess& proc, std::uint64_t slot_bytes) {
     CoreRecord n = rec; bool found = false;
     for (auto& h : n.held_processes) if (h.id == proc.id) { h = proc; found = true; break; }
     if (!found) n.held_processes.push_back(proc);
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
 Status remove_held(CoreRecord& rec, const std::string& id) { return erase_id(rec.held_processes, id, "remove_held"); }
-Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes) {
+Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes, std::uint64_t slot_bytes) {
     if (bytes.size() > max_handover_bytes) return refuse(Code::too_long, "set_handover: exceeds 2 MiB limit");
     CoreRecord n = rec;
     n.has_handover = true;
     n.handover = bytes;
-    return commit(rec, std::move(n));
+    return commit(rec, std::move(n), slot_bytes);
 }
 bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out) {
     if (!rec.has_handover) { out.clear(); return false; }
@@ -501,14 +555,7 @@ bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out) {
 }
 
 Status encode(const CoreRecord& rec, std::string& out) {
-    if (Status s = validate_fields(rec, default_slot_bytes); !s.ok()) return s;
-    std::string buf;
-    if (Status s = encode_body(rec, buf); !s.ok()) return s;
-    if (kSlotHdr + buf.size() > default_slot_bytes) {
-        return refuse(Code::too_long, "encode_record: encoded slot frame exceeds default slot capacity");
-    }
-    out = std::move(buf);
-    return {};
+    return encode_for_slot(rec, out, default_slot_bytes);
 }
 
 Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
@@ -548,7 +595,7 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
     parsed.rescue_build = get_s(r->rescue_build);
     parsed.rescue_reason = get_s(r->rescue_reason);
     parsed.next_frame_seq = r->next_frame_seq == 0 ? 1 : r->next_frame_seq;
-    Status vs = validate(parsed); if (!vs.ok()) return vs;
+    Status vs = validate_fields(parsed); if (!vs.ok()) return vs;
     if (info) *info = {true, major, minor, rep.unknown, minor > format_minor, 0, 0};
     out = std::move(parsed);
     return {};
