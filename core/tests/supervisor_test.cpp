@@ -305,6 +305,23 @@ void test_place_and_refusals() {
     CHECK(::stat((e.root + "/apps/" + out_id + "/window").c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
 #endif
 
+    // core.md M4: a placed build queued in <root>/swap.next (not yet in the core record) must survive GC
+    // when another build is placed, and be collected once swap.next is cleared.
+    {
+        const std::string queued_line = out_id + "\n";
+        CHECK_OK(platform::durable_replace(e.root + "/swap.next", queued_line.data(), queued_line.size()));
+        std::string other_id;
+        CHECK_OK(e.sup.place(make_pkg("placed_second"), other_id));
+        CHECK(other_id != out_id);
+        CHECK(e.store.is_placed(out_id));
+        CHECK(e.store.is_placed(other_id));
+        CHECK_OK(platform::remove_file(e.root + "/swap.next"));
+        std::string third_id;
+        CHECK_OK(e.sup.place(make_pkg("placed_third"), third_id));
+        CHECK(!e.store.is_placed(out_id));
+        CHECK(e.store.is_placed(third_id));
+    }
+
     // Duplicate swap of current last_good & missing build refusals.
     CHECK_REFUSED(e.sup.swap(e.base_id), Code::exists);
     CHECK_REFUSED(e.sup.swap("0000000000000000"), Code::not_found);
