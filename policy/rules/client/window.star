@@ -23,13 +23,26 @@ def _clock(state, config):
         text = text.replace("{" + key + "}", value)
     return text
 
+def _finite_float_or(value, default, min_val, strict_min = False):
+    if type(value) != "float" and type(value) != "int":
+        return default
+    fv = float(value)
+    if not ((fv == 0.0 or fv < 0.0 or fv > 0.0) and ((fv - fv) == 0.0)):
+        return default
+    if (fv <= min_val) if strict_min else (fv < min_val):
+        return default
+    return fv
+
 def _prompt_style(config):
     style = dict(config.get("prompt_style", {}))
     if "caret_curve" not in style:
-        seconds = style.get("caret_seconds", 1.5)
-        top = min(style.get("caret_hold", 0.1) / seconds, 0.45)
-        bottom = min(style.get("caret_bottom_hold", style.get("caret_hold", 0.1)) / seconds, 0.45)
-        rise = (1.0 - top - bottom) / (1.0 + style.get("caret_fall_ratio", 0.5))
+        seconds = _finite_float_or(style.get("caret_seconds", 1.5), 1.5, 0.0, True)
+        hold = _finite_float_or(style.get("caret_hold", 0.1), 0.1, 0.0, False)
+        bottom_hold = _finite_float_or(style.get("caret_bottom_hold", hold), hold, 0.0, False)
+        fall_ratio = _finite_float_or(style.get("caret_fall_ratio", 0.5), 0.5, 0.0, False)
+        top = min(hold / seconds, 0.45)
+        bottom = min(bottom_hold / seconds, 0.45)
+        rise = (1.0 - top - bottom) / (1.0 + fall_ratio)
         points = [[0, 0], [rise, 1]]
         if top > 0:
             points.append([rise + top, 1])
