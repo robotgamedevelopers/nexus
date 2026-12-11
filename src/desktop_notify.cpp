@@ -37,7 +37,7 @@ void putU32(std::string& out, std::uint32_t value) {
 
 std::uint32_t getU32(std::string_view bytes, std::size_t at) {
     std::uint32_t value = 0;
-    for (int i = 0; i < 4; ++i) value |= std::uint32_t(static_cast<unsigned char>(bytes[at + i])) << (8 * i);
+    for (std::size_t i = 0; i < 4; ++i) value |= std::uint32_t(static_cast<unsigned char>(bytes[at + i])) << (8 * i);
     return value;
 }
 
@@ -84,7 +84,7 @@ void BodyWriter::strings(const std::vector<std::string>& values) {
     const std::size_t start = out_.size();
     for (const std::string& value : values) string(value);
     const std::uint32_t length = static_cast<std::uint32_t>(out_.size() - start);
-    for (int i = 0; i < 4; ++i) out_[lengthAt + i] = static_cast<char>((length >> (8 * i)) & 0xff);
+    for (std::size_t i = 0; i < 4; ++i) out_[lengthAt + i] = static_cast<char>((length >> (8 * i)) & 0xff);
 }
 
 void BodyWriter::stringVariants(const std::vector<std::pair<std::string, std::string>>& entries) {
@@ -108,7 +108,7 @@ void BodyWriter::variants(const std::vector<Variant>& entries) {
         else string(entry.text);
     }
     const std::uint32_t length = static_cast<std::uint32_t>(out_.size() - start);
-    for (int i = 0; i < 4; ++i) out_[lengthAt + i] = static_cast<char>((length >> (8 * i)) & 0xff);
+    for (std::size_t i = 0; i < 4; ++i) out_[lengthAt + i] = static_cast<char>((length >> (8 * i)) & 0xff);
 }
 
 bool BodyReader::strings(std::vector<std::string>& values) {
@@ -219,7 +219,7 @@ std::string encodeMessage(const BusMessage& message) {
     if (!message.sender.empty()) field(7, 's', message.sender, 0);
     if (!message.signature.empty()) field(8, 'g', message.signature, 0);
     const std::uint32_t length = static_cast<std::uint32_t>(out.size() - start);
-    for (int i = 0; i < 4; ++i) out[12 + i] = static_cast<char>((length >> (8 * i)) & 0xff);
+    for (std::size_t i = 0; i < 4; ++i) out[12 + i] = static_cast<char>((length >> (8 * i)) & 0xff);
     pad(out, 8);
     out.append(message.body);
     return out;

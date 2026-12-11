@@ -51,6 +51,16 @@ inline constexpr const char* kAlsaLibrary = "libasound.so.2";
 // it. 30 ms, as the AudioQueue's three 512-frame buffers on macOS.
 inline constexpr std::uint32_t kPcmLatencyMs = 30;
 
+// PulseAudio's simple API structs (pulse/sample.h, pulse/def.h), shared with test_ui_audio_pcm.cpp.
+struct PaSampleSpec {
+    int format;     // pa_sample_format_t
+    std::uint32_t rate;
+    std::uint8_t channels;
+};
+struct PaBufferAttr {
+    std::uint32_t maxlength, tlength, prebuf, minreq, fragsize;
+};
+
 // The first stream that opens, PulseAudio's then ALSA's, of `format`; null when neither does, with `why` saying what
 // each said (a library missing, a server refusing).
 std::unique_ptr<PcmSink> openPcmSink(const PcmLibrary& library, UiAudioFormat format, std::string* why);

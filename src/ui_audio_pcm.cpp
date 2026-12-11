@@ -6,16 +6,7 @@
 namespace nexus {
 namespace {
 
-// PulseAudio's simple API, as libpulse-simple.so.0 exports it (pulse/simple.h, pulse/sample.h, pulse/def.h). Declared
-// here, so that nothing of PulseAudio is needed to build.
-struct PaSampleSpec {
-    int format;     // pa_sample_format_t
-    std::uint32_t rate;
-    std::uint8_t channels;
-};
-struct PaBufferAttr {
-    std::uint32_t maxlength, tlength, prebuf, minreq, fragsize;
-};
+// PulseAudio's simple API, as libpulse-simple.so.0 exports it (pulse/simple.h, pulse/sample.h, pulse/def.h).
 constexpr int kPaSampleFloat32Le = 5;  // PA_SAMPLE_FLOAT32LE
 constexpr int kPaStreamPlayback = 1;   // PA_STREAM_PLAYBACK
 constexpr std::uint32_t kPaDefault = 0xffffffffu;  // (uint32_t) -1: the server's choice

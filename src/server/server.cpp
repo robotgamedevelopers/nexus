@@ -2589,7 +2589,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     // A commit to the config repository asked for a push: it runs as a child the loop watches, never here.
     if (config_ && config_->pushWanted() && !config_->pushRunning()) {
         std::string pushWhy;
-        if (!config_->pushStart(nowMs(), &pushWhy)) {
+        if (!config_->pushStart(static_cast<std::int64_t>(nowMs()), &pushWhy)) {
             std::fprintf(stderr, "nexus-server: config push: %s\n", pushWhy.c_str());
         }
     }
@@ -2601,7 +2601,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     renewLogins(now, !drain_.draining() && !stopping_ && swapTarget_.empty());
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
-        bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
+        bus_->refresh(dirNow("drivers"), hub_->accounts(), static_cast<std::int64_t>(now), settings_.prefixedBusNames ? sprintBus_ : std::string());
         drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes());
         nextBusRefresh_ = now + kResolveMs;
     }
@@ -2619,14 +2619,14 @@ PassOrder::Outcome Server::wait(std::string* why) {
     }
     if (const std::optional<std::uint64_t> due = hub_->secretWake()) {
         const std::uint64_t now = static_cast<std::uint64_t>(nowMs());
-        waitMs = std::min(waitMs, *due > now ? static_cast<int>(std::min<std::uint64_t>(*due - now, kMaxWaitMs)) : 0);
+        waitMs = std::min(waitMs, *due > now ? static_cast<int>(std::min<std::uint64_t>(*due - now, static_cast<std::uint64_t>(kMaxWaitMs))) : 0);
     }
     if (config_ && config_->pushRunning()) {
-        waitMs = std::min(waitMs, config_->pushWaitMs(nowMs()));
+        waitMs = std::min(waitMs, config_->pushWaitMs(static_cast<std::int64_t>(nowMs())));
     }
     if (const std::optional<std::uint64_t> due = hub_->signInDeadline()) {
         const std::uint64_t now = static_cast<std::uint64_t>(nowMs());
-        waitMs = std::min(waitMs, *due > now ? static_cast<int>(std::min<std::uint64_t>(*due - now, kMaxWaitMs)) : 0);
+        waitMs = std::min(waitMs, *due > now ? static_cast<int>(std::min<std::uint64_t>(*due - now, static_cast<std::uint64_t>(kMaxWaitMs))) : 0);
     }
     if (signIns_ && signIns_->waitMs() >= 0) {
         waitMs = std::min(waitMs, signIns_->waitMs());
@@ -2672,7 +2672,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
         if (probeWait >= 0) waitMs = std::min(waitMs, probeWait);
         const Millis scanAt = nextHealthScan_;
         const Millis at = nowMs();
-        waitMs = std::min(waitMs, scanAt > at ? static_cast<int>(std::min<Millis>(scanAt - at, kMaxWaitMs)) : 0);
+        waitMs = std::min(waitMs, scanAt > at ? static_cast<int>(std::min<Millis>(scanAt - at, static_cast<Millis>(kMaxWaitMs))) : 0);
     }
     if (::poll(pass_.fds.data(), static_cast<nfds_t>(pass_.fds.size()), waitMs) < 0 && errno != EINTR) {
         std::fprintf(stderr, "nexus-server: %s\n", errnoText("poll").c_str());
@@ -2680,7 +2680,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     }
     link::freezeClock();
     std::string pushed;
-    if (config_ && config_->pushServe(nowMs(), &pushed)) {
+    if (config_ && config_->pushServe(static_cast<std::int64_t>(nowMs()), &pushed)) {
         std::fprintf(stderr, "nexus-server: config push: %s\n", pushed.c_str());
     }
     return PassOrder::Outcome::Ok;

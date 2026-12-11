@@ -985,7 +985,7 @@ std::uint64_t SignInOpener::cancelFor(const std::string& account, SecretValue* q
         if (!parseSignInUrl(offer.provider, offer.url.bytes(), &target) || target.state.empty()) return 0;
         std::string denial = "error=access_denied&state=";
         constexpr char hex[] = "0123456789ABCDEF";
-        for (const unsigned char c : target.state) {
+        for (const char ch : target.state) { const auto c = static_cast<unsigned char>(ch);
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                 c == '-' || c == '_' || c == '.' || c == '~') denial += static_cast<char>(c);
             else { denial += '%'; denial += hex[c >> 4]; denial += hex[c & 15]; }

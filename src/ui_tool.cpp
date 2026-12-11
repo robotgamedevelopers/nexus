@@ -57,7 +57,7 @@ Exit 0 when done, 1 when refused (the reason on stderr), 2 for a bad command lin
 
 std::string jsonString(std::string_view text) {
     std::string out = "\"";
-    for (const unsigned char c : text) {
+    for (const char ch : text) { const auto c = static_cast<unsigned char>(ch);
         if (c == '"' || c == '\\') {
             out += '\\';
             out += char(c);

@@ -910,7 +910,7 @@ void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     stroke.shape.width = width;
     stroke.shape.dashes = pattern;
     stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
+    stroke.shape.dashOffset = -5.0f * width * static_cast<float>(view.pendingDashStep) / 64.0f;
     PrDrawPaint paint{};
     paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
@@ -1178,7 +1178,7 @@ struct Builder {
         const bool ellipsis = now.size() >= 3 && now.compare(now.size() - 3, 3, "\u2026") == 0;
         const std::string body = ellipsis ? now.substr(0, now.size() - 3) : now;
         std::size_t chars = 0;
-        for (unsigned char c : body) chars += (c & 0xC0) != 0x80;
+        for (const char ch : body) chars += (static_cast<unsigned char>(ch) & 0xC0) != 0x80;
         std::size_t keep = std::size_t(float(chars) * room / shown);
         keep = keep > 1 ? keep - 1 : 1;
         std::size_t at = 0, seen = 0;
@@ -2910,7 +2910,7 @@ struct Builder {
         if (highlights.size() > n)
             prLayoutNodeHighlights(tree, leaf, highlights.data() + n, uint32_t(highlights.size() - n));
         // A reconciled leaf can still hold last frame's light. Keep only selection/IME decorations.
-        highlights.erase(std::remove_if(highlights.begin() + n, highlights.end(), [](const auto& h) {
+        highlights.erase(std::remove_if(highlights.begin() + static_cast<std::ptrdiff_t>(n), highlights.end(), [](const auto& h) {
             return h.background.a == 0 && h.underline.a == 0;
         }), highlights.end());
         prLayoutTreeFrameSetHighlights(tree, leaf, highlights.data(), uint32_t(highlights.size()));
@@ -3024,8 +3024,8 @@ struct Builder {
         float indent = quoted ? quoteLook().indent : 0;
         if (paragraph.depth) {
             const float em = kit->theme.types[PrKitTextRole_Body].size;
-            indent += em * (look.ui.list_column_em * (paragraph.ancestorColumns + paragraph.markerColumns) +
-                paragraph.depth * look.transcriptStyle.listGap);
+            indent += em * (look.ui.list_column_em * static_cast<float>(paragraph.ancestorColumns + paragraph.markerColumns) +
+                static_cast<float>(paragraph.depth) * look.transcriptStyle.listGap);
         }
         return indent;
     }
@@ -4692,14 +4692,14 @@ struct Builder {
             auto row = container;
             if (paragraph.depth) {
                 PrKitBoxStyle layout{.direction = PrKitDirection_Row, .align = PrKitAlign_Start};
-                layout.padding.left = em * (look.ui.list_column_em * paragraph.ancestorColumns +
-                    (paragraph.depth - 1) * look.transcriptStyle.listGap);
+                layout.padding.left = em * (look.ui.list_column_em * static_cast<float>(paragraph.ancestorColumns) +
+                    static_cast<float>(paragraph.depth - 1) * look.transcriptStyle.listGap);
                 if (list == kPrLayoutNodeNone)
                     block = list = prKitBox(kit, container, {}, {.gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines});
                 row = prKitBox(kit, list, {}, layout);
                 const auto marker = plainLabel(label(row, paragraph.marker, body));
                 PrKitPlace gutter{};
-                gutter.width = prKitPx(em * (look.ui.list_column_em * paragraph.markerColumns + look.transcriptStyle.listGap));
+                gutter.width = prKitPx(em * (look.ui.list_column_em * static_cast<float>(paragraph.markerColumns) + look.transcriptStyle.listGap));
                 gutter.flex = PrKitFlex_Fixed;
                 prKitPlace(kit, marker, gutter);
             } else {
@@ -5467,7 +5467,7 @@ struct Builder {
                 // spreads the strip out from the cursor.
                 if (busy && !scanner.busy) {
                     scanner.started = view.time;
-                    scanner.spread = count > scanner.count ? float(scanner.count - 1) / (count - 1) : 1;
+                    scanner.spread = count > scanner.count ? float(scanner.count - 1) / float(count - 1) : 1;
                     scanner.spans.clear();
                 }
                 scanner.changed = view.time;
@@ -7743,7 +7743,7 @@ struct Builder {
                 if (key.type == "top") target.y = info.range.top;
                 else if (key.type == "bottom") target.y = info.range.bottom;
                 else {
-                    const int64_t page = int64_t(info.portExtent.y.raw * look.ui.scroll_page_fraction);
+                    const int64_t page = int64_t(static_cast<float>(info.portExtent.y.raw) * look.ui.scroll_page_fraction);
                     const int64_t delta = key.type == "page_up" ? -page : page;
                     target.y.raw = static_cast<int32_t>(std::clamp<int64_t>(info.offset.y.raw + delta,
                         info.range.top.raw, info.range.bottom.raw));

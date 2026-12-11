@@ -65,7 +65,7 @@ bool readU32(const std::string& s, std::uint32_t* out) {
 }
 
 bool hasControl(const std::string& s) {
-    for (unsigned char c : s) {
+    for (const char ch : s) { const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) {
             return true;
         }

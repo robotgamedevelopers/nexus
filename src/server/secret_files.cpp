@@ -39,7 +39,8 @@ std::string removeRenewalAt(int parent, const char* name, dev_t device) {
             return "the credential renewal directory has a different owner or filesystem.";
         const int copy = ::dup(dir.value);
         if (copy < 0) return std::strerror(errno);
-        std::unique_ptr<DIR, decltype(&::closedir)> entries(::fdopendir(copy), &::closedir);
+        struct DirCloser { void operator()(DIR* d) const noexcept { if (d) ::closedir(d); } };
+        std::unique_ptr<DIR, DirCloser> entries(::fdopendir(copy));
         if (!entries) {
             const int error = errno;
             ::close(copy);

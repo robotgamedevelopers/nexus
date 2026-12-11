@@ -190,8 +190,10 @@ std::string plainPath(const std::string& given, const std::string& base) {
     if (given.empty() || given.size() > 4096) return {};
     const std::string p = given[0] == '/' ? given : base.empty() ? std::string() : base + "/" + given;
     if (p.empty() || p[0] != '/') return {};
-    for (const unsigned char c : p)
+    for (const char ch : p) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 32 || c == 127) return {};
+    }
     for (std::size_t at = 1; at <= p.size();) {
         const std::size_t end = std::min(p.find('/', at), p.size());
         const std::string_view part(p.data() + at, end - at);

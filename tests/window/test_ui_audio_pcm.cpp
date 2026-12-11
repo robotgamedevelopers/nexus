@@ -41,12 +41,10 @@ struct World {
 };
 World* w = nullptr;
 
-struct PaSpec { int format; std::uint32_t rate; std::uint8_t channels; };
-struct PaAttr { std::uint32_t maxlength, tlength, prebuf, minreq, fragsize; };
 int pulseStream = 0, alsaPcm = 0;
 
-void* paNew(const char*, const char*, int direction, const char*, const char*, const PaSpec* spec, const void*,
-            const PaAttr* attr, int* error) {
+void* paNew(const char*, const char*, int direction, const char*, const char*, const nexus::PaSampleSpec* spec,
+            const void*, const nexus::PaBufferAttr* attr, int* error) {
     w->paDirection = direction;
     w->paFormat = spec->format;
     w->paRate = spec->rate;
