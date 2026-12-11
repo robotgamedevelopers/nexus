@@ -179,7 +179,7 @@ target_compile_options(nexus_core_schema PRIVATE ${schema_warnings})
 
 # ---- Layer 6: core/application interface ----
 
-add_library(nexus_core_interface STATIC interface/interface.h interface/interface.cpp)
+add_library(nexus_core_interface STATIC interface/app_abi.h interface/interface.h interface/interface.cpp)
 target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core_schema)
 target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
 # ---- Layer 7: application supervisor & CLI ----

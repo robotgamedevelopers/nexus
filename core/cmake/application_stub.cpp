@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 
+#include "interface/app_abi.h"
 #include "interface/interface.h"
 #include "platform/platform.h"
 
@@ -24,18 +25,7 @@ namespace {
 
 using namespace nexus::core;
 
-// As core's run_app_host passes it (core/supervisor/cli_main.cpp).
-struct RunOptions {
-    std::uint32_t struct_size;
-    std::uint32_t abi_version;
-    std::intptr_t connection_handle;
-    std::uint32_t flags;
-    std::uint32_t expected_held;
-    std::uint64_t heartbeat_timeout_ms;
-    char error_buf[512];
-};
-
-int fail(RunOptions* options, const platform::Status& s) {
+int fail(NexusAppRunOptions* options, const platform::Status& s) {
     if (options != nullptr) {
         std::snprintf(options->error_buf, sizeof options->error_buf, "%s", s.what.c_str());
     }
@@ -52,7 +42,7 @@ void leave_marker(interface::Side side) {
     (void)platform::durable_replace(root + "/app_ran." + role, text.data(), text.size());
 }
 
-int run(interface::Side side, RunOptions* options) {
+int run(interface::Side side, NexusAppRunOptions* options) {
     if (options == nullptr || options->connection_handle == platform::invalid_handle) {
         return 2;
     }
@@ -166,10 +156,10 @@ int run(interface::Side side, RunOptions* options) {
 
 }  // namespace
 
-extern "C" NEXUS_APP_EXPORT int nexus_app_run_server(void* options) {
-    return run(interface::Side::server, static_cast<RunOptions*>(options));
+extern "C" NEXUS_APP_EXPORT int nexus_app_run_server(NexusAppRunOptions* options) {
+    return run(interface::Side::server, options);
 }
 
-extern "C" NEXUS_APP_EXPORT int nexus_app_run_window(void* options) {
-    return run(interface::Side::window, static_cast<RunOptions*>(options));
+extern "C" NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
+    return run(interface::Side::window, options);
 }

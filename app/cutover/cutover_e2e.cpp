@@ -931,10 +931,16 @@ CmdOutcome run_cli_capture(
     ec.reset();
 
     auto drain_fd = [](nexus::core::platform::Handle& h, std::string& dst) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         char buf[1024];
         for (;;) {
             std::size_t got = 0;
             auto rs = nexus::core::platform::read_some_timeout(h, buf, sizeof(buf), 5000, got);
+            if (rs.code == nexus::core::platform::Code::busy) {
+                if (std::chrono::steady_clock::now() < deadline) continue;
+                std::fprintf(stderr, "run_cli_capture: pipe drain timed out after 60s\n");
+                break;
+            }
             if (!rs.ok() || got == 0) break;
             dst.append(buf, got);
         }

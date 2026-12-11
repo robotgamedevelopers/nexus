@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "interface/app_abi.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,18 +48,7 @@ typedef struct NexusAppManifest {
     uint32_t record_write;
 } NexusAppManifest;
 
-typedef struct NexusAppRunOptions {
-    uint32_t struct_size;
-    uint32_t abi_version;
-    intptr_t connection_handle;
-    uint32_t flags;
-    uint32_t expected_held;
-    uint64_t heartbeat_timeout_ms;
-    char error_buf[512];
-} NexusAppRunOptions;
-
 typedef const NexusAppManifest* (*NexusAppManifestFn)(void);
-typedef int (*NexusAppRunFn)(NexusAppRunOptions* options);
 
 NEXUS_APP_EXPORT const NexusAppManifest* nexus_app_manifest(void);
 NEXUS_APP_EXPORT int nexus_app_run_server(NexusAppRunOptions* options);
