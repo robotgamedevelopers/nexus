@@ -19,6 +19,10 @@
 
 #include "check.h"
 #include "window/internal.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include "window/window.h"
 
 namespace iface = nexus::core::interface;
@@ -818,6 +822,68 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
     }
 }
 
+void test_linux_external_shm_no_sigbus() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    phase("test_linux_external_shm_no_sigbus");
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = false;
+    opts.initial = {16, 16, 1.0f, {}, true};
+    CHECK_OK(p.open(opts));
+    CHECK_OK(p.activate_initial(1));
+
+    const auto px = solid_rgba(16, 16, 0x22u, 0x99u, 0xEEu, 0xFFu);
+    int fd = -1;
+#if defined(SYS_memfd_create)
+    fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-h10-test", 1u));
+#endif
+    if (fd < 0) {
+        char tmpl[] = "/tmp/nexus-h10-XXXXXX";
+        fd = ::mkstemp(tmpl);
+        if (fd >= 0) ::unlink(tmpl);
+    }
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+
+    const int dup_fd = ::dup(fd);
+    CHECK(dup_fd >= 0);
+    std::size_t written = 0;
+    while (written < px.size()) {
+        const ssize_t n = ::write(fd, px.data() + written, px.size() - written);
+        CHECK(n > 0);
+        if (n <= 0) break;
+        written += static_cast<std::size_t>(n);
+    }
+
+    const win::SurfaceDesc desc{1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8};
+    CHECK_OK(p.submit_surface(1, desc, nullptr, platform::Handle(dup_fd)));
+    iface::FrameTick tick{};
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().presented_frame == 1);
+    std::uint32_t rw = 0, rh = 0;
+    std::vector<std::uint8_t> rb;
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rw == 16 && rh == 16 && rb == px);
+
+    // core.md H10: truncating the backing fd to 0 must fail closed (Code::invalid), never crash with SIGBUS,
+    // and must preserve the previously presented frame.
+    CHECK(::ftruncate(fd, 0) == 0);
+    const win::SurfaceDesc desc2{2, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8};
+    CHECK_REFUSED(p.submit_surface(1, desc2, nullptr), platform::Code::invalid);
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().presented_frame == 1);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rw == 16 && rh == 16 && rb == px);
+
+    // Passing a non-regular fd (pipe) must also fail closed with Code::invalid.
+    int pipe_fds[2] = {-1, -1};
+    CHECK(::pipe(pipe_fds) == 0);
+    CHECK_REFUSED(p.submit_surface(1, desc2, nullptr, platform::Handle(pipe_fds[0])), platform::Code::invalid);
+    ::close(pipe_fds[1]);
+    ::close(fd);
+#endif
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -829,5 +895,6 @@ int main() {
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
+    test_linux_external_shm_no_sigbus();
     return check::finish("window");
 }

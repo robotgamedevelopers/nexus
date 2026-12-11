@@ -10,10 +10,12 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace nexus::core::window {
 namespace {
@@ -42,6 +44,7 @@ struct LinuxBacking final : public SurfaceBacking {
     int fd = -1; std::uint8_t* mapped = nullptr; std::size_t mapped_bytes = 0;
     std::uint32_t width_px = 0, height_px = 0, stride = 0;
     interface::SurfaceKind kind = interface::SurfaceKind::shm; platform::Handle external_handle;
+    std::vector<std::uint8_t> ext_scratch;
     ~LinuxBacking() override { release_map(); }
     void release_map() noexcept {
         if (mapped && mapped_bytes > 0) { ::munmap(mapped, mapped_bytes); mapped = nullptr; }
@@ -143,21 +146,36 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
         auto* b = static_cast<LinuxBacking*>(backing.get());
         if (!b) { auto c = std::make_unique<LinuxBacking>(); b = c.get(); backing = std::move(c); }
         const std::uint8_t* src_px = rgba_pixels;
-        void* ext_map = nullptr; std::size_t ext_bytes = 0;
         const int ext_fd = native_handle.valid() ? static_cast<int>(native_handle.get()) : (b->external_handle.valid() ? static_cast<int>(b->external_handle.get()) : -1);
         if (!src_px && ext_fd >= 0) {
-            struct stat st{}; ext_bytes = static_cast<std::size_t>(desc.stride) * desc.height_px;
-            if (desc.stride < row_bytes || ::fstat(ext_fd, &st) != 0 || st.st_size < static_cast<off_t>(ext_bytes))
+            // core.md H10: read untrusted external shm via pread() rather than MAP_SHARED mmap() so a broken
+            // or malicious app that ftruncate()s the fd concurrently returns EOF instead of delivering SIGBUS.
+            const std::size_t ext_bytes = static_cast<std::size_t>(desc.stride) * desc.height_px;
+            struct stat st{};
+            if (desc.stride < row_bytes || ext_bytes == 0 || ::fstat(ext_fd, &st) != 0 ||
+                !S_ISREG(st.st_mode) || st.st_size < static_cast<off_t>(ext_bytes)) {
                 return Status{Code::invalid, 0, "linux surface: invalid external shm size"};
-            ext_map = ::mmap(nullptr, ext_bytes, PROT_READ, MAP_SHARED, ext_fd, 0);
-            if (ext_map == MAP_FAILED) return Status{Code::os, 0, "linux surface: external shm mmap failed"};
-            src_px = static_cast<const std::uint8_t*>(ext_map);
+            }
+            b->ext_scratch.resize(ext_bytes);
+            std::size_t off = 0;
+            while (off < ext_bytes) {
+                const ssize_t n = ::pread(ext_fd, b->ext_scratch.data() + off, ext_bytes - off, static_cast<off_t>(off));
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    return Status{Code::os, errno, "linux surface: external shm pread failed"};
+                }
+                if (n == 0) {
+                    return Status{Code::invalid, 0, "linux surface: truncated external shm"};
+                }
+                off += static_cast<std::size_t>(n);
+            }
+            src_px = b->ext_scratch.data();
         }
         if (b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind || !b->mapped || b->mapped_bytes < need) {
             const int fd = make_shm_fd(need);
-            if (fd < 0) { if (ext_map) ::munmap(ext_map, ext_bytes); return Status{Code::os, 0, "linux surface: shm creation failed"}; }
+            if (fd < 0) return Status{Code::os, 0, "linux surface: shm creation failed"};
             void* m = ::mmap(nullptr, need, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            if (m == MAP_FAILED) { ::close(fd); if (ext_map) ::munmap(ext_map, ext_bytes); return Status{Code::os, 0, "linux surface: mmap failed"}; }
+            if (m == MAP_FAILED) { ::close(fd); return Status{Code::os, 0, "linux surface: mmap failed"}; }
             auto* dst = static_cast<std::uint8_t*>(m);
             if (src_px) {
                 if (desc.format == PixelFormat::bgra8) copy_rows_rgba(src_px, desc.stride, dst, row_bytes, desc.width_px, desc.height_px);
@@ -169,8 +187,7 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
             if (desc.format == PixelFormat::bgra8) copy_rows_rgba(src_px, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
             else swizzle_rgba_bgra(src_px, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
         }
-        if (ext_map) ::munmap(ext_map, ext_bytes);
-        b->external_handle = std::move(native_handle);
+        if (native_handle.valid()) b->external_handle = std::move(native_handle);
         return Status{};
     }
 
