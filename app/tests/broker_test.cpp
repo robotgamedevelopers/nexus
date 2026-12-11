@@ -2472,16 +2472,20 @@ void test_discord_full_parity() {
         bool rate_limit_next = false;
         std::vector<HttpRequest> seen;
 
-        bool check_pq_tls(std::string_view, std::uint16_t, PqTlsSessionInfo& out, std::string&) override {
-            out.tls13 = true;
-            out.group = "X25519MLKEM768";
+        bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out, std::string&) override {
+            out.tls_version = "TLSv1.3";
+            out.kex = "X25519MLKEM768";
+            out.cipher = "TLS_AES_256_GCM_SHA384";
+            out.peer_verified = true;
             return true;
         }
         HttpResponse http_request(const HttpRequest& req) override {
             seen.push_back(req);
             HttpResponse r;
-            r.tls.tls13 = true;
-            r.tls.group = "X25519MLKEM768";
+            r.tls.tls_version = "TLSv1.3";
+            r.tls.kex = "X25519MLKEM768";
+            r.tls.cipher = "TLS_AES_256_GCM_SHA384";
+            r.tls.peer_verified = true;
             if (req.url.find("/users/@me") != std::string::npos && req.url.find("/guilds") == std::string::npos) {
                 r.status_code = 200;
                 r.body = bot_flag ? R"({"id":"1","username":"emma-bot","bot":true})"
@@ -2491,7 +2495,7 @@ void test_discord_full_parity() {
             if (rate_limit_next) {
                 rate_limit_next = false;
                 r.status_code = 429;
-                r.body = R"({"message":"You are being rate limited.","retry_after":5})";
+                r.body = R"({"message":"You are being rate limited.","retry_after":1.234})";
                 return r;
             }
             if (req.url.find("/users/@me/guilds") != std::string::npos) {
@@ -2516,11 +2520,9 @@ void test_discord_full_parity() {
             }
             return r;
         }
-        bool imap_exchange(std::string_view, std::uint16_t, const std::vector<std::string>&,
-                           std::vector<std::string>&, PqTlsSessionInfo&, std::string&) override { return false; }
-        bool smtp_send(std::string_view, std::uint16_t, const std::string&, const std::string&,
-                       const std::string&, const std::string&, const std::string&,
-                       PqTlsSessionInfo&, std::string&) override { return false; }
+        bool mail_session(const std::string&, const std::string&, std::uint16_t,
+                          const std::vector<std::string>&, PqTlsSessionInfo&,
+                          std::vector<std::string>&, std::string&) override { return false; }
     };
 
     MemoryAuditSink audit;
@@ -2584,7 +2586,7 @@ void test_discord_full_parity() {
     const std::string rl = extract_text(
         call_tool_json(srv, emma, 9, "nexus_discord", R"({"action":"read","channel_id":"555"})"),
         is_err);
-    CHECK(is_err && rl.find("DISCORD RATE LIMITED") != std::string::npos && rl.find("retry_after=5s") != std::string::npos);
+    CHECK(is_err && rl.find("DISCORD RATE LIMITED") != std::string::npos && rl.find("retry_after=1.234s") != std::string::npos);
 
     // 7. Non-bot /users/@me refused
     dt.bot_flag = false;
