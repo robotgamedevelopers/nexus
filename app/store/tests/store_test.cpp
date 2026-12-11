@@ -827,7 +827,8 @@ void test_os_real_flock_and_persistence() {
 
 #endif
 
-    // 4. Verify adopt_lock_fd swap handover on both POSIX and Windows (state.md M10).
+    // 4. Verify adopt_lock_fd swap handover on both POSIX and Windows (state.md M10):
+    //    close the old holder s1 FIRST and verify adopted STILL holds the exclusive lock!
     {
         const int held_fd = s1->lock_descriptor();
         CHECK(held_fd >= 0);
@@ -837,10 +838,15 @@ void test_os_real_flock_and_persistence() {
         std::unique_ptr<Store> adopted;
         CHECK(Store::open(*os_swap, store_dir, swap_opts, adopted).is_ok());
         CHECK(str_of(adopted->get("cards", "c1")->value) == "persisted");
+        // Closing old holder s1 MUST NOT drop adopted's exclusive lock!
+        CHECK(s1->close().is_ok());
+#if defined(_WIN32)
+        auto os_rival = make_os_fs();
+        std::unique_ptr<Store> rival;
+        CHECK(Store::open(*os_rival, store_dir, OpenOptions{}, rival).code() == Status::Code::Busy);
+#endif
         CHECK(adopted->close().is_ok());
     }
-
-    CHECK(s1->close().is_ok());
 
     // 5. Reopen read-only with Shared lock: inspects data cleanly and refuses writes.
     {
@@ -1226,56 +1232,57 @@ void test_win32_fs_durable_rename_and_adopt_lock_m10() {
     const FileIdentity id_reparse{0x1234u, 0x0001u, 0x0002u, true};
 
     // 2. Negative or invalid descriptor fails closed.
-    {
-        const AdoptDecision d1 = decide_adopt_lock("/win/store", -1, true, id_a, id_a, LockProbeResult::LockedByOther);
-        CHECK(!d1.status.is_ok());
-        CHECK(d1.action == AdoptAction::None);
-
-        const AdoptDecision d2 = decide_adopt_lock("/win/store", 5, false, id_a, id_a, LockProbeResult::LockedByOther);
-        CHECK(!d2.status.is_ok());
-        CHECK(d2.action == AdoptAction::None);
-    }
+    CHECK(!decide_adopt_lock("/win/store", -1, true, id_a, id_a, HandedUnlockResult::Unlocked,
+                             ProbeLockResult::Acquired)
+               .is_ok());
+    CHECK(!decide_adopt_lock("/win/store", 5, false, id_a, id_a, HandedUnlockResult::Unlocked,
+                             ProbeLockResult::Acquired)
+               .is_ok());
 
     // 3. Reparse points on either handed handle or named lock file are refused.
-    {
-        const AdoptDecision d1 = decide_adopt_lock("/win/store", 5, true, id_reparse, id_a, LockProbeResult::LockedByOther);
-        CHECK(d1.status.code() == Status::Code::Refused);
-        CHECK(d1.action == AdoptAction::None);
-
-        const AdoptDecision d2 = decide_adopt_lock("/win/store", 5, true, id_a, id_reparse, LockProbeResult::LockedByOther);
-        CHECK(d2.status.code() == Status::Code::Refused);
-        CHECK(d2.action == AdoptAction::None);
-    }
+    CHECK(decide_adopt_lock("/win/store", 5, true, id_reparse, id_a, HandedUnlockResult::Unlocked,
+                            ProbeLockResult::Acquired)
+              .code() == Status::Code::Refused);
+    CHECK(decide_adopt_lock("/win/store", 5, true, id_a, id_reparse, HandedUnlockResult::Unlocked,
+                            ProbeLockResult::Acquired)
+              .code() == Status::Code::Refused);
 
     // 4. File identity mismatch (different file/volume/index) is rejected.
     {
-        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_b, LockProbeResult::LockedByOther);
-        CHECK(!d.status.is_ok());
-        CHECK(d.status.message().find("does not match") != std::string::npos);
-        CHECK(d.action == AdoptAction::None);
+        const Status st = decide_adopt_lock("/win/store", 5, true, id_a, id_b, HandedUnlockResult::Unlocked,
+                                            ProbeLockResult::Acquired);
+        CHECK(!st.is_ok());
+        CHECK(st.message().find("does not match") != std::string::npos);
     }
 
-    // 5. Handing-over process still holds the exclusive lock -> succeeds by duplicating handed handle (never Busy!).
+    // 5. Unlocked handed handle (ERROR_NOT_LOCKED) is ALWAYS refused (cannot forge adoption with a separate handle).
     {
-        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_a, LockProbeResult::LockedByOther);
-        CHECK(d.status.is_ok());
-        CHECK(d.action == AdoptAction::DuplicateHandedHandle);
+        const Status st = decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::NotLocked,
+                                            ProbeLockResult::NotAttempted);
+        CHECK(st.code() == Status::Code::Busy);
+        CHECK(st.message().find("does not hold") != std::string::npos);
     }
 
-    // 6. Handing-over process already released -> succeeds by taking ownership of newly locked probe handle.
-    {
-        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_a, LockProbeResult::Acquired);
-        CHECK(d.status.is_ok());
-        CHECK(d.action == AdoptAction::TakeProbedLock);
-    }
+    // 6. Verified handed unlock + independent probe lock acquired -> adoption succeeds with adopter owning lock range.
+    CHECK(decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Unlocked,
+                            ProbeLockResult::Acquired)
+              .is_ok());
 
-    // 7. Unexpected probe failure propagates failure cleanly.
+    // 7. Racing third process steals lock between unlock and probe lock -> fails closed with Busy.
+    CHECK(decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Unlocked,
+                            ProbeLockResult::LockViolation)
+              .code() == Status::Code::Busy);
+
+    // 8. Unexpected Win32 error on unlock or probe lock propagates failure cleanly.
     {
-        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_a, LockProbeResult::Failed,
-                                                  Status::failed("LockFileEx error 5"));
-        CHECK(!d.status.is_ok());
-        CHECK(d.status.message().find("LockFileEx error 5") != std::string::npos);
-        CHECK(d.action == AdoptAction::None);
+        const Status st1 = decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Failed,
+                                             ProbeLockResult::NotAttempted, Status::failed("UnlockFileEx error 5"));
+        CHECK(!st1.is_ok() && st1.message().find("UnlockFileEx error 5") != std::string::npos);
+
+        const Status st2 = decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Unlocked,
+                                             ProbeLockResult::Failed, Status::ok(),
+                                             Status::failed("LockFileEx error 6"));
+        CHECK(!st2.is_ok() && st2.message().find("LockFileEx error 6") != std::string::npos);
     }
 
     std::printf("  PASS test_win32_fs_durable_rename_and_adopt_lock_m10\n");

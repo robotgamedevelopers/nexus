@@ -144,8 +144,7 @@ win32_detail::FileIdentity file_identity_from_info(const BY_HANDLE_FILE_INFORMAT
 
 class WinLock : public FileLock {
 public:
-    WinLock(WinHandle h, std::string dir, bool owns_lock_range = true)
-        : h_(std::move(h)), dir_(std::move(dir)), owns_lock_range_(owns_lock_range) {}
+    WinLock(WinHandle h, std::string dir) : h_(std::move(h)), dir_(std::move(dir)) {}
     ~WinLock() override { unlock(); }
 
     Status alive() const override {
@@ -189,18 +188,15 @@ private:
             crt_fd_ = -1;
         }
         if (h_.valid()) {
-            if (owns_lock_range_) {
-                OVERLAPPED ov{};
-                ov.OffsetHigh = 1;
-                ::UnlockFileEx(h_.get(), 0, 1, 0, &ov);
-            }
+            OVERLAPPED ov{};
+            ov.OffsetHigh = 1;
+            ::UnlockFileEx(h_.get(), 0, 1, 0, &ov);
             h_.reset();
         }
     }
 
     WinHandle h_;
     std::string dir_;
-    bool owns_lock_range_ = true;
     mutable int crt_fd_ = -1;
 };
 
@@ -393,16 +389,16 @@ public:
         }
         if (descriptor < 0) {
             return win32_detail::decide_adopt_lock(dir, descriptor, false, {}, {},
-                                                   win32_detail::LockProbeResult::Failed)
-                .status;
+                                                   win32_detail::HandedUnlockResult::Failed,
+                                                   win32_detail::ProbeLockResult::NotAttempted);
         }
         const std::intptr_t osf = ::_get_osfhandle(descriptor);
         HANDLE handed = (osf == -1) ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(osf);
         const bool handed_valid = (handed != INVALID_HANDLE_VALUE && handed != nullptr);
         if (!handed_valid) {
             return win32_detail::decide_adopt_lock(dir, descriptor, false, {}, {},
-                                                   win32_detail::LockProbeResult::Failed)
-                .status;
+                                                   win32_detail::HandedUnlockResult::Failed,
+                                                   win32_detail::ProbeLockResult::NotAttempted);
         }
 
         if (Status rp = check_no_reparse_path(widen(dir), dir); !rp.is_ok()) return rp;
@@ -414,6 +410,8 @@ public:
             return win_error("GetFileInformationByHandle(handed)", dir);
         }
 
+        // Open a fresh independent FILE_OBJECT for dir/lock before transferring the lock range so the
+        // adopter owns its own lock range independently of the old holder (state.md M10).
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle probe(::CreateFileW(widen(lock_path).c_str(), GENERIC_READ | GENERIC_WRITE,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
@@ -425,46 +423,57 @@ public:
             return win_error("GetFileInformationByHandle(lock)", lock_path);
         }
 
+        const win32_detail::FileIdentity handed_id = file_identity_from_info(handed_info);
+        const win32_detail::FileIdentity named_id = file_identity_from_info(named_info);
+        // Validate non-reparse and exact file identity BEFORE touching any lock.
+        if (Status pre = win32_detail::decide_adopt_lock(dir, descriptor, handed_valid, handed_id, named_id,
+                                                         win32_detail::HandedUnlockResult::Unlocked,
+                                                         win32_detail::ProbeLockResult::Acquired);
+            !pre.is_ok()) {
+            return pre;
+        }
+
+        // Prove that `handed` ITSELF (its kernel FILE_OBJECT) holds the exclusive lock:
+        // UnlockFileEx succeeds ONLY on the locking FILE_OBJECT; any separate unlocked CreateFileW
+        // handle fails with ERROR_NOT_LOCKED while leaving the real holder's lock untouched.
         OVERLAPPED ov{};
         ov.OffsetHigh = 1;
-        win32_detail::LockProbeResult probe_res = win32_detail::LockProbeResult::Failed;
+        win32_detail::HandedUnlockResult unlock_res = win32_detail::HandedUnlockResult::Failed;
+        Status unlock_err = Status::ok();
+        win32_detail::ProbeLockResult probe_res = win32_detail::ProbeLockResult::NotAttempted;
         Status probe_err = Status::ok();
-        if (::LockFileEx(probe.get(), LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) {
-            probe_res = win32_detail::LockProbeResult::Acquired;
+
+        if (::UnlockFileEx(handed, 0, 1, 0, &ov)) {
+            unlock_res = win32_detail::HandedUnlockResult::Unlocked;
+            if (::LockFileEx(probe.get(), LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) {
+                probe_res = win32_detail::ProbeLockResult::Acquired;
+            } else {
+                const DWORD err = ::GetLastError();
+                if (err == ERROR_LOCK_VIOLATION) {
+                    probe_res = win32_detail::ProbeLockResult::LockViolation;
+                } else {
+                    probe_res = win32_detail::ProbeLockResult::Failed;
+                    probe_err = win_error("LockFileEx(adopt_lock)", lock_path, err);
+                }
+            }
         } else {
             const DWORD err = ::GetLastError();
-            if (err == ERROR_LOCK_VIOLATION) {
-                probe_res = win32_detail::LockProbeResult::LockedByOther;
+            if (err == ERROR_NOT_LOCKED) {
+                unlock_res = win32_detail::HandedUnlockResult::NotLocked;
             } else {
-                probe_res = win32_detail::LockProbeResult::Failed;
-                probe_err = win_error("LockFileEx(adopt_lock)", lock_path, err);
+                unlock_res = win32_detail::HandedUnlockResult::Failed;
+                unlock_err = win_error("UnlockFileEx(adopt_lock)", lock_path, err);
             }
         }
 
-        const win32_detail::AdoptDecision decision = win32_detail::decide_adopt_lock(
-            dir, descriptor, handed_valid, file_identity_from_info(handed_info),
-            file_identity_from_info(named_info), probe_res, std::move(probe_err));
-        if (!decision.status.is_ok()) {
-            if (probe_res == win32_detail::LockProbeResult::Acquired) {
-                ::UnlockFileEx(probe.get(), 0, 1, 0, &ov);
-            }
-            return decision.status;
-        }
+        Status decision = win32_detail::decide_adopt_lock(dir, descriptor, handed_valid, handed_id, named_id,
+                                                          unlock_res, probe_res, std::move(unlock_err),
+                                                          std::move(probe_err));
+        if (!decision.is_ok()) return decision;
 
-        if (decision.action == win32_detail::AdoptAction::TakeProbedLock) {
-            out = std::make_unique<WinLock>(std::move(probe), dir, /*owns_lock_range=*/true);
-            return Status::ok();
-        }
-
-        HANDLE dup = INVALID_HANDLE_VALUE;
-        if (!::DuplicateHandle(::GetCurrentProcess(), handed, ::GetCurrentProcess(), &dup, 0, FALSE,
-                               DUPLICATE_SAME_ACCESS)) {
-            return win_error("DuplicateHandle(adopt_lock)", lock_path);
-        }
-        out = std::make_unique<WinLock>(WinHandle(dup), dir, /*owns_lock_range=*/false);
+        out = std::make_unique<WinLock>(std::move(probe), dir);
         return Status::ok();
     }
-
 private:
     PosixFsOptions options_;
 };

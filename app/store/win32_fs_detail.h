@@ -20,51 +20,65 @@ struct FileIdentity {
     bool is_reparse = false;
 };
 
-enum class LockProbeResult {
-    Acquired,      // Probe handle atomically acquired the exclusive lock (handing-over process already released).
-    LockedByOther, // ERROR_LOCK_VIOLATION: handing-over process still holds the exclusive lock on dir/lock.
-    Failed,        // Unexpected Win32 error while probing dir/lock.
+// Result of UnlockFileEx on the handed handle's FILE_OBJECT:
+// On Windows, byte-range locks are owned by (Process, FILE_OBJECT). UnlockFileEx succeeds ONLY
+// if the handed handle's FILE_OBJECT itself owns the lock; any separate unlocked CreateFileW
+// handle fails with ERROR_NOT_LOCKED even when another handle holds the lock.
+enum class HandedUnlockResult {
+    Unlocked,
+    NotLocked,
+    Failed,
 };
 
-enum class AdoptAction {
-    None,
-    TakeProbedLock,        // Adopt using the newly locked probe handle (owns_lock_range = true).
-    DuplicateHandedHandle, // Adopt by duplicating the verified handed handle (owns_lock_range = false).
-};
-
-struct AdoptDecision {
-    Status status = Status::ok();
-    AdoptAction action = AdoptAction::None;
+// Result of immediately locking a fresh independent CreateFileW handle (distinct FILE_OBJECT)
+// so the adopter owns its own lock range and closing the old holder cannot drop it.
+enum class ProbeLockResult {
+    NotAttempted,
+    Acquired,
+    LockViolation,
+    Failed,
 };
 
 // Pure decision function for Win32Fs::adopt_lock (state.md M10):
-// Validates the handed descriptor/handle, rejects reparse points and mismatched file identities,
-// and adopts the handover lock cleanly whether the handing-over process still holds the byte-range
-// lock (LockedByOther -> duplicate handed handle) or already released it (Acquired -> take probed lock).
-inline AdoptDecision decide_adopt_lock(const std::string& dir, int descriptor, bool handed_valid,
-                                       const FileIdentity& handed_id, const FileIdentity& named_id,
-                                       LockProbeResult probe, Status probe_error = Status::ok()) {
+// 1. Validates descriptor, handle, non-reparse, and exact file identity against dir/lock.
+// 2. Requires UnlockFileEx(handed) == Unlocked (proving the handed handle itself held the lock).
+// 3. Requires LockFileEx(probe) == Acquired on a fresh independent FILE_OBJECT so the adopter
+//    owns the exclusive lock range independently of the old holder.
+inline Status decide_adopt_lock(const std::string& dir, int descriptor, bool handed_valid,
+                                const FileIdentity& handed_id, const FileIdentity& named_id,
+                                HandedUnlockResult handed_unlock, ProbeLockResult probe_lock,
+                                Status unlock_error = Status::ok(), Status probe_error = Status::ok()) {
     if (descriptor < 0 || !handed_valid) {
-        return {Status::failed("handed lock descriptor for " + dir + " is not an open handle"), AdoptAction::None};
+        return Status::failed("handed lock descriptor for " + dir + " is not an open handle");
     }
     if (handed_id.is_reparse || named_id.is_reparse) {
-        return {Status::refused("reparse point or symlink refused: " + dir), AdoptAction::None};
+        return Status::refused("reparse point or symlink refused: " + dir);
     }
     if (handed_id.volume_serial != named_id.volume_serial ||
         handed_id.index_high != named_id.index_high ||
         handed_id.index_low != named_id.index_low) {
-        return {Status::failed("handed lock descriptor does not match " + dir), AdoptAction::None};
+        return Status::failed("handed lock descriptor does not match " + dir);
     }
-    switch (probe) {
-        case LockProbeResult::LockedByOther:
-            return {Status::ok(), AdoptAction::DuplicateHandedHandle};
-        case LockProbeResult::Acquired:
-            return {Status::ok(), AdoptAction::TakeProbedLock};
-        case LockProbeResult::Failed:
-            return {probe_error.is_ok() ? Status::failed("LockFileEx probe failed for " + dir) : std::move(probe_error),
-                    AdoptAction::None};
+    switch (handed_unlock) {
+        case HandedUnlockResult::Unlocked:
+            break;
+        case HandedUnlockResult::NotLocked:
+            return Status::busy("handed lock descriptor for " + dir + " does not hold the exclusive lock");
+        case HandedUnlockResult::Failed:
+            return unlock_error.is_ok() ? Status::failed("UnlockFileEx(handed) failed for " + dir)
+                                        : std::move(unlock_error);
     }
-    return {Status::failed("unexpected lock probe state for " + dir), AdoptAction::None};
+    switch (probe_lock) {
+        case ProbeLockResult::Acquired:
+            return Status::ok();
+        case ProbeLockResult::LockViolation:
+            return Status::busy(dir + " is locked by another process");
+        case ProbeLockResult::NotAttempted:
+        case ProbeLockResult::Failed:
+            return probe_error.is_ok() ? Status::failed("LockFileEx(adopt_lock) failed for " + dir)
+                                       : std::move(probe_error);
+    }
+    return Status::failed("unexpected adopt_lock state for " + dir);
 }
 
 } // namespace nexus::app::store::win32_detail
