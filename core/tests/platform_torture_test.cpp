@@ -675,7 +675,7 @@ void torture_concurrent_spawn_no_handle_leak() {
                 Handle qout_p, qout_c;
                 if (!local_pair(qout_p, qout_c).ok()) {
                     ++failures;
-                    sleepers[t].push_back(std::move(sl));
+                    sleepers[static_cast<std::size_t>(t)].push_back(std::move(sl));
                     return;
                 }
                 const std::string tag = "T" + std::to_string(t) + "R" + std::to_string(r);
@@ -685,7 +685,7 @@ void torture_concurrent_spawn_no_handle_leak() {
                 Process qp;
                 if (!Process::spawn(qo, qp).ok()) {
                     ++failures;
-                    sleepers[t].push_back(std::move(sl));
+                    sleepers[static_cast<std::size_t>(t)].push_back(std::move(sl));
                     return;
                 }
                 qout_c.reset();
@@ -696,7 +696,7 @@ void torture_concurrent_spawn_no_handle_leak() {
                 ExitStatus qst;
                 if (!qp.wait(qst).ok() || qst.signaled || qst.code != 0) ++failures;
 
-                sleepers[t].push_back(std::move(sl));
+                sleepers[static_cast<std::size_t>(t)].push_back(std::move(sl));
             }
         });
     }
@@ -705,7 +705,7 @@ void torture_concurrent_spawn_no_handle_leak() {
 
     // Now release all sleepers cleanly and verify zero leaked FDs on POSIX and clean exit everywhere.
     for (int t = 0; t < kThreads; ++t) {
-        for (auto& sl : sleepers[t]) {
+        for (auto& sl : sleepers[static_cast<std::size_t>(t)]) {
             sl.in_parent.reset();
             std::string sl_out;
             CHECK(drain_to_string(sl.out_parent, sl_out));
@@ -740,12 +740,12 @@ void torture_16proc_lock_durable_and_utf8() {
     std::vector<Process> workers(kWorkers);
     std::vector<Process> readers(2);
 
-    for (int r = 0; r < 2; ++r) {
+    for (std::size_t r = 0; r < 2; ++r) {
         SpawnOptions ro;
         ro.argv = {self, "torture", "hammer-reader", data_path, "120"};
         CHECK_OK(Process::spawn(ro, readers[r]));
     }
-    for (int w = 0; w < kWorkers; ++w) {
+    for (std::size_t w = 0; w < static_cast<std::size_t>(kWorkers); ++w) {
         SpawnOptions wo;
         wo.argv = {self, "torture", "hammer", work_abs, std::to_string(w), std::to_string(kUpdatesPerWorker)};
         CHECK_OK(Process::spawn(wo, workers[w]));
@@ -761,12 +761,12 @@ void torture_16proc_lock_durable_and_utf8() {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
-    for (int w = 0; w < kWorkers; ++w) {
+    for (std::size_t w = 0; w < static_cast<std::size_t>(kWorkers); ++w) {
         ExitStatus st;
         CHECK_OK(workers[w].wait(st));
         CHECK(!st.signaled && st.code == 0);
     }
-    for (int r = 0; r < 2; ++r) {
+    for (std::size_t r = 0; r < 2; ++r) {
         ExitStatus st;
         CHECK_OK(readers[r].wait(st));
         CHECK(!st.signaled && st.code == 0);

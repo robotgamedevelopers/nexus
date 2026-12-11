@@ -2,6 +2,7 @@
 // the test's own working directory.
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 #include "check.h"
 #include "platform/internal.h"
@@ -227,6 +228,17 @@ void preallocate_basics() {
     Status fn_err = internal::preallocate_file_until(pn, 65536, 1);
     CHECK(!fn_err.ok() && is_no_space(fn_err));
     CHECK(!fs::exists(pn));
+
+    // truncate_file: normal shrink + overflow off_t refusal + non-regular file refusal.
+    CHECK_OK(truncate_file(p, 128));
+    CHECK_OK(file_size(p, sz));
+    CHECK(sz == 128);
+    CHECK_REFUSED(truncate_file(p, std::numeric_limits<std::uint64_t>::max()), Code::too_long);
+#if !defined(_WIN32)
+    CHECK(::mkfifo("work/prealloc_fifo", 0600) == 0);
+    CHECK_REFUSED(preallocate_file("work/prealloc_fifo", 4096), Code::invalid);
+    CHECK_REFUSED(truncate_file("work/prealloc_fifo", 0), Code::invalid);
+#endif
 }
 
 }  // namespace

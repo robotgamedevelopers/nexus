@@ -123,8 +123,14 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     Status s = table_->load(snap); if (!s.ok()) return s;
     core_epoch_ = snap.last_core_epoch + 1;
     HeldId max_id = 0;
-    for (const HeldRecord& r : snap.records) {
+    for (std::size_t i = 0; i < snap.records.size(); ++i) {
+        const HeldRecord& r = snap.records[i];
         if (r.id == 0) return refuse(Code::invalid, "held open: persisted record id 0 is invalid");
+        for (std::size_t j = 0; j < i; ++j) {
+            if (snap.records[j].id == r.id) {
+                return refuse(Code::invalid, "held open: duplicate persisted record id " + std::to_string(r.id));
+            }
+        }
         if (r.id > max_id) max_id = r.id;
     }
     next_id_ = snap.next_id > max_id ? snap.next_id : max_id + 1;

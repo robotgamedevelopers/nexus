@@ -261,6 +261,34 @@ void unit_checks_and_refusals() {
     CHECK_REFUSED(mgr.retire(999), Code::not_found);
     CHECK_REFUSED(mgr.get(999, info), Code::not_found);
     CHECK_REFUSED(mgr.adopt({999, "tok", 0}, info), Code::not_found);
+
+    // Negative channel descriptor and closed caller handle are refused.
+    req.environment.clear();
+    req.channels.clear();
+    req.channels.push_back({{-1}, "neg-fd", {}, {}});
+    CHECK_REFUSED(mgr.spawn(req, info), Code::invalid);
+
+    Handle bad_h, bad_c;
+    CHECK_OK(platform::local_pair(bad_h, bad_c));
+    const platform::native_handle raw_h = bad_h.get();
+    bad_h.reset();
+    req.channels.clear();
+    req.channels.push_back({{0}, "closed-caller", Handle(raw_h), std::move(bad_c)});
+    // Note: bad_h already closed raw_h; Manager::spawn detects !handle_open and refuses before closing it again.
+    // Release the wrapper after spawn check so Handle::~Handle does not double-close an invalid fd.
+    CHECK_REFUSED(mgr.spawn(req, info), Code::invalid);
+    (void)req.channels[0].held_handle.release();
+
+    // Corrupted persisted snapshot: id==0 and duplicate id both fail closed.
+    MemoryTable bad_tbl;
+    bad_tbl.snap.records.push_back({0, 1, "t0", 1, "d", {}, held::State::exited, true, {}});
+    held::Manager bad_mgr;
+    CHECK_REFUSED(bad_mgr.open(&bad_tbl), Code::invalid);
+
+    bad_tbl.snap.records.clear();
+    bad_tbl.snap.records.push_back({5, 1, "t5", 1, "d", {}, held::State::exited, true, {}});
+    bad_tbl.snap.records.push_back({5, 1, "t5b", 2, "d", {}, held::State::lost, false, {}});
+    CHECK_REFUSED(bad_mgr.open(&bad_tbl), Code::invalid);
 }
 
 void spawn_env_marker_and_channel_eof() {
