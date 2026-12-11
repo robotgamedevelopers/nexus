@@ -742,7 +742,7 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
 
 void test_v2_one_bindings_single_key_table() {
     ViewsHost host;
-    LoadReport rep = host.load(load_sources(ViewsHost::default_module_paths(true)));
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
     check_str(rep.ok, "load failed: " + rep.error);
 
     // 1. Session menu keys (Up/Down/Enter/Escape)

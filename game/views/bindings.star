@@ -76,22 +76,36 @@ _KEY_ALIASES = {
     "shift": "Shift",
 }
 
+_MODIFIER_ORDER = ["Command", "Ctrl", "Alt", "Shift"]
+
+# Locked groups cannot be overridden by config.json (ui-spec/01-customizing.md:246,303).
+LOCKED_BINDING_GROUPS = ["hide_mode_keys"]
+
 def normalize_key(chord, mac_mode = True):
-    """Normalize a key chord string into canonical modifier+key form."""
+    """Normalize a key chord string into canonical modifier+key form with stable modifier order."""
     raw = chord.strip()
     if not raw:
         return ""
     parts = [p.strip() for p in raw.split("+") if p.strip()]
-    norm_parts = []
+    mods_seen = {}
+    keys = []
     for p in parts:
         low = p.lower()
         mapped = _KEY_ALIASES.get(low, p.upper() if len(p) == 1 else p)
         if not mac_mode and mapped == "Command":
             mapped = "Ctrl"
-        norm_parts.append(mapped)
-    return "+".join(norm_parts)
+        if mapped in _MODIFIER_ORDER:
+            mods_seen[mapped] = True
+        else:
+            keys.append(mapped)
+    ordered = [m for m in _MODIFIER_ORDER if m in mods_seen]
+    for k in keys:
+        ordered.append(k)
+    return "+".join(ordered)
 
 def _effective_group(group, config_overrides = {}):
+    if group in LOCKED_BINDING_GROUPS:
+        return DEFAULT_BINDING_GROUPS.get(group, [])
     if config_overrides and group in config_overrides:
         return config_overrides[group]
     return DEFAULT_BINDING_GROUPS.get(group, [])
@@ -128,6 +142,15 @@ def list_binding_help_rows(group = "", mac_mode = True, config_overrides = {}):
     return rows
 
 def test_bindings_table():
+    if normalize_key("Shift+Ctrl+h") != "Ctrl+Shift+H":
+        fail("modifier order must normalize to Ctrl+Shift+H")
+    if normalize_key("alt+cmd+shift+k", True) != "Command+Alt+Shift+K":
+        fail("modifier order must normalize to Command+Alt+Shift+K")
+    locked_override = {"hide_mode_keys": [{"key": "X", "action": "hijack", "desc": "bad", "listed": True}]}
+    if resolve_binding("hide_mode_keys", "X", True, locked_override)["handled"]:
+        fail("hide_mode_keys must stay locked against overrides")
+    if resolve_binding("hide_mode_keys", "Command+H", True, locked_override)["action"] != "view.toggle_hide":
+        fail("hide_mode_keys default Command+H must remain active")
     r_up = resolve_binding("session_menu_keys", "Up")
     if not r_up["handled"] or r_up["action"] != "menu.prev":
         fail("expected session_menu_keys Up -> menu.prev")
