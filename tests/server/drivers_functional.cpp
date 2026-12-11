@@ -1173,12 +1173,14 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
     const std::string actual = s.sup().driverAccount();
     CHECK(!s.drivers->retireForSignOut(actual).empty());
     CHECK(s.drivers->retireForSignOut("unrelated").empty());
-    // the turn open runs on under the account it started with
-    CHECK(s.drivers->pid(kAda) == before && s.sup().gathering());
+    // the turn open runs on under the account it started with. The switch notice went in below the reply shown so far
+    // (Hub::commitNoticeOrdered seals the streamed text first: v1.0.37's mid-turn order), so nothing is gathering now,
+    // and the turn is still open on the same driver.
+    CHECK(s.drivers->pid(kAda) == before && s.sup().phase() == Phase::Working && s.driver().openTurn == 1);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0; }, 10));
     CHECK(s.sup().failedStarts() == 0);
-    CHECK((s.transcript() == std::vector<std::string>{"P first", "N Switched to play", "F one"}));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", "F one", "N Switched to play"}));
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     CHECK(s.drivers->pid(kAda) != before && s.drivers->pid(kAda) > 0);
