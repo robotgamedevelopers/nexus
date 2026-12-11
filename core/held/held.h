@@ -108,6 +108,8 @@ public: Manager() = default;
     Status mark_exit_delivered(HeldId id);
     Status stop(HeldId id, ExitStatus& out);
     Status retire(HeldId id);
+    // Retires and removes all State::lost entries (explicit after open() so callers/tests can inspect reconciled
+    // State::lost records before pruning; production core startup calls prune_lost() immediately after open()).
     Status prune_lost();
     Status get(HeldId id, HeldInfo& out) const;
     std::vector<HeldInfo> list() const;

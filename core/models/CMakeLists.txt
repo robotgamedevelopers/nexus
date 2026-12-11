@@ -166,6 +166,7 @@ core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invaria
 core_tlc(core_tlc_held_leakhandle CoreHeld witnesses/WHeldLeakHandle.cfg invariant PROPERTY NoLeakedHandles NODEADLOCK)
 core_tlc(core_tlc_held_partiallend CoreHeld witnesses/WHeldPartialLend.cfg invariant PROPERTY NoLeakedHandles NODEADLOCK)
 core_tlc(core_tlc_held_killreaped CoreHeld witnesses/WHeldKillReaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
+core_tlc(core_tlc_held_unverifiedorphan CoreHeld witnesses/WHeldUnverifiedOrphan.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
 core_tlc(core_tlc_held_stalepid CoreHeld witnesses/WHeldStalePid.cfg invariant PROPERTY NoStaleAdopt NODEADLOCK)
 core_tlc(core_tlc_held_lenddead CoreHeld witnesses/WHeldLendDead.cfg invariant PROPERTY DeadLentHasStatus NODEADLOCK)
 core_tlc(core_tlc_held_allowheldinstall CoreHeld witnesses/WHeldAllowHeldInstall.cfg invariant PROPERTY InstallNeverFromHeld NODEADLOCK)

@@ -122,6 +122,8 @@ int run_daemon(int argc, char** argv) {
     held::Manager held_mgr;
     if (auto s = held_mgr.open(&held_table); !s.ok()) {
         std::fprintf(stderr, "nexus core run: held processes: %s\n", s.what.c_str());
+    } else if (auto ps = held_mgr.prune_lost(); !ps.ok()) {
+        std::fprintf(stderr, "nexus core run: prune lost held processes: %s\n", ps.what.c_str());
     }
     rescue::DisplayRuntime runtime;
     window::WindowOptions wopts{};

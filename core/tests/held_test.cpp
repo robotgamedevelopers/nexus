@@ -19,7 +19,9 @@
 #include "held/held.h"
 
 #if !defined(_WIN32)
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #else
@@ -166,6 +168,29 @@ int run_held_child(int argc, char** argv) {
         conn.reset();
         return s.ok() ? 0 : 3;
     }
+#if !defined(_WIN32)
+    if (mode == "held-ignore-term") {
+        if (argc < 3) return 94;
+        ::signal(SIGTERM, SIG_IGN);
+        Handle conn;
+        if (platform::connect_local(argv[2], conn).ok()) conn.reset();
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (mode == "held-fork-stay") {
+        if (argc < 3) return 95;
+        const pid_t c = ::fork();
+        if (c < 0) return 96;
+        if (c == 0) {
+            for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        {
+            std::ofstream out(argv[2]);
+            out << static_cast<long>(c) << "\n";
+            out.flush();
+        }
+        return 0;
+    }
+#endif
     return -1;
 }
 
@@ -862,6 +887,100 @@ void core_m6_open_kills_verified_orphan_spares_stranger_and_prunes_lost() {
     }
     CHECK(stranger_ended);
     CHECK_OK(mgr.shutdown());
+
+    // 3. Item 3 regression: verified orphan ignoring SIGTERM is terminated via SIGKILL (pidfd_send_signal).
+    {
+        platform::Listener ready_list;
+        const std::string rep = endpoint("ignterm");
+        CHECK_OK(platform::Listener::listen(rep, ready_list));
+        platform::Process p_ign;
+        platform::SpawnOptions o_ign{};
+        o_ign.argv = {self, "held-ignore-term", rep};
+        o_ign.inherit_environment = false;
+        o_ign.environment = {"NEXUS_CORE_HELD=tok-ign-term"};
+        CHECK_OK(platform::Process::spawn(o_ign, p_ign));
+        Handle rc;
+        CHECK_OK(ready_list.accept(rc));
+        rc.reset();
+        ready_list.close();
+
+        MemoryTable t_ign;
+        t_ign.snap.last_core_epoch = 1;
+        t_ign.snap.next_id = 2;
+        t_ign.snap.records.push_back(held::HeldRecord{
+            1, 1, "tok-ign-term", p_ign.pid(), "driver", o_ign.argv, held::State::running, false, {}});
+        held::Manager m_ign;
+        m_ign.set_stop_timeouts_ms(15, 100);
+        CHECK_OK(m_ign.open(&t_ign));
+        bool ign_ended = false;
+        ExitStatus ign_st{};
+        for (int i = 0; i < 200 && !ign_ended; ++i) {
+            CHECK_OK(p_ign.poll(ign_ended, ign_st));
+            if (!ign_ended) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(ign_ended);
+        CHECK_OK(m_ign.shutdown());
+    }
+
+    // 4. Item 2 regression: when group leader already died (getpgid(pid) == -1 / ESRCH), surviving
+    //    token-verified group members are still killed while mismatched-token group members are spared.
+    {
+        const std::string c1_file = "work/leader_dead_c1.pid";
+        const std::string c2_file = "work/leader_dead_c2.pid";
+        platform::Process p_l1, p_l2;
+        platform::SpawnOptions ol1{};
+        ol1.argv = {self, "held-fork-stay", c1_file};
+        ol1.inherit_environment = false;
+        ol1.environment = {"NEXUS_CORE_HELD=tok-dead-leader-1"};
+        platform::SpawnOptions ol2{};
+        ol2.argv = {self, "held-fork-stay", c2_file};
+        ol2.inherit_environment = false;
+        ol2.environment = {"NEXUS_CORE_HELD=tok-dead-stranger-2"};
+        CHECK_OK(platform::Process::spawn(ol1, p_l1));
+        CHECK_OK(platform::Process::spawn(ol2, p_l2));
+        const std::int64_t l1_pid = p_l1.pid();
+        const std::int64_t l2_pid = p_l2.pid();
+        ExitStatus lst1{}, lst2{};
+        CHECK_OK(p_l1.wait(lst1));
+        CHECK_OK(p_l2.wait(lst2));
+        CHECK(::getpgid(static_cast<pid_t>(l1_pid)) < 0 && errno == ESRCH);
+        CHECK(::getpgid(static_cast<pid_t>(l2_pid)) < 0 && errno == ESRCH);
+
+        long c1_raw = 0, c2_raw = 0;
+        { std::ifstream in1(c1_file); in1 >> c1_raw; }
+        { std::ifstream in2(c2_file); in2 >> c2_raw; }
+        CHECK(c1_raw > 1 && c2_raw > 1);
+        const pid_t c1_pid = static_cast<pid_t>(c1_raw);
+        const pid_t c2_pid = static_cast<pid_t>(c2_raw);
+        CHECK(::kill(c1_pid, 0) == 0);
+        CHECK(::kill(c2_pid, 0) == 0);
+
+        MemoryTable t_ld;
+        t_ld.snap.last_core_epoch = 1;
+        t_ld.snap.next_id = 3;
+        t_ld.snap.records.push_back(held::HeldRecord{
+            1, 1, "tok-dead-leader-1", l1_pid, "driver", ol1.argv, held::State::running, false, {}});
+        t_ld.snap.records.push_back(held::HeldRecord{
+            2, 1, "tok-wrong-leader-2", l2_pid, "driver", ol2.argv, held::State::running, false, {}});
+        held::Manager m_ld;
+        m_ld.set_stop_timeouts_ms(20, 100);
+        CHECK_OK(m_ld.open(&t_ld));
+
+        bool c1_gone = false;
+        for (int i = 0; i < 200 && !c1_gone; ++i) {
+            if (::kill(c1_pid, 0) != 0 && errno == ESRCH) c1_gone = true;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(c1_gone);
+        // Stranger surviving group member MUST still be spared.
+        CHECK(::kill(c2_pid, 0) == 0);
+        (void)::kill(c2_pid, SIGKILL);
+        for (int i = 0; i < 200; ++i) {
+            if (::kill(c2_pid, 0) != 0 && errno == ESRCH) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK_OK(m_ld.shutdown());
+    }
 #endif
 }
 
