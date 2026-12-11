@@ -112,6 +112,15 @@ struct Root {
         app_id = placed.out.substr(0, placed.out.find('\n'));
     }
 
+    // The placed build, as boot::install names it: core.exe on Windows (CreateProcessW is given the program by name
+    // and adds no extension), core elsewhere.
+    std::string exe() const {
+#if defined(_WIN32)
+        return root + "/cores/" + core_id + "/core.exe";
+#else
+        return root + "/cores/" + core_id + "/core";
+#endif
+    }
     bool good() const { return fs::exists(root + "/cores/" + core_id + "/good"); }
     std::string status() { return run_cli({"status", root}, env).out; }
 };
@@ -125,7 +134,7 @@ struct Daemon {
         platform::Handle theirs;
         CHECK_OK(platform::local_pair(lifeline, theirs));
         platform::SpawnOptions sp{};
-        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless"};
+        sp.argv = {r.exe(), "run", r.root, r.core_id, "--headless"};
         sp.inherit_environment = false;
         sp.environment = r.env;
         sp.handles = {{0, theirs.get()}};
@@ -364,7 +373,7 @@ void test_lifeline_and_lock() {
 
     auto run_with_null_stdin = [&](int& exit_code) {
         platform::SpawnOptions sp{};
-        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless", "--once"};
+        sp.argv = {r.exe(), "run", r.root, r.core_id, "--headless", "--once"};
         sp.inherit_environment = false;
         sp.environment = r.env;
 #if !defined(_WIN32)
@@ -421,6 +430,58 @@ void test_lifeline_and_lock() {
     }
 }
 
+
+// L5 held processes wired through ProcessPeer: Build A spawns a held child via ProcessRequest, swaps to Build B via
+// `core swap`, Build B receives the lent handle (ProcessNoticeOp::lent) with the exact same id/pid, wakes the child,
+// and receives ProcessNoticeOp::exited when the child ends.
+void test_held_swap() {
+    std::printf("-- L5 held process survives core swap and delivers lent + exited notices to Build B\n");
+#if defined(_WIN32)
+    std::printf("(Windows: control channel not wired yet; skipped)\n");
+    CHECK(true);
+#else
+    const std::string home = "/tmp/nxch-" + std::to_string(platform::current_process_id());
+    Root r(home, NEXUS_APP_MODULE_BIN);
+    {
+        std::ofstream(r.root + "/held_test.cmd", std::ios::binary) << "read line\nexit 0\n";
+    }
+    auto live = [&](const std::string& name) { return field(r.status(), "daemon").find(name) != std::string::npos; };
+    auto read_txt = [](const std::string& p) {
+        std::string out;
+        (void)platform::read_file(p, 65536, out);
+        return out;
+    };
+    {
+        Daemon d(r);
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + r.app_id); }));
+        CHECK(wait_for(10000, [&] { return read_txt(r.root + "/held_A.log").find("spawned id=") != std::string::npos; }));
+        const std::string log_a = read_txt(r.root + "/held_A.log");
+        std::string id_pid;
+        if (const auto pos = log_a.find("id="); pos != std::string::npos) {
+            const auto end = log_a.find(" handle=", pos);
+            id_pid = log_a.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        }
+        CHECK(!id_pid.empty());
+
+        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+        const std::string b = placed.out.substr(0, placed.out.find('\n'));
+        CHECK(placed.code == 0);
+        Ran swapped = run_cli({"swap", r.root, b}, r.env);
+        CHECK(swapped.code == 0 && swapped.out.find("ok swapping to " + b) != std::string::npos);
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + b); }));
+
+        CHECK(wait_for(10000, [&] {
+            return read_txt(r.root + "/held_b.log").find("lent " + id_pid + " handle=1") != std::string::npos;
+        }));
+        CHECK(wait_for(10000, [&] {
+            return read_txt(r.root + "/held_b.log").find("exited " + id_pid + " code=0 signaled=0") != std::string::npos;
+        }));
+        CHECK(d.stop() == 0);
+    }
+    fs::remove_all(home);
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -433,5 +494,6 @@ int main(int argc, char** argv) {
     if (which == "swap") test_swap_over_control();
     if (which == "reset") test_reset_record();
     if (which == "lifeline") test_lifeline_and_lock();
+    if (which == "held_swap") test_held_swap();
     return check::finish("core_daemon_functional_test");
 }

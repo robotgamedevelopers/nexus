@@ -68,6 +68,15 @@ void test_addressing_and_sessions() {
     // #1016 §2.4 uniqueness-by-construction name validation
     check(!bus.add_ai("rowan.2").ok, "AI name ending in .<digits> refused");
     check(!bus.add_ai(guid).ok, "AI name shaped like GUID refused");
+    // One name, one directory on every platform: names Windows would alter or alias are refused everywhere.
+    for (const char* aliased : {"emma.", "emma..", "con", "CON", "Nul", "aux.txt", "prn.tar.gz", "com1", "COM9.x",
+                                "lpt1", "lpt0", "com0", "emma~1"}) {
+        check(!bus.add_ai(aliased).ok, (std::string("Windows-aliased AI name refused: ") + aliased).c_str());
+    }
+    for (const char* fine : {"console", "connie", "com", "com10", "lpt", "lptx", "nulla", "e.mma", "aux-2"}) {
+        std::string why;
+        check(valid_ai_name(fine, &why), (std::string("near-miss AI name accepted: ") + fine).c_str());
+    }
     check(bus.add_ai("emma", "studio", {"emma-code"}).ok, "add emma + emma-code");
     check(bus.add_ai("rowan", "studio", {"rowan-code"}).ok, "add rowan + rowan-code");
 
@@ -688,9 +697,251 @@ void test_archive_is_one_way() {
     for (const auto& [id, arch] : end) check(!arch || now.at(id), "one-way: removing an AI un-archives nothing");
 }
 
+
+void test_dynamic_redactor_hook_refuses_send_wake_board() {
+    std::printf("-- dynamic_redactor_hook_refuses_send_wake_board\n");
+    const std::string secret = "fictional-bus-secret-99887766";
+    auto fake_vault_scrub = [&](std::string_view in) -> std::string {
+        std::string out(in);
+        std::size_t pos = 0;
+        while ((pos = out.find(secret, pos)) != std::string::npos) {
+            out.replace(pos, secret.size(), "<FICTIONAL_SECRET>");
+            pos += 18;
+        }
+        return out;
+    };
+
+    // Default SecretPolicy::Refuse: dynamic secret registered in vault redactor MUST be refused
+    // across send (subject & body), schedule, and board_post before touching BusState.
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "dyn: init_home");
+        check(bus.add_ai("emma").ok, "dyn: add emma");
+        check(bus.add_ai("rowan").ok, "dyn: add rowan");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok, "dyn: open e1");
+        check(bus.open_session("rowan", r1).ok, "dyn: open r1");
+
+        bus.set_redactor(fake_vault_scrub);
+
+        const SendReceipt rc_body = bus.send(SendRequest{e1, {}, "rowan", "hello", "val=" + secret, {}, {}});
+        check(!rc_body.status.ok && rc_body.status.code == "secret_detected", "dyn: send body refused");
+        check(rc_body.status.message.find(secret) == std::string::npos, "dyn: send refusal never echoes secret");
+
+        const SendReceipt rc_subj = bus.send(SendRequest{e1, {}, "rowan", "subj " + secret, "clean body", {}, {}});
+        check(!rc_subj.status.ok && rc_subj.status.code == "secret_detected", "dyn: send subject refused");
+        check(rc_subj.status.message.find(secret) == std::string::npos, "dyn: subject refusal never echoes secret");
+
+        const ScheduleReceipt rc_wake =
+            bus.schedule(ScheduleRequest{e1, "emma", "rowan", "wake", "body " + secret, "", "10m", "", ""});
+        check(!rc_wake.status.ok && rc_wake.status.code == "secret_detected", "dyn: schedule refused");
+
+        const BoardPostReceipt rc_board =
+            bus.board_post(BoardPostRequest{"emma", {}, "note with " + secret, {}});
+        check(!rc_board.status.ok && rc_board.status.code == "secret_detected", "dyn: board_post refused");
+
+        const BusState snap = bus.snapshot();
+        check(snap.messages.empty(), "dyn: no refused messages stored");
+        check(snap.wakes.empty(), "dyn: no refused wakes stored");
+        check(snap.board.empty(), "dyn: no refused board notes stored");
+
+        // Clean message still succeeds.
+        const SendReceipt rc_ok = bus.send(SendRequest{e1, {}, "rowan", "clean", "ordinary text", {}, {}});
+        check(rc_ok.status.ok, "dyn: clean send still succeeds");
+    }
+
+    // SecretPolicy::Redact mode: dynamic secret is scrubbed cleanly before persisting.
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusOptions opts;
+        opts.secret_policy = SecretPolicy::Redact;
+        BusEngine bus(store, clock, scanner, sink, opts);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "dyn-redact: init_home");
+        check(bus.add_ai("emma").ok, "dyn-redact: add emma");
+        check(bus.add_ai("rowan").ok, "dyn-redact: add rowan");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok, "dyn-redact: open e1");
+        check(bus.open_session("rowan", r1).ok, "dyn-redact: open r1");
+
+        bus.set_redactor(fake_vault_scrub);
+
+        check(bus.send(SendRequest{e1, {}, "rowan", "hello", "val=" + secret, {}, {}}).status.ok, "dyn-redact: send ok");
+        check(bus.board_post(BoardPostRequest{"emma", {}, "note " + secret, {}}).status.ok, "dyn-redact: board ok");
+        const BusState snap = bus.snapshot();
+        check(snap.messages.size() == 1 && snap.messages[0].body.find(secret) == std::string::npos,
+              "dyn-redact: stored message body scrubbed");
+        check(snap.board.size() == 1 && snap.board[0].text.find(secret) == std::string::npos,
+              "dyn-redact: stored board note scrubbed");
+    }
+}
+
+
+void test_bus_read_delivery_and_attachment_redaction() {
+    const std::string pre_secret = "mk_pre_hook_secret_334455";
+    auto scrub_pre = [pre_secret](std::string_view in) -> std::string {
+        std::string out(in);
+        std::size_t pos = 0;
+        while ((pos = out.find(pre_secret, pos)) != std::string::npos) {
+            out.replace(pos, pre_secret.size(), "<PRE_SECRET>");
+            pos += 12;
+        }
+        return out;
+    };
+
+    // 1. Store message, board note (with attachment name & content_id), and wake while redactor_ is NULL,
+    //    then attach redactor_ and verify read + delivery paths scrub them!
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusOptions opts;
+        opts.auto_dispatch = false;
+        BusEngine bus(store, clock, scanner, sink, opts);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "prehook: init_home");
+        check(bus.add_ai("emma").ok, "prehook: add emma");
+        check(bus.add_ai("rowan").ok, "prehook: add rowan");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok, "prehook: open e1");
+        check(bus.open_session("rowan", r1).ok, "prehook: open r1");
+
+        // Write while redactor_ is null.
+        check(bus.send(SendRequest{e1, {}, "rowan", "subj " + pre_secret, "body " + pre_secret, {}, {}}).status.ok,
+              "prehook: send stored before hook");
+        const BoardPostReceipt bp = bus.board_post(BoardPostRequest{
+            "emma", "rowan", "board " + pre_secret,
+            {NoteAttachment{"file-" + pre_secret + ".txt", "cid-" + pre_secret, 12, "abcd"}}});
+        check(bp.status.ok, "prehook: board_post stored before hook");
+        check(bus.schedule(ScheduleRequest{e1, "emma", "rowan", "wake " + pre_secret, "wbody " + pre_secret,
+                                           "", "1m", "", ""}).status.ok,
+              "prehook: wake stored before hook");
+
+        // Now install redactor_.
+        bus.set_redactor(scrub_pre);
+
+        // Read messages_for_session -> scrubbed
+        const auto msgs = bus.messages_for_session(r1);
+        check(msgs.size() == 1, "prehook: 1 message for r1");
+        if (!msgs.empty()) {
+            check(msgs[0].subject.find(pre_secret) == std::string::npos, "prehook: msg subject scrubbed on read");
+            check(msgs[0].body.find(pre_secret) == std::string::npos, "prehook: msg body scrubbed on read");
+            check(msgs[0].prompt.find(pre_secret) == std::string::npos, "prehook: msg prompt scrubbed on read");
+        }
+
+        // Read scheduled() listing -> scrubbed
+        const std::string sched_txt = bus.scheduled("emma", e1);
+        check(sched_txt.find(pre_secret) == std::string::npos, "prehook: scheduled() scrubbed on read");
+
+        // Read board() listing -> scrubbed
+        const std::string board_txt = bus.board("rowan", true);
+        check(board_txt.find(pre_secret) == std::string::npos, "prehook: board() scrubbed on read");
+
+        // Read board_read() -> note text, attachment name/content_id, formatted_out scrubbed
+        BoardNote bn;
+        std::string fmt;
+        check(bus.board_read("rowan", bp.id, bn, fmt).ok, "prehook: board_read ok");
+        check(bn.text.find(pre_secret) == std::string::npos, "prehook: board_read text scrubbed");
+        check(!bn.files.empty() && bn.files[0].name.find(pre_secret) == std::string::npos,
+              "prehook: board_read attachment name scrubbed");
+        check(!bn.files.empty() && bn.files[0].content_id.find(pre_secret) == std::string::npos,
+              "prehook: board_read attachment content_id scrubbed");
+        check(fmt.find(pre_secret) == std::string::npos, "prehook: board_read formatted scrubbed");
+
+        // board_take() -> returned note scrubbed
+        const BoardTakeReceipt bt = bus.board_take("rowan", bp.id);
+        check(bt.status.ok, "prehook: board_take ok");
+        check(bt.note.text.find(pre_secret) == std::string::npos, "prehook: board_take text scrubbed");
+        check(!bt.note.files.empty() && bt.note.files[0].name.find(pre_secret) == std::string::npos,
+              "prehook: board_take attachment name scrubbed");
+
+        // Advance clock & tick() -> due wake delivery & delivered prompt scrubbed
+        clock.advance(65000);
+        check(bus.tick() == 1, "prehook: tick fired 1 wake");
+        (void)bus.dispatch_all();
+        check(!sink.delivered.empty(), "prehook: sink received deliveries");
+        for (const auto& d : sink.delivered) {
+            check(d.prompt.find(pre_secret) == std::string::npos, "prehook: delivered wake prompt scrubbed");
+        }
+        const auto after_msgs = bus.messages_for_session(r1);
+        for (const auto& m : after_msgs) {
+            check(m.subject.find(pre_secret) == std::string::npos, "prehook: tick msg subject scrubbed");
+            check(m.body.find(pre_secret) == std::string::npos, "prehook: tick msg body scrubbed");
+            check(m.prompt.find(pre_secret) == std::string::npos, "prehook: tick msg prompt scrubbed");
+        }
+    }
+
+    // 2. Write-time scan on board_post attachment name and content_id (Refuse policy).
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "att-scan: init_home");
+        check(bus.add_ai("emma").ok, "att-scan: add emma");
+        bus.set_redactor(scrub_pre);
+
+        const BoardPostReceipt bad_name = bus.board_post(BoardPostRequest{
+            "emma", {}, "clean text", {NoteAttachment{"leak-" + pre_secret + ".bin", "cid-ok", 4, "abcd"}}});
+        check(!bad_name.status.ok && bad_name.status.code == "secret_detected",
+              "att-scan: attachment name secret refused");
+
+        const BoardPostReceipt bad_cid = bus.board_post(BoardPostRequest{
+            "emma", {}, "clean text", {NoteAttachment{"clean.bin", "cid-" + pre_secret, 4, "abcd"}}});
+        check(!bad_cid.status.ok && bad_cid.status.code == "secret_detected",
+              "att-scan: attachment content_id secret refused");
+
+        check(bus.snapshot().board.empty(), "att-scan: no refused board notes stored");
+    }
+}
+
+void test_refused_stored_ai_names_are_reported() {
+    std::printf("-- refused_stored_ai_names_are_reported\n");
+    // A name stored before the AI name rule refused it survives a load (stored state is not re-validated); the startup
+    // report names it and why, while add_ai still refuses it. A removed AI and a valid one are not reported.
+    MemoryStoreBackend seed_store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    NullWakeSink sink;
+    BusEngine seed(seed_store, clock, scanner, sink);
+    check(seed.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "refused-stored: init_home");
+    check(seed.add_ai("emma").ok, "refused-stored: add emma");
+    BusState st = seed.snapshot();
+    check(refused_stored_ai_names(st).empty(), "refused-stored: nothing to report for valid names");
+    AiEndpoint con;
+    con.ai_uid = st.next_ai_uid++;
+    con.name = "con";
+    st.ais.push_back(con);
+    AiEndpoint gone;
+    gone.ai_uid = st.next_ai_uid++;
+    gone.name = "emma~1";
+    gone.removed = true;
+    st.ais.push_back(gone);
+
+    MemoryStoreBackend store;
+    store.seed_legacy_blob(encode_state(st));
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.migrate_legacy().ok, "refused-stored: load the stored state");
+    const std::vector<std::string> lines = refused_stored_ai_names(bus.snapshot());
+    check(lines.size() == 1, "refused-stored: exactly one line, for the one live refused name");
+    check(!lines.empty() && lines[0].find("'con'") != std::string::npos, "refused-stored: the line names the AI");
+    check(!lines.empty() && lines[0].find("Windows device name") != std::string::npos,
+          "refused-stored: the line says why");
+    check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
+    test_dynamic_redactor_hook_refuses_send_wake_board();
+    test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
     test_reconcile_and_wake_failures();
     test_scheduled_and_repeating();
@@ -698,6 +949,7 @@ int main() {
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
+    test_refused_stored_ai_names_are_reported();
     {
         // Per-record O(1) commit + one-time legacy single-blob migration.
         MemoryStoreBackend store;

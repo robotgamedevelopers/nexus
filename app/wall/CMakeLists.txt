@@ -33,6 +33,15 @@ add_library(nexus_app_wall STATIC
 target_include_directories(nexus_app_wall PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_app_wall PRIVATE ${wall_warnings})
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(nexus-wall-exec wall_exec_main.cpp)
+    target_link_libraries(nexus-wall-exec PRIVATE nexus_app_wall)
+    target_compile_options(nexus-wall-exec PRIVATE ${wall_warnings})
+    if(CMAKE_PROJECT_NAME STREQUAL "nexus_v2")
+        set_target_properties(nexus-wall-exec PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    endif()
+endif()
+
 if(NEXUS_WALL_TESTS OR NEXUS_WALL_MODELS)
     enable_testing()
 endif()

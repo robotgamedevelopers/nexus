@@ -143,6 +143,14 @@ Status ManagerHeldHost::activate(PairId pair) { if (staged_.count(pair) == 0) re
     held::Epoch ep = 0;
     if (Status s = mgr_.begin_app(ep); !s.ok()) return s;
     active_pair_ = pair;
+    if (lender_) {
+        for (const auto& info : mgr_.list()) {
+            if (info.record.core_epoch != mgr_.core_epoch()) continue;
+            if (info.record.state != held::State::running && info.record.state != held::State::exited) continue;
+            if (Status ls = lender_(pair, info.record.id); !ls.ok()) return ls;
+        }
+        return Status{};
+    }
     auto it = channels_.find(pair);
     if (it != channels_.end() && it->second.valid()) { for (const auto& info : mgr_.list()) { if (info.record.core_epoch != mgr_.core_epoch()) continue;
             if (info.record.state != held::State::running && info.record.state != held::State::exited) continue;

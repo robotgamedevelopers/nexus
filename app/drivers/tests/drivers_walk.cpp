@@ -145,6 +145,9 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
+    // start_driver fails closed without a wall; the walk's non-admin drivers get a stand-in that leaves argv as built.
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                             std::vector<int>&) { return Status::ok(); });
 
     SessionConfig cfg;
     cfg.session_id = "s1";
@@ -174,6 +177,7 @@ int main(int argc, char** argv) {
     std::uint64_t clock = 0;
     bool has_fallback = false;
     std::uint32_t children_shadow = 0;
+    bool person_woke_down = false;
 
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
@@ -261,7 +265,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (!snap->credits.out() && snap->open_turn == 0 && !snap->driver_down) {
-                    if (mgr->submit_prompt("s1", "pre-limit").is_ok()) {
+                    if (mgr->submit_prompt("s1", "pre-limit", nullptr, false).is_ok()) {
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -288,7 +292,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (!snap->driver_down && snap->open_turn == 0) {
-                    if (mgr->submit_prompt("s1", "pre-zero").is_ok()) {
+                    if (mgr->submit_prompt("s1", "pre-zero", nullptr, false).is_ok()) {
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -342,7 +346,7 @@ int main(int argc, char** argv) {
                 }
             } else if (faulty == "lostturnreturn") {
                 if (snap->open_turn == 0 && !snap->driver_down) {
-                    if (mgr->submit_prompt("s1", "before-crash").is_ok()) {
+                    if (mgr->submit_prompt("s1", "before-crash", nullptr, false).is_ok()) {
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -428,9 +432,18 @@ int main(int argc, char** argv) {
         }
 
         const std::uint32_t c = next_rand() % 100u;
-        if (c < 18 && snap->open_turn == 0 && !snap->driver_down) {
-            if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size())).is_ok()) {
-                                                trace.push_back(emit_state("open"));
+        const bool is_quota_zero =
+            snap->meter.has_value() &&
+            !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
+                               snap->meter->quota, snap->config.model).empty();
+        const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || has_fallback;
+        const bool want_person_wake =
+            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0 && can_human_open;
+        if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
+            const bool was_down = snap->driver_down;
+            if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
+                if (was_down) person_woke_down = true;
+                trace.push_back(emit_state("open"));
             }
         } else if (c < 36 && snap->open_turn != 0) {
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));

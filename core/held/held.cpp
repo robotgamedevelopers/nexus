@@ -340,6 +340,13 @@ Status Manager::lend(HeldId id, const Handle& connection, LendResult& out) {
     out = LendResult{};
     if (!app_connected_) return refuse(Code::closed, "lend held: no active application server");
     if (!connection.valid() || !platform::handle_open(connection.get())) return refuse(Code::invalid, "lend held: invalid connection handle");
+    return lend_via(id, [&](std::size_t, platform::native_handle h) { return platform::send_handle(connection, h); }, out);
+}
+
+Status Manager::lend_via(HeldId id, const HandleSender& send_one, LendResult& out, const ExitNotifier& notify_exit) {
+    out = LendResult{};
+    if (!app_connected_) return refuse(Code::closed, "lend held: no active application server");
+    if (!send_one) return refuse(Code::invalid, "lend held: invalid handle sender");
     Entry* e = nullptr;
     Status s = lookup("lend", id, e); if (!s.ok()) return s;
     out.info = info_of(*e);
@@ -360,16 +367,43 @@ Status Manager::lend(HeldId id, const Handle& connection, LendResult& out) {
     if (!(s = poll_entry(*e)).ok()) return s;
     std::size_t sent = 0;
     for (const Channel& ch : e->channels) {
-        if (!(s = (fail_lend_at_test_ >= 0 && static_cast<int>(sent) == fail_lend_at_test_ ? refuse(Code::os, "lend fault") : platform::send_handle(connection, ch.handle.get()))).ok()) {
+        if (!(s = (fail_lend_at_test_ >= 0 && static_cast<int>(sent) == fail_lend_at_test_ ? refuse(Code::os, "lend fault") : send_one(sent, ch.handle.get()))).ok()) {
             if (sent > 0) { e->lent_epoch = app_epoch_; out.handles_sent = sent; out.info = info_of(*e); notify(Step::lend_refused, id, e); }
             return s;
         }
         ++sent;
     }
+    bool exit_sent = e->exit_delivered;
+    if (e->record.state == State::exited && !e->exit_delivered) {
+        if (notify_exit) {
+            if (!(s = notify_exit(info_of(*e))).ok()) {
+                e->lent_epoch = app_epoch_;
+                e->exit_delivered = false;
+                out.handles_sent = sent;
+                out.info = info_of(*e);
+                out.exit_delivered = false;
+                notify(Step::lend_refused, id, e);
+                return s;
+            }
+        }
+        exit_sent = true;
+    }
     e->lent_epoch = app_epoch_;
-    e->exit_delivered = (e->record.state == State::exited);
+    e->exit_delivered = exit_sent;
     out.info = info_of(*e); out.handles_sent = sent; out.exit_delivered = e->exit_delivered;
     notify(Step::lend, id, e);
+    return Status{};
+}
+
+Status Manager::mark_exit_delivered(HeldId id) {
+    if (!app_connected_) return refuse(Code::closed, "mark_exit_delivered: no active application server");
+    Entry* e = nullptr;
+    Status s = lookup("mark_exit_delivered", id, e);
+    if (!s.ok()) return s;
+    if (e->record.state != State::exited) {
+        return refuse(Code::invalid, "mark_exit_delivered: held process has not exited");
+    }
+    e->exit_delivered = true;
     return Status{};
 }
 

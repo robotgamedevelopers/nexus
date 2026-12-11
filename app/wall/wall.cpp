@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -14,6 +15,8 @@
 #endif
 
 #include <algorithm>
+#include <limits>
+#include <sstream>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -227,6 +230,11 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     }
 
     if (pid == 0) {
+        struct sigaction sa_pipe{};
+        sa_pipe.sa_handler = SIG_DFL;
+        sigemptyset(&sa_pipe.sa_mask);
+        sa_pipe.sa_flags = 0;
+        (void)::sigaction(SIGPIPE, &sa_pipe, nullptr);
         ::close(fail_pipe[0]);
         if (capture_output) {
             ::close(out_pipe[0]);
@@ -332,6 +340,195 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     if (observer != nullptr) observer->on_step(WallStep::finish, &res.plan);
     return res;
 #endif
+}
+
+
+bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::string* err) {
+    out.clear();
+    auto fail = [&](const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    for (const auto& r : plan.rules) {
+        if (r.path.empty() || r.path[0] != '/') return fail("plan rule path is not absolute");
+        for (char ch : r.path) {
+            const auto c = static_cast<unsigned char>(ch);
+            if (c < 0x20 || c == 0x7f) return fail("plan rule path holds a control character");
+        }
+    }
+    if (plan.seccomp_required && plan.seccomp_program.empty()) return fail("plan requires seccomp but has no program");
+    std::size_t kept = 0;
+    for (int kfd : plan.keep_fds) {
+        if (kfd >= 3) ++kept;
+    }
+    std::ostringstream oss;
+    oss << "NXWALL1\n";
+    oss << "abi=" << plan.abi << "\n";
+    oss << "hfs=" << plan.handled_fs << "\n";
+    oss << "hnet=" << plan.handled_net << "\n";
+    oss << "scp=" << plan.scoped << "\n";
+    oss << "sec=" << (plan.seccomp_required ? 1 : 0) << "\n";
+    oss << "n=" << plan.rules.size() << "," << plan.connect_ports.size() << "," << plan.seccomp_program.size() << ","
+        << kept << "\n";
+    for (const auto& r : plan.rules) {
+        oss << "R\t" << r.access << "\t" << (r.must ? 1 : 0) << "\t" << r.path << "\n";
+    }
+    for (std::uint16_t p : plan.connect_ports) {
+        oss << "P\t" << p << "\n";
+    }
+    for (const auto& b : plan.seccomp_program) {
+        oss << "B\t" << b.code << "\t" << static_cast<unsigned>(b.jt) << "\t"
+            << static_cast<unsigned>(b.jf) << "\t" << b.k << "\n";
+    }
+    for (int kfd : plan.keep_fds) {
+        if (kfd >= 3) oss << "F\t" << kfd << "\n";
+    }
+    oss << "END\n";
+    out = oss.str();
+    return true;
+}
+
+bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::string* err) {
+    out = LinuxWallPlan{};
+    auto fail = [&](const char* msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    std::istringstream iss{std::string(encoded)};
+    std::string line;
+    if (!std::getline(iss, line) || line != "NXWALL1") return fail("missing NXWALL1 header");
+    bool saw_end = false;
+    auto parse_u64 = [](const std::string& s, std::uint64_t& v) -> bool {
+        if (s.empty()) return false;
+        std::uint64_t acc = 0;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+            const std::uint64_t d = static_cast<std::uint64_t>(c - '0');
+            if (acc > (std::numeric_limits<std::uint64_t>::max() - d) / 10) return false;
+            acc = acc * 10 + d;
+        }
+        v = acc;
+        return true;
+    };
+    bool saw_sec = false;
+    bool saw_counts = false;
+    bool saw_abi = false, saw_hfs = false, saw_hnet = false, saw_scp = false;
+    // The serialiser writes each header line once; a second one is never ours, so it is refused, not last-wins.
+    auto first_time = [](bool& seen) {
+        if (seen) return false;
+        seen = true;
+        return true;
+    };
+    std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0;
+    while (std::getline(iss, line)) {
+        if (line == "END") {
+            saw_end = true;
+            break;
+        }
+        if (line.rfind("sec=", 0) == 0) {
+            if (saw_sec) return fail("duplicated header line");
+            if (line != "sec=0" && line != "sec=1") return fail("invalid sec");
+            out.seccomp_required = (line == "sec=1");
+            saw_sec = true;
+            continue;
+        }
+        if (line.rfind("n=", 0) == 0) {
+            if (saw_counts) return fail("duplicated header line");
+            const std::string v = line.substr(2);
+            const std::size_t c1 = v.find(',');
+            const std::size_t c2 = c1 == std::string::npos ? c1 : v.find(',', c1 + 1);
+            const std::size_t c3 = c2 == std::string::npos ? c2 : v.find(',', c2 + 1);
+            if (c3 == std::string::npos || !parse_u64(v.substr(0, c1), want_r) ||
+                !parse_u64(v.substr(c1 + 1, c2 - c1 - 1), want_p) || !parse_u64(v.substr(c2 + 1, c3 - c2 - 1), want_b) ||
+                !parse_u64(v.substr(c3 + 1), want_f)) {
+                return fail("invalid section counts");
+            }
+            saw_counts = true;
+            continue;
+        }
+        if (line.rfind("abi=", 0) == 0) {
+            if (!first_time(saw_abi)) return fail("duplicated header line");
+            std::uint64_t v = 0;
+            if (!parse_u64(line.substr(4), v) || v > 1000) return fail("invalid abi");
+            out.abi = static_cast<int>(v);
+        } else if (line.rfind("hfs=", 0) == 0) {
+            if (!first_time(saw_hfs)) return fail("duplicated header line");
+            if (!parse_u64(line.substr(4), out.handled_fs)) return fail("invalid hfs");
+        } else if (line.rfind("hnet=", 0) == 0) {
+            if (!first_time(saw_hnet)) return fail("duplicated header line");
+            if (!parse_u64(line.substr(5), out.handled_net)) return fail("invalid hnet");
+        } else if (line.rfind("scp=", 0) == 0) {
+            if (!first_time(saw_scp)) return fail("duplicated header line");
+            if (!parse_u64(line.substr(4), out.scoped)) return fail("invalid scp");
+        } else if (line.rfind("R\t", 0) == 0) {
+            const std::size_t t1 = line.find('\t', 2);
+            const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
+            if (t1 == std::string::npos || t2 == std::string::npos) return fail("malformed R rule");
+            LandlockRule r;
+            std::uint64_t must_v = 0;
+            if (!parse_u64(line.substr(2, t1 - 2), r.access) ||
+                !parse_u64(line.substr(t1 + 1, t2 - t1 - 1), must_v) || must_v > 1) {
+                return fail("invalid R rule values");
+            }
+            r.must = (must_v == 1);
+            r.path = line.substr(t2 + 1);
+            if (r.path.empty() || r.path[0] != '/') return fail("non-absolute R rule path");
+            // The serialiser's own check, mirrored: NUL, tab, CR, DEL or any other control byte is refused here too.
+            for (char ch : r.path) {
+                const auto c = static_cast<unsigned char>(ch);
+                if (c < 0x20 || c == 0x7f) return fail("R rule path holds a control character");
+            }
+            out.rules.push_back(std::move(r));
+        } else if (line.rfind("F\t", 0) == 0) {
+            std::uint64_t fd_v = 0;
+            if (!parse_u64(line.substr(2), fd_v) || fd_v < 3 || fd_v > 100000) return fail("invalid keep fd");
+            out.keep_fds.push_back(static_cast<int>(fd_v));
+        } else if (line.rfind("P\t", 0) == 0) {
+            std::uint64_t p = 0;
+            if (!parse_u64(line.substr(2), p) || p == 0 || p > 65535) return fail("invalid P port");
+            out.connect_ports.push_back(static_cast<std::uint16_t>(p));
+        } else if (line.rfind("B\t", 0) == 0) {
+            const std::size_t t1 = line.find('\t', 2);
+            const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
+            const std::size_t t3 = (t2 != std::string::npos) ? line.find('\t', t2 + 1) : std::string::npos;
+            if (t1 == std::string::npos || t2 == std::string::npos || t3 == std::string::npos) {
+                return fail("malformed B insn");
+            }
+            std::uint64_t code = 0, jt = 0, jf = 0, k = 0;
+            if (!parse_u64(line.substr(2, t1 - 2), code) || code > 0xFFFFu ||
+                !parse_u64(line.substr(t1 + 1, t2 - t1 - 1), jt) || jt > 0xFFu ||
+                !parse_u64(line.substr(t2 + 1, t3 - t2 - 1), jf) || jf > 0xFFu ||
+                !parse_u64(line.substr(t3 + 1), k) || k > 0xFFFFFFFFu) {
+                return fail("invalid B insn values");
+            }
+            out.seccomp_program.push_back(BpfInsn{
+                static_cast<std::uint16_t>(code),
+                static_cast<std::uint8_t>(jt),
+                static_cast<std::uint8_t>(jf),
+                static_cast<std::uint32_t>(k),
+            });
+        } else {
+            return fail("unknown plan line");
+        }
+    }
+    if (!saw_end) return fail("missing END trailer");
+    if (std::getline(iss, line)) return fail("data after END trailer");
+    if (!saw_sec) return fail("missing sec line");
+    if (!saw_counts) return fail("missing section counts");
+    if (out.rules.size() != want_r || out.connect_ports.size() != want_p || out.seccomp_program.size() != want_b ||
+        out.keep_fds.size() != want_f) {
+        return fail("plan sections do not match their counts (truncated or rewritten plan)");
+    }
+    if (out.seccomp_required && out.seccomp_program.empty()) return fail("plan requires seccomp but carries no program");
+    // Last, the parser stands on its own: it accepts only what serialize_linux_plan would emit for the plan it read,
+    // byte for byte. Header order, section order, a missing header, a leading zero, a CR, a missing final newline:
+    // anything the serialiser never writes is refused, whoever wrote it.
+    std::string canonical;
+    if (!serialize_linux_plan(out, canonical, nullptr) || canonical != encoded) {
+        out = LinuxWallPlan{};
+        return fail("plan is not in the serialiser's canonical form");
+    }
+    return true;
 }
 
 }  // namespace nexus::app::wall

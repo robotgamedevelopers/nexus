@@ -46,9 +46,12 @@ Step(r) ==
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
-                                                                 daemon, marked, shell>>
+                                                                 daemon, marked, shell, markDropped>>
       [] r.op = "power_loss"              -> PowerLoss
       [] r.op = "daemon_mark"             -> DaemonMark
+      [] r.op = "daemon_lock_retry"       -> r.flag /\ DaemonLockTransient
+      [] r.op = "daemon_mark_retry"       -> DaemonMarkError
+      [] r.op = "daemon_devnull_ignored"  -> r.flag /\ DaemonDevNullStdin
       [] r.op = "shell_start"             -> ShellStart
       [] r.op = "shell_end"               -> ShellEnd
       [] OTHER                            -> FALSE

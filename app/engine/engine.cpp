@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/wall_enforcer.h"
 
 #include "app/starlark/json_lite.h"
 #include "core/crypto/pq_sign.h"
@@ -18,6 +19,7 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -617,11 +619,64 @@ void rasterize_rendered_frame(
 // UnifiedServerEngine
 // ---------------------------------------------------------------------------
 
+
+class VaultTurnStreamRedactor final : public drivers::TurnStreamRedactor {
+public:
+    explicit VaultTurnStreamRedactor(const vault::Redactor& redactor) : stream_(redactor) {}
+    std::string feed(std::string_view chunk) override { return stream_.feed(chunk); }
+    std::string finish() override { return stream_.finish(); }
+
+private:
+    vault::StreamRedactor stream_;
+};
+
+class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
+public:
+    explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
+
+    void register_secret(std::string value) override {
+        if (value.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            redactor_.add_secret_view("broker", value);
+        }
+        vault::wipe_memory(value.data(), value.size());
+    }
+
+    std::string redact(std::string_view input) const override {
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            out = redactor_.scrub(input);
+        }
+        broker::strip_control_and_bidi(out);
+        return out;
+    }
+
+private:
+    mutable std::mutex mu_;
+    vault::Redactor& redactor_;
+};
+
 UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
 Status UnifiedServerEngine::open(bool is_restart_recovery) {
+#if !defined(_WIN32)
+    // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
+    // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
+    // install SIG_IGN for SIGPIPE before spawning threads.
+    {
+        struct sigaction sa{};
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+            return Status{Code::os, errno, "UnifiedServerEngine: sigaction(SIGPIPE, SIG_IGN) failed"};
+        }
+    }
+#endif
     if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
@@ -710,6 +765,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     wall_plan_ = wall::build_plan(wall_spec, host_caps);
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
+    // Note: held_mgr_->open() currently starts with an empty held table (live cross-restart adoption
+    // waits on core/held table persistence); on full restart, adopt_swap() terminates any surviving
+    // orphan child PIDs, marks them lost without auto-restarting, and queues ended-work notices.
     held_mgr_ = std::make_unique<core::held::Manager>();
     if (Status hs = held_mgr_->open(); !hs.ok()) {
         for (const auto& bad : bad_seat_reasons) {
@@ -718,17 +776,39 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
         return hs;
     }
+    core::held::Epoch held_ep = 0;
+    if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
-    jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
+    jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     for (const auto& bad : bad_seat_reasons) {
         (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
                                   "vault.seat.unusable", "refused", bad.second);
     }
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, nullptr, nullptr,
-                                                  nullptr, shared_redactor_.get());
-    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
-    (void)owned_ledger_->load();
+    jobs_ended_store_ = std::make_unique<A2EndedWorkStore>(*store_);
+    jobs_record_store_ = std::make_unique<A2JobStore>(*store_);
+    jobs_timer_store_ = std::make_unique<A2TimerStore>(*store_);
+    jobs_owned_store_ = std::make_unique<A2OwnedStore>(*store_);
+    jobs_reserve_store_ = std::make_unique<A2ReserveStore>(*store_);
+    ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
+    if (Status es = ended_work_->load(); !es.ok()) return es;
+    auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
+    PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
+    wall_enforcer_ = std::move(platform_wall);
+    // Jobs run on the production wall unless a test supplies its own (cfg_.jobs_wall). Note: jobs.network cannot
+    // be granted on the shipped engine yet (cfg_.jobs_caps defaults to nullptr), so allow_network=true fails closed
+    // by default until a production capability policy is wired.
+    jobs::WallEnforcer* job_wall = cfg_.jobs_wall != nullptr ? cfg_.jobs_wall : wall_enforcer_.get();
+    job_mgr_ = std::make_unique<jobs::JobManager>(
+        *held_mgr_, *jobs_clock_, *jobs_audit_, jobs_record_store_.get(), cfg_.jobs_caps, job_wall,
+        ended_work_.get(), shared_redactor_.get());
+    if (Status js = job_mgr_->adopt_swap(); !js.ok()) return js;
+    timer_wheel_ = std::make_unique<jobs::TimerWheel>(*jobs_clock_, *jobs_audit_, jobs_timer_store_.get());
+    if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
+    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
+    if (Status os = owned_ledger_->load(); !os.ok()) return os;
+    reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
+    if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges::GitPolicy git_pol;
     git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
     edges::PlaysConfig plays_cfg;
@@ -736,11 +816,49 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     (void)plays_runner_->load();
 
     // A8: Native Drivers Session Manager (persisted in A2 Store)
-    driver_proc_host_ = std::make_unique<drivers::MockProcessHost>();
+    if (cfg_.driver_process_host_override != nullptr) {
+        owned_driver_proc_host_.reset();
+        driver_proc_host_ = cfg_.driver_process_host_override;
+    } else {
+        owned_driver_proc_host_ = drivers::make_os_process_host();
+        driver_proc_host_ = owned_driver_proc_host_.get();
+    }
     const auto drv_st = drivers::DriverSessionManager::open(
         *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_);
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
+    }
+    // Admin is the vault seat registry's answer (SeatRecord::is_admin, seeded from ais.json's "admin" on migration),
+    // asked by ai_name at every driver start; never the session's config or stored record. The server's own seat
+    // ("server") is not an AI and never makes a driver admin.
+    drivers_->set_admin_authority([v = vault_.get()](const std::string& ai_name) {
+        if (ai_name == "server") return false;
+        const vault::SeatRecord* rec = v->find_seat(ai_name);
+        return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
+    });
+    drivers_->set_wall_wrapper(
+        [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
+                            std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
+        });
+    drivers_->set_turn_redactor_factory(
+        [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
+            return std::make_unique<VaultTurnStreamRedactor>(*r);
+        });
+    if (!drivers_->corrupt_sessions().empty()) {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& bad : drivers_->corrupt_sessions()) {
+            const std::string safe_key = scrub_str(bad.key);
+            const std::string safe_err = scrub_str(bad.error);
+            std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
+                         safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "driver_session:" + safe_key, "quarantined", safe_err);
+            }
+        }
     }
 
     // A9: Durable Bus backed by A2 Store
@@ -755,6 +873,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
+    bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
     }
@@ -773,6 +892,15 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     } else if (is_restart_recovery) {
         { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
     }
+    // A stored AI whose name the AI name rule now refuses keeps its bus endpoint but loses the broker (add_ai and
+    // valid_ai_token refuse it): say so, one line per AI, rather than fail quietly. The refusal itself stands.
+    for (const std::string& line : bus::refused_stored_ai_names(bus_->snapshot())) {
+        std::fprintf(stderr, "%s\n", line.c_str());
+    }
+
+    // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
+    // to the submitting AI via BusEngine so no lost job goes unreported.
+    (void)deliver_pending_ended_work_notices();
 
     // A10: SessionCursorEngine over A2 Store
     cursor_ = std::make_unique<sync::SessionCursorEngine>(*store_);
@@ -808,24 +936,99 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     }
 
-    // A7: PQ MCP Broker
+    // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
+    broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
+    // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
+    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
+    // engine reloads and runs before every game call, and the human's checkout.
+    bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
+    // whatever a root is named: checked by canonical path in the broker.
+    if (!cfg_.repo_root.empty()) {
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
+    }
+    bcfg.directory.protected_trees.push_back(cfg_.state_dir);
+    bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
     return Status{};
 }
 
+std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
+    if (!ended_work_ || !bus_) return 0;
+    std::size_t delivered = 0;
+    const auto all_sessions = ended_work_->all();
+    const auto all_jobs = job_mgr_ ? job_mgr_->list() : std::vector<jobs::JobRecord>{};
+    for (const auto& st : all_sessions) {
+        if (st.pending_lines.empty() && st.updates.empty() && st.later_updates.empty()) continue;
+        std::uint64_t notice_id = 0;
+        std::string block;
+        bool has_notice = false;
+        if (!ended_work_->write_notice(st.session_id, notice_id, block, has_notice).ok() || !has_notice) {
+            continue;
+        }
+        // Resolve recipient AI: prefer st.session_id directly, falling back to the submitting job's principal.
+        std::string target_ai = st.session_id;
+        bus::SendRequest req;
+        req.from_ai = "system";
+        req.to = target_ai;
+        req.subject = "ended-work:" + st.session_id;
+        req.body = block;
+        auto rc = bus_->send(req);
+        if (!rc.status.ok) {
+            for (const auto& jr : all_jobs) {
+                if (jr.session_id == st.session_id && !jr.principal.empty() && jr.principal != target_ai) {
+                    req.to = jr.principal;
+                    rc = bus_->send(req);
+                    if (rc.status.ok) break;
+                }
+            }
+        }
+        if (rc.status.ok) {
+            const Status ma = ended_work_->mark_pipe_arrived(st.session_id);
+            if (!ma.ok()) {
+                std::fprintf(stderr, "nexus engine: mark_pipe_arrived failed for %s: %s\n",
+                             st.session_id.c_str(), ma.what.c_str());
+            }
+            const Status cn = ended_work_->confirm_notice(st.session_id, notice_id);
+            if (!cn.ok()) {
+                std::fprintf(stderr, "nexus engine: confirm_notice failed for %s (%llu): %s\n",
+                             st.session_id.c_str(), static_cast<unsigned long long>(notice_id), cn.what.c_str());
+            }
+            ++delivered;
+        }
+    }
+    return delivered;
+}
+
+// Callers must not run close() alongside start_driver (or anything that starts a driver: a prompt, a wake): the
+// session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
     if (!open_) return;
     if (server_sync_) {
         server_sync_->stop();
         server_sync_.reset();
     }
+    if (drivers_) {
+        drivers_->set_wall_wrapper(nullptr);
+        drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
+    }
+    broker_.reset();
+    broker_redactor_.reset();
     job_mgr_.reset();
+    wall_enforcer_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (drivers_) {
+        drivers_->set_turn_redactor_factory(nullptr);
+    }
+    if (bus_) {
+        bus_->set_redactor(nullptr);
     }
     if (vault_) {
         vault_->set_secret_observer(nullptr);
@@ -1265,11 +1468,18 @@ std::string first_error_line(const std::string& err) {
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     std::string reply = handle_rpc_inner(caller_ai, request_json);
-    return attach_starlark_error(std::move(reply), starlark_last_error());
+    reply = attach_starlark_error(std::move(reply), starlark_last_error());
+    if (shared_redactor_ && !reply.empty()) {
+        return shared_redactor_->scrub(reply);
+    }
+    return reply;
 }
 
 std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
+    auto scrub_escape = [&](std::string_view raw) -> std::string {
+        return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
+    };
     if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
         return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
                "' is unusable (failed vault load at startup)\"}";
@@ -1298,7 +1508,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                 pump_sync();
                 if (!call_res.ok) {
                     return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
-                           jl::json_escape(call_res.error) + "}}";
+                           scrub_escape(call_res.error) + "}}";
                 }
                 return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + call_res.result_json + "}";
             }
@@ -1343,7 +1553,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const auto res = starlark_->call(mod, fn, fargs);
         pump_sync();
         if (!res.ok) {
-            return "{\"ok\":false,\"error\":" + jl::json_escape(res.error) + "}";
+            return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";
         }
         return "{\"ok\":true,\"result\":" + res.result_json + "}";
     }
@@ -1357,9 +1567,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const auto rcpt = bus_->send(sreq);
         pump_sync();
         if (!rcpt.status.ok) {
-            return "{\"ok\":false,\"error\":" + jl::json_escape(rcpt.status.message) + "}";
+            return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
-        return "{\"ok\":true,\"message_id\":" + jl::json_escape(rcpt.message_id) +
+        return "{\"ok\":true,\"message_id\":" + scrub_escape(rcpt.message_id) +
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
@@ -1373,16 +1583,46 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     };
 
     if (op == "engine.status" || op == "starlark.status") {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        constexpr std::size_t kMaxListedCorruptSessions = 20;
+        std::string corrupt_arr = "[";
+        std::size_t corrupt_n = 0;
+        if (drivers_) {
+            const auto& cs = drivers_->corrupt_sessions();
+            corrupt_n = cs.size();
+            std::vector<std::size_t> order(cs.size());
+            for (std::size_t i = 0; i < cs.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                if (cs[a].quarantined_at_ms != cs[b].quarantined_at_ms) {
+                    return cs[a].quarantined_at_ms > cs[b].quarantined_at_ms;
+                }
+                return cs[a].quarantined_key > cs[b].quarantined_key;
+            });
+            const std::size_t list_n = std::min(order.size(), kMaxListedCorruptSessions);
+            for (std::size_t i = 0; i < list_n; ++i) {
+                const auto& rec = cs[order[i]];
+                if (i > 0) corrupt_arr += ",";
+                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(rec.key)) +
+                               ",\"error\":" + jl::json_escape(scrub_str(rec.error)) +
+                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(rec.quarantined_key)) +
+                               ",\"quarantined_at_ms\":" + std::to_string(rec.quarantined_at_ms) + "}";
+            }
+        }
+        corrupt_arr += "]";
         return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
                ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
-               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+               ",\"starlark_retention\":" + format_starlark_retention() +
+               ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
+               ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }
 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
-        return "{\"ok\":true,\"who\":" + jl::json_escape(bus_->who()) +
-               ",\"delivery\":" + jl::json_escape(st) +
+        return "{\"ok\":true,\"who\":" + scrub_escape(bus_->who()) +
+               ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
@@ -1395,7 +1635,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return tx.put(kind, key, str_to_bytes(val));
         }, &seq);
         pump_sync();
-        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + jl::json_escape(st.message()) + "}";
+        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + scrub_escape(st.message()) + "}";
         return "{\"ok\":true,\"seq\":" + std::to_string(seq) + "}";
     }
 
@@ -1407,7 +1647,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":true,\"found\":false}";
         }
         return "{\"ok\":true,\"found\":true,\"version\":" + std::to_string(rec.version) +
-               ",\"value\":" + jl::json_escape(bytes_to_str(rec.value)) + "}";
+               ",\"value\":" + scrub_escape(bytes_to_str(rec.value)) + "}";
     }
 
     if (op == "cursor.set_working") {

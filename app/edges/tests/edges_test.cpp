@@ -4,6 +4,7 @@
 // BenchWorker (ReservePool + isolated worktree + wall + PATHS confinement), and pinned PlaysRunner (S5 JSON
 // inventory, PQ SSH args, clean git check, --check mode, runId idempotency, cancel). Zero sleep calls.
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include "edges/edges.h"
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -60,6 +62,34 @@ public:
         return Status{};
     }
 };
+
+#if !defined(_WIN32)
+// A wall like PlatformWallEnforcer on Linux: a fourth channel, "wall-plan", at child fd 3, whose held copy and child
+// copy share one open file description (a pipe holding the plan), so a reader of the held copy eats the child's plan.
+class PlanChannelWall final : public WallEnforcer {
+public:
+    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALL=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+        int p[2] = {-1, -1};
+        if (::pipe(p) != 0) return Status{Code::os, errno, "pipe"};
+        const char plan[] = "PLAN-BYTES-42\n";
+        const bool wrote = ::write(p[1], plan, sizeof plan - 1) == static_cast<ssize_t>(sizeof plan - 1);
+        ::close(p[1]);
+        const int held_copy = ::fcntl(p[0], F_DUPFD_CLOEXEC, 3);
+        (void)::fcntl(p[0], F_SETFD, FD_CLOEXEC);
+        if (!wrote || held_copy < 0) {
+            ::close(p[0]);
+            if (held_copy >= 0) ::close(held_copy);
+            return Status{Code::os, errno, "plan pipe"};
+        }
+        req.channels.push_back({{3}, std::string(kWallPlanChannel), nexus::core::platform::Handle(held_copy),
+                                nexus::core::platform::Handle(p[0])});
+        return Status{};
+    }
+};
+#endif
 
 std::string find_pinned(const std::vector<const char*>& candidates) {
     for (const char* p : candidates) {
@@ -161,6 +191,26 @@ int run_builtin_helper(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::seconds(4));
         return 0;
     }
+#if !defined(_WIN32)
+    if (mode == "plan-after-flood") {
+        // Writes 1 MiB to stdout first. The write cannot finish until run_walled_command has drained most of it,
+        // round after round, so the drain has run many times before this child reads its plan from fd 3. Exit 0
+        // only if the plan arrived whole.
+        const std::string chunk(4096, 'F');
+        for (int i = 0; i < 256; ++i) (void)std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+        std::fflush(stdout);
+        std::string plan;
+        char buf[256];
+        for (;;) {
+            const ssize_t n = ::read(3, buf, sizeof buf);
+            if (n <= 0) break;
+            plan.append(buf, static_cast<std::size_t>(n));
+        }
+        std::printf("\nplan-ok=%s\n", plan == "PLAN-BYTES-42\n" ? "yes" : "no");
+        std::fflush(stdout);
+        return plan == "PLAN-BYTES-42\n" ? 0 : 3;
+    }
+#endif
     if (mode == "stderr-flood") {
         // Write 512 KiB to stderr (exceeds POSIX pipe buffer) while stdout remains open,
         // then write a marker to stdout and exit.
@@ -188,9 +238,25 @@ public:
     std::string ci_sha = "1111111111111111111111111111111111111111";
     std::string ci_status_name = "completed";
     std::string ci_conclusion = "success";
+    std::string ci_check_name = "ci/linux";
     std::vector<HttpRequest> seen;
 
-    Status request(const HttpRequest& req, HttpResponse& resp) override {
+    struct MockSession final : public Session {
+        TlsHandshakeInfo tls;
+        explicit MockSession(TlsHandshakeInfo t) : tls(std::move(t)) {}
+    };
+    int connects = 0;
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        ++connects;
+        out_tls = next_tls;
+        out_session = std::make_unique<MockSession>(next_tls);
+        return Status{};
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
         seen.push_back(req);
         resp = HttpResponse{};
         resp.tls = next_tls;
@@ -226,7 +292,7 @@ public:
         }
         if (req.method == "GET" && req.url.find("/check-runs") != std::string::npos) {
             if (req.url.find(ci_sha) != std::string::npos) {
-                resp.body = "{\"check_runs\":[{\"name\":\"ci/linux\",\"status\":\"" + ci_status_name +
+                resp.body = "{\"check_runs\":[{\"name\":\"" + ci_check_name + "\",\"status\":\"" + ci_status_name +
                             "\",\"conclusion\":\"" + ci_conclusion + "\"}]}";
             } else {
                 resp.body = "{\"check_runs\":[]}";
@@ -254,7 +320,9 @@ public:
 class StaticCreds final : public ForgeCredentialProvider {
 public:
     std::string token = "ghp_superSecretTokenValue123456";
+    mutable int token_calls = 0;
     Status token_for(const CallerIdentity&, const RepoRef&, std::string& out_token) const override {
+        ++token_calls;
         out_token = token;
         return Status{};
     }
@@ -386,6 +454,65 @@ void pq_crypto_and_redactor() {
     CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges/"}));
     CHECK(!path_matches_allowed_patterns("core/held/held.cpp", {"app/edges/"}));
     CHECK(!path_matches_allowed_patterns("../secret.txt", {"app/edges/", "*.txt"}));
+}
+
+void allowed_paths_empty_and_edge_cases() {
+    phase("allowed_paths_empty_and_edge_cases");
+    // libFuzzer input base64 0nUuLw== (bytes d2 75 2e 2f): the fuzz target splits it into path "\xd2u" and
+    // pattern "./", which used to normalize to "" and reach pat.back() on an empty string.
+    const std::string fuzz_in = "\xd2u./";
+    const std::size_t half = fuzz_in.size() / 2;
+    CHECK(!path_matches_allowed_patterns(fuzz_in.substr(0, half), {fuzz_in.substr(half), "app/**"}));
+    CHECK(!path_matches_allowed_patterns(fuzz_in.substr(0, half), {fuzz_in.substr(half)}));
+
+    // An empty pattern, or one that is empty or rooted once "./" is dropped, matches nothing: never "everything".
+    for (const char* pat : {"", "./", "././", "./././", "/", "//", ".//", "././/x", "/app/edges/", "app/edges//",
+                            "app//edges/", "a/./b/", "a/./b", "./a/./b/", "a/.", "a/./", "a//"}) {
+        CHECK(!is_usable_allowed_pattern(pat));
+        CHECK(!path_matches_allowed_patterns("app/edges/git.cpp", {pat}));
+        CHECK(!path_matches_allowed_patterns("x", {pat}));
+    }
+    // An unusable pattern beside a usable one is skipped; the usable one still matches.
+    CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"", "./", "/", "app/edges/"}));
+    CHECK(!path_matches_allowed_patterns("core/held/held.cpp", {"", "./", "/", "app/edges/"}));
+
+    // An empty path, or one that is empty or rooted once "./" is dropped, matches nothing, even "*" and "**".
+    for (const char* path : {"", "./", "././", "/", ".//x", "/app/edges/git.cpp"}) {
+        CHECK(!path_matches_allowed_patterns(path, {"*"}));
+        CHECK(!path_matches_allowed_patterns(path, {"**", "app/", "app/edges"}));
+    }
+    CHECK(!path_matches_allowed_patterns("x", {}));
+
+    // Trailing slashes: "dir/" matches under dir; "dir" matches dir and under it, never a sibling prefix.
+    CHECK(is_usable_allowed_pattern("app/edges/"));
+    CHECK(is_usable_allowed_pattern("./app/edges/"));
+    CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"./app/edges/"}));
+    CHECK(path_matches_allowed_patterns("./app/edges/git.cpp", {"app/edges/"}));
+    CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges"}));
+    CHECK(path_matches_allowed_patterns("app/edges", {"app/edges"}));
+    CHECK(path_matches_allowed_patterns("app/edges/", {"app/edges"}));
+    CHECK(!path_matches_allowed_patterns("app/edgesX/git.cpp", {"app/edges"}));
+    CHECK(!path_matches_allowed_patterns("app/edgesX/git.cpp", {"app/edges/"}));
+    CHECK(!path_matches_allowed_patterns("app/edges", {"app/edges/"}));
+    CHECK(!path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges//"}));
+    CHECK(!path_matches_allowed_patterns("a/b/x", {"a/./b/"}));
+    CHECK(!path_matches_allowed_patterns("a//b/x", {"a/"}));
+    CHECK(!path_matches_allowed_patterns("a/./b/x", {"a/"}));
+    CHECK(is_usable_allowed_pattern("a/.b/"));
+    CHECK(is_usable_allowed_pattern("a/..b/c"));
+    CHECK(is_usable_allowed_pattern("a"));
+    CHECK(is_usable_allowed_pattern("*.txt"));
+    CHECK(path_matches_allowed_patterns("a.txt", {"*.txt"}));
+    CHECK(!path_matches_allowed_patterns("../a.txt", {"*.txt"}));
+    CHECK(!is_usable_allowed_pattern("../app/"));
+    CHECK(!is_usable_allowed_pattern(std::string("app\0x", 5)));
+
+    // A long run of "./" normalizes in linear time and still refuses when nothing is left.
+    std::string dots;
+    for (int i = 0; i < 100000; ++i) dots += "./";
+    CHECK(!is_usable_allowed_pattern(dots));
+    CHECK(!path_matches_allowed_patterns(dots, {"*"}));
+    CHECK(path_matches_allowed_patterns(dots + "app/x", {dots + "app/"}));
 }
 
 void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std::string& ssh_bin) {
@@ -641,13 +768,59 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     CHECK_OK(forge.create_pr(emma, cpr, pr));
     CHECK(pr.number == 42 && pr.head_sha == http.pr_head_sha);
 
-    // 3. Classical TLS (X25519 or AES-128) is IMMEDIATELY REFUSED!
+    // 3. Classical TLS (X25519 or AES-128) is IMMEDIATELY REFUSED BEFORE any HTTP request/token/mutation!
+    const std::size_t seen_before_cls = http.seen.size();
+    const int tokens_before_cls = creds.token_calls;
     http.next_tls.kex_group = "X25519";
-    CHECK_REFUSED(forge.view_pr(emma, mas_repo, 42, pr), Code::invalid);
+    CHECK_REFUSED(forge.create_pr(emma, cpr, pr), Code::invalid);
+    CHECK(http.seen.size() == seen_before_cls);
+    CHECK(creds.token_calls == tokens_before_cls);
     http.next_tls.kex_group = "X25519MLKEM768";
     http.next_tls.cipher_suite = "TLS_AES_128_GCM_SHA256";
     CHECK_REFUSED(forge.view_pr(emma, mas_repo, 42, pr), Code::invalid);
+    CHECK(http.seen.size() == seen_before_cls);
+    CHECK(creds.token_calls == tokens_before_cls);
     http.next_tls.cipher_suite = "TLS_AES_256_GCM_SHA384";
+
+    // 3b. Plaintext http:// endpoint is refused BEFORE any HTTP call or token attachment!
+    {
+        MockForgeHttp http_plain;
+        StaticCreds plain_creds;
+        ForgeConfig plain_cfg;
+        plain_cfg.api_base_url = "http://api.github.com";
+        ForgeClient forge_plain(http_plain, plain_creds, audit, plain_cfg);
+        CHECK_REFUSED(forge_plain.create_pr(emma, cpr, pr), Code::invalid);
+        CHECK(http_plain.seen.empty());
+        CHECK(plain_creds.token_calls == 0);
+    }
+
+    // 3c. Single-connection guarantee: each request opens ONE TLS session (no probe/request TOCTOU),
+    // and downgrading that session to classical TLS writes 0 bytes / fetches 0 tokens!
+    {
+        struct SingleConnDowngradeHttp final : public PqHttpsClient {
+            struct Sess final : public Session {};
+            int connects = 0;
+            int writes = 0;
+        protected:
+            Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                         std::unique_ptr<Session>& out_session) override {
+                ++connects;
+                out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+                out_session = std::make_unique<Sess>();
+                return Status{};
+            }
+            Status send_on_session(Session&, const HttpRequest&, HttpResponse&) override {
+                ++writes;
+                return Status{};
+            }
+        } dg_http;
+        StaticCreds dg_creds;
+        ForgeClient forge_dg(dg_http, dg_creds, audit);
+        CHECK_REFUSED(forge_dg.create_pr(emma, cpr, pr), Code::invalid);
+        CHECK(dg_http.connects == 1);
+        CHECK(dg_http.writes == 0);
+        CHECK(dg_creds.token_calls == 0);
+    }
 
     // 4. Token redaction check on HTTP 500 response echoing auth header.
     http.force_error_status = 500;
@@ -683,10 +856,236 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     MergePrRequest m_red{mas_repo, 42, sha2, MergeMethod::squash, "merge a12", true, {"ci/linux"}};
     CHECK_REFUSED(forge.merge_pr(emma, m_red, mres), Code::invalid);
 
-    // 8. CI green at sha2 -> merge SUCCEEDS cleanly!
+    // 8. A check green but not verified (an -everywhere check whose legs did not all finish: .github/everywhere.py's
+    //    title marker) -> never read as passed: CI not verified, merge REFUSED, by green-CI and by required check.
+    CHECK(check_not_verified("ci/linux (not verified: 1 timed out at 2m, 2 did not run)"));
+    CHECK(check_not_verified("app-edges-everywhere (not verified: the verdict did not run)"));
+    CHECK(!check_not_verified("ci/linux"));
+    CHECK(!check_not_verified("app (linux-gcc)"));
     http.ci_conclusion = "success";
+    http.ci_check_name = "ci/linux (not verified: 2 did not run)";
+    CHECK_OK(forge.ci_status(emma, mas_repo, sha2, ci));
+    CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+    CHECK_REFUSED(forge.merge_pr(emma, m_red, mres), Code::invalid);
+    MergePrRequest m_unverified_required{mas_repo, 42, sha2, MergeMethod::squash, "merge a12", false, {"ci/linux"}};
+    CHECK_REFUSED(forge.merge_pr(emma, m_unverified_required, mres), Code::invalid);
+    CHECK(!mres.merged);
+    http.ci_check_name = "ci/linux";
+
+    // 9. CI green at sha2 -> merge SUCCEEDS cleanly!
     CHECK_OK(forge.merge_pr(emma, m_red, mres));
     CHECK(mres.merged && mres.sha == sha2);
+}
+
+// A fake GitHub that pages check runs the way the REST API does: per_page (default 30, at most 100) and page (from 1),
+// with total_count on every page. No sockets, no clock, no network.
+class PagedChecksHttp final : public PqHttpsClient {
+public:
+    struct Run {
+        std::string name;
+        std::string status;
+        std::string conclusion;
+    };
+    TlsHandshakeInfo tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+    std::string sha = "3333333333333333333333333333333333333333";
+    std::vector<Run> runs;
+    int fail_page = 0;            // this page answers HTTP 502
+    int garbage_page = 0;         // this page answers unparseable JSON
+    long long total_override = -1;  // total_count reported, when not the true count
+    int merges = 0;
+    std::vector<std::string> check_urls;
+
+    struct Sess final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        out_tls = tls;
+        out_session = std::make_unique<Sess>();
+        return Status{};
+    }
+
+    static long long query_int(const std::string& url, const std::string& key, long long def) {
+        const std::size_t q = url.find('?');
+        if (q == std::string::npos) return def;
+        std::size_t at = q + 1;
+        while (at < url.size()) {
+            std::size_t amp = url.find('&', at);
+            if (amp == std::string::npos) amp = url.size();
+            const std::string kv = url.substr(at, amp - at);
+            if (kv.rfind(key + "=", 0) == 0) return std::atoll(kv.c_str() + key.size() + 1);
+            at = amp + 1;
+        }
+        return def;
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
+        resp = HttpResponse{};
+        resp.tls = tls;
+        resp.status_code = 200;
+        if (req.method == "GET" && req.url.find("/check-runs") != std::string::npos) {
+            check_urls.push_back(req.url);
+            long long per_page = query_int(req.url, "per_page", 30);
+            if (per_page > 100) per_page = 100;
+            if (per_page < 1) per_page = 30;
+            const long long page = query_int(req.url, "page", 1);
+            if (page == fail_page) {
+                resp.status_code = 502;
+                resp.body = "{\"message\":\"bad gateway\"}";
+                return Status{};
+            }
+            if (page == garbage_page) {
+                resp.body = "{\"total_count\": 7, \"check_runs\": [";
+                return Status{};
+            }
+            const long long total = total_override >= 0 ? total_override : static_cast<long long>(runs.size());
+            std::string body = "{\"total_count\":" + std::to_string(total) + ",\"check_runs\":[";
+            const long long first = (page - 1) * per_page;
+            bool comma = false;
+            for (long long i = first; i < first + per_page && i < static_cast<long long>(runs.size()); ++i) {
+                if (comma) body += ",";
+                comma = true;
+                const Run& r = runs[static_cast<std::size_t>(i)];
+                body += "{\"name\":\"" + r.name + "\",\"status\":\"" + r.status + "\",\"conclusion\":\"" +
+                        r.conclusion + "\"}";
+            }
+            body += "]}";
+            resp.body = body;
+            return Status{};
+        }
+        if (req.method == "GET" && req.url.find("/status") != std::string::npos) {
+            resp.body = "{\"state\":\"success\",\"statuses\":[]}";
+            return Status{};
+        }
+        if (req.method == "GET" && req.url.find("/pulls/7") != std::string::npos) {
+            resp.body = "{\"number\":7,\"state\":\"open\",\"title\":\"paged\",\"mergeable\":true,"
+                        "\"head\":{\"ref\":\"feat/paged\",\"sha\":\"" + sha + "\"},\"base\":{\"ref\":\"v2\"}}";
+            return Status{};
+        }
+        if (req.method == "PUT" && req.url.find("/pulls/7/merge") != std::string::npos) {
+            ++merges;
+            resp.body = "{\"merged\":true,\"sha\":\"" + sha + "\",\"message\":\"merged\"}";
+            return Status{};
+        }
+        resp.status_code = 404;
+        resp.body = "{\"message\":\"not found\"}";
+        return Status{};
+    }
+};
+
+// ci_status reads every page of check runs. A v2 commit carries 116 or more: a not-verified or failed check past the
+// first page must refuse the merge, and so must a page that cannot be read.
+void forge_ci_status_reads_every_page() {
+    phase("forge_ci_status_reads_every_page");
+    ManualClock clock{1700035000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    StaticCreds creds;
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp", "mas-bandwidth"};
+    RepoRef repo{"mas-bandwidth", "nexus"};
+
+    const auto green_runs = [](std::size_t n) {
+        std::vector<PagedChecksHttp::Run> v;
+        for (std::size_t i = 0; i < n; ++i) v.push_back({"leg-" + std::to_string(i), "completed", "success"});
+        return v;
+    };
+    const auto merge_refused = [&](PagedChecksHttp& http) {
+        ForgeClient forge(http, creds, audit);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        MergeResult res;
+        const Status s = forge.merge_pr(emma, m, res);
+        return !s.ok() && !res.merged && http.merges == 0;
+    };
+
+    // 1. All green across three pages: read in full at 100 a page, passes, and merges.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(250);
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK(ci.checks.size() == 250);
+        CHECK(http.check_urls.size() == 3);
+        CHECK(!http.check_urls.empty() && http.check_urls[0].find("per_page=100") != std::string::npos);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        MergeResult res;
+        CHECK_OK(forge.merge_pr(emma, m, res));
+        CHECK(res.merged && http.merges == 1);
+    }
+
+    // 2. A not-verified check on page 2 (check 120 of 121): not passed, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(121);
+        http.runs[119] = {"app-ui-kit-everywhere (not verified: 2 did not run)", "completed", "success"};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK(merge_refused(http));
+    }
+
+    // 3. A failed check on page 3 (check 230 of 250): failure, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(250);
+        http.runs[229] = {"app-vault (windows-msvc)", "completed", "failure"};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+        CHECK(merge_refused(http));
+    }
+
+    // 4. A red check that carries the marker counts as a failure, not as not verified.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(140);
+        http.runs[130] = {"core-everywhere (not verified: 1 timed out at 2m)", "completed", "failure"};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+    }
+
+    // 5. Page 2 cannot be read (HTTP 502): refused with the reason, never passed, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(121);
+        http.fail_page = 2;
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        const Status s = forge.ci_status(emma, repo, http.sha, ci);
+        CHECK(!s.ok());
+        CHECK(s.what.find("could not all be read") != std::string::npos);
+        CHECK(!ci.all_passed && ci.overall_state == "unreadable");
+        CHECK(merge_refused(http));
+    }
+
+    // 6. Page 3 comes back as broken JSON: refused, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(250);
+        http.garbage_page = 3;
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
+        CHECK(!ci.all_passed);
+        CHECK(merge_refused(http));
+    }
+
+    // 7. The pages end short of the total GitHub gave (runs not all served): refused, merge refused.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(100);
+        http.total_override = 121;
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
+        CHECK(!ci.all_passed);
+        CHECK(merge_refused(http));
+    }
 }
 
 void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
@@ -752,6 +1151,24 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     WorkDealResult res;
     CHECK_REFUSED(worker.run_deal(bad_tls, res), Code::invalid);
     CHECK(res.verdict == Verdict::refused);
+
+    // 1b. An empty or rooted PATHS pattern is refused up front, before any clone or slot, not guessed at.
+    // An empty PATHS list is refused too (fail closed), and so are "//" and "/./" inside a pattern.
+    for (const std::vector<std::string>& bad_paths :
+         {std::vector<std::string>{}, std::vector<std::string>{""}, std::vector<std::string>{"./"},
+          std::vector<std::string>{"/"}, std::vector<std::string>{"app/edges/", ""},
+          std::vector<std::string>{"app/edges//"}, std::vector<std::string>{"app/./edges/"},
+          std::vector<std::string>{"app/edges/", "a//b"}}) {
+        WorkDealRequest bad_pat = bad_tls;
+        bad_pat.deal_id = "d-badpat";
+        bad_pat.channel_tls = pq_tls;
+        bad_pat.allowed_paths = bad_paths;
+        CHECK_REFUSED(worker.run_deal(bad_pat, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+        CHECK(res.reason.find(bad_paths.empty() ? "empty PATHS" : "PATHS pattern") != std::string::npos);
+        CHECK(reserve.active_leases().empty());
+        CHECK(res.touched_files.empty() && res.head_sha.empty());
+    }
 
     // 2. Cross-owner mirror refused for patrick touching mas mirror on robot repo.
     WorkDealRequest bad_mir = bad_tls;
@@ -973,6 +1390,23 @@ void runner_deadline_and_stderr_flood() {
         CHECK(elapsed_ms < 4000);
         CHECK(cr.output.find("done-err") != std::string::npos || cr.output.find("done-out") != std::string::npos);
     }
+
+#if !defined(_WIN32)
+    // 3. Four lent handles (stdin, stdout, stderr, wall-plan): run_walled_command drains stdout and stderr only, so
+    //    the child still reads its whole plan after the drain has run, and the plan never reaches the log.
+    {
+        PlanChannelWall plan_wall;
+        JobManager plan_jobs(held, clock, audit, nullptr, &caps, &plan_wall);
+        CommandResult cr;
+        Status s = run_walled_command(plan_jobs, clock, "emma", "plan-after-flood", "s-c12-3",
+                                      {self_exe, "plan-after-flood"}, "", ws, {}, 30, nullptr, cr);
+        CHECK_OK(s);
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(cr.output.find("plan-ok=yes") != std::string::npos);
+        CHECK(cr.output.find("PLAN-BYTES-42") == std::string::npos);
+    }
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -991,11 +1425,13 @@ int main(int argc, char** argv) {
     CHECK(!ssh_bin.empty());
 
     pq_crypto_and_redactor();
+    allowed_paths_empty_and_edge_cases();
     runner_deadline_and_stderr_flood();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
+        forge_ci_status_reads_every_page();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }

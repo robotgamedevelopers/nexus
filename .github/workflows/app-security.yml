@@ -79,10 +79,16 @@ jobs:
           bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -LE '^nightly$' -j "$jobs" --output-on-failure
           bash .github/ctest.sh --test-dir "$V2_BUILD/users" -LE '^nightly$' -j "$jobs" --output-on-failure
 
-  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
-  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
-  app-security-everywhere:
-    name: app-security-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  app-security-everywhere-legs:
+    name: app-security-everywhere-legs
     needs: [linux, macos]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -90,6 +96,11 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -97,7 +108,35 @@ jobs:
           sparse-checkout: |
             .github
       - name: Every leg, by name
+        id: verdict
         env:
-          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/everywhere.py app-security-everywhere 2m
+        run: python3 -I .github/everywhere.py app-security-everywhere 2m
+
+  app-security-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      app-security-everywhere${{ needs.app-security-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-security-everywhere-legs.outputs.marker)
+      || ((needs.app-security-everywhere-legs.outputs.state != 'passed' && needs.app-security-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [app-security-everywhere-legs]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.app-security-everywhere-legs.result }}
+          STATE: ${{ needs.app-security-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.app-security-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.app-security-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.app-security-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-app-security-everywhere: not verified: app-security-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=app-security-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=app-security-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi
