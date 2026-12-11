@@ -174,6 +174,7 @@ Glenn-approved delivery sequence to bring `v2` to a fresh-Mac real Claude turn f
 | Post-L3 v1 behaviour: stop as a blank slate (v2-v1-stop-blank-slate, v2-v1-stop-all-last-tab) | ❌ |
 | Post-L3 v1 behaviour: stay stopped until the person acts (v2-v1-stay-stopped) | ❌ |
 | Post-L3 v1 behaviour: grey pip whenever stopped or idle (v2-v1-grey-pip) | ❌ |
+| Post-L3 v1 behaviour: out-of-credits indicator turns prompt and session menu circle red and clears on live progress (v1 3573049b4) | ❌ |
 | Post-L3 v1 behaviour: /usage card and non-waiting lookup (v2-v1-usage-card-locked, v2-v1-usage-never-waits) | ❌ |
 | Post-L3 v1 behaviour: /restart restarts the AI's driver cleanly without losing the conversation | ❌ |
 | Post-L3 v1 behaviour: provider notices (usage limits, revoked network permission, account notices; v2-v1-provider-notices) | ❌ |
