@@ -356,6 +356,16 @@ impl EvalLimiter {
         }
     }
 
+    fn check_deadline(&self) -> anyhow::Result<()> {
+        if self.is_cancelled_or_expired() {
+            anyhow::bail!(
+                "wall-clock deadline exceeded ({} ms)",
+                self.limits.max_duration_ms
+            );
+        }
+        Ok(())
+    }
+
     fn is_aborted(&self) -> bool {
         self.abort_kind.load(Ordering::Relaxed) != ABORT_NONE
     }
@@ -439,6 +449,8 @@ impl EvalContext {
         if self.in_toplevel_load {
             anyhow::bail!("effectful capability '{}' is forbidden during module top-level load", cap);
         }
+        // game.md M10: enforce evaluation deadline before entering a host call.
+        self.limiter.check_deadline()?;
         let Some(invoke) = self.callbacks.host_invoke else {
             return Ok(None);
         };
@@ -454,6 +466,8 @@ impl EvalContext {
                 &mut resp as *mut NexusA13RespBuf,
             );
         }
+        // game.md M10: enforce evaluation deadline immediately after the host call returns.
+        self.limiter.check_deadline()?;
         let text = String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
             anyhow::bail!("{}", text);
@@ -473,6 +487,8 @@ impl EvalContext {
                 cap
             );
         }
+        // game.md M10: enforce evaluation deadline before entering a host call.
+        self.limiter.check_deadline()?;
         let invoke = self
             .callbacks
             .host_invoke
@@ -492,6 +508,8 @@ impl EvalContext {
                 &mut resp as *mut NexusA13RespBuf,
             );
         }
+        // game.md M10: enforce evaluation deadline immediately after the host call returns.
+        self.limiter.check_deadline()?;
         let text =
             String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
@@ -3198,5 +3216,86 @@ def deep_repr():
         }
         // Before the fix this drop joined the dead worker and panicked.
         drop(worker);
+    }
+
+    struct DeadlineTestHostState {
+        calls: AtomicU64,
+        expire_during_call: bool,
+        limiter: Arc<EvalLimiter>,
+    }
+
+    extern "C" fn deadline_test_host_invoke(
+        ctx: *mut c_void,
+        _cap: *const c_char,
+        _cap_len: usize,
+        _args: *const c_char,
+        _args_len: usize,
+        resp: *mut NexusA13RespBuf,
+    ) {
+        let state = unsafe { &*(ctx as *const DeadlineTestHostState) };
+        state.calls.fetch_add(1, Ordering::Relaxed);
+        if state.expire_during_call {
+            state.limiter.abort_kind.store(ABORT_DEADLINE, Ordering::Relaxed);
+        }
+        let resp = unsafe { &mut *resp };
+        resp.ok = true;
+        resp.data = b"{"ok":true}".to_vec();
+    }
+
+    #[test]
+    fn host_call_refused_before_invoke_when_deadline_expired() {
+        let limiter = Arc::new(EvalLimiter::new(ResolvedLimits::from_raw(None)));
+        limiter.abort_kind.store(ABORT_DEADLINE, Ordering::Relaxed);
+        let state = DeadlineTestHostState {
+            calls: AtomicU64::new(0),
+            expire_during_call: false,
+            limiter: Arc::clone(&limiter),
+        };
+        let ctx = EvalContext {
+            callbacks: NexusA13Callbacks {
+                host_ctx: (&state as *const DeadlineTestHostState) as *mut c_void,
+                host_invoke: Some(deadline_test_host_invoke),
+            },
+            in_toplevel_load: false,
+            is_test_mode: false,
+            current_module: "test.star".to_owned(),
+            game_state: game_builtins::DryRunGameState::default(),
+            limiter: Arc::clone(&limiter),
+        };
+        let err1 = ctx.invoke_host("store_get", &serde_json::json!({})).unwrap_err();
+        assert!(err1.to_string().contains("wall-clock deadline exceeded"));
+        let err2 = ctx.try_invoke_custom_host("sprint_store_get", &serde_json::json!({})).unwrap_err();
+        assert!(err2.to_string().contains("wall-clock deadline exceeded"));
+        assert_eq!(state.calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn host_call_aborts_immediately_when_deadline_expires_during_call() {
+        let limiter = Arc::new(EvalLimiter::new(ResolvedLimits::from_raw(None)));
+        let state = DeadlineTestHostState {
+            calls: AtomicU64::new(0),
+            expire_during_call: true,
+            limiter: Arc::clone(&limiter),
+        };
+        let ctx = EvalContext {
+            callbacks: NexusA13Callbacks {
+                host_ctx: (&state as *const DeadlineTestHostState) as *mut c_void,
+                host_invoke: Some(deadline_test_host_invoke),
+            },
+            in_toplevel_load: false,
+            is_test_mode: false,
+            current_module: "test.star".to_owned(),
+            game_state: game_builtins::DryRunGameState::default(),
+            limiter: Arc::clone(&limiter),
+        };
+        let err1 = ctx.invoke_host("store_get", &serde_json::json!({})).unwrap_err();
+        assert!(err1.to_string().contains("wall-clock deadline exceeded"));
+        assert_eq!(state.calls.load(Ordering::Relaxed), 1);
+
+        // Reset abort_kind and verify try_invoke_custom_host enforces post-call deadline too.
+        limiter.abort_kind.store(ABORT_NONE, Ordering::Relaxed);
+        let err2 = ctx.try_invoke_custom_host("sprint_store_get", &serde_json::json!({})).unwrap_err();
+        assert!(err2.to_string().contains("wall-clock deadline exceeded"));
+        assert_eq!(state.calls.load(Ordering::Relaxed), 2);
     }
 }
