@@ -56,15 +56,22 @@ std::uint32_t mac_keycode_for_ascii(char ch) noexcept { return (ch == 'r' || ch 
 
 bool is_platform_rescue_chord(const WindowEvent& ev, const interface::RescueChord& custom, bool intercept_platform) noexcept {
     if (ev.kind != interface::InputKind::key_down && ev.kind != interface::InputKind::key_up) return false;
-    const std::uint32_t mods = normalize_mods(ev.modifiers);
-    if (interface::valid_rescue_chord(custom) && normalize_mods(custom.modifiers) == mods &&
-        ((custom.key_code != 0 && ev.key_code == custom.key_code) || (custom.key_sym != 0 && ev.key_sym == custom.key_sym))) {
+    // core.md M12: delegate custom chord matching to the single canonical matcher in interface::is_rescue_chord
+    // so window/presenter and interface/Session::send never disagree on extra modifiers or invalid chords.
+    interface::Input in{};
+    in.kind = ev.kind;
+    in.modifiers = ev.modifiers;
+    in.key_code = ev.key_code;
+    in.key_sym = ev.key_sym;
+    if (interface::is_rescue_chord(in, custom)) {
         return true;
     }
     if (!intercept_platform) return false;
+    const std::uint32_t mods = normalize_mods(ev.modifiers);
     const std::uint32_t mac_combo = interface::mod::super | interface::mod::control | interface::mod::shift;
     const std::uint32_t pc_combo = interface::mod::alt | interface::mod::control | interface::mod::shift;
-    return (mods == mac_combo || mods == pc_combo) && (ev.key_sym == 'r' || ev.key_sym == 'R');
+    const bool mods_match = ((mods & mac_combo) == mac_combo) || ((mods & pc_combo) == pc_combo);
+    return mods_match && (ev.key_sym == 'r' || ev.key_sym == 'R');
 }
 
 void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept {
@@ -87,6 +94,7 @@ Status Presenter::open_with_host(const WindowOptions& opts, std::unique_ptr<Back
     Status st = validate_geometry(opts.initial);
     if (!st.ok()) return st;
     if (!is_valid_dim(opts.rescue_width_px, opts.rescue_height_px)) return Status{Code::invalid, 0, "window open: invalid rescue dimensions"};
+    if (!interface::valid_rescue_chord(opts.interface_rescue)) return Status{Code::invalid, 0, "window open: invalid rescue chord"};
     opts_ = opts; geom_ = opts.initial;
     host_ = host ? std::move(host) : (opts.headless ? make_headless_backend_host() : make_backend_host());
     if (!host_) return Status{Code::os, 0, "window open: backend alloc failed"};

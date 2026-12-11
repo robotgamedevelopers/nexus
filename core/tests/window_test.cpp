@@ -440,6 +440,26 @@ void test_input_translation_and_rescue_chord() {
     CHECK(rescue_toggle && !p.snapshot().rescue_active && p.snapshot().presented_owner == 1);
     CHECK(!p.pop_input(msg, target, rescue_toggle));
     CHECK(!p.snapshot().rescue_leaked && p.snapshot().rescue_intercept_count == 2);
+    // core.md M12: is_platform_rescue_chord must match interface::is_rescue_chord on extra modifiers
+    // and fail-closed on invalid custom RescueChord (so presenter never forwards a chord that Session::send refuses).
+    {
+        iface::RescueChord custom{};
+        win::WindowEvent extra_mod{};
+        extra_mod.kind = iface::InputKind::key_down;
+        extra_mod.modifiers = custom.modifiers | iface::mod::super;
+        extra_mod.key_code = custom.key_code;
+        extra_mod.key_sym = custom.key_sym;
+        CHECK(win::is_platform_rescue_chord(extra_mod, custom, false));
+
+        iface::RescueChord invalid_chord{};
+        invalid_chord.modifiers = 0;
+        invalid_chord.key_code = 0;
+        invalid_chord.key_sym = 0;
+        win::WindowEvent any_key{};
+        any_key.kind = iface::InputKind::key_down;
+        any_key.key_sym = 'a';
+        CHECK(win::is_platform_rescue_chord(any_key, invalid_chord, false));
+    }
 }
 
 void test_zero_alloc_10000_frames_240hz() {
@@ -818,8 +838,84 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
     }
 }
 
+void test_invalid_custom_rescue_chord_refused() {
+    phase("test_invalid_custom_rescue_chord_refused");
+    const std::array<iface::RescueChord, 4> invalid_chords{{
+        {0u, 0u, 0u},
+        {iface::mod::control, 0u, 0u},
+        {iface::mod::caps_lock, 0u, 'a'},
+        {iface::mod::caps_lock, 0x29u, 27u},
+    }};
+
+    for (const auto& bad_chord : invalid_chords) {
+        win::Presenter p;
+        win::WindowOptions bad;
+        bad.headless = true;
+        bad.initial = {64, 64, 1.0f, {}, true};
+        bad.interface_rescue = bad_chord;
+        CHECK_REFUSED(p.open(bad), platform::Code::invalid);
+        CHECK(!p.is_open());
+        CHECK_REFUSED(p.open_with_host(bad, win::make_headless_backend_host()), platform::Code::invalid);
+        CHECK(!p.is_open());
+    }
+
+    // Even if Presenter was previously open, an invalid custom chord is refused and cannot remain active.
+    win::Presenter p;
+    win::WindowOptions valid_opts;
+    valid_opts.headless = true;
+    valid_opts.initial = {64, 64, 1.0f, {}, true};
+    valid_opts.intercept_platform_rescue = false;
+    valid_opts.interface_rescue = {iface::mod::control | iface::mod::alt, 0u, 'q'};
+    CHECK_OK(p.open(valid_opts));
+    CHECK_OK(p.activate_initial(1));
+
+    win::WindowOptions reopen_bad = valid_opts;
+    reopen_bad.interface_rescue = {0u, 0u, 0u};
+    CHECK_REFUSED(p.open(reopen_bad), platform::Code::invalid);
+    CHECK(!p.is_open());
+
+    win::WindowEvent any_key{};
+    any_key.kind = iface::InputKind::key_down;
+    any_key.key_sym = 'a';
+    CHECK_REFUSED(p.inject_event(any_key), platform::Code::closed);
+
+    // Re-open with a valid custom chord: arbitrary keys must route to the app and never match as rescue.
+    CHECK_OK(p.open(valid_opts));
+    CHECK_OK(p.activate_initial(1));
+    iface::Message msg;
+    msg.input.text.reserve(win::kInputTextMaxBytes);
+    win::OwnerId target = 0;
+    bool rescue_toggle = false;
+
+    const std::array<win::WindowEvent, 3> non_rescue_keys{{
+        any_key,
+        [] {
+            win::WindowEvent ev{};
+            ev.kind = iface::InputKind::key_down;
+            ev.key_sym = 'q';
+            return ev;
+        }(),
+        make_rescue_chord(iface::InputKind::key_down),
+    }};
+    for (const auto& ev : non_rescue_keys) {
+        CHECK_OK(p.inject_event(ev));
+        CHECK(p.pop_input(msg, target, rescue_toggle));
+        CHECK(!rescue_toggle && target == 1);
+    }
+    CHECK(!p.snapshot().rescue_active && p.snapshot().rescue_intercept_count == 0);
+
+    win::WindowEvent custom_down{};
+    custom_down.kind = iface::InputKind::key_down;
+    custom_down.modifiers = iface::mod::control | iface::mod::alt;
+    custom_down.key_sym = 'q';
+    CHECK_OK(p.inject_event(custom_down));
+    CHECK(!p.pop_input(msg, target, rescue_toggle));
+    CHECK(rescue_toggle && p.snapshot().rescue_active && p.snapshot().rescue_intercept_count == 1);
+}
+
 int main() {
     test_geometry_and_refusals();
+    test_invalid_custom_rescue_chord_refused();
     test_surface_ring_and_pixel_readback();
     test_atomic_swap_crash_hang_and_resize();
     test_input_translation_and_rescue_chord();
