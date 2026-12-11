@@ -42,6 +42,7 @@ core_test(core_supervisor_functional_test supervisor_functional_test.cpp functio
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
+target_compile_options(core_rescue_test PRIVATE ${rescue_warnings})
 core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
@@ -202,9 +203,10 @@ if(TEST packaging_cutover_test)
     set_property(TEST packaging_cutover_test APPEND PROPERTY LABELS nightly)
 endif()
 
-core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
+core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional nexus_core_rescue)
 target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
+target_compile_options(core_fuzz_corpus_test PRIVATE ${rescue_warnings})
 
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
@@ -264,7 +266,7 @@ endif()
 if(NEXUS_CORE_FUZZ)
     add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)
     target_link_libraries(fuzz_rescue_vt PRIVATE nexus_core_rescue -fsanitize=fuzzer)
-    target_compile_options(fuzz_rescue_vt PRIVATE ${core_warnings})
+    target_compile_options(fuzz_rescue_vt PRIVATE ${rescue_warnings})
 endif()
 
 # The checks refuse what they must, as planted. expect_refusal.cmake runs a command and passes only when it fails

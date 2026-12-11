@@ -679,9 +679,42 @@ void test_ub_overflow_and_vt_bounds_guards() {
         CHECK(g.init(4, 4, 8).ok());
         rescue::BannerInfo banner{};
         std::uint8_t px[16]{};
-        rescue::RenderTarget bad{px, 0x40000000u, 1, 16, 1, rescue::RenderTarget::PixelFormat::bgra8};
+        rescue::RenderTarget bad{px, 0x40000000u, 16, 16, 1, rescue::RenderTarget::PixelFormat::bgra8};
         const rescue::Status st = rescue::render_frame(g, banner, bad);
         CHECK(!st.ok() && st.code == rescue::Code::invalid);
+        CHECK(st.what.find("stride") != std::string::npos);
+    }
+
+    // 5. Display scale clamp restores +inf -> 4 while keeping NaN/-inf/non-positive clamped to 1.
+    {
+        CHECK(rescue::clamp_display_scale(std::numeric_limits<float>::infinity()) == 4);
+        CHECK(rescue::clamp_display_scale(-std::numeric_limits<float>::infinity()) == 1);
+        CHECK(rescue::clamp_display_scale(std::numeric_limits<float>::quiet_NaN()) == 1);
+        CHECK(rescue::clamp_display_scale(0.0f) == 1);
+        CHECK(rescue::clamp_display_scale(-3.0f) == 1);
+        CHECK(rescue::clamp_display_scale(2.5f) == 2);
+        CHECK(rescue::clamp_display_scale(8.0f) == 4);
+
+        auto check_runtime_scale = [](float in_scale, bool expect_ok, std::uint16_t exp_cols, std::uint16_t exp_pty_rows) {
+            rescue::DisplayRuntime dr;
+            window::WindowOptions wopts;
+            wopts.headless = true;
+            wopts.rescue_width_px = 640;
+            wopts.rescue_height_px = 360;
+            wopts.initial.scale = in_scale;
+            const platform::Status st = dr.open(wopts);
+            CHECK(st.ok() == expect_ok);
+            if (expect_ok) {
+                CHECK(dr.rescue().grid().cols() == exp_cols);
+                CHECK(dr.rescue().grid().rows() == exp_pty_rows);
+            }
+            dr.close();
+        };
+        check_runtime_scale(2.0f, true, 40, 9);
+        check_runtime_scale(8.0f, true, 20, 3);
+        check_runtime_scale(std::numeric_limits<float>::infinity(), false, 0, 0);
+        check_runtime_scale(-std::numeric_limits<float>::infinity(), false, 0, 0);
+        check_runtime_scale(std::numeric_limits<float>::quiet_NaN(), false, 0, 0);
     }
 }
 
