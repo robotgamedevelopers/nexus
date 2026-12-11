@@ -108,7 +108,34 @@ std::string find_pinned(const std::vector<const char*>& candidates) {
 int run_sync_git(const std::string& git_bin, const std::vector<std::string>& args) {
     nexus::core::platform::SpawnOptions so;
     so.argv.push_back(git_bin);
+    // Isolate test git invocations from host ~/.gitconfig and disable background gc/maintenance packing
+    // so loose objects created by test commits remain loose for object-swap tests 3k/3l.
+    // (Some test helpers also pass "/bin/sh" to run_sync_git, so only add git -c flags for git itself.)
+    if (git_bin.find("git") != std::string::npos) {
+        so.argv.push_back("-c");
+        so.argv.push_back("gc.auto=0");
+        so.argv.push_back("-c");
+        so.argv.push_back("maintenance.auto=false");
+        so.argv.push_back("-c");
+        so.argv.push_back("commit.gpgsign=false");
+        so.argv.push_back("-c");
+        so.argv.push_back("core.fsmonitor=false");
+    }
     for (const std::string& a : args) so.argv.push_back(a);
+    so.inherit_environment = false;
+    for (const std::string& kv : nexus::core::platform::environment_entries()) {
+        if (kv.rfind("GIT_CONFIG_", 0) == 0 || kv.rfind("GIT_DIR=", 0) == 0 ||
+            kv.rfind("GIT_WORK_TREE=", 0) == 0 || kv.rfind("GIT_OBJECT_DIRECTORY=", 0) == 0) {
+            continue;
+        }
+        so.environment.push_back(kv);
+    }
+    so.environment.push_back("GIT_CONFIG_NOSYSTEM=1");
+#if defined(_WIN32)
+    so.environment.push_back("GIT_CONFIG_GLOBAL=NUL");
+#else
+    so.environment.push_back("GIT_CONFIG_GLOBAL=/dev/null");
+#endif
     nexus::core::platform::Process proc;
     if (!nexus::core::platform::Process::spawn(so, proc).ok()) return 127;
     nexus::core::platform::ExitStatus st;
@@ -117,7 +144,50 @@ int run_sync_git(const std::string& git_bin, const std::vector<std::string>& arg
 }
 
 std::string abs_work(const std::string& rel) {
-    return (fs::current_path() / rel).lexically_normal().string();
+    static std::atomic<std::uint64_t> seq{0};
+    const std::string unique = rel + "_" + std::to_string(nexus::core::platform::current_process_id()) + "_" +
+                               std::to_string(seq.fetch_add(1) + 1);
+    return (fs::current_path() / unique).lexically_normal().string();
+}
+
+struct ScopedWorkDir {
+    std::string path;
+    ~ScopedWorkDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    }
+};
+
+// Copies a file's raw bytes into a freshly created writable file (never preserving git's 0444 read-only
+// loose-object permissions, which can break overwrite_existing on macOS APFS and Windows).
+bool copy_file_writable(const std::string& src, const std::string& dst, std::error_code& ec) {
+    ec.clear();
+    std::ifstream in(src, std::ios::binary);
+    if (!in) {
+        ec = std::make_error_code(std::errc::no_such_file_or_directory);
+        return false;
+    }
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (!in && !in.eof()) {
+        ec = std::make_error_code(std::errc::io_error);
+        return false;
+    }
+    fs::remove(dst, ec);
+    ec.clear();
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return false;
+    }
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.flush();
+    if (!out) {
+        ec = std::make_error_code(std::errc::io_error);
+        return false;
+    }
+    return true;
 }
 
 // Built-in deterministic sub-commands run inside walled held jobs (zero temp scripts / zero PATH dependency).
@@ -673,6 +743,7 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
 void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin, const std::string& ssh_bin) {
     phase("real_git_clone_branch_merge_push_and_push_guard");
     const std::string base = abs_work("work_git");
+    ScopedWorkDir base_guard{base};
     fs::remove_all(base);
     fs::create_directories(base + "/remotes/robot");
     fs::create_directories(base + "/remotes/mas");
@@ -1049,10 +1120,13 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         const std::string objs = emma_ws + "/.git/objects/";
         const std::string p_file = objs + p_sha.substr(0, 2) + "/" + p_sha.substr(2);
         const std::string twin_file = objs + twin_sha.substr(0, 2) + "/" + twin_sha.substr(2);
+        CHECK(p_sha.size() == 40 && twin_sha.size() == 40);
         CHECK(fs::exists(p_file) && fs::exists(twin_file));
-        fs::copy_file(p_file, base + "/swap/real", fs::copy_options::overwrite_existing);
-        fs::remove(p_file);
-        fs::copy_file(twin_file, p_file);
+        {
+            std::error_code copy_ec;
+            CHECK(copy_file_writable(p_file, base + "/swap/real", copy_ec));
+            CHECK(copy_file_writable(twin_file, p_file, copy_ec));
+        }
         {
             std::ofstream t(base + "/swap/target");
             t << p_file;
@@ -1066,9 +1140,9 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", p_sha}) != 0);
 
         if (fs::exists(base + "/swap/target")) {  // the hook never ran: put the real P back here
-            fs::remove(p_file);
-            fs::copy_file(base + "/swap/real", p_file);
-            fs::remove(base + "/swap/target");
+            std::error_code restore_ec;
+            CHECK(copy_file_writable(base + "/swap/real", p_file, restore_ec));
+            fs::remove(base + "/swap/target", restore_ec);
         }
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
@@ -1110,9 +1184,14 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         const std::string twin_file = objs + twin_sha.substr(0, 2) + "/" + twin_sha.substr(2);
         const std::string real_keep = base + "/swap/race2-real";
         const std::string twin_keep = base + "/swap/race2-twin";
+        CHECK(p_sha.size() == 40 && twin_sha.size() == 40);
+        CHECK(fs::exists(p_file) && fs::exists(twin_file));
         fs::create_directories(base + "/swap");
-        fs::copy_file(p_file, real_keep, fs::copy_options::overwrite_existing);
-        fs::copy_file(twin_file, twin_keep, fs::copy_options::overwrite_existing);
+        {
+            std::error_code init_ec;
+            CHECK(copy_file_writable(p_file, real_keep, init_ec));
+            CHECK(copy_file_writable(twin_file, twin_keep, init_ec));
+        }
 
         std::atomic<bool> stop{false};
         std::atomic<long> flips{0};
@@ -1121,9 +1200,10 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             bool twin = true;
             while (!stop.load()) {
                 std::error_code ec;
-                fs::copy_file(twin ? twin_keep : real_keep, tmp, fs::copy_options::overwrite_existing, ec);
-                if (!ec) fs::rename(tmp, p_file, ec);
-                if (!ec) flips.fetch_add(1);
+                if (copy_file_writable(twin ? twin_keep : real_keep, tmp, ec)) {
+                    fs::rename(tmp, p_file, ec);
+                    if (!ec) flips.fetch_add(1);
+                }
                 twin = !twin;
                 std::this_thread::yield();
             }
@@ -1138,8 +1218,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         writer.join();
         std::error_code ec;
         fs::remove(p_file + ".flip", ec);
-        fs::remove(p_file, ec);
-        fs::copy_file(real_keep, p_file, ec);
+        CHECK(copy_file_writable(real_keep, p_file, ec));
         CHECK(flips.load() > 0);
         CHECK(refused == 6);
         CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/race2"}) != 0);
@@ -2019,6 +2098,7 @@ void forge_ci_status_reads_every_page() {
 void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     phase("headless_bench_worker_reserve_wall_and_paths");
     const std::string base = abs_work("work_bench");
+    ScopedWorkDir base_guard{base};
     fs::remove_all(base);
     fs::create_directories(base + "/mirrors/mas");
     fs::create_directories(base + "/worktrees");
@@ -2162,6 +2242,7 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
                                                                 const std::string& ssh_bin) {
     phase("pinned_plays_runner_inventory_check_idempotency_and_cancel");
     const std::string base = abs_work("work_plays");
+    ScopedWorkDir base_guard{base};
     fs::remove_all(base);
     fs::create_directories(base + "/repo/plays");
     fs::create_directories(base + "/scratch");
