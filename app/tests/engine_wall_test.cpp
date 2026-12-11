@@ -110,15 +110,29 @@ int net_probe_driver_main() {
     const bool dial_open = dial_fd >= 3 && ::fcntl(dial_fd, F_GETFD) >= 0;
     out << "DIAL_OPEN=" << (dial_open ? 1 : 0) << "\n";
     out.flush();
-    if (!dial_open) return 0;
-    if (::write(dial_fd, "PING\n", 5) != 5) return 91;
+    auto finish = [&](int code, int passed_fd = -1) -> int {
+        out.flush();
+        out.close();
+        if (passed_fd >= 0) ::close(passed_fd);
+#if defined(__SANITIZE_ADDRESS__)
+        // Inside the seccomp/Landlock wall ptrace is blocked, so LSan cannot stop threads at exit.
+        ::_exit(code);
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+        ::_exit(code);
+#endif
+#endif
+        return code;
+    };
+    if (!dial_open) return finish(0);
+    if (::write(dial_fd, "PING\n", 5) != 5) return finish(91);
     char buf[16]{};
     struct pollfd pfd{dial_fd, POLLIN, 0};
-    if (::poll(&pfd, 1, 10000) != 1) return 92;
+    if (::poll(&pfd, 1, 10000) != 1) return finish(92);
     const ssize_t n = ::read(dial_fd, buf, 5);
     out << "DIAL_PONG=" << (n == 5 && std::memcmp(buf, "PONG\n", 5) == 0 ? 1 : 0) << "\n";
     out.flush();
-    if (::poll(&pfd, 1, 10000) != 1) return 93;
+    if (::poll(&pfd, 1, 10000) != 1) return finish(93);
     char byte = 0;
     struct iovec iov{&byte, 1};
     alignas(struct cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))]{};
@@ -135,8 +149,7 @@ int net_probe_driver_main() {
     }
     const bool hello = passed >= 0 && ::write(passed, "VIA_PASSED\n", 11) == 11;
     out << "DIAL_PASSED=" << (hello ? 1 : 0) << "\n";
-    if (passed >= 0) ::close(passed);
-    return 0;
+    return finish(0, passed);
 }
 
 int listen_loopback(std::uint16_t& port) {
@@ -571,7 +584,7 @@ void test_walled_job_and_driver_enforcement() {
             ::close(out_pipe[1]);
             std::vector<std::pair<int, int>> dup_plan;
             for (const auto& ch : req.channels) {
-                const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                const int safe_src = ::fcntl(static_cast<int>(ch.child_handle.get()), F_DUPFD, 128);
                 for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
             }
             for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);
@@ -649,7 +662,7 @@ void test_walled_job_and_driver_enforcement() {
             ::close(out_pipe[1]);
             std::vector<std::pair<int, int>> dup_plan;
             for (const auto& ch : req.channels) {
-                const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                const int safe_src = ::fcntl(static_cast<int>(ch.child_handle.get()), F_DUPFD, 128);
                 for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
             }
             for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);
