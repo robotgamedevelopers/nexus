@@ -51,6 +51,7 @@ struct TlsHandshakeInfo {
     bool peer_verified = false;
 };
 
+[[nodiscard]] bool validate_pq_tls_policy(const PqTlsPolicy& policy, std::string& out_why);
 [[nodiscard]] bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why);
 
 struct PqSshPolicy {

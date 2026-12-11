@@ -22,6 +22,7 @@
 
 #include "check.h"
 #include "platform/platform.h"
+#include "rescue/terminal.h"
 #include "supervisor/daemon.h"
 
 using namespace nexus::core;
@@ -323,13 +324,13 @@ void test_reset_record() {
 void test_rescue_shell() {
     std::printf("-- the rescue shell on a real terminal\n");
 #if defined(_WIN32)
-    supervisor::ShellTerminal shell(fs::absolute(".").string(), "");
+    rescue::ShellTerminal shell(fs::absolute(".").string(), "");
     CHECK(!shell.start(80, 24).ok());
 #else
     const std::string root = fs::absolute("shell-root").string();
     fs::create_directories(root);
     (void)::setenv("SHELL", "/bin/sh", 1);
-    supervisor::ShellTerminal shell(root, "");
+    rescue::ShellTerminal shell(root, "");
     CHECK_OK(shell.start(80, 24));
     std::string out;
     auto type = [&](const std::string& text) {

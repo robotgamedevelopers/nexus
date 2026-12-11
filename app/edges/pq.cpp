@@ -54,7 +54,92 @@ bool match_glob(const char* pat, const char* txt) noexcept {
 
 }  // namespace
 
+namespace {
+
+bool is_allowed_pq_tls_kex(std::string_view group) noexcept {
+    return group == "X25519MLKEM768" || group == "SecP256r1MLKEM768" ||
+           group == "SecP384r1MLKEM1024" || group == "MLKEM1024";
+}
+
+bool is_allowed_pq_tls_cipher(std::string_view cipher) noexcept {
+    return cipher == "TLS_AES_256_GCM_SHA384" || cipher == "TLS_CHACHA20_POLY1305_SHA256";
+}
+
+bool is_allowed_pq_ssh_kex(std::string_view alg) noexcept {
+    return alg == "mlkem768x25519-sha256" || alg == "mlkem1024nistp384-sha384";
+}
+
+bool is_allowed_pq_ssh_cipher(std::string_view alg) noexcept {
+    return alg == "aes256-gcm@openssh.com" || alg == "chacha20-poly1305@openssh.com";
+}
+
+bool is_allowed_pq_ssh_mac(std::string_view alg) noexcept {
+    return alg == "hmac-sha2-512-etm@openssh.com" || alg == "hmac-sha2-256-etm@openssh.com";
+}
+
+// Parses a comma-separated OpenSSH algorithm list strictly (fail closed): refuses empty lists,
+// OpenSSH list-modifier prefixes ('+', '-', '^') that merge with classical defaults, whitespace
+// or control characters, and empty tokens (leading/trailing/repeated commas).
+bool parse_ssh_algo_list(std::string_view list, std::vector<std::string_view>& out_tokens) {
+    out_tokens.clear();
+    if (list.empty()) return false;
+    if (list[0] == '+' || list[0] == '-' || list[0] == '^') return false;
+    std::size_t start = 0;
+    while (start <= list.size()) {
+        const std::size_t comma = list.find(',', start);
+        const std::size_t end = (comma == std::string_view::npos) ? list.size() : comma;
+        const std::string_view tok = list.substr(start, end - start);
+        if (tok.empty()) return false;
+        for (char ch : tok) {
+            const auto c = static_cast<unsigned char>(ch);
+            if (c <= 0x20 || c == 0x7f) return false;
+        }
+        out_tokens.push_back(tok);
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+    return !out_tokens.empty();
+}
+
+}  // namespace
+
+bool validate_pq_tls_policy(const PqTlsPolicy& policy, std::string& out_why) {
+    if (policy.required_version != "TLSv1.3") {
+        out_why = "pq-tls policy: required_version '" + policy.required_version + "' must be 'TLSv1.3'";
+        return false;
+    }
+    if (policy.allowed_kex.empty()) {
+        out_why = "pq-tls policy: allowed_kex must not be empty";
+        return false;
+    }
+    for (const std::string& group : policy.allowed_kex) {
+        if (!is_allowed_pq_tls_kex(group)) {
+            out_why = "pq-tls policy: classical or disallowed KEX group '" + group + "'";
+            return false;
+        }
+    }
+    if (policy.allowed_ciphers.empty()) {
+        out_why = "pq-tls policy: allowed_ciphers must not be empty";
+        return false;
+    }
+    for (const std::string& cipher : policy.allowed_ciphers) {
+        if (!is_allowed_pq_tls_cipher(cipher)) {
+            out_why = "pq-tls policy: non-256-bit or disallowed cipher '" + cipher + "'";
+            return false;
+        }
+    }
+    if (!policy.require_peer_verified) {
+        out_why = "pq-tls policy: require_peer_verified must remain true";
+        return false;
+    }
+    out_why.clear();
+    return true;
+}
+
 bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why) {
+    if (!validate_pq_tls_policy(policy, out_why)) {
+        return false;
+    }
     if (hs.tls_version != policy.required_version) {
         out_why = "pq-tls: TLS version '" + hs.tls_version + "' != required '" + policy.required_version + "'";
         return false;
@@ -76,17 +161,38 @@ bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& po
 }
 
 bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why) {
-    if (policy.kex_algorithms.find("mlkem768x25519-sha256") == std::string::npos ||
-        policy.kex_algorithms.find("curve25519-sha256") != std::string::npos ||
-        policy.kex_algorithms.find("diffie-hellman") != std::string::npos) {
-        out_why = "pq-ssh: KexAlgorithms must enforce mlkem768x25519-sha256 without classical fallback";
+    std::vector<std::string_view> tokens;
+    if (!parse_ssh_algo_list(policy.kex_algorithms, tokens)) {
+        out_why = "pq-ssh: KexAlgorithms must be a strict list of PQ ML-KEM KEX algorithms without modifiers";
         return false;
     }
-    if (policy.ciphers.find("aes128") != std::string::npos || policy.ciphers.find("3des") != std::string::npos ||
-        (policy.ciphers.find("aes256-gcm@openssh.com") == std::string::npos &&
-         policy.ciphers.find("chacha20-poly1305@openssh.com") == std::string::npos)) {
-        out_why = "pq-ssh: Ciphers must allow only 256-bit AEAD suites";
+    for (std::string_view alg : tokens) {
+        if (!is_allowed_pq_ssh_kex(alg)) {
+            out_why = "pq-ssh: KexAlgorithms contains classical or disallowed algorithm '" + std::string(alg) + "'";
+            return false;
+        }
+    }
+    if (!parse_ssh_algo_list(policy.ciphers, tokens)) {
+        out_why = "pq-ssh: Ciphers must be a strict list of 256-bit AEAD suites without modifiers";
         return false;
+    }
+    for (std::string_view alg : tokens) {
+        if (!is_allowed_pq_ssh_cipher(alg)) {
+            out_why = "pq-ssh: Ciphers contains non-256-bit or non-AEAD suite '" + std::string(alg) + "'";
+            return false;
+        }
+    }
+    if (!policy.macs.empty()) {
+        if (!parse_ssh_algo_list(policy.macs, tokens)) {
+            out_why = "pq-ssh: MACs must be a strict list of SHA-2 ETM MACs without modifiers";
+            return false;
+        }
+        for (std::string_view alg : tokens) {
+            if (!is_allowed_pq_ssh_mac(alg)) {
+                out_why = "pq-ssh: MACs contains weak or non-ETM algorithm '" + std::string(alg) + "'";
+                return false;
+            }
+        }
     }
     if (!policy.identities_only) {
         out_why = "pq-ssh: IdentitiesOnly must remain true";
@@ -94,6 +200,10 @@ bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why) {
     }
     if (policy.forward_agent) {
         out_why = "pq-ssh: ForwardAgent must remain false for work-edge commands";
+        return false;
+    }
+    if (!policy.strict_host_key_checking) {
+        out_why = "pq-ssh: StrictHostKeyChecking must remain true";
         return false;
     }
     out_why.clear();

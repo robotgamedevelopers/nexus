@@ -10,6 +10,10 @@
 #include "pr/layout_style.h"
 #include "pr/raw_string.h"
 #include "pr/vterm.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/process_select.h"
+#include "pr/text_select.h"
+#endif
 
 #include "foreground.h"
 #include "command.h"

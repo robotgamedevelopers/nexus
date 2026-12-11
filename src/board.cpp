@@ -31,6 +31,16 @@
 #if !NEXUS_PRAX_IS_UPSTREAM
 #include "pr/svg_quickjs.h"
 #include "pr/url_quickjs.h"
+<<<<<<< HEAD
+=======
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/fetch_select.h"
+#include "pr/http_select.h"
+#include "pr/net_select.h"
+#include "pr/task_select.h"
+#include "pr/text_select.h"
+#include "pr/tls_select.h"
+>>>>>>> origin/v2
 #endif
 
 #include "build_parts.h"

@@ -13,6 +13,11 @@
 namespace nexus::core::crypto {
 
 inline constexpr std::size_t kAesBlockSize = 16, kAes128KeySize = 16, kAes256KeySize = 32;
+inline constexpr std::size_t kCnsa2MinSymmetricKeySize = kAes256KeySize;
+inline constexpr std::size_t kCnsa2MinHashBytes = 48;  // SHA-384 minimum (SHA-512 is 64 bytes).
+inline constexpr bool is_cnsa2_symmetric_key_size(std::size_t key_len) noexcept {
+    return key_len == kAes256KeySize;
+}
 inline constexpr std::size_t kOcbTagSize = 16, kOcbNonceSize = 12, kOcbMinNonceSize = 1, kOcbMaxNonceSize = 15, kMoshWireNonceSize = 8;
 inline constexpr std::uint64_t kMaxSessionBlocks = std::uint64_t{1} << 47;
 
@@ -69,7 +74,10 @@ public: AesOcb() noexcept = default;
     AesOcb(AesOcb&& other) noexcept; AesOcb& operator=(AesOcb&& other) noexcept;
     AesOcb(const AesOcb&) = delete; AesOcb& operator=(const AesOcb&) = delete;
     ~AesOcb();
-    Status init(const std::uint8_t* key, std::size_t key_len); void clear() noexcept;
+    Status init(const std::uint8_t* key, std::size_t key_len);
+    // CNSA 2.0 / post-quantum initialization: requires a 256-bit (32-byte) key; refuses AES-128.
+    Status init_pq(const std::uint8_t* key, std::size_t key_len);
+    void clear() noexcept;
 
     bool initialized() const noexcept { return cipher_.initialized(); }
     std::size_t key_size() const noexcept { return cipher_.key_size(); }
@@ -121,7 +129,10 @@ public: OcbSession() noexcept = default;
     OcbSession(OcbSession&& other) noexcept; OcbSession& operator=(OcbSession&& other) noexcept;
     OcbSession(const OcbSession&) = delete; OcbSession& operator=(const OcbSession&) = delete;
     ~OcbSession();
-    Status init(const std::uint8_t* key, std::size_t key_len); void clear() noexcept;
+    Status init(const std::uint8_t* key, std::size_t key_len);
+    // CNSA 2.0 / post-quantum initialization: requires a 256-bit (32-byte) key; refuses AES-128.
+    Status init_pq(const std::uint8_t* key, std::size_t key_len);
+    void clear() noexcept;
 
     bool initialized() const noexcept { return ocb_.initialized(); }
     std::size_t key_size() const noexcept { return ocb_.key_size(); }
