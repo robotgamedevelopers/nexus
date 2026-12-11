@@ -164,15 +164,17 @@ void test_addressing_and_sessions() {
 
 void test_secret_scanner_h17_no_evasion_linear_and_body_cap() {
     std::printf("-- secret_scanner_h17_no_evasion_linear_and_body_cap\n");
-    InMemoryBusStore store;
+    MemoryStoreBackend store;
     ManualClock clock;
     BuiltinSecretScanner scanner;
-    RecordingSink sink;
+    TestWakeSink sink;
     BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
     check(bus.add_ai("emma").ok, "add emma");
     check(bus.add_ai("rowan").ok, "add rowan");
-    const std::string e1 = bus.open_session("emma", "main", "local", true);
-    (void)bus.open_session("rowan", "main", "local", true);
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1).ok, "open e1");
+    check(bus.open_session("rowan", r1).ok, "open r1");
 
     // 1. H17 evasion closed: secrets glued directly after letter, digit, _, -, or . are caught.
     const std::vector<std::string> evaded = {
