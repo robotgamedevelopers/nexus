@@ -5369,6 +5369,12 @@ static void test_provider_notices_antigravity_and_codex() {
     };
     const std::string agy_done =
         R"({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})";
+    auto feed_append = [](HarnessAdapter& a, std::string_view line, std::vector<proto::DriverMessage>& out,
+                          std::uint64_t now_ms) {
+        std::vector<proto::DriverMessage> step;
+        CHECK(a.feed_vendor_line(line, 1, step, now_ms).is_ok());
+        for (auto& ev : step) out.push_back(std::move(ev));
+    };
 
     // 1. Antigravity "Individual quota reached..." with warning sign and Resets in tail -> UsageLimit, no Text.
     {
@@ -5439,9 +5445,9 @@ static void test_provider_notices_antigravity_and_codex() {
         HarnessAdapter a(Harness::Antigravity);
         a.begin_turn_context(1, "hi", false, false, kNowMs);
         std::vector<proto::DriverMessage> evs;
-        CHECK(a.feed_vendor_line(agy_chunk("Here is the partial result.\nYour AI credits balance is too low to continue."),
-                                 1, evs, kNowMs).is_ok());
-        CHECK(a.feed_vendor_line(agy_done, 1, evs, kNowMs).is_ok());
+        feed_append(a, agy_chunk("Here is the partial result.\nYour AI credits balance is too low to continue."),
+                    evs, kNowMs);
+        feed_append(a, agy_done, evs, kNowMs);
         std::string all_text;
         bool saw_limit = false, saw_done_err = false;
         for (const auto& m : evs) {
@@ -5470,8 +5476,8 @@ static void test_provider_notices_antigravity_and_codex() {
         HarnessAdapter a(Harness::Antigravity);
         a.begin_turn_context(1, "hi", false, false, kNowMs);
         std::vector<proto::DriverMessage> evs;
-        CHECK(a.feed_vendor_line(agy_chunk(text), 1, evs, kNowMs).is_ok());
-        CHECK(a.feed_vendor_line(agy_done, 1, evs, kNowMs).is_ok());
+        feed_append(a, agy_chunk(text), evs, kNowMs);
+        feed_append(a, agy_done, evs, kNowMs);
         std::string all_text;
         bool saw_limit = false, saw_done_ok = false;
         for (const auto& m : evs) {
