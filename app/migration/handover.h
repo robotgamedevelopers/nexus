@@ -177,6 +177,9 @@ struct HandoverOptions {
     TraceBug trace_bug = TraceBug::None;
     ServiceController* service_controller = nullptr;
     bool allow_dry_run_controller = false;
+    // Cutover C1: when true, refuse pre-cutover if v2_boot_executable or the installed
+    // <v2_root_dir>/core/current -> cores/<id>/core binary is missing.
+    bool verify_v2_boot_target = false;
 };
 
 class HandoverObserver {

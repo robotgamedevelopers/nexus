@@ -535,9 +535,92 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
     CHECK(tree_bytes(root) == before);
 }
 
+
+void check_cutover_c1_preserves_installed_core(const std::string& root, HostKind host) {
+    auto read_all = [](const std::string& path) -> std::string {
+        std::ifstream in(path, std::ios::binary);
+        CHECK(static_cast<bool>(in));
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+
+    // 1. Pre-installed v2 core under <v2_root>/core must survive cutover intact (Cutover C1).
+    {
+        const std::string case_root = root + "/c1_preserve_" + (host == HostKind::MacOs ? "mac" : "linux");
+        SyntheticFixture fx = build_realistic_v1039_tree(case_root, host);
+        const std::string l3_dir = fx.opts.v2_root_dir + "/core";
+        const std::string build_id = "0123456789abcdef";
+#if defined(_WIN32)
+        const std::string boot_bin = l3_dir + "/boot.exe";
+        const std::string core_bin = l3_dir + "/cores/" + build_id + "/core.exe";
+#else
+        const std::string boot_bin = l3_dir + "/boot";
+        const std::string core_bin = l3_dir + "/cores/" + build_id + "/core";
+#endif
+        const std::string current_link = l3_dir + "/current";
+        const std::string app_mod = l3_dir + "/apps/current/application.so";
+        write_file_mode(boot_bin, "BOOT-BINARY-BYTES-V2", 0755);
+        write_file_mode(core_bin, "CORE-BINARY-BYTES-V2", 0755);
+        write_file_mode(current_link, build_id + "\n", 0644);
+        write_file_mode(app_mod, "APP-MODULE-BYTES-V2", 0644);
+
+        fx.opts.v2_boot_executable = boot_bin;
+        fx.opts.verify_v2_boot_target = true;
+
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.allow_dry_run_controller = true;
+
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(
+            fx.opts,
+            [](const std::string&, std::string&) { return true; });
+        CHECK(rep.status.ok());
+        CHECK(rep.phase == HandoverPhase::V2Committed);
+        CHECK(fs::is_regular_file(boot_bin));
+        CHECK(fs::is_regular_file(core_bin));
+        CHECK(fs::is_regular_file(current_link));
+        CHECK(fs::is_regular_file(app_mod));
+        CHECK(read_all(boot_bin) == "BOOT-BINARY-BYTES-V2");
+        CHECK(read_all(core_bin) == "CORE-BINARY-BYTES-V2");
+        CHECK(read_all(current_link) == build_id + "\n");
+        CHECK(read_all(app_mod) == "APP-MODULE-BYTES-V2");
+        const std::string live_unit = read_all(fx.opts.v1.server_service_unit_path);
+        CHECK(live_unit.find(boot_bin) != std::string::npos);
+        CHECK(live_unit.find(l3_dir) != std::string::npos);
+    }
+
+    // 2. With verify_v2_boot_target=true, missing installed core is refused before touching v1 units.
+    {
+        const std::string case_root = root + "/c1_missing_" + (host == HostKind::MacOs ? "mac" : "linux");
+        SyntheticFixture fx = build_realistic_v1039_tree(case_root, host);
+        const std::string l3_dir = fx.opts.v2_root_dir + "/core";
+        const std::string boot_bin = l3_dir + "/boot";
+        write_file_mode(boot_bin, "BOOT-BINARY-BYTES-V2", 0755);
+        // Intentionally omit <l3_dir>/current and cores/<id>/core.
+        fx.opts.v2_boot_executable = boot_bin;
+        fx.opts.verify_v2_boot_target = true;
+
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.allow_dry_run_controller = true;
+
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(
+            fx.opts,
+            [](const std::string&, std::string&) { return true; });
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.code == StatusCode::Refused);
+        CHECK(ctrl.activate_calls() == 0);
+        CHECK(read_all(fx.opts.v1.server_service_unit_path) == fx.orig_server_unit);
+    }
+}
+
 void run_unit_tests() {
     ScopedTempDir rb_dir("unit_rollback_fixture");
     check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
+    ScopedTempDir c1_dir("unit_cutover_c1");
+    check_cutover_c1_preserves_installed_core(c1_dir.str(), HostKind::MacOs);
+    check_cutover_c1_preserves_installed_core(c1_dir.str(), HostKind::Linux);
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
     ScopedTempDir base_dir("unit_fixture");
     const std::string base = base_dir.str();

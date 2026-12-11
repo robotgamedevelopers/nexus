@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 
@@ -180,6 +181,45 @@ std::string render_v2_macos_client_plist(std::string_view v2_window_exec, std::s
            "    </array>\n"
            "</dict>\n"
            "</plist>\n";
+}
+
+Status verify_v2_boot_target_installed(const std::string& boot_exe, const std::string& l3_dir) {
+    std::error_code ec;
+    if (!fs::is_regular_file(boot_exe, ec) || ec) {
+        return Status::Refused(
+            "v2_boot_executable does not exist as a regular file: " + boot_exe,
+            "run `nexus-core install-boot` into <v2_root>/core before cutover");
+    }
+    std::ifstream cur_in(l3_dir + "/current", std::ios::binary);
+    if (!cur_in) {
+        return Status::Refused(
+            "installed v2 core link missing: " + l3_dir + "/current",
+            "run `nexus-core install` into <v2_root>/core before cutover");
+    }
+    std::string build_id;
+    std::getline(cur_in, build_id);
+    while (!build_id.empty() && (build_id.back() == '\r' || build_id.back() == '\n')) {
+        build_id.pop_back();
+    }
+    const bool valid_hex16 =
+        build_id.size() == 16u &&
+        build_id.find_first_not_of("0123456789abcdef") == std::string::npos;
+    if (!valid_hex16) {
+        return Status::Refused(
+            "installed v2 core link is invalid: " + l3_dir + "/current",
+            "run `nexus-core install` into <v2_root>/core before cutover");
+    }
+#if defined(_WIN32)
+    const std::string core_exe = l3_dir + "/cores/" + build_id + "/core.exe";
+#else
+    const std::string core_exe = l3_dir + "/cores/" + build_id + "/core";
+#endif
+    if (!fs::is_regular_file(core_exe, ec) || ec) {
+        return Status::Refused(
+            "installed v2 core binary missing: " + core_exe,
+            "run `nexus-core install` into <v2_root>/core before cutover");
+    }
+    return Status::Ok();
 }
 
 Status ensure_dir_tree(const fs::path& dir) {
@@ -1417,6 +1457,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             ? nexus::core::boot::Service::launchd : nexus::core::boot::Service::systemd;
         auto bst = nexus::core::boot::service_text(kind, opts.v2_boot_executable, l3_dir, staged_v2_server_unit);
         if (!bst.ok()) return abort_pre(nullptr, Status::Refused("core::boot::service_text refused: " + bst.what), bst.what);
+        if (opts.verify_v2_boot_target) {
+            if (Status vt = verify_v2_boot_target_installed(opts.v2_boot_executable, l3_dir); !vt.ok()) {
+                return abort_pre(nullptr, std::move(vt));
+            }
+        }
     }
     if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty())
         staged_v2_client_plist = render_v2_macos_client_plist(opts.v2_window_executable, opts.v2_root_dir);
@@ -1435,8 +1480,13 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
     {
         std::error_code ec;
-        for (const char* sub : {"/store", "/vault", "/blobs", "/core"})
+        for (const char* sub : {"/store", "/vault", "/blobs"})
             fs::remove_all(opts.v2_root_dir + sub, ec);
+        // Cutover C1: never remove_all <v2_root>/core — it holds installed boot, cores/,
+        // current, fallback, and apps/ that the generated service unit boots. Reset only
+        // stale L3 survival record files before re-initializing survival storage.
+        for (const char* rec_file : {"record.slot.a", "record.slot.b", "ballast", "record", "record.lock"})
+            fs::remove(l3_dir + "/" + rec_file, ec);
         nexus::core::record::SurvivalOptions surv{opts.l3_slot_bytes, opts.l3_ballast_bytes};
         auto ist = nexus::core::record::init_survival_storage(l3_dir, surv);
         if (!ist.ok()) return abort_pre(&world, Status::IoError("L3 init_survival_storage failed: " + ist.what));
