@@ -62,6 +62,8 @@ struct MockOs final : public OsAccountBackend {
 
 struct MockFs final : public FsOps {
     std::map<std::string, FsStat> stats;
+    std::map<std::string, std::string> owner_acls;
+    std::map<std::string, std::uint32_t> user_uids{{"glenn", 501u}, {"patrick", 502u}};
     FsStat lstat_path(const std::string& path) const override {
         auto it = stats.find(path);
         return it == stats.end() ? FsStat{} : it->second;
@@ -73,8 +75,16 @@ struct MockFs final : public FsOps {
         stats[path] = FsStat{true, true, false, false, uid, gid, 0700};
         return {true, {}, {}};
     }
-    bool path_reachable_by(const std::string&, const std::string&, const std::vector<std::string>&) const override {
-        return true;
+    bool path_reachable_by(const std::string& dir, const std::string& user,
+                           const std::vector<std::string>&) const override {
+        const FsStat st = lstat_path(dir);
+        if (!st.exists) return false;
+        if ((st.mode & 0005u) == 0005u) return true;  // world r-x (e.g., 0755)
+        auto uit = user_uids.find(user);
+        if (uit != user_uids.end() && uit->second == st.uid && (st.mode & 0500u) == 0500u) return true;
+        auto ait = owner_acls.find(dir);
+        if (ait != owner_acls.end() && ait->second == user) return true;
+        return false;
     }
 };
 
@@ -188,7 +198,9 @@ struct Recorder : public UserObserver {
     bool admin_audited = false;
     bool wall_ready = false;
     std::vector<std::string> sibling_reads;
+    const TracePrivOps* priv = nullptr;
     bool faulty_nonadminasowner = false;
+    bool faulty_sharedhomeread = false;
     bool faulted = false;
     std::vector<std::string> records;
 
@@ -223,16 +235,17 @@ struct Recorder : public UserObserver {
 
     void on_step(UserStep step, const std::string&, const std::string&) override {
         if (step == UserStep::drop_sup) {
-            proc_sup = {"nexus_ai_450"};
+            proc_sup = priv ? priv->sup_groups : std::vector<std::string>{};
             phase = "dropping_gid";
             emit("drop_sup");
         } else if (step == UserStep::drop_gid) {
-            proc_gid = uid_map[active_seat];
+            proc_gid = priv ? uid_sym(priv->current_gid()) : "none";
             phase = "dropping_uid";
             emit("drop_gid");
         } else if (step == UserStep::drop_uid) {
-            const std::string target = uid_map[active_seat];
-            proc_uid = target; proc_euid = target; proc_suid = target;
+            proc_uid = priv ? uid_sym(priv->current_uid()) : "none";
+            proc_euid = priv ? uid_sym(priv->current_euid()) : "none";
+            proc_suid = priv ? uid_sym(priv->current_euid()) : "none";
             phase = "verifying";
             emit("drop_uid");
         } else if (step == UserStep::verify_drop) {
@@ -248,7 +261,7 @@ struct Recorder : public UserObserver {
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    if (!args.faulty.empty() && args.faulty != "nonadminasowner") return 2;
+    if (!args.faulty.empty() && args.faulty != "nonadminasowner" && args.faulty != "sharedhomeread") return 2;
 
     MockOs os;
     MockFs fs;
@@ -263,11 +276,14 @@ int main(int argc, char** argv) {
 
     Recorder rec;
     rec.init_dirs();
+    rec.priv = &priv;
     rec.faulty_nonadminasowner = (args.faulty == "nonadminasowner");
+    rec.faulty_sharedhomeread = (args.faulty == "sharedhomeread");
     rec.emit("init");
 
     walk::Random rng(args.seed);
-    while (static_cast<int>(rec.records.size()) - 1 < args.steps || (rec.faulty_nonadminasowner && !rec.faulted)) {
+    const bool want_fault = rec.faulty_nonadminasowner || rec.faulty_sharedhomeread;
+    while (static_cast<int>(rec.records.size()) - 1 < args.steps || (want_fault && !rec.faulted)) {
         const bool inject_fault_now = rec.faulty_nonadminasowner && !rec.faulted &&
                                       static_cast<int>(rec.records.size()) - 1 >= args.steps - 3;
         const auto& s_info = inject_fault_now ? rec.seats[1] : rec.seats[rng.below(4)];
@@ -328,6 +344,8 @@ int main(int argc, char** argv) {
                 if (er.ok) {
                     os.users[s_info.slug] = UserRecord{true, s_info.slug, er.plan.uid, er.plan.gid, s_info.home,
                                                        "/usr/sbin/nologin", er.plan.groups};
+                    fs.user_uids[s_info.slug] = er.plan.uid;
+                    fs.owner_acls[s_info.home] = s_info.owner;
                     rec.uid_map[s_info.name] = uid_sym(er.plan.uid);
                     rec.home_mode[s_info.name] = "0700";
                     rec.phase = "ensured";
@@ -391,13 +409,14 @@ int main(int argc, char** argv) {
                 rec.emit("begin_launch",
                          "asOwner |-> " + walk::boolean(try_as_owner) + ", wallOk |-> " + walk::boolean(wall_ok_flag));
             } else if (is_admin) {
-                rec.proc_uid = "owner_501"; rec.proc_euid = "owner_501"; rec.proc_suid = "owner_501";
-                rec.proc_gid = "owner_501"; rec.proc_sup = {"nexus_ai_450"};
-                rec.admin_audited = true;
-                rec.wall_ready = true;
-                rec.phase = "running";
+                LaunchExecution res = launch_as(ls, host, os, fs, priv, exec, wall::default_secret_detector());
+                rec.proc_uid = uid_sym(res.uid); rec.proc_euid = uid_sym(res.uid); rec.proc_suid = uid_sym(res.uid);
+                rec.proc_gid = uid_sym(res.gid); rec.proc_sup = {"nexus_ai_450"};
+                rec.admin_audited = !res.audit_events.empty();
+                rec.wall_ready = res.wall_entered;
+                rec.phase = res.ok ? "running" : "refused";
                 rec.emit("begin_launch",
-                         "asOwner |-> " + walk::boolean(try_as_owner) + ", wallOk |-> TRUE");
+                         "asOwner |-> " + walk::boolean(try_as_owner) + ", wallOk |-> " + walk::boolean(res.wall_entered));
             } else {
                 priv.reset_root({"nexus_ai_450", "wheel"});
                 rec.proc_uid = "root_0"; rec.proc_euid = "root_0"; rec.proc_suid = "root_0";
@@ -411,16 +430,22 @@ int main(int argc, char** argv) {
             }
 
             if (rec.phase == "running") {
+                const std::string probe_user = is_admin ? s_info.owner : s_info.slug;
                 for (const auto& t : rec.seats) {
                     if (rec.uid_map[t.name] == "none") continue;
-                    const bool readable = (t.name == s_info.name) ||
-                                          (is_admin && t.owner == s_info.owner);
+                    if (rec.faulty_sharedhomeread && !rec.faulted && !is_admin && t.name != s_info.name && static_cast<int>(rec.records.size()) - 1 >= args.steps - 5) {
+                        // Plant a 0755 sibling home so path_reachable_by reports a real cross-seat read.
+                        fs.stats[t.home].mode = 0755u;
+                        rec.faulted = true;
+                    }
+                    const bool readable = fs.path_reachable_by(t.home, probe_user, rec.proc_sup);
                     if (readable && std::find(rec.sibling_reads.begin(), rec.sibling_reads.end(), t.name) ==
                                         rec.sibling_reads.end()) {
                         rec.sibling_reads.push_back(t.name);
                     }
                     rec.emit("probe_read", "targetSeat |-> \"" + t.name + "\"");
                 }
+                if (rec.faulty_sharedhomeread && rec.faulted) break;
             }
         }
 

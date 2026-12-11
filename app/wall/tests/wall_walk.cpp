@@ -484,6 +484,40 @@ int main(int argc, char** argv) {
             ++udp_refused_checks;
         }
 
+        // Verify the emitted kernel LinuxWallPlan matches the policy grants (security.md H13):
+        // no sibling home or ungranted write rule in Landlock FS rules, and Landlock net confinement holds.
+        if (plan.ok() && !plan.unwalled) {
+            constexpr std::uint64_t kLlWriteFile = 1ull << 1;
+            constexpr std::uint64_t kLlReadFile = 1ull << 2;
+            const std::set<std::string> rset(rec.read_grants.begin(), rec.read_grants.end());
+            const std::set<std::string> wset(rec.write_grants.begin(), rec.write_grants.end());
+            for (const LandlockRule& rule : plan.linux_plan.rules) {
+                const auto syms = dirs.syms_of({rule.path});
+                for (const std::string& sym : syms) {
+                    if ((rule.access & kLlWriteFile) != 0 && wset.count(sym) == 0) {
+                        std::fprintf(stderr, "wall_walk: Landlock granted unapproved write to %s\n", sym.c_str());
+                        return 1;
+                    }
+                    if ((rule.access & kLlReadFile) != 0 && rset.count(sym) == 0) {
+                        std::fprintf(stderr, "wall_walk: Landlock granted unapproved read to %s\n", sym.c_str());
+                        return 1;
+                    }
+                }
+            }
+            if (spec.net_deny && !provider && (plan.linux_plan.handled_net & (1ull << 1)) == 0) {
+                std::fprintf(stderr, "wall_walk: net_deny plan missing Landlock TCP connect confinement\n");
+                return 1;
+            }
+            if (spec.no_ssh) {
+                for (std::uint16_t port : plan.linux_plan.connect_ports) {
+                    if (port == 22) {
+                        std::fprintf(stderr, "wall_walk: no_ssh plan opened port 22 in Landlock connect_ports\n");
+                        return 1;
+                    }
+                }
+            }
+        }
+
         if (plan.ok() && rec.phase == "preflight_ok") {
             rec.phase = "running";
             rec.emit_row("spawn");

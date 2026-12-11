@@ -38,3 +38,5 @@ foreach(seed 1 2 3)
 endforeach()
 users_tlc(app_users_tlc_trace_faulty AppUsersTrace AppUsersTrace.cfg invariant PROPERTY Matches
           WALK users_walk DATA AppUsersTraceData SEED 1 STEPS 250 FAULTY nonadminasowner)
+users_tlc(app_users_tlc_trace_sharedhomeread AppUsersTrace AppUsersTrace.cfg invariant PROPERTY Matches
+          WALK users_walk DATA AppUsersTraceData SEED 1 STEPS 250 FAULTY sharedhomeread)
