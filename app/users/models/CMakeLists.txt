@@ -8,11 +8,14 @@ if(NOT users_java AND "$ENV{JAVA}" STREQUAL "")
 endif()
 
 function(users_tlc name module cfg expect)
-    cmake_parse_arguments(T "" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
+    cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
     set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}
              -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
     if(T_PROPERTY)
         list(APPEND defs -DPROPERTY=${T_PROPERTY})
+    endif()
+    if(T_NODEADLOCK)
+        list(APPEND defs -DNODEADLOCK=ON)
     endif()
     if(T_WALK)
         list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
@@ -36,5 +39,7 @@ foreach(seed 1 2 3)
     users_tlc(app_users_tlc_trace_${seed} AppUsersTrace AppUsersTrace.cfg pass
               WALK users_walk DATA AppUsersTraceData SEED ${seed} STEPS 250)
 endforeach()
-users_tlc(app_users_tlc_trace_faulty AppUsersTrace AppUsersTrace.cfg invariant PROPERTY Matches
+users_tlc(app_users_tlc_trace_faulty AppUsersTrace witnesses/WAppUsersTraceNonAdminAsOwner.cfg invariant PROPERTY NonAdminNeverRunsAsOwner NODEADLOCK
           WALK users_walk DATA AppUsersTraceData SEED 1 STEPS 250 FAULTY nonadminasowner)
+users_tlc(app_users_tlc_trace_sharedhomeread AppUsersTrace witnesses/WAppUsersTraceSharedHomeRead.cfg invariant PROPERTY HomesPrivate0700 NODEADLOCK
+          WALK users_walk DATA AppUsersTraceData SEED 1 STEPS 250 FAULTY sharedhomeread)
