@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include <fstream>
 #include <string>
 #include <vector>
@@ -139,6 +142,22 @@ int main() {
     clock.advance(600);
     CHECK(run_reserve_cli({"status"}, state_dir, clock, out, err) == 0);
     CHECK(out.find("capacity=4 available=4") != std::string::npos);
+
+#if !defined(_WIN32)
+    // 8. StateDirOwnerReserveCaps refuses group/world-accessible (0755) state dir and accepts 0700 owned dir!
+    {
+        const std::string perm_dir = (dir / "perm_state").string();
+        std::filesystem::create_directories(perm_dir, ec);
+        CHECK(::chmod(perm_dir.c_str(), 0755) == 0);
+        StateDirOwnerReserveCaps perm_caps(perm_dir);
+        CHECK(run_reserve_cli({"set", "--slots", "8", "--principal", "operator"},
+                              perm_dir, clock, out, err, &perm_caps) != 0);
+        CHECK(::chmod(perm_dir.c_str(), 0700) == 0);
+        CHECK(run_reserve_cli({"set", "--slots", "8", "--principal", "operator"},
+                              perm_dir, clock, out, err, &perm_caps) == 0);
+        CHECK(out.find("capacity=8") != std::string::npos);
+    }
+#endif
 
     std::filesystem::remove_all(dir, ec);
     if (g_failures != 0) {

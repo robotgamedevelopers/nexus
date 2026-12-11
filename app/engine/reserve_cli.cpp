@@ -5,6 +5,11 @@
 
 #include <cstdlib>
 #include <filesystem>
+#if !defined(_WIN32)
+#include <cerrno>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <limits>
 #include <memory>
 #include <string>
@@ -33,6 +38,32 @@ const char* kReserveUsage =
     "  set     --slots <n> [--principal <name>]\n";
 
 }  // namespace
+
+bool StateDirOwnerReserveCaps::granted(const std::string& principal, const std::string& capability) const {
+    if (principal.empty() || capability != "reserve.set" || state_dir_.empty()) return false;
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::stat(state_dir_.c_str(), &st) != 0) {
+        if (errno != ENOENT) return false;
+        std::error_code ec;
+        std::filesystem::create_directories(state_dir_, ec);
+        if (ec) return false;
+        if (::chmod(state_dir_.c_str(), 0700) != 0) return false;
+        if (::stat(state_dir_.c_str(), &st) != 0) return false;
+    }
+    if (!S_ISDIR(st.st_mode)) return false;
+    if (::geteuid() != st.st_uid) return false;
+    if ((st.st_mode & 0077) != 0) return false;
+    return true;
+#else
+    std::error_code ec;
+    if (!std::filesystem::exists(state_dir_, ec)) {
+        std::filesystem::create_directories(state_dir_, ec);
+        if (ec) return false;
+    }
+    return std::filesystem::is_directory(state_dir_, ec);
+#endif
+}
 
 int run_reserve_cli(const std::vector<std::string>& args, const std::string& state_dir_arg,
                     jobs::Clock& clock, std::string& out_stdout, std::string& out_stderr,
