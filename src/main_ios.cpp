@@ -73,6 +73,7 @@
 #include "pr/ui_records.h"
 
 #include "board.h"
+#include "board_events.h"
 #include "client_lock.h"
 #include "client_lock_platform.h"
 #include "client_home.h"
@@ -328,14 +329,15 @@ void keepNow(App& a) {
     if (a.writer) a.writer->flush();
 }
 
-// The app's own events (PrStudioAppDesc::event): the local clock's timer, the app's lifecycle, the screen lock, and the
-// lock's idle timer.
+// The app's own events (PrStudioAppDesc::event): the local clock's timer, locale/timezone changes for the board, the
+// app's lifecycle, the screen lock, and the lock's idle timer.
 void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
     App& a = appOf(context);
     if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
         if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
         return;
     }
+    if (nexus::handleBoardLocaleOrTimeZoneEvent(*e, a.board.get())) return;
     if (!a.iosLock || !a.window) return;
     PrApp* app = prStudioWindowApp(a.window);
     switch (e->kind) {

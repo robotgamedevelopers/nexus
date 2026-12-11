@@ -109,6 +109,7 @@
 #include "pr/ui.h"
 
 #include "board.h"
+#include "board_events.h"
 #include "paste_read.h"
 #include "client_home.h"
 #include "client_lock.h"
@@ -1096,6 +1097,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     }
     if (e->kind == PrAppEventKind_DisplaysChanged && a.window != nullptr)
         setBudget(a, prStudioWindowApp(a.window));
+    nexus::handleBoardLocaleOrTimeZoneEvent(*e, a.board.get());
     // The client lock: the notices other threads posted (answers, events), Prax's sleep and screen lock, the idle check.
     if (a.lock) {
         if (e->kind == PrAppEventKind_Wake)

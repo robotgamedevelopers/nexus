@@ -65,6 +65,7 @@
 
 #include "android_launch.h"
 #include "board.h"
+#include "board_events.h"
 #include "client_home.h"
 #include "frame_host.h"
 #include "frame_trace.h"
@@ -347,12 +348,13 @@ App& appOf(void* context) {
     return *static_cast<App*>(context);
 }
 
-// The app's own events (PrStudioAppDesc::event): the local clock's timer.
+// The app's own events (PrStudioAppDesc::event): the local clock's timer and locale/timezone changes for the board.
 void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
     App& a = appOf(context);
     if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
         if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
     }
+    nexus::handleBoardLocaleOrTimeZoneEvent(*e, a.board.get());
 }
 
 bool open(void* context, PrStudioWindow* window) {

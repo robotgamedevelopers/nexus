@@ -1005,6 +1005,19 @@ void heldUnderTheCardKeepsThePage() {
     CHECK(h.board->shownPaint() != nullptr && h.board->shownPaint() != before);
 }
 
+// App-thread locale and timezone refresh hooks (src/board.h) accept headless boards (no PrApp) and live refresh calls
+// without corrupting or resetting the shown board.
+void localeAndTimeZoneRefreshHooksDoNotBreakBoard() {
+    Harness h;
+    h.frames(10);
+    CHECK(h.board->settled() && h.board->problem().empty());
+    h.board->refreshLanguages();
+    h.board->refreshTimeZone();
+    h.frames(5);
+    CHECK(h.board->settled() && h.board->problem().empty());
+    CHECK(has(h.text(), "landed 1,234"));
+}
+
 // The page can open only web addresses, and only on the person's click (url_opener.h webLink, board.cpp linkClicked
 // and openWindow): the clicks the page's script makes as it loads open nothing; the person's clicks on links of other
 // schemes open nothing and leave the board where it is; the person's click on a web link still opens the browser.
@@ -1054,6 +1067,7 @@ int main(int argc, char** argv) {
     linksThatLeaveTheBoardOpenInTheBrowser();
     onlyThePersonsClickOnAWebLinkOpens();
     theRepositoryLinkIsHidden();
+    localeAndTimeZoneRefreshHooksDoNotBreakBoard();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;
