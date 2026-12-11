@@ -57,8 +57,9 @@ bool match_glob(const char* pat, const char* txt) noexcept {
 namespace {
 
 bool is_allowed_pq_tls_kex(std::string_view group) noexcept {
+    // Hybrids only: refuse standalone non-hybrid MLKEM1024 / MLKEM768.
     return group == "X25519MLKEM768" || group == "SecP256r1MLKEM768" ||
-           group == "SecP384r1MLKEM1024" || group == "MLKEM1024";
+           group == "SecP384r1MLKEM1024";
 }
 
 bool is_allowed_pq_tls_cipher(std::string_view cipher) noexcept {

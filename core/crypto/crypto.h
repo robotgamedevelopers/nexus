@@ -13,9 +13,8 @@
 namespace nexus::core::crypto {
 
 inline constexpr std::size_t kAesBlockSize = 16, kAes128KeySize = 16, kAes256KeySize = 32;
-inline constexpr std::size_t kCnsa2MinSymmetricKeySize = kAes256KeySize;
-inline constexpr std::size_t kCnsa2MinHashBytes = 48;  // SHA-384 minimum (SHA-512 is 64 bytes).
-inline constexpr bool is_cnsa2_symmetric_key_size(std::size_t key_len) noexcept {
+inline constexpr std::size_t kPqHybridMinSymmetricKeySize = kAes256KeySize;
+inline constexpr bool is_pq_hybrid_symmetric_key_size(std::size_t key_len) noexcept {
     return key_len == kAes256KeySize;
 }
 inline constexpr std::size_t kOcbTagSize = 16, kOcbNonceSize = 12, kOcbMinNonceSize = 1, kOcbMaxNonceSize = 15, kMoshWireNonceSize = 8;
@@ -75,7 +74,7 @@ public: AesOcb() noexcept = default;
     AesOcb(const AesOcb&) = delete; AesOcb& operator=(const AesOcb&) = delete;
     ~AesOcb();
     Status init(const std::uint8_t* key, std::size_t key_len);
-    // CNSA 2.0 / post-quantum initialization: requires a 256-bit (32-byte) key; refuses AES-128.
+    // PQ hybrid initialization: requires a 256-bit (32-byte) key; refuses AES-128.
     Status init_pq(const std::uint8_t* key, std::size_t key_len);
     void clear() noexcept;
 
@@ -130,7 +129,7 @@ public: OcbSession() noexcept = default;
     OcbSession(const OcbSession&) = delete; OcbSession& operator=(const OcbSession&) = delete;
     ~OcbSession();
     Status init(const std::uint8_t* key, std::size_t key_len);
-    // CNSA 2.0 / post-quantum initialization: requires a 256-bit (32-byte) key; refuses AES-128.
+    // PQ hybrid initialization: requires a 256-bit (32-byte) key; refuses AES-128.
     Status init_pq(const std::uint8_t* key, std::size_t key_len);
     void clear() noexcept;
 

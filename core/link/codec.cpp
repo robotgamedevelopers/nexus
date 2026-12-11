@@ -258,7 +258,7 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
 
 Status Aes256OcbCipher::create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out) {
     if (key.size() != kAes256KeyBytes) return Status{Code::invalid, 0, "Aes256OcbCipher: post-quantum policy requires 256-bit (32-byte) key"};
-    nexus::core::crypto::Status s = out.session_.init(key.data(), key.size());
+    nexus::core::crypto::Status s = out.session_.init_pq(key.data(), key.size());
     return s.ok() ? Status{} : Status{Code::invalid, 0, s.what};
 }
 

@@ -2169,6 +2169,15 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     // Preferred PQ host/pubkey list MUST retain ML-DSA algorithms (fleet policy).
     CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa44-ed25519") != std::string_view::npos);
     CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa65-ed25519") != std::string_view::npos);
+    CHECK(std::string_view(kPqSshKex).find("mlkem768x25519-sha256") != std::string_view::npos);
+    CHECK(std::string_view(kPqSshKex).find("sntrup761") == std::string_view::npos);
+    CHECK(std::string_view(kPqSshCiphers).find("aes256-ctr") == std::string_view::npos);
+    {
+        std::string pq_why;
+        CHECK(verify_pq_tls({"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+        CHECK(!verify_pq_tls({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+        CHECK(!verify_pq_tls({"TLSv1.3", "sntrup761x25519", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+    }
 
     MemoryAuditSink audit;
     RecordingProcessRunner runner;

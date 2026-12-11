@@ -354,13 +354,18 @@ void pq_crypto_and_redactor() {
     bad_fwd.forward_agent = true;
     CHECK(!validate_pq_ssh_policy(bad_fwd, why));
 
-    // CNSA 2.0 / PQ policy downgrade & allowlist hardening tests (t-v2-sec-pq-software).
+    // PQ hybrid policy downgrade & allowlist hardening tests (t-v2-sec-pq-software).
     CHECK(validate_pq_tls_policy(tls_pol, why));
     {
-        PqTlsPolicy cnsa_tls = tls_pol;
-        cnsa_tls.allowed_kex = {"X25519MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024"};
-        CHECK(validate_pq_tls_policy(cnsa_tls, why));
-        CHECK(validate_pq_tls_handshake({"TLSv1.3", "SecP384r1MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, cnsa_tls, why));
+        PqTlsPolicy pq_hybrid_tls = tls_pol;
+        pq_hybrid_tls.allowed_kex = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"};
+        CHECK(validate_pq_tls_policy(pq_hybrid_tls, why));
+        CHECK(validate_pq_tls_handshake({"TLSv1.3", "SecP384r1MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_hybrid_tls, why));
+        // Pure non-hybrid MLKEM1024 must be refused (hybrids only).
+        PqTlsPolicy pure_mlkem = pq_hybrid_tls;
+        pure_mlkem.allowed_kex = {"MLKEM1024"};
+        CHECK(!validate_pq_tls_policy(pure_mlkem, why));
+        CHECK(!validate_pq_tls_handshake({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_hybrid_tls, why));
 
         PqTlsPolicy bad_ver = tls_pol;
         bad_ver.required_version = "TLSv1.2";
@@ -385,10 +390,10 @@ void pq_crypto_and_redactor() {
         CHECK(!validate_pq_tls_policy(empty_kex, why));
     }
     {
-        PqSshPolicy cnsa_ssh = ssh_pol;
-        cnsa_ssh.kex_algorithms = "mlkem768x25519-sha256,mlkem1024nistp384-sha384";
-        cnsa_ssh.macs.clear();  // AEAD-only
-        CHECK(validate_pq_ssh_policy(cnsa_ssh, why));
+        PqSshPolicy pq_hybrid_ssh = ssh_pol;
+        pq_hybrid_ssh.kex_algorithms = "mlkem768x25519-sha256,mlkem1024nistp384-sha384";
+        pq_hybrid_ssh.macs.clear();  // AEAD-only
+        CHECK(validate_pq_ssh_policy(pq_hybrid_ssh, why));
 
         PqSshPolicy ecdh_fallback = ssh_pol;
         ecdh_fallback.kex_algorithms = "mlkem768x25519-sha256,ecdh-sha2-nistp256";

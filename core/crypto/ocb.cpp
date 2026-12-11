@@ -100,8 +100,8 @@ void AesOcb::clear() noexcept {
 }
 
 Status AesOcb::init_pq(const std::uint8_t* key, std::size_t key_len) {
-    if (!is_cnsa2_symmetric_key_size(key_len)) {
-        return {Code::invalid, "aes-ocb init_pq: CNSA 2.0 requires a 256-bit (32-byte) key"};
+    if (!is_pq_hybrid_symmetric_key_size(key_len)) {
+        return {Code::invalid, "aes-ocb init_pq: PQ hybrid policy requires a 256-bit (32-byte) key"};
     }
     return init(key, key_len);
 }
@@ -357,10 +357,11 @@ void OcbSession::clear() noexcept {
 }
 
 Status OcbSession::init_pq(const std::uint8_t* key, std::size_t key_len) {
-    if (!is_cnsa2_symmetric_key_size(key_len)) {
-        return {Code::invalid, "ocb session init_pq: CNSA 2.0 requires a 256-bit (32-byte) key"};
-    }
-    return init(key, key_len);
+    AesOcb tmp;
+    if (Status s = tmp.init_pq(key, key_len); !s.ok()) return s;
+    clear();
+    ocb_ = std::move(tmp);
+    return {};
 }
 
 Status OcbSession::init(const std::uint8_t* key, std::size_t key_len) {

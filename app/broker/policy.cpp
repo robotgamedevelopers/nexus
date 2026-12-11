@@ -57,9 +57,10 @@ std::string upper_secret_ai(std::string_view ai) {
 }
 
 bool is_allowed_pq_kex(std::string_view kex) {
-    static constexpr std::array<const char*, 7> kAllowed = {
-        "x25519mlkem768", "mlkem768x25519", "mlkem768", "mlkem1024",
-        "secp256r1mlkem768", "secp384r1mlkem1024", "sntrup761x25519",
+    // ML-KEM hybrids only (consistent with edges PQ hybrid policy; no standalone ML-KEM or sntrup761).
+    static constexpr std::array<const char*, 6> kAllowed = {
+        "x25519mlkem768", "mlkem768x25519", "mlkem768x25519-sha256",
+        "secp256r1mlkem768", "secp384r1mlkem1024", "mlkem1024nistp384-sha384",
     };
     const std::string low = to_lower(kex);
     for (const char* item : kAllowed) if (low == item) return true;
