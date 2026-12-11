@@ -239,6 +239,10 @@ struct [[nodiscard]] RunResult {
     WallPlan plan;
 };
 
+// Executes an already-built, verified WallPlan directly without rebuilding a second plan (security.md M4).
+[[nodiscard]] RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve_fds = {},
+                     bool capture_output = true, WallObserver* observer = nullptr);
+
 [[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
                      bool capture_output = true, WallObserver* observer = nullptr);
 

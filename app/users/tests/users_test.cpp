@@ -570,6 +570,37 @@ int main() {
         CHECK(!gate.granted("emma", "jobs.unwalled"));
         CHECK(!gate.granted("stranger", "bus.send"));
 
+        // security.md M5: SeatCapabilityGate resolves strictly by canonical ai_name, never by
+        // unix_slug/owner_user, and refuses rosters where one seat's ai_name collides with another's unix_slug.
+        wall::SeatRole r_chk = wall::SeatRole::ai;
+        CHECK(!gate.seat_role("glenn", r_chk));
+        CHECK(!gate.granted("glenn", "admin"));
+        CHECK(!gate.granted("glenn", "jobs.unwalled"));
+        CHECK(!gate.configure(rp, {{"glenn", "bus.send"}}).ok);
+        {
+            RosterPlan colliding = rp;
+            colliding.seats[1].ai_name = "glenn"; // collides with admin seat's unix_slug ("glenn")
+            SeatCapabilityGate bad_gate;
+            std::vector<Refusal> refs;
+            const Status st = bad_gate.configure(colliding, {}, &refs);
+            CHECK(!st.ok && st.code == "ambiguous_principal");
+            CHECK(!refs.empty() && refs.front().code == "ambiguous_principal");
+        }
+
+        // security.md M4: run_walled_plan executes the already-verified WallPlan and fails closed
+        // on a refused or incomplete plan instead of rebuilding a fresh plan from a spec.
+        {
+            wall::WallPlan refused_plan;
+            refused_plan.refusals.push_back({"denied_by_policy", "test refusal"});
+            const wall::RunResult rr = wall::run_walled_plan(refused_plan);
+            CHECK(!rr.launched && !rr.plan.ok());
+
+            wall::WallPlan empty_argv_plan;
+            empty_argv_plan.resolved_command = "/usr/bin/true";
+            const wall::RunResult rr2 = wall::run_walled_plan(empty_argv_plan);
+            CHECK(!rr2.launched && !rr2.plan.ok());
+        }
+
         std::string nul_bin("/usr/local/bin/nexus");
         nul_bin.push_back('\0');
         CHECK(!parse_helper_argv({nul_bin, "user-add", "emma"}).ok);

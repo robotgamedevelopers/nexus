@@ -135,12 +135,22 @@ void read_available(int fd, std::string& dst, bool& open_flag) {
 
 RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector, bool capture_output,
                      WallObserver* observer) {
-    RunResult res;
     const HostCapabilities host = probe_host_wall();
-    res.plan = build_plan(spec, host, detector, observer);
+    const WallPlan plan = build_plan(spec, host, detector, observer);
+    return run_walled_plan(plan, spec.preserve_fds, capture_output, observer);
+}
+
+RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve_fds, bool capture_output,
+                          WallObserver* observer) {
+    RunResult res;
+    res.plan = plan;
     if (!res.plan.ok()) return res;
-    if (spec.argv.empty()) {
+    if (res.plan.argv.empty()) {
         res.plan.refusals.push_back({"missing_argv", "argv must not be empty"});
+        return res;
+    }
+    if (res.plan.resolved_command.empty()) {
+        res.plan.refusals.push_back({"missing_command", "resolved_command must not be empty"});
         return res;
     }
 
@@ -208,7 +218,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     }
 
     std::vector<int> keep_fds = res.plan.dial_fds;
-    for (int pfd : spec.preserve_fds) { if (pfd >= 3) keep_fds.push_back(pfd); }
+    for (int pfd : preserve_fds) { if (pfd >= 3) keep_fds.push_back(pfd); }
     keep_fds.push_back(fail_pipe[1]);
     std::sort(keep_fds.begin(), keep_fds.end());
     keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
@@ -260,7 +270,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             const int fl = ::fcntl(dfd, F_GETFD);
             if (fl >= 0) (void)::fcntl(dfd, F_SETFD, fl & ~FD_CLOEXEC);
         }
-        for (int pfd : spec.preserve_fds) {
+        for (int pfd : preserve_fds) {
             if (pfd >= 3) {
                 const int fl = ::fcntl(pfd, F_GETFD);
                 if (fl >= 0) (void)::fcntl(pfd, F_SETFD, fl & ~FD_CLOEXEC);

@@ -453,7 +453,7 @@ public:
         out.argv = plan.argv;
         out.env = plan.env;
         out.audit_events = audit_events;
-        wall::RunResult r = wall::run_walled(spec);
+        wall::RunResult r = wall::run_walled_plan(plan, spec.preserve_fds);
         out.ok = r.launched && r.exit_code == 0;
         out.dropped = !plan.unwalled;
         out.wall_entered = r.launched;
