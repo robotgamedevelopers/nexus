@@ -439,7 +439,7 @@ void palette(void*, NexusStudioWindow* window, const PrAppUserPreferences*, PrKi
 }
 
 // How much of the viewport's foot the on-screen keyboard covers: the viewport is the frame less its safe area
-// (studio_window.h NexusStudioWindowBuildFn), and the keyboard's rect is in the frame's coordinates, empty when it is
+// (studio_host/studio_host.h NexusStudioWindowDesc::build), and the keyboard's rect is in the frame's coordinates, empty when it is
 // hidden.
 void beginFrame(void* context, NexusStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);

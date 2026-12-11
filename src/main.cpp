@@ -975,7 +975,7 @@ void beginFrame(void* context, NexusStudioWindow* window, const PrAppFrame* f) {
 
 // The overlay at launch: creates its window, registers the hotkey, and leaves the overlay hidden.
 // nexus creates the window here rather than through the app's description because a Studio window's open comes with
-// its first frame and a hidden window has no frames (Prax 2908525 studio_window.h nexusStudioWindowCreate, app_window.h
+// its first frame and a hidden window has no frames (studio_host/studio_host.h nexusStudioWindowCreate, Prax 2908525 studio_window.h prStudioWindowCreate, app_window.h
 // prAppWindowSetVisible): waiting on open() for a.window, nothing ever showed the overlay (models/Overlay.tla held,
 // witnesses/WOverlayHeldAfterOpen).
 bool start(void* context, NexusStudioApp* studio) {
