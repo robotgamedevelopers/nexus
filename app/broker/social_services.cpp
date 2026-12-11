@@ -11,7 +11,10 @@ namespace nexus::app::broker {
 namespace {
 
 bool has_ctrl(std::string_view s) {
-    for (const unsigned char c : s) if (c < 0x20u || c == 0x7Fu) return true;
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu) return true;
+    }
     return false;
 }
 
@@ -38,7 +41,8 @@ std::string url_encode(std::string_view s) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     std::string out;
     out.reserve(s.size() * 2);
-    for (const unsigned char uc : s) {
+    for (const char ch : s) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
         if (std::isalnum(uc) || uc == '-' || uc == '_' || uc == '.' || uc == '~') {
             out.push_back(static_cast<char>(uc));
         } else {
@@ -217,7 +221,8 @@ bool valid_imap_mailbox(std::string_view s) {
     if (s.empty() || s.size() > 128 || s.front() == ' ' || s.back() == ' ' || s.find("..") != std::string::npos) {
         return false;
     }
-    for (const unsigned char c : s) {
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (!std::isalnum(c) && c != '.' && c != '_' && c != '-' && c != '/' && c != '+' && c != ':' && c != ' ') {
             return false;
         }
@@ -266,7 +271,10 @@ std::string smtp_dot_stuff_body(std::string_view raw) {
 std::string clean_one_line(std::string_view s) {
     std::string out;
     out.reserve(s.size());
-    for (const unsigned char c : s) out.push_back((c < 0x20u || c == 0x7Fu) ? ' ' : static_cast<char>(c));
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        out.push_back((c < 0x20u || c == 0x7Fu) ? ' ' : static_cast<char>(c));
+    }
     return out;
 }
 

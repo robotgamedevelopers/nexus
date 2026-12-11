@@ -2,8 +2,11 @@
 #include "app/broker/mcp_server.h"
 #include "core/platform/platform.h"
 
+#include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace {
@@ -76,8 +79,15 @@ int main(int argc, char** argv) {
             std::string raw;
             if (!need(raw)) return usage();
             char* end = nullptr;
-            dial_raw = static_cast<nexus::core::platform::native_handle>(std::strtoll(raw.c_str(), &end, 10));
-            if (end == raw.c_str() || *end != '\0') return usage();
+            errno = 0;
+            const long long parsed = std::strtoll(raw.c_str(), &end, 10);
+#if defined(_WIN32)
+            const bool out_of_range = parsed < 0 || parsed > static_cast<long long>(std::numeric_limits<std::intptr_t>::max());
+#else
+            const bool out_of_range = parsed < 0 || parsed > static_cast<long long>(std::numeric_limits<int>::max());
+#endif
+            if (errno != 0 || end == raw.c_str() || *end != '\0' || out_of_range) return usage();
+            dial_raw = static_cast<nexus::core::platform::native_handle>(parsed);
             has_dial = true;
         } else {
             return usage();

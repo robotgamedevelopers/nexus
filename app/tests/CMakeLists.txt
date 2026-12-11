@@ -53,7 +53,7 @@ add_executable(app_broker_test broker_test.cpp)
 target_compile_definitions(app_broker_test PRIVATE ${test_definitions})
 target_link_libraries(app_broker_test PRIVATE nexus_app_broker)
 target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
-target_compile_options(app_broker_test PRIVATE ${test_warnings})
+target_compile_options(app_broker_test PRIVATE ${broker_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
 add_test(NAME app_host_check_only
@@ -75,7 +75,7 @@ add_executable(app_broker_walk broker_walk.cpp)
 target_compile_definitions(app_broker_walk PRIVATE ${test_definitions})
 target_link_libraries(app_broker_walk PRIVATE nexus_app_broker)
 target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
-target_compile_options(app_broker_walk PRIVATE ${test_warnings})
+target_compile_options(app_broker_walk PRIVATE ${broker_warnings})
 
 add_custom_target(app_test_suite
     DEPENDS app_runtime_test app_broker_test app_runtime_walk app_broker_walk
@@ -202,3 +202,7 @@ app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
 app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+app_check_test(app_broker_host_refuse_dial_fd_negative "usage: nexus_broker_host"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-fd --dial-fd -1)
+app_check_test(app_broker_host_refuse_dial_fd_overflow "usage: nexus_broker_host"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-fd --dial-fd 4294967296)

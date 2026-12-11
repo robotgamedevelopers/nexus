@@ -43,7 +43,8 @@ void wipe_str(std::string& s) {
 
 bool valid_ai_token(std::string_view s) {
     if (s.empty() || s.size() > 64 || !std::isalnum(static_cast<unsigned char>(s.front()))) return false;
-    for (const unsigned char c : s) {
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return false;
     }
     return ai_name::windows_alias_reason(s) == nullptr;
@@ -52,7 +53,10 @@ bool valid_ai_token(std::string_view s) {
 std::string upper_secret_ai(std::string_view ai) {
     std::string out;
     out.reserve(ai.size());
-    for (const unsigned char c : ai) out.push_back(std::isalnum(c) ? static_cast<char>(std::toupper(c)) : '_');
+    for (const char ch : ai) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        out.push_back(std::isalnum(c) ? static_cast<char>(std::toupper(c)) : '_');
+    }
     return out;
 }
 
@@ -639,7 +643,8 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
         why = "SEC REFUSED: invalid local path for nexus_ssh copy";
         return false;
     }
-    for (const unsigned char c : raw_path) {
+    for (const char ch : raw_path) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (c < 0x20u || c == 0x7Fu) {
             why = "SEC REFUSED: control character in local path for nexus_ssh copy";
             return false;
@@ -822,7 +827,8 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
         why = "SEC REFUSED: invalid program path for nexus_secrets exec";
         return false;
     }
-    for (const unsigned char c : program) {
+    for (const char ch : program) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (c < 0x20u || c == 0x7Fu) { why = "SEC REFUSED: control character in program path"; return false; }
     }
     if (has_path_component(program, "..")) {
@@ -1059,7 +1065,8 @@ namespace {
 
 bool is_valid_gh_slug(std::string_view s) {
     if (s.empty() || s == "." || s == "..") return false;
-    for (unsigned char c : s) {
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
               c == '.' || c == '_' || c == '-')) {
             return false;

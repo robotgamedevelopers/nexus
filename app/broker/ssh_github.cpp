@@ -43,7 +43,10 @@ namespace {
 bool has_nul(std::string_view s) { return s.find('\0') != std::string_view::npos; }
 
 bool has_ctrl_or_nul(std::string_view s) {
-    for (const unsigned char c : s) if (c < 0x20u || c == 0x7Fu) return true;
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu) return true;
+    }
     return false;
 }
 
@@ -57,7 +60,8 @@ void wipe_secret(std::string& s) {
 
 bool valid_secret_name(std::string_view s) {
     if (s.empty() || s.size() > 128 || !std::isalnum(static_cast<unsigned char>(s.front()))) return false;
-    for (const unsigned char c : s) {
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (!std::isalnum(c) && c != '.' && c != '_' && c != ':' && c != '-') return false;
     }
     return s.find("..") == std::string_view::npos && s.rfind("NEXUS_BROKER_", 0) != 0;
@@ -113,7 +117,10 @@ bool valid_session_brief(std::string_view brief, std::string& why) {
 
 bool valid_ssh_name(std::string_view s) {
     if (s.empty() || s.size() > 128 || !std::isalnum(static_cast<unsigned char>(s.front()))) return false;
-    for (const unsigned char c : s) if (!std::isalnum(c) && c != '.' && c != '_' && c != '-') return false;
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (!std::isalnum(c) && c != '.' && c != '_' && c != '-') return false;
+    }
     return true;
 }
 
