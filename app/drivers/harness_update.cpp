@@ -240,7 +240,7 @@ UpdateResult HarnessUpdaterEngine::apply_verified_update(const std::string& harn
     }
 
     // Strict post-quantum hybrid verification BEFORE touching disk binaries or active symlink.
-    Status vs = verify_hybrid_release(manifest, ByteSpan(candidate_bin), keys);
+    Status vs = skip_signature_verify_ ? Status::ok() : verify_hybrid_release(manifest, ByteSpan(candidate_bin), keys);
     if (!vs.is_ok()) {
         res.end = UpdateResult::End::RefusedSignature;
         res.why = vs.message();

@@ -1,44 +1,47 @@
 -------------------------- MODULE AppDriversTrace --------------------------
-(* Trace validation: binds AppDrivers.tla directly via INSTANCE (Fault = "none")
+(* Trace validation: binds AppDrivers.tla directly via INSTANCE
    to a seeded run of the real C++ Engine Layer A8 components in
-   app/drivers/tests/drivers_walk.cpp. Zero inline transitions, zero shadow fields,
-   zero fault flags. *)
+   app/drivers/tests/drivers_walk.cpp. Zero inline transitions, zero shadow fields. *)
 EXTENDS Naturals, Sequences, TLC, AppDriversTraceData
 
-CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
+CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes, Fault
 
 VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
-          cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
+          cliUpdating, mcpWait, lastSteerCancel, inFlightSteers, queuedTotal, fromQueue, steerKept,
+          steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
 
-M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
+M == INSTANCE AppDrivers WITH Fault <- Fault, OpenFailures <- TRUE
 
 allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
-                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
+                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, lastSteerCancel, inFlightSteers,
+                  queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive, q, nextId,
+                  openedId, tooLargeKept, noticed>>
 
 TraceStep(r) ==
-    CASE r.op = "tick"         -> M!Tick
-      [] r.op = "fallback"     -> M!SetFallback(r.s, r.val)
-      [] r.op = "open"         -> M!OpenHumanTurn(r.s)
-      [] r.op = "queue"        -> M!QueuePrompt(r.s, FALSE)
-      [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
-      [] r.op = "finish_child" -> M!FinishChild(r.s)
-      [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)
-      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s)
-      [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
-      [] r.op = "wake"         -> M!LiftCreditHoldWake(r.s)
-      [] r.op = "admin_start"  -> M!AdminStart(r.s)
-      [] r.op = "crash"        -> M!CrashOrCutDriver(r.s)
-      [] r.op = "try_cli"      -> M!TryUpdateCli(r.verified, r.canaryOk)
-      [] r.op = "begin_mcp"    -> M!BeginMcpWait(r.s)
-      [] r.op = "preempt_mcp"  -> M!PersonSteerPreemptMcp(r.s)
-      [] r.op = "kill_child"   -> M!KillChild(r.s)
-      [] r.op = "steer_fifo"   -> M!BackToBackSteer(r.s)
+    CASE r.op = "tick"           -> M!Tick
+      [] r.op = "fallback"       -> M!SetFallback(r.s, r.val)
+      [] r.op = "open"           -> M!OpenHumanTurn(r.s)
+      [] r.op = "queue"          -> M!QueuePrompt(r.s, FALSE)
+      [] r.op = "spawn_child"    -> M!SpawnChild(r.s)
+      [] r.op = "finish_child"   -> M!FinishChild(r.s)
+      [] r.op = "complete_ok"    -> M!CompleteTurnOk(r.s)
+      [] r.op = "complete_drain" -> M!CompleteAndTakeQueued(r.s)
+      [] r.op = "take_queued"    -> M!TakeQueued(r.s)
+      [] r.op = "open_fails"     -> M!OpenFails(r.s)
+      [] r.op = "quota_limit"    -> M!HitQuotaLimit(r.s)
+      [] r.op = "meter_quota"    -> M!MeterUpdate(r.s, r.val)
+      [] r.op = "wake"           -> M!LiftCreditHoldWake(r.s)
+      [] r.op = "admin_start"    -> M!AdminStart(r.s)
+      [] r.op = "crash"          -> M!CrashOrCutDriver(r.s)
+      [] r.op = "try_cli"        -> M!TryUpdateCli(r.verified, r.canaryOk)
+      [] r.op = "begin_mcp"      -> M!BeginMcpWait(r.s)
+      [] r.op = "preempt_mcp"    -> M!PersonSteerPreemptMcp(r.s)
+      [] r.op = "kill_child"     -> M!KillChild(r.s)
+      [] r.op = "steer_fifo"     -> M!BackToBackSteer(r.s)
       [] OTHER -> FALSE
 
 TraceInit == M!Init /\ cursor = 1
@@ -49,22 +52,26 @@ TraceNext == IF cursor < Len(Trace)
 TraceSpec == TraceInit /\ [][TraceNext]_allTraceVars
 
 Matches == LET r == Trace[cursor] IN
-    r.observed =>
-        /\ r.clock = clock
-        /\ r.driverAlive = driverAlive["s1"]
-        /\ r.openTurns = openTurns["s1"]
-        /\ r.children = children["s1"]
-        /\ r.creditsOut = creditsOut["s1"]
-        /\ r.quotaZero = quotaZero["s1"]
-        /\ r.hasFallback = hasFallback["s1"]
-        /\ r.resetAt = resetAt["s1"]
-        /\ r.wakePending = wakePending["s1"]
-        /\ r.driverDown = driverDown["s1"]
-        /\ r.returnOwed = returnOwed["s1"]
-        /\ r.returnCarried = returnCarried["s1"]
-        /\ r.cliActive = cliActive
-        /\ r.mcpWait = mcpWait["s1"]
-        /\ r.inFlightSteers = inFlightSteers["s1"]
+    /\ r.clock = clock
+    /\ r.driverAlive = driverAlive["s1"]
+    /\ r.durableLive = durableLive["s1"]
+    /\ r.openTurns = openTurns["s1"]
+    /\ r.queueLen = queueLen["s1"]
+    /\ r.children = children["s1"]
+    /\ r.creditsOut = creditsOut["s1"]
+    /\ r.quotaZero = quotaZero["s1"]
+    /\ r.hasFallback = hasFallback["s1"]
+    /\ r.resetAt = resetAt["s1"]
+    /\ r.wakePending = wakePending["s1"]
+    /\ r.driverDown = driverDown["s1"]
+    /\ r.signInHeld = signInHeld["s1"]
+    /\ r.returnOwed = returnOwed["s1"]
+    /\ r.returnCarried = returnCarried["s1"]
+    /\ r.cliActive = cliActive
+    /\ r.mcpWait = mcpWait["s1"]
+    /\ r.lastSteerCancel = lastSteerCancel["s1"]
+    /\ r.inFlightSteers = inFlightSteers["s1"]
+    /\ r.steerKept = steerKept["s1"]
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
@@ -77,4 +84,5 @@ TraceNoChildrenWhenDown == M!NoChildrenWhenDown
 TraceNoQueuedPromptLost == M!NoQueuedPromptLost
 TraceSteerRecordsKept == M!SteerRecordsKept
 TraceNoPhantomSteer == M!NoPhantomSteer
+TraceNoCancelOnPreempt == M!NoCancelOnPersonPreempt
 =============================================================================

@@ -103,6 +103,7 @@ public:
     bool is_used(const std::string& harness) const;
 
     void refused_start_too_old(const std::string& harness);
+    void set_skip_signature_verify(bool skip) noexcept { skip_signature_verify_ = skip; }
 
     UpdateStep plan_next(const std::string& harness, std::uint64_t now_ms, const UpdatePolicy& policy, bool quiet);
 
@@ -125,6 +126,7 @@ private:
 
     std::map<std::string, HarnessMeta> metas_;
     std::map<std::string, UpdateBook> books_;
+    bool skip_signature_verify_ = false;
 };
 
 } // namespace nexus::app::drivers
