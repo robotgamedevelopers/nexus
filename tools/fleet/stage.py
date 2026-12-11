@@ -2,7 +2,8 @@
 import argparse
 import hashlib
 import io
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
@@ -40,6 +41,8 @@ def bind_nexus_helpers(plays):
     # upstream role's hook chaining, ownership checks and installation rules.
     role = plays / "roles/push-guard"
     defaults = role / "defaults/main.yml"
+    if not defaults.is_file():
+        raise ValueError(f"missing pinned defaults file: {defaults}")
     with defaults.open("a") as stream:
         stream.write('\nnexus_guard_binary: "{{ nova_home }}/.nexus/server/current/bin/nexus-config"\n')
     tasks = role / "tasks/main.yml"
@@ -68,53 +71,102 @@ def check_python(python):
         raise ValueError(f"expected standalone {PYTHON_VERSION}, got {reported}")
 
 
+def validate_confined_tree(root):
+    resolved_root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in (*dirnames, *filenames):
+            entry = Path(dirpath) / name
+            if entry.is_symlink():
+                raw_target = Path(os.readlink(entry))
+                if raw_target.is_absolute():
+                    raise ValueError(f"absolute symlink in staged tree: {entry} -> {raw_target}")
+                resolved_target = (entry.parent / raw_target).resolve()
+                if resolved_target != resolved_root and resolved_root not in resolved_target.parents:
+                    raise ValueError(f"escaping symlink in staged tree: {entry} -> {raw_target}")
+
+
 def stage(args):
-    if hashlib.sha256(args.collections.read_bytes()).hexdigest() != COLLECTIONS_SHA:
+    if args.collections.is_symlink() or not args.collections.is_file():
+        raise ValueError("collections wheel must be a regular file")
+    collections_bytes = args.collections.read_bytes()
+    if hashlib.sha256(collections_bytes).hexdigest() != COLLECTIONS_SHA:
         raise ValueError("expected the pinned ansible 14.6.0 wheel")
     check_uv(args.uv)
-    dest_dir = args.stage/"drivers"
+    if args.stage.is_symlink():
+        raise ValueError("stage directory is a symlink")
+    dest_dir = args.stage / "drivers"
+    if dest_dir.is_symlink():
+        raise ValueError("staged drivers directory is a symlink")
+    target = dest_dir / "fleet"
+    if target.is_symlink():
+        raise ValueError("staged fleet directory is a symlink")
     dest_dir.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.stage) as temp:
-        base = Path(temp)/"fleet"
+        base = Path(temp) / "fleet"
         base.mkdir()
-        python_root = base/"python"
+        python_root = base / "python"
         shutil.copytree(args.python_root.resolve(), python_root, symlinks=True)
-        python = python_root/"bin/python3.13"
+        validate_confined_tree(python_root)
+        python = python_root / "bin/python3.13"
         check_python(python)
-        subprocess.run([args.uv,"pip","install","--no-config","--python",python,"--target",python_root/"lib/python3.13/site-packages","--only-binary",":all:","--require-hashes","--no-deps","-r",Path(__file__).with_name("requirements.lock")],check=True)
-        with zipfile.ZipFile(args.collections) as archive:
+        subprocess.run([args.uv, "pip", "install", "--no-config", "--python", python, "--target",
+                        python_root / "lib/python3.13/site-packages", "--only-binary", ":all:",
+                        "--require-hashes", "--no-deps", "-r", Path(__file__).with_name("requirements.lock")], check=True)
+        collections_root = base / "collections"
+        with zipfile.ZipFile(io.BytesIO(collections_bytes)) as archive:
             for member in archive.namelist():
-                if member.startswith(("ansible_collections/ansible/posix/","ansible_collections/ansible/windows/")):
-                    archive.extract(member,base/"collections")
-        raw = subprocess.check_output(["git","-C",args.source,"archive",REV,"LICENSE",PREFIX])
-        with tarfile.open(fileobj=io.BytesIO(raw),mode="r:") as archive:
+                if not member.startswith(("ansible_collections/ansible/posix/", "ansible_collections/ansible/windows/")):
+                    continue
+                rel = PurePosixPath(member)
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise ValueError(f"unsafe collection member path: {member}")
+                archive.extract(member, collections_root)
+        raw = subprocess.check_output(["git", "-C", args.source, "archive", REV, "LICENSE", PREFIX])
+        plays_root = (base / "plays").resolve()
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
             for item in archive.getmembers():
                 if not item.isfile():
                     continue
                 if item.name == "LICENSE":
-                    dest = base/"nova-tools.LICENSE"
+                    dest = base / "nova-tools.LICENSE"
                 else:
-                    rel=Path(item.name).relative_to(PREFIX)
-                    if rel.parts[0] not in {"templates","group_vars","roles","tla"} and not (len(rel.parts)==1 and rel.suffix in {".yml",".tsv",".json"}):
+                    rel = Path(item.name).relative_to(PREFIX)
+                    if rel.is_absolute() or ".." in rel.parts:
+                        raise ValueError(f"unsafe play archive member: {item.name}")
+                    if rel.parts[0] not in {"templates", "group_vars", "roles", "tla"} and not (len(rel.parts) == 1 and rel.suffix in {".yml", ".tsv", ".json"}):
                         continue
-                    dest = base/"plays"/rel
-                dest.parent.mkdir(parents=True,exist_ok=True)
+                    dest = base / "plays" / rel
+                    if plays_root not in dest.resolve().parents:
+                        raise ValueError(f"unsafe play destination: {item.name}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(archive.extractfile(item).read())
                 dest.chmod(item.mode & 0o755)
         bind_nexus_helpers(base / "plays")
         for name in ("nexus-bootstrap.yml", "nexus_bootstrap.py"):
             shutil.copyfile(Path(__file__).with_name(name), base / "plays" / name)
-        for cache in base.rglob("__pycache__"):
-            shutil.rmtree(cache)
-        (base/"ansible.cfg").write_text("[defaults]\nretry_files_enabled=False\n")
-        (base/"inventory.ini").write_text("[bench]\npreview ansible_connection=local\n[runner]\npreview\n[services]\npreview\n[windows]\nwin-preview ansible_connection=local\n")
-        base.rename(dest_dir/"fleet")
+        for cache in list(base.rglob("__pycache__")):
+            if cache.exists():
+                shutil.rmtree(cache)
+        (base / "ansible.cfg").write_text("[defaults]\nretry_files_enabled=False\n")
+        (base / "inventory.ini").write_text("[bench]\npreview ansible_connection=local\n[runner]\npreview\n[services]\npreview\n[windows]\nwin-preview ansible_connection=local\n")
+        if target.exists():
+            old = Path(temp) / "old-fleet"
+            target.rename(old)
+            try:
+                base.rename(target)
+            except BaseException:
+                if not target.exists() and old.exists():
+                    old.rename(target)
+                raise
+        else:
+            base.rename(target)
 
-if __name__=="__main__":
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage",type=Path)
-    p.add_argument("--source",type=Path,required=True)
-    p.add_argument("--python-root",type=Path,required=True)
-    p.add_argument("--collections",type=Path,required=True)
-    p.add_argument("--uv",required=True)
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("stage", type=Path)
+    p.add_argument("--source", type=Path, required=True)
+    p.add_argument("--python-root", type=Path, required=True)
+    p.add_argument("--collections", type=Path, required=True)
+    p.add_argument("--uv", required=True)
     stage(p.parse_args())

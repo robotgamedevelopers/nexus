@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -22,12 +23,24 @@ def install_unit(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise ValueError("service definition is a symlink")
-    if path.exists():
-        if path.read_text() != content:
-            raise ValueError("the installed service definition differs from this release")
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        fd = -1
+    if fd >= 0:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("service definition is not a regular file")
+            existing = os.fdopen(fd, "r", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with existing:
+            if existing.read() != content:
+                raise ValueError("the installed service definition differs from this release")
         return
     # Link publishes a complete file, and cannot replace an existing service.
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w") as unit:
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8") as unit:
         unit.write(content)
         unit.flush()
         os.fsync(unit.fileno())
@@ -62,28 +75,57 @@ def install(transfer, expected):
     if not re.fullmatch("[a-f0-9]{64}", expected):
         raise ValueError("invalid release digest")
     archive = transfer / "release.tar.gz"
-    digest = hashlib.sha256()
-    with archive.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != expected:
-        raise ValueError("release digest mismatch")
+    if archive.is_symlink():
+        raise ValueError("release archive is a symlink")
     if not hasattr(tarfile, "data_filter"):
         raise ValueError("the login needs Python with safe archive extraction")
     tree = transfer / "tree"
-    tree.mkdir(mode=0o700)
-    with tarfile.open(archive, "r:gz") as packed:
-        packed.extractall(tree, filter="data")
+    # Hash and extract from a single open file descriptor to prevent TOCTOU swaps.
+    fd = os.open(archive, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("release archive is not a regular file")
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("release digest mismatch")
+        stream.seek(0)
+        tree.mkdir(mode=0o700)
+        with tarfile.open(fileobj=stream, mode="r:gz") as packed:
+            packed.extractall(tree, filter="data")
     evidence = transfer / "release.evidence"
+    if evidence.is_symlink() or not evidence.is_file():
+        raise ValueError("invalid release evidence")
     source = tree / "bin/nexus-server"
+    if source.is_symlink() or not source.is_file():
+        raise ValueError("invalid release server binary")
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     os.environ["HOME"] = str(home)
     target = run(source, "builds", "hash", tree).stdout.strip()
     if not re.fullmatch("[a-f0-9]{64}", target):
         raise ValueError("invalid release tree")
     state = home / ".nexus/server"
+    if state.is_symlink():
+        raise ValueError("server state directory is a symlink")
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (state / "fleet-enroll.lock").open("a") as lock:
+    lock_path = state / "fleet-enroll.lock"
+    if lock_path.is_symlink():
+        raise ValueError("enrollment lock is a symlink")
+    lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            raise ValueError("enrollment lock is not a regular file")
+        lock = os.fdopen(lock_fd, "a")
+    except BaseException:
+        os.close(lock_fd)
+        raise
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         run(source, "builds", "place", tree, "--evidence", evidence, "--dir", state, timeout=600)
         current = state / "current/bin/nexus-server"
@@ -106,4 +148,6 @@ def install(transfer, expected):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: nexus_bootstrap.py <sha256>")
     install(Path(__file__).resolve().parent, sys.argv[1])
