@@ -858,24 +858,26 @@ void run_functional_rehearsal_for_host(HostKind host) {
     // Step 4b (t-v2-cutover-c5): Re-running execute_cutover on an already-committed host MUST be
     // refused and MUST leave the sole v1 service-unit backup untouched byte-for-byte!
     {
+        auto read_all = [](const std::string& path, std::string& out) -> bool {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return false;
+            out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return true;
+        };
         std::string srv_bak_before, cli_bak_before;
-        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-server.unit",
-                                               1024 * 1024, srv_bak_before).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_before));
         if (host == HostKind::MacOs) {
-            CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-client.plist",
-                                                   1024 * 1024, cli_bak_before).ok());
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_before));
         }
         HandoverEngine rerun_eng;
         const HandoverReport rerun = rerun_eng.execute_cutover(
             fx.opts, [](const std::string&, std::string&) { return true; });
         CHECK(!rerun.status.ok() && rerun.status.code == StatusCode::Refused);
         std::string srv_bak_after, cli_bak_after;
-        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-server.unit",
-                                               1024 * 1024, srv_bak_after).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
         CHECK(srv_bak_after == srv_bak_before);
         if (host == HostKind::MacOs) {
-            CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-client.plist",
-                                                   1024 * 1024, cli_bak_after).ok());
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_after));
             CHECK(cli_bak_after == cli_bak_before);
         }
     }
