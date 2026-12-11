@@ -93,8 +93,15 @@ func runJob(t tool, root, ai, account, name string) error {
 }
 
 // execGrant is the capability that runs a command of the AI's own choosing with secrets (exec with only and command).
-// The admin AI holds it with no grant (adminAI); any other AI only by a line in tool-grants, as "stella secrets.exec".
+// Only the admin AI holds it (adminAI). On v2 no line in tool-grants widens it (v2-secrets-exec-scope, as the broker's
+// policy refuses it, app/broker/policy.cpp): the command runs unwalled as the server login and may name any value in
+// that login's seat, so a grant would hand a non-admin AI every one of them. A narrower need is a named job.
 const execGrant = "secrets.exec"
+
+// errExecAdminOnly is the refusal for exec with a command from any AI but the admin, whatever tool-grants says.
+var errExecAdminOnly = errors.New("SECRETS EXEC REFUSED reason=scope: nexus_secrets exec with a command runs only for " +
+	"the AI marked admin in ais.json (v2-secrets-exec-scope); a tool-grants line does not widen it. Use the brokered " +
+	"tools (nexus_bsky, nexus_mail, nexus_discord, nexus_github, nexus_ssh), or a job the operator installs (secrets.exec.<job>)")
 
 // adminAI is ais.json's admin as the server decides it (accounts::adminFor): "admin": true, not limited, on an account
 // accounts.json holds that is not API-billed. It reads the files of the server's nexus-config/ under root, owned by
@@ -215,8 +222,8 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
 			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
-			if !adminAI(root, ai, account) && !capabilities.Granted(root, ai, execGrant) {
-				return capabilities.Refusal(root, ai, execGrant)
+			if !adminAI(root, ai, account) {
+				return errExecAdminOnly
 			}
 			host, err := machine()
 			if err != nil {

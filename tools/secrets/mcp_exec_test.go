@@ -52,7 +52,7 @@ func (s *execServer) call(t *testing.T, ai, account string, request map[string]a
 
 var freeForm = map[string]any{"action": "exec", "only": []string{"API_KEY"}, "command": []string{"deploy"}}
 
-func TestFreeFormExecRunsOnlyForTheAdminAIOrAnAIGrantedIt(t *testing.T) {
+func TestFreeFormExecRunsOnlyForTheAdminAI(t *testing.T) {
 	s := newExecServer(t)
 
 	// The admin AI holds it with no grant at all, and keeps what exec gave it before.
@@ -63,45 +63,34 @@ func TestFreeFormExecRunsOnlyForTheAdminAIOrAnAIGrantedIt(t *testing.T) {
 
 	// Any other AI is refused before anything runs or is looked up: a name in the store and one not in it read the same.
 	s.runs = nil
-	for _, c := range []struct{ ai, account, why string }{
-		{"stella", "work", "an AI that is not the admin"},
-		{"payg", "metered", "an admin mark on an API-billed account is no admin (accounts::adminFor)"},
-		{"boxed", "work", "an admin mark beside limit true is no admin"},
-		{"rowan", "nobody", "an account accounts.json does not hold"},
-		{"ghost", "work", "an AI ais.json does not hold"},
-	} {
-		said := map[string]bool{}
-		for _, only := range []string{"API_KEY", "NO_SUCH_NAME"} {
-			_, err := s.call(t, c.ai, c.account, map[string]any{"action": "exec", "only": []string{only}, "command": []string{"deploy"}})
-			require.Error(t, err, c.why)
-			said[err.Error()] = true
-			// The refusal names who grants it, the exact line and how to ask (capabilities.Refusal).
-			assert.Contains(t, err.Error(), "requires the secrets.exec capability, which "+c.ai+" does not hold", c.why)
-			assert.Contains(t, err.Error(), `"`+c.ai+` secrets.exec"`, c.why)
-			assert.Contains(t, err.Error(), "nexus_bus_send", c.why)
+	refusedAll := func(grants string) {
+		t.Helper()
+		s.grants(t, grants)
+		for _, c := range []struct{ ai, account, why string }{
+			{"stella", "work", "an AI that is not the admin"},
+			{"payg", "metered", "an admin mark on an API-billed account is no admin (accounts::adminFor)"},
+			{"boxed", "work", "an admin mark beside limit true is no admin"},
+			{"rowan", "nobody", "an account accounts.json does not hold"},
+			{"ghost", "work", "an AI ais.json does not hold"},
+		} {
+			said := map[string]bool{}
+			for _, only := range []string{"API_KEY", "NO_SUCH_NAME"} {
+				_, err := s.call(t, c.ai, c.account, map[string]any{"action": "exec", "only": []string{only}, "command": []string{"deploy"}})
+				require.Error(t, err, c.why)
+				said[err.Error()] = true
+				assert.Contains(t, err.Error(), "v2-secrets-exec-scope", c.why)
+				assert.Contains(t, err.Error(), "a tool-grants line does not widen it", c.why)
+			}
+			assert.Len(t, said, 1, "a name in the store and one not in it are refused alike: %s", c.why)
+			_, err := s.call(t, c.ai, c.account, map[string]any{"action": "exec", "only": []string{"API_KEY"}})
+			assert.Error(t, err, "only alone is the same branch: %s", c.why)
 		}
-		assert.Len(t, said, 1, "a name in the store and one not in it are refused alike: %s", c.why)
-		_, err := s.call(t, c.ai, c.account, map[string]any{"action": "exec", "only": []string{"API_KEY"}})
-		assert.Error(t, err, "only alone is the same branch: %s", c.why)
 	}
+	refusedAll("# none\n")
+	// A secrets.exec line in tool-grants does not widen it on v2 (v2-secrets-exec-scope): the command would run
+	// unwalled as the server login, with any value of that login's seat (audit r1, secrets-tool).
+	refusedAll("stella secrets.exec\npayg secrets.exec\nboxed secrets.exec\nrowan secrets.exec\nghost secrets.exec\n")
 	assert.Empty(t, s.runs, "a refused AI never runs a command")
-
-	// A named job's grant is not this one; a grant to another AI is not this AI's.
-	s.grants(t, "stella secrets.exec.deploy\nrowan2 secrets.exec\n")
-	_, err = s.call(t, "stella", "work", freeForm)
-	assert.Error(t, err)
-	assert.Empty(t, s.runs)
-
-	// The operator grants it in tool-grants, and takes it away there.
-	s.grants(t, "stella secrets.exec\n")
-	text, err = s.call(t, "stella", "work", freeForm)
-	require.NoError(t, err)
-	assert.NotContains(t, text, "sk-sealed-two")
-	require.Len(t, s.runs, 1)
-	s.grants(t, "# none\n")
-	_, err = s.call(t, "stella", "work", freeForm)
-	assert.Error(t, err)
-	assert.Len(t, s.runs, 1)
 }
 
 func TestTheAdminMarkIsReadOnlyFromFilesNoOneElseCanWrite(t *testing.T) {
