@@ -178,8 +178,9 @@ struct Window {
             }
         }
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
-        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         struct Round { Window* w; PrVec2 box; } round{this, contentBox(extent, safe, room)};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Round& r = *static_cast<Round*>(context);

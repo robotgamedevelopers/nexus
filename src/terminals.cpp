@@ -222,7 +222,8 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
         theme.palette = s.palette;
         auto* kit = prKitCreate(ui, &theme);
         struct LaunchFrame { PrKit* kit; PrTerminal* terminal; } frame{kit, done.terminal};
-        PrUiFrameDesc frameDesc{.extent = s.extent, .maxRounds = 4, .display = prAppDisplayDefault()};
+        PrUiFrameDesc frameDesc{.extent = s.extent, .display = prAppDisplayDefault()};
+        praxUiSetMaxRounds(ui, frameDesc, 4);
         frameDesc.display.pixelRatio = s.ratio;
         prUiFrame(ui, &frameDesc, [](void* data, PrUi*, const PrUiRound*) {
             auto& f = *static_cast<LaunchFrame*>(data);

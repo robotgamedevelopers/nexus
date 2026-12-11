@@ -52,6 +52,7 @@
 #include <vector>
 
 #include "pr/app_select.h"
+#include "prax_compat.h"
 #include "pr/app_device.h"
 #include "pr/draw_select.h"
 #include "pr/gpu_select.h"
@@ -269,7 +270,7 @@ void startLock(App& a, PrStudioWindow* window) {
     IosLockSystem system;
     system.request = [&a](std::uint64_t attempt) {
         PrSurface surface{};
-        if (a.window) prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface);
+        if (a.window) praxAppWindowSurface(prStudioWindowAppWindow(a.window), &surface);
         a.authenticator->request(attempt, surface, [inbox = a.lockInbox](LockNotice notice) {
             inbox->mail.post(std::move(notice));
             if (PrApp* app = inbox->app.load()) prAppWake(app);
@@ -278,7 +279,7 @@ void startLock(App& a, PrStudioWindow* window) {
     system.cancel = [&a] { a.authenticator->cancel(); };
     system.cover = [&a](bool on) {
         PrSurface surface{};
-        if (a.window && prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok)
+        if (a.window && praxAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok)
             iosCoverWindow(surface, on);
     };
     a.iosLock = std::make_unique<IosLock>(*a.lock, std::move(system));
@@ -505,7 +506,7 @@ bool laidOut(void* context, PrStudioWindow* window) {
     prUiSetTouchPans(prStudioWindowUi(window), a.view.touchPans());
     if (a.textInput.frameEnds(prUiOutput(prStudioWindowUi(window)).hasTextInput) == KeyboardStart::Present) {
         PrSurface surface{};
-        if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
+        if (praxAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
             releaseFirstResponder(surface);
     }
     return windowWantsFrame(a.view);

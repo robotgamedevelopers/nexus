@@ -1,5 +1,6 @@
 #include <sstream>
 #include "pr/hash.h"
+#include "prax_compat.h"
 #include "view.h"
 
 #include <algorithm>
@@ -1268,7 +1269,7 @@ struct Builder {
         const double age = std::max(0.0, view.time - since);
         const double phase = view.time * 6.283185307179586 / look.transcriptStyle.highlightSeconds;
         const double flash = std::exp(-age / look.transcriptStyle.flashSeconds);
-        if (display.headroom <= 1) {
+        if (praxDisplayHeadroom(display) <= 1) {
             fill.a = std::min(1.0f, opacity * float(1 + look.transcriptStyle.highlightEnergy *
                 (look.ui.highlight_sdr_pulse * std::sin(phase) + look.ui.highlight_sdr_flash * flash)));
             return fill;
@@ -1276,7 +1277,7 @@ struct Builder {
         const double pulse = look.ui.highlight_hdr_floor + look.ui.highlight_hdr_pulse * std::cos(phase);
         const double lift = (pulse + look.ui.highlight_hdr_flash * flash) * look.transcriptStyle.highlightEnergy;
         // Quantize the linear-light gain to bound the number of interned paint records.
-        const double gain = std::round(128 * (1 + lift * std::min(1.0f, (display.headroom - 1) * 4))) / 128;
+        const double gain = std::round(128 * (1 + lift * std::min(1.0f, (praxDisplayHeadroom(display) - 1) * 4))) / 128;
         return linearGain(fill, gain);
     }
 
@@ -1391,7 +1392,7 @@ struct Builder {
         PipPulse pulse = pipPulse();
         pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
         const auto level = uint8_t(std::lround((animate ? pulse.opposite(view.time) : 1.0) * 255));
-        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        const auto peak = uint16_t(std::lround(std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.0f, look.transcriptStyle.scannerPeak) * 64));
         const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
         // Prax paints an outline with its box, so anything inside the card painted after the card (a dialog's title
         // bar, a selector's face) would cover an outline on the card itself. The outline is a box of its own over the
@@ -2886,7 +2887,7 @@ struct Builder {
     void glyphLight(PrLayoutNode leaf, size_t start, const View::GlyphTrail& trail, unsigned color) {
         const auto end = start + prLayoutNodeText(tree, leaf).size;
         const auto& style = look.transcriptStyle;
-        const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, style.glyphPeak);
+        const double peak = std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.f, style.glyphPeak);
         if (peak <= 1 || prUiUserPreferences(ui).reducedMotion) return;
         std::vector<PrLayoutHighlight> highlights;
         for (const auto& range : trail.ranges) {
@@ -2914,7 +2915,7 @@ struct Builder {
     }
 
     void lightNewText(View::GlyphTrail& trail, std::string_view text, size_t start, size_t end) {
-        if (start >= end || prUiDisplay(ui).headroom <= 1 || prUiUserPreferences(ui).reducedMotion ||
+        if (start >= end || praxDisplayHeadroom(prUiDisplay(ui)) <= 1 || prUiUserPreferences(ui).reducedMotion ||
                 look.transcriptStyle.glyphPeak <= 1) return;
         // Bound the work for a large paste or stream packet, keeping grapheme clusters intact.
         const size_t stride = (end - start + 15) / 16;
@@ -4975,7 +4976,7 @@ struct Builder {
                     double gain = 1;
                     if (e.kind == EntryKind::Person && !prUiUserPreferences(ui).reducedMotion) {
                         const auto& style = look.transcriptStyle;
-                        const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, style.personFlashPeak);
+                        const double peak = std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.f, style.personFlashPeak);
                         for (const auto& flash : view.sentFlashes) {
                             if (flash.tab != tab.id || flash.generation != tab.transcriptGeneration ||
                                 items.first[i] < flash.first || flash.text != e.text) continue;
@@ -5518,7 +5519,7 @@ struct Builder {
             }
             glowAround(row, {}, 0, 0, nullptr, 0);
             const auto& settings = look.transcriptStyle;
-            const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
+            const float gain = std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.0f, settings.scannerPeak);
             // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile, or
             // since the restart after the last nudge, which starts it again from the left. From the nudge to the restart
             // the strip is the nudge's: its flash fading to dark, then dark (ScannerNudge). Reduced motion draws neither
@@ -5931,7 +5932,7 @@ struct Builder {
             std::clamp((travelEnd - phase) / (travelEnd - rise - hold), 0.0, 1.0);
         const double wave = !animate ? 1 : look.prompt.caretCurve.empty() ?
             motionStep(look.prompt.caretMotion, ramp) : sampleCurve(look.prompt.caretCurve, phase / look.prompt.caretSeconds, look.prompt.caretMotion);
-        const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.caretPeak);
+        const double peak = std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.f, look.prompt.caretPeak);
         const double gain = std::round(64 * (look.ui.caret_floor + (peak - look.ui.caret_floor) * (0.5 + amplitude * (wave - 0.5)))) / 64;
         return gain;
     }
@@ -5970,7 +5971,7 @@ struct Builder {
         view.energyAnimating |= animate;
         const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
         const auto level = uint8_t(std::lround(light * 255));
-        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        const auto peak = uint16_t(std::lround(std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.0f, look.transcriptStyle.scannerPeak) * 64));
         return {scannerLamp(look, level, peak, 255, look.prompt.caretInk), level};
     }
 
@@ -6757,7 +6758,7 @@ struct Builder {
                     // drew in plain SDR white, dimmer than before it held a span. A quote keeps the muted ink
                     // (promptMarkdown) and a hidden marker none.
                     if (styleHere != kPromptQuote && styleHere != kPromptHidden)
-                        ink(box, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
+                        ink(box, look.prompt.ink, false, std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.f, look.prompt.textPeak));
                     if (quoteText) quoteLinePitch(box);
                     offset += size;
                 });
@@ -6852,7 +6853,7 @@ struct Builder {
         // The faces and the markers in sight follow this round's edit and caret in the same frame (promptRestyleRound).
         if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
         if (value != kPrLayoutNodeNone)
-            ink(value, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
+            ink(value, look.prompt.ink, false, std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.f, look.prompt.textPeak));
         promptMarkdown(edit, selectionFill);
         view.promptQuoteBars.clear();
         promptQuoteBars(box, edit);
@@ -8346,7 +8347,7 @@ struct Builder {
         layer.sizeY = across ? prLayoutLengthPercent(100) : px(std::max(1.0f, size));
         layer.positionX = side == PrRectSide_Right ? prLayoutLengthPercent(100) : prLayoutLengthPercent(0);
         layer.positionY = side == PrRectSide_Bottom ? prLayoutLengthPercent(100) : prLayoutLengthPercent(0);
-        layer.origin = layer.clip = PrLayoutBackgroundBox_BorderBox;
+        praxSetBackgroundBorderBox(layer);
         return layer;
     }
 
@@ -8378,7 +8379,7 @@ struct Builder {
         image.sizeY = px(b.height);
         image.positionX = prLayoutLengthPercent(0);
         image.positionY = prLayoutLengthPercent(0);
-        image.origin = image.clip = PrLayoutBackgroundBox_BorderBox;
+        praxSetBackgroundBorderBox(image);
         image.blendMode = PrDrawBlendMode_Screen;
         layers[count++] = image;
         const auto node = helpBox(parent, [&](PrLayoutBoxStyle& box, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {

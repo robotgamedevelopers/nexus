@@ -1,4 +1,5 @@
 #include "pr/app_select.h"
+#include "prax_compat.h"
 #include "pr/app_device.h"
 #include "pr/gpu_select.h"
 #include "pr/draw_select.h"
@@ -323,7 +324,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (act == OverlayAct::Hide) {
         a.host.secrets.closeVault();
         PrSurface focusSurface{};
-        if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
+        if (praxAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, false, false);
         a.preparingReveal = false;
         if (a.board) a.board->cancelPreparation();
@@ -335,7 +336,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
         prAppWindowSetVisible(window, false);
 #if NEXUS_MACOS || defined(_WIN32)
-        if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
+        if (praxAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
 #else
         (void)hadKeyboard;
@@ -349,7 +350,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
 #endif
     PrSurface surface{};
 #if NEXUS_MACOS || defined(_WIN32)
-    if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
+    if (praxAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
 #endif
 #if defined(__linux__)
     // A Wayland client does not size its own surface. Where the compositor has wlr-layer-shell, Prax makes the overlay a
@@ -357,7 +358,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     // its screen as a fullscreen window (platform.h).
     prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
-    if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
+    if (praxAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
     if (!prAppWindowIsVisible(window)) {
@@ -426,7 +427,7 @@ WindowLock::Hooks lockHooks(App& a, bool overlay) {
     h.frame = [&a] { requestFrame(a); };
     h.surface = [&a] {
         PrSurface surface{};
-        if (a.window == nullptr || prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) != PrStatus_Ok)
+        if (a.window == nullptr || praxAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) != PrStatus_Ok)
             surface = PrSurface{};
         return surface;
     };
@@ -690,13 +691,13 @@ bool open(void* context, PrStudioWindow* window) {
     a.opened = true;
 #ifdef __APPLE__
     PrSurface surface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
+    if (praxAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
         trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
 #elif defined(_WIN32)
     // As on macOS, another program coming to the front hides the overlay, whether or not it had the keyboard yet. The
     // hook only notes it; the next frame hides (beginFrame), outside the message the hook was read in.
     PrSurface otherSurface{};
-    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &otherSurface) == PrStatus_Ok)
+    if (a.overlay && praxAppWindowSurface(prStudioWindowAppWindow(window), &otherSurface) == PrStatus_Ok)
         watchOtherPrograms(otherSurface, [&a] {
             a.otherProgramActive = true;
             requestFrame(a);
@@ -706,7 +707,7 @@ bool open(void* context, PrStudioWindow* window) {
     // The OS's app switcher (Command-Tab; Alt-Tab, Win-Tab; Alt-Tab, Super-Tab) hides the overlay at once, on the switch.
     // Noted here; the next frame asks the rules (beginFrame).
     PrSurface switchSurface{};
-    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
+    if (a.overlay && praxAppWindowSurface(prStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
         watchAppSwitcher(switchSurface, [&a] {
             a.appSwitched = true;
             requestFrame(a);
@@ -716,7 +717,7 @@ bool open(void* context, PrStudioWindow* window) {
     // A launcher the client policy lists (hide_when_apps_open, stock Quicksilver) opening over the overlay hides it as the
     // app switcher does: noted here, carried out by the next frame (beginFrame), the same hide as the hotkey's.
     PrSurface launcherSurface{};
-    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &launcherSurface) == PrStatus_Ok)
+    if (a.overlay && praxAppWindowSurface(prStudioWindowAppWindow(window), &launcherSurface) == PrStatus_Ok)
         watchLaunchers(launcherSurface, [&a] { return a.view.windowApp.surface.hideWhenAppsOpen; }, [&a] {
             a.appSwitched = true;
             requestFrame(a);
@@ -725,7 +726,7 @@ bool open(void* context, PrStudioWindow* window) {
 #if NEXUS_MACOS
     // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
     PrSurface keySurface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(window), &keySurface) == PrStatus_Ok &&
+    if (praxAppWindowSurface(prStudioWindowAppWindow(window), &keySurface) == PrStatus_Ok &&
             keySurface.kind == PrSurfaceKind_NsView)
         a.keyForward = forwardCommandEscape(keySurface.handle, [&a](unsigned held) {
             auto modifiers = PrAppModifierFlags(style::kCommand);
@@ -906,7 +907,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     updateLocalCalendar(a.view.calendar);
 #ifdef __APPLE__
     PrSurface prioritySurface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(window), &prioritySurface) == PrStatus_Ok) {
+    if (praxAppWindowSurface(prStudioWindowAppWindow(window), &prioritySurface) == PrStatus_Ok) {
         updateForegroundPriority(prioritySurface, a.view.windowApp.surface.flags.foreground_priority);
         a.view.headerNotch = displayNotch(prioritySurface);
     }
@@ -961,7 +962,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     }
     if (a.overlay) {
         PrSurface focusSurface{};
-        if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
+        if (praxAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
     }
     // A change of the window's visibility or keyboard asks for a frame, so each one is seen here. An overlay that loses
@@ -1004,7 +1005,7 @@ bool start(void* context, PrStudioApp* studio) {
     prAppWindowSetState(prStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
 #endif
     PrSurface surface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
+    if (praxAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
 #if NEXUS_MACOS
         prepareOverlayPanel(surface);
 #endif

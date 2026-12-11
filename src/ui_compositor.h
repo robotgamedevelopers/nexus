@@ -8,6 +8,7 @@
 #include "pr/draw_list.h"
 #include "pr/layout_compositor.h"
 #include "pr/ui.h"
+#include "prax_compat.h"
 
 namespace nexus {
 
@@ -26,7 +27,7 @@ inline PrUi* createUi(PrLayoutTree* tree, PrLayoutClockFn now = nullptr, void* c
 // one of each change. For a host that reads prUiOutput but shows nothing.
 inline void presentUi(PrUi* ui) {
     PrDrawList* list = prDrawListCreate();
-    prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+    praxLayoutCompositorPlay(prUiCompositor(ui), 0, list);
     prDrawListRelease(list);
 }
 

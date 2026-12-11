@@ -22,6 +22,42 @@
 #include "pr/draw_display.h"
 #endif
 
+#if __has_include("pr/app_display.h")
+#include "pr/app_display.h"
+#define NEXUS_PRAX_HAS_APP_DISPLAY 1
+#else
+#define NEXUS_PRAX_HAS_APP_DISPLAY 0
+#endif
+
+#if __has_include("pr/app_window.h")
+#include "pr/app_window.h"
+#define NEXUS_PRAX_HAS_APP_WINDOW 1
+#else
+#define NEXUS_PRAX_HAS_APP_WINDOW 0
+#endif
+
+#if __has_include("pr/layout_compositor.h")
+#include "pr/geom.h"
+#include "pr/layout_compositor.h"
+#define NEXUS_PRAX_HAS_LAYOUT_COMPOSITOR 1
+#else
+#define NEXUS_PRAX_HAS_LAYOUT_COMPOSITOR 0
+#endif
+
+#if __has_include("pr/layout_style.h")
+#include "pr/layout_style.h"
+#define NEXUS_PRAX_HAS_LAYOUT_STYLE 1
+#else
+#define NEXUS_PRAX_HAS_LAYOUT_STYLE 0
+#endif
+
+#if __has_include("pr/ui.h")
+#include "pr/ui.h"
+#define NEXUS_PRAX_HAS_UI 1
+#else
+#define NEXUS_PRAX_HAS_UI 0
+#endif
+
 namespace nexus {
 
 // True when nexus is built at the main pin (upstream's layout).
@@ -43,6 +79,76 @@ inline constexpr bool kPraxUpstream = NEXUS_PRAX_IS_UPSTREAM != 0;
 // 8dbacfad), so there is nothing to call there.
 inline PrStatus praxPresenterFollowWindow(PrDrawPresenter* presenter, const PrAppWindow* window) {
     return prDrawPresenterSetSurface(presenter, prAppWindowSurface(window));
+}
+#endif
+
+#if NEXUS_PRAX_HAS_APP_WINDOW
+// prAppWindowSurface: the fork returned PrStatus and wrote `out`; upstream returns PrSurface directly
+// (surface.handle == nullptr when the window has no surface).
+inline PrStatus praxAppWindowSurface(const PrAppWindow* window, PrSurface* out) {
+#if NEXUS_PRAX_IS_UPSTREAM
+    const PrSurface surface = prAppWindowSurface(window);
+    if (surface.handle == nullptr) return PrStatus_InvalidState;
+    *out = surface;
+    return PrStatus_Ok;
+#else
+    return prAppWindowSurface(window, out);
+#endif
+}
+#endif
+
+#if NEXUS_PRAX_HAS_APP_DISPLAY
+// PrAppDisplay's headroom moved into PrAppDisplay::color (PrColorDisplay, upstream #151).
+inline float praxDisplayHeadroom(const PrAppDisplay& display) {
+#if NEXUS_PRAX_IS_UPSTREAM
+    return display.color.headroom;
+#else
+    return display.headroom;
+#endif
+}
+
+inline void praxDisplaySetHeadroom(PrAppDisplay& display, float headroom) {
+#if NEXUS_PRAX_IS_UPSTREAM
+    display.color.headroom = display.color.potentialHeadroom = headroom;
+#else
+    display.headroom = display.potentialHeadroom = headroom;
+#endif
+}
+#endif
+
+#if NEXUS_PRAX_HAS_LAYOUT_COMPOSITOR
+// prLayoutCompositorPlay: upstream added a PrAffine2 transform parameter before `list`.
+inline PrColor16 praxLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrDrawList* list) {
+#if NEXUS_PRAX_IS_UPSTREAM
+    return prLayoutCompositorPlay(compositor, embed, prAffine2Identity(), list);
+#else
+    return prLayoutCompositorPlay(compositor, embed, list);
+#endif
+}
+#endif
+
+#if NEXUS_PRAX_HAS_LAYOUT_STYLE
+// PrLayoutBackgroundBox split into PrLayoutVisualBox (origin) and PrLayoutBackgroundClip (clip) upstream (#126).
+inline void praxSetBackgroundBorderBox(PrLayoutBackgroundLayer& layer) {
+#if NEXUS_PRAX_IS_UPSTREAM
+    layer.origin = PrLayoutVisualBox_BorderBox;
+    layer.clip = PrLayoutBackgroundClip_BorderBox;
+#else
+    layer.origin = layer.clip = PrLayoutBackgroundBox_BorderBox;
+#endif
+}
+#endif
+
+#if NEXUS_PRAX_HAS_UI
+// PrUiFrameDesc::maxRounds moved to prUiSetRoundLimit / PrUiDesc::roundLimit upstream (#131).
+inline void praxUiSetMaxRounds(PrUi* ui, PrUiFrameDesc& desc, uint32_t maxRounds) {
+#if NEXUS_PRAX_IS_UPSTREAM
+    (void)desc;
+    prUiSetRoundLimit(ui, maxRounds);
+#else
+    (void)ui;
+    desc.maxRounds = maxRounds;
+#endif
 }
 #endif
 

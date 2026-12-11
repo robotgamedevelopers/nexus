@@ -31,6 +31,7 @@
 #include "pr/ui.h"
 #include "pr/url_quickjs.h"
 
+#include "prax_compat.h"
 #include "build_parts.h"
 #include "style.h"
 #include "url_opener.h"
@@ -1122,7 +1123,7 @@ void PraxBoard::paint() {
     prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Translate(PrVec2{0, -over}),
         prAffine2Scale(PrVec2{1 / ratio, 1 / ratio})));
     prHtmlViewFlush(view_);
-    canvas_ = prColorFromColor16(prLayoutCompositorPlay(compositor_, 0, list));
+    canvas_ = prColorFromColor16(praxLayoutCompositorPlay(compositor_, 0, list));
     prDrawListPopTransform(list);
     prDrawListFreeze(list);
     prDrawListRelease(recorded_);
