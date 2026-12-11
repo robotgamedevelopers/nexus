@@ -178,7 +178,7 @@ void captureWindow(void* context, PrAppCapturedFn captured, void* capturedContex
 void destroyWindowResources(NexusStudioWindow* w, PrStatus reason) {
     if (!w->closed) {
         w->closed = true;
-        if (w->desc.close != nullptr)
+        if (w->opened && w->desc.close != nullptr)
             w->desc.close(w->desc.context, w, reason);
     }
     prDrawPresenterDestroy(w->presenter);
@@ -201,13 +201,9 @@ void destroyWindowResources(NexusStudioWindow* w, PrStatus reason) {
 
 bool onWindowOpen(void* context, PrAppWindow* window, const PrAppFrame*) {
     auto* w = static_cast<NexusStudioWindow*>(context);
-    if (!w->opened) {
-        w->opened = true;
-        if (w->desc.open != nullptr && !w->desc.open(w->desc.context, w)) {
-            destroyWindowResources(w, PrStatus_Cancelled);
-            return false;
-        }
-    }
+    if (w->desc.open != nullptr && !w->desc.open(w->desc.context, w))
+        return false;
+    w->opened = true;
     prAppWindowRequestFrame(window);
     return true;
 }
@@ -215,16 +211,8 @@ bool onWindowOpen(void* context, PrAppWindow* window, const PrAppFrame*) {
 PrAppOutput onWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     auto* w = static_cast<NexusStudioWindow*>(context);
     NexusStudioApp* studio = w->studio;
-    if (w->closed)
+    if (w->closed || !w->opened)
         return PrAppOutput{};
-
-    if (!w->opened) {
-        w->opened = true;
-        if (w->desc.open != nullptr && !w->desc.open(w->desc.context, w)) {
-            destroyWindowResources(w, PrStatus_Cancelled);
-            return PrAppOutput{};
-        }
-    }
 
     const double t0 = prTimeMonotonicMilliseconds();
     const double gapMs = w->lastFrameEndMs > 0.0 ? std::max(0.0, t0 - w->lastFrameEndMs) : 0.0;

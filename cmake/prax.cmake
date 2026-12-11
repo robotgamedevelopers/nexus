@@ -107,7 +107,8 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # prax::studio_app on upstream primitives and needs prax::task_select and prax::text_select.
     if(NOT TARGET prax::studio_app)
         add_library(nexus_prax_moved_studio_app INTERFACE)
-        target_link_libraries(nexus_prax_moved_studio_app INTERFACE prax::task_select prax::text_select)
+        target_link_libraries(nexus_prax_moved_studio_app INTERFACE
+            prax::components_kit prax::ui prax::layout prax::texture prax::task_select prax::text_select)
         add_library(prax::studio_app ALIAS nexus_prax_moved_studio_app)
     endif()
 
