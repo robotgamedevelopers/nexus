@@ -14,6 +14,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -2571,8 +2572,16 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());
                 std::vector<SessionChange> changes;
+                // A new name, applied, says "Renamed to <name>" in the blue bubble, in the same step (Glenn,
+                // 2026-12-11: "Let's do: 'Renamed to <name>' for /name"): the policy's words ("renamed"). The same
+                // name again, a cleared name and a refusal say nothing of it.
+                const bool renamed = !info.name.empty() && info.name != session.info.name;
+                const std::string words = renamed ?
+                    policy::noticeText(application_, bundlePath_(), "renamed", {{"name", info.name}}) : std::string();
                 if (info != session.info) changes.push_back(infoChange(std::move(info)));
-                const bool ok = commit(changes);
+                if (!words.empty()) changes.push_back({answer(words), {}});
+                const bool ok = words.empty() ? commit(changes) :
+                    commitNoticeOrdered(action.session, session, changes, client, action.num, why);
                 if (ok) refresh(action.session);
                 return ok;
             }
@@ -3108,18 +3117,19 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
             changes.push_back(SessionChange{switchNotice(info.account), {}});
         }
         if (modelChoice) {
-            // Away from the model whose limit was hit, the switch is said (Glenn, 2026-12-02: he "saw no notification
-            // that i had switched model"); other model changes still print nothing (Glenn, 2026-11-30).
+            // Away from the model whose limit was hit: the work goes on there, and its first progress says "Switched to
+            // <model>" (Supervisor::settingsInEffect; Glenn, 2026-12-02: he "saw no notification that i had switched
+            // model").
             DriverState driver = session->driver;
             std::erase(driver.exhaustedAccounts, info.account);
             driver.modelLimitPending = false;
-            changes.push_back(SessionChange{entry(EntryKind::Notice, "Switched to " +
-                modelWords(info.model, info.effort)), {}});
             changes.push_back(SessionChange{nullptr, {}, std::move(driver)});
         }
     }
-    // A typed /model or /effort that takes prints nothing in the transcript, a change or a no-op (Glenn, 2026-11-30: "I
-    // don't want the model change stuff printing"); it goes in the server's log below. A refusal still answers, above.
+    // A /model or /effort that takes writes nothing at the pick, a change or a no-op: the switch is said once it is in
+    // effect, at the first progress of a turn that runs on it, as "Switched to <model>" or "Effort is now <effort>"
+    // (Supervisor::settingsInEffect; Glenn, 2026-12-11: "When we actually switch to a new model, can you show in blue
+    // with white bold text in a bubble", and "And for effort level, the same"). A refusal still answers, above.
     if ((!changes.empty() || !client.empty()) &&
             !commitNoticeOrdered(action.session, *session, changes, client, action.num, why)) {
         return false;
@@ -5513,6 +5523,44 @@ void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo&
         info.limitModel = std::move(model);
 }
 
+std::string Hub::settingNotice(SessionId id, bool effort, const std::string& value) {
+    const auto* session = store_.find(id);
+    if (session == nullptr) return {};
+    // What the catalog says of the model (docs/accounts.md, the catalog): its full name ("opus" resolves to
+    // "claude-opus-5-5"), its label, the harness's default model (the first in its order) and default efforts.
+    std::map<std::string, std::string> fields{{"value", value}};
+    const std::string catalog = responder_ ? responder_->catalog(session->info) : std::string();
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!catalog.empty() && prJsonParse(doc.get(), {catalog.data(), catalog.size()}, nullptr) &&
+            prJsonKind(doc.get(), 0) == PrJsonKind_Object) {
+        const auto text = [&](PrJsonValueIndex at) {
+            if (at == kPrJsonMissing || prJsonKind(doc.get(), at) != PrJsonKind_String) return std::string();
+            const auto v = prJsonString(doc.get(), at);
+            return std::string(v.data, v.size);
+        };
+        const auto member = [&](const char* section, const std::string& key) {
+            const auto obj = prJsonMember(doc.get(), 0, {section, std::strlen(section)});
+            if (obj == kPrJsonMissing || prJsonKind(doc.get(), obj) != PrJsonKind_Object || key.empty()) return std::string();
+            return text(prJsonMember(doc.get(), obj, {key.data(), key.size()}));
+        };
+        std::string model = effort ? session->info.model : value;
+        const auto order = prJsonMember(doc.get(), 0, {"order", 5});
+        if (order != kPrJsonMissing && prJsonKind(doc.get(), order) == PrJsonKind_Array) {
+            for (std::uint32_t i = 0; i < prJsonCount(doc.get(), order); ++i) {
+                const auto m = text(prJsonElement(doc.get(), order, i));
+                if (m.empty() || m == "default") continue;
+                fields["default_model"] = m;
+                if (model.empty() || model == "default") model = m;
+                break;
+            }
+        }
+        fields["resolved"] = member("resolved", model);
+        fields["label"] = member("labels", model);
+        fields["default_effort"] = member("default_efforts", model);
+    }
+    return policy::noticeText(application_, bundlePath_(), effort ? "effort_switched" : "model_switched", fields);
+}
+
 std::string Hub::switchModelAfterLimit(SessionId id) {
     const auto* session = store_.find(id);
     if (!session || !session->driver.modelLimitPending || session->info.harness != "claude") return {};
@@ -5526,6 +5574,10 @@ std::string Hub::switchModelAfterLimit(SessionId id) {
     info.model = offer.limitModel;
     std::erase(driver.exhaustedAccounts, info.account);
     driver.modelLimitPending = false;
+    // Its notice says the new model, so the turn that goes on there says no switch again (Supervisor::settingsInEffect).
+    driver.shownKnown = true;
+    driver.shownModel = info.model;
+    driver.shownEffort = info.effort;
     const std::string words = "Switched to " + modelWords(info.model, info.effort) + ": out of " + was + " credits";
     std::string name = info.aiName;
     if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
@@ -5564,9 +5616,9 @@ bool Hub::resolveLimit(const Action& action, std::string* why, const std::string
         info.account = target;
         changes.push_back(SessionChange{switchNotice(target), {}});
     } else {
+        // Said once the work goes on there (Supervisor::settingsInEffect), as "Switched to <model>".
         info.model = target;
         std::erase(driver.exhaustedAccounts, info.account);
-        changes.push_back(SessionChange{entry(EntryKind::Notice, "Switched to model " + target), {}});
     }
     driver.modelLimitPending = false;
     changes.push_back(infoChange(info));

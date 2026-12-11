@@ -228,8 +228,11 @@ struct Command {
 // belongs to (0 for none).
 // Compacted: the harness compacted the AI's context (driver::Compaction, its end with ok), a Notice entry the server
 // marks as a compaction (sync::SessionEntry::compaction), which the window draws as the light blue bubble.
+// ModelShown, EffortShown: a turn written under another model or effort than the transcript last said has run on it
+// (settingsInEffect); `text` is the model or effort as the session holds it, worded by the server policy
+// (Hub::settingNotice: "Switched to <model>", "Effort is now <effort>") into a Notice the window draws as the blue bubble.
 struct Effect {
-    enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice, Compacted };
+    enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice, Compacted, ModelShown, EffortShown };
     What what = What::Notice;
     std::string text;
     std::uint64_t turn = 0;
@@ -812,6 +815,11 @@ private:
     void clearSteering();
     void clearContinuation();
     void markTurnAnswered(bool force = false);
+    // The open turn has progressed (text, a tool line, child agents, progress or an ok end, with no error): the model and
+    // effort it was written under are in effect. Where one differs from what the transcript last said (state_.shownModel,
+    // shownEffort, once known), a ModelShown or EffortShown effect says it, ahead of what the turn shows; either way the
+    // durable state holds them from now on. Once a turn. A turn that fails before any progress says nothing.
+    void settingsInEffect();
     void liftCreditsHold();
     bool tryLimitWake() const;
     void markWorking();
@@ -920,6 +928,12 @@ private:
     bool driverLimited_ = false;        // whether it was started limited
     std::vector<std::string> driverReads_;      // and, limited, the old homes it was told it may read
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
+    // The model and effort the open turn was written under (writeNext), and whether its first progress has yet to say
+    // them (settingsInEffect). In memory only: a swap or restart in a turn leaves the saying to the next turn, which
+    // compares with the durable state_.shownModel and shownEffort.
+    std::string turnModel_;
+    std::string turnEffort_;
+    bool turnSettingsPending_ = false;
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)
     // The usage windows the alive driver read out on its turns (driver::Quota: minutes and model to percent used). A
     // usage-limit error while Fable alone is used up (its weekly window at 100, the account's weekly window read and

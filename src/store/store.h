@@ -116,6 +116,10 @@ struct Driver {
     std::uint64_t ended_work_turn = 0;
     std::uint8_t ended_work_repeat = 0;
     std::vector<std::string> ended_work_later{};  // newer evidence about lines of the notice in flight
+    // The model and effort the transcript last said the session runs on (tag 0xAF; sync::DriverState::shownKnown).
+    bool shown_known = false;
+    std::string shown_model{};
+    std::string shown_effort{};
     bool operator==(const Driver&) const = default;
 };
 

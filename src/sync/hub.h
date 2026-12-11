@@ -98,6 +98,14 @@ struct DriverState {
     // supersedes the matching line, marked as an update, when the notice is sent again, and becomes the next notice
     // once the one in flight is confirmed (sync::supersedeEndedWork; models/EndedWork.tla Verify).
     std::vector<std::string> endedWorkLater{};
+    // The model and effort the session's transcript last said it runs on (docs/policy.md "Setting bubbles"): set by the
+    // first progress of a turn written under them (Supervisor::settingsInEffect), which shows "Switched to <model>"
+    // or "Effort is now <effort>" when one differs from these, and by an automatic switch whose own notice says it
+    // (Hub::switchModelAfterLimit). shownKnown false (a new session, a store from before them): the next turn's
+    // settings are taken silently. Durable (store tag 0xAF), so a restart between the pick and the turn still says it.
+    bool shownKnown = false;
+    std::string shownModel{};
+    std::string shownEffort{};
     bool operator==(const DriverState&) const = default;
 };
 
@@ -970,6 +978,11 @@ public:
     // words, empty when nothing was switched (the policy said no, no model is offered, or the commit failed: the
     // choice stays offered).
     std::string switchModelAfterLimit(SessionId id);
+    // The words of a setting now in effect (docs/policy.md "Setting bubbles"): the server policy's "model_switched" or
+    // "effort_switched" notice for `value`, the model or effort as the session holds it (empty: the harness's default),
+    // named as the catalog of the session's harness names it ("Opus 5.5"). Empty when the session is gone or the policy
+    // stays silent. Server::Drivers words a Supervisor's ModelShown and EffortShown effects with it.
+    std::string settingNotice(SessionId id, bool effort, const std::string& value);
     bool reportAnswered(SessionId id, const std::string& account);
     // The reset times that have arrived: the bubbles shown from an answer they belonged to go (Glenn, 2026-12-01: "the
     // exception being I think if the account reset time has arrived!"). The server calls it each pass; the time is the

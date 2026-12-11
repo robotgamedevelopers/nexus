@@ -241,6 +241,7 @@ enum class Part : unsigned char {
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
     CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, light blue with a lighter blue outline (the switch bubble's colours)
+    InfoBubble,         // an informational notice (transcript_style.info_notices): the same place, shape and colours, its text bold
 };
 
 // The window's own scroll containers (the transcript, the help sheet) show no scrollbars, as before Prax
@@ -443,6 +444,7 @@ struct BoxRecipe {
             case Part::CreditsBubble:
             case Part::SwitchBubble:
             case Part::CompactionBubble:
+            case Part::InfoBubble:
                 box.display = PrLayoutDisplay_Block;
                 box.maxWidth = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 padding(box, look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k,
@@ -585,23 +587,17 @@ struct DecorationRecipe {
                 d.outlineOffset = -d.outlineWidth;
                 break;
             }
-            case Part::SwitchBubble: {
-                // The account-switch bubble: the same shape in light blue, outlined in a lighter blue (credits_bubble.h).
-                d.background = prColor16FromColor(rgb(look.colors.switch_fill));
+            case Part::SwitchBubble:
+            case Part::CompactionBubble:
+            case Part::InfoBubble: {
+                // Every informational notice, one style (Glenn, 2026-12-11: "All these notices, blue background. White
+                // bold text, OK?"): the account switch, a compaction, a setting in effect, /usage, /info, ...: the
+                // notice bubble's shape in light blue, outlined in a lighter blue inside its own rounded edge
+                // (ui_colors info_fill, info_outline; credits_bubble.h).
+                d.background = prColor16FromColor(rgb(look.colors.info_fill));
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
-                d.outlineColor = prColor16FromColor(rgb(look.colors.switch_outline));
-                d.outlineWidth = prLayoutUnitFromPx(look.ui.credits_outline_width * k);
-                d.outlineOffset = -d.outlineWidth;
-                break;
-            }
-            case Part::CompactionBubble: {
-                // The compaction bubble: the same shape in light blue, outlined in a lighter blue, both the policy's
-                // (transcript_style.compaction; docs/compaction.md).
-                d.background = prColor16FromColor(rgb(look.transcriptStyle.compaction.fill));
-                radius(d, look.transcriptStyle.radius * k);
-                d.outlineStyle = PrDrawBorderStyle_Solid;
-                d.outlineColor = prColor16FromColor(rgb(look.transcriptStyle.compaction.outline));
+                d.outlineColor = prColor16FromColor(rgb(look.colors.info_outline));
                 d.outlineWidth = prLayoutUnitFromPx(look.ui.credits_outline_width * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
@@ -3119,6 +3115,9 @@ struct Builder {
     }
 
     // This round, the AI's text still growing goes on the block of the last item, which draws it (declareItem).
+    // message() draws an informational notice's block in the blue bubble (declareItem): white ink, no bubble of its
+    // own over the usage card, the card's rows bold.
+    bool infoBlock_ = false;
     bool growingJoins = false;
 
     void spacer(PrLayoutNode column, PrUiKey key, float height) {
@@ -4735,7 +4734,7 @@ struct Builder {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
         const bool usage = cost || (speaker == EntryKind::AI && answersUsage(model.tab(model.active()), entryIndex)) ||
             (speaker == EntryKind::Notice && (source.starts_with("**Usage**\n") || source.starts_with("**Subscription usage**")));
-        if (usage) {
+        if (usage && !infoBlock_) {
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
             auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
             const float y = look.ui.bubble_padding_y * k(), x = look.ui.bubble_padding_x * k();
@@ -4749,7 +4748,7 @@ struct Builder {
         const auto tone = speaker == EntryKind::Person ? kPersonTone : speaker == EntryKind::Notice ? kNoticeTone : kChatTone;
         std::optional<unsigned> sourceInk;
         if (speaker == EntryKind::Notice) {
-            sourceInk = style.noticeInk;
+            sourceInk = infoBlock_ ? look.colors.info_ink : style.noticeInk;
         } else if (speaker == EntryKind::Bus) {
             sourceInk = style.busInk;
         } else if (speaker == EntryKind::Person) {
@@ -4858,9 +4857,12 @@ struct Builder {
                     .gap = look.transcriptStyle.captionPaddingX * k()});
                 const auto names = prKitBox(kit, grid, {}, {.align = PrKitAlign_Start});
                 const auto balances = prKitBox(kit, grid, {}, {.align = PrKitAlign_End});
+                // In the blue bubble its rows are bold (Glenn, 2026-12-11: "do the 'Usage %d used' in blue with white
+                // text bold"); their words and layout are the locked card's.
+                const auto row = infoBlock_ ? textStyle(PrKitTextRole_Strong, tone) : body;
                 for (const auto& [name, balance] : rows) {
-                    plainLabel(label(names, name, body));
-                    plainLabel(label(balances, balance, body));
+                    plainLabel(label(names, name, row));
+                    plainLabel(label(balances, balance, row));
                 }
                 for (const auto footer : footers)
                     select(plainLabel(label(parent, footer, body)));
@@ -5278,9 +5280,11 @@ struct Builder {
                 // A person's bubble is made once its images stand in the entry above it (sentPictures), and only when
                 // text is left for it.
                 const bool compaction = e.kind == EntryKind::Notice && e.compaction;
+                const bool info = e.kind == EntryKind::Notice && !compaction && switched.empty() &&
+                    !e.accountEmailEnd && !e.detailStart && look.transcriptStyle.infoNotice(e.text);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
                     e.kind == EntryKind::Person ? kPrLayoutNodeNone :
-                    element(entry, compaction ? Part::CompactionBubble :
+                    element(entry, compaction ? Part::CompactionBubble : info ? Part::InfoBubble :
                         switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
                 if (compaction) {
                     // A compaction: one line, bold white in the light blue bubble (Glenn, 2026-12-01: "Can we have compacting
@@ -5295,11 +5299,21 @@ struct Builder {
                     const bool again = !merging && i + 1 == items.first.size() && compactionAtFoot(tab);
                     ink(label(bubble, merging ? (closedAll ? words.closedAll : words.merging) : again ? words.running : words.done,
                               textStyle(PrKitTextRole_Strong, kChatTone)),
-                        look.transcriptStyle.compaction.ink);
+                        look.colors.info_ink);
                 } else if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
                     // 2026-11-30: "light blue, bold white text", "Switched to <account email>").
-                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), look.colors.switch_ink);
+                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), look.colors.info_ink);
+                } else if (info && e.text.find('\n') == std::string::npos && !e.text.starts_with("**")) {
+                    // An informational notice of one line ("Switched to Opus 5.5", "Effort is now high", "Renamed to
+                    // inky", ...): bold white in the blue bubble, as written (Glenn, 2026-12-11).
+                    ink(label(bubble, e.text, textStyle(PrKitTextRole_Strong, kChatTone)), look.colors.info_ink);
+                } else if (info) {
+                    // A block (/usage's card, /info, a bare /name's answer): in the blue bubble in white; the usage
+                    // card's rows bold, a block's own Markdown weights kept elsewhere (message, infoBlock_).
+                    infoBlock_ = true;
+                    message(bubble, e.text, EntryKind::Notice);
+                    infoBlock_ = false;
                 } else if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
                 } else if (e.kind == EntryKind::Notice && e.detailStart) {
@@ -5700,7 +5714,7 @@ struct Builder {
                 afterTranscript = true;
                 const auto bubble = element(element(column, Part::ReplyRow), Part::CompactionBubble);
                 ink(label(bubble, look.transcriptStyle.compaction.running, textStyle(PrKitTextRole_Strong, kChatTone)),
-                    look.transcriptStyle.compaction.ink);
+                    look.colors.info_ink);
             }
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
@@ -10079,6 +10093,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         look.flags = surface.flags;
         if (look.transcriptStyle.showNotices != askedTranscript.showNotices ||
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
+            look.transcriptStyle.infoNotices != askedTranscript.infoNotices ||
             look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
             look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
             look.transcriptStyle.hideModeFoldsPeerTalk != askedTranscript.hideModeFoldsPeerTalk ||

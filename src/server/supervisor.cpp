@@ -167,6 +167,8 @@ EntryKind entryKind(Effect::What what) {
         case Effect::What::Stopped:
         case Effect::What::Cut:
         case Effect::What::Compacted:
+        case Effect::What::ModelShown:
+        case Effect::What::EffortShown:
         case Effect::What::Notice: return EntryKind::Notice;
     }
     return EntryKind::Notice;
@@ -521,6 +523,10 @@ void Supervisor::acceptModelChoice(const sync::DriverState& durable) {
     if (state_.modelLimitPending && !durable.modelLimitPending) {
         state_.modelLimitPending = false;
         state_.exhaustedAccounts = durable.exhaustedAccounts;
+        // An automatic switch said the model with its own notice (Hub::switchModelAfterLimit): not said again.
+        state_.shownKnown = durable.shownKnown;
+        state_.shownModel = durable.shownModel;
+        state_.shownEffort = durable.shownEffort;
     }
 }
 
@@ -557,6 +563,7 @@ Output Supervisor::progressed(std::uint64_t turn, Millis now) {
     lastNow_ = now;
     // As text or a tool line from the open turn is (Supervisor::message).
     if (turn != 0 && turn == state_.openTurn && !turnErrored_) {
+        settingsInEffect();
         markTurnAnswered();
     }
     return finish();
@@ -748,6 +755,21 @@ sync::Activity Supervisor::shownActivity() const {
     const bool broken = config_.command.empty() || !config_.here || !config_.present || crashed_ || down_ ||
         noCredential_ || state_.modelLimitPending || (turnErrored_ && !limitErrored_);
     return a == sync::Activity::Down && !broken ? sync::Activity::Idle : a;
+}
+
+void Supervisor::settingsInEffect() {
+    if (!turnSettingsPending_ || state_.openTurn == 0) return;
+    turnSettingsPending_ = false;
+    const bool model = state_.shownKnown && turnModel_ != state_.shownModel;
+    const bool effort = state_.shownKnown && turnEffort_ != state_.shownEffort;
+    // Model first, then effort: a /model that also changed the effort (or put it back to the default) says both.
+    if (model) effect(Effect::What::ModelShown, turnModel_, state_.openTurn);
+    if (effort) effect(Effect::What::EffortShown, turnEffort_, state_.openTurn);
+    if (state_.shownKnown && !model && !effort) return;
+    state_.shownKnown = true;
+    state_.shownModel = turnModel_;
+    state_.shownEffort = turnEffort_;
+    out_.durable = true;
 }
 
 void Supervisor::markTurnAnswered(bool force) {
@@ -1446,6 +1468,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         childModels_ = agents->models;
         childEfforts_ = agents->efforts;
         if (open != 0 && agents->count > 0 && !turnErrored_) {
+            settingsInEffect();
             markTurnAnswered();
         }
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
@@ -1513,6 +1536,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // (AGENTS.md "The server writes nothing of its own into a conversation"; Glenn, 2026-12-07, of "This reply
         // arrived while your latest message was still awaiting confirmation.": "I don't want to see this").
         if (hasNonSpace && !turnErrored_) {
+            settingsInEffect();     // ahead of the text: its entry is made later (flush)
             markTurnAnswered();
         }
         gathered_ += t->delta;
@@ -1529,6 +1553,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         flush();
     } else if (const Tool* tool = std::get_if<Tool>(&message)) {
         if (!turnErrored_) {
+            flush();
+            settingsInEffect();     // after the text before it, ahead of the tool line
             markTurnAnswered();
         }
         flush();
@@ -1537,6 +1563,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         effect(Effect::What::Tool, std::move(line), open);
     } else if (const Done* done = std::get_if<Done>(&message)) {
         flush();
+        if (done->outcome == Outcome::Ok && !turnErrored_) settingsInEffect();
         if (done->outcome == Outcome::Stopped) {
             effect(Effect::What::Stopped, "Stopped.", open);
         }
@@ -2343,6 +2370,11 @@ void Supervisor::writeNext() {
         driverModel_ = config_.model;
         driverEffort_ = config_.effort;
     }
+    // What this turn runs on, said at its first progress (settingsInEffect), never at the write: a turn that fails
+    // before any progress shows no switch.
+    turnModel_ = config_.model;
+    turnEffort_ = config_.effort;
+    turnSettingsPending_ = true;
     // prompt() refused any prompt that does not encode, and a turn number's digits cannot push a prompt within the
     // hub's text limit past the line limit, so this line is always whole.
     // After dropping a harness session, the first send carries the summary before the prompt.

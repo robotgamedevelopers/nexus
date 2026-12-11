@@ -479,7 +479,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" && key != "heading_gap_lines" && key != "lead_gap_lines" &&
-                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
+                key != "info_notices" && key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
                 key != "person_bold" && key != "person_headings" && key != "person_flash_peak" && key != "person_flash_seconds" &&
@@ -515,6 +515,21 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             const auto text = stringAt(d, prJsonElement(d, hidden, i));
             if (text.empty() || text.size() > 256) return invalid();
             style.hiddenNoticeFragments.emplace_back(text);
+        }
+    }
+    // info_notices: the notices drawn as the blue bubble with white bold text, by how they start (window.star
+    // _transcript_style; Glenn, 2026-12-11: "All these notices, blue background. White bold text, OK?").
+    const auto info = prJsonMember(d, obj, {"info_notices", 12});
+    if (info != kPrJsonMissing) {
+        const auto invalid = [&] {
+            why = "info_notices must be an array of at most 32 nonempty strings, each at most 256 bytes";
+            return false;
+        };
+        if (prJsonKind(d, info) != PrJsonKind_Array || prJsonCount(d, info) > 32) return invalid();
+        for (unsigned i = 0; i < prJsonCount(d, info); ++i) {
+            const auto text = stringAt(d, prJsonElement(d, info, i));
+            if (text.empty() || text.size() > 256) return invalid();
+            style.infoNotices.emplace_back(text);
         }
     }
     const auto prefixes = prJsonMember(d, obj, {"hidden_tool_prefixes", 20});
@@ -587,8 +602,10 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             }
         }
     }
-    // compaction: {"fill", "outline", "ink": "oklch(L C H)" or "#rrggbb"; "running", "done", "merging", "closed_all": the bubble's words}
-    // (docs/compaction.md). A field left out keeps its default.
+    // compaction: {"running", "done", "merging", "closed_all": the bubble's words} (docs/compaction.md). A field left out
+    // keeps its default. Its colours are every informational notice's (ui_colors info_fill, info_outline, info_ink;
+    // Glenn, 2026-12-11): "fill", "outline" and "ink" here are read and no longer used, so a profile that still names
+    // them is not refused for it.
     const auto compaction = prJsonMember(d, obj, {"compaction", 10});
     if (compaction != kPrJsonMissing) {
         const auto invalid = [&] {
@@ -605,9 +622,6 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             if (key == "fill" || key == "outline" || key == "ink") {
                 PrColor color{};
                 if (!readHelpColor(text, color)) return invalid();
-                const auto byte = [](float v) { return unsigned(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
-                (key == "fill" ? style.compaction.fill : key == "outline" ? style.compaction.outline : style.compaction.ink) =
-                    byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b);
             } else if (key == "running" || key == "done" || key == "merging" || key == "closed_all") {
                 if (text.empty() || text.size() > 64 || text.find('\n') != text.npos) return invalid();
                 (key == "running" ? style.compaction.running : key == "done" ? style.compaction.done
@@ -924,10 +938,14 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             }
     }
     {
+        // switch_fill, switch_outline and switch_ink (the account switch's own, before every informational notice
+        // shared info_fill, info_outline and info_ink: Glenn, 2026-12-11) are read and no longer used, so a person's
+        // layer that still names them is not refused for it.
         const std::set<std::string_view> allowed = {
 #define NEXUS_UI_COLORS(key, value) #key,
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_COLORS
+            "switch_fill", "switch_outline", "switch_ink",
         };
         for (auto i = prJsonFirst(doc, colors); i != kPrJsonMissing; i = prJsonAfter(doc, colors, i))
             if (!allowed.contains(stringAt(doc, i))) {

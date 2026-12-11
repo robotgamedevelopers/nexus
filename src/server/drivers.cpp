@@ -1887,7 +1887,15 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             p->broken = s.process->broken;
             p->brokenTold = s.process->brokenTold;
         }
-        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
+        // The settings the transcript last said (DriverState::shownKnown) ride in the store, not the swap record: taken
+        // from the store's state, which holds every step the old image committed.
+        Supervisor::Snapshot snapshot = s.sup;
+        if (const sync::StoredSession* stored = store_.find(s.id)) {
+            snapshot.state.shownKnown = stored->driver.shownKnown;
+            snapshot.state.shownModel = stored->driver.shownModel;
+            snapshot.state.shownEffort = stored->driver.shownEffort;
+        }
+        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), std::move(snapshot)));
         if (slot.sup.credits().out && slot.sup.credits().resetAt != 0 && !slot.sup.credits().account.empty())
             slot.booked = slot.sup.credits().account;
         slot.proc = std::move(p);
@@ -2089,6 +2097,17 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             auto compacted = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text, true});
             compacted->compaction = true;
             changes.push_back(sync::SessionChange{std::move(compacted), {}});
+            continue;
+        }
+        if (e.what == Effect::What::ModelShown || e.what == Effect::What::EffortShown) {
+            // A model or effort now in effect (Supervisor::settingsInEffect): the server policy's words, "Switched to
+            // <model>" or "Effort is now <effort>", one notice the window draws as the blue bubble; none when the
+            // policy stays silent. In this step's order: ahead of the turn's first text or tool line.
+            const std::string words = hub_ != nullptr && id != 0 ?
+                hub_->settingNotice(session != 0 ? session : id, e.what == Effect::What::EffortShown, e.text) : std::string();
+            if (!words.empty()) changes.push_back(sync::SessionChange{entry(EntryKind::Notice, words), {}});
+            else log(id, std::string(e.what == Effect::What::EffortShown ? "effort" : "model") + " now in effect: " +
+                         (e.text.empty() ? std::string("default") : e.text));
             continue;
         }
         sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;

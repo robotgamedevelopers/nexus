@@ -303,11 +303,8 @@
     "command_ink": "#86c5ff",
     "compaction": {
       "done": "Compacted",
-      "fill": "#1479b0",
-      "ink": "oklch(1 0 0)",
       "closed_all": "Closed all",
       "merging": "Merging",
-      "outline": "#5cb4ef",
       "running": "Compacting…"
     },
     "fill": "#252525",
@@ -321,6 +318,7 @@
     "heading_gap_lines": 0.3,
     "lead_gap_lines": 0.5,
     "message_inks": {},
+    "info_notices": ["**Usage**\n", "**Session info**", "**Name**\n", "Stopped.", "Signed in to ", "Signed out of "],
     "hidden_tool_prefixes": ["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"],
     "hidden_notice_fragments": [
       "'s sign-in was not finished in 10 minutes:",
@@ -553,9 +551,9 @@
     "credits_fill": "#831a18",
     "credits_outline": "#ea3d38",
     "credits_ink": "#ffffff",
-    "switch_fill": "#1479b0",
-    "switch_outline": "#5cb4ef",
-    "switch_ink": "#ffffff",
+    "info_fill": "#1479b0",
+    "info_outline": "#5cb4ef",
+    "info_ink": "#ffffff",
     "table_highlight_ink": "#0c0f13"
   },
   "ui_text": {
@@ -592,6 +590,9 @@
     "model_item_unknown": "Model",
     "effort_item": "Effort: {effort}",
     "effort_item_unknown": "Effort",
+    "model_switched": "Switched to {model}",
+    "effort_switched": "Effort is now {effort}",
+    "session_renamed": "Renamed to {name}",
     "server_title": "Server",
     "server_description": "Your login and the server's name, as user@host.",
     "server_placeholder": "you@your-mac.your-tailnet.ts.net",

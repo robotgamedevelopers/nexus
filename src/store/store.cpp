@@ -394,6 +394,28 @@ bool get_ended_work(Reader& r, Driver& d) {
     return r.ok();
 }
 
+// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after the archive's 0xAC,
+// which a build from before this one reads last): the model and effort the transcript last said the session runs on
+// (str, str), present only once one is known (sync::DriverState::shownKnown). Absent: none known, and the next turn's
+// settings are taken silently. Older readers skip it.
+constexpr std::uint8_t kShownSettings = 0xAF;
+void put_shown_settings(Writer& w, const Driver& d) {
+    if (!d.shown_known) return;
+    w.u8(kShownSettings);
+    w.str(d.shown_model);
+    w.str(d.shown_effort);
+}
+void get_shown_settings(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kShownSettings) {
+        d.shown_model = extension.str();
+        d.shown_effort = extension.str();
+        if (!extension.ok()) return;
+        d.shown_known = true;
+        r = extension;
+    }
+}
+
 // Optional trailing tag, after the names in a SetInfo change and at the end of a session's snapshot frame: the session
 // is clean (0xAB, no payload). Old readers skip it; no tag, not clean: an older session reads dirty, so Command-W asks.
 constexpr std::uint8_t kSessionClean = 0xAB;
@@ -454,6 +476,7 @@ void put_change(Writer& w, const Change& c) {
         put_goal_commands(w, c.driver);
         put_turn_mail(w, c.driver);
         put_ended_work(w, c.driver);
+        put_shown_settings(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -956,6 +979,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
                 get_turn_mail(in, c.driver);
                 if (!get_ended_work(in, c.driver)) return unreadable(dir_, what, "a driver's ended work is unreadable");
+                get_shown_settings(in, c.driver);
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -1054,7 +1078,8 @@ Bytes Store::encode_snapshot() const {
         put_clean(frame, t.info);
         put_turn_mail(frame, t.driver);
         put_ended_work(frame, t.driver);
-        put_archived(frame, t.info);    // last: a build from before it reads the rest first
+        put_archived(frame, t.info);    // a build from before it reads the rest first
+        put_shown_settings(frame, t.driver);    // after the archive's tag, which older builds read last
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1151,6 +1176,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             if (!get_ended_work(in, t.driver))
                 return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
             get_archived(in, t.info);
+            get_shown_settings(in, t.driver);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

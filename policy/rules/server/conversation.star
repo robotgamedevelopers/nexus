@@ -295,6 +295,21 @@ def handle(event, state, config):
             text = template.replace("{AI}", ai[:1].upper() + ai[1:]).replace("{ai}", ai)
             text = text.replace("{harness}", harness).replace("{cause}", _text(state.get("cause", "")))
             return text[:1].upper() + text[1:]
+        # The setting bubbles (docs/policy.md "Setting bubbles"; Glenn, 2026-12-11: "When we actually switch to a new
+        # model, can you show in blue with white bold text in a bubble", "And for effort level, the same", "Let's do:
+        # 'Renamed to <name>' for /name"): the words are ui_text's, the window's too, which draws a notice that starts
+        # with them as the blue bubble, one plain line (no Markdown, so nothing is escaped). A model as the catalog
+        # names it ("claude-opus-5-5" is "Opus 5.5"); the harness's default where the session has none.
+        if kind in ["model_switched", "effort_switched", "renamed"]:
+            words = config.get("ui_text", {})
+            if kind == "renamed":
+                return words.get("session_renamed", "Renamed to {name}").replace("{name}", state.get("name", ""))
+            if kind == "model_switched":
+                model = state.get("value") or state.get("default_model") or ""
+                name = _short_model(state.get("resolved") or model) if model else "default"
+                return words.get("model_switched", "Switched to {model}").replace("{model}", name)
+            effort = state.get("value") or state.get("default_effort") or "default"
+            return words.get("effort_switched", "Effort is now {effort}").replace("{effort}", effort)
         if kind == "goal_stopped":
             # Silent by default: the gold goal bar going away is the signal (Glenn, 2026-12-02: "superfluous noise").
             return config.get("goal_stopped_text", "")

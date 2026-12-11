@@ -54,6 +54,22 @@ def _transcript_style(config):
     # "It seems you have set the AI to have a 50% width limit on text, but it's supposed to be 2/3rds").
     if "reply_measure" not in style:
         style["reply_measure"] = 160
+    # The notices drawn as the blue bubble with white bold text, by how they start (Glenn, 2026-12-11: "All these
+    # notices, blue background. White bold text, OK?"): the setting bubbles by their ui_text words up to the first
+    # field ("Switched to ", "Effort is now ", "Renamed to "), which the server's policy words them with too, then the
+    # listed ones (/usage's card, /info, a bare /name's answer, ...). One style for all: ui_colors info_fill,
+    # info_outline and info_ink.
+    words = config.get("ui_text", {})
+    notices = []
+    for key, fallback in [("model_switched", "Switched to {model}"), ("effort_switched", "Effort is now {effort}"),
+                          ("session_renamed", "Renamed to {name}")]:
+        prefix = words.get(key, fallback).split("{")[0]
+        if prefix and prefix not in notices:
+            notices.append(prefix)
+    for prefix in style.get("info_notices", []):
+        if prefix not in notices:
+            notices.append(prefix)
+    style["info_notices"] = notices
     return style
 
 # What each slash command does, one idea a row, as /help shows it (_help_sheet): the forms typed (each drawn as a key),

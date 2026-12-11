@@ -271,6 +271,15 @@ struct TranscriptStyle {
     // sub-agent traffic among them; bus, messages between AIs) and the notices it hides as chatter, by fragment (stock:
     // none). Everything aimed at the person shows: the AI's prose, the person's messages, every other notice (answers,
     // refusals, errors, sign-in, credits, account switches), and always an answer the server marked.
+    // The informational notices (transcript_style.info_notices, window.star _transcript_style; Glenn, 2026-12-11: "All
+    // these notices, blue background. White bold text, OK?"): a notice that starts with one of these is drawn as the
+    // blue bubble (ui_colors info_fill, info_outline, info_ink), its text bold.
+    std::vector<std::string> infoNotices;
+    bool infoNotice(std::string_view text) const {
+        for (const auto& prefix : infoNotices)
+            if (text.starts_with(prefix)) return true;
+        return false;
+    }
     std::vector<EntryKind> hideModeKinds{EntryKind::Tool, EntryKind::Bus};
     std::vector<std::string> hideModeNoticeFragments;
     // Peer talk in hide mode (transcript_style.hide_mode.peer_talk; docs/peer-talk.md): "show", stock, draws peer
@@ -324,15 +333,11 @@ struct TranscriptStyle {
     float headingGapLines = 0.3f;
     float leadGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
-    // The compaction bubble (transcript_style.compaction; docs/compaction.md; Glenn, 2026-12-01: "Can we have compacting
-    // as a green bubble?", "bold white text" and "a new color -- not used yet."): its fill and its thin outline, as
-    // 0xRRGGBB (the policy gives "oklch(L C H)" or "#rrggbb"), the ink of its one bold line (white, oklch(1 0 0)), and
-    // its words while the harness compacts (`running`) and once it has (`done`). The defaults are the switch bubble's, the AI's light blue (Glenn, 2026-12-04: "it's \"the ai\""): fill #1479b0,
-    // white on it 4.8:1 (WCAG AA); outline #5cb4ef.
+    // The compaction bubble's words (transcript_style.compaction; docs/compaction.md; Glenn, 2026-12-01: "Can we have
+    // compacting as a green bubble?", "bold white text"): while the harness compacts (`running`) and once it has
+    // (`done`). Its colours are every informational notice's, ui_colors info_fill, info_outline and info_ink (Glenn,
+    // 2026-12-11: "All these notices, blue background. White bold text, OK?").
     struct Compaction {
-        unsigned fill = 0x1479b0;
-        unsigned outline = 0x5cb4ef;
-        unsigned ink = 0xffffff;
         std::string running = "Compacting…";
         std::string done = "Compacted";
         // The merged session's bubble (/merge, docs/merge.md: Glenn, 2026-12-08, "you show me a blue bubble 'Merging'"),
