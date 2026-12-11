@@ -677,8 +677,11 @@ Two readers take the list, in the same form, and answer the same cases (`tests/p
   `identities.json`). For an AI whose home is on a listed host and who has an alias of its own there, it gives the
   driver one route (`--git-host`: the host's address, user, port and pinned key name, the alias, the repository). The
   driver runs `ssh -oHostname=<host> -oHostKeyAlias=<host_key> -p <port> <user>@<alias>` outside the wall for Git's
-  two services. An RPC driver's grant then takes over that host's ssh URLs beside GitHub's; the Claude driver's takes
-  over the home's own URLs. No alias, an unknown host or a list that does not read: no grant, one line in the server
+  two services. An RPC driver's grant then takes over that host's ssh URLs beside GitHub's, and refuses by name any
+  repository there but the home; the Claude driver's takes over the home's own URLs. Either way a connection reaches
+  the home and no other repository the alias's key could read. A refusal, or an ssh that ends before the host said
+  anything, is answered with one Git error packet (`ERR nexus: <why>`), so the AI's git says "remote error" and ends
+  rather than waiting. No alias, an unknown host or a list that does not read: no grant, one line in the server
   log saying why (`nexus_policy: no git grant for <ai>'s home: ...`), and the AI's driver still starts. A home on
   github.com is granted as before (`github_ssh_alias`), flag for flag.
 - **The server rules, for git-connect inside nexus-server** (`src/server/ssh_call.h`; roadmap `t-fn-ssh-gh-mcp`). They
