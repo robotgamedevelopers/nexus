@@ -8,6 +8,11 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -26,7 +31,12 @@ int main() {
     namespace plat = nexus::core::platform;
     namespace crypto = nexus::core::crypto;
 
-    const fs::path base = fs::temp_directory_path() / "nexus_h8_trust_root_test";
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    const fs::path base = fs::temp_directory_path() / ("nexus_h8_trust_root_test_" + std::to_string(pid));
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
