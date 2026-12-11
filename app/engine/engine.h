@@ -42,6 +42,9 @@ namespace nexus::app::engine {
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;
+    // Optional config-driven game tree root (contains game/*.star); populated from NEXUS_GAME_DIR in
+    // run_unified_l6_side when empty, and falls back to repo_root if neither is set.
+    std::string game_dir;
     std::string server_guid = "0193a2b4-7c8d-7000-8000-000000000001";
     std::string build_tag = "v2.0.0";
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
