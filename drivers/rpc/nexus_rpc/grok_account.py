@@ -7,7 +7,7 @@ import secrets
 import stat
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -94,25 +94,39 @@ _BUS_AGENT = _SERVED_AGENT.replace(
     "    - id: GrokBuild:wait_tasks\n    - id: GrokBuild:kill_task\n", 1)
 
 
-def _prepare(home: Path, *, bus=False):
+@contextmanager
+def _directory(home: Path, parts=()):
+    """Walk one component at a time via dir_fd so O_NOFOLLOW guards every hop and mode/uid are verified."""
     fd = os.open(home, DIRECTORY)
     try:
-        for name in (".grok", ".grok/tmp", ".grok/agents", "room"):
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError("Grok account directory has unsafe ownership or permissions.")
+        for part in parts:
             try:
-                os.mkdir(name, 0o700, dir_fd=fd)
+                os.mkdir(part, 0o700, dir_fd=fd)
             except FileExistsError:
                 pass
-            child = os.open(name, DIRECTORY, dir_fd=fd)
-            os.close(child)
-        _write(fd, "nexus-bus-agent.md" if bus else "nexus-agent.md", _BUS_AGENT if bus else _AGENT)
-        # Grok finds the sub-agent type among the user's agents ($GROK_HOME/agents).
-        agents = os.open(".grok/agents", DIRECTORY, dir_fd=fd)
-        try:
-            _write(agents, WORKER + ".md", _WORKER_AGENT)
-        finally:
-            os.close(agents)
+            child = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("Grok account directory has unsafe ownership or permissions.")
+        yield fd
     finally:
         os.close(fd)
+
+
+def _prepare(home: Path, *, bus=False):
+    for parts in ((".grok", "tmp"), ("room",)):
+        with _directory(home, parts):
+            pass
+    with _directory(home) as fd:
+        _write(fd, "nexus-bus-agent.md" if bus else "nexus-agent.md", _BUS_AGENT if bus else _AGENT)
+    # Grok finds the sub-agent type among the user's agents ($GROK_HOME/agents).
+    with _directory(home, (".grok", "agents")) as agents:
+        _write(agents, WORKER + ".md", _WORKER_AGENT)
 
 
 def _write(fd, target, content):

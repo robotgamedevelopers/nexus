@@ -190,5 +190,23 @@ int main(int argc, char **argv) {
         self.assertNotEqual(result.returncode, 0)
 
 
+class AntigravityDirectoryGuards(unittest.TestCase):
+    def test_directory_refuses_group_writable_home_and_symlinked_child(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "acct"
+            home.mkdir(mode=0o700)
+            home.chmod(0o770)
+            with self.assertRaises(ValueError):
+                with agy._directory(home, ()):
+                    pass
+            home.chmod(0o700)
+            outside = Path(d) / "outside"
+            outside.mkdir(mode=0o700)
+            (home / ".gemini").symlink_to(outside)
+            with self.assertRaises(OSError):
+                with agy._directory(home, (".gemini", "antigravity-cli")):
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()

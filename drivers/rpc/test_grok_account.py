@@ -74,6 +74,30 @@ class GrokGrantStamp(unittest.TestCase):
         self.path.write_text("{")
         self.assertIsNone(grok_account.grant_stamp(self.home))
 
+    def test_prepare_refuses_symlinked_or_group_writable_dirs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            outside = root / "outside"
+            outside.mkdir(mode=0o700)
+            (outside / "agents").mkdir(mode=0o700)
+
+            # Symlinked .grok must never be followed to write nexus-worker.md outside home.
+            sym_home = root / "sym_home"
+            sym_home.mkdir(mode=0o700)
+            (sym_home / ".grok").symlink_to(outside)
+            with self.assertRaises(OSError):
+                grok_account._prepare(sym_home)
+            self.assertFalse((outside / "agents" / (grok_account.WORKER + ".md")).exists())
+
+            # Group-writable .grok or home must be refused.
+            bad_home = root / "bad_home"
+            bad_home.mkdir(mode=0o700)
+            bad_grok = bad_home / ".grok"
+            bad_grok.mkdir(mode=0o700)
+            bad_grok.chmod(0o770)
+            with self.assertRaises(ValueError):
+                grok_account._prepare(bad_home)
+
 
 class FixtureProvider(BaseHTTPRequestHandler):
     def log_message(self, *args):

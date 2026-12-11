@@ -4,6 +4,7 @@ import asyncio
 import errno
 import json
 import os
+import signal
 import stat
 from contextlib import ExitStack, contextmanager
 
@@ -50,11 +51,24 @@ _EXCLUDED = ("workflow", "read_file", "search", "read_memory", "work_stop", "wor
 
 
 def chat_command(binary, home, cwd, *, project_socket=None):
-    room = home / "room"
-    room.mkdir(mode=0o700, exist_ok=True)
-    info = room.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise Failure("Muse needs a private chat directory owned by the nexus server.")
+    try:
+        with ExitStack() as stack:
+            home_fd = os.open(home, DIRECTORY)
+            stack.callback(os.close, home_fd)
+            home_info = os.fstat(home_fd)
+            if home_info.st_uid != os.getuid() or home_info.st_mode & 0o077:
+                raise Failure("Muse needs a private chat directory owned by the nexus server.")
+            try:
+                os.mkdir("room", 0o700, dir_fd=home_fd)
+            except FileExistsError:
+                pass
+            room_fd = os.open("room", DIRECTORY, dir_fd=home_fd)
+            stack.callback(os.close, room_fd)
+            room_info = os.fstat(room_fd)
+            if not stat.S_ISDIR(room_info.st_mode) or room_info.st_uid != os.getuid() or room_info.st_mode & 0o077:
+                raise Failure("Muse needs a private chat directory owned by the nexus server.")
+    except OSError:
+        raise Failure("Muse needs a private chat directory owned by the nexus server.") from None
     # The runtime supplies a private HOME/XDG tree and intentionally omits API keys.
     # --trust-workspace: Muse withholds a session's MCP servers (the tools the driver serves) from an untrusted
     # workspace. The workspace is this private chat room, which holds no skills or rules but the driver's.
@@ -225,7 +239,7 @@ def check_grant(binary, stage):
         command = chat_command(binary, stage, stage / "room")
         proc = await asyncio.create_subprocess_exec(*command, cwd=stage / "room", env=process_env("muse", stage),
                                                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.DEVNULL)
+                                                    stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
         try:
             async with asyncio.timeout(15):
                 rpc = Rpc(proc)
@@ -235,12 +249,23 @@ def check_grant(binary, stage):
                 await subscription_tier(rpc)
                 return True
         finally:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            await proc.communicate()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    transport = getattr(stream, "transport", None) or getattr(stream, "_transport", None)
+                    if transport is not None:
+                        transport.close()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except TimeoutError:
+                pass
 
     try:
         return asyncio.run(probe())
