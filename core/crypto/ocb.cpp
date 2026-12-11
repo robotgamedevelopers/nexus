@@ -99,6 +99,13 @@ void AesOcb::clear() noexcept {
     secure_zero(l_table_.data(), l_table_.size() * sizeof(Block));
 }
 
+Status AesOcb::init_pq(const std::uint8_t* key, std::size_t key_len) {
+    if (!is_cnsa2_symmetric_key_size(key_len)) {
+        return {Code::invalid, "aes-ocb init_pq: CNSA 2.0 requires a 256-bit (32-byte) key"};
+    }
+    return init(key, key_len);
+}
+
 Status AesOcb::init(const std::uint8_t* key, std::size_t key_len) {
     AesBlockCipher tmp_cipher;
     Status s = tmp_cipher.init(key, key_len); if (!s.ok()) return s;
@@ -347,6 +354,13 @@ void OcbSession::clear() noexcept {
     secure_zero(last_tx_nonce_.data(), last_tx_nonce_.size());
     has_tx_nonce_ = false;
     blocks_encrypted_ = 0;
+}
+
+Status OcbSession::init_pq(const std::uint8_t* key, std::size_t key_len) {
+    if (!is_cnsa2_symmetric_key_size(key_len)) {
+        return {Code::invalid, "ocb session init_pq: CNSA 2.0 requires a 256-bit (32-byte) key"};
+    }
+    return init(key, key_len);
 }
 
 Status OcbSession::init(const std::uint8_t* key, std::size_t key_len) {
