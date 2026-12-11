@@ -1,5 +1,5 @@
 # Engine layers A5 (app/wall/) and A4 (app/users/): per pull request and push on fleet nexus-pr runners,
-# each job in 2 minutes, warnings as errors, plus the models job (-DNEXUS_WALL_MODELS=ON and -DNEXUS_USERS_MODELS=ON).
+# each job in 2 minutes, warnings as errors, zero TLC per #966.
 name: app-security
 
 on:
@@ -79,45 +79,6 @@ jobs:
           bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -LE '^nightly$' -j "$jobs" --output-on-failure
           bash .github/ctest.sh --test-dir "$V2_BUILD/users" -LE '^nightly$' -j "$jobs" --output-on-failure
 
-  models:
-    name: app-security (models)
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            app/wall
-            app/users
-            .github
-      - name: Java and the pinned TLC jar from the runner's machine
-        run: bash .github/tla-env.sh
-      - name: Configure and build app/wall and app/users (unit + TLC models)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-security-models")
-          eval "$v2env"
-          cmake -S app/wall -B "$V2_BUILD/wall" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
-            -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=ON
-          cmake --build "$V2_BUILD/wall" --parallel "$JOBS"
-          cmake -S app/users -B "$V2_BUILD/users" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
-            -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=ON
-          cmake --build "$V2_BUILD/users" --parallel "$JOBS"
-      - name: app/wall and app/users unit and TLC tests
-        run: |
-          set -euo pipefail
-          for sub in wall users; do
-            n=$(ctest --test-dir "$V2_BUILD/$sub" -N -L '^model$' | sed -n 's/^Total Tests: //p')
-            if [ "${n:-0}" -le 0 ]; then
-              echo "::error::expected app/$sub model TLC checks, ctest lists ${n:-none}"
-              exit 1
-            fi
-          done
-          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
-          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -LE '^nightly$' -j "$cjobs" --output-on-failure
-          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD/users" -LE '^nightly$' -j "$cjobs" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -128,7 +89,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-security-everywhere-legs:
     name: app-security-everywhere-legs
-    needs: [linux, macos, models]
+    needs: [linux, macos]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

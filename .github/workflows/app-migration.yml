@@ -1,6 +1,6 @@
 # Nexus v1.0.38/v1.0.39 -> v2 Live State Migration & Handover Rehearsal (app/migration):
 # fast (< 2m) multi-OS CI across Linux (GCC & Clang) and macOS (AppleClang universal arm64+x86_64).
-# Includes the app/migration TLC models and trace checks (models job, -DAPP_MIGRATION_MODELS=ON) inside the 2m cap.
+# No TLC in PR CI (#966; models & traces run in nightly/bench certification).
 
 name: app-migration
 
@@ -102,43 +102,6 @@ jobs:
       - name: app/migration tests
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  models:
-    name: app-migration (models)
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            core
-            app/store
-            app/common
-            app/vault
-            app/bus
-            app/migration
-            .github
-      - name: Java and the pinned TLC jar from the runner's machine
-        run: bash .github/tla-env.sh
-      - name: Configure and build app/migration (unit + TLC models)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-migration-models")
-          eval "$v2env"
-          cmake -S app/migration -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
-            -DAPP_MIGRATION_TESTS=ON -DAPP_MIGRATION_MODELS=ON
-          cmake --build "$V2_BUILD" --parallel "$JOBS"
-      - name: app/migration unit and TLC tests
-        run: |
-          set -euo pipefail
-          n=$(ctest --test-dir "$V2_BUILD" -N -L '^model$' | sed -n 's/^Total Tests: //p')
-          if [ "${n:-0}" -le 0 ]; then
-            echo "::error::expected app/migration model TLC checks, ctest lists ${n:-none}"
-            exit 1
-          fi
-          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
-          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$cjobs" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -149,7 +112,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-migration-everywhere-legs:
     name: app-migration-everywhere-legs
-    needs: [linux, apple, models]
+    needs: [linux, apple]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

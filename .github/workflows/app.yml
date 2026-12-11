@@ -1,5 +1,5 @@
 # nexus application layer A1 (app/, docs/design/nexus-2-layers.md "A1 Application runtime"): per pull request and push,
-# on the fleet's own nexus-pr runners, each job in 2 minutes. Includes the app A1 TLC models (models job, -DNEXUS_APP_MODELS=ON).
+# on the fleet's own nexus-pr runners, each job in 2 minutes. No TLC in PR CI (#966).
 
 name: app
 
@@ -92,7 +92,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = & ./.github/v2-build-dir.ps1 "app-$env:COMPILER"
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
-          cmake -S app -B $dir -A x64 @toolset -DNEXUS_APP_MODELS=OFF
+          cmake -S app -B $dir -A x64 @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           & ./.github/windows-cmake-build.ps1 -Dir $dir
           foreach ($made in @('nexus_app_runtime.lib', 'nexus_app_broker.lib', 'nexus_application.dll', 'nexus_app_host.exe', 'nexus_broker_host.exe')) {
@@ -104,39 +104,6 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:APP_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  models:
-    name: app (models)
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            core
-            app
-            .github
-      - name: Java and the pinned TLC jar from the runner's machine
-        run: bash .github/tla-env.sh
-      - name: Configure and build app (unit + TLC models)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-models")
-          eval "$v2env"
-          cmake -S app -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
-            -DNEXUS_APP_MODELS=ON
-          cmake --build "$V2_BUILD" --parallel "$JOBS"
-      - name: app unit and TLC tests
-        run: |
-          set -euo pipefail
-          n=$(ctest --test-dir "$V2_BUILD" -N -L '^model$' | sed -n 's/^Total Tests: //p')
-          if [ "${n:-0}" -le 0 ]; then
-            echo "::error::expected app model TLC checks, ctest lists ${n:-none}"
-            exit 1
-          fi
-          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
-          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$cjobs" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -147,7 +114,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-everywhere-legs:
     name: app-everywhere-legs
-    needs: [build, apple, windows, models]
+    needs: [build, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

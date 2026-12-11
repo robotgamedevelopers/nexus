@@ -1201,10 +1201,11 @@ if(WIN32)
 endif()
 
 enable_testing()
-# The TLC model checks (label model: every witness and trace check, and the smaller specs) run on every pull request in
-# 2-minute shards (.github/workflows/models.yml), with each check's cap; the nightly runs every shard with the largest instances (model_nightly), and a nightly test has no
-# time limit: there, NEXUS_TLC_UNCAPPED=ON drops each check's cap and ctest's timeout, and a check runs until TLC
-# finishes. A configure without it (a pull request's, a local run) keeps each check's cap.
+# The TLC model checks (label model: every witness, trace check, and spec) run nightly only, never in per-PR CI
+# (Glenn, 2026-12-04: "There is no need to run TLC in each PR. We run them nightly only."); the nightly runs every
+# shard and v2-models with the largest instances (model_nightly), and a nightly test has no time limit: there,
+# NEXUS_TLC_UNCAPPED=ON drops each check's cap and ctest's timeout, and a check runs until TLC finishes. A configure
+# without it (local verification) keeps each check's cap.
 option(NEXUS_TLC_UNCAPPED "No time limit on any test: no TLC cap, and every test's TIMEOUT 0 (the nightly)" OFF)
 # nexus_tlc_limits(<cap> <cap-var> <timeout-var>): <cap-var> is the cap tlc.cmake applies (0 for none), and
 # <timeout-var> the TIMEOUT property for set_tests_properties (empty for none).
