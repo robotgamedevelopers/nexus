@@ -177,10 +177,26 @@ std::string lower_ascii(std::string s) {
     return s;
 }
 
+bool is_valid_forge_segment(std::string_view s) {
+    if (s.empty() || s.size() > 100 || s == "." || s == "..") return false;
+    if (s.find("..") != std::string_view::npos) return false;
+    for (const unsigned char c : s) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 bool check_forge_domain(const std::vector<DomainGrant>& grants, const CallerIdentity& caller,
                         const RepoRef& repo, std::string& why) {
     if (caller.principal.empty() || !repo.valid()) {
         why = "forge: caller and valid <org>/<repo> are required";
+        return false;
+    }
+    // security.md M16: validate both org and repo name segments before constructing API URLs.
+    if (!is_valid_forge_segment(repo.org) || !is_valid_forge_segment(repo.name)) {
+        why = "forge: invalid characters or path traversal in <org>/<repo>";
         return false;
     }
     const std::string org = lower_ascii(repo.org);
