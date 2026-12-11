@@ -34,11 +34,7 @@ std::string to_lower(std::string_view s) {
 }
 
 void wipe_str(std::string& s) {
-    if (!s.empty()) {
-        volatile char* p = &s[0];
-        for (std::size_t i = 0; i < s.size(); ++i) p[i] = '\0';
-        s.clear();
-    }
+    wipe_secret_string(s);
 }
 
 bool valid_ai_token(std::string_view s) {
@@ -326,6 +322,14 @@ bool CallerContext::is_valid() const {
 std::string mint_broker_session_token(std::string_view secret_key, const CallerContext& caller) {
     if (secret_key.size() < 16u || !caller.is_valid()) return {};
     return hmac_sha256_hex(secret_key, canonical_caller_claim(caller));
+}
+
+void wipe_secret_string(std::string& s) noexcept {
+    if (!s.empty()) {
+        volatile char* p = &s[0];
+        for (std::size_t i = 0; i < s.size(); ++i) p[i] = '\0';
+        s.clear();
+    }
 }
 
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex) {

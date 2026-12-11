@@ -95,6 +95,19 @@ std::string mint_broker_session_token(std::string_view secret_key, const CallerC
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex);
 bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& why);
 
+// Overwrite secret string bytes through a volatile pointer before clearing (safe against dead-store elimination).
+void wipe_secret_string(std::string& s) noexcept;
+
+struct SecretWipeGuard {
+    std::string* target = nullptr;
+    explicit SecretWipeGuard(std::string& s) noexcept : target(&s) {}
+    ~SecretWipeGuard() {
+        if (target != nullptr) wipe_secret_string(*target);
+    }
+    SecretWipeGuard(const SecretWipeGuard&) = delete;
+    SecretWipeGuard& operator=(const SecretWipeGuard&) = delete;
+};
+
 // Workspace floor (`O_NOFOLLOW`/canonicalized `cwd`) and privilege-escalation binary rejection for secrets.exec (F9).
 // H7 hard local-path confinement floor for nexus_ssh copy_to/copy_from.
 //

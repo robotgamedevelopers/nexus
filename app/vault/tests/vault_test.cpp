@@ -1233,6 +1233,48 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_secret_buffer_wiping_and_exact_payload_serialize() {
+    // hex_decode and base64_decode must wipe and clear partial secret bytes on error.
+    {
+        std::vector<std::uint8_t> out = {0xAA, 0xBB, 0xCC, 0xDD};
+        CHECK(!crypto::hex_decode("deadbeef01020304ZZ", out));
+        CHECK(out.empty());
+    }
+    {
+        std::vector<std::uint8_t> out = {0xAA, 0xBB, 0xCC, 0xDD};
+        CHECK(!crypto::base64_decode("c2VjcmV0a2V5MTIz!", out));
+        CHECK(out.empty());
+        // Invalid non-zero trailing bits in last base64 quantum.
+        CHECK(!crypto::base64_decode("c2VjcmV0B", out));
+        CHECK(out.empty());
+    }
+    // Large (>4 KiB) payload round-trip exercises 2-pass exact-reserve serialize_payload with zero reallocations.
+    {
+        PqIdentity id;
+        CHECK_OK(generate_pq_identity(id));
+        VaultPayload payload;
+        payload.generation = 7;
+        for (int i = 0; i < 8; ++i) {
+            std::string val(768, static_cast<char>('a' + i));
+            payload.secrets.emplace("BIG_SECRET_" + std::to_string(i), SecretBytes(val));
+        }
+        std::vector<std::uint8_t> blob;
+        CHECK_OK(seal_vault_v2("emma", {id.pub}, payload, blob));
+        VaultPayload opened;
+        CHECK_OK(open_vault_v2(blob, "emma", id, opened));
+        CHECK(opened.generation == 7);
+        CHECK(opened.secrets.size() == 8);
+        CHECK(opened.secrets.at("BIG_SECRET_5").view_utf8() == std::string(768, 'f'));
+    }
+    // Corrupt NXKEY-SECRET-V2 base64 line leaves output identity empty.
+    {
+        PqIdentity id;
+        const Status st = decode_private_identity("NXKEY-SECRET-V2-c2VjcmV0a2V5MTIz!\n", id);
+        CHECK(!st.ok());
+        CHECK(id.seed.empty());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1287,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_secret_buffer_wiping_and_exact_payload_serialize();
     return check::finish("vault_unit_test");
 }
