@@ -170,9 +170,9 @@ int run_builtin_helper(int argc, char** argv) {
                 std::string vp = std::string(argv[++i] + 1);
                 std::string content;
                 if (nexus::core::platform::read_file(vp, 65536, content).ok()) {
-                    const std::size_t k = content.find("\"count_file\":\"");
+                    const std::size_t k = content.find("count_file: !unsafe \"");
                     if (k != std::string::npos) {
-                        const std::size_t v0 = k + 14;
+                        const std::size_t v0 = k + 21;
                         const std::size_t v1 = content.find('"', v0);
                         if (v1 != std::string::npos) count_file = content.substr(v0, v1 - v0);
                     }
@@ -2258,14 +2258,60 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
         CHECK_REFUSED(runner.run(lim_spec, lres), Code::invalid);
     }
 
-    // Owner authorization on replay and cancel: non-owner non-admin refused; owner & admin allowed.
+    // Verify extra-vars YAML file tags every value with !unsafe and properly quotes YAML strings.
     {
-        CallerIdentity other_robot{"other-robot", "robot", AiOwner::patrick, "s-other", "robot"};
-        PlaySpec other_replay = spec;
-        other_replay.caller = other_robot;
-        PlayRunResult ores;
-        CHECK_REFUSED(runner.run(other_replay, ores), Code::invalid);
-        CHECK_REFUSED(runner.cancel(other_robot, "run-check-1", ores), Code::invalid);
+        std::string vars_yml;
+        CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-check-1.yml", 65536, vars_yml));
+        CHECK(vars_yml.find("---\n") == 0);
+        CHECK(vars_yml.find(": !unsafe \"") != std::string::npos);
+    }
+
+    // Non-vacuous owner authorization on replay and cancel:
+    // Use a robot-only play spec where BOTH robot_a and robot_b pass the domain check (is_admin=false,
+    // different principals), proving the owner check itself refuses replay/cancel. Also verify a second
+    // AiOwner::glenn non-admin AI is refused (owner==glenn is NOT admin), while is_admin=true is allowed.
+    {
+        CallerIdentity robot_a{"robot-a", "robot", AiOwner::patrick, "s-ra", "robot", false};
+        CallerIdentity robot_b{"robot-b", "robot", AiOwner::patrick, "s-rb", "robot", false};
+        CallerIdentity non_admin_glenn{"other-glenn-ai", "mas", AiOwner::glenn, "s-og", "mas", false};
+        CallerIdentity real_admin{"glenn-admin", "mas", AiOwner::glenn, "s-adm", "mas", true};
+
+        PlaySpec robot_spec = spec;
+        robot_spec.run_id = "run-robot-owner-check";
+        robot_spec.caller = robot_a;
+        robot_spec.extra_vars = {{"tag", "val\"with\\quote"}};
+        robot_spec.hosts = {h_robot};
+        CHECK(!robot_spec.hosts.empty());
+        PlayRunResult r_own;
+        CHECK_OK(runner.run(robot_spec, r_own));
+        CHECK(r_own.state == "completed");
+
+        std::string robot_vars_yml;
+        CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-robot-owner-check.yml", 65536, robot_vars_yml));
+        CHECK(robot_vars_yml.find("tag: !unsafe \"val\\\"with\\\\quote\"\n") != std::string::npos);
+
+        // robot_b passes domain check on robot host, so refusal proves owner check itself blocks replay & cancel.
+        PlaySpec robot_b_replay = robot_spec;
+        robot_b_replay.caller = robot_b;
+        PlayRunResult bres;
+        CHECK_REFUSED(runner.run(robot_b_replay, bres), Code::invalid);
+        CHECK_REFUSED(runner.cancel(robot_b, "run-robot-owner-check", bres), Code::invalid);
+
+        // Non-admin AiOwner::glenn AI must ALSO be refused (owner==glenn is NOT admin).
+        PlaySpec glenn_ai_replay = robot_spec;
+        glenn_ai_replay.caller = non_admin_glenn;
+        CHECK_REFUSED(runner.run(glenn_ai_replay, bres), Code::invalid);
+        CHECK_REFUSED(runner.cancel(non_admin_glenn, "run-robot-owner-check", bres), Code::invalid);
+
+        // Owner replay succeeds idempotently.
+        PlayRunResult owner_replay;
+        CHECK_OK(runner.run(robot_spec, owner_replay));
+        CHECK(owner_replay.idempotent_replay);
+
+        // Explicit admin (is_admin=true) is authorized to cancel.
+        PlayRunResult admin_cancel;
+        CHECK_OK(runner.cancel(real_admin, "run-robot-owner-check", admin_cancel));
+        CHECK(admin_cancel.state == "cancelled");
     }
 
     // Cancel by owner marks state cancelled cleanly.

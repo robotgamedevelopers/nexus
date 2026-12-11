@@ -64,7 +64,7 @@ bool is_safe_limit_host_token(std::string_view tok) noexcept {
 }
 
 bool caller_authorized_for_run(const CallerIdentity& caller, const PlayRunResult& rec) noexcept {
-    if (caller.owner == AiOwner::glenn) return true;
+    if (caller.is_admin) return true;
     return !rec.owner_principal.empty() && caller.principal == rec.owner_principal;
 }
 
@@ -148,14 +148,41 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
     return oss.str();
 }
 
-std::string build_vars_json(const std::vector<std::pair<std::string, std::string>>& vars) {
-    std::ostringstream oss;
-    oss << "{";
-    for (std::size_t i = 0; i < vars.size(); ++i) {
-        if (i > 0) oss << ",";
-        oss << json_esc(vars[i].first) << ":" << json_esc(vars[i].second);
+std::string yaml_double_quote(std::string_view v) {
+    std::string out;
+    out.reserve(v.size() + 2);
+    out.push_back('"');
+    for (char ch : v) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20u || c == 0x7Fu) {
+            char buf[5];
+            std::snprintf(buf, sizeof buf, "\\x%02x", static_cast<unsigned>(c));
+            out += buf;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
     }
-    oss << "}\n";
+    out.push_back('"');
+    return out;
+}
+
+// Write extra-vars as YAML with every value tagged `!unsafe` so Ansible never evaluates Jinja templates
+// (defense-in-depth alongside rejecting Jinja delimiters, closing split-`{{` bypasses too).
+std::string build_vars_yaml(const std::vector<std::pair<std::string, std::string>>& vars) {
+    std::ostringstream oss;
+    oss << "---\n";
+    if (vars.empty()) {
+        oss << "{}\n";
+        return oss.str();
+    }
+    for (const auto& kv : vars) {
+        oss << kv.first << ": !unsafe " << yaml_double_quote(kv.second) << "\n";
+    }
     return oss.str();
 }
 
@@ -320,13 +347,13 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     if (!os.ok()) return os;
 
     const std::string inv_path = spec.scratch_dir + "/inv-" + spec.run_id + ".json";
-    const std::string vars_path = spec.scratch_dir + "/vars-" + spec.run_id + ".json";
+    const std::string vars_path = spec.scratch_dir + "/vars-" + spec.run_id + ".yml";
     const std::string inv_json = build_inventory_json(resolved_hosts, ssh_opts, cfg_.pinned_ssh_bin);
-    const std::string vars_json = build_vars_json(spec.extra_vars);
+    const std::string vars_yaml = build_vars_yaml(spec.extra_vars);
 
     Status ws = core::platform::durable_replace(inv_path, inv_json.data(), inv_json.size(), false);
     if (!ws.ok()) return ws;
-    ws = core::platform::durable_replace(vars_path, vars_json.data(), vars_json.size(), false);
+    ws = core::platform::durable_replace(vars_path, vars_yaml.data(), vars_yaml.size(), false);
     if (!ws.ok()) return ws;
 
     std::vector<std::string> argv = {
@@ -417,13 +444,6 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     (void)audit_.record(AuditKind::job_exit, spec.caller.principal, "edge:plays:" + spec.run_id, out.state,
                   "head=" + head40);
     return Status{};
-}
-
-Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
-    CallerIdentity admin{};
-    admin.principal = "admin";
-    admin.owner = AiOwner::glenn;
-    return cancel(admin, run_id, out);
 }
 
 Status PlaysRunner::cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out) {

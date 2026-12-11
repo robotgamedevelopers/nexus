@@ -143,6 +143,7 @@ struct CallerIdentity {
     AiOwner owner = AiOwner::patrick;
     std::string session_id;
     std::string workspace_org;
+    bool is_admin = false;
 };
 
 struct PushGuardConfig {
@@ -591,7 +592,6 @@ public:
 
     [[nodiscard]] Status load();
     [[nodiscard]] Status run(const PlaySpec& spec, PlayRunResult& out);
-    [[nodiscard]] Status cancel(const std::string& run_id, PlayRunResult& out);
     [[nodiscard]] Status cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out);
     [[nodiscard]] Status inspect(const std::string& run_id, PlayRunResult& out) const;
 
