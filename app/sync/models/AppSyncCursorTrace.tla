@@ -25,18 +25,7 @@ ExpectedLook(p, tr, br, lw, cr, ll) ==
 ValidRecord(r) ==
     /\ r.op \in KnownOps
     /\ r.eagerLoaded
-    /\ ~r.closedOpen      \* ClosedStaysClosed: a closed session is not open again until register_session
-    /\ r.primaryOpen     \* PrimaryIsOpen: the primary is an open session
     /\ r.act \in {"idle", "busy", "working", "down"}
-    /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
-    /\ (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
-    /\ (r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost) =>
-           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
-    /\ (r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
-           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
-    /\ (~r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
-           (r.winLook = "none" /\ r.srvLook = "none" /\ r.act = "idle")
-    /\ (~r.linkLost) => (r.winLook = r.srvLook)
 
 ValidTransition(r) ==
     /\ r.op # "start"
@@ -92,4 +81,19 @@ TraceSpec == Init /\ [][TraceNext]_vars
 Matches ==
     /\ stepValid
     /\ ValidRecord(Trace[cursor])
+
+ClosedStaysClosed == ~Trace[cursor].closedOpen
+PrimaryIsOpen == Trace[cursor].primaryOpen
+WaitingNeverGrey == LET r == Trace[cursor] IN
+    (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
+PassiveWaitYieldsToOutOfCredits == LET r == Trace[cursor] IN
+    (~r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
+        (r.winLook = "none" /\ r.srvLook = "none" /\ r.act = "idle")
+LookMatchesModel == LET r == Trace[cursor] IN
+    /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
+    /\ (r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost) =>
+           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
+    /\ (r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
+           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
+    /\ (~r.linkLost) => (r.winLook = r.srvLook)
 =============================================================================

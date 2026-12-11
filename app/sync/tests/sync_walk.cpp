@@ -144,7 +144,7 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     if (!emit_cursor("start")) return 1;
 
     for (int s = 0; s < steps; ++s) {
-        if (faulty_pending_grey && s == 0) {
+        if (faulty_pending_grey && s == steps - 1) {
             self_wake_target = 1;
             if (!engine->schedule_wake({"wk-fault", "stella", "stella", 0, 0, false, false}).is_ok()) return 1;
             if (!emit_cursor("wake", true)) return 1;
