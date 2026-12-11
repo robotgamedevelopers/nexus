@@ -98,8 +98,7 @@
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_scene.h"
-#include "pr/studio_app.h"
-#include "pr/studio_window.h"
+#include "studio_host/studio_host.h"
 #include "pr/text.h"
 #include "pr/time.h"
 #include "pr/ui.h"
@@ -187,8 +186,8 @@ struct App {
     Look look;
     PrFontSet* fonts = nullptr;
     bool overlay = true;            // the overlay window; --windowed gives a normal window
-    PrStudioWindow* window = nullptr;   // from open() to close(); the overlay's from start()
-    const PrStudioWindowDesc* overlayWindow = nullptr;  // the overlay's window, which start() creates
+    NexusStudioWindow* window = nullptr;   // from open() to close(); the overlay's from start()
+    const NexusStudioWindowDesc* overlayWindow = nullptr;  // the overlay's window, which start() creates
     bool preparingReveal = false;
     bool revealFrameReady = false;
     std::optional<uint64_t> boardRevealStep;
@@ -313,8 +312,8 @@ double lockNow() {
 void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (act == OverlayAct::None || a.window == nullptr)
         return;
-    PrAppWindow* window = prStudioWindowAppWindow(a.window);
-    PrApp* app = prStudioWindowApp(a.window);
+    PrAppWindow* window = nexusStudioWindowAppWindow(a.window);
+    PrApp* app = nexusStudioWindowApp(a.window);
     // Check idle before any reveal or sign-in claim. macOS authenticates while the overlay stays hidden.
     if (a.lock && act != OverlayAct::Hide) a.lock->tick(lockNow());
 #ifdef __APPLE__
@@ -380,15 +379,15 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
 }
 
 bool overlayVisible(const App& a) {
-    return a.window != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(a.window));
+    return a.window != nullptr && prAppWindowIsVisible(nexusStudioWindowAppWindow(a.window));
 }
 
 bool overlayActive(const App& a) {
-    return a.window != nullptr && prAppWindowIsActive(prStudioWindowAppWindow(a.window));
+    return a.window != nullptr && prAppWindowIsActive(nexusStudioWindowAppWindow(a.window));
 }
 
 void requestFrame(App& a) {
-    if (a.window != nullptr) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+    if (a.window != nullptr) prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
 }
 
 // What posts a notice for the window's thread, from any thread: into the inbox, then a wake (appEvent takes it).
@@ -404,7 +403,7 @@ LockPost lockPoster(App& a) {
 // a capture, the Dock's thumbnail or Mission Control.
 void veil(App& a) {
     if (a.window == nullptr) return;
-    PrAppWindow* window = prStudioWindowAppWindow(a.window);
+    PrAppWindow* window = nexusStudioWindowAppWindow(a.window);
     prAppWindowSetOpacity(window, 0);
     a.preparingReveal = true;
     a.revealFrameReady = false;
@@ -426,7 +425,7 @@ WindowLock::Hooks lockHooks(App& a, bool overlay) {
     h.frame = [&a] { requestFrame(a); };
     h.surface = [&a] {
         PrSurface surface{};
-        if (a.window == nullptr || prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) != PrStatus_Ok)
+        if (a.window == nullptr || prAppWindowSurface(nexusStudioWindowAppWindow(a.window), &surface) != PrStatus_Ok)
             surface = PrSurface{};
         return surface;
     };
@@ -449,7 +448,7 @@ void pasted(void* context, PrStatus status, PrStringView text) {
         prUiPushEvent(a.host.ui, kPrUiViewportMain, &e);
     }
     if (a.window != nullptr) {
-        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
     }
 }
 
@@ -521,9 +520,9 @@ struct FileRead {
     std::vector<File> files;    // read through the system, for a platform that gives no path
     size_t next = 0;
     ~FileRead() {
-        if (source != kPrAppDataSourceClipboard && app.window) prAppDataRelease(prStudioWindowApp(app.window), source);
+        if (source != kPrAppDataSourceClipboard && app.window) prAppDataRelease(nexusStudioWindowApp(app.window), source);
     }
-    void redraw() const { if (app.window) prAppWindowRequestFrame(prStudioWindowAppWindow(app.window)); }
+    void redraw() const { if (app.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(app.window)); }
 };
 
 void readNextFile(std::unique_ptr<FileRead> request);
@@ -544,7 +543,7 @@ void readNextFile(std::unique_ptr<FileRead> request) {
     if (request->next >= request->files.size() || !request->app.window) return;
     const auto& file = request->files[request->next];
     auto* raw = request.release();
-    prAppDataReadFile(prStudioWindowApp(raw->app.window), raw->source, file.index, 0, file.size, fileBytes, raw);
+    prAppDataReadFile(nexusStudioWindowApp(raw->app.window), raw->source, file.index, 0, file.size, fileBytes, raw);
 }
 
 void filesRead(void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t count) {
@@ -576,8 +575,8 @@ void filesRead(void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t co
 // Reads the files of `source` into attachments; a source other than the clipboard is retained for the reads.
 void attachFilesOf(App& a, PrAppDataSource source) {
     if (!a.window || source == kPrAppDataSourceNone) return;
-    if (source != kPrAppDataSourceClipboard) prAppDataRetain(prStudioWindowApp(a.window), source);
-    prAppDataReadFiles(prStudioWindowApp(a.window), source, filesRead, new FileRead{a, source, {}});
+    if (source != kPrAppDataSourceClipboard) prAppDataRetain(nexusStudioWindowApp(a.window), source);
+    prAppDataReadFiles(nexusStudioWindowApp(a.window), source, filesRead, new FileRead{a, source, {}});
 }
 
 // A clipboard image: its PNG as the system holds it when there is one, else its pixels encoded. The attachment is
@@ -601,7 +600,7 @@ void imagePixels(void* ctx, PrStatus read, PrPixelView pixels) {
             std::memcpy(copy.data() + y * row, pixels.data + y * pixels.stride, row);
         r->app.host.loadAttachment(r->id, encodePng(std::move(copy), row, pixels.extent, failed));
     }
-    if (r->app.window) prAppWindowRequestFrame(prStudioWindowAppWindow(r->app.window));
+    if (r->app.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(r->app.window));
 }
 
 void imagePng(void* ctx, PrStatus read, PrByteView bytes) {
@@ -612,14 +611,14 @@ void imagePng(void* ctx, PrStatus read, PrByteView bytes) {
         else
             r->app.host.loadAttachment(r->id, checkPng(std::string(reinterpret_cast<const char*>(bytes.data), bytes.size),
                 r->app.view.windowApp.surface.words.clipboard_image_failed));
-        if (r->app.window) prAppWindowRequestFrame(prStudioWindowAppWindow(r->app.window));
+        if (r->app.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(r->app.window));
         return;
     }
     // No PNG on the clipboard: the system decodes the image to pixels (on the app's thread, inside Prax: a gap
     // recorded for Prax), which are encoded off it.
     if (!r->app.window) return;
     auto* raw = r.release();
-    prAppDataReadImage(prStudioWindowApp(raw->app.window), kPrAppDataSourceClipboard, imagePixels, raw);
+    prAppDataReadImage(nexusStudioWindowApp(raw->app.window), kPrAppDataSourceClipboard, imagePixels, raw);
 }
 
 // One Command-V (paste_read.h PasteJoin): the clipboard's forms and its text are asked for together on the press, and
@@ -634,11 +633,11 @@ struct PasteRead {
 void pasteStep(const std::shared_ptr<PasteRead>& r, PasteJoin::Step step) {
     App& a = r->app;
     if (!a.window || step == PasteJoin::Step::Wait || step == PasteJoin::Step::Nothing) return;
-    auto* app = prStudioWindowApp(a.window);
+    auto* app = nexusStudioWindowApp(a.window);
     switch (step) {
         case PasteJoin::Step::Failed:
             a.view.problem = a.view.windowApp.surface.words.clipboard_failed;
-            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
             break;
         case PasteJoin::Step::Files:
             attachFilesOf(a, kPrAppDataSourceClipboard);
@@ -647,7 +646,7 @@ void pasteStep(const std::shared_ptr<PasteRead>& r, PasteJoin::Step step) {
             const auto id = a.host.beginAttachment("pasted-image.png");
             if (id != 0)
                 prAppDataReadCustom(app, kPrAppDataSourceClipboard, {"public.png", 10}, imagePng, new ImageRead{a, id});
-            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
             break;
         }
         case PasteJoin::Step::Text: {
@@ -676,7 +675,7 @@ void clipboardText(void* context, PrStatus status, PrStringView text) {
 // Command-V: both reads start on the press.
 void readClipboard(App& a) {
     if (!a.window) return;
-    auto* app = prStudioWindowApp(a.window);
+    auto* app = nexusStudioWindowApp(a.window);
     auto r = std::make_shared<PasteRead>(PasteRead{a, a.model->tab_count() ? a.model->tab(a.model->active()).id : 0, {}});
     prAppDataReadForms(app, kPrAppDataSourceClipboard, clipboardForms, new std::shared_ptr<PasteRead>(r));
     prAppDataReadText(app, kPrAppDataSourceClipboard, clipboardText, new std::shared_ptr<PasteRead>(r));
@@ -684,19 +683,19 @@ void readClipboard(App& a) {
 
 // The window's kit theme (view.h). Over the overlay's Transparent backdrop the window draws no background of its own,
 // so the see-through fill is the window part's (view.cpp, style::kOverlayOpacity), which the window clears to.
-bool open(void* context, PrStudioWindow* window) {
+bool open(void* context, NexusStudioWindow* window) {
     App& a = appOf(context);
     a.window = window;
     a.opened = true;
 #ifdef __APPLE__
     PrSurface surface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
+    if (prAppWindowSurface(nexusStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
         trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
 #elif defined(_WIN32)
     // As on macOS, another program coming to the front hides the overlay, whether or not it had the keyboard yet. The
     // hook only notes it; the next frame hides (beginFrame), outside the message the hook was read in.
     PrSurface otherSurface{};
-    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &otherSurface) == PrStatus_Ok)
+    if (a.overlay && prAppWindowSurface(nexusStudioWindowAppWindow(window), &otherSurface) == PrStatus_Ok)
         watchOtherPrograms(otherSurface, [&a] {
             a.otherProgramActive = true;
             requestFrame(a);
@@ -706,7 +705,7 @@ bool open(void* context, PrStudioWindow* window) {
     // The OS's app switcher (Command-Tab; Alt-Tab, Win-Tab; Alt-Tab, Super-Tab) hides the overlay at once, on the switch.
     // Noted here; the next frame asks the rules (beginFrame).
     PrSurface switchSurface{};
-    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
+    if (a.overlay && prAppWindowSurface(nexusStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
         watchAppSwitcher(switchSurface, [&a] {
             a.appSwitched = true;
             requestFrame(a);
@@ -716,7 +715,7 @@ bool open(void* context, PrStudioWindow* window) {
     // A launcher the client policy lists (hide_when_apps_open, stock Quicksilver) opening over the overlay hides it as the
     // app switcher does: noted here, carried out by the next frame (beginFrame), the same hide as the hotkey's.
     PrSurface launcherSurface{};
-    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &launcherSurface) == PrStatus_Ok)
+    if (a.overlay && prAppWindowSurface(nexusStudioWindowAppWindow(window), &launcherSurface) == PrStatus_Ok)
         watchLaunchers(launcherSurface, [&a] { return a.view.windowApp.surface.hideWhenAppsOpen; }, [&a] {
             a.appSwitched = true;
             requestFrame(a);
@@ -725,7 +724,7 @@ bool open(void* context, PrStudioWindow* window) {
 #if NEXUS_MACOS
     // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
     PrSurface keySurface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(window), &keySurface) == PrStatus_Ok &&
+    if (prAppWindowSurface(nexusStudioWindowAppWindow(window), &keySurface) == PrStatus_Ok &&
             keySurface.kind == PrSurfaceKind_NsView)
         a.keyForward = forwardCommandEscape(keySurface.handle, [&a](unsigned held) {
             auto modifiers = PrAppModifierFlags(style::kCommand);
@@ -733,21 +732,21 @@ bool open(void* context, PrStudioWindow* window) {
             if (held & kForwardControl) modifiers |= PrAppModifierFlag_Control;
             if (held & kForwardAlt) modifiers |= PrAppModifierFlag_Alt;
             a.view.forwardedChords.emplace_back(PrAppKey_Escape, modifiers);
-            if (a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            if (a.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
         });
     // Command-H is hide mode's key, never the app's Hide (key_forward.h releaseHideKey).
     releaseHideKey();
 #endif
-    const auto power = prAppPower(prStudioWindowApp(window));
+    const auto power = prAppPower(nexusStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;
     PrKitTheme theme = windowTheme(a.fonts, a.overlay);
-    prKitSetTheme(prStudioWindowKit(window), &theme);
+    prKitSetTheme(nexusStudioWindowKit(window), &theme);
     // The faces of the window's text fonts made in the Studio app's shaper now, before the first frame (font_prefetch.h):
     // made on the first frame, they were most of its work.
-    a.view.windowShaper = prStudioWindowShaper(window);
+    a.view.windowShaper = nexusStudioWindowShaper(window);
     warmShaper(a.view.windowShaper, a.fonts, a.overlay);
-    a.terminals = std::make_unique<PraxTerminals>(prStudioWindowKit(window), a.fonts, prStudioWindowApp(window),
-        prStudioWindowAppWindow(window));
+    a.terminals = std::make_unique<PraxTerminals>(nexusStudioWindowKit(window), a.fonts, nexusStudioWindowApp(window),
+        nexusStudioWindowAppWindow(window));
     a.terminals->keepShellReady = kShellHost == ShellHost::Posix;
     a.terminals->machines = a.machines;
     a.view.terminals = a.terminals.get();
@@ -767,15 +766,15 @@ bool open(void* context, PrStudioWindow* window) {
     // A link the system could not open (no browser): the window shows again, as openExternal hid it to give the
     // browser the screen. The card carries no status text (view.cpp accountPanel, the owner's rule); setup says when a
     // desktop has no default browser (server/setup.h browser).
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(nexusStudioWindowApp(window), [&a] {
         a.browserMissing = true;
         if (PrApp* app = a.wakeApp.load()) prAppWake(app);
     }));
     PraxBoard::Desc board;
-    board.kit = prStudioWindowKit(window);
+    board.kit = nexusStudioWindowKit(window);
     board.fonts = a.fonts;
-    board.app = prStudioWindowApp(window);
-    board.window = prStudioWindowAppWindow(window);
+    board.app = nexusStudioWindowApp(window);
+    board.window = nexusStudioWindowAppWindow(window);
     std::string clientDir, why;
     if (clientHome(&clientDir, &why)) board.storageDirectory = clientDir + "/dashboard-storage";
     board.initialExtent = {1000, 780};
@@ -799,12 +798,12 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.board = a.board.get();
     a.host.terminals = a.terminals.get();
     a.host.board = a.board.get();
-    a.host.ui = prStudioWindowUi(window);
+    a.host.ui = nexusStudioWindowUi(window);
     // Command-V in the prompt: the clipboard's text comes back through the host, which cuts it to the prompt's room.
     // The copy writes the clipboard only: its sound is the view's, once, on the press (view.cpp copyFrom; it played
     // here too, and every copy sounded twice).
     a.view.copy = [&a](const std::string& text) {
-        return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
+        return a.window && prAppDataWriteText(nexusStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
     };
     // Files dropped on the window: attachments above the prompt.
@@ -834,20 +833,20 @@ bool open(void* context, PrStudioWindow* window) {
     if (!a.overlay && (!a.lock || a.lock->drawsContent())) {
         a.host.signIn.shown();
     }
-    setBudget(a, prStudioWindowApp(window));
-    a.wakeApp = prStudioWindowApp(window);
+    setBudget(a, nexusStudioWindowApp(window));
+    a.wakeApp = nexusStudioWindowApp(window);
 #if defined(__APPLE__)
     a.reload.start([&a] { if (auto* app = a.wakeApp.load()) prAppWake(app); });
 #endif
-    prAppWake(prStudioWindowApp(window));   // a link that changed before the window opened
+    prAppWake(nexusStudioWindowApp(window));   // a link that changed before the window opened
     // A window that is not an overlay shows from the start: it asks the owner now.
     if (!a.overlay) {
-        a.lockInbox->app = prStudioWindowApp(window);
+        a.lockInbox->app = nexusStudioWindowApp(window);
         if (a.lock) a.lock->ask();
     }
     // A restarted normal window stands where the old one stood, then tells it that it is up (client_restart.h).
     if (!a.overlay && a.restartFrom.restarting()) {
-        auto* appWindow = prStudioWindowAppWindow(window);
+        auto* appWindow = nexusStudioWindowAppWindow(window);
         if (a.restored && a.restored->havePosition) {
             if (a.restored->width && a.restored->height)
                 prAppWindowSetExtent(appWindow, PrUVec2{a.restored->width, a.restored->height});
@@ -862,7 +861,7 @@ bool open(void* context, PrStudioWindow* window) {
 
 // The terminals and the board end with the window, while its kit still exists. An overlay window that Prax closes
 // before it opened could not draw (its swap chain): the run stops with it, as its last window, and fails.
-void closeWindow(void* context, PrStudioWindow*, PrStatus) {
+void closeWindow(void* context, NexusStudioWindow*, PrStatus) {
     App& a = appOf(context);
     if (a.overlay && overlayCloseFailed(a.opened, a.stopping)) {
         std::fprintf(stderr, "nexus: the overlay window could not open (Prax could not make its swap chain)\n");
@@ -897,16 +896,16 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
 // The kit's own palette, the one open() and the text scale's keys set: the window gives the kit Studio's theme again
 // whenever the palette this returns differs from the kit's (studio_window.cpp renderFrame 404-412), which would put
 // Studio's type sizes back over the window's scaled ones.
-void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
-    *out = prStudioWindowKit(window)->theme.palette;
+void palette(void*, NexusStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
+    *out = nexusStudioWindowKit(window)->theme.palette;
 }
 
-void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
+void beginFrame(void* context, NexusStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
     updateLocalCalendar(a.view.calendar);
 #ifdef __APPLE__
     PrSurface prioritySurface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(window), &prioritySurface) == PrStatus_Ok) {
+    if (prAppWindowSurface(nexusStudioWindowAppWindow(window), &prioritySurface) == PrStatus_Ok) {
         updateForegroundPriority(prioritySurface, a.view.windowApp.surface.flags.foreground_priority);
         a.view.headerNotch = displayNotch(prioritySurface);
     }
@@ -940,17 +939,17 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
 #if defined(__APPLE__)
     if (const auto* next = a.reload.current(); next != a.module) {
         a.module = next;
-        prUiForget(prStudioWindowKit(window)->ui, &a.look);
+        prUiForget(nexusStudioWindowKit(window)->ui, &a.look);
         a.view.tabWidths.clear();
         a.view.items.clear();
         std::fprintf(stderr, "nexus: applied native client module %.12s\n", next->revision);
     }
     if (a.module) {
-        a.module->begin(a.host, prStudioWindowKit(window), a.fonts, f->time, f->display);
+        a.module->begin(a.host, nexusStudioWindowKit(window), a.fonts, f->time, f->display);
     } else
 #endif
     {
-        a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+        a.host.beginFrame(nexusStudioWindowKit(window), a.fonts, f->time, f->display);
     }
     if (a.preparingReveal) {
         // A locked window shows the lock screen alone: it waits for no page.
@@ -961,7 +960,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     }
     if (a.overlay) {
         PrSurface focusSurface{};
-        if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
+        if (prAppWindowSurface(nexusStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
     }
     // A change of the window's visibility or keyboard asks for a frame, so each one is seen here. An overlay that loses
@@ -972,28 +971,28 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
 
 // The overlay at launch: creates its window, registers the hotkey, and leaves the overlay hidden.
 // nexus creates the window here rather than through the app's description because a Studio window's open comes with
-// its first frame and a hidden window has no frames (Prax 2908525 studio_window.h prStudioWindowCreate, app_window.h
+// its first frame and a hidden window has no frames (Prax 2908525 studio_window.h nexusStudioWindowCreate, app_window.h
 // prAppWindowSetVisible): waiting on open() for a.window, nothing ever showed the overlay (models/Overlay.tla held,
 // witnesses/WOverlayHeldAfterOpen).
-bool start(void* context, PrStudioApp* studio) {
+bool start(void* context, NexusStudioApp* studio) {
     App& a = appOf(context);
     updateLocalCalendar(a.view.calendar);
-    prAppTimerSet(prStudioAppApp(studio), kClockTickTag, 1, 1);
+    prAppTimerSet(nexusStudioAppApp(studio), kClockTickTag, 1, 1);
     // The client lock: the events Prax does not report (client_lock_platform.h), and its idle check every few seconds,
     // which runs while the overlay is hidden too.
     if (a.lock) {
-        a.lockInbox->app = prStudioAppApp(studio);
+        a.lockInbox->app = nexusStudioAppApp(studio);
         a.lockEvents = watchLockEvents(lockPoster(a));
-        prAppTimerSet(prStudioAppApp(studio), kLockTickTag, kLockTickSeconds, kLockTickSeconds);
+        prAppTimerSet(nexusStudioAppApp(studio), kLockTickTag, kLockTickSeconds, kLockTickSeconds);
         // A normal window reads the policy's idle timeout too (appEvent).
         if (!a.overlay) {
             a.hotkeyGeneration = a.view.application->refresh();
-            prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
+            prAppTimerSet(nexusStudioAppApp(studio), kPolicyCheckTag, 1, 1);
         }
     }
     if (!a.overlay)
         return true;
-    PrStatus created = prStudioWindowCreate(studio, a.overlayWindow, &a.window);
+    PrStatus created = nexusStudioWindowCreate(studio, a.overlayWindow, &a.window);
     if (created != PrStatus_Ok) {
         std::fprintf(stderr, "nexus: the overlay window could not be created (status %d)\n", int(created));
         return false;
@@ -1001,10 +1000,10 @@ bool start(void* context, PrStudioApp* studio) {
     // Sized to the screen now, while hidden, so that the first show (carryOut) finds the window at the size it shows at
     // and its first frame makes the swap chain once, at that size, rather than once and again after a resize.
 #if defined(__linux__)
-    prAppWindowSetState(prStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
+    prAppWindowSetState(nexusStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
 #endif
     PrSurface surface{};
-    if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
+    if (prAppWindowSurface(nexusStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
 #if NEXUS_MACOS
         prepareOverlayPanel(surface);
 #endif
@@ -1014,15 +1013,15 @@ bool start(void* context, PrStudioApp* studio) {
     std::string why;
     a.registeredHotkey = overlayBinding(*a.view.application, why);
     if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    PrStatus status = prAppHotkeyRegister(prStudioAppApp(studio), a.registeredHotkey, kHotkeyTag);
-    prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
+    PrStatus status = prAppHotkeyRegister(nexusStudioAppApp(studio), a.registeredHotkey, kHotkeyTag);
+    prAppTimerSet(nexusStudioAppApp(studio), kPolicyCheckTag, 1, 1);
 #if defined(__linux__)
     // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus --toggle`, and the window listens
     // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing. Beside it,
     // the GlobalShortcuts portal where the desktop has one and setup does not bind the key (hotkey_portal.h).
     if (status == PrStatus_NotSupported && !a.home.empty()) {
         std::string toggleWhy;
-        PrApp* wake = prStudioAppApp(studio);
+        PrApp* wake = nexusStudioAppApp(studio);
         a.toggle = OverlayToggle::start(overlayTogglePath(a.home), [wake] { prAppWake(wake); }, &toggleWhy);
         if (a.toggle) status = PrStatus_Ok;
         else std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
@@ -1049,7 +1048,7 @@ bool start(void* context, PrStudioApp* studio) {
         a.restartFrom.ready();
         if (a.restored && a.restored->overlayVisible && status == PrStatus_Ok) {
             a.restartShowUntil = lockNow() + kRestartShowSeconds;
-            prAppTimerSet(prStudioAppApp(studio), kRestartShowTag, kRestartPollSeconds, kRestartPollSeconds);
+            prAppTimerSet(nexusStudioAppApp(studio), kRestartShowTag, kRestartPollSeconds, kRestartPollSeconds);
         } else {
             a.restartFrom.close();
         }
@@ -1060,7 +1059,7 @@ bool start(void* context, PrStudioApp* studio) {
 }
 
 // The run stops: the windows close after this, which is no failure of theirs.
-void shutdown(void* context, PrStudioApp*) {
+void shutdown(void* context, NexusStudioApp*) {
     App& a = appOf(context);
     a.frameTrace.flush();
     a.stopping = true;
@@ -1077,21 +1076,21 @@ void shutdown(void* context, PrStudioApp*) {
 }
 
 // The app's events: the hotkey, and the key check after a show.
-void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
+void appEvent(void* context, NexusStudioApp* studio, const PrAppEvent* e) {
     App& a = appOf(context);
     HitchScope scope(&a.hitch, Phase::Input);
     if (e->kind == PrAppEventKind_Timer && e->tag == kClockTickTag && updateLocalCalendar(a.view.calendar)) {
-        if (a.window && prAppWindowIsVisible(prStudioWindowAppWindow(a.window)))
-            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        if (a.window && prAppWindowIsVisible(nexusStudioWindowAppWindow(a.window)))
+            prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
         return;
     }
     if (e->kind == PrAppEventKind_PowerChanged) {
-        const auto power = prAppPower(prStudioAppApp(studio));
+        const auto power = prAppPower(nexusStudioAppApp(studio));
         a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;
-        if (a.window && overlayVisible(a)) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        if (a.window && overlayVisible(a)) prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
     }
     if (e->kind == PrAppEventKind_DisplaysChanged && a.window != nullptr)
-        setBudget(a, prStudioWindowApp(a.window));
+        setBudget(a, nexusStudioWindowApp(a.window));
     // The client lock: the notices other threads posted (answers, events), Prax's sleep and screen lock, the idle check.
     if (a.lock) {
         if (e->kind == PrAppEventKind_Wake)
@@ -1123,19 +1122,19 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         for (const std::uint64_t session : takeNotificationClicks()) {
             a.host.showSession(session);
             if (a.overlay && !(overlayVisible(a) && overlayActive(a))) carryOut(a, OverlayAct::Show);
-            else if (!a.overlay && a.window) prAppWindowFocus(prStudioWindowAppWindow(a.window));
+            else if (!a.overlay && a.window) prAppWindowFocus(nexusStudioWindowAppWindow(a.window));
             requestFrame(a);
         }
     }
 #endif
     if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
         if (a.restart) a.restart->tick(lockNow());
-        if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(prStudioAppApp(studio), kRestartTag);
+        if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(nexusStudioAppApp(studio), kRestartTag);
         return;
     }
     if (e->kind == PrAppEventKind_Timer && e->tag == kRestartShowTag) {
         if (!a.restartFrom.parentGone() && lockNow() < a.restartShowUntil) return;
-        prAppTimerCancel(prStudioAppApp(studio), kRestartShowTag);
+        prAppTimerCancel(nexusStudioAppApp(studio), kRestartShowTag);
         a.restartFrom.close();
         if (!overlayVisible(a)) carryOut(a, a.rules.hotkey(false, false));
         return;
@@ -1165,7 +1164,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             why.clear();
         }
         const auto next = overlayBinding(*a.view.application, why);
-        auto* app = prStudioAppApp(studio);
+        auto* app = nexusStudioAppApp(studio);
         if (why.empty() && (next.code != a.registeredHotkey.code || next.modifiers != a.registeredHotkey.modifiers)) {
             if (prAppHotkeyRegister(app, next, kHotkeyTag) == PrStatus_Ok) a.registeredHotkey = next;
             else {
@@ -1174,7 +1173,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             }
         }
         if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-        if (a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        if (a.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
     } else if (e->kind == PrAppEventKind_Timer && e->tag == kKeyCheckTag) {
         OverlayAct act = a.rules.keyCheck(overlayVisible(a), overlayActive(a));
         if (act == OverlayAct::Hide)
@@ -1186,7 +1185,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
 
 // While the sprint tab shows, its page takes the events it is routed (sprint.h routeBoardEvent); the rest go to the
 // window's tree.
-bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
+bool event(void* context, NexusStudioWindow*, const PrAppEvent* e) {
     auto& a = appOf(context);
     // The person's input starts the lock's idle time again while unlocked; input that comes after the timeout locks first,
     // and then reaches only the lock screen (FrameHost::event).
@@ -1223,19 +1222,19 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
     return a.host.event(*e);
 }
 
-void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
+void build(void* context, NexusStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
     a.view.extent = extent;
 #if defined(__APPLE__)
     if (a.module) {
-        a.module->build(a.view, prStudioWindowKit(window), root);
+        a.module->build(a.view, nexusStudioWindowKit(window), root);
         return;
     }
 #endif
-    a.host.build(prStudioWindowKit(window), root);
+    a.host.build(nexusStudioWindowKit(window), root);
 }
 
-bool laidOut(void* context, PrStudioWindow* window) {
+bool laidOut(void* context, NexusStudioWindow* window) {
     App& a = appOf(context);
     if (a.bench == 0) {
 #if defined(__APPLE__)
@@ -1244,7 +1243,7 @@ bool laidOut(void* context, PrStudioWindow* window) {
         return windowWantsFrame(a.view);
     }
     if (a.stats.frames >= a.bench) {
-        prAppStop(prStudioWindowApp(window));
+        prAppStop(nexusStudioWindowApp(window));
         return false;
     }
     return true;
@@ -1253,17 +1252,17 @@ bool laidOut(void* context, PrStudioWindow* window) {
 // The frame's end: Prax's own phases (studio_window.cpp renderFrame) into the hitch detector, which ends the frame.
 // Prax's wait (the swap chain's) is not work; the rounds are the layout, the scene and its play the draw, and the
 // render the present.
-void trace(void* context, const PrStudioWindowFrameTimes* t) {
+void trace(void* context, const NexusStudioWindowFrameTimes* t) {
     App& a = appOf(context);
     if (a.view.windowApp.surface.flags.performance_recording)
         a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
             {t->total, t->wait, t->build, t->scene, t->play, t->render, t->gap, t->inputWait, t->extent.x, t->extent.y});
     if (a.preparingReveal) {
-        auto* window = prStudioWindowAppWindow(a.window);
+        auto* window = nexusStudioWindowAppWindow(a.window);
         if (a.revealFrameReady && t->extent.x > 0 && t->extent.y > 0) {
             // Studio submitted the updated frame. Complete it before exposing the surface.
             if (a.view.lockScreen)
-                prGpuDeviceWaitIdle(prStudioAppDevice(prStudioWindowStudioApp(a.window)));
+                prGpuDeviceWaitIdle(nexusStudioAppDevice(nexusStudioWindowStudioApp(a.window)));
             a.preparingReveal = false;
             if (!a.overlay) {
                 // A normal window veiled by a relock (veil): the lock screen's frame is drawn, so it shows again,
@@ -1274,7 +1273,7 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 prAppWindowSetOpacity(window, 1);
                 prAppWindowFocus(window);
                 a.play(a.view.windowApp.surface.openChirp);
-                prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
+                prAppTimerSet(nexusStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
                 // Platforms that authenticate over a visible window ask here. macOS is already unlocked.
                 if (a.lock) a.lock->shown();
             }
@@ -1788,7 +1787,7 @@ int nexusClientMain(int argc, char** argv) {
         a.sounds.keep(home, server ? server : "");
     }
     // /quit ends this window only: the loop stops as Command-Q's does, and no message goes to the server or any AI.
-    a.view.quit = [&a] { if (a.window) prAppStop(prStudioWindowApp(a.window)); };
+    a.view.quit = [&a] { if (a.window) prAppStop(nexusStudioWindowApp(a.window)); };
     a.host.model = &model;
     a.host.view = &a.view;
     if (live) {
@@ -1941,7 +1940,7 @@ int nexusClientMain(int argc, char** argv) {
             state.overlayVisible = a.overlay && overlayVisible(a);
             state.drafts = saved->drafts;
             PrAppDisplayPosition place{};
-            if (!a.overlay && a.window && prAppWindowPosition(prStudioWindowAppWindow(a.window), &place)) {
+            if (!a.overlay && a.window && prAppWindowPosition(nexusStudioWindowAppWindow(a.window), &place)) {
                 state.havePosition = true;
                 state.display = place.display;
                 state.x = place.position.x;
@@ -1959,7 +1958,7 @@ int nexusClientMain(int argc, char** argv) {
             return a.restartChild->start(currentExecutable(), args, why);
         };
         ports.release = [&a, saved] {
-            if (a.overlay && a.window) prAppHotkeyUnregister(prStudioWindowApp(a.window), kHotkeyTag);
+            if (a.overlay && a.window) prAppHotkeyUnregister(nexusStudioWindowApp(a.window), kHotkeyTag);
             releaseClientHome();
             saved->released = true;
         };
@@ -1978,7 +1977,7 @@ int nexusClientMain(int argc, char** argv) {
                     ok = false;
                 }
                 if (a.overlay && a.window)
-                    prAppHotkeyRegister(prStudioWindowApp(a.window), a.registeredHotkey, kHotkeyTag);
+                    prAppHotkeyRegister(nexusStudioWindowApp(a.window), a.registeredHotkey, kHotkeyTag);
             }
             if (ok) {
                 writer.resume();
@@ -1996,8 +1995,8 @@ int nexusClientMain(int argc, char** argv) {
         ports.exit = [&a] {
             writer.discard();   // nothing this window still has to write lands over what the new one reads
             if (a.window) {
-                prAppWindowSetVisible(prStudioWindowAppWindow(a.window), false);
-                prAppStop(prStudioWindowApp(a.window));
+                prAppWindowSetVisible(nexusStudioWindowAppWindow(a.window), false);
+                prAppStop(nexusStudioWindowApp(a.window));
             }
         };
         ports.failed = [&a](const std::string& why) {
@@ -2009,7 +2008,7 @@ int nexusClientMain(int argc, char** argv) {
         a.view.restartClient = [&a] {
             if (!a.window) return;
             if (a.restart->begin(lockNow()))
-                prAppTimerSet(prStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
+                prAppTimerSet(nexusStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
         };
     }
 #if NEXUS_LIVE_LINK
@@ -2243,7 +2242,7 @@ int nexusClientMain(int argc, char** argv) {
         }
     } else {
         // The overlay opens hidden at the size Prax holds it to; each show gives it the whole screen (carryOut).
-        PrStudioWindowDesc window{
+        NexusStudioWindowDesc window{
             .title = "nexus",
             .extent = {uint32_t(a.view.windowApp.surface.ui.window_width), uint32_t(a.view.windowApp.surface.ui.window_height)},
             .role = a.overlay ? PrAppWindowRole(PrAppWindowRole_Overlay) : PrAppWindowRole(PrAppWindowRole_Normal),
@@ -2276,11 +2275,11 @@ int nexusClientMain(int argc, char** argv) {
             prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
         const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
             glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
-        PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+        NexusStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
             .images = glyphImages.get(), .window = a.overlay ? nullptr : &window,
-            .lastWindow = PrStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
+            .lastWindow = NexusStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
             .context = &a};
-        PrStatus status = prStudioAppRun(&desc);
+        PrStatus status = nexusStudioAppRun(&desc);
         if (status == PrStatus_NotSupported)
             std::fprintf(stderr, "nexus: no GPU device to render with\n");
         else if (status != PrStatus_Ok)
