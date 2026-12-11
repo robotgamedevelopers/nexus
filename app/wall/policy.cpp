@@ -787,6 +787,7 @@ std::uint64_t handled_fs_for_abi(int abi) {
 // Classic BPF constants for seccomp.
 constexpr std::uint32_t kSecRetKill = 0x80000000u;
 constexpr std::uint32_t kSecRetErrnoEperm = 0x00050001u;
+constexpr std::uint32_t kSecRetErrnoEnosys = 0x00050026u;
 constexpr std::uint32_t kSecRetAllow = 0x7fff0000u;
 constexpr std::uint32_t kX32Bit = 0x40000000u;
 
@@ -816,19 +817,26 @@ constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
 constexpr std::uint32_t kIpprotoMptcp = 262;
+constexpr std::uint32_t kCloneNewUser = 0x10000000u;
+constexpr std::uint32_t kTiocsti = 0x5412;
+constexpr std::uint32_t kTioclinux = 0x541c;
 
 struct ArchNums {
     std::uint32_t audit;
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
     std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    std::uint32_t clone, unshare, clone3, ioctl;
+    std::uint32_t setns, mount, userfaultfd, bpf, perf_event_open, keyctl, add_key;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242,
+                220, 97, 435, 29, 268, 40, 282, 280, 241, 219, 217};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288,
+            56, 272, 435, 16, 308, 165, 323, 321, 298, 250, 248};
 }
 
 struct SymInsn {
@@ -882,10 +890,18 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
-    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register}) {
+    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register,
+                             a.setns, a.mount, a.userfaultfd, a.bpf, a.perf_event_open, a.keyctl, a.add_key}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    dst.seccomp_descriptions.push_back("eperm: setns, mount, userfaultfd, bpf, perf_event_open, keyctl, add_key");
+    p.push_back({"", kBpfJeqK, a.clone, "userns", ""});
+    p.push_back({"", kBpfJeqK, a.unshare, "userns", ""});
+    p.push_back({"", kBpfJeqK, a.clone3, "enosys", ""});
+    p.push_back({"", kBpfJeqK, a.ioctl, "ioctl", ""});
+    dst.seccomp_descriptions.push_back("eperm: clone/unshare with CLONE_NEWUSER and ioctl(TIOCSTI/TIOCLINUX)");
+    dst.seccomp_descriptions.push_back("enosys: clone3 (libc can fall back to clone)");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -902,6 +918,15 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN, listen, accept, accept4");
     }
     p.push_back({"", kBpfJmpJA, 0, "allow", ""});
+
+    p.push_back({"userns", kBpfLdWAbs, kOffArg0, "", ""});
+    p.push_back({"", kBpfAndK, kCloneNewUser, "", ""});
+    p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
+
+    // Linux ioctl takes an unsigned int command. Match the low word the kernel uses.
+    p.push_back({"ioctl", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfJeqK, kTiocsti, "eperm", ""});
+    p.push_back({"", kBpfJeqK, kTioclinux, "eperm", "allow"});
 
     if (mode == NetSecMode::tcp_only || tfo_no_ssh) {
         p.push_back({"flags3", kBpfLdWAbs, kOffArg3, "", ""});
@@ -967,6 +992,7 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"allow", kBpfRetK, kSecRetAllow, "", ""});
     p.push_back({"eperm", kBpfRetK, kSecRetErrnoEperm, "", ""});
+    p.push_back({"enosys", kBpfRetK, kSecRetErrnoEnosys, "", ""});
     p.push_back({"kill", kBpfRetK, kSecRetKill, "", ""});
 
     assemble_bpf(p, dst.seccomp_program);

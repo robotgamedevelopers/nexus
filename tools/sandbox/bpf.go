@@ -8,10 +8,11 @@ package main
 const (
 	// An action the kernel does not know is treated as a kill, so KILL_PROCESS is safe
 	// on kernels older than 4.14 too.
-	secRetKill       = 0x80000000 // SECCOMP_RET_KILL_PROCESS
-	secRetErrnoEPERM = 0x00050000 | 1
-	secRetAllow      = 0x7fff0000
-	x32Bit           = 0x40000000
+	secRetKill        = 0x80000000 // SECCOMP_RET_KILL_PROCESS
+	secRetErrnoEPERM  = 0x00050000 | 1
+	secRetErrnoENOSYS = 0x00050000 | 38
+	secRetAllow       = 0x7fff0000
+	x32Bit            = 0x40000000
 )
 
 // classic-BPF opcodes.
@@ -24,8 +25,9 @@ const (
 	bpfRetK   = 0x06 // BPF_RET | BPF_K
 )
 
-// seccomp_data offsets; args are read by their low word (little-endian targets). The
-// kernel reads socket's family, type and protocol as int, so the high word is ignored.
+// seccomp_data offsets; args are read by their low word (little-endian targets).
+// The kernel uses only that word for the socket integers and ioctl request. The
+// CLONE_NEWUSER bit also resides in that word.
 const (
 	offNr   = 0
 	offArch = 4
@@ -46,6 +48,9 @@ const (
 	sockStream   = 1
 	sockTypeMsk  = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
 	ipprotoTCP   = 6
+	cloneNewUser = 0x10000000
+	tiocsti      = 0x5412
+	tioclinux    = 0x541c
 )
 
 // archNums is one architecture's AUDIT_ARCH and the syscall numbers the filter names.
@@ -59,13 +64,22 @@ type archNums struct {
 	sendmmsg               uint32
 	listen, accept         uint32
 	accept4                uint32
+	clone, clone3, unshare uint32
+	setns, mount           uint32
+	userfaultfd, bpf       uint32
+	perfEventOpen          uint32
+	keyctl, addKey, ioctl  uint32
 }
 
 var archTable = map[string]archNums{
 	"amd64": {audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101, uringSetup: 425, uringEnter: 426, uringRegister: 427,
-		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288},
+		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288,
+		clone: 56, clone3: 435, unshare: 272, setns: 308, mount: 165,
+		userfaultfd: 323, bpf: 321, perfEventOpen: 298, keyctl: 250, addKey: 248, ioctl: 16},
 	"arm64": {audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117, uringSetup: 425, uringEnter: 426, uringRegister: 427,
-		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242},
+		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242,
+		clone: 220, clone3: 435, unshare: 97, setns: 268, mount: 40,
+		userfaultfd: 282, bpf: 280, perfEventOpen: 241, keyctl: 219, addKey: 217, ioctl: 29},
 }
 
 // netRule is what the filter does to network sockets.
@@ -154,10 +168,24 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	p = append(p,
 		insn{code: bpfJeqK, k: arch.socket, jt: "socket"},
 		insn{code: bpfJeqK, k: arch.socketpair, jt: "pair"})
-	for _, nr := range []uint32{arch.ptrace, arch.uringSetup, arch.uringEnter, arch.uringRegister} {
+	for _, nr := range []uint32{
+		arch.ptrace, arch.uringSetup, arch.uringEnter, arch.uringRegister,
+		arch.setns, arch.mount, arch.userfaultfd, arch.bpf, arch.perfEventOpen, arch.keyctl, arch.addKey,
+	} {
 		p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
 	}
-	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
+	// clone3 passes its flags by pointer. Report it as unavailable so libc can
+	// use clone, whose flags the filter can read directly.
+	p = append(p,
+		insn{code: bpfJeqK, k: arch.clone, jt: "namespace"},
+		insn{code: bpfJeqK, k: arch.unshare, jt: "namespace"},
+		insn{code: bpfJeqK, k: arch.clone3, jt: "enosys"},
+		insn{code: bpfJeqK, k: arch.ioctl, jt: "ioctl"})
+	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register",
+		"eperm: setns, mount, userfaultfd, bpf, perf_event_open, keyctl, add_key",
+		"eperm: clone, unshare with CLONE_NEWUSER",
+		"enosys: clone3 (libc falls back to clone)",
+		"eperm: ioctl with TIOCSTI or TIOCLINUX")
 	if o.net == netTCPOnly {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
 		// hook never looks, and listen() without bind() auto-binds a port its bind hook
@@ -172,7 +200,14 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		names = append(names, "eperm: sendto, sendmsg, sendmmsg with MSG_FASTOPEN (a connect Landlock does not see)",
 			"eperm: listen, accept, accept4 on every socket, unix ones included (listen auto-binds a port Landlock does not see)")
 	}
-	p = append(p, insn{code: bpfJmpJA, jt: "allow"})
+	p = append(p,
+		insn{code: bpfJmpJA, jt: "allow"},
+		insn{label: "namespace", code: bpfLdWAbs, k: offArg0},
+		insn{code: bpfAndK, k: cloneNewUser},
+		insn{code: bpfJeqK, k: 0, jt: "allow", jf: "eperm"},
+		insn{label: "ioctl", code: bpfLdWAbs, k: offArg1},
+		insn{code: bpfJeqK, k: tiocsti, jt: "eperm"},
+		insn{code: bpfJeqK, k: tioclinux, jt: "eperm", jf: "allow"})
 	if o.net == netTCPOnly {
 		p = append(p,
 			insn{label: "flags3", code: bpfLdWAbs, k: offArg3},
@@ -229,5 +264,6 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	return assemble(append(p,
 		insn{label: "allow", code: bpfRetK, k: secRetAllow},
 		insn{label: "eperm", code: bpfRetK, k: secRetErrnoEPERM},
+		insn{label: "enosys", code: bpfRetK, k: secRetErrnoENOSYS},
 		insn{label: "kill", code: bpfRetK, k: secRetKill})), names
 }
