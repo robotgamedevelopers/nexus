@@ -354,6 +354,79 @@ void pq_crypto_and_redactor() {
     bad_fwd.forward_agent = true;
     CHECK(!validate_pq_ssh_policy(bad_fwd, why));
 
+    // CNSA 2.0 / PQ policy downgrade & allowlist hardening tests (t-v2-sec-pq-software).
+    CHECK(validate_pq_tls_policy(tls_pol, why));
+    {
+        PqTlsPolicy cnsa_tls = tls_pol;
+        cnsa_tls.allowed_kex = {"X25519MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024"};
+        CHECK(validate_pq_tls_policy(cnsa_tls, why));
+        CHECK(validate_pq_tls_handshake({"TLSv1.3", "SecP384r1MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, cnsa_tls, why));
+
+        PqTlsPolicy bad_ver = tls_pol;
+        bad_ver.required_version = "TLSv1.2";
+        CHECK(!validate_pq_tls_policy(bad_ver, why));
+        CHECK(!validate_pq_tls_handshake({"TLSv1.2", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true}, bad_ver, why));
+
+        PqTlsPolicy bad_tls_kex = tls_pol;
+        bad_tls_kex.allowed_kex = {"X25519MLKEM768", "X25519"};
+        CHECK(!validate_pq_tls_policy(bad_tls_kex, why));
+        CHECK(!validate_pq_tls_handshake({"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true}, bad_tls_kex, why));
+
+        PqTlsPolicy bad_tls_cipher = tls_pol;
+        bad_tls_cipher.allowed_ciphers = {"TLS_AES_128_GCM_SHA256"};
+        CHECK(!validate_pq_tls_policy(bad_tls_cipher, why));
+
+        PqTlsPolicy no_verify = tls_pol;
+        no_verify.require_peer_verified = false;
+        CHECK(!validate_pq_tls_policy(no_verify, why));
+
+        PqTlsPolicy empty_kex = tls_pol;
+        empty_kex.allowed_kex.clear();
+        CHECK(!validate_pq_tls_policy(empty_kex, why));
+    }
+    {
+        PqSshPolicy cnsa_ssh = ssh_pol;
+        cnsa_ssh.kex_algorithms = "mlkem768x25519-sha256,mlkem1024nistp384-sha384";
+        cnsa_ssh.macs.clear();  // AEAD-only
+        CHECK(validate_pq_ssh_policy(cnsa_ssh, why));
+
+        PqSshPolicy ecdh_fallback = ssh_pol;
+        ecdh_fallback.kex_algorithms = "mlkem768x25519-sha256,ecdh-sha2-nistp256";
+        CHECK(!validate_pq_ssh_policy(ecdh_fallback, why));
+
+        PqSshPolicy plus_kex = ssh_pol;
+        plus_kex.kex_algorithms = "+mlkem768x25519-sha256";
+        CHECK(!validate_pq_ssh_policy(plus_kex, why));
+
+        PqSshPolicy trailing_comma = ssh_pol;
+        trailing_comma.kex_algorithms = "mlkem768x25519-sha256,";
+        CHECK(!validate_pq_ssh_policy(trailing_comma, why));
+
+        PqSshPolicy non_aead_cipher = ssh_pol;
+        non_aead_cipher.ciphers = "aes256-gcm@openssh.com,aes256-ctr";
+        CHECK(!validate_pq_ssh_policy(non_aead_cipher, why));
+
+        PqSshPolicy plus_cipher = ssh_pol;
+        plus_cipher.ciphers = "+aes256-gcm@openssh.com";
+        CHECK(!validate_pq_ssh_policy(plus_cipher, why));
+
+        PqSshPolicy weak_mac = ssh_pol;
+        weak_mac.macs = "hmac-sha2-512-etm@openssh.com,hmac-sha1";
+        CHECK(!validate_pq_ssh_policy(weak_mac, why));
+
+        PqSshPolicy plus_mac = ssh_pol;
+        plus_mac.macs = "+hmac-sha2-512-etm@openssh.com";
+        CHECK(!validate_pq_ssh_policy(plus_mac, why));
+
+        PqSshPolicy no_strict_host = ssh_pol;
+        no_strict_host.strict_host_key_checking = false;
+        CHECK(!validate_pq_ssh_policy(no_strict_host, why));
+
+        PqSshPolicy no_identities_only = ssh_pol;
+        no_identities_only.identities_only = false;
+        CHECK(!validate_pq_ssh_policy(no_identities_only, why));
+    }
+
     std::string cmd;
     CHECK_REFUSED(build_git_ssh_command("ssh", ssh_pol, "", cmd), Code::invalid);
     CHECK_OK(build_git_ssh_command("/usr/bin/ssh", ssh_pol, "/tmp/id_emma_mas", cmd));
