@@ -1007,6 +1007,49 @@ int main(int argc, char** argv) {
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
+    {
+        phase("reserve_pool_unpredictable_random_tokens");
+        ManualClock clock{1700000000};
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        MemoryReserveStore store;
+        PolicyCaps caps;
+        caps.grants.insert({"glenn", "reserve.set"});
+        ReservePool pool(clock, audit, &store, &caps);
+        ReserveRequest sr;
+        sr.action = "set"; sr.principal = "glenn"; sr.has_slots = true; sr.slots = 4;
+        ReserveReply rset;
+        CHECK_OK(pool.execute(sr, rset));
+
+        ReserveRequest req1, req2;
+        req1.action = "acquire"; req1.owner = "a1"; req1.has_slots = true; req1.slots = 1; req1.has_minutes = true; req1.minutes = 5;
+        req2.action = "acquire"; req2.owner = "a2"; req2.has_slots = true; req2.slots = 1; req2.has_minutes = true; req2.minutes = 5;
+        ReserveReply r1, r2;
+        CHECK_OK(pool.execute(req1, r1));
+        CHECK_OK(pool.execute(req2, r2));
+        CHECK(r1.has_lease && r2.has_lease);
+        CHECK(r1.your_lease.expires_unix == r2.your_lease.expires_unix);
+        CHECK(r1.your_lease.token.size() == 32 && r2.your_lease.token.size() == 32);
+        CHECK(r1.your_lease.token != r2.your_lease.token);
+        auto is_hex32 = [](const std::string& t) {
+            if (t.size() != 32) return false;
+            for (char c : t) {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        };
+        CHECK(is_hex32(r1.your_lease.token) && is_hex32(r2.your_lease.token));
+        // Must not be the old predictable counter suffix (...0000000000000001 / ...0000000000000002).
+        CHECK(r1.your_lease.token.substr(16) != "0000000000000001");
+        CHECK(r2.your_lease.token.substr(16) != "0000000000000002");
+
+        // Fresh pool at the exact same timestamp must also mint a different token (OS CSPRNG, not FNV(now, seq)).
+        ReservePool pool2(clock, audit);
+        ReserveReply r3;
+        CHECK_OK(pool2.execute(req1, r3));
+        CHECK(r3.has_lease && is_hex32(r3.your_lease.token));
+        CHECK(r3.your_lease.token != r1.your_lease.token);
+    }
     housekeeping_safe_posix_and_bug10();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);

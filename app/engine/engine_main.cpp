@@ -43,8 +43,20 @@ int main(int argc, char** argv) {
         } wall_clock;
         std::vector<std::string> rargs;
         for (int i = 2; i < argc; ++i) rargs.emplace_back(argv[i]);
+        // Operator-only reserve.set capability: refused inside walled AI sessions (NEXUS_SESSION / NEXUS_AI).
+        struct OperatorReserveCaps final : nexus::app::jobs::CapabilityChecker {
+            bool granted(const std::string& principal, const std::string& capability) const override {
+                if (principal.empty() || capability != "reserve.set") return false;
+                const char* sess = std::getenv("NEXUS_SESSION");
+                const char* ai = std::getenv("NEXUS_AI");
+                if ((sess != nullptr && sess[0] != '\0') || (ai != nullptr && ai[0] != '\0')) {
+                    return false;
+                }
+                return true;
+            }
+        } operator_caps;
         std::string r_out, r_err;
-        const int rc = run_reserve_cli(rargs, {}, wall_clock, r_out, r_err);
+        const int rc = run_reserve_cli(rargs, {}, wall_clock, r_out, r_err, &operator_caps);
         if (!r_out.empty()) std::fwrite(r_out.data(), 1, r_out.size(), stdout);
         if (!r_err.empty()) std::fwrite(r_err.data(), 1, r_err.size(), stderr);
         return rc;

@@ -86,17 +86,27 @@ int ReservePool::free_slots() const {
     return capacity_ >= used ? capacity_ - used : 0;
 }
 
-std::string ReservePool::next_token() {
-    ++token_seq_;
-    std::uint64_t h = 14695981039346656037ull;
-    const std::uint64_t vals[] = {static_cast<std::uint64_t>(clock_.now_seconds()), token_seq_};
-    for (std::uint64_t v : vals) {
-        for (int b = 0; b < 8; ++b) h = (h ^ ((v >> (b * 8)) & 0xffu)) * 1099511628211ull;
+Status ReservePool::next_token(std::string& out_token) {
+    std::uint8_t raw[16]{};
+    if (token_rng_) {
+        if (!token_rng_(raw, sizeof raw)) {
+            return Status{Code::os, 0, "reserve: token RNG failed"};
+        }
+    } else {
+        Status rs = nexus::core::platform::random_bytes(raw, sizeof raw);
+        if (!rs.ok()) {
+            return Status{rs.code == Code::ok ? Code::os : rs.code, rs.os_error,
+                          "reserve: CSPRNG failed minting lease token"};
+        }
     }
-    char buf[33];
-    std::snprintf(buf, sizeof buf, "%016llx%016llx", static_cast<unsigned long long>(h),
-                  static_cast<unsigned long long>(token_seq_));
-    return buf;
+    static constexpr char kHex[] = "0123456789abcdef";
+    out_token.clear();
+    out_token.reserve(32);
+    for (std::uint8_t b : raw) {
+        out_token.push_back(kHex[(b >> 4) & 0x0fu]);
+        out_token.push_back(kHex[b & 0x0fu]);
+    }
+    return Status{};
 }
 
 std::vector<ReserveLease> ReservePool::active_leases() {
@@ -222,7 +232,9 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         }
         ReserveLease created;
         created.owner = req.owner;
-        created.token = next_token();
+        if (Status ts = next_token(created.token); !ts.ok()) {
+            return ts;
+        }
         const std::int64_t ttl = static_cast<std::int64_t>(minutes) * 60;
         if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
             return Status{Code::invalid, 0, "reserve: timestamp overflow"};

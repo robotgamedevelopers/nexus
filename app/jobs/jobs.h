@@ -616,6 +616,9 @@ public:
                                   int& out_available, bool* out_held_by_owner = nullptr) noexcept;
     int capacity() const { return capacity_; }
     std::vector<ReserveLease> active_leases();
+    // Optional injectable RNG hook for deterministic unit tests (defaults to OS CSPRNG random_bytes).
+    using TokenRng = std::function<bool(std::uint8_t* out, std::size_t count)>;
+    void set_token_rng(TokenRng rng) { token_rng_ = std::move(rng); }
 
 private:
     Clock& clock_;
@@ -623,14 +626,14 @@ private:
     MemoryReserveStore fallback_store_;
     ReserveStore* store_;
     CapabilityChecker* caps_;
+    TokenRng token_rng_;
     int capacity_ = 1;
-    std::uint64_t token_seq_ = 0;
     std::vector<ReserveLease> leases_;
 
     void expire_leases(std::int64_t now);
     int used_slots() const;
     int free_slots() const;
-    std::string next_token();
+    Status next_token(std::string& out_token);
 };
 
 // ---- Safe Housekeeping (housekeep-run, SEC-06 O_NOFOLLOW, BUG-10 PID+start-time, mdworker) ----
