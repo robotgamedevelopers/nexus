@@ -2489,7 +2489,8 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
     bool is_err = false;
     int id = 1;
 
-    // security.md H3: `--as` / `--from` / `--ai` or arbitrary CLI flags smuggled inside `action` MUST fail closed!
+    // security.md H3: `--as` / `-as` / `--from` / `-from` / `--ai` / `-ai` / `--caller` / `-caller`
+    // smuggled inside `action` or `args` MUST fail closed!
     for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
              {"nexus_bus_status", R"({"action":"who --as rowan"})"},
              {"nexus_cairn", R"({"action":"index --as=rowan"})"},
@@ -2497,73 +2498,83 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
              {"nexus_fleet", R"({"action":"health -as=rowan"})"},
              {"nexus_reserve", R"({"action":"status --ai=rowan"})"},
              {"nexus_roadmap", R"({"action":"check --unknown-flag"})"},
+             {"nexus_sprint", R"({"action":"show","args":["-from","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-from=rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-ai","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-ai=rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-caller","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-caller=rowan"]})"},
          }) {
         (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
         CHECK(is_err);
     }
     CHECK(runner.specs.empty());
 
-    // security.md H8 (writes): non-admin callers refused on mutating host-infra bridge tools, allowed on read-only
+    // security.md H8 (writes): non-admin callers refused on mutating registry/config writes
     for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
-             {"nexus_fleet", R"({"action":"apply"})"},
              {"nexus_registry", R"({"action":"friend set"})"},
              {"nexus_config", R"({"action":"set"})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
+        CHECK(is_err);
+    }
+    CHECK(runner.specs.empty());
+
+    // Non-admin reads on registry, config, fleet, and sandbox/cache tools MUST remain open!
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_registry", R"({"action":"machine show","args":["b1"]})"},
+             {"nexus_registry", R"({"action":"inventory"})"},
+             {"nexus_registry", R"({"action":"history"})"},
+             {"nexus_registry", R"({"action":"service list"})"},
+             {"nexus_registry", R"({"action":"","args":["machine","list","--json"]})"},
+             {"nexus_fleet", R"({"action":"rented"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
              {"nexus_sandbox", R"({"action":"run"})"},
              {"nexus_go_cache_clean", R"({"action":"clean"})"},
          }) {
         (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
-        CHECK(is_err);
+        CHECK(!is_err);
     }
-    CHECK(runner.specs.empty());
+    CHECK(runner.specs.size() == 9);
 
-    // Non-admin read-only on those tools succeeds
-    (void)extract_text(call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
-    CHECK(!is_err);
-    (void)extract_text(call_tool_json(srv, emma, id++, "nexus_registry", R"({"action":"machine list"})"), is_err);
-    CHECK(!is_err);
-    (void)extract_text(call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"dry-run"})"), is_err);
-    CHECK(!is_err);
-    CHECK(runner.specs.size() == 3);
-
-    // Non-child admin succeeds on mutating host-infra bridge tools
+    // Non-child admin succeeds on mutating registry/config operations
     int adm_id = 1;
-    (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, "nexus_fleet", R"({"action":"apply"})"), is_err);
-    CHECK(!is_err);
     (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, "nexus_registry", R"({"action":"friend set"})"), is_err);
     CHECK(!is_err);
-    CHECK(runner.specs.size() == 5);
+    (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, "nexus_config", R"({"action":"set"})"), is_err);
+    CHECK(!is_err);
+    CHECK(runner.specs.size() == 11);
 
-    // security.md H8 (child confinement): even an admin child is refused on all writes and restricted bridge tools
+    // security.md H8 (child confinement): even an admin child is refused on all mutating bridge ops
     const std::size_t before_child = runner.specs.size();
     int child_id = 1;
     for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
              {"nexus_bus_send", R"({"to":"rowan","subject":"s","body":"b"})"},
-             {"nexus_cairn", R"({"action":"search","args":["x"]})"},
              {"nexus_cairn", R"({"action":"open"})"},
              {"nexus_sprint", R"({"action":"take","args":["c1"]})"},
              {"nexus_reserve", R"({"action":"set","args":["b1","+1h"]})"},
-             {"nexus_fleet", R"({"action":"health"})"},
-             {"nexus_registry", R"({"action":"machine list"})"},
-             {"nexus_sandbox", R"({"action":"probe"})"},
-             {"nexus_go_cache_clean", R"({"action":"dry-run"})"},
+             {"nexus_registry", R"({"action":"friend set"})"},
+             {"nexus_fleet", R"({"action":"apply"})"},
          }) {
         (void)extract_text(call_tool_json(srv, child_emma, child_id++, tool, args_json), is_err);
         CHECK(is_err);
     }
     CHECK(runner.specs.size() == before_child);
 
-    // Child read-only on allowed workflow inspection tools still succeeds
-    (void)extract_text(call_tool_json(srv, child_emma, child_id++, "nexus_sprint", R"({"action":"show","args":["c1"]})"), is_err);
-    CHECK(!is_err);
-    (void)extract_text(call_tool_json(srv, child_emma, child_id++, "nexus_bus_status", R"({"action":"who"})"), is_err);
-    CHECK(!is_err);
-    (void)extract_text(call_tool_json(srv, child_emma, child_id++, "nexus_roadmap", R"({"action":"check"})"), is_err);
-    CHECK(!is_err);
-    (void)extract_text(call_tool_json(srv, child_emma, child_id++, "nexus_tools", R"({"action":"help"})"), is_err);
-    CHECK(!is_err);
-    CHECK(runner.specs.size() == before_child + 3);
+    // Child read-only operations across bridge tools succeed
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_sprint", R"({"action":"show","args":["c1"]})"},
+             {"nexus_bus_status", R"({"action":"who"})"},
+             {"nexus_roadmap", R"({"action":"check"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_registry", R"({"action":"machine list"})"},
+             {"nexus_cairn", R"({"action":"search","args":["x"]})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, child_emma, child_id++, tool, args_json), is_err);
+        CHECK(!is_err);
+    }
+    CHECK(runner.specs.size() == before_child + 6);
 }
-
 }  // namespace
 
 int main() {

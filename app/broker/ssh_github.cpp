@@ -417,8 +417,9 @@ bool is_spoof_cli_flag(std::string_view arg) {
     std::string low(arg);
     for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return low == "--as" || low == "-as" || low.rfind("--as=", 0) == 0 || low.rfind("-as=", 0) == 0 ||
-           low == "--from" || low.rfind("--from=", 0) == 0 || low == "--caller" || low.rfind("--caller=", 0) == 0 ||
-           low == "--ai" || low.rfind("--ai=", 0) == 0;
+           low == "--from" || low == "-from" || low.rfind("--from=", 0) == 0 || low.rfind("-from=", 0) == 0 ||
+           low == "--caller" || low == "-caller" || low.rfind("--caller=", 0) == 0 || low.rfind("-caller=", 0) == 0 ||
+           low == "--ai" || low == "-ai" || low.rfind("--ai=", 0) == 0 || low.rfind("-ai=", 0) == 0;
 }
 
 }  // namespace
@@ -1328,36 +1329,44 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
         bin_name = "nova-config";
         if (!action.empty()) split_ws_words(action, cli_argv);
-        else if (tool_name == "nexus_config") cli_argv = {"friend", "watch"};
+        else if (tool_name == "nexus_config" && extra_args.empty()) cli_argv = {"friend", "watch"};
+        auto is_registry_write_verb = [](const std::string& tok) {
+            return tok == "add" || tok == "set" || tok == "remove" || tok == "rm" || tok == "delete" ||
+                   tok == "del" || tok == "edit" || tok == "update" || tok == "put" || tok == "create" ||
+                   tok == "init" || tok == "reset" || tok == "migrate" || tok == "import" || tok == "apply" ||
+                   tok == "enable" || tok == "disable" || tok == "grant" || tok == "revoke" || tok == "rename" ||
+                   tok == "rotate" || tok == "write";
+        };
         bool saw_write_tok = false;
-        bool saw_read_tok = false;
         for (const auto& tok : cli_argv) {
-            if (tok == "list" || tok == "show" || tok == "get" || tok == "watch" || tok == "check" ||
-                tok == "help" || tok == "version" || tok == "status") {
-                saw_read_tok = true;
-            } else if (tok != "friend" && tok != "machine" && tok != "fleet" && tok != "hosts") {
-                saw_write_tok = true;
-            }
+            if (is_registry_write_verb(tok)) saw_write_tok = true;
         }
         for (const auto& tok : extra_args) {
-            if (tok == "add" || tok == "set" || tok == "remove" || tok == "delete" || tok == "edit" ||
-                tok == "init" || tok == "reset") {
-                saw_write_tok = true;
-            }
+            if (is_registry_write_verb(tok)) saw_write_tok = true;
         }
-        writes = saw_write_tok || !saw_read_tok;
+        writes = saw_write_tok;
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_fleet") {
         bin_name = "nova-fleet";
         split_ws_words(action.empty() ? "help" : action, cli_argv);
-        const std::string verb = cli_argv.empty() ? std::string("help") : cli_argv[0];
+        std::string verb = cli_argv.empty() ? std::string("help") : cli_argv[0];
+        if (action.empty()) {
+            for (const auto& tok : extra_args) {
+                if (!tok.empty() && tok[0] != '-') { verb = tok; break; }
+            }
+        }
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (verb != "help" && verb != "version" && verb != "plays" && verb != "show" &&
-                  verb != "check" && verb != "health" && verb != "status" && verb != "list");
+        writes = (verb == "run" || verb == "apply" || verb == "deploy" || verb == "restart" ||
+                  verb == "stop" || verb == "start" || verb == "reboot" || verb == "upgrade" ||
+                  verb == "update" || verb == "install" || verb == "uninstall" || verb == "exec" ||
+                  verb == "sync" || verb == "drain" || verb == "cordon" || verb == "uncordon" ||
+                  verb == "provision" || verb == "destroy" || verb == "set" || verb == "add" ||
+                  verb == "remove" || verb == "delete" || verb == "rent" || verb == "release" ||
+                  verb == "reclaim");
     } else if (tool_name == "nexus_reserve") {
         bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
         const std::string verb = cli_argv.empty() ? std::string("status") : cli_argv[0];

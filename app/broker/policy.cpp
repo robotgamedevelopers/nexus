@@ -1642,29 +1642,15 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
-        // security.md H8: enforce child confinement and write gates on the host nova bridge.
-        if (query.caller.is_child) {
-            if (query.writes) {
-                dec.allowed = false;
-                dec.reason = "SEC REFUSED: child subagents cannot perform mutating host bridge operations";
-                return dec;
-            }
-            if (query.tool == "nexus_cairn") {
-                dec.allowed = false;
-                dec.reason = "SEC REFUSED: child subagents cannot access session cairns";
-                return dec;
-            }
-            if (query.tool == "nexus_bus_send" || query.tool == "nexus_fleet" ||
-                query.tool == "nexus_registry" || query.tool == "nexus_config" ||
-                query.tool == "nexus_sandbox" || query.tool == "nexus_go_cache_clean") {
-                dec.allowed = false;
-                dec.reason = "SEC REFUSED: child subagents are restricted from host bridge tool '" + query.tool + "'";
-                return dec;
-            }
+        // security.md H8: enforce child write confinement and admin-only registry mutations on the host nova bridge
+        // without blocking non-admin reads or overriding explicit grants (e.g., fleet.run) or sandbox/cache tools.
+        if (query.caller.is_child && query.writes) {
+            dec.allowed = false;
+            dec.reason = "SEC REFUSED: child subagents cannot perform mutating host bridge operations";
+            return dec;
         }
         if (query.writes && !query.caller.is_admin &&
-            (query.tool == "nexus_fleet" || query.tool == "nexus_registry" || query.tool == "nexus_config" ||
-             query.tool == "nexus_sandbox" || query.tool == "nexus_go_cache_clean")) {
+            (query.tool == "nexus_registry" || query.tool == "nexus_config")) {
             dec.allowed = false;
             dec.reason = "POLICY REFUSED: mutating '" + query.tool + "' requires an admin caller";
             return dec;
