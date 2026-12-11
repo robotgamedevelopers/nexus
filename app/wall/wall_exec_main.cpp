@@ -6,6 +6,7 @@
 #include "internal.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -60,7 +61,7 @@ void close_all_fds_above_stderr(const std::vector<int>& keep_fds) {
                 break;
             }
         }
-        lo = ku + 1u;
+        if (ku >= lo) lo = ku + 1u;
     }
     if (cr_ok && ::syscall(__NR_close_range, lo, ~0u, 0u) == 0) {
         return;
@@ -75,8 +76,9 @@ void close_all_fds_above_stderr(const std::vector<int>& keep_fds) {
         while (struct dirent* ent = ::readdir(d)) {
             if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
             char* endp = nullptr;
+            errno = 0;
             const long fd = std::strtol(ent->d_name, &endp, 10);
-            if (endp && *endp == '\0' && fd >= 3 && fd != dfd &&
+            if (errno == 0 && endp && *endp == '\0' && fd >= 3 && fd <= INT_MAX && fd != dfd &&
                 !std::binary_search(kept.begin(), kept.end(), static_cast<int>(fd))) {
                 to_close.push_back(static_cast<int>(fd));
             }
@@ -110,8 +112,9 @@ int main(int argc, char** argv) {
             have_plan = true;
         } else if (std::strcmp(argv[i], "--plan-fd") == 0 && i + 1 < argc) {
             char* endp = nullptr;
+            errno = 0;
             const long fd_val = std::strtol(argv[++i], &endp, 10);
-            if (!endp || *endp != '\0' || fd_val < 3 || fd_val > 100000) {
+            if (errno != 0 || !endp || *endp != '\0' || fd_val < 3 || fd_val > 100000) {
                 std::fprintf(stderr, "nexus-wall-exec: invalid --plan-fd\n");
                 return 126;
             }

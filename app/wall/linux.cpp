@@ -123,8 +123,8 @@ bool verify_fd_matches_path(int fd, const char* expected) {
     char link_name[64];
     format_proc_fd(fd, link_name, sizeof(link_name));
     char target[PATH_MAX];
-    ssize_t n = ::readlink(link_name, target, sizeof(target) - 1);
-    if (n <= 0) return false;
+    ssize_t n = ::readlink(link_name, target, sizeof(target));
+    if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(target)) return false;
     target[n] = '\0';
     return std::strcmp(target, expected) == 0;
 }
@@ -229,6 +229,10 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
     ::close(static_cast<int>(ruleset_fd));
 
     if (!lp.seccomp_program.empty()) {
+        if (lp.seccomp_program.size() > 4096u) {
+            write_err(err_fd, "seccomp filter exceeds BPF_MAXINSNS (4096)\n");
+            return false;
+        }
         struct sock_fprog prog{};
         prog.len = static_cast<unsigned short>(lp.seccomp_program.size());
         prog.filter = const_cast<struct sock_filter*>(

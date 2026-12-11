@@ -67,6 +67,9 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     spec.argv = parts.empty() ? std::vector<std::string>{"/bin/echo"} : parts;
     if (!parts.empty()) spec.net_allow.push_back(parts[0]);
     (void)build_plan(spec, host);
+
+    LinuxWallPlan parsed_plan;
+    (void)deserialize_linux_plan(raw, parsed_plan);
 }
 
 }  // namespace
