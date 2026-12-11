@@ -510,6 +510,11 @@ bool exited_clean(const Status& rs, const CommandResult& cr) {
     return (rs.ok() || audit_gate::is_done_unrecorded(rs)) && cr.job_id != 0 && !cr.timed_out && !cr.signaled &&
            cr.exit_code == 0;
 }
+
+// A read inside a larger action (a HEAD, a diff, a listing, a check before a push) that ran and exited 0 answered,
+// whatever its own job's exit record did: the action goes on, and its own intent and outcome records stand for it.
+// The read's missing exit record is not passed up as the action's answer, where it would read as the action done.
+Status answered(const Status& s) { return audit_gate::is_done_unrecorded(s) ? Status{} : s; }
 }  // namespace
 
 Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
@@ -627,6 +632,7 @@ Status GitEngine::workspace_objects_dir(const CallerIdentity& caller, const std:
     Status cs = run_git(caller, "objects-dir", repo_dir,
                         {"-C", repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"}, {}, {repo_dir},
                         nullptr, {}, false, cr);
+    cs = answered(cs);
     if (!cs.ok()) return cs;
     const auto lines = split_lines(cr.output);
     if (lines.empty()) return Status{Code::invalid, 0, "git: cannot locate the workspace's git dir"};
@@ -1006,6 +1012,7 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
         CommandResult ic;
         Status is = run_git(caller, "push-ingest", scratch.path(), ingest, {scratch.path()}, {req.repo_dir, copy_dir},
                             nullptr, {}, false, ic);
+        is = answered(is);
         if (!is.ok()) {
             const Status au =
                 audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + canonical_branch,
@@ -1043,6 +1050,7 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
             Status as = run_git(caller, "push-ff-check", scratch.path(),
                                 {"--git-dir=" + scratch.path(), "merge-base", "--is-ancestor", expected, pinned_sha},
                                 {}, {scratch.path(), copy_dir}, nullptr, {}, false, ac);
+            as = answered(as);
             if (!as.ok()) {
                 return Status{Code::invalid, 0, "git push: " + dst_ref + " is not a fast-forward of the remote's"};
             }
@@ -1118,6 +1126,7 @@ Status GitEngine::fetch_remote_copy(const CallerIdentity& caller, const PushRequ
     CommandResult fc;
     Status fs_st = run_git(caller, "push-copy-fetch", out_copy_dir, fa, {out_copy_dir}, {}, &dec, req.remote_url,
                            false, fc);
+    fs_st = answered(fs_st);
     if (!fs_st.ok()) return fs_st;
 
     // Every head the copy holds, read through a file: a remote with ~800+ branches lists more than the job log ring's
@@ -1142,8 +1151,8 @@ Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo
     Status rs = run_git(caller, "rev-parse", repo_dir,
                         {"-C", repo_dir, "rev-parse", "HEAD", "HEAD^{commit}"}, {}, {repo_dir},
                         nullptr, {}, false, cr);
-    // A read that ran and whose job record was not written still answers; the record's failure comes back with it.
-    if (!rs.ok() && !audit_gate::is_done_unrecorded(rs)) return rs;
+    rs = answered(rs);
+    if (!rs.ok()) return rs;
     const auto lines = split_lines(cr.output);
     if (lines.size() != 2 || !is_hex40(lines[0]) || !is_hex40(lines[1])) {
         return Status{Code::invalid, 0, "git head_sha: expected 40-hex commit SHA"};
@@ -1165,8 +1174,8 @@ Status GitEngine::diff_names(const CallerIdentity& caller, const std::string& re
     Status rs = run_git(caller, "diff-names", repo_dir,
                         {"-C", repo_dir, "diff", "--name-only", base_ref + ".." + head_ref}, {}, {repo_dir}, nullptr,
                         {}, false, cr);
-    // A read that ran and whose job record was not written still answers; the record's failure comes back with it.
-    if (!rs.ok() && !audit_gate::is_done_unrecorded(rs)) return rs;
+    rs = answered(rs);
+    if (!rs.ok()) return rs;
     out_files = split_lines(cr.output);
     return rs;
 }
@@ -1178,8 +1187,8 @@ Status GitEngine::dirty_files(const CallerIdentity& caller, const std::string& r
     Status rs = run_git(caller, "status-porcelain", repo_dir,
                         {"-C", repo_dir, "status", "--porcelain", "--untracked-files=all"}, {}, {repo_dir}, nullptr,
                         {}, false, cr);
-    // A read that ran and whose job record was not written still answers; the record's failure comes back with it.
-    if (!rs.ok() && !audit_gate::is_done_unrecorded(rs)) return rs;
+    rs = answered(rs);
+    if (!rs.ok()) return rs;
     for (const std::string& line : split_lines(cr.output)) {
         if (line.size() > 3) {
             std::string p = line.substr(3);
