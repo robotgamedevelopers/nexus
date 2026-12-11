@@ -79,6 +79,7 @@ Status FileEpochStore::save(std::uint64_t next, std::uint64_t floor) {
     char line[96];
     const int n = std::snprintf(line, sizeof line, "nexus-link-epochs 1 %016llx %llu %llu\n", static_cast<unsigned long long>(check_),
                                 static_cast<unsigned long long>(next), static_cast<unsigned long long>(floor));
+    if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(line)) return Status{Code::protocol, 0, "epoch store format failed"};
     platform::Status ws = platform::durable_replace(path_, line, static_cast<std::size_t>(n));
     return ws.ok() ? Status{} : Status{Code::os, ws.os_error, ws.what};
 }
@@ -345,7 +346,7 @@ Status Session::apply_instruction(const WireInstruction& inst) {
     // once one of them has, since its epochs are all above the old incarnation's).
     if (inst.chaff.size() == 12 && std::memcmp(inst.chaff.data(), "NXEP", 4) == 0) {
         std::uint64_t ep = 0;
-        for (int i = 0; i < 8; ++i) ep = (ep << 8) | inst.chaff[4 + i];
+        for (std::size_t i = 0; i < 8; ++i) ep = (ep << 8) | inst.chaff[4 + i];
         if (ep != 0 && ep != peer_boot_epoch_) {
             const bool restarted = peer_boot_epoch_ != 0;
             peer_boot_epoch_ = ep;
@@ -585,7 +586,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only, const Endpoint& 
     }
     tx_inst_.protocol_version = kProtocolVersion; tx_inst_.old_num = peer_acked_state_; tx_inst_.new_num = tx_state_num_; tx_inst_.ack_num = rx_state_num_; tx_inst_.throwaway_num = peer_acked_state_; tx_inst_.diff.clear();
     tx_inst_.chaff = {'N', 'X', 'E', 'P', 0, 0, 0, 0, 0, 0, 0, 0};
-    for (int i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
+    for (std::size_t i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
     if (!tx_diff_.empty()) { Status s = encode_diff(tx_diff_, tx_inst_.diff); if (!s.ok()) return s; }
     if (Status eis = encode_instruction(tx_inst_, tx_payload_); !eis.ok()) return eis;
     std::uint16_t ts16 = static_cast<std::uint16_t>(now & 0xFFFF);

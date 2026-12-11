@@ -1030,6 +1030,75 @@ void test_channel_retirement_and_tombstone() {
     CHECK(server.channels().empty());
 }
 
+void test_hardening_edge_cases(const char* self_argv0) {
+    // 1. FragmentAssembly::feed rejects null payload with non-zero length, accepts empty single-fragment, and releases stale slot
+    {
+        link::FragmentAssembly fa;
+        bool complete = true;
+        std::vector<std::uint8_t> out;
+        link::DecodedFragment bad_null{1, 2, 0, 501, true, nullptr, 4};
+        CHECK(fa.feed(bad_null, complete, out).code == link::Code::invalid);
+        CHECK(!complete);
+
+        std::uint8_t part_byte = 0x7A;
+        link::DecodedFragment partial{1, 2, 1, 502, false, &part_byte, 1};
+        CHECK_LINK_OK(fa.feed(partial, complete, out));
+        CHECK(!complete);
+        link::DecodedFragment empty_single{1, 2, 0, 502, true, nullptr, 0};
+        CHECK_LINK_OK(fa.feed(empty_single, complete, out));
+        CHECK(complete && out.empty());
+        CHECK(fa.retained_bytes() <= 8192u);
+
+        // encode_diff bounds check on oversized open name and chunk data
+        link::WireDiff big_name;
+        big_name.opens.push_back({1, std::string(link::kMaxInstructionBytes + 1, 'x')});
+        std::vector<std::uint8_t> encoded;
+        CHECK(link::encode_diff(big_name, encoded).code == link::Code::protocol);
+        link::WireDiff big_chunk;
+        big_chunk.chunks.push_back({1, 0, std::vector<std::uint8_t>(link::kMaxInstructionBytes + 1, 1)});
+        CHECK(link::encode_diff(big_chunk, encoded).code == link::Code::protocol);
+    }
+
+    // 2. bootstrap() validates ssh_port and NUL-free strings even when resolve_via_ssh=false
+    {
+        TestClock clock;
+        MockRunner runner;
+        link::BootstrapOptions opts;
+        opts.target = "127.0.0.1";
+        opts.resolve_via_ssh = false;
+        link::BootstrapResult res;
+        opts.ssh_port = -1;
+        CHECK(link::bootstrap(opts, clock, runner, res).code == link::Code::invalid);
+        opts.ssh_port = 65536;
+        CHECK(link::bootstrap(opts, clock, runner, res).code == link::Code::invalid);
+        opts.ssh_port = 22;
+        opts.remote_command = std::string("cmd\0evil", 8);
+        CHECK(link::bootstrap(opts, clock, runner, res).code == link::Code::invalid);
+        opts.remote_command = "nexus-server link";
+        opts.extra_remote_args = {std::string("a\0b", 3)};
+        CHECK(link::bootstrap(opts, clock, runner, res).code == link::Code::invalid);
+        CHECK(runner.seen_argvs.empty());
+    }
+
+    // 3. read_pipe_deadline handles negative-start clock without signed integer overflow under UBSan
+    {
+        struct NegJumpClock final : public link::Clock {
+            int calls = 0;
+            std::int64_t now_ms() override { return (++calls == 1) ? (std::numeric_limits<std::int64_t>::min() + 10) : 100; }
+        } neg_clock;
+        std::string self;
+        if (!nexus::core::platform::self_path(self).ok()) self = self_argv0;
+        link::BootstrapOptions opts;
+        opts.target = "127.0.0.1";
+        opts.ssh_program = self;
+        opts.resolve_via_ssh = false;
+        opts.extra_remote_args = {"--fake-ssh-close-hang"};
+        opts.timeout_ms = 50;
+        link::BootstrapResult res;
+        CHECK(link::bootstrap(opts, neg_clock, link::process_command_runner(), res).code == link::Code::timeout);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1067,6 +1136,7 @@ int main(int argc, char** argv) {
     test_omitted_controls_paced_and_fair();
     test_rto_not_starved_by_frequent_heartbeat();
     test_channel_retirement_and_tombstone();
+    test_hardening_edge_cases(argv[0]);
 
     return check::finish("link");
 }

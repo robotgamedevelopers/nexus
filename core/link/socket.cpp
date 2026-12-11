@@ -420,7 +420,8 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
         if (platform::Status ws = child.poll(ended, st); !ws.ok()) return Status{Code::os, ws.os_error, ws.what};
         if (ended) { out_exit_code = st.signaled ? -1 : st.code; return Status{}; }
         const std::int64_t now_ms = clock.now_ms();
-        if (timeout_ms > 0 && now_ms >= start && now_ms - start >= timeout_ms) {
+        const std::uint64_t elapsed_u = now_ms >= start ? static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start) : 0ULL;
+        if (timeout_ms > 0 && elapsed_u >= static_cast<std::uint64_t>(timeout_ms)) {
             (void)child.kill_group(); platform::ExitStatus kst; (void)child.wait(kst);
             return Status{Code::timeout, 0, "ssh timed out"};
         }

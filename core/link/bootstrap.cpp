@@ -250,7 +250,12 @@ Status resolve_host(const BootstrapOptions& opts, Clock& clock, CommandRunner& r
 }
 
 Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runner, BootstrapResult& out) {
-    out = BootstrapResult{}; if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || opts.remote_command.empty() ||
+    auto has_nul = [](const std::string& x) { return x.find('\0') != std::string::npos; };
+    bool bad_extra = false;
+    for (const auto& e : opts.extra_remote_args) if (has_nul(e)) { bad_extra = true; break; }
+    out = BootstrapResult{}; if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || has_nul(opts.ssh_program) ||
+        opts.remote_command.empty() || has_nul(opts.remote_command) || bad_extra ||
+        opts.ssh_port < 0 || opts.ssh_port > 65535 ||
         (!opts.bind_address.empty() && !udp_address_usable(opts.bind_address))) {
         return Status{Code::invalid, 0, "bootstrap: invalid options"};
     }
