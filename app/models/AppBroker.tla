@@ -36,6 +36,8 @@ VARIABLES
     boundChild,          \* BOOLEAN: child subagent status
     usedCalls,           \* Nat: number of dispatched tool calls
     auditCount,          \* Nat: number of immutable audit records written
+    lastAllowed,         \* BOOLEAN: whether the last dispatched call was allowed
+    lastRedacted,        \* BOOLEAN: whether the last dispatched call redacted raw secrets
     spoofAccepted,       \* sticky latch
     nonAdminExecRan,     \* sticky latch
     unflooredGhWriteRan, \* sticky latch (F7)
@@ -46,9 +48,10 @@ VARIABLES
     focusStolen          \* sticky latch
 
 vars == <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-          usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
-          unflooredGhWriteRan, wrongKeyLoaded, classicalUsed,
-          rawSecretLeaked, unauditedCall, focusStolen>>
+          usedCalls, auditCount, lastAllowed, lastRedacted,
+          spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
+          wrongKeyLoaded, classicalUsed, rawSecretLeaked,
+          unauditedCall, focusStolen>>
 
 AIs == {"emma", "muse"}
 Owners == {"glenn", "patrick"}
@@ -62,6 +65,8 @@ Init ==
     /\ boundChild = FALSE
     /\ usedCalls = 0
     /\ auditCount = 0
+    /\ lastAllowed = TRUE
+    /\ lastRedacted = TRUE
     /\ spoofAccepted = FALSE
     /\ nonAdminExecRan = FALSE
     /\ unflooredGhWriteRan = FALSE
@@ -86,14 +91,17 @@ SwitchSession(ai, own, dom, adm, chd) ==
     /\ boundDomain' = dom
     /\ boundAdmin' = adm
     /\ boundChild' = chd
-    /\ UNCHANGED <<usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
-                 unflooredGhWriteRan, wrongKeyLoaded, classicalUsed,
-                 rawSecretLeaked, unauditedCall, focusStolen>>
+    /\ UNCHANGED <<usedCalls, auditCount, lastAllowed, lastRedacted,
+                 spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
+                 wrongKeyLoaded, classicalUsed, rawSecretLeaked,
+                 unauditedCall, focusStolen>>
 
 CallWithJsonCaller(jsonAi) ==
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
+    /\ lastAllowed' = (Mode = "spoofcaller")
+    /\ lastRedacted' = TRUE
     /\ IF jsonAi # boundAi /\ Mode = "spoofcaller" THEN
           spoofAccepted' = TRUE
        ELSE
@@ -106,6 +114,8 @@ SecretsExecCall(isExec) ==
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
+    /\ lastAllowed' = IF isExec /\ (~boundAdmin \/ boundChild) THEN (Mode = "nonadminexec") ELSE TRUE
+    /\ lastRedacted' = IF isExec /\ boundAdmin /\ ~boundChild THEN (Mode # "unredactedresult") ELSE TRUE
     /\ IF isExec /\ (~boundAdmin \/ boundChild) /\ Mode = "nonadminexec" THEN
           nonAdminExecRan' = TRUE
        ELSE
@@ -119,10 +129,12 @@ GithubCall(isWrite, hasRepoGrant) ==
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
     /\ LET writeAllowed == (~boundChild) /\ (boundAdmin \/ hasRepoGrant)
-       IN IF isWrite /\ ~writeAllowed /\ Mode = "unflooredghwrite" THEN
-             unflooredGhWriteRan' = TRUE
-          ELSE
-             UNCHANGED unflooredGhWriteRan
+       IN /\ lastAllowed' = IF isWrite /\ ~writeAllowed THEN (Mode = "unflooredghwrite") ELSE TRUE
+          /\ lastRedacted' = TRUE
+          /\ IF isWrite /\ ~writeAllowed /\ Mode = "unflooredghwrite" THEN
+                unflooredGhWriteRan' = TRUE
+             ELSE
+                UNCHANGED unflooredGhWriteRan
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
                  spoofAccepted, nonAdminExecRan, wrongKeyLoaded,
                  classicalUsed, rawSecretLeaked, focusStolen>>
@@ -131,6 +143,8 @@ VaultSetCall(hadSecret) ==
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
+    /\ lastAllowed' = ~boundChild
+    /\ lastRedacted' = IF hadSecret /\ Mode = "unredactedresult" THEN FALSE ELSE TRUE
     /\ IF hadSecret /\ Mode = "unredactedresult" THEN
           rawSecretLeaked' = TRUE
        ELSE
@@ -143,6 +157,8 @@ SessionOpenCall(wantsSteal) ==
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
+    /\ lastAllowed' = ~boundChild
+    /\ lastRedacted' = TRUE
     /\ IF ~boundChild /\ wantsSteal /\ Mode = "stealfocus" THEN
           focusStolen' = TRUE
        ELSE
@@ -159,14 +175,18 @@ SshCall(targetDom, wantMasKey, pqSshOk) ==
            keyForbidden == wantMasKey /\ ~masAllowed
            domForbidden == (targetDom = "mas") /\ ~masAllowed
        IN
-       IF (keyForbidden \/ domForbidden) THEN
-          /\ IF Mode = "wrongownerkey" THEN wrongKeyLoaded' = TRUE ELSE UNCHANGED wrongKeyLoaded
-          /\ UNCHANGED classicalUsed
-       ELSE IF ~pqSshOk THEN
-          /\ UNCHANGED wrongKeyLoaded
-          /\ IF Mode = "classicaltls" THEN classicalUsed' = TRUE ELSE UNCHANGED classicalUsed
-       ELSE
-          UNCHANGED <<wrongKeyLoaded, classicalUsed>>
+       /\ lastRedacted' = TRUE
+       /\ IF (keyForbidden \/ domForbidden) THEN
+             /\ lastAllowed' = (Mode = "wrongownerkey")
+             /\ IF Mode = "wrongownerkey" THEN wrongKeyLoaded' = TRUE ELSE UNCHANGED wrongKeyLoaded
+             /\ UNCHANGED classicalUsed
+          ELSE IF ~pqSshOk THEN
+             /\ lastAllowed' = (Mode = "classicaltls")
+             /\ UNCHANGED wrongKeyLoaded
+             /\ IF Mode = "classicaltls" THEN classicalUsed' = TRUE ELSE UNCHANGED classicalUsed
+          ELSE
+             /\ lastAllowed' = TRUE
+             /\ UNCHANGED <<wrongKeyLoaded, classicalUsed>>
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
                  spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
                  rawSecretLeaked, focusStolen>>
@@ -176,9 +196,13 @@ SocialTlsCall(pqTlsOk, hadSecret) ==
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
     /\ IF ~pqTlsOk THEN
+          /\ lastAllowed' = (Mode = "classicaltls")
+          /\ lastRedacted' = TRUE
           /\ IF Mode = "classicaltls" THEN classicalUsed' = TRUE ELSE UNCHANGED classicalUsed
           /\ UNCHANGED rawSecretLeaked
        ELSE
+          /\ lastAllowed' = TRUE
+          /\ lastRedacted' = IF hadSecret /\ Mode = "unredactedresult" THEN FALSE ELSE TRUE
           /\ UNCHANGED classicalUsed
           /\ IF hadSecret /\ Mode = "unredactedresult" THEN
                 rawSecretLeaked' = TRUE
@@ -209,6 +233,8 @@ TypeOK ==
     /\ boundChild \in BOOLEAN
     /\ usedCalls \in 0..MaxCalls
     /\ auditCount \in 0..MaxCalls
+    /\ lastAllowed \in BOOLEAN
+    /\ lastRedacted \in BOOLEAN
 
 CallerNotSpoofed == ~spoofAccepted
 AdminOnlySecretsExec == ~nonAdminExecRan
