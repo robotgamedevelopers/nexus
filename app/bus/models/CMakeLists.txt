@@ -49,3 +49,11 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+app_bus_tlc(app_bus_tlc_trace_faulty_stackscheduled AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY stackscheduled)
+app_bus_tlc(app_bus_tlc_trace_faulty_midturnavailable AppBusTrace witnesses/WAppBusTraceMidTurnAvailable.cfg
+            invariant PROPERTY AvailableNoMidTurn
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY midturnavailable)
+app_bus_tlc(app_bus_tlc_trace_faulty_deliverwhileoff AppBusTrace witnesses/WAppBusTraceDeliverWhileOff.cfg
+            invariant PROPERTY NoneWhileOff
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY deliverwhileoff)

@@ -14,6 +14,7 @@ CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tab
 
 Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
+Senders == AIs \cup {"c"}
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
 ASSUME MaxMsgs \in Nat /\ MaxCrashes \in Nat
@@ -29,6 +30,7 @@ VARIABLES
     crashes,                \* 0..MaxCrashes
     msgCount,               \* 0..MaxMsgs
     msgTo,                  \* [1..MaxMsgs -> Sessions]
+    msgFrom,                \* [1..MaxMsgs -> Senders]
     msgState,               \* [1..MaxMsgs -> MsgStates]
     msgClean,               \* [1..MaxMsgs -> BOOLEAN]
     msgTurns,               \* [1..MaxMsgs -> 0..2]
@@ -43,7 +45,7 @@ VARIABLES
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
     lostOnMigrate           \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
 
-vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
+vars == <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
           archived, closed, legacyBlob, lostOnMigrate>>
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
@@ -55,6 +57,7 @@ TypeOK ==
     /\ crashes \in 0..MaxCrashes
     /\ msgCount \in 0..MaxMsgs
     /\ msgTo \in [1..MaxMsgs -> Sessions]
+    /\ msgFrom \in [1..MaxMsgs -> Senders]
     /\ msgState \in [1..MaxMsgs -> MsgStates]
     /\ msgClean \in [1..MaxMsgs -> BOOLEAN]
     /\ msgTurns \in [1..MaxMsgs -> 0..2]
@@ -74,6 +77,7 @@ Init ==
     /\ crashes = 0
     /\ msgCount = 0
     /\ msgTo = [m \in 1..MaxMsgs |-> CHOOSE s \in Sessions : TRUE]
+    /\ msgFrom = [m \in 1..MaxMsgs |-> "a"]
     /\ msgState = [m \in 1..MaxMsgs |-> "unused"]
     /\ msgClean = [m \in 1..MaxMsgs |-> TRUE]
     /\ msgTurns = [m \in 1..MaxMsgs |-> 0]
@@ -88,17 +92,21 @@ Init ==
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
 
-SendClean(s) ==
+SendCleanFrom(from, s) ==
+    /\ from \in Senders
     /\ msgCount < MaxMsgs
     /\ LET m == msgCount + 1
            st == IF duty[Owner[s]] = "off" THEN "held" ELSE "queued"
        IN /\ msgCount' = m
           /\ msgTo' = [msgTo EXCEPT ![m] = s]
+          /\ msgFrom' = [msgFrom EXCEPT ![m] = from]
           /\ msgState' = [msgState EXCEPT ![m] = st]
           /\ msgClean' = [msgClean EXCEPT ![m] = TRUE]
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff>>
+
+SendClean(s) == SendCleanFrom(Owner[s], s)
 
 SendSecret(s) ==
     /\ Mode = "secretmessage"
@@ -106,6 +114,7 @@ SendSecret(s) ==
     /\ LET m == msgCount + 1
        IN /\ msgCount' = m
           /\ msgTo' = [msgTo EXCEPT ![m] = s]
+          /\ msgFrom' = [msgFrom EXCEPT ![m] = "a"]
           /\ msgState' = [msgState EXCEPT ![m] = "queued"]
           /\ msgClean' = [msgClean EXCEPT ![m] = FALSE]
     /\ UNCHANGED tabVars
@@ -115,7 +124,7 @@ SendSecret(s) ==
 DispatchSet(s, M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
-    /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in {"queued", "wake_failed"}
+    /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in (IF Mode = "deliverwhileoff" THEN {"queued", "wake_failed", "held"} ELSE {"queued", "wake_failed"})
     /\ LET a == Owner[s]
            isOff == duty[a] = "off"
            isMidAvail == (duty[a] = "available" /\ turn[s])
@@ -126,7 +135,7 @@ DispatchSet(s, M) ==
           /\ midTurnDeliveredAvail' = (midTurnDeliveredAvail \/ isMidAvail)
           /\ deliveredWhileOff' = (deliveredWhileOff \/ isOff)
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers>>
 
 DeliverSet(M) ==
@@ -136,7 +145,7 @@ DeliverSet(M) ==
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
     /\ msgTurns' = [m \in 1..MaxMsgs |-> IF m \in M THEN 1 ELSE msgTurns[m]]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgClean, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 WakeFailSet(M) ==
@@ -146,7 +155,7 @@ WakeFailSet(M) ==
     /\ LET nxt == IF Mode = "silentlylost" THEN "lost" ELSE "wake_failed"
        IN msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN nxt ELSE msgState[m]]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 ReconcileNegSet(M) ==
@@ -155,7 +164,7 @@ ReconcileNegSet(M) ==
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "queued" ELSE msgState[m]]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 MarkUnknownSet(M) ==
@@ -164,7 +173,7 @@ MarkUnknownSet(M) ==
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "unknown" ELSE msgState[m]]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Dispatch(m) == DispatchSet(msgTo[m], {m})
@@ -182,21 +191,21 @@ SetDuty(a, d) ==
                    ELSE [m \in 1..MaxMsgs |-> IF m <= msgCount /\ Owner[msgTo[m]] = a /\ msgState[m] \in {"queued", "wake_failed"}
                                                THEN "held" ELSE msgState[m]]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<turn, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 HumanPrompt(s) ==
     /\ ~turn[s]
     /\ turn' = [turn EXCEPT ![s] = TRUE]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 EndTurn(s) ==
     /\ turn[s]
     /\ turn' = [turn EXCEPT ![s] = FALSE]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Schedule(a, k) ==
@@ -206,14 +215,14 @@ Schedule(a, k) ==
             THEN schedCount' = [schedCount EXCEPT ![a, k] = schedCount[a, k] + 1]
             ELSE schedCount' = schedCount
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 CancelScheduled(a, k) ==
     /\ schedCount[a, k] > 0
     /\ schedCount' = [schedCount EXCEPT ![a, k] = 0]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 BoardPost(n) ==
@@ -222,7 +231,7 @@ BoardPost(n) ==
     /\ boardOpen' = [boardOpen EXCEPT ![n] = TRUE]
     /\ boardChecked' = [boardChecked EXCEPT ![n] = {}]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount,
                  boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 BoardCheck(a, n) ==
@@ -231,7 +240,7 @@ BoardCheck(a, n) ==
     /\ a \notin boardChecked[n]
     /\ boardChecked' = [boardChecked EXCEPT ![n] = boardChecked[n] \cup {a}]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount,
                  boardOpen, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 BoardTake(a, n) ==
@@ -244,7 +253,7 @@ BoardTake(a, n) ==
             /\ boardOpen' = [boardOpen EXCEPT ![n] = FALSE]
             /\ boardTakers' = [boardTakers EXCEPT ![n] = {a}]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount,
                  boardChecked, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Crash ==
@@ -255,7 +264,7 @@ Crash ==
        THEN msgState' = [m \in 1..MaxMsgs |-> IF msgState[m] \in {"queued", "held"} THEN "lost" ELSE msgState[m]]
        ELSE msgState' = msgState
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 \* BusEngine::archive_session, what closing a tab does: the closed session is archived (a repeat close is a
@@ -266,7 +275,7 @@ CloseTab(t) ==
                                     ELSE IF Mode = "closerestores" THEN FALSE ELSE archived[u]]
     /\ closed' = closed \cup {t}
     /\ UNCHANGED migVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 \* The one way back: an explicit, named restore. BusEngine has none (load_session was removed); a restore
@@ -276,7 +285,7 @@ Restore(t) ==
     /\ archived' = [archived EXCEPT ![t] = FALSE]
     /\ closed' = closed \ {t}
     /\ UNCHANGED migVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 \* One-time atomic migration from legacy single-blob bus_state to per-record keyed storage.
@@ -290,13 +299,34 @@ MigrateLegacy ==
        ELSE /\ msgState' = msgState
             /\ lostOnMigrate' = lostOnMigrate
     /\ UNCHANGED <<archived, closed>>
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+
+DriverExitSet(s, pend, queued, outcome) ==
+    /\ outcome \in {"queued", "delivered", "unknown"}
+    /\ pend \subseteq 1..msgCount
+    /\ queued \subseteq 1..msgCount
+    /\ pend \cap queued = {}
+    /\ \A m \in pend : msgTo[m] = s /\ msgState[m] = "pending"
+    /\ \A m \in queued : msgTo[m] = s /\ msgState[m] = "queued"
+    /\ turn' = [turn EXCEPT ![s] = FALSE]
+    /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in pend THEN outcome ELSE msgState[m]]
+    /\ msgTurns' = [m \in 1..MaxMsgs |-> IF m \in pend /\ outcome = "delivered" THEN 1 ELSE msgTurns[m]]
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgFrom, msgClean, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+DriverExit(s) ==
+    LET pend == {m \in 1..msgCount : msgTo[m] = s /\ msgState[m] = "pending"}
+        queued == {m \in 1..msgCount : msgTo[m] = s /\ msgState[m] = "queued"}
+    IN /\ (turn[s] \/ pend # {})
+       /\ \E out \in {"queued", "delivered", "unknown"} : DriverExitSet(s, pend, queued, out)
 
 Stutter == UNCHANGED vars
 
 Next ==
-    \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
+    \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s) \/ DriverExit(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
