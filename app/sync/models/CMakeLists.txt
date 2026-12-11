@@ -97,5 +97,5 @@ app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant P
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
 app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
-app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
-             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace witnesses/WAppSyncCursorTracePendingGrey.cfg invariant PROPERTY WaitingNeverGrey NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 100 FAULTY pendinggrey MODE --cursor)
