@@ -100,10 +100,14 @@ def check_commits(project, rev, rules_text = DEFAULT_RULES):
     return ok_res({"passed": len(refused) == 0, "checked": len(commits), "refused": refused})
 
 def verify_approved_targets(approved_targets, live_targets):
-    if approved_targets == None or len(approved_targets) == 0:
-        return ok_res()
-    if type(approved_targets) != "dict" or type(live_targets) != "dict":
-        return err("inventory_changed", "approved_targets and live_targets must be dicts", "re-read fleet targets")
+    if type(live_targets) != "dict":
+        return err("inventory_changed", "live_targets must be a dict", "re-read fleet targets")
+    if approved_targets == None or type(approved_targets) != "dict":
+        return err("inventory_changed", "approved_targets dict is required before fleet apply", "re-read fleet targets and approve digests")
+    if len(approved_targets) == 0:
+        if len(live_targets) == 0:
+            return ok_res()
+        return err("inventory_changed", "empty approved_targets cannot approve non-empty fleet inventory", "re-read fleet targets and approve digests")
     for host, digest in approved_targets.items():
         if host not in live_targets:
             return err("inventory_changed", "approved host '" + host + "' is no longer in inventory", "re-read fleet targets and re-approve")
@@ -134,4 +138,8 @@ def test_guards():
     dig_ok = verify_approved_targets({"b1": "abc"}, {"b1": "abc", "m5": "def"})
     dig_bad = verify_approved_targets({"b1": "old"}, {"b1": "new"})
     _assert(dig_ok["ok"] and not dig_bad["ok"] and dig_bad["code"] == "inventory_changed", "approved digest check catches stale inventory")
+    dig_none = verify_approved_targets(None, {"b1": "abc"})
+    dig_empty = verify_approved_targets({}, {"b1": "abc"})
+    _assert(not dig_none["ok"] and dig_none["code"] == "inventory_changed", "None approved_targets must fail closed")
+    _assert(not dig_empty["ok"] and dig_empty["code"] == "inventory_changed", "empty approved_targets must fail closed on non-empty inventory")
     return True

@@ -116,12 +116,18 @@ def build_inventory(machines, services, local_host = ""):
         },
     })
 
+def _canonicalize_val(v):
+    if type(v) == "dict":
+        out = []
+        for k in sorted(v.keys()):
+            out.append([k, _canonicalize_val(v[k])])
+        return out
+    if type(v) == "list":
+        return [_canonicalize_val(item) for item in v]
+    return v
+
 def _canonical_json_keyed(hv):
-    keys = sorted(hv.keys())
-    pairs = []
-    for k in keys:
-        pairs.append([k, hv[k]])
-    return host_json_encode(pairs)
+    return host_json_encode(_canonicalize_val(hv))
 
 def targets(machines, services, local_host = ""):
     built = build_inventory(machines, services, local_host)

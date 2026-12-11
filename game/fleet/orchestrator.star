@@ -145,9 +145,11 @@ def api_teardown(req):
         return cur_res
     if dry_run:
         return ok_res({"dry_run": True, "name": name, "would_clear": ["provider_id", "spot_request"]})
-    # Clear billing handles cleanly and remove rented record atomically in A2!
-    if not host_has_grant(actor, "registry.rented.set") and not host_has_grant(actor, "admin"):
-        return err("forbidden", actor + " lacks registry.rented.set for teardown", "grant registry.rented.set or admin")
+    # Require BOTH registry.rented.set and registry.rented.remove (or admin) BEFORE mutating any billing handle!
+    if not host_has_grant(actor, "admin"):
+        if not host_has_grant(actor, "registry.rented.set") or not host_has_grant(actor, "registry.rented.remove"):
+            return err("forbidden", actor + " lacks registry.rented.set + registry.rented.remove for teardown",
+                       "grant both registry.rented.set and registry.rented.remove, or admin")
     clr = api_write({"actor": actor, "kind": "rented", "op": "set", "name": name, "reason": reason,
                      "fields": {"provider_id": "", "spot_request": ""}})
     if not clr["ok"]:
@@ -204,6 +206,17 @@ def test_orchestrator():
     _assert(api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "box-tmp", "reason": "rent",
                        "fields": {"provider": "latitude", "provider_id": "lat-99", "price": "1.20", "price_from": "provider",
                                   "purpose": "test", "rented_by": "emma", "rented_at": "2026-12-06T00:00:00Z"}})["ok"], "add rented box")
+    # Missing/empty approved_targets refused before apply
+    empty_app = api_apply({"actor": "admin", "profile": "up", "run_id": "run-empty-app", "approved_targets": {}})
+    _assert(not empty_app["ok"] and empty_app["code"] == "inventory_changed", "empty approved_targets must be refused")
+
+    # Partial-grant actor (set without remove) refused BEFORE clearing provider_id
+    host_grants_set("partial_td", ["fleet.play.teardown", "registry.rented.set"])
+    bad_td = api_teardown({"actor": "partial_td", "name": "box-tmp"})
+    _assert(not bad_td["ok"] and bad_td["code"] == "forbidden", "teardown without remove grant refused")
+    still_intact = api_show("rented", "box-tmp")
+    _assert(still_intact["ok"] and still_intact["row"]["provider_id"] == "lat-99", "refused teardown must not clear provider_id")
+
     _assert(api_teardown({"actor": "admin", "name": "box-tmp"})["ok"], "teardown succeeds")
     _assert(not api_show("rented", "box-tmp")["ok"], "teardown removed rented row")
     return True

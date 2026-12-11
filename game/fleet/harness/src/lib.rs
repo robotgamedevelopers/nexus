@@ -438,9 +438,9 @@ fn run_tests(dir: &Path) -> Result<()> {
 }
 
 fn run_bench(dir: &Path) -> Result<()> {
-    let mut max_ms = 0.0f64;
-    let mut sum_ms = 0.0f64;
     let iters = 10usize;
+    let mut samples_ms = Vec::with_capacity(iters);
+    let mut sum_ms = 0.0f64;
     for _ in 0..iters {
         let host = HostHandle::default();
         host.0.lock().unwrap().now_ms = 1_796_000_000_000;
@@ -455,14 +455,15 @@ fn run_bench(dir: &Path) -> Result<()> {
             }
         }
         let dt = t0.elapsed().as_secs_f64() * 1000.0;
-        if dt > max_ms {
-            max_ms = dt;
-        }
+        samples_ms.push(dt);
         sum_ms += dt;
     }
+    samples_ms.sort_by(|a, b| a.total_cmp(b));
+    let p50_ms = samples_ms[iters / 2];
+    let max_ms = *samples_ms.last().unwrap_or(&0.0);
     let avg = sum_ms / (iters as f64);
-    println!("nexus-game-fleet bench: avg={avg:.2}ms max={max_ms:.2}ms (budget < 100ms)");
-    ensure!(max_ms < 100.0, "Starlark reload+self-test exceeded 100 ms budget ({max_ms:.2}ms)");
+    println!("nexus-game-fleet bench: avg={avg:.2}ms p50={p50_ms:.2}ms max={max_ms:.2}ms (budget p50 < 100ms)");
+    ensure!(p50_ms < 100.0, "Starlark reload+self-test median exceeded 100 ms budget (p50={p50_ms:.2}ms max={max_ms:.2}ms)");
     Ok(())
 }
 

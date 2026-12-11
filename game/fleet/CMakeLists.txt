@@ -99,6 +99,7 @@ endif()
 enable_testing()
 add_test(NAME game_fleet_star_tests COMMAND $<TARGET_FILE:nexus_game_fleet> test "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME game_fleet_reload_bench COMMAND $<TARGET_FILE:nexus_game_fleet> bench "${CMAKE_CURRENT_SOURCE_DIR}")
+set_tests_properties(game_fleet_reload_bench PROPERTIES RUN_SERIAL TRUE)
 
 add_executable(nexus_fleet_torture_fuzz tests/fleet_torture_fuzz.cpp)
 target_include_directories(nexus_fleet_torture_fuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
