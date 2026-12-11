@@ -94,7 +94,9 @@ A driver reads the drivers file, its launcher's profile and the grants in that p
 `git_hosts` route, say) when it starts, so a change to them reaches an AI at its driver's next launch. The person
 causes that launch with `/restart` typed in the AI's tab (the owner, live, 2026-12-11: "I have no way to restart
 tabs." / "Maybe there should be a new slash command /restart"); an admin AI, or a shell with no window, with
-`nexus-server restart-ai <ai>` (exit 0 when it starts again, 1 when the start failed, 2 for wrong arguments). Both are
+`nexus-server restart-ai <ai>`, which prints the same answer and then waits up to 90 s, the limit it names, for the
+start's result (exit 0 once the driver said hello, 1 when the start failed or the wait ran out, 2 for wrong
+arguments). Both are
 `Drivers::restartAI`, and reach only that AI: every live session of it, never another AI's. `/restart window`
 restarts the window itself.
 
@@ -105,8 +107,12 @@ line, what it did:
 
 - **idle**: the driver is ended quietly (never a failed start, nothing in the transcript) and started again at once,
   with nothing to send: no turn opens and nothing is spent.
-- **mid-turn**: the turn is stopped as `/stop` stops it, and once its done comes (or the stop's deadlines end the
-  driver) the driver is ended and started again. **Child agents, background programs** and the harness's own tasks and
+- **idle with no driver yet** (since the server started or a swap): a supervisor is made for the session and the
+  driver starts.
+- **mid-turn**: the turn is stopped as `/stop` stops it, and once its done comes the driver is ended and started
+  again. A driver that does not end the turn by the stop's deadline is ended for the restart, never shown as a crash:
+  the turn is cut with the restart named, its text kept, and the person's words written into it and never taken in
+  wait for the new driver. **Child agents, background programs** and the harness's own tasks and
   timers end with the driver.
 - **queued work is kept**: unlike `/stop`, a restart is no blank slate. Prompts waiting for the driver, the person's
   words written into the stopped turn and not taken in, the queue, other AIs' messages and the AI's own wakes all stay,
@@ -114,16 +120,23 @@ line, what it did:
 - **stopped**: the driver is started again too, fresh on the files, and the AI stays stopped: no turn opens, and
   nothing queued, no message and no timer is released until the person's next prompt.
 - **down, or held**: failed starts held back, a failed driver, a turn that ended in an error, a hold for a sign-in or a
-  missing login, out of credits: every hold on starting lifts and the driver starts. A start that then fails (a login
-  still missing, say) fails as any start does, and says so. Out of credits, the credits' own holds stay: other AIs'
-  messages and wakes still wait for the reset; the person's own waiting prompts go, as a prompt typed then would.
+  missing login: every hold on starting lifts and the driver starts. A start that then fails (a login still missing,
+  say) fails as any start does, and says so.
+- **out of credits** with a reset ahead: the driver starts, and the credits' hold stays on everything outbound: the new
+  driver is sent nothing before the reset, the server's "Please continue" among it (`OutOfCredits.tla`
+  `RestartAIWith`, witness `WCreditsRestartSends`). A wake its harness held through the hold is kept for it. The
+  person's own prompt lifts the hold, as ever.
 - **a model-limit choice pending**: the driver starts, and what waits for the choice stays held until the person
   chooses (`WaitingSound` reads an idle driver with prompts held this way as sound).
 - **no driver can start**: the AI is not in ais.json, the drivers file gives it no driver, its place is on another
   machine (nexus has no path to start a driver on that machine from here), or the server is stopping. What runs still
   ends, and the line says the start failed, with the cause. This is a failed start, never a refusal.
 
-A restart is taken at each session's next serve, whatever runs then, so one accepted always happens. The log says who
+A restart is carried out once its answer is in the session, at each session's next serve, whatever runs then, so one
+accepted always happens; its driver line is read again from the drivers file first. A start it owes that can no longer
+be given once the old driver has gone (the AI taken out of ais.json, its place moved, the driver that ended said it has
+no login) is dropped and said in the session as a failed start, never left waiting. If the server stops mid-restart,
+the next server sends no "Please continue" for the turn the restart stopped. The log says who
 asked; `who <name>`'s last driver end says `ended by the person's restart`. A swap waits while a restart's stop or
 start is owed (`Drivers::swappable`).
 
