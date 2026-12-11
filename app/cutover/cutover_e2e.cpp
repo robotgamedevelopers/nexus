@@ -1819,7 +1819,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
     {
         std::string tk_line;
         CUTOVER_CHECK(nexus::core::crypto::format_trusted_key_from_seeds(seeds, tk_line).ok());
-        const std::string tk_file = temp_home + "/trusted_keys.pub";
+        const std::string tk_file = fake_home + "/trusted_keys.pub";
         CUTOVER_CHECK(nexus::core::platform::durable_replace(tk_file, tk_line.data(), tk_line.size()).ok());
         auto r = run_cli_capture(
             {cli_bin, "install", "--root", core_home, "--executable", v200_exe,

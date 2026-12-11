@@ -23,6 +23,7 @@
 
 #include "boot/boot.h"
 #include "check.h"
+#include "crypto/pq_sign.h"
 #include "platform/platform.h"
 #include "supervisor/supervisor.h"
 

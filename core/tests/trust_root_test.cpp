@@ -1,8 +1,8 @@
 // whole.md H8: app-signing trust root must NEVER be trust-on-first-use from a CLI argument.
 // Zero real time, zero sockets, zero network: calls supervisor::recovery_verb directly in-process.
-#include "core/crypto/pq_sign.h"
-#include "core/platform/platform.h"
-#include "core/supervisor/supervisor.h"
+#include "crypto/pq_sign.h"
+#include "platform/platform.h"
+#include "supervisor/supervisor.h"
 
 #include <cstdio>
 #include <filesystem>
