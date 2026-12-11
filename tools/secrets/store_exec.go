@@ -74,19 +74,75 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 func (b *limitedBuffer) Len() int       { return b.kept.Len() }
 func (b *limitedBuffer) String() string { return b.kept.String() }
 
-// redact replaces each handed value in text with <NAME>, the longest value first (one value can hold another).
+// redact replaces every byte of text that lies in a handed value's occurrence with the value's name. Each value's every
+// occurrence is found in the text as printed, before anything is replaced, and occurrences that overlap are one span:
+// replacing one value first and then looking for the next would leave the part of a second value that overlapped the
+// first in the clear ("SYNTH-AAAA-BBBB" and "BBBB-CCCC-SYNTH" printed as "SYNTH-AAAA-BBBB-CCCC-SYNTH"). A span that is
+// one whole value is <NAME>; one that several values make up is <NAME+NAME...>, its names in the order they start.
 func redact(text string, values map[string]string) string {
-	names := make([]string, 0, len(values))
-	for name := range values {
-		names = append(names, name)
+	type hit struct {
+		start, end int
+		name       string
 	}
-	slices.SortFunc(names, func(a, b string) int { return len(values[b]) - len(values[a]) })
-	for _, name := range names {
-		if v := values[name]; v != "" {
-			text = strings.ReplaceAll(text, v, "<"+name+">")
+	var hits []hit
+	for name, v := range values {
+		if v == "" {
+			continue
+		}
+		for at := 0; at+len(v) <= len(text); {
+			i := strings.Index(text[at:], v)
+			if i < 0 {
+				break
+			}
+			hits = append(hits, hit{at + i, at + i + len(v), name})
+			at += i + 1 // overlapping occurrences of the same value too
 		}
 	}
-	return text
+	if len(hits) == 0 {
+		return text
+	}
+	slices.SortFunc(hits, func(a, b hit) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		if a.end != b.end {
+			return b.end - a.end // the longest first at one start
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	var b strings.Builder
+	done := 0
+	for i := 0; i < len(hits); {
+		start, end := hits[i].start, hits[i].end
+		whole := hits[i].name // the one value that is the whole span, if one is
+		names := []string{hits[i].name}
+		j := i + 1
+		for ; j < len(hits) && hits[j].start < end; j++ { // overlapping: one span
+			if hits[j].end > end {
+				end, whole = hits[j].end, ""
+			}
+			if !slices.Contains(names, hits[j].name) {
+				names = append(names, hits[j].name)
+			}
+		}
+		if whole == "" {
+			for _, h := range hits[i:j] {
+				if h.start == start && h.end == end {
+					whole = h.name
+					break
+				}
+			}
+		}
+		b.WriteString(text[done:start])
+		if whole != "" {
+			b.WriteString("<" + whole + ">")
+		} else {
+			b.WriteString("<" + strings.Join(names, "+") + ">")
+		}
+		done, i = end, j
+	}
+	b.WriteString(text[done:])
+	return b.String()
 }
 
 // partialValueAtEnd is how many bytes at the end of text are the start, but not the whole, of a handed value: the

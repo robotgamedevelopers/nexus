@@ -93,6 +93,23 @@ func TestStoreExecPassesTheCommandsFailureAndNovaSecretsRefusals(t *testing.T) {
 	assert.Empty(t, runs, "a refusal never runs the command")
 }
 
+// Two handed values that overlap where they are printed are one span: neither leaves a part of the other in the clear,
+// whichever the map gives first (audit r1, secrets-tool: "<X>-CCCC-SYNTH" or "SYNTH-AAAA-<Y>" before).
+func TestRedactLeavesNoPartOfOverlappingValues(t *testing.T) {
+	t.Parallel()
+	vals := map[string]string{"X": "SYNTH-AAAA-BBBB", "Y": "BBBB-CCCC-SYNTH", "Z": "SYNTH"}
+	for range 50 { // map order varies from call to call
+		got := redact("a SYNTH-AAAA-BBBB-CCCC-SYNTH b SYNTH-AAAA-BBBB c", vals)
+		assert.Equal(t, "a <X+Z+Y> b <X> c", got)
+		for _, part := range []string{"AAAA", "BBBB", "CCCC", "SYNTH"} {
+			assert.NotContains(t, got, part)
+		}
+	}
+	assert.Equal(t, "<A>", redact("aaaa", map[string]string{"A": "aaa"}), "a value overlapping itself")
+	assert.Equal(t, "<A><B>", redact("abcde", map[string]string{"A": "abc", "B": "de"}), "touching is not overlapping")
+	assert.Equal(t, "no values here", redact("no values here", map[string]string{"A": "zzz", "E": ""}))
+}
+
 func TestStoreExecCapsTheOutputAndRedactsTheLongestValueFirst(t *testing.T) {
 	t.Parallel()
 	var b limitedBuffer
