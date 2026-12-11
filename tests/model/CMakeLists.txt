@@ -404,7 +404,7 @@ function(tlc_test name module cfg expect)
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_CONFIGWALK)
-        list(APPEND defs -DCONFIGWALK=${PROJECT_SOURCE_DIR}/tools/config -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
+        list(APPEND defs -DCONFIGWALK=$<TARGET_FILE:nexus_config_test> -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
@@ -1400,7 +1400,7 @@ endforeach()
 tlc_test(tlc_find_cursor_trace_faulty_ordinal FindCursorTrace FindCursorTrace.cfg invariant PROPERTY TraceMatches
          SIMPLEWALK find_walk DATA FindCursorTraceData SEED 1 STEPS 400 FAULTY ordinal)
 
-# The config helper's store (tools/config/local.go, models/ConfigJournal.tla): state.json and its append-only history
+# The config helper's store (tools/config/local.cpp, models/ConfigJournal.tla): state.json and its append-only history
 # journal, committed in two files with a crash at any step. The spec on its small instance; each reversed witness
 # rejected (state.json committed before the journal holds the entry, a reader past the committed length, a write that
 # does not truncate first); and the code's walks (journalWalk, run by `go test`) checked against the spec over seeds.

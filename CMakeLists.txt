@@ -97,6 +97,42 @@ if(NOT NEXUS_V1_LEGACY)
         set_tests_properties(v2_full_stack_e2e_test PROPERTIES
             LABELS "e2e;functional;nightly"
             TIMEOUT 180)
+
+        # nova-config (tools/config): standalone C++17 helper folded from Go.
+        if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+            set(config_src "${CMAKE_CURRENT_SOURCE_DIR}/tools/config")
+            add_library(nexus_config_helper_lib STATIC
+                ${config_src}/json.cpp
+                ${config_src}/sha256.cpp
+                ${config_src}/capabilities.cpp
+                ${config_src}/schema_sql.cpp
+                ${config_src}/rows.cpp
+                ${config_src}/local.cpp
+                ${config_src}/inventory.cpp
+                ${config_src}/guard.cpp
+                ${config_src}/fleet_job.cpp
+                ${config_src}/cli.cpp)
+            target_include_directories(nexus_config_helper_lib PUBLIC ${config_src})
+            target_compile_options(nexus_config_helper_lib PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            set_target_properties(nexus_config_helper_lib PROPERTIES
+                CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
+            add_executable(nexus_config_tool ${config_src}/main.cpp)
+            target_link_libraries(nexus_config_tool PRIVATE nexus_config_helper_lib)
+            target_compile_options(nexus_config_tool PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            set_target_properties(nexus_config_tool PROPERTIES
+                CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+                OUTPUT_NAME nexus-config
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+            add_executable(nexus_config_test ${config_src}/tests/config_test.cpp)
+            target_link_libraries(nexus_config_test PRIVATE nexus_config_helper_lib)
+            target_compile_options(nexus_config_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            set_target_properties(nexus_config_test PROPERTIES
+                CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+            add_test(NAME config_test COMMAND nexus_config_test)
+            set_tests_properties(config_test PROPERTIES LABELS unit TIMEOUT 120)
+        endif()
     else()
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
@@ -897,7 +933,35 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    # nova-config, folded to C++17 (tools/config). Built via build.sh so the standalone helper stays out of
+    # top-level executable checks (one_program), while nexus_config_test (under tools/config/tests/) registers
+    # as a test for driver_config and CONFIGWALK.
+    set(config_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/config)
+    set(config_inputs
+        ${config_src}/build.sh ${config_src}/config.hpp ${config_src}/json.hpp ${config_src}/sha256.hpp
+        ${config_src}/capabilities.hpp ${config_src}/json.cpp ${config_src}/sha256.cpp
+        ${config_src}/capabilities.cpp ${config_src}/schema_sql.cpp ${config_src}/rows.cpp
+        ${config_src}/local.cpp ${config_src}/inventory.cpp ${config_src}/guard.cpp
+        ${config_src}/fleet_job.cpp ${config_src}/cli.cpp ${config_src}/main.cpp)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-config
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER}
+                sh ${config_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-config
+        WORKING_DIRECTORY ${config_src}
+        DEPENDS ${config_inputs}
+        VERBATIM)
+    add_custom_target(nexus_config_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-config)
+    add_executable(nexus_config_test
+        ${config_src}/tests/config_test.cpp
+        ${config_src}/json.cpp ${config_src}/sha256.cpp ${config_src}/capabilities.cpp
+        ${config_src}/schema_sql.cpp ${config_src}/rows.cpp ${config_src}/local.cpp
+        ${config_src}/inventory.cpp ${config_src}/guard.cpp ${config_src}/fleet_job.cpp
+        ${config_src}/cli.cpp)
+    target_include_directories(nexus_config_test PRIVATE ${config_src})
+    target_compile_options(nexus_config_test PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_config_test PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
+    foreach(helper IN ITEMS tools sandbox secrets sprint nova)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
