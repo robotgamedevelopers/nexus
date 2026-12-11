@@ -30,11 +30,17 @@ std::string default_dylib_beside_exe(const char* argv0) {
         }
         if (argv0 != nullptr) {
             NSString* p = [NSString stringWithUTF8String:argv0];
-            NSString* dir = [p stringByDeletingLastPathComponent];
-            NSString* c1 = [dir stringByAppendingPathComponent:@"application.dylib"];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:c1]) return std::string(c1.UTF8String);
-            NSString* c2 = [[dir stringByAppendingPathComponent:@"../../.."] stringByAppendingPathComponent:@"application.dylib"];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:c2]) return std::string(c2.UTF8String);
+            if (p != nil) {
+                NSString* dir = [p stringByDeletingLastPathComponent];
+                NSString* c1 = [dir stringByAppendingPathComponent:@"application.dylib"];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:c1] && c1.UTF8String != nullptr) {
+                    return std::string(c1.UTF8String);
+                }
+                NSString* c2 = [[dir stringByAppendingPathComponent:@"../../.."] stringByAppendingPathComponent:@"application.dylib"];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:c2] && c2.UTF8String != nullptr) {
+                    return std::string(c2.UTF8String);
+                }
+            }
         }
     }
     return "application.dylib";
@@ -74,7 +80,16 @@ int main(int argc, char** argv) {
             else if (arg == "--state-dir") cfg.state_dir = next_val();
             else if (arg == "--dylib") dylib_path = next_val();
             else if (arg == "--host") server_host = next_val();
-            else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
+            else if (arg == "--port") {
+                const std::string pv = next_val();
+                char* endp = nullptr;
+                const unsigned long parsed = std::strtoul(pv.c_str(), &endp, 10);
+                if (pv.empty() || endp == pv.c_str() || *endp != '\0' || parsed > 65535ul) {
+                    std::fprintf(stderr, "Nexus.app: invalid --port: %s\n", pv.c_str());
+                    return 2;
+                }
+                port = static_cast<std::uint16_t>(parsed);
+            }
             else if (arg == "--connect-file") connect_file = next_val();
             else if (arg == "--gui") headless = false;
             else if (arg == "--headless") headless = true;
@@ -149,6 +164,16 @@ int main(int argc, char** argv) {
             cp::Handle h(raw_fd);
             (void)dylib_v1.run(ci::Side::window, h, false, 0, 0);
         });
+        struct ThreadJoinGuard {
+            cp::Handle& end;
+            std::thread& thr;
+            cr::DisplayRuntime& disp;
+            ~ThreadJoinGuard() {
+                end.reset();
+                if (thr.joinable()) thr.join();
+                disp.close();
+            }
+        } thread_guard{core_end_1, win_thread_1, display};
         ci::Session core_sess_1(ci::Role::core);
         ci::Hello hello_1{};
         if (const auto hs = core_sess_1.accept_hello(core_end_1, hello_1); !hs.ok()) return 1;

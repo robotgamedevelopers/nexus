@@ -13,7 +13,9 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -64,12 +66,17 @@ public:
             out_error = "mac surface: non-zero dimensions required";
             return false;
         }
-        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &recv_port_) != KERN_SUCCESS ||
-            mach_port_insert_right(mach_task_self(), recv_port_, recv_port_, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &recv_port_) != KERN_SUCCESS) {
             out_error = "mac surface: mach_port_allocate failed";
             shutdown();
             return false;
         }
+        if (mach_port_insert_right(mach_task_self(), recv_port_, recv_port_, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+            out_error = "mac surface: mach_port_insert_right failed";
+            shutdown();
+            return false;
+        }
+        has_send_right_ = true;
         const std::uint64_t id = g_service_seq.fetch_add(1, std::memory_order_relaxed);
         const int n = std::snprintf(
             service_name_,
@@ -121,13 +128,22 @@ public:
         std::uint32_t stride = 0;
         {
             std::lock_guard<std::mutex> lk(mu_);
+            if (slots_[idx].locked_ptr != nullptr) {
+                out_error = "mac surface: slot already locked";
+                return false;
+            }
             surf = slots_[idx].surf;
             stride = slots_[idx].stride;
+            if (surf) CFRetain(surf);
         }
         if (!surf) {
             out_error = "mac surface: slot missing IOSurface";
             return false;
         }
+        struct SurfaceRefGuard {
+            IOSurfaceRef ref = nullptr;
+            ~SurfaceRefGuard() { if (ref) CFRelease(ref); }
+        } surf_guard{surf};
         if (IOSurfaceLock(surf, 0, nullptr) != KERN_SUCCESS) {
             out_error = "mac surface: IOSurfaceLock failed";
             return false;
@@ -140,6 +156,11 @@ public:
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
+            if (slots_[idx].surf != surf) {
+                IOSurfaceUnlock(surf, 0, nullptr);
+                out_error = "mac surface: slot replaced during lock";
+                return false;
+            }
             slots_[idx].locked_ptr = base;
         }
         out_slot = idx;
@@ -168,13 +189,17 @@ public:
             surf = sl.surf;
             token = sl.token;
             stride = sl.stride;
-            sl.locked_ptr = nullptr;
+            if (surf) CFRetain(surf);
+            if (sl.locked_ptr != nullptr && surf) {
+                IOSurfaceUnlock(surf, 0, nullptr);
+                sl.locked_ptr = nullptr;
+            }
         }
         if (!surf) {
             out_error = "mac surface: missing IOSurface on commit";
             return false;
         }
-        IOSurfaceUnlock(surf, 0, nullptr);
+        CFRelease(surf);
         cursor_ = (slot + 1u) % static_cast<std::uint32_t>(kBridgeSlotCount);
 
         AppleIoSurfaceCap cap{};
@@ -185,9 +210,9 @@ public:
         cap.name[sizeof(cap.name) - 1] = '\0';
 
         char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
-        const int fd = ::mkstemp(tmpl);
+        const int fd = ::mkostemp(tmpl, O_CLOEXEC);
         if (fd < 0) {
-            out_error = std::string("mac surface: mkstemp failed: ") + std::strerror(errno);
+            out_error = std::string("mac surface: mkostemp failed: ") + std::strerror(errno);
             return false;
         }
         ::unlink(tmpl);
@@ -197,7 +222,6 @@ public:
             out_error = "mac surface: failed writing NXIO capability";
             return false;
         }
-        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
 
         out_meta = core::interface::Surface{};
         out_meta.frame_number = frame_seq;
@@ -219,7 +243,10 @@ public:
             release_slots_locked();
         }
         if (recv_port_ != MACH_PORT_NULL) {
-            mach_port_deallocate(mach_task_self(), recv_port_);
+            if (has_send_right_) {
+                mach_port_deallocate(mach_task_self(), recv_port_);
+                has_send_right_ = false;
+            }
             mach_port_mod_refs(mach_task_self(), recv_port_, MACH_PORT_RIGHT_RECEIVE, -1);
             recv_port_ = MACH_PORT_NULL;
         }
@@ -235,6 +262,13 @@ public:
 
 private:
     bool allocate_slots(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) {
+        if (width_px == 0 || height_px == 0 ||
+            width_px > std::numeric_limits<std::uint32_t>::max() / 4u ||
+            static_cast<std::uint64_t>(width_px) * 4u * static_cast<std::uint64_t>(height_px) >
+                (512ull * 1024ull * 1024ull)) {
+            out_error = "mac surface: dimensions out of bounds";
+            return false;
+        }
         std::array<MachSlot, kBridgeSlotCount> next{};
         @autoreleasepool {
             const std::uint32_t row_bytes = width_px * 4u;
@@ -300,7 +334,10 @@ private:
                 continue;
             }
             if (rq.hdr.msgh_id != static_cast<mach_msg_id_t>(kNxioMachMsgId) ||
-                rq.hdr.msgh_remote_port == MACH_PORT_NULL) {
+                rq.hdr.msgh_remote_port == MACH_PORT_NULL ||
+                rq.hdr.msgh_size < offsetof(AppleMachReqRcv, trailer) ||
+                (rq.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0 ||
+                MACH_MSGH_BITS_REMOTE(rq.hdr.msgh_bits) != MACH_MSG_TYPE_PORT_SEND_ONCE) {
                 mach_msg_destroy(&rq.hdr);
                 continue;
             }
@@ -339,10 +376,7 @@ private:
                 200,
                 MACH_PORT_NULL);
             if (skr != KERN_SUCCESS) {
-                mach_port_deallocate(mach_task_self(), surface_port);
-                if (rq.hdr.msgh_remote_port != MACH_PORT_NULL) {
-                    mach_port_deallocate(mach_task_self(), rq.hdr.msgh_remote_port);
-                }
+                mach_msg_destroy(&rep.hdr);
             }
         }
     }
@@ -350,6 +384,7 @@ private:
     std::mutex mu_;
     std::array<MachSlot, kBridgeSlotCount> slots_{};
     mach_port_t recv_port_ = MACH_PORT_NULL;
+    bool has_send_right_ = false;
     char service_name_[48]{};
     std::uint32_t width_px_ = 0;
     std::uint32_t height_px_ = 0;
