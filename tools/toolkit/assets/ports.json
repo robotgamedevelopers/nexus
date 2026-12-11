@@ -473,6 +473,30 @@
   },
   {
     "tool": "fleet",
+    "verb": "admin-login",
+    "status": "available",
+    "nexus": "nexus_fleet admin-login",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "ai-logins",
+    "status": "available",
+    "nexus": "nexus_fleet ai-logins",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "ai-users-macos",
+    "status": "available",
+    "nexus": "nexus_fleet ai-users-macos",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
     "verb": "audit",
     "status": "available",
     "nexus": "nexus_fleet audit",

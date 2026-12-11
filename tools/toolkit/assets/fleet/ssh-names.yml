@@ -66,6 +66,19 @@
     ssh_names_dir: "{{ nova_home }}/.ssh/config.d"
     ssh_names_known_file: "{{ nova_home }}/.ssh/nova-fleet.known_hosts"
     ssh_names_include: "Include ~/.ssh/config.d/nova-fleet"
+    # The fleet config goes into place only when every ssh client here reads it: Ansible writes it to a temporary file,
+    # runs this with that file's path, and renames it over the old one on exit 0; on any other exit the old file stays
+    # and the task fails with the client's own error. OpenSSH refuses a whole config over one name it does not know (the
+    # Studio, OpenSSH 10.6 over a file written under 10.5, 2026-12-10). No percent sign: Ansible formats this with %.
+    ssh_names_validate_script: >-
+      f=$1; h=$2; shift 2;
+      for c do
+      case "$c" in */*) [ -x "$c" ] || continue ;; esac;
+      e=$("$c" -G -F "$f" "$h" 2>&1 >/dev/null) || {
+      echo "SSH-NAMES REFUSED $c cannot read the new fleet ssh config ($e); the file that was there is kept.
+      Run nova-fleet ssh-names again once every client of nova_ssh_names_clients reads it." >&2; exit 1; };
+      done
+    ssh_names_validate: "sh -c {{ ssh_names_validate_script | quote }} ssh-names-validate %s {{ ssh_names_hosts | first | quote }}"
     ssh_names_host_key_default: /etc/ssh/ssh_host_ed25519_key.pub   # a machine's ssh_names_host_key overrides it
     ssh_names_pq_host_key_default: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key.pub"   # a machine's ssh_names_pq_host_key overrides it
     # the machines of the inventory, those in this run, and those that answered this run's fact gathering
@@ -95,6 +108,16 @@
       shift 2;
       for h do g=$(ssh -G -F "$c" "$h") || exit 1; a=$(printf '%s\n' "$g" | awk '$1 == "hostkeyalias" { print $2 }'); [ -z "$a" ] || printf '%s %s\n' "$h" "$a"; done
     ssh_names_targets: "{{ ssh_names_online | reject('equalto', inventory_hostname) | list }}"
+    # the AIs' logins (ai-logins.yml) on the machines online, and where each has one its ssh can use (a post-quantum type)
+    ssh_names_ai_all: "{{ ssh_names_online | map('extract', hostvars, 'ssh_names_ais') | select('defined') | flatten | unique | sort }}"
+    ssh_names_ai_hosts: >-
+      {%- set m = {} -%}
+      {%- for h in ssh_names_online if (hostvars[h].ssh_names_ai_pubkey_add | default([])) | length > 0 -%}
+      {%-   for a in hostvars[h].ssh_names_ais | default([]) -%}{%- set _ = m.update({a: (m[a] | default([])) + [h]}) -%}{%- endfor -%}
+      {%- endfor -%}
+      {{ m }}
+    ssh_names_hop_lines: "{{ ssh_names_hops.results | default([]) | selectattr('stdout_lines', 'defined') | map(attribute='stdout_lines') | flatten }}"
+    ssh_names_control_known: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/nova-fleet.known_hosts"
   tasks:
     - name: a write runs on every machine (each machine's file holds every machine's key)
       ansible.builtin.assert:
@@ -218,10 +241,13 @@
           {%- endfor -%}
           {{ kept }}
 
-    # an ssh_config naming a key type a client does not know fails every ssh of that client on the machine, even in a
-    # block that does not apply, so only the types every client of nova_ssh_names_clients knows (a path absent here is
-    # skipped; a client that cannot answer leaves the list empty, so no post-quantum line is written)
-    - name: the key types every ssh client on this machine knows
+    # an ssh_config naming an algorithm a client does not know fails every ssh of that client on the machine, even in a
+    # block that does not apply, and OpenSSH renames them (10.6, macOS 27.3: ssh-mldsa44-ed25519@openssh.com became
+    # ssh-mldsa44-ed25519), so the names written are those every client of nova_ssh_names_clients lists now: `-Q key`
+    # for the user key types, `-Q HostKeyAlgorithms` for the host key types, `-Q kex` for key exchange (a path absent
+    # here is skipped; a client that cannot answer leaves the post-quantum types out and the kex names as the template
+    # has them, and the written file must still pass `ssh -G` under every client before it goes into place, below)
+    - name: the algorithms every ssh client on this machine knows
       ansible.builtin.command:
         argv: "{{ ['sh', '-c', ssh_names_qkey_script, 'ssh-names-qkey'] + nova_ssh_names_clients }}"
         expand_argument_vars: false   # the script's $c, $n and $all are the shell's, never the environment's
@@ -232,12 +258,17 @@
           for c in "$@"; do
             case "$c" in */*) [ -x "$c" ] || continue ;; esac
             k=$("$c" -Q key 2>/dev/null) || exit 0
+            h=$("$c" -Q HostKeyAlgorithms 2>/dev/null) || h=$k
+            x=$("$c" -Q kex 2>/dev/null) || exit 0
             n=$((n + 1))
-            all="$all$(printf '%s\n' "$k" | sort -u)
+            all="$all$(printf '%s\n' "$k" | sort -u | sed 's/^/key /')
+          $(printf '%s\n' "$h" | sort -u | sed 's/^/hostkey /')
+          $(printf '%s\n' "$x" | sort -u | sed 's/^/kex /')
           "
           done
           [ "$n" -gt 0 ] || exit 0
-          printf '%s' "$all" | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2 }'
+          echo answered
+          printf '%s' "$all" | grep -v ' $' | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2, $3 }'
       register: ssh_names_q_key
       changed_when: false
       failed_when: false
@@ -245,9 +276,16 @@
 
     - name: the post-quantum user key types it offers to fleet machines, and the control node's key for root
       ansible.builtin.set_fact:
-        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
-        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q.key) | list }}"
+        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q.hostkey) | list }}"
+        ssh_names_kex_known: "{{ ssh_names_q.kex }}"
+        ssh_names_kex_answered: "{{ 'answered' in (ssh_names_q_key.stdout_lines | default([])) }}"
         ssh_names_root_identity: "{{ (nova_ssh_names_root_identity | default('') | string) if inventory_hostname in ssh_names_control else '' }}"
+      vars:
+        ssh_names_q:
+          key: "{{ ssh_names_q_key.stdout_lines | default([]) | select('match', '^key ') | map('regex_replace', '^key ', '') | list }}"
+          hostkey: "{{ ssh_names_q_key.stdout_lines | default([]) | select('match', '^hostkey ') | map('regex_replace', '^hostkey ', '') | list }}"
+          kex: "{{ ssh_names_q_key.stdout_lines | default([]) | select('match', '^kex ') | map('regex_replace', '^kex ', '') | list }}"
 
     # A Host block of the login's own (on the control node, its ~/.ssh/config, only read) may give a fleet name a
     # HostKeyAlias: its keys are then checked under the alias, in that login's own known hosts, never against this
@@ -282,8 +320,21 @@
         quiet: true
       when: ssh_names_root_identity | length > 0
 
-    - name: the ssh config of the fleet
-      ansible.builtin.template: { src: templates/ssh-names.config.j2, dest: "{{ ssh_names_dir }}/nova-fleet", mode: "0600" }
+    - name: a key exchange the fleet's sshd takes, known to every ssh client here
+      ansible.builtin.assert:
+        that: not (ssh_names_kex_answered | bool) or ('mlkem768x25519-sha256' in ssh_names_kex_known or 'sntrup761x25519-sha512@openssh.com' in ssh_names_kex_known)
+        fail_msg: >-
+          SSH-NAMES REFUSED {{ inventory_hostname }}: no ssh client of nova_ssh_names_clients ({{ nova_ssh_names_clients | join(' ') }})
+          lists mlkem768x25519-sha256 or sntrup761x25519-sha512@openssh.com in `ssh -Q kex`, and a fleet machine's sshd takes
+          no other; nothing was written. Update OpenSSH here, or leave the old client out of nova_ssh_names_clients.
+        quiet: true
+
+    - name: the ssh config of the fleet (into place only when every ssh client here reads it)
+      ansible.builtin.template:
+        src: templates/ssh-names.config.j2
+        dest: "{{ ssh_names_dir }}/nova-fleet"
+        mode: "0600"
+        validate: "{{ ssh_names_validate }} {{ nova_ssh_names_clients | map('quote') | join(' ') }}"
       register: ssh_names_config
 
     - name: the fleet's host keys
@@ -339,6 +390,61 @@
       register: ssh_names_config_include
       when: inventory_hostname not in ssh_names_control
 
+    # ---- each AI's own login (ai-logins.yml: the members of nova_ai_logins_group), Linux ----
+    # The same fleet config, as root into the AI's home: User the AI on every machine and ForwardAgent yes to fleet
+    # machines only, so the AI's ssh from here to any fleet machine logs in to its own login there with the key its agent
+    # carried in, hop after hop; the key itself is on no machine. Its ~/.ssh/config is the play's: one Include line. The
+    # post-quantum types are those the ssh first on a login's PATH knows (/usr/local/bin/ssh where openssh.yml linked
+    # it): an AI's login runs that ssh, never the distro's /usr/bin/ssh, which refuses a config naming a type it lacks.
+    - name: the AIs' logins on this machine
+      ansible.builtin.shell: |
+        getent group {{ nova_ai_logins_group | quote }} | cut -d: -f4 | tr ',' '\n' | grep . || true
+        for c in /usr/local/bin/ssh /usr/bin/ssh; do [ -x "$c" ] && { echo "CLIENT $c"; "$c" -Q key | sed 's/^/KEY /'; break; }; done
+      register: ssh_names_ai_read
+      changed_when: false
+      check_mode: false
+      when: ansible_facts['system'] == 'Linux'
+
+    - name: the AIs here, and the key types their ssh knows
+      ansible.builtin.set_fact:
+        ssh_names_ais: "{{ (ssh_names_ai_read.stdout_lines | default([])) | reject('match', '^(CLIENT|KEY) ') | select('match', '^[a-z][a-z0-9-]*$') | sort }}"
+        ssh_names_ai_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^KEY ') | map('regex_replace', '^KEY ', '') | list) | list }}"
+        ssh_names_ai_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^KEY ') | map('regex_replace', '^KEY ', '') | list) | list }}"
+        ssh_names_ai_client: "{{ (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^CLIENT ') | map('regex_replace', '^CLIENT ', '') | first | default('ssh') }}"
+
+    - name: each AI's ~/.ssh/config.d (0700)
+      ansible.builtin.file: { path: "/home/{{ item }}/.ssh/config.d", state: directory, owner: "{{ item }}", group: "{{ item }}", mode: "0700" }
+      loop: "{{ ssh_names_ais }}"
+      become: true
+
+    - name: each AI's fleet config (User the AI, its agent forwarded to fleet machines)
+      ansible.builtin.template:
+        src: templates/ssh-names.config.j2
+        dest: "/home/{{ item }}/.ssh/config.d/nova-fleet"
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: "0600"
+        validate: "{{ ssh_names_validate }} {{ ssh_names_ai_client | quote }}"
+      vars:
+        ssh_names_as: "{{ item }}"
+        ssh_names_as_pubkey_add: "{{ ssh_names_ai_pubkey_add }}"
+        ssh_names_as_hostkey_add: "{{ ssh_names_ai_hostkey_add }}"
+      loop: "{{ ssh_names_ais }}"
+      become: true
+      register: ssh_names_ai_config
+
+    - name: each AI's copy of the fleet's host keys
+      ansible.builtin.template: { src: templates/ssh-names.known_hosts.j2, dest: "/home/{{ item }}/.ssh/nova-fleet.known_hosts", owner: "{{ item }}", group: "{{ item }}", mode: "0600" }
+      loop: "{{ ssh_names_ais }}"
+      become: true
+      register: ssh_names_ai_known
+
+    - name: each AI's ~/.ssh/config, the Include alone
+      ansible.builtin.copy: { dest: "/home/{{ item }}/.ssh/config", content: "{{ ssh_names_include }}\n", owner: "{{ item }}", group: "{{ item }}", mode: "0600" }
+      loop: "{{ ssh_names_ais }}"
+      become: true
+      register: ssh_names_ai_include
+
     # A key pair the fleet retired (nova_ssh_retired_keys: SHA256 fingerprints) leaves the login's ~/.ssh for
     # ~/.ssh/retired/ (an undo is a mv back). A pair goes only when its public half has a retired fingerprint and its
     # private half derives that same public key; a private half that derives another key, or none (a passphrase), is
@@ -388,6 +494,91 @@
           {%- else %} {{ ssh_names_retired.stdout_lines | join('; ') or 'none here' }}{% endif %}
       when: nova_ssh_retired_keys | default([]) | length > 0
 
+    # A key the fleet revoked on a machine (nova_ssh_revoked_keys: machine -> SHA256 fingerprints) leaves that machine
+    # login's ~/.ssh/authorized_keys: every line whose key has one of the fingerprints goes, every other line stays as
+    # it was (a line ssh-keygen cannot read, such as a key type this OpenSSH does not know, stays). First the control
+    # node proves it still gets in without them: a fresh login (ControlPath=none, no agent) offering only the control
+    # node's own identity files for that machine (ssh -G) whose fingerprints are not revoked; if that fails, nothing is
+    # removed (SSH-NAMES REVOKE REFUSED). The first use (2026-12-04): Glenn's glenn@spacegame.dev key on space, which let
+    # the MacBook log in there (the mesh's one open pair). One line per machine: SSH-NAMES <machine> REVOKED-KEYS
+    # <revoked|would-revoke> <fingerprint>... or none here.
+    - name: nova_ssh_revoked_keys maps machines to SHA256 fingerprints
+      ansible.builtin.assert:
+        that:
+          - nova_ssh_revoked_keys is mapping
+          - nova_ssh_revoked_keys.values() | map('reject', 'match', '^SHA256:[A-Za-z0-9+/]{43}$') | map('list') | map('length') | sum == 0
+        fail_msg: >-
+          nova_ssh_revoked_keys must map machine names to lists of SHA256 fingerprints as ssh-keygen -l -E sha256 prints
+          them, got {{ nova_ssh_revoked_keys }} (run: ssh-keygen -l -E sha256 -f <key>.pub)
+        quiet: true
+      when: nova_ssh_revoked_keys | default({}) | length > 0
+
+    - name: the control node still logs in without the revoked keys (its own identity files, a fresh connection, no agent)
+      ansible.builtin.shell: |
+        set -u
+        revoked=" $REVOKED "
+        ids=
+        for f in $(ssh -G "$TARGET" | awk '$1 == "identityfile" { print $2 }'); do
+          case "$f" in "~/"*) f="$HOME/${f#\~/}" ;; esac
+          [ -f "$f" ] || continue
+          fp=$(ssh-keygen -l -E sha256 -f "$f" 2>/dev/null | awk '{print $2}')
+          [ -n "$fp" ] || continue
+          case "$revoked" in *" $fp "*) continue ;; esac
+          ids="$ids -i $f"
+        done
+        [ -n "$ids" ] || { echo "no identity file of the control node is left for $TARGET"; exit 1; }
+        ssh -n -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o IdentitiesOnly=yes -o IdentityAgent=none $ids -l "$LOGIN" "$TARGET" true
+      environment:
+        TARGET: "{{ ansible_host | default(inventory_hostname) }}"
+        LOGIN: "{{ ansible_user | default(ansible_facts['user_id']) }}"
+        REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"   # fingerprints, checked above
+      delegate_to: localhost
+      become: false
+      register: ssh_names_revoke_proof
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: nova_ssh_revoked_keys[inventory_hostname] | default([]) | length > 0 and inventory_hostname not in ssh_names_control
+
+    - name: the control node keeps its way in
+      ansible.builtin.assert:
+        that: ssh_names_revoke_proof.rc == 0
+        fail_msg: >-
+          SSH-NAMES REVOKE REFUSED {{ inventory_hostname }}: without {{ nova_ssh_revoked_keys[inventory_hostname] | join(', ') }}
+          the control node does not log in ({{ (ssh_names_revoke_proof.stdout_lines + ssh_names_revoke_proof.stderr_lines) | last | default('rc=' ~ ssh_names_revoke_proof.rc) }});
+          nothing was removed. Authorize another of its keys there first.
+        quiet: true
+      when: ssh_names_revoke_proof is not skipped and ssh_names_revoke_proof.rc is defined
+
+    - name: the revoked keys leave the login's authorized_keys (nova_ssh_revoked_keys)
+      ansible.builtin.shell: |
+        set -u
+        f="$SSH_DIR/authorized_keys"
+        [ -f "$f" ] || exit 0
+        revoked=" $REVOKED "
+        t=$(mktemp "$f.nova.XXXXXX") || exit 1
+        out=
+        while IFS= read -r line || [ -n "$line" ]; do
+          fp=$(printf '%s\n' "$line" | ssh-keygen -l -E sha256 -f - 2>/dev/null | awk '{print $2}')
+          if [ -n "$fp" ]; then case "$revoked" in *" $fp "*) out="$out $fp"; continue ;; esac; fi
+          printf '%s\n' "$line" >> "$t"
+        done < "$f"
+        if [ -z "$out" ] || [ -n "$CHECK" ]; then rm -f "$t"; else chmod 600 "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }; fi
+        for fp in $out; do echo "$([ -n "$CHECK" ] && echo would-revoke || echo revoked) $fp"; done
+      environment:
+        CHECK: "{{ '1' if ansible_check_mode else '' }}"
+        SSH_DIR: "{{ nova_home }}/.ssh"
+        REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"
+      register: ssh_names_revoked
+      changed_when: ssh_names_revoked.stdout_lines | select('match', '^revoked ') | list | length > 0
+      check_mode: false
+      when: nova_ssh_revoked_keys[inventory_hostname] | default([]) | length > 0 and inventory_hostname not in ssh_names_control
+
+    - name: the revoked keys' receipt
+      ansible.builtin.debug:
+        msg: "SSH-NAMES {{ inventory_hostname }} REVOKED-KEYS {{ ssh_names_revoked.stdout_lines | default([]) | join(' ') or 'none here' }}"
+      when: nova_ssh_revoked_keys[inventory_hostname] | default([]) | length > 0
+
     # Every pair must be refused: a login from one machine to another is a CI job's way to root there. Each line is
     # "<outcome> <target>: <ssh's last line>": open (logged in), hostkey (the target's host key is not the fleet's
     # record: a failure, as a machine answering under another's name is), refused (the remote said so: sshd's
@@ -432,6 +623,101 @@
       register: ssh_names_control_login
       changed_when: false
       when: not ansible_check_mode
+
+    # An AI hops machine to machine with its own key, forwarded from the control node, and is let in only to its own
+    # login. For each AI, a ring over the machines where it has a login and its ssh takes the post-quantum type (sorted;
+    # each machine's next): from the control node, as the AI on A with its key in a throwaway agent (nova-secrets, the
+    # AI's seat) forwarded, `ssh B true` must log in to the AI's own login on B. Each pair is also asked one refusal,
+    # by one AI in turn (another AI's login on B, then the record's login on B): it must be refused. One refusal per
+    # pair keeps a machine's sshd PerSourcePenalties below its threshold (min 15 s; an authfail is 5 s, the mesh above
+    # adds one). An AI whose seat key file is absent on the control node is reported unproven.
+    - name: the AIs' hops (control node; each AI's key forwarded through a ring of fleet machines)
+      ansible.builtin.shell:
+        cmd: |
+          {{ ([nova_control_secrets, 'exec', '--store', nova_ssh_names_ai_store, '--as', nova_ssh_names_ai_seat | replace('{name}', item), '--key', nova_ssh_names_ai_key | replace('{name}', item), '--sops', nova_control_sops, '--only', ssh_names_ai_secret, '--', 'sh', '-c', ssh_names_hops_script, 'ssh-names-hops'] + ssh_names_hops_args) | map('quote') | join(' ') }}
+      vars:
+        ssh_names_ai_secret: "{{ nova_ssh_names_ai_secret | replace('{NAME}', item | upper | replace('-', '_')) }}"
+        ssh_names_ring: "{{ ssh_names_online | reject('in', ssh_names_control) | select('in', ssh_names_ai_hosts[item] | default([])) | sort }}"
+        ssh_names_ai_index: "{{ ssh_names_ai_all.index(item) }}"
+        # one word per pair: <A address> <A name> <B name> <refusal: -, or user@ to be refused>
+        ssh_names_hops_args: >-
+          {%- set out = [] -%}
+          {%- set r = ssh_names_ring -%}
+          {%- for i in range(r | length) if r | length > 1 -%}
+          {%-   set a = r[i] -%}{%- set b = r[(i + 1) % (r | length)] -%}
+          {%-   set deny = '-' -%}
+          {%-   if i % (ssh_names_ai_all | length) == ssh_names_ai_index | int -%}
+          {%-     if (i // (ssh_names_ai_all | length)) % 2 == 0 and ssh_names_ai_all | length > 1 -%}
+          {%-       set deny = ssh_names_ai_all[(ssh_names_ai_index | int + 1) % (ssh_names_ai_all | length)] -%}
+          {%-     else -%}
+          {%-       set deny = hostvars[b].ansible_user -%}
+          {%-     endif -%}
+          {%-   endif -%}
+          {%-   set _ = out.extend([hostvars[a].ansible_host, a, b, deny]) -%}
+          {%- endfor -%}
+          {{ out }}
+        ssh_names_hops_script: |
+          set -u
+          ai={{ item | quote }}
+          unset SSH_AUTH_SOCK SSH_AGENT_PID
+          d=$(mktemp -d "${TMPDIR:-/tmp}/ssh-names-hops.XXXXXX") || exit 97
+          trap 'ssh-agent -k >/dev/null 2>&1; rm -rf "$d"' EXIT
+          eval "$(ssh-agent -s -a "$d/agent")" >/dev/null
+          [ "${SSH_AUTH_SOCK:-}" = "$d/agent" ] || exit 97
+          printf '%s' "${{ ssh_names_ai_secret }}" | base64 -d | ssh-add -q -t 300 - 2>/dev/null || { echo "unproven $ai: its key would not load"; exit 0; }
+          unset {{ ssh_names_ai_secret }}
+          ssh-add -L > "$d/id.pub" || exit 97
+          t=$(ssh -Q key | grep -x -e {{ nova_sshd_pubkey_spellings | map('quote') | join(' -e ') }} | head -n 1)
+          [ -n "$t" ] || { echo "unproven $ai: the control node's ssh knows no post-quantum user key type"; exit 0; }
+          while [ $# -ge 4 ]; do
+            addr=$1 a=$2 b=$3 deny=$4; shift 4
+            ( o() { ssh -F none -n -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=15 \
+                  -o IdentitiesOnly=yes -o IdentityFile="$d/id.pub" -o IdentityAgent="$SSH_AUTH_SOCK" -o ForwardAgent=yes \
+                  -o PubkeyAcceptedAlgorithms="$t" -o KexAlgorithms={{ nova_sshd_kex | join(',') }} \
+                  -o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ ssh_names_control_known | quote }} \
+                  -o HostKeyAlias="$a" -l "$ai" "$addr" "$@"; }
+              if o ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$b" true >/dev/null 2>"$d/hop.$a"; then echo "hop ok $ai $a->$b"
+              elif grep -q -i 'timed out' "$d/hop.$a"; then echo "hop timeout $ai $a->$b: $(tail -n 1 "$d/hop.$a" | tr -s ' \t' '  ')"
+              else echo "hop failed $ai $a->$b: $(tail -n 1 "$d/hop.$a" | tr -s ' \t' '  ')"; fi
+              if [ "$deny" != - ]; then
+                if o ssh -n -o BatchMode=yes -o ConnectTimeout=10 -l "$deny" "$b" true >/dev/null 2>"$d/deny.$a"; then echo "deny OPEN $ai $a->$deny@$b"
+                elif grep -q -E 'Permission denied \([a-z,-]*publickey' "$d/deny.$a"; then echo "deny refused $ai $a->$deny@$b"
+                else echo "deny unreached $ai $a->$deny@$b: $(tail -n 1 "$d/deny.$a" | tr -s ' \t' '  ')"; fi
+              fi ) &
+          done
+          wait
+      loop: "{{ ssh_names_ai_all }}"
+      delegate_to: localhost
+      run_once: true
+      register: ssh_names_hops
+      changed_when: false
+      failed_when: ssh_names_hops.rc != 0
+      when: not ansible_check_mode and (nova_ssh_names_ai_key | replace('{name}', item)) is file
+
+    - name: the AIs' hops receipt
+      ansible.builtin.debug:
+        msg: >-
+          SSH-NAMES AI-HOPS ok={{ ssh_names_hop_lines | select('match', '^hop ok ') | list | length }}
+          failed={{ ssh_names_hop_lines | select('match', '^hop failed ') | map('regex_replace', '^hop failed (\\S+) ([^:]*):.*$', '\\1:\\2') | join(',') or '-' }}
+          timeout={{ ssh_names_hop_lines | select('match', '^hop timeout ') | map('regex_replace', '^hop timeout (\\S+) ([^:]*):.*$', '\\1:\\2') | join(',') or '-' }}
+          refused={{ ssh_names_hop_lines | select('match', '^deny refused ') | map('regex_replace', '^deny refused (\\S+) (\\S+)$', '\\1:\\2') | join(',') or '-' }}
+          open={{ ssh_names_hop_lines | select('match', '^deny OPEN ') | map('regex_replace', '^deny OPEN (\\S+) (\\S+)$', '\\1:\\2') | join(',') or '-' }}
+          unreached={{ ssh_names_hop_lines | select('match', '^deny unreached ') | map('regex_replace', '^deny unreached (\\S+) ([^:]*):.*$', '\\1:\\2') | join(',') or '-' }}
+          unproven={{ ((ssh_names_hops.results | default([]) | selectattr('skipped', 'defined') | selectattr('skipped') | map(attribute='item') | map('regex_replace', '$', ' (no seat key)') | list) + (ssh_names_hop_lines | select('match', '^unproven ') | map('regex_replace', '^unproven ', '') | list)) | join(',') or '-' }}
+      run_once: true
+      when: not ansible_check_mode and ssh_names_ai_all | length > 0
+
+    - name: every AI hops into its own login, and into no other
+      ansible.builtin.assert:
+        that: ssh_names_hop_lines | select('match', '^(hop failed|deny OPEN) ') | list | length == 0
+        fail_msg: >-
+          SSH-NAMES AI-HOPS FAILED {{ ssh_names_hop_lines | select('match', '^(hop failed|deny OPEN) ') | join('; ') }}
+          (a hop is the AI's key, forwarded, into its own login on the next machine: sshd forwards an agent only into a
+          member of {{ nova_ai_logins_group }}, and each login's authorized_keys holds its own key alone; run: nova-fleet
+          sshd, then nova-fleet ai-logins -- -e @<vars file>, then nova-fleet ssh-names)
+        quiet: true
+      run_once: true
+      when: not ansible_check_mode and ssh_names_ai_all | length > 0
 
     - name: the receipt
       ansible.builtin.debug:
