@@ -672,6 +672,19 @@ jobs:
   # The roadmap (docs/roadmap.sexp) parses and docs/ROADMAP.md's tables are what it renders: the repository's own
   # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. First a copy of
   # the roadmap with its last parenthesis cut, which the check must refuse.
+  tools-secrets-cpp:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build and test C++ nexus-secrets (unit + e2e redaction)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/tools-secrets-cpp-build" bash tools/secrets/cpp/build.sh
+
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

@@ -70,6 +70,9 @@ public:
     Status register_seat(std::string_view seat, std::string_view ai_name, Owner owner,
                          std::string_view pq_recipient, bool is_admin = false, bool is_server = false);
 
+    // Removes a registered seat, its local vault/grants/key files, and updates the registry durably.
+    Status remove_seat(std::string_view seat);
+
     // Creates a fresh PQ identity saved durably (0600) under <root_dir>/keys/<seat>.nxkey and registers the seat.
     Status create_seat_identity(std::string_view seat, std::string_view ai_name, Owner owner,
                                 PqIdentity& identity_out, bool is_admin = false, bool is_server = false);
