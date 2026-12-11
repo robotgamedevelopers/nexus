@@ -20,6 +20,7 @@
 #include "check.h"
 #include "window/internal.h"
 #if defined(__linux__) && !defined(__ANDROID__)
+#include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <atomic>
@@ -885,13 +886,10 @@ void test_linux_external_shm_no_sigbus() {
     const win::SurfaceDesc desc_big2{4, 16, 16, 1.0f, iface::SurfaceKind::shm, 0x80000000u, win::PixelFormat::rgba8};
     CHECK_REFUSED(p.submit_surface(1, desc_big2, nullptr, platform::Handle(::dup(fd))), platform::Code::invalid);
 
-    // Non-memfd regular file (e.g. disk/FUSE/NFS) and pipe must both be refused with Code::invalid.
-    char tmpl[] = "/tmp/nexus-h10-reg-XXXXXX";
-    const int reg_fd = ::mkstemp(tmpl);
+    // Non-memfd regular file on disk (e.g. ext4/FUSE/NFS, where F_GET_SEALS fails) and pipe must both be refused.
+    const int reg_fd = ::open("/bin/sh", O_RDONLY | O_CLOEXEC);
     CHECK(reg_fd >= 0);
     if (reg_fd >= 0) {
-        ::unlink(tmpl);
-        CHECK(write_all(reg_fd, padded.data(), padded.size()));
         CHECK_REFUSED(p.submit_surface(1, desc_trunc, nullptr, platform::Handle(reg_fd)), platform::Code::invalid);
     }
     int pipe_fds[2] = {-1, -1};
