@@ -5445,7 +5445,7 @@ static void test_provider_notices_antigravity_and_codex() {
         std::string all_text;
         bool saw_limit = false, saw_done_err = false;
         for (const auto& m : evs) {
-            if (const auto* t = std::get_if<proto::Text>(&m)) all_text += t->text;
+            if (const auto* t = std::get_if<proto::Text>(&m)) all_text += t->delta;
             if (const auto* e = std::get_if<proto::Error>(&m)) {
                 if (e->code == proto::ErrorCode::UsageLimit && !e->resets_at.has_value()) saw_limit = true;
             }
@@ -5475,7 +5475,7 @@ static void test_provider_notices_antigravity_and_codex() {
         std::string all_text;
         bool saw_limit = false, saw_done_ok = false;
         for (const auto& m : evs) {
-            if (const auto* t = std::get_if<proto::Text>(&m)) all_text += t->text;
+            if (const auto* t = std::get_if<proto::Text>(&m)) all_text += t->delta;
             if (const auto* e = std::get_if<proto::Error>(&m)) {
                 if (e->code == proto::ErrorCode::UsageLimit) saw_limit = true;
             }
