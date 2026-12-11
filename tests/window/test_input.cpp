@@ -13277,6 +13277,26 @@ void slashRestartRestartsTheWindowOnly() {
     CHECK(h.view.problem.find("not supported here") != std::string::npos);
 }
 
+// /restart clears what the server holds (the person's stop's blank slate, then a fresh driver), never what the window
+// holds: a bubble held in the tab (typed, Enter, not sent) stays held, and another tab's draft stays (AGENTS.md LOCKED
+// rules 6 and 9: a held bubble goes only by the person's send or Command-Delete; drafts are the window's). Plant: clear
+// the tab's held text in view.cpp's RestartAI branch.
+void restartKeepsTheWindowsHeldBubbleAndDrafts() {
+    Harness h;
+    int aiRestarts = 0;
+    h.view.restartAI = [&] { ++aiRestarts; };
+    h.model.set_draft(1, "emma's unsent words");
+    h.type("held for later");
+    h.enter();
+    CHECK(h.active().held == "held for later" && h.active().draft.empty());
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(aiRestarts == 1 && h.active().held == "held for later" && h.active().draft.empty() &&
+          h.active().transcript.empty());
+    CHECK(h.model.tab(1).draft == "emma's unsent words");
+}
+
 // Under the client rules of 1.0.69 and before, applied on the owner's machine (~/.nexus/client/policy.bundle.json),
 // "/restart" is the window's restart: a draft of exactly "/restart" still reaches the AI's restart (view.cpp, review of
 // 06cebecc), never the window's and never the AI as a prompt. The bundle is the packaged one with that row put back.
@@ -15241,6 +15261,7 @@ const InputCase kInputCases[] = {
     {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
     {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
     {"oldRulesRestartIsTheAIs", [] { oldRulesRestartIsTheAIs(); }},
+    {"restartKeepsTheWindowsHeldBubbleAndDrafts", [] { restartKeepsTheWindowsHeldBubbleAndDrafts(); }},
     {"helpIsASheet", [] { helpIsASheet(); }},
     {"scannerTwoThirdsAndGreyOverflowPill", [] { scannerTwoThirdsAndGreyOverflowPill(); }},
 };

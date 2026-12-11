@@ -179,7 +179,7 @@ StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 SignInHeldIsHeld == L!SignInHeldIsHeld
 AdminNeverPastSignIn == L!AdminNeverPastSignIn
 AdminStartMends == L!AdminStartMends
-RestartKeepsPrompts == L!RestartKeepsPrompts
+RestartLeavesBlankSlate == L!RestartLeavesBlankSlate
 RestartStartsUnlessItCannot == L!RestartStartsUnlessItCannot
 RestartExitNoCrash == L!RestartExitNoCrash
 RestartOwedOnlyByStart == L!RestartOwedOnlyByStart

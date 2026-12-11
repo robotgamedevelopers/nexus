@@ -598,13 +598,15 @@ void testAdminStart() {
     }
 }
 
-// The person's restart (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart, RestartKeepsPrompts,
-// RestartStartsUnlessItCannot, RestartRelaunches). Never refused (the owner, 2026-12-11: "Just. Restart."). Idle: the
-// driver is ended quietly and started again with nothing to send, on --resume of the same harness session. Mid-turn: a
-// stop for the turn, the driver ended at the turn's done and started again; what waits and what is queued are kept and
-// go to the new driver. Child agents or the harness's own work: ended with the driver at once. Down, held after failed
-// starts or for a sign-in: the holds lift and a driver starts. Stopped: a new driver, and no turn opens. No driver can
-// start (none configured, the server stopping): what runs ends, no start is owed, and it says why.
+// The person's restart (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart, RestartLeavesBlankSlate,
+// RestartStartsUnlessItCannot, RestartRelaunches). Never refused (the owner, 2026-12-11: "Just. Restart."), and the
+// person's stop first, its own code (Supervisor::blankStep; "both should clear everything"): what waits and what is
+// queued are dropped, the work stopped. Idle: the driver is ended quietly and started again with nothing to send, on
+// --resume of the same harness session. Mid-turn: the turn stopped, the driver ended at its done and started again.
+// Child agents or the harness's own work: ended with the driver at once. Down, held after failed starts or for a
+// sign-in: the holds lift and a driver starts. Stopped: a new driver, and no turn opens. No driver can start (none
+// configured, the server stopping): what runs ends, no start is owed, and it says why. Whether the AI is stopped after
+// it is the hub's (server_unit_notes restartMakesABlankSlate, restartAiKeepsThePersonsStop).
 void testPersonRestart() {
     const auto startArgv = [](const Output& o) {
         for (const Command& c : o.commands)
@@ -632,8 +634,8 @@ void testPersonRestart() {
         CHECK(s.phase() == Phase::Idle && written(o).empty() && s.state().nextTurn == next && o.effects.empty());
     }
     {
-        // Mid-turn, with a prompt waiting and one queued: the turn is stopped as the person's stop stops it, its driver
-        // ended at its done and started again, and what waited and was queued go to the new driver, in order.
+        // Mid-turn, with a prompt waiting and one queued: the person's stop first (the blank slate: the turn stopped,
+        // what waited and what was queued dropped), its driver ended at its done and started again, sent nothing.
         Supervisor s = working("go");
         s.message(Session{"s-7"}, kStart + 2);
         s.prompt("next", kStart + 2);
@@ -641,14 +643,13 @@ void testPersonRestart() {
         Output o = s.restart(kStart + 3);
         CHECK(written(o) == std::vector<ServerMessage>{ServerMessage(Stop{1})} && s.phase() == Phase::Stopping);
         CHECK(s.relaunchOwed() && s.restartEnds());
-        CHECK(s.state().waiting == std::vector<std::string>{"next"} && s.queue() == std::vector<std::string>{"later"});
+        CHECK(s.state().waiting.empty() && s.queue().empty() && o.taken == 1);
         o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
-        CHECK(ended(s, o) && !s.restartEnds() && s.state().openTurn == 0);
-        CHECK(s.state().waiting == std::vector<std::string>{"next"});
+        CHECK(ended(s, o) && !s.restartEnds() && s.state().openTurn == 0 && s.state().waiting.empty());
         o = s.exited("exited with status 0", kStart + 5);
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && resumes(o) && s.failedStarts() == 0);
         o = s.message(Hello{1, "h"}, kStart + 6);
-        CHECK(written(o) == std::vector<ServerMessage>{ServerMessage(Send{2, "next"})});
+        CHECK(written(o).empty() && s.state().openTurn == 0);
     }
     {
         // A driver that ignores the stop: killed on the stop's deadlines and started again all the same.
@@ -670,11 +671,11 @@ void testPersonRestart() {
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
     }
     {
-        // Starting: the starting driver is ended, the prompt it was for kept, and a new one started for it.
+        // Starting: the prompt it was for dropped (the blank slate), the starting driver ended, and a new one started.
         Supervisor s = make();
         s.prompt("go", kStart);
         Output o = s.restart(kStart + 1);
-        CHECK(ended(s, o) && s.state().waiting == std::vector<std::string>{"go"});
+        CHECK(ended(s, o) && s.state().waiting.empty());
         o = s.exited("exited with status 0", kStart + 2);
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.failedStarts() == 0);
     }
@@ -769,7 +770,7 @@ void testPersonRestart() {
     {
         // Review of 06cebecc: out of credits with a reset ahead, after a server's start while the AI worked (its "Please
         // continue" waits for the reset). The restart starts the driver, and nothing reaches the account before the
-        // reset, the "Please continue" among it; at the reset it goes.
+        // reset; the "Please continue" was the server's own, which the person's stop drops, so none goes at the reset.
         Config c = config();
         c.account = "first";
         std::uint64_t wall = 1796090000ull * 1000;
@@ -788,7 +789,7 @@ void testPersonRestart() {
         CHECK(written(o).empty() && s.state().openTurn == 0);
         wall = 1796090401ull * 1000;
         o = s.tick(kStart + 3);
-        CHECK(written(o).size() == 1 && s.state().openTurn == 3);
+        CHECK(written(o).empty() && s.state().openTurn == 0);
     }
     {
         // Out of credits after a usage limit (rotationExhausted, a reset ahead), another AI's message sent then: the
@@ -814,7 +815,7 @@ void testPersonRestart() {
         CHECK(written(o).empty() && s.state().openTurn == 0 && s.creditsHeld());
     }
     {
-        // A wake its harness held through the credits' hold is kept across the restart (the AI's own wake).
+        // A wake its harness held through the credits' hold goes with the restart, as the person's stop drops it.
         Config c = config();
         c.account = "first";
         c.autoAccount = false;
@@ -831,7 +832,7 @@ void testPersonRestart() {
         CHECK(s.wakeHeld());
         s.restart(kStart + 2);
         s.exited("exited with status 0", kStart + 3);
-        CHECK(s.wakeHeld());
+        CHECK(!s.wakeHeld());
     }
     {
         // A driver that ignores the restart's stop: at the stop's deadline the turn is cut for the restart, with no

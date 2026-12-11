@@ -865,6 +865,7 @@ private:
     void endQuietly(Millis now);
     void restartCut(Millis now);
     void restartCutTurn(const std::string& why);
+    void blankStep(Millis now, const std::string& clearGoal, bool markGoal);
     void close(Millis now);
     void stopOpen(Millis now);
     void take();

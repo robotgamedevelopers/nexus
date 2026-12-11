@@ -2474,8 +2474,10 @@ void nothingRearms(Rig& g, const std::vector<sync::SessionId>& sessions) {
 } // namespace blank
 
 // The blank slate made by the stop that says `text` (kStopAll, or none: a plain /stop or Command-Escape), from the first
-// session's tab.
-void blankSlateBy(std::string_view text, const char* dir) {
+// session's tab; or, with `restart`, by the person's /restart typed there, which is that same stop first, then a fresh
+// driver (the owner, 2026-12-11: "implicitly /stop before you restart", "both should clear everything"): every check
+// below holds of it as well, and a new driver was started for it.
+void blankSlateBy(std::string_view text, const char* dir, bool restart = false) {
     const fs::path root = fs::current_path() / dir;
     fs::remove_all(root);
     store::MemFs shared;
@@ -2497,7 +2499,18 @@ void blankSlateBy(std::string_view text, const char* dir) {
     g.says("ada", driver::ChildAgents{1});
 
     std::string why;
-    CHECK(blank::stopIn(g, first, text, num, &why));
+    const pid_t spawned = g.host.next;
+    if (restart) {
+        sync::Action send;
+        send.num = num++;
+        send.kind = sync::ActionKind::Send;
+        send.session = first;
+        send.text = "/restart";
+        CHECK(g.hub->apply(send, &why, "window"));
+        g.serve();
+    } else {
+        CHECK(blank::stopIn(g, first, text, num, &why));
+    }
     // Every turn ends at the harness: the open one is stopped, and the session at rest has its sub-agent stopped.
     CHECK(has(g.toDriver("ada"), blank::stopLine(turn)));
     g.ids["ada"] = second;
@@ -2513,12 +2526,54 @@ void blankSlateBy(std::string_view text, const char* dir) {
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     CHECK(g.hub->state().find(first)->activity == sync::Activity::Idle);
     CHECK(g.hub->state().find(second)->activity == sync::Activity::Idle);
-    CHECK(g.hub->stopped("ada"));
+    // The person's stop stays; the person's own restart ends it: ready for their next prompt.
+    CHECK(g.hub->stopped("ada") == !restart);
     blank::nothingRearms(g, {first, second});
+    // The restart's fresh driver: one started after the stop, which was sent nothing.
+    if (restart) CHECK(g.host.next > spawned);
     fs::remove_all(root);
 }
 
 void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-slate"); }
+
+// /restart: the same blank slate, by the same code (Hub::blankSlate, Supervisor::blankStep), then a fresh driver; the
+// person's own restart ends a stop, so the AI is ready for their next prompt, at rest with nothing queued. Plant: drop
+// the blankSlate call from Hub::applyMessage's RestartAI branch, and the queue is taken as the next turn.
+void restartMakesABlankSlate() { blankSlateBy("", "restart-blank-slate", true); }
+
+// The person's /restart of an AI they had stopped: it comes back ready (the person's own act ends a stop, as a prompt
+// does), and what the stop held for it, another AI's message, goes to the fresh driver: never lost.
+void restartEndsThePersonsStop() {
+    const fs::path root = fs::current_path() / "restart-ends-the-stop";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    blank::stoppedDone(g, "ada", turn);
+    CHECK(g.hub->stopped("ada"));
+    g.prompt("bo", "tell ada");
+    CHECK(has(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"), "STOPPED"));
+    g.done("bo");
+    sync::Action send;
+    send.num = num++;
+    send.kind = sync::ActionKind::Send;
+    send.session = g.ids["ada"];
+    send.text = "/restart";
+    CHECK(g.hub->apply(send, &why, "window"));
+    CHECK(!g.hub->stopped("ada"));
+    for (int turns = 0; turns < 6; ++turns) {
+        g.serve();
+        g.opened("ada");
+        if (g.turnOf("ada") != 0) g.done("ada");
+        g.wall += 2 * kMin;
+    }
+    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    fs::remove_all(root);
+}
 
 // Plain /stop and Command-Escape: the same blank slate (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts" /
 // "its a blank slate. tabula rasa."; models/StopGrey.tla BlankSlateEmpty, witness WStopGreyStopKeepsQueue). Before,
@@ -2827,9 +2882,12 @@ void closingEveryTabCarriesFriendsMail() {
 // next turn, ahead of what was held, which then goes (models/StopGrey.tla NoTurnWhileStopped, StoppedGreyIffNotLive,
 // MailKept, HeldMailGiven). Its own wake and timer and its declaration are not held but gone: the plain stop is the
 // blank slate (Glenn, 2026-12-10: "its a blank slate. tabula rasa."), which supersedes "its own wakes and timers are
-// held".
-void stopStaysStopped() {
-    const fs::path root = fs::current_path() / "stop-stays-stopped";
+// held". With `restartAi`, an admin's `nexus-server restart-ai` after the person's stop: it clears and restarts the
+// driver (the old one ended, with its harness's own timers and tasks, and a fresh one started), and leaves the person's
+// stop as it was, so all of the rest holds: nothing but the person's prompt ends a stop (the coordinator, 2026-12-11:
+// restart-ai "leaves the AI stopped" when the person stopped it). Plant: setStopped(false) on every restart-ai.
+void stopStaysStopped(bool restartAi = false) {
+    const fs::path root = fs::current_path() / (restartAi ? "restart-ai-stays-stopped" : "stop-stays-stopped");
     fs::remove_all(root);
     store::MemFs shared;
     std::uint64_t num = 1;
@@ -2843,6 +2901,17 @@ void stopStaysStopped() {
     CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
     CHECK(g.hub->stopped("ada"));
     blank::stoppedDone(g, "ada", turn);
+    if (restartAi) {
+        const pid_t old = g.drivers->pid(g.ids["ada"]);
+        bool restarted = false;
+        CHECK(has(g.drivers->restartAI("ada", "nexus-server restart-ai", &restarted), "stays stopped") && restarted);
+        for (int pass = 0; pass < 3; ++pass) g.serve();
+        // The old driver ended (its harness's own timers and tasks with its process), if one ran, and a fresh one
+        // started; the person's stop stands.
+        if (old > 0) CHECK(g.host.procs.contains(old) && !g.host.procs[old].inOpen);
+        CHECK(g.drivers->pid(g.ids["ada"]) > 0 && g.drivers->pid(g.ids["ada"]) != old);
+        CHECK(g.hub->stopped("ada"));
+    }
     CHECK(g.turnOf("ada") == 0);
     // Grey; its own wake, its timer and its declaration are gone (the blank slate).
     CHECK(g.shown("ada") == sync::Activity::Idle);
@@ -3313,6 +3382,9 @@ int main() {
     closingEveryTabMakesABlankSlate();
     closingEveryTabCarriesFriendsMail();
     stopStaysStopped();
+    stopStaysStopped(true);
+    restartMakesABlankSlate();
+    restartEndsThePersonsStop();
     stopKeepsLiveWorkBlue();
     closingOneTabOfSeveralStopsNoAI();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();

@@ -2567,10 +2567,21 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             // the files as they are now (Drivers::restartAI; docs/continuity.md "Restarting an AI's driver"). Never a
             // prompt: the answer, a restart or why not, shows in this session as the command's.
             if (plan.delivery == policy::Delivery::RestartAI) {
+                const std::string restarted = session.info.aiName;  // read before the commit, which can replace `session`
                 const std::string said = responder_ ? responder_->restartAI(action.session)
                                                     : std::string("This server runs no drivers: there is nothing to restart.");
                 std::vector<SessionChange> upd{{answer(said), {}}};
                 const bool ok = commitNoticeOrdered(action.session, session, upd, client, action.num, why);
+                // The person's stop first, the very same blank slate (the owner, 2026-12-11: "implicitly /stop before
+                // you restart", "both should clear everything", "They mean what they say."): every session's work
+                // stopped, the queue, the self-wakes and the declarations dropped, the AI stopped; then the restart.
+                // The person's own restart ends a stop, as their prompt does: the AI comes back ready, at rest (the
+                // coordinator's reading of "implicitly /stop before you restart": a restart ends what runs and comes back
+                // fresh). Only the person's: `nexus-server restart-ai` leaves a stop the person made (Drivers::restartAI).
+                if (ok) {
+                    blankSlate(restarted);
+                    setStopped(restarted, false, "the person's /restart");
+                }
                 if (responder_) responder_->restartCommitted(action.session, ok);
                 if (!ok) return false;
                 refresh(action.session);

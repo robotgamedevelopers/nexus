@@ -453,14 +453,14 @@ tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdm
 # violation, the liveness check most of it: shrunk, the cap kept), among usage and model limits
 # (MCSupervisorRestartAILimits.cfg, safety: 1,880,097 distinct states, 2 min 18 s on eight workers), and the restart's
 # liveness among them (MCSupervisorRestartAILimitsLive.cfg: 1,989,144 distinct states, 2 min 40 s), all nightly; and its
-# reversed witnesses, per commit: a restart that drops what waits (RestartKeepsPrompts), one whose owed driver no start
+# reversed witnesses, per commit: a restart that keeps a queued prompt (RestartLeavesBlankSlate), one whose owed driver no start
 # gives (RestartRelaunches), and a driver that exits during the restart's stop shown as a crash (RestartExitNoCrash).
 tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY CAP 3600)
 tlc_test(tlc_supervisor_restart_ai_limits MCSupervisor MCSupervisorRestartAILimits.cfg pass WORKERS 8 NIGHTLY CAP 900)
 tlc_test(tlc_supervisor_restart_ai_limits_live MCSupervisor MCSupervisorRestartAILimitsLive.cfg pass WORKERS 8 NIGHTLY
          CAP 1800)
-tlc_test(tlc_supervisor_witness_restart_loses_prompt WSupRestartLosesPrompt WSupRestartLosesPrompt.cfg action
-         PROPERTY RestartKeepsPrompts)
+tlc_test(tlc_supervisor_witness_restart_keeps_queue WSupRestartKeepsQueue WSupRestartKeepsQueue.cfg action
+         PROPERTY RestartLeavesBlankSlate)
 tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSupRestartNeverStarts.cfg liveness
          PROPERTY RestartRelaunches)
 tlc_test(tlc_supervisor_witness_restart_exit_crash WSupRestartExitCrash WSupRestartExitCrash.cfg action

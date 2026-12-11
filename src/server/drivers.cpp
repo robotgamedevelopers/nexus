@@ -2974,6 +2974,14 @@ void Drivers::restartCommitted(sync::SessionId id, bool committed) {
 
 std::string Drivers::restartAI(const std::string& name, const std::string& by, bool* restarted) {
     const std::string answer = restartAnswer(name, false, restarted);
+    // The person's stop first, the hub's own blank slate, as /restart runs it (Hub::applyMessage). Not the person's
+    // restart: an AI the person had stopped stays stopped (nothing but the person's prompt ends a stop: "stay stopped.");
+    // one that was not comes back ready, as after the person's /restart.
+    if (hub_ != nullptr && !liveSessionsOf(name).empty()) {
+        const bool personsStop = hub_->stopped(name);
+        hub_->blankSlate(name);
+        if (!personsStop) hub_->setStopped(name, false, "nexus-server restart-ai of an AI not stopped");
+    }
     restartAsk(name, by, false);
     return answer;
 }
@@ -2995,7 +3003,7 @@ std::string Drivers::restartAnswer(const std::string& name, bool person, bool* r
         return "Restarting " + name + ": the start failed: " + name + " has no session on this server, so there was no "
                "driver to start. Its first prompt starts one, on the files as they are then.";
     std::vector<std::string> failed;
-    bool busy = false, stopped = false, alive = false;
+    bool busy = false, alive = false;
     for (const sync::SessionId sid : live) {
         const auto it = slots_.find(sid);
         alive = alive || (it != slots_.end() && it->second.sup.alive());
@@ -3016,7 +3024,6 @@ std::string Drivers::restartAnswer(const std::string& name, bool person, bool* r
         if (it != slots_.end()) {
             const Supervisor& sup = it->second.sup;
             busy = busy || sup.state().openTurn != 0 || sup.snapshot().childAgents != 0 || sup.snapshot().harnessBusy;
-            stopped = stopped || sup.stoppedNow();
         }
     }
     std::string line = "Restarting " + name + (live.size() > 1 ? "'s " + std::to_string(live.size()) + " drivers" : "'s driver");
@@ -3029,7 +3036,10 @@ std::string Drivers::restartAnswer(const std::string& name, bool person, bool* r
     line += busy ? ": the work that ran is stopped and its driver ends with its child agents, then it starts again"
                  : alive ? ": it ends now and starts again" : ": it starts now";
     line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
-    line += stopped ? " It stays stopped until your next prompt." : " What you queued goes to it once it is up.";
+    line += " As /stop does, everything else goes: what was queued, the wakes and timers it set, its declarations.";
+    line += !person && hub_ != nullptr && hub_->stopped(name)
+        ? " It stays stopped, as the person left it, until the person's next prompt."
+        : " It is ready for your next prompt.";
     return line;
 }
 

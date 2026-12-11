@@ -1030,6 +1030,13 @@ std::string Supervisor::restartCannotStart() const {
 // models/Supervisor.tla PersonRestart (Relaunched, EndsWhatRuns).
 Output Supervisor::restart(Millis now, bool person) {
     lastNow_ = now;
+    // The person's stop first, its own code (the owner, 2026-12-11: "It's fair to say you should probably implicitly
+    // /stop before you restart." / "both should clear everything"): the blank slate (blankStep). The hub ran it already
+    // for the whole AI (Hub::blankSlate, the stopped mark, the self-wakes, the declarations), so here it finds nothing
+    // left but what came since; then the driver ends and a fresh one starts (Supervisor.tla PersonRestart, BlankStop).
+    blankStep(now, {}, false);
+    if (phase_ == Phase::Ending && retiring_)
+        ending_ = "ended by the person's restart, to start again on the files as they are now";
     if (restartCannotStart().empty()) {
         relaunch_ = true;
         // Only the person's own restart lifts a hold for a sign-in: "nothing but the person brings a sign-in card"
@@ -1121,6 +1128,12 @@ Output Supervisor::stop(Millis now) {
 
 Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool markGoal) {
     lastNow_ = now;
+    blankStep(now, clearGoal, markGoal);
+    return finish();
+}
+
+// The blank slate's own step, the one code both the person's stop (blankSlate) and the person's restart (restart) run.
+void Supervisor::blankStep(Millis now, const std::string& clearGoal, bool markGoal) {
     // The person's queue, every prompt of it: a take each, so the store's queue empties in the same step.
     if (const std::size_t queued = queue_.size(); queued != 0) {
         popQueued(queued);
@@ -1190,7 +1203,6 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
         out_.durable = true;
     }
     retire(now);
-    return finish();
 }
 
 // An empty Enter the server policy took: the queue written into the open turn when the driver takes it there; else the
@@ -1927,7 +1939,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     childModels_.clear();
     childEfforts_.clear();
     harnessBusy_ = false;
-    if (!relaunch_) heldWake_.reset();
+    heldWake_.reset();
     compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
         return finish();
@@ -1946,7 +1958,6 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     }
     limitRefusal_.clear();
     // The driver the person's restart is ending (its stopped turn's driver, gone however it went) is no failed start.
-    // A wake its harness held through the credits' hold is kept for the new driver (it is the AI's own wake).
     const bool counted = !finished_ && !held_ && !down_ && !retiring_ && !relaunch_;
     restartEnd_ = false;
     if (counted) {
@@ -2186,8 +2197,7 @@ void Supervisor::restartCut(Millis now) {
 void Supervisor::restartCutTurn(const std::string& why) {
     limitRefusal_.clear();
     flush();
-    giveBack();
-    cutWritten();
+    cutWritten();       // nothing given back: the restart is the person's stop, and its blank slate drops it
     effect(Effect::What::Cut, why, state_.openTurn);
     state_.openTurn = 0;
     turnAnswered_ = false;

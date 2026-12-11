@@ -163,7 +163,7 @@ CONSTANTS S, Fault, MaxMail, HarnessTimers
 ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
                   "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue", "blankKeepsHarnessTimer",
                   "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
-                  "peerGivenBackOpens", "whoIdle", "restartWakes", "restartDropsQueue"} /\
+                  "peerGivenBackOpens", "whoIdle", "restartKeepsQueue", "adminRestartReleases"} /\
        S # {} /\ MaxMail \in Nat /\ HarnessTimers \in BOOLEAN
 
 VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
@@ -354,8 +354,8 @@ StopDone(s) ==
 \* The blank slate's own part, one server action for every caller (Hub::blankSlate): the AI's queued prompts and the
 \* person's words written into its turns dropped, its self-wakes cancelled, its declarations dropped, of every
 \* session. Each fault keeps one of them.
-BlankSlate ==
-    /\ queue' = IF Fault = "blankKeepsQueue" THEN queue ELSE [s \in S |-> FALSE]
+BlankSlateKeeping(kq, st) ==
+    /\ queue' = IF Fault = "blankKeepsQueue" \/ kq THEN queue ELSE [s \in S |-> FALSE]
     /\ psteer' = IF Fault = "blankKeepsSteer" THEN psteer ELSE [s \in S |-> FALSE]
     \* The harness's process ended at its first idle point (Supervisor::retire), and its own timers with it.
     /\ htimer' = IF Fault = "blankKeepsHarnessTimer" THEN htimer ELSE [s \in S |-> FALSE]
@@ -364,10 +364,11 @@ BlankSlate ==
     /\ wake' = IF Fault \in {"blankKeepsWake", "selfWakeFires"} THEN wake ELSE [s \in S |-> FALSE]
     /\ cur' = IF Fault \in {"blankKeepsOwn", "declHoldsBlue"} THEN cur ELSE [s \in S |-> FALSE]
     /\ old' = IF Fault \in {"blankKeepsOwn", "declHoldsBlue"} THEN old ELSE [s \in S |-> FALSE]
-    /\ blank' = TRUE
-    /\ stoppedAI' = TRUE
+    /\ blank' = st
+    /\ stoppedAI' = st
+BlankSlate == BlankSlateKeeping(FALSE, TRUE)
 
-StopEvery(shown) ==
+StopEveryKeeping(shown, kq, st) ==
     /\ LET Stopping == IF Fault = "stopAllShownOnly" THEN {shown} ELSE S
            Next1(s) == IF turn[s] = "open" THEN "stopping" ELSE turn[s]
            Ends(s) == s \in Stopping /\ turn[s] = "none" /\ Fault # "blankKeepsAgents"
@@ -375,7 +376,8 @@ StopEvery(shown) ==
           /\ agents' = [s \in S |-> IF Ends(s) THEN FALSE ELSE agents[s]]
           /\ stopped' = [s \in S |-> IF s \in Stopping /\ turn[s] = "none" THEN TRUE ELSE stopped[s]]
     /\ stopAllAsked' = TRUE
-    /\ BlankSlate
+    /\ BlankSlateKeeping(kq, st)
+StopEvery(shown) == StopEveryKeeping(shown, FALSE, TRUE)
 
 \* The person's stop, from the tab showing `shown` (Command-Escape, /stop, /stop all; Glenn, 2026-12-10: "its a blank
 \* slate. tabula rasa."): a stop of every live session of the AI, in one press, and the blank slate. The faulty one
@@ -497,29 +499,27 @@ HarnessFires(s) ==
     /\ stopAllAsked' = FALSE
     /\ UNCHANGED <<agents, wake, cur, old, job, queue, blank, mail, pending, stoppedAI, out, steered, psteer>>
 
-\* The person's restart of the AI (/restart, `nexus-server restart-ai`; Drivers::restartAI, Supervisor::restart; the
-\* owner, 2026-12-11: "Restart should restart. It takes priority." / "Just. Restart."): every session's driver is
-\* ended and started again. An open turn is stopped (its done, StopDone, ends it); with none open the driver goes at
-\* once, and its sub-agents and background programs with it; the harness's own tasks and timers end with its process.
-\* It is no blank slate: the queue, the person's words given back, other AIs' messages, the AI's own wakes and its
-\* declarations all stay, for the new driver. It is no stop: the AI stopped stays stopped, one not stopped is not
-\* stopped by it, and no turn opens of it. The faults: "restartWakes" ends the person's stop, as a restart that
-\* told the AI to go on would; "restartDropsQueue" drops the queue, as a restart made of the blank slate would.
-\* No trace binds this module to the code (it has none: the server's stop paths are bound through Supervisor.tla's
-\* trace and the hub's units), so the restart's part here is held to the code by supervisor_unit_person_restart's
-\* stopped cases (a stopped AI's new driver is sent nothing: no turn, no waiting message, no queued prompt) and
-\* ais_functional_restart_ai. RestartsOn says whether an instance takes it: StopGreyLive.cfg leaves it out (NoRestartsOn), to keep its 60 s per
-\* commit; StopGreyRestartLive.cfg checks the same liveness with it, nightly.
+\* The person's restart of the AI (/restart; or `nexus-server restart-ai`, p FALSE; Hub::applyMessage, Drivers::restartAI,
+\* Supervisor::restart; the owner, 2026-12-11: "both should clear everything", "It's fair to say you should probably
+\* implicitly /stop before you restart.", "These are intentionally destructive commands. They mean what they say."): the
+\* person's stop itself (StopEvery: every session's work stopped, the blank slate), then a fresh driver in each, which
+\* nothing here distinguishes from the old (its harness's own timers end with the old process, as the blank slate's
+\* do). Only the stop's mark differs: the person's own restart ends a stop and leaves the AI ready, as their prompt
+\* would; a restart the person did not ask for leaves a stop the person made, and else the AI ready too (the
+\* coordinator, 2026-12-11). What the stop holds (another AI's message, mail) is held as by the stop, and goes once
+\* the AI is ready. The faults: "restartKeepsQueue" keeps the queue, as the restart of the earlier rounds of 2026-12-11
+\* did; "adminRestartReleases" ends the person's stop on another's restart. RestartsOn says whether an instance takes
+\* it: StopGrey.cfg and StopGreyLive.cfg leave it out (NoRestartsOn) to keep their 60 s per commit; StopGreyRestart.cfg
+\* and StopGreyRestartLive.cfg check it, nightly. No trace binds this module to the code (it has none), so the restart
+\* here is held to the code by server_unit_notes (restartMakesABlankSlate, restartEndsThePersonsStop,
+\* stopStaysStopped's restart-ai case) and supervisor_unit_person_restart.
 RestartsOn == TRUE
 NoRestartsOn == FALSE
-Restart ==
+RestartStays(p) == ~p /\ stoppedAI /\ Fault # "adminRestartReleases"
+RestartBy(p) ==
     /\ RestartsOn
-    /\ turn' = [s \in S |-> IF turn[s] = "open" THEN "stopping" ELSE turn[s]]
-    /\ agents' = [s \in S |-> IF turn[s] = "none" THEN FALSE ELSE agents[s]]
-    /\ htimer' = [s \in S |-> FALSE]
-    /\ stoppedAI' = IF Fault = "restartWakes" THEN FALSE ELSE stoppedAI
-    /\ queue' = IF Fault = "restartDropsQueue" THEN [s \in S |-> FALSE] ELSE queue
-    /\ UNCHANGED <<wake, cur, old, job, stopped, stopAllAsked, blank, mail, pending, out, steered, psteer>>
+    /\ StopEveryKeeping(Fresh, Fault = "restartKeepsQueue", RestartStays(p))
+    /\ UNCHANGED <<job, mail, pending, out, steered>>
 
 \* The account runs out of credits, or has them again. Out of credits opens and holds no turn here: it only changes
 \* what the pip shows of what is pending (OutOfCredits.tla has the rest).
@@ -543,7 +543,7 @@ Next ==
         \/ SetHarnessTimer(s) \/ HarnessFires(s)
     \/ CloseEvery /\ UNCHANGED <<job, out>>
     \/ Credits /\ UNCHANGED <<psteer, htimer>>
-    \/ Restart
+    \/ \E p \in BOOLEAN : RestartBy(p)
 
 Spec == Init /\ [][Next]_vars
 
@@ -615,16 +615,19 @@ BlankSlateGoesGrey == blank ~> (~blank \/ \A s \in S: turn[s] = "none" /\ ~Blue(
 \* No stop path but the blank slate takes a declaration off the ledger: only the AI's release does, the sweep of a job
 \* that ended, or the blank slate the person asked for.
 KeptOnLedger ==
-    [][\A s \in S: ~((\E t \in S: Release(t) \/ Sweep(t) \/ Stop(t)) \/ CloseEvery)
+    [][\A s \in S: ~((\E t \in S: Release(t) \/ Sweep(t) \/ Stop(t)) \/ CloseEvery \/ \E p \in BOOLEAN : RestartBy(p))
                     => ((cur[s] \/ old[s]) => (cur'[s] \/ old'[s]))]_vars
 
 \* A declaration whose job has ended (exited, or its wrapper killed) is released, the AI's wait or not.
 FinishedReleased == \A s \in S: ((cur[s] \/ old[s]) /\ job[s] # "running") ~> ~(cur[s] \/ old[s])
 
-\* A restart leaves the person's stop as it was, opens no turn, and keeps what waits: the queue, the person's words
-\* given back, other AIs' messages, the AI's own wakes and its declarations.
-RestartStaysStopped == [][Restart => stoppedAI' = stoppedAI /\ \A s \in S: ~(turn[s] # "open" /\ turn'[s] = "open")]_vars
-RestartKeepsWork ==
-    [][Restart => queue' = queue /\ psteer' = psteer /\ mail' = mail /\ pending' = pending /\ wake' = wake /\
-                  cur' = cur /\ old' = old]_vars
+\* A restart leaves the person's stop's blank slate: nothing queued, none of the person's words to give back, no harness
+\* timer, no self-wake, no declaration, no turn open (each open one is being stopped).
+RestartLeavesBlankSlate ==
+    [][(\E p \in BOOLEAN : RestartBy(p)) =>
+         \A s \in S: ~queue'[s] /\ ~psteer'[s] /\ ~htimer'[s] /\ ~wake'[s] /\ ~cur'[s] /\ ~old'[s] /\ turn'[s] # "open"]_vars
+\* Only the person's own act ends a stop: a restart the person did not ask for leaves the AI stopped if they stopped it
+\* ("stay stopped."); the person's own restart leaves it ready.
+RestartAiKeepsTheStop == [][RestartBy(FALSE) /\ stoppedAI => stoppedAI']_vars
+PersonsRestartIsReady == [][RestartBy(TRUE) => ~stoppedAI']_vars
 =============================================================================

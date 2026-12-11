@@ -842,27 +842,29 @@ AdminStartWith(Ok(_)) ==
 AdminStart == AdminStartWith(AdminMends)
 
 \* The person's restart of the AI's driver (/restart typed in its tab, or `nexus-server restart-ai <ai>`;
-\* Supervisor::restart, Drivers::restartAI): a new launch that reads the files as they are now (the drivers file, the
-\* launcher's profile and the grants in its config.json), resuming the same harness session as any start does. The
-\* owner, 2026-12-11: "Restart should restart. It takes priority." / "If in doubt, just restart." / "Just. Restart.": it
-\* is taken in every state, never refused, never asked about. It ends what runs: an open turn gets a stop, as the
-\* person's stop writes one, and its driver is ended once that turn has ended (re, by Retire); a driver starting, or
-\* idle with child agents or its harness's own work about, is ended quietly at once, and they end with it; one ending
-\* goes on ending. It is no blank slate: what waits and what is queued are kept, and go to the new driver. Where a
-\* driver may start (CanStart: the server running, the instance here, the AI in ais.json, a driver configured), every
-\* hold on starting is lifted, a sign-in's and a missing credential's among them (the person's own act, as a prompt
-\* is), the failure shown cleared, and a start is owed (rl, in memory only), which StartDriver gives once no driver
-\* is alive, with nothing to send (it opens no turn), even past a model limit's or a continuation's hold (Advance).
-\* A start that fails then fails as any start does. Where none may start, the step still ends what runs, owes no
-\* start, and the code says the start failed and why (rf); one owed that can no longer be given when the old driver has
-\* gone is dropped and said as a failed start (DropOwed). Out of credits the credits' hold is the code's alone
-\* (OutOfCredits.tla RestartAIWith): it is kept, so nothing goes to the account before the reset. A turn whose done does
-\* not come by the stop's deadline is ended for the restart, never as a crash (RestartCut), and a server that stops
-\* mid-restart keeps no working mark for it (Shutdown), so the next start sends no "Please continue" for it. It counts as a change (switches). PersonRestarts says
-\* whether an instance takes it: FALSE here, so that the instances before it keep their state spaces;
-\* MCSupervisorRestartAI.cfg and the code's trace (SupervisorTrace.cfg) turn it on. The witness WSupRestartLosesPrompt
-\* gives a restart that drops what waits, and WSupRestartNeverStarts a StartDriver that ignores rl (RelaunchStarts
-\* FALSE). rq is the ghost of a step that took it.
+\* Supervisor::restart, Drivers::restartAI): the person's stop, then a new launch that reads the files as they are now
+\* (the drivers file, the launcher's profile and the grants in its config.json), resuming the same harness session as
+\* any start does. The owner, 2026-12-11: "Restart should restart. It takes priority." / "Just. Restart." / "both should
+\* clear everything" / "It's fair to say you should probably implicitly /stop before you restart." / "These are
+\* intentionally destructive commands. They mean what they say.": it is taken in every state, never refused, never
+\* asked about, and it runs the stop's own blank slate first (BlankStop, the code's blankStep): what waits and what is
+\* queued are dropped and the work stopped. Then: an open turn's driver is ended once that turn has ended (re, by
+\* Retire); a driver starting, or idle (its child agents or its harness's own work with it), is ended quietly at once;
+\* one ending goes on ending. Where a driver may start (CanStart: the server running, the instance here, the AI in
+\* ais.json, a driver configured), every hold on starting is lifted but a sign-in's for a restart the person did not
+\* ask for (RelaunchedBy), the failure shown cleared, and a start is owed (rl, in memory only), which StartDriver gives
+\* once no driver is alive, with nothing to send (it opens no turn), even past a model limit's or a continuation's hold
+\* (Advance). A start that fails then fails as any start does. Where none may start, the step still ends what runs,
+\* owes no start, and the code says the start failed and why (rf); one owed that can no longer be given when the old
+\* driver has gone is dropped and said as a failed start (DropOwed). Out of credits the credits' hold is the code's
+\* alone (OutOfCredits.tla RestartAIWith): it is kept, so nothing goes to the account before the reset. A turn whose
+\* done does not come by the stop's deadline, or whose driver exits first, is ended for the restart, never as a crash
+\* (RestartCut, RestartExitCut), and a server that stops mid-restart keeps no working mark for it (Shutdown), so the
+\* next start sends no "Please continue" for it. It counts as a change (switches). PersonRestarts says whether an
+\* instance takes it: FALSE here, so that the instances before it keep their state spaces; MCSupervisorRestartAI.cfg
+\* and the code's trace (SupervisorTrace.cfg) turn it on. The witness WSupRestartKeepsQueue gives a restart that keeps
+\* the queue, WSupRestartNeverStarts a StartDriver that ignores rl (RelaunchStarts FALSE), and WSupRestartExitCrash a
+\* driver's exit during the restart's stop shown as a crash. rq is the ghost of a step that took it.
 PersonRestarts == FALSE
 EndsWhatRuns(x) ==
     CASE x.phase = "working"               -> [x EXCEPT !.phase = "stopping", !.stops = RecordOutput(@, x.open), !.re = TRUE]
@@ -882,12 +884,32 @@ RelaunchedBy(p, x) ==
              ELSE [x EXCEPT !.rq = TRUE, !.rp = p, !.rf = TRUE, !.rl = FALSE]   \* and a start owed before goes with it
     IN EndsWhatRuns(y)
 Relaunched(x) == RelaunchedBy(TRUE, x)
-PersonRestartWith(R(_, _), p) ==
+\* The person's stop first, the blank slate's own step (Supervisor::blankStep; the owner, 2026-12-11: "implicitly /stop
+\* before you restart", "both should clear everything"): every prompt waiting for the driver and every one queued is
+\* dropped (cut; another AI's message, which the blank slate holds, is not in this spec), a continuation with no turn
+\* open is dropped, a recovery owed tells nothing, and the work is stopped: an open turn gets a stop (and the
+\* blank slate's "Stopped."), the last turn's child agents or harness work a stop with no turn open (astop). That the AI
+\* is then stopped and nothing opens a turn of it is StopGrey.tla's (Restart). The witness WSupRestartKeepsQueue gives a
+\* step that keeps the queue (PersonRestartVia).
+Gone(x) == {x.waiting[i] : i \in 1 .. Len(x.waiting)} \cup {x.queue[i] : i \in 1 .. Len(x.queue)}
+BlankStopWith(KeepQueue, x) ==
+    LET g == IF KeepQueue THEN {x.waiting[i] : i \in 1 .. Len(x.waiting)} ELSE Gone(x)
+        y0 == [x EXCEPT !.waiting = <<>>, !.queue = IF KeepQueue THEN @ ELSE <<>>, !.owework = FALSE,
+                        !.fate = [p \in DOMAIN @ |-> IF p \in g THEN "cut" ELSE @[p]]]
+        y1 == IF y0.open = 0 /\ y0.cont # 0
+              THEN [y0 EXCEPT !.fate[y0.cont] = "cut", !.cont = 0, !.pend = FALSE, !.exh = {}]
+              ELSE y0
+    IN CASE y1.phase = "working" -> Fx(StopOpen(y1), E("K", 0, 0))
+         [] StopsAgents(y1)      -> StopAgents(y1)
+         [] OTHER                -> y1
+BlankStop(x) == BlankStopWith(FALSE, x)
+PersonRestartVia(B(_), R(_, _), p) ==
     /\ PersonRestarts
     /\ switches < MaxSwitches
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
-    /\ s' = Advance(R(p, Fresh))
+    /\ s' = Advance(R(p, B(Fresh)))
+PersonRestartWith(R(_, _), p) == PersonRestartVia(BlankStop, R, p)
 PersonRestartBy(p) == PersonRestartWith(RelaunchedBy, p)
 PersonRestart == \E p \in BOOLEAN : PersonRestartBy(p)
 
@@ -1223,7 +1245,7 @@ StopForOpen == [][Len(s'.stops) > Len(s.stops) => Len(s'.stops) = Len(s.stops) +
 \* work still run, for the last turn (astop: the turn of such a stop the step wrote, 0 for none).
 AgentStopForLast ==
     [][s'.astop # 0 =>
-         /\ s'.asked
+         /\ s'.asked \/ s'.rq
          /\ s.phase = "idle" /\ s.open = 0 /\ (s.agents \/ s.busy)
          /\ s'.astop = s.next - 1]_vars
 
@@ -1234,7 +1256,7 @@ TakenBy(x, y) == {x.queue[i] : i \in 1 .. Len(x.queue)} \ {y.queue[i] : i \in 1 
 \* one per turn: it alone waits, or it is the turn just opened, and it shows as the person's entry.
 TakesAtTurnEnd ==
     [][LET taken == TakenBy(s, s') IN
-       taken # {} =>
+       taken # {} /\ ~s'.rq =>
          /\ taken = {Head(s.queue)}
          /\ s.open = 0 \/ s'.fate[s.prompt] \in {"answered", "cut"}
          /\ s.waiting = <<>>
@@ -1248,7 +1270,8 @@ EffectsForOpen ==
     [][\A i \in 1 .. Len(s'.fx) : s'.fx[i].k \in TurnKinds =>
          \/ s'.fx[i].t = s.open /\ s.open # 0
          \/ s'.fx[i] = E("K", 0, 0) /\ s'.asked /\ s.phase = "starting"
-         \/ s'.fx[i] = E("K", 0, 0) /\ s'.asked /\ s.open = 0 /\ (s.cont # 0 \/ StopsAgents(s))]_vars
+         \/ s'.fx[i] = E("K", 0, 0) /\ s'.asked /\ s.open = 0 /\ (s.cont # 0 \/ StopsAgents(s))
+         \/ s'.fx[i] = E("K", 0, 0) /\ s'.rq]_vars
 
 \* The prompts a step cancelled: waiting before, cut after (only a stop of a start does that).
 CancelledBy(x, y) == {p \in DOMAIN x.fate : x.fate[p] = "waiting" /\ y.fate[p] = "cut"}
@@ -1280,7 +1303,7 @@ StopEndsWhatRuns ==
 \* out of ais.json, for the turn open then. So a stop that found nothing never touches a turn that begins after it.
 NoLatchedStop ==
     [][/\ Len(s'.stops) > Len(s.stops) => s'.asked \/ (s'.lim /\ ~s.lim) \/ s'.removing \/ s'.rq
-       /\ CancelledBy(s, s') # {} => s'.asked \/ (restarts' > restarts /\ s.unconf)]_vars
+       /\ CancelledBy(s, s') # {} => s'.asked \/ s'.rq \/ (restarts' > restarts /\ s.unconf)]_vars
 
 \* A turn ends only by its done or by a cut with its notice.
 EndsAnsweredOrCut ==
@@ -1433,7 +1456,7 @@ AbsentStartsNothing == [][s'.absent => s'.procs <= s.procs /\ Len(s'.written) = 
 \* its return. The person's stop of a turn the server is stopping takes back the server's prompt to go on (TakeBack):
 \* that one is the server's, not the person's, and is no longer owed.
 AbsentKeepsPrompts ==
-    [][s'.absent => /\ TakenBy(s, s') = {}
+    [][s'.absent /\ ~s'.rq => /\ TakenBy(s, s') = {}
                     /\ \/ CancelledBy(s, s') = {}
                        \/ restarts' > restarts /\ s.unconf
                        \/ s'.asked /\ CancelledBy(s, s') \subseteq LimitStops
@@ -1572,10 +1595,11 @@ StaleEventuallyFresh == s.stale ~> (~s.stale \/ s.agents \/ s.busy \/ ~s.reports
 ----------------------------------------------------------------------------
 \* The person's restart of the AI's driver (PersonRestart).
 
-\* A restart loses no prompt: what waited or was queued before it still waits or is queued after it, for the new
-\* driver (it is no blank slate), and the step writes none (it opens no turn: a stopped AI stays stopped).
-RestartKeepsPrompts ==
-    [][s'.rq => /\ \A p \in DOMAIN s.fate : s.fate[p] \in {"queued", "waiting"} => s'.fate[p] \in {"queued", "waiting"}
+\* A restart leaves the person's stop's blank slate (BlankStop): nothing waits for the driver, nothing is queued, no
+\* continuation is owed with no turn open, and the step writes no prompt (it opens no turn).
+RestartLeavesBlankSlate ==
+    [][s'.rq => /\ s'.waiting = <<>> /\ s'.queue = <<>>
+                /\ s'.open = 0 => s'.cont = 0
                 /\ Len(s'.written) = Len(s.written)]_vars
 
 \* A restart starts a driver, or says it could not: where one may start, a start is owed (rl) or given in the step;
