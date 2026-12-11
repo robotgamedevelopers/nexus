@@ -4,6 +4,7 @@
 #include "status.h"
 #include "wall_spec.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -63,6 +64,31 @@ public:
 // Real OS subprocess host (POSIX fork/execve (absolute binary only, explicit scrubbed env); Win32 CreateProcessW + pipes).
 std::unique_ptr<ProcessHost> make_os_process_host();
 std::unique_ptr<ProcessHost> make_posix_process_host();
+
+#if !defined(_WIN32)
+// Default deadline (ms) for PosixHandle::write_line before failing a stalled driver instead of hanging forever.
+inline constexpr std::uint64_t kDefaultWriteLineDeadlineMs = 5000;
+
+// Injectable POSIX syscall/clock table for deterministic unit tests (zero real time, processes, or sockets).
+struct PosixHandleOps {
+    std::function<std::int64_t(int fd, const void* buf, std::size_t n, int& err_out)> write_fn;
+    std::function<int(int fd, int timeout_ms, short& revents_out, int& err_out)> poll_out_fn;
+    std::function<int(std::int64_t pid, int sig, int& err_out)> kill_fn;
+    std::function<std::int64_t(std::int64_t pid, int* status_out, int options, int& err_out)> waitpid_fn;
+    std::function<int(int fd)> close_fn;
+    std::function<std::uint64_t()> now_ms_fn;
+};
+
+// Creates a PosixHandle backed by injectable ops and a configurable write deadline (for deterministic unit tests).
+std::unique_ptr<ProcessHandle> make_posix_handle_for_test(std::int64_t pid, int in_fd, int out_fd,
+                                                          std::uint64_t write_deadline_ms,
+                                                          PosixHandleOps ops);
+
+// Decodes the FD_CLOEXEC exec-status pipe read by PosixProcessHost::spawn (for deterministic unit tests).
+Status read_posix_exec_pipe_for_test(
+    const std::function<std::int64_t(void* buf, std::size_t n, int& err_out)>& read_fn,
+    std::string_view binary, std::string_view cwd);
+#endif
 
 // Deterministic in-memory mock host for unit tests and trace walks (zero OS processes, zero sleeps).
 using MockReplyFn = std::function<std::vector<std::string>(std::string_view written_line)>;

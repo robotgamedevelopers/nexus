@@ -1,5 +1,7 @@
 #include <algorithm>
 #if !defined(_WIN32)
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #endif
 #include "sessions.h"
@@ -1350,25 +1352,26 @@ void test_posix_spawn_no_execvp_env_leak() {
         CHECK(!saw_leak);
     }
 
-    // 3. Absolute nonexistent binary fails cleanly with exit 127 (no PATH fallback).
+    // 3. Absolute nonexistent binary and nonexistent cwd fail synchronously via FD_CLOEXEC exec pipe
+    //    (fable-whole.md H12: missing CLI must never report started or persist durable_live).
     {
         HarnessLaunchSpec missing;
         missing.argv = {"/nonexistent/nexus-fictional-bin"};
         missing.env = {{"NEXUS_ALLOWED_VAR", "ok-123"}};
         std::unique_ptr<ProcessHandle> proc;
-        CHECK(host->spawn(missing, {}, proc).is_ok());
-        CHECK(proc != nullptr);
-        ProcessExit ex;
-        for (int i = 0; i < 500; ++i) {
-            std::vector<std::string> ignored;
-            bool eof = false;
-            (void)proc->read_lines(20, ignored, eof);
-            ex = proc->poll_exit();
-            if (ex.exited) break;
-            if (eof) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        CHECK(ex.exited);
-        CHECK(ex.status.value_or(-1) == 127);
+        const Status st = host->spawn(missing, {}, proc);
+        CHECK(!st.is_ok());
+        CHECK(proc == nullptr);
+        CHECK(st.message().find("execve") != std::string::npos);
+
+        HarnessLaunchSpec bad_cwd;
+        bad_cwd.argv = {"/bin/sh", "-c", "exit 0"};
+        bad_cwd.cwd = "/nonexistent/nexus-fictional-cwd";
+        std::unique_ptr<ProcessHandle> proc_cwd;
+        const Status cwd_st = host->spawn(bad_cwd, {}, proc_cwd);
+        CHECK(!cwd_st.is_ok());
+        CHECK(proc_cwd == nullptr);
+        CHECK(cwd_st.message().find("chdir") != std::string::npos);
     }
 
     ::unsetenv("FICTIONAL_PARENT_SECRET");
@@ -5347,6 +5350,312 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+void test_posix_h12_m8_m9_deadline_pgid_and_exec_pipe() {
+#if !defined(_WIN32)
+    std::printf("  [drivers] test_posix_h12_m8_m9_deadline_pgid_and_exec_pipe\n");
+
+    // 1. M9 / H12: write_line enforces deadline on EAGAIN stall (0 bytes written -> keeps stdin open).
+    {
+        std::uint64_t fake_now = 1000;
+        std::vector<int> poll_waits;
+        std::vector<int> closed_fds;
+        PosixHandleOps ops;
+        ops.write_fn = [](int, const void*, std::size_t, int& err_out) -> std::int64_t {
+            err_out = EAGAIN;
+            return -1;
+        };
+        ops.poll_out_fn = [&](int, int timeout_ms, short& revents_out, int& err_out) -> int {
+            poll_waits.push_back(timeout_ms);
+            fake_now += static_cast<std::uint64_t>(timeout_ms);
+            revents_out = 0;
+            err_out = 0;
+            return 0;
+        };
+        ops.close_fn = [&](int fd) -> int {
+            closed_fds.push_back(fd);
+            return 0;
+        };
+        ops.now_ms_fn = [&]() -> std::uint64_t { return fake_now; };
+
+        auto h = make_posix_handle_for_test(4201, 10, -1, 250, ops);
+        const Status st = h->write_line("stalled-prompt");
+        CHECK(!st.is_ok());
+        CHECK(st.message().find("timed out") != std::string::npos);
+        CHECK(fake_now == 1250);
+        CHECK(poll_waits.size() == 3);
+        CHECK(poll_waits[0] == 100 && poll_waits[1] == 100 && poll_waits[2] == 50);
+        // Zero bytes were written, so stdin is not closed mid-frame yet.
+        CHECK(closed_fds.empty());
+    }
+
+    // 2. M9 / H12: partial write followed by stall closes stdin so subsequent writes cannot corrupt framing.
+    {
+        std::uint64_t fake_now = 5000;
+        int write_calls = 0;
+        std::vector<int> closed_fds;
+        PosixHandleOps ops;
+        ops.write_fn = [&](int, const void*, std::size_t n, int& err_out) -> std::int64_t {
+            ++write_calls;
+            if (write_calls == 1) {
+                err_out = 0;
+                return static_cast<std::int64_t>(std::min<std::size_t>(n, 3));
+            }
+            err_out = EAGAIN;
+            return -1;
+        };
+        ops.poll_out_fn = [&](int, int timeout_ms, short& revents_out, int& err_out) -> int {
+            fake_now += static_cast<std::uint64_t>(timeout_ms);
+            revents_out = 0;
+            err_out = 0;
+            return 0;
+        };
+        ops.close_fn = [&](int fd) -> int {
+            closed_fds.push_back(fd);
+            return 0;
+        };
+        ops.now_ms_fn = [&]() -> std::uint64_t { return fake_now; };
+
+        auto h = make_posix_handle_for_test(4202, 11, -1, 150, ops);
+        const Status st1 = h->write_line("partial-frame");
+        CHECK(!st1.is_ok());
+        CHECK(st1.message().find("timed out") != std::string::npos);
+        CHECK(closed_fds.size() == 1 && closed_fds[0] == 11);
+        const Status st2 = h->write_line("after-partial");
+        CHECK(!st2.is_ok());
+        CHECK(st2.message().find("stdin closed") != std::string::npos);
+    }
+
+    // 3. M9: POLLHUP during EAGAIN wait fails fast with EPIPE and closes stdin.
+    {
+        std::uint64_t fake_now = 0;
+        std::vector<int> closed_fds;
+        PosixHandleOps ops;
+        ops.write_fn = [](int, const void*, std::size_t, int& err_out) -> std::int64_t {
+            err_out = EAGAIN;
+            return -1;
+        };
+        ops.poll_out_fn = [](int, int, short& revents_out, int& err_out) -> int {
+            revents_out = POLLHUP;
+            err_out = 0;
+            return 1;
+        };
+        ops.close_fn = [&](int fd) -> int {
+            closed_fds.push_back(fd);
+            return 0;
+        };
+        ops.now_ms_fn = [&]() -> std::uint64_t { return fake_now; };
+
+        auto h = make_posix_handle_for_test(4203, 12, -1, 5000, ops);
+        const Status st = h->write_line("hi");
+        CHECK(!st.is_ok());
+        CHECK(st.message().find("EPIPE") != std::string::npos);
+        CHECK(closed_fds.size() == 1 && closed_fds[0] == 12);
+    }
+
+    // 4. M9: partial writes + transient EAGAIN/EINTR completing before deadline succeed with exact framed bytes.
+    {
+        std::uint64_t fake_now = 100;
+        int step = 0;
+        std::string written;
+        PosixHandleOps ops;
+        ops.write_fn = [&](int, const void* buf, std::size_t n, int& err_out) -> std::int64_t {
+            ++step;
+            if (step == 1) {
+                written.append(static_cast<const char*>(buf), std::min<std::size_t>(n, 2));
+                err_out = 0;
+                return static_cast<std::int64_t>(std::min<std::size_t>(n, 2));
+            }
+            if (step == 2) {
+                err_out = EINTR;
+                return -1;
+            }
+            if (step == 3) {
+                err_out = EAGAIN;
+                return -1;
+            }
+            written.append(static_cast<const char*>(buf), n);
+            err_out = 0;
+            return static_cast<std::int64_t>(n);
+        };
+        ops.poll_out_fn = [&](int, int, short& revents_out, int& err_out) -> int {
+            fake_now += 20;
+            revents_out = POLLOUT;
+            err_out = 0;
+            return 1;
+        };
+        ops.now_ms_fn = [&]() -> std::uint64_t { return fake_now; };
+
+        auto h = make_posix_handle_for_test(4204, 13, -1, 500, ops);
+        CHECK(h->write_line("hello").is_ok());
+        CHECK(written == "hello\n");
+    }
+
+    // 5. M8: terminate() and ~PosixHandle() still signal -pgid even after root pid is reaped by poll_exit().
+    {
+        std::vector<std::pair<std::int64_t, int>> kills;
+        int waitpid_calls = 0;
+        PosixHandleOps ops;
+        ops.waitpid_fn = [&](std::int64_t pid, int* st, int, int& err_out) -> std::int64_t {
+            ++waitpid_calls;
+            if (st) *st = 0; // WIFEXITED with status 0
+            err_out = 0;
+            return pid;
+        };
+        ops.kill_fn = [&](std::int64_t pid, int sig, int& err_out) -> int {
+            kills.emplace_back(pid, sig);
+            err_out = 0;
+            return 0;
+        };
+
+        {
+            auto h = make_posix_handle_for_test(4242, -1, -1, 500, ops);
+            const ProcessExit ex = h->poll_exit();
+            CHECK(ex.exited);
+            CHECK(ex.status.value_or(-1) == 0);
+            CHECK(waitpid_calls == 1);
+
+            CHECK(h->terminate(false).is_ok());
+            CHECK(h->terminate(true).is_ok());
+        }
+        // Expected kills: SIGTERM, SIGKILL (from terminate), SIGKILL (from destructor); zero extra waitpid calls.
+        CHECK(waitpid_calls == 1);
+        CHECK(kills.size() == 3);
+        CHECK(kills[0].first == -4242 && kills[0].second == SIGTERM);
+        CHECK(kills[1].first == -4242 && kills[1].second == SIGKILL);
+        CHECK(kills[2].first == -4242 && kills[2].second == SIGKILL);
+    }
+
+    // 6. M8: once kill(-pgid, ...) returns ESRCH (group empty), further signals are suppressed (PGID reuse guard).
+    {
+        std::vector<std::pair<std::int64_t, int>> kills;
+        PosixHandleOps ops;
+        ops.waitpid_fn = [](std::int64_t pid, int* st, int, int& err_out) -> std::int64_t {
+            if (st) *st = 0;
+            err_out = 0;
+            return pid;
+        };
+        ops.kill_fn = [&](std::int64_t pid, int sig, int& err_out) -> int {
+            kills.emplace_back(pid, sig);
+            err_out = ESRCH;
+            return -1;
+        };
+
+        {
+            auto h = make_posix_handle_for_test(4243, -1, -1, 500, ops);
+            CHECK(h->poll_exit().exited);
+            CHECK(h->terminate(false).is_ok());
+            CHECK(h->terminate(true).is_ok());
+        }
+        CHECK(kills.size() == 1);
+        CHECK(kills[0].first == -4243 && kills[0].second == SIGTERM);
+    }
+
+    // 7. M8: detach_for_handover suppresses all subsequent kill and waitpid calls.
+    {
+        int kill_calls = 0;
+        int waitpid_calls = 0;
+        PosixHandleOps ops;
+        ops.kill_fn = [&](std::int64_t, int, int& err_out) -> int {
+            ++kill_calls;
+            err_out = 0;
+            return 0;
+        };
+        ops.waitpid_fn = [&](std::int64_t, int*, int, int& err_out) -> std::int64_t {
+            ++waitpid_calls;
+            err_out = 0;
+            return 0;
+        };
+        {
+            auto h = make_posix_handle_for_test(4244, 20, 21, 500, ops);
+            HandoverProcessState hs;
+            CHECK(h->detach_for_handover(hs).is_ok());
+            CHECK(hs.pid == 4244 && hs.stdin_fd == 20 && hs.stdout_fd == 21);
+            CHECK(h->terminate(true).is_ok());
+        }
+        CHECK(kill_calls == 0);
+        CHECK(waitpid_calls == 0);
+    }
+
+    // 8. H12: exec-status pipe decoder handles EOF (ok), chdir error (split+EINTR), execve error, and truncation.
+    {
+        const Status ok_st = read_posix_exec_pipe_for_test(
+            [](void*, std::size_t, int& err_out) -> std::int64_t {
+                err_out = 0;
+                return 0;
+            },
+            "/bin/ok", "/tmp");
+        CHECK(ok_st.is_ok());
+
+        struct RawErr {
+            std::int32_t stage;
+            std::int32_t err;
+        };
+        const RawErr chdir_err{1, ENOENT};
+        char chdir_bytes[sizeof(RawErr)]{};
+        std::memcpy(chdir_bytes, &chdir_err, sizeof(RawErr));
+        std::size_t pos = 0;
+        int call = 0;
+        const Status chdir_st = read_posix_exec_pipe_for_test(
+            [&](void* buf, std::size_t n, int& err_out) -> std::int64_t {
+                ++call;
+                if (call == 2) {
+                    err_out = EINTR;
+                    return -1;
+                }
+                if (pos >= sizeof(RawErr)) {
+                    err_out = 0;
+                    return 0;
+                }
+                const std::size_t take = std::min<std::size_t>(n, std::min<std::size_t>(3, sizeof(RawErr) - pos));
+                std::memcpy(buf, chdir_bytes + pos, take);
+                pos += take;
+                err_out = 0;
+                return static_cast<std::int64_t>(take);
+            },
+            "/bin/ok", "/bad/cwd");
+        CHECK(!chdir_st.is_ok());
+        CHECK(chdir_st.message().find("chdir") != std::string::npos);
+        CHECK(chdir_st.message().find("/bad/cwd") != std::string::npos);
+
+        const RawErr exec_err{2, EACCES};
+        char exec_bytes[sizeof(RawErr)]{};
+        std::memcpy(exec_bytes, &exec_err, sizeof(RawErr));
+        std::size_t epos = 0;
+        const Status exec_st = read_posix_exec_pipe_for_test(
+            [&](void* buf, std::size_t n, int& err_out) -> std::int64_t {
+                if (epos >= sizeof(RawErr)) {
+                    err_out = 0;
+                    return 0;
+                }
+                const std::size_t take = std::min<std::size_t>(n, sizeof(RawErr) - epos);
+                std::memcpy(buf, exec_bytes + epos, take);
+                epos += take;
+                err_out = 0;
+                return static_cast<std::int64_t>(take);
+            },
+            "/bin/noexec", "/tmp");
+        CHECK(!exec_st.is_ok());
+        CHECK(exec_st.message().find("execve") != std::string::npos);
+        CHECK(exec_st.message().find("/bin/noexec") != std::string::npos);
+
+        int tcall = 0;
+        const Status trunc_st = read_posix_exec_pipe_for_test(
+            [&](void* buf, std::size_t, int& err_out) -> std::int64_t {
+                ++tcall;
+                err_out = 0;
+                if (tcall == 1) {
+                    std::memset(buf, 0x01, 3);
+                    return 3;
+                }
+                return 0;
+            },
+            "/bin/trunc", "/tmp");
+        CHECK(!trunc_st.is_ok());
+        CHECK(trunc_st.message().find("truncated") != std::string::npos);
+    }
+#endif
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5405,6 +5714,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_posix_h12_m8_m9_deadline_pgid_and_exec_pipe();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
