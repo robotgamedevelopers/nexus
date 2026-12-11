@@ -225,6 +225,15 @@ endforeach()
 core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
          WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
 
+# Live swap caller (LiveSwap.tla). One seed: the behaviour is four steps.
+core_tlc(core_tlc_live_swap LiveSwap LiveSwap.cfg pass)
+core_tlc(core_tlc_live_swap_early LiveSwap witnesses/WLiveSwapEarlyPromote.cfg invariant PROPERTY NoEarlyPromote)
+core_tlc(core_tlc_live_swap_brick LiveSwap witnesses/WLiveSwapBrick.cfg invariant PROPERTY NeverBrick)
+core_tlc(core_tlc_live_swap_trace LiveSwapTrace LiveSwapTrace.cfg pass
+         WALK core_live_swap_walk DATA LiveSwapTraceData SEED 1 STEPS 4)
+core_tlc(core_tlc_live_swap_trace_faulty LiveSwapTrace LiveSwapTrace.cfg invariant PROPERTY Matches
+         WALK core_live_swap_walk DATA LiveSwapTraceData SEED 1 STEPS 4 FAULTY earlypromote)
+
 # Composed cross-layer system (CoreSystem.tla, Pillar 2: Boot + Record + Link + Held + Interface + Supervisor).
 core_tlc(core_tlc_system CoreSystem CoreSystem.cfg pass)
 core_tlc(core_tlc_system_shun_last_good CoreSystem witnesses/WSystemShunLastGood.cfg invariant PROPERTY LastGoodNotShunned)
