@@ -218,6 +218,55 @@ void audit_append_and_file_persistence() {
     CHECK(static_cast<bool>(std::getline(in, line1)));
     CHECK(static_cast<bool>(std::getline(in, line2)));
     CHECK(line1.find("job_spawn") != std::string::npos && line2.find("reserve_acquire") != std::string::npos);
+
+    // fable-whole.md L11: reopening FileAuditSink resumes sequence continuity (next seq == 3, never restarts at 1).
+    {
+        FileAuditSink sink2(log_path);
+        AuditLog audit2(clock, &sink2);
+        CHECK(audit2.count() == 2);
+        clock.advance(5);
+        CHECK_OK(audit2.record(AuditKind::job_exit, "emma", "job-1", "ok", "code=0"));
+        CHECK(audit2.count() == 3);
+        const auto recs2 = audit2.entries();
+        CHECK(recs2.size() == 3 && recs2[2].seq == 3);
+    }
+
+#if !defined(_WIN32)
+    // fable-whole.md L11: audit log created with 0600 permissions and O_NOFOLLOW refuses symlinks.
+    {
+        struct stat st{};
+        CHECK(::stat(log_path.c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777) == 0600);
+
+        const std::string target = "work/audit_symlink_target.log";
+        const std::string link = "work/audit_symlink.log";
+        fs::remove(target);
+        fs::remove(link);
+        {
+            std::ofstream t(target);
+            t << "untouched\n";
+        }
+        CHECK(::symlink("audit_symlink_target.log", link.c_str()) == 0);
+        FileAuditSink link_sink(link);
+        AuditLog link_audit(clock, &link_sink);
+        CHECK(!link_audit.record(AuditKind::job_spawn, "emma", "job-x", "ok", "").ok());
+        CHECK(link_audit.count() == 0);
+        std::ifstream verify_target(target);
+        std::string content;
+        CHECK(static_cast<bool>(std::getline(verify_target, content)) && content == "untouched");
+        CHECK(!std::getline(verify_target, content));
+
+        // FIFO at audit path must fail immediately without hanging (O_NONBLOCK + S_ISREG).
+        const std::string fifo = "work/audit_fifo.log";
+        fs::remove(fifo);
+        CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+        FileAuditSink fifo_sink(fifo);
+        AuditLog fifo_audit(clock, &fifo_sink);
+        CHECK(!fifo_audit.record(AuditKind::job_spawn, "emma", "job-fifo", "ok", "").ok());
+        CHECK(fifo_audit.count() == 0);
+        fs::remove(fifo);
+    }
+#endif
 }
 
 void walled_job_runner_and_swap_adoption() {
@@ -425,8 +474,8 @@ void walled_job_runner_and_swap_adoption() {
 
 void submit_writes_starting_row_before_spawn() {
     phase("submit_writes_starting_row_before_spawn");
-    std::string self;
-    CHECK_OK(nexus::core::platform::self_path(self));
+    std::string self_exe;
+    CHECK_OK(nexus::core::platform::self_path(self_exe));
     ManualClock clock{1700000500};
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
@@ -463,7 +512,7 @@ void submit_writes_starting_row_before_spawn() {
     JobSpec spec;
     spec.principal = "emma";
     spec.name = "write-first-job";
-    spec.argv = {self, "child", "exit", "0"};
+    spec.argv = {self_exe, "child", "exit", "0"};
     spec.wall.profile_id = "sandbox-default";
     JobRecord out;
     CHECK_OK(mgr.submit(spec, out));
@@ -499,7 +548,7 @@ void submit_writes_starting_row_before_spawn() {
     // without matching OS start time + NEXUS_CORE_HELD token!
     {
         nexus::core::platform::SpawnOptions usp;
-        usp.argv = {self, "child", "sleep"};
+        usp.argv = {self_exe, "child", "sleep"};
         nexus::core::platform::Process unrelated;
         CHECK_OK(nexus::core::platform::Process::spawn(usp, unrelated));
         const std::int64_t upid = unrelated.pid();
@@ -555,7 +604,7 @@ void submit_writes_starting_row_before_spawn() {
     // Verified matching orphan (real start time + NEXUS_CORE_HELD=<token>) IS terminated by adopt_swap().
     {
         nexus::core::platform::SpawnOptions osp;
-        osp.argv = {self, "child", "sleep"};
+        osp.argv = {self_exe, "child", "sleep"};
         osp.inherit_environment = false;
         osp.environment = {"NEXUS_CORE_HELD=tok-verified-orphan"};
         nexus::core::platform::Process orphan;
@@ -820,9 +869,9 @@ void housekeeping_safe_posix_and_bug10() {
     CHECK(!is_mdworker_program_path("/usr/bin/clang++"));
 
     // BUG-10 PID + start-time verification.
+#if !defined(_WIN32)
     std::string reason;
     std::int64_t my_start = 0;
-#if !defined(_WIN32)
     CHECK(process_start_unix_seconds(static_cast<std::int64_t>(::getpid()), my_start) && my_start > 0);
     CHECK(verify_housekeep_adopt({::getpid(), my_start, "timer"}, true, true, my_start, reason));
     CHECK(!verify_housekeep_adopt({::getpid(), my_start - 300, "timer"}, true, true, my_start, reason));
