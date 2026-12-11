@@ -497,7 +497,7 @@ void test_open_syncs_replayed_log_m29() {
     }
 
     // 4. Normal writable open() replays seq=2 AND syncs the log before returning; an immediate power-loss
-    //    crash_revert() (with zero further writes) MUST preserve seq=2 durably!
+    //    clean_reboot() (with zero further writes) MUST preserve seq=2 durably!
     {
         std::unique_ptr<Store> s;
         CHECK(Store::open(mem, "store_m29", OpenOptions{}, s).is_ok());
@@ -506,7 +506,7 @@ void test_open_syncs_replayed_log_m29() {
         CHECK(mem.durable_size("store_m29/log") > durable_after_seq1);
         CHECK(s->close().is_ok());
     }
-    mem.crash_revert();
+    mem.clean_reboot();
     {
         std::unique_ptr<Store> s;
         CHECK(Store::open(mem, "store_m29", OpenOptions{}, s).is_ok());
