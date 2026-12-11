@@ -31,6 +31,7 @@
 #include "pr/kit_menu.h"
 #include "pr/font.h"
 #include "pr/kit_text.h"
+#include "prax_compat.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
@@ -1093,7 +1094,7 @@ struct Builder {
             }
             const auto open = prKitButton(kit, bottom, {.key = prHashString(sv("phone-menu-open"), 0),
                                                         .text = sv("Open " + voice.toTitle),
-                                                        .icon = PrStudioIconKind_ChevronRight},
+                                                        .icon = PrIconKind_ChevronRight},
                                           {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
             if (!asking && prKitActivated(kit, open) && voice.openTo) voice.openTo();
         } else if (!voice.line.empty()) {
@@ -1101,7 +1102,7 @@ struct Builder {
         }
         const char* say = voice.asking ? "Allow\u2026" : voice.listening ? "Done" : voice.speaking ? "Talk over" : "Talk";
         const auto mic = prKitButton(kit, bottom, {.key = prHashString(sv("phone-menu-mic"), 0), .text = sv(say),
-                                                   .icon = PrStudioIconKind(voice.listening ? PrStudioIconKind_Stop : PrStudioIconKind_Audio),
+                                                   .icon = PrIconKind(voice.listening ? PrIconKind_Stop : PrIconKind_Audio),
                                                    .selected = voice.listening},
                                      {.variant = PrKitButtonVariant_Primary, .size = PrKitControlSize_Lg});
         if (!asking && prKitActivated(kit, mic) && voice.press) voice.press();
@@ -1146,7 +1147,7 @@ struct Builder {
         const auto layer = prKitLayer(kit, stack, {.key = prHashString(sv("phone-back-layer"), 0)}, over);
         // Icon only: Prax has no accessibility label to give it ("Back"; docs/ios.md, For Prax).
         const auto back = prKitButton(kit, layer, {.key = prHashString(sv("phone-back-button"), 0),
-                                                   .icon = PrStudioIconKind_ChevronLeft},
+                                                   .icon = PrIconKind_ChevronLeft},
                                       {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
         view.phoneBackButton = back;
         if (!asking && prKitActivated(kit, back)) view.phoneMenu = true;
@@ -1676,13 +1677,13 @@ struct Builder {
             stampStyle.place.width = stampStyle.place.height = prKitPx(size);
             stampStyle.place.flex = PrKitFlex_Fixed;
             const auto stamp = prKitBox(kit, tray, {.key = prHashString(sv("attachment-stamp"), a->id)}, stampStyle);
-            PrStudioIconKind glyph = PrStudioIconKind_Script;
+            PrIconKind glyph = PrIconKind_Script;
             PrKitTone tone = PrKitTone_Secondary;
             if (a->state == AttachmentState::Loading) {
-                glyph = PrStudioIconKind_More;
+                glyph = PrIconKind_More;
                 tone = PrKitTone_Faint;
             } else if (a->state == AttachmentState::Failed) {
-                glyph = PrStudioIconKind_Alert;
+                glyph = PrIconKind_Alert;
                 tone = PrKitTone_Danger;
             } else {
                 auto& held = view.trayStamps[a->id];
@@ -1699,13 +1700,13 @@ struct Builder {
                     image.place.width = image.place.height = prKitPx(size);
                     image.place.flex = PrKitFlex_Fixed;
                     prKitImage(kit, stamp, {.key = prHashString(sv("attachment-image"), a->id), .image = held.picture->source}, image);
-                    glyph = PrStudioIconKind_None;
+                    glyph = PrIconKind_None;
                 } else if (shown == PictureState::Loading) {
-                    glyph = PrStudioIconKind_More;
+                    glyph = PrIconKind_More;
                     tone = PrKitTone_Faint;
                 }
             }
-            if (glyph == PrStudioIconKind_None) {
+            if (glyph == PrIconKind_None) {
                 roundedClip(stamp, corner);
             } else {
                 trayFrame(stamp, look.prompt.fill, look.prompt.border, corner, look.ui.output_border_width * s);
@@ -1734,7 +1735,7 @@ struct Builder {
         if (!view.voice || !view.windowApp.surface.voiceMic || view.phoneMenu || pickerInput) return;
         const auto& voice = *view.voice;
         const auto mic = prKitButton(kit, box, {.key = prHashString(sv("prompt-mic"), 0),
-                                                .icon = PrStudioIconKind(voice.listening ? PrStudioIconKind_Stop : PrStudioIconKind_Audio),
+                                                .icon = PrIconKind(voice.listening ? PrIconKind_Stop : PrIconKind_Audio),
                                                 .selected = voice.listening || voice.asking},
                                      {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Md});
         PrKitPlace place{};
@@ -1871,7 +1872,7 @@ struct Builder {
         group = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, view.accountAnchor, prLayoutStyleIntern(tree, &record));
         label(view.accountAnchor, current, textStyle(PrKitTextRole_Meta, kStatusTone));
-        prKitIcon(kit, view.accountAnchor, {.icon = PrStudioIconKind_ChevronDown},
+        prKitIcon(kit, view.accountAnchor, {.icon = PrIconKind_ChevronDown},
                   {.size = look.ui.meta_size * k() * look.ui.account_chevron_scale, .tone = kStatusTone, ._pad = {}});
         if (!asking && prKitActivated(kit, view.accountAnchor) && view.pickerCommand)
             view.pickerCommand(view.accountPicker ? "cancel" : "open");
@@ -1900,7 +1901,7 @@ struct Builder {
             const bool preview = i == picker.highlighted;
             const auto row = prKitMenuItem(kit, view.accountMenu,
                 {.key = prHashString(sv(option.name), 0), .text = sv(label),
-                 .icon = PrStudioIconKind(preview ? PrStudioIconKind_ChevronRight : PrStudioIconKind_None),
+                 .icon = PrIconKind(preview ? PrIconKind_ChevronRight : PrIconKind_None),
                  .checked = option.name == picker.current}, {});
             PrKitPlace rowSize{};
             rowSize.height = prKitPx(kit->theme.types[PrKitTextRole_Body].lineHeight + look.ui.account_row_extra_height * k());
@@ -5037,7 +5038,7 @@ struct Builder {
         if (look.transcriptStyle.toolChevron) {
             const auto& settings = look.transcriptStyle;
             const auto chevron = prKitPathIcon(kit, tools,
-                {.key = prHashString(sv("tool-chevron"), 0), .path = prKitIconPath(kit, PrStudioIconKind_ChevronRight),
+                {.key = prHashString(sv("tool-chevron"), 0), .path = prKitIconPath(kit, PrIconKind_ChevronRight),
                  .color = rgb(settings.toolChevronInk), .stroked = true},
                 {.size = settings.toolChevronSize * k(), .tone = kStatusTone, ._pad = {}});
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, chevron));
@@ -7334,7 +7335,7 @@ struct Builder {
                                                 [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
             const auto item = prKitMenuItem(kit, list,
                 {.key = prHashString(sv(row.signIn ? std::string("+sign-in") : row.account), 0), .text = sv(shown),
-                 .icon = PrStudioIconKind_None, .checked = row.current}, {});
+                 .icon = PrIconKind_None, .checked = row.current}, {});
             PrKitPlace size{};
             size.height = prKitPx(std::max(view.windowApp.surface.accountMenu.rowHeight, kMinRowHeight));
             prKitPlace(kit, item, size);
