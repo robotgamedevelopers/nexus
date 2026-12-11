@@ -35,7 +35,7 @@ import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } fr
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
-import { gitGrant } from './git-grant.js';
+import { gitGrant, gitHostGrant, gitRoute } from './git-grant.js';
 import { Egress } from './egress.js';
 import { runCheck } from './check.js';
 import { withMemory } from './memory.js';
@@ -104,6 +104,7 @@ function aiTmp(): string {
     return ownTmp;
 }
 function startHarness(start: HarnessStart, account: Account): Harness {
+    if (start.gitHost) grant ??= gitHostGrant(gitRoute(start.gitHost), env);
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
     // Claude's own temporary directory, made private before the wall names it (env.ts claudeTmpOf).
     if (!start.noSandbox) makeClaudeTmp(claudeTmpOf(env['TMPDIR'] ?? tmpdir()));

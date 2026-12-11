@@ -107,6 +107,8 @@ export interface HarnessStart {
     writeDirs?: string[];
     readDirs?: string[];
     gitRemote?: string;
+    /** The AI's home on a second git host of the server's closed list, as the launcher gave it (git-grant.ts gitRoute). */
+    gitHost?: string;
     busListener?: string;
     busSender?: string;
     noSandbox?: boolean;
@@ -220,6 +222,8 @@ export interface Arguments {
     writeDirs?: string[];
     readDirs?: string[];
     gitRemote?: string;
+    /** The AI's home on a second git host of the server's closed list, as the launcher gave it (git-grant.ts gitRoute). */
+    gitHost?: string;
     busListener?: string;
     busSender?: string;
     noSandbox?: boolean;
@@ -250,7 +254,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             continue;
         }
         const value = argv[i + 1];
-        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
+        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--git-host', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
         }
         i++;
@@ -307,6 +311,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             case '--bus-sender': a.busSender = value; break;
             case '--bus-listener': a.busListener = value; break;
             case '--git-remote': a.gitRemote = value; break;
+            case '--git-host': a.gitHost = value; break;
             case '--read-dir':
             case '--write-dir':
                 if (!isAbsolute(value) || value === '/' || Array.from(value).some(c => c.charCodeAt(0) < 32 || '*?[]'.includes(c))) {
@@ -349,9 +354,9 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
     if (a.account === undefined || a.account === '') {
         return { error: `--account <name> is required: the account's login is ~/.nexus/server/accounts/<name>; ${kUsage}` };
     }
-    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.writeDirs?.length || a.readDirs?.length))
+    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHost || a.writeDirs?.length || a.readDirs?.length))
         return {error: '--no-sandbox conflicts with workspace restrictions'};
-    if ((a.gitRemote || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
+    if ((a.gitRemote || a.gitHost || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
     if (a.writeDirs?.length && a.limit !== 'cwd') return { error: '--write-dir requires --limit cwd' };
     if (a.keepsOut.length > 0 && a.limit !== 'cwd') {
         return { error: `--keep-out is for a limited AI, and comes with --limit cwd; ${kUsage}` };
@@ -1237,6 +1242,7 @@ export class Driver {
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
+        if (this.args.gitHost) start.gitHost = this.args.gitHost;
         if (this.args.readDirs) start.readDirs = this.args.readDirs;
         if (this.args.memoryDir) start.memoryDir = this.args.memoryDir;
         if (this.args.noMemory) start.noMemory = true;
