@@ -439,7 +439,7 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why) {
-    Handle sh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    Handle sh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!sh.ok()) {
         why = "SSH REFUSED: copy_from staged payload missing or unreadable";

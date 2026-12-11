@@ -331,7 +331,7 @@ Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBy
     out.clear();
     if (path.empty() || max_bytes == 0) return Status::fail(ErrorCode::invalid_argument, "invalid read arguments");
 #if defined(_WIN32)
-    HANDLE h = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    HANDLE h = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                              FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = ::GetLastError();

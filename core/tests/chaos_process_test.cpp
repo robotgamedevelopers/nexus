@@ -802,10 +802,24 @@ void run_real_enospc_in_dir(const std::string& dir) {
 
 void test_enospc_and_rlimit() {
     phase("4. Disk-Full / ENOSPC & RLIMIT_FSIZE Atomic Durability Gauntlet");
-    const char* enospc_env = std::getenv("NEXUS_CHAOS_ENOSPC_DIR");
-    if (enospc_env != nullptr && enospc_env[0] != '\0') {
-        std::printf("   running real-kernel ENOSPC inside: %s\n", enospc_env);
-        run_real_enospc_in_dir(enospc_env);
+    std::string enospc_dir;
+#if defined(_WIN32)
+    {
+        char* raw = nullptr;
+        std::size_t len = 0;
+        if (_dupenv_s(&raw, &len, "NEXUS_CHAOS_ENOSPC_DIR") == 0 && raw != nullptr) {
+            enospc_dir = raw;
+        }
+        std::free(raw);
+    }
+#else
+    if (const char* raw = std::getenv("NEXUS_CHAOS_ENOSPC_DIR"); raw != nullptr) {
+        enospc_dir = raw;
+    }
+#endif
+    if (!enospc_dir.empty()) {
+        std::printf("   running real-kernel ENOSPC inside: %s\n", enospc_dir.c_str());
+        run_real_enospc_in_dir(enospc_dir);
     }
 
     fs::create_directories("work/rlimit_enospc");

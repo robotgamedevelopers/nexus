@@ -602,7 +602,7 @@ bool read_regular_nofollow_win32(const std::string& saved_path, const std::strin
     const std::wstring wcur = widen_utf8(cur);
     if (wraw.empty() || wcur.empty()) return false;
 
-    HANDLE hraw = ::CreateFileW(wraw.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    HANDLE hraw = ::CreateFileW(wraw.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (hraw == INVALID_HANDLE_VALUE) return false;
     std::uint64_t raw_sz = 0;
@@ -611,7 +611,7 @@ bool read_regular_nofollow_win32(const std::string& saved_path, const std::strin
     ::CloseHandle(hraw);
     if (!raw_ok) return false;
 
-    HANDLE hcur = ::CreateFileW(wcur.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    HANDLE hcur = ::CreateFileW(wcur.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (hcur == INVALID_HANDLE_VALUE) return false;
     std::uint64_t cur_sz = 0;
@@ -630,7 +630,7 @@ enum class ExistingMatch { Absent, Identical, Conflict };
 ExistingMatch check_existing_nofollow_win32(const std::string& full_path, const Bytes& expected) {
     const std::wstring w = widen_utf8(full_path);
     if (w.empty()) return ExistingMatch::Conflict;
-    const HANDLE h = ::CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    const HANDLE h = ::CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return (::GetLastError() == ERROR_FILE_NOT_FOUND) ? ExistingMatch::Absent : ExistingMatch::Conflict;
