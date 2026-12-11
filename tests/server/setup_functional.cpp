@@ -806,15 +806,21 @@ int docs(const std::string& program, const std::string& page, const std::string&
     fs::create_directories(root + "/home");
     ::setenv("HOME", (root + "/home").c_str(), 1);
     static const std::set<std::string> known = {
-        "xcode-select", "xcrun", "xcodebuild", "brew", "/bin/bash", "curl", "git", "cd", "cmake", "export", "sudo",
-        "mkdir", "source"};
+        "xcode-select", "xcrun", "xcodebuild", "brew", "/bin/bash", "curl", "git", "cd", "cmake", "ctest",
+        "./build/core/nexus-core", "export", "sudo", "mkdir", "source"};
     std::istringstream in(read(page));
     bool inBlock = false, fenced = false;
     int nexusLines = 0, lines = 0;
-    for (std::string line; std::getline(in, line);) {
-        const auto indent = line.find_first_not_of(' ');
-        const std::string bare = indent == std::string::npos ? std::string() : line.substr(indent);
+    std::string pending;
+    for (std::string raw_line; std::getline(in, raw_line);) {
+        if (!raw_line.empty() && raw_line.back() == '\r') raw_line.pop_back();
+        const auto indent = raw_line.find_first_not_of(' ');
+        const std::string bare = indent == std::string::npos ? std::string() : raw_line.substr(indent);
         if (bare.rfind("```", 0) == 0) {
+            if (!pending.empty())
+                std::fprintf(stderr, "docs/setup.md: dangling continuation line `%s`\n", pending.c_str());
+            CHECK(pending.empty());
+            pending.clear();
             if (!inBlock) {
                 inBlock = true;
                 fenced = bare == "```sh" || bare == "```bash";
@@ -824,10 +830,26 @@ int docs(const std::string& program, const std::string& page, const std::string&
             continue;
         }
         if (!fenced) continue;
-        const auto start = line.find_first_not_of(' ');
-        if (start == std::string::npos || line[start] == '#') continue;
+        if (indent == std::string::npos) {
+            if (!pending.empty())
+                std::fprintf(stderr, "docs/setup.md: blank line after continuation line `%s`\n", pending.c_str());
+            CHECK(pending.empty());
+            pending.clear();
+            continue;
+        }
+        if (pending.empty() && bare[0] == '#') continue;
+        const bool continued = !bare.empty() && bare.back() == '\\';
+        std::string trimmed = continued ? bare.substr(0, bare.size() - 1) : bare;
+        while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+        if (continued) {
+            pending += trimmed;
+            pending.push_back(' ');
+            continue;
+        }
+        const std::string line = pending + trimmed;
+        pending.clear();
         ++lines;
-        std::istringstream words(line.substr(start));
+        std::istringstream words(line);
         std::vector<std::string> w;
         for (std::string word; words >> word;) {
             if (word == "#") break;
