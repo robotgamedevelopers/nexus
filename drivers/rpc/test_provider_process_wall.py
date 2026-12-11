@@ -5,6 +5,7 @@ The probe queries Seatbelt policy without opening any directories.
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest.mock import patch
 from nexus_rpc import antigravity_account, codex_account, grok_account, muse_account
 from nexus_rpc.account_runtime import process_env
 
+CODEX = os.environ.get("NEXUS_TEST_CODEX") or shutil.which("codex")
 HERE = Path(__file__).resolve().parent
 EXPECTED = ["room: allowed", "root: denied", "home: denied", "peer: denied"]
 
@@ -66,7 +68,7 @@ class ProviderProcessWall(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(result.stdout.splitlines(), EXPECTED)
 
-    @unittest.skipUnless(os.environ.get("NEXUS_TEST_CODEX"), "set NEXUS_TEST_CODEX to an installed Codex binary")
+    @unittest.skipUnless(CODEX, "set NEXUS_TEST_CODEX to an installed Codex binary")
     def test_codex_native_command_sandbox_denies_directory_reads(self):
         operator, account, _, peer = self.stand_in("codex")
         room = operator / "workspace"
@@ -83,7 +85,7 @@ class ProviderProcessWall(unittest.TestCase):
         invocation = (f"NEXUS_TEST_ROOM={shlex.quote(str(room))} "
                       f"NEXUS_TEST_OPERATOR_HOME={shlex.quote(str(operator))} "
                       f"NEXUS_TEST_PEER_HOME={shlex.quote(str(peer))} {shlex.quote(str(probe))}")
-        binary = str(Path(os.environ["NEXUS_TEST_CODEX"]).resolve(strict=True))
+        binary = str(Path(CODEX).resolve(strict=True))
         with patch.dict(os.environ, env, clear=True), patch.object(codex_account, "COMMIT_PROBE", invocation):
             cmd = codex_account.commit_probe_command(binary, account, room, limited=True)
         result = subprocess.run(cmd, env=env, cwd=room, stdin=subprocess.DEVNULL,
