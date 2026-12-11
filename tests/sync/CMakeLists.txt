@@ -495,14 +495,16 @@ tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesse
 # you."): while the AI is stopped no turn opens but by the person (NoTurnWhileStopped), rejected when its own self-wake
 # or another AI's message opens one; grey iff nothing runs while stopped or out of credits (StoppedGreyIffNotLive),
 # rejected when a held declaration or wake, or what is pending while out of credits, shows the AI at work, or when a
-# timer the AI set in its harness's own process outlives the stop and fires (Glenn, 2026-12-10); and mail held
-# while stopped is given once the person prompts (HeldMailGiven, on one session).
+# timer the AI set in its harness's own process outlives the stop and fires (Glenn, 2026-12-10); who reads a stopped AI
+# as stopped (WhoSaysStopped), rejected when it reads it as idle or working (2026-12-10, t-v1-stopped-state); and mail
+# held while stopped is given once the person prompts (HeldMailGiven, on one session).
 tlc_test(tlc_stop_grey_mail_live StopGrey StopGreyMailLive.cfg pass)
 foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_opens;PeerOpens;action;NoTurnWhileStopped"
         "decl_holds_blue;DeclHoldsBlue;invariant;StoppedGreyIffNotLive"
         "out_shows_working;OutShowsWorking;invariant;StoppedGreyIffNotLive"
         "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped"
-        "harness_timer_fires;HarnessTimerFires;action;NoTurnWhileStopped")
+        "harness_timer_fires;HarnessTimerFires;action;NoTurnWhileStopped"
+        "who_idle;WhoIdle;invariant;WhoSaysStopped")
     list(GET row 0 slug)
     list(GET row 1 part)
     list(GET row 2 kind)

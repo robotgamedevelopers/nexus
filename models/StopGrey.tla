@@ -140,6 +140,16 @@
 (*   "peerGivenBackOpens" another AI's message written into the turn and  *)
 (*                      given back by the stop opens the next turn while   *)
 (*                      stopped (Johnny's walk of #1272): NoTurnWhileStopped *)
+(*   "whoIdle"          who reads a stopped AI as working or idle, as it  *)
+(*                      did before 2026-12-11 (Glenn, 2026-12-10: "All     *)
+(*                      friends are stopped except you. You should be able *)
+(*                      to see this?"): WhoSaysStopped                     *)
+(*                                                                         *)
+(* What other AIs read of it (Hub::friends, nexus_bus_status who; and the  *)
+(* friend notes, models/FriendPush.tla): stopped whenever the person's stop *)
+(* holds, whatever runs, a state of its own beside working and idle         *)
+(* (WhoState); its start and its end each change it, so each is told, as  *)
+(* the friend-note kind stopped, never as a turn ending (ToldOfStop).     *)
 (*                                                                         *)
 (* The person's own queue (prompts typed before the stop) no longer opens *)
 (* the next turn: the stop drops it (Glenn, 2026-12-10: "stop clears      *)
@@ -153,7 +163,7 @@ CONSTANTS S, Fault, MaxMail, HarnessTimers
 ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
                   "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue", "blankKeepsHarnessTimer",
                   "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
-                  "peerGivenBackOpens"} /\
+                  "peerGivenBackOpens", "whoIdle"} /\
        S # {} /\ MaxMail \in Nat /\ HarnessTimers \in BOOLEAN
 
 VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
@@ -558,6 +568,18 @@ StoppedGreyIffNotLive == \A s \in S: (stoppedAI \/ out) => (Blue(s) <=> LiveRun(
 
 \* The blank slate is a stop.
 BlankIsStopped == blank => stoppedAI
+
+\* What who says of the AI: stopped while the person's stop holds, whatever runs; else working while work runs, else
+\* idle. With "whoIdle", the stop is not read.
+WhoState == IF stoppedAI /\ Fault # "whoIdle" THEN "stopped"
+            ELSE IF \E s \in S: LiveRun(s) THEN "working" ELSE "idle"
+
+\* Who reads stopped exactly while the AI is stopped: never idle, never working.
+WhoSaysStopped == (WhoState = "stopped") <=> stoppedAI
+
+\* The stop's start and its end each change what who reads, into stopped and out of it: what the friend note stopped tells.
+ToldOfStop ==
+    [][(stoppedAI' # stoppedAI) => (WhoState' # WhoState /\ (WhoState' = "stopped" \/ WhoState = "stopped"))]_vars
 
 \* Held mail goes: once the person's prompt has ended the stop, a message waiting in a session is given.
 HeldMailGiven == \A s \in S: (mail[s] > 0 /\ ~stoppedAI) ~> (mail[s] = 0 \/ stoppedAI)
