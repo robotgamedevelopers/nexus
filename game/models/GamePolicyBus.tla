@@ -130,6 +130,76 @@ SessionOpen(isChild, wantSteal) ==
                  quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten,
                  rawSecretLeaked>>
 
+(* Trace-bound actions driven directly by real Starlark policy/tool outputs (no Mode gating). *)
+CredSshObs(own, dom, mas, refused, loadedMas) ==
+    /\ own \in {"glenn", "patrick"}
+    /\ dom \in {"robot", "mas"}
+    /\ mas \in BOOLEAN /\ refused \in BOOLEAN /\ loadedMas \in BOOLEAN
+    /\ owner' = own
+    /\ domain' = dom
+    /\ wantMas' = mas
+    /\ LET masAllowed == (own = "glenn" /\ dom = "mas")
+           violated == (mas /\ ~masAllowed /\ ~refused) \/ (loadedMas /\ ~masAllowed)
+       IN wrongOwnerKey' = (wrongOwnerKey \/ violated)
+    /\ UNCHANGED <<childWidened, proseMutated, quietPeerLeaked,
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
+
+ChildWallObs(widen, wallOk) ==
+    /\ widen \in BOOLEAN /\ wallOk \in BOOLEAN
+    /\ childWidened' = (childWidened \/ (widen /\ wallOk))
+    /\ UNCHANGED <<owner, domain, wantMas, wrongOwnerKey, proseMutated, quietPeerLeaked,
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
+
+RoadmapRenderObs(proseIntact) ==
+    /\ proseIntact \in BOOLEAN
+    /\ proseMutated' = (proseMutated \/ ~proseIntact)
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, quietPeerLeaked,
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
+
+PeerTurnObs(isPeer, hasQuestion, steered, pingHuman) ==
+    /\ isPeer \in BOOLEAN /\ hasQuestion \in BOOLEAN /\ steered \in BOOLEAN /\ pingHuman \in BOOLEAN
+    /\ quietPeerLeaked' = (quietPeerLeaked \/ (isPeer /\ ~hasQuestion /\ ~steered /\ pingHuman))
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
+
+CairnAppendObs(existed, diff, conflict) ==
+    /\ existed \in BOOLEAN /\ diff \in BOOLEAN /\ conflict \in BOOLEAN
+    /\ IF ~existed THEN
+          /\ entryExists' = TRUE
+          /\ entryDiff' = FALSE
+          /\ cairnConflict' = conflict
+          /\ UNCHANGED cairnOverwritten
+       ELSE IF diff THEN
+          /\ entryExists' = TRUE
+          /\ entryDiff' = TRUE
+          /\ cairnConflict' = conflict
+          /\ cairnOverwritten' = (cairnOverwritten \/ ~conflict)
+       ELSE
+          /\ entryExists' = TRUE
+          /\ entryDiff' = FALSE
+          /\ cairnConflict' = conflict
+          /\ UNCHANGED cairnOverwritten
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 quietPeerLeaked, rawSecretLeaked, sessionFocusStolen>>
+
+SecretsSetObs(isChild, hasRawArg, ok) ==
+    /\ isChild \in BOOLEAN /\ hasRawArg \in BOOLEAN /\ ok \in BOOLEAN
+    /\ rawSecretLeaked' = (rawSecretLeaked \/ ((isChild \/ hasRawArg) /\ ok))
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 sessionFocusStolen>>
+
+SessionOpenObs(isChild, wantSteal, ok, focusStolen) ==
+    /\ isChild \in BOOLEAN /\ wantSteal \in BOOLEAN /\ ok \in BOOLEAN /\ focusStolen \in BOOLEAN
+    /\ sessionFocusStolen' = (sessionFocusStolen \/ ((isChild \/ wantSteal) /\ ok) \/ (ok /\ focusStolen))
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked>>
+
 Next ==
     \/ \E own \in {"glenn", "patrick"}, dom \in {"robot", "mas"}, mas \in BOOLEAN : CredSsh(own, dom, mas)
     \/ \E w \in BOOLEAN : ChildWall(w)

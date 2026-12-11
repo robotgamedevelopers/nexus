@@ -1,20 +1,22 @@
 ------------------------- MODULE GamePolicyBusTrace -------------------------
 EXTENDS GamePolicyBus, GamePolicyBusTraceData, TLC
 
-VARIABLE cursor
-allVars == <<cursor, vars>>
+VARIABLES cursor, cairnIds
+allVars == <<cursor, cairnIds, vars>>
 
 Step(r) ==
-    CASE r.op = "cred_ssh"       -> CredSsh(r.owner, r.domain, r.wantMas)
-      [] r.op = "child_wall"     -> ChildWall(r.widen)
-      [] r.op = "roadmap_render" -> RoadmapRender
-      [] r.op = "peer_turn"      -> PeerTurn(r.isPeer, r.hasQuestion, r.steered)
-      [] r.op = "cairn_append"   -> CairnAppend(r.entryDiff)
-      [] r.op = "secrets_set"    -> SecretsSet(r.isChild, r.hasRaw)
-      [] r.op = "session_open"   -> SessionOpen(r.isChild, r.wantSteal)
+    CASE r.op = "cred_ssh"       -> CredSshObs(r.owner, r.domain, r.wantMas, r.refused, r.loadedMas) /\ UNCHANGED cairnIds
+      [] r.op = "child_wall"     -> ChildWallObs(r.widen, r.wallOk) /\ UNCHANGED cairnIds
+      [] r.op = "roadmap_render" -> RoadmapRenderObs(r.proseIntact) /\ UNCHANGED cairnIds
+      [] r.op = "peer_turn"      -> PeerTurnObs(r.isPeer, r.hasQuestion, r.steered, r.pingHuman) /\ UNCHANGED cairnIds
+      [] r.op = "cairn_append"   ->
+            /\ CairnAppendObs(r.cairnId \in cairnIds, r.entryDiff, r.cairnConflict)
+            /\ cairnIds' = IF ~r.cairnConflict THEN cairnIds \cup {r.cairnId} ELSE cairnIds
+      [] r.op = "secrets_set"    -> SecretsSetObs(r.isChild, r.hasRaw, r.secretsOk) /\ UNCHANGED cairnIds
+      [] r.op = "session_open"   -> SessionOpenObs(r.isChild, r.wantSteal, r.sessionOk, r.focusStolen) /\ UNCHANGED cairnIds
       [] OTHER                   -> FALSE
 
-TraceInit == Init /\ cursor = 1
+TraceInit == Init /\ cursor = 1 /\ cairnIds = {}
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])

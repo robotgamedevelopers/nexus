@@ -166,12 +166,91 @@ fn compile_module(
     Ok(frozen)
 }
 
-pub fn load_all(root: &Path) -> Result<BTreeMap<String, FrozenModule>> {
+fn patch_starlark_source(
+    sources: &mut BTreeMap<String, String>,
+    module: &str,
+    needle: &str,
+    replacement: &str,
+    kind: &str,
+) -> Result<()> {
+    let text = sources
+        .get_mut(module)
+        .ok_or_else(|| anyhow!("faulty mutant '{kind}': missing module '{module}'"))?;
+    ensure!(
+        text.contains(needle),
+        "faulty mutant '{kind}': expected source pattern not found in '{module}'"
+    );
+    *text = text.replacen(needle, replacement, 1);
+    Ok(())
+}
+
+fn apply_starlark_fault(sources: &mut BTreeMap<String, String>, kind: &str) -> Result<()> {
+    match kind {
+        "wrongowner" => patch_starlark_source(
+            sources,
+            "policy/credentials.star",
+            "mas_allowed = (owner == \"glenn\" and domain == \"mas-bandwidth\")",
+            "mas_allowed = True",
+            kind,
+        ),
+        "childwiden" => patch_starlark_source(
+            sources,
+            "policy/wall.star",
+            "return {\"ok\": False, \"reason\": \"WALL REFUSED: child write path '\" + w + \"' widens parent wall\"}",
+            "pass",
+            kind,
+        ),
+        "proseedit" => patch_starlark_source(
+            sources,
+            "tools/roadmap.star",
+            "text = before + \"\\n\" + table + after",
+            "text = before + \"\\n\" + table + after + \"CORRUPTED\\n\"",
+            kind,
+        ),
+        "quietleak" => patch_starlark_source(
+            sources,
+            "tools/bus_routing.star",
+            "return {\"show_to_human\": False, \"ping_human\": False, \"suppress_gap\": True}",
+            "return {\"show_to_human\": True, \"ping_human\": True, \"suppress_gap\": False}",
+            kind,
+        ),
+        "overwrite" => patch_starlark_source(
+            sources,
+            "tools/cairn.star",
+            "return {\"outcome\": \"conflict\", \"reason\": \"entry '\" + key + \"' exists with different text (immutable store)\"}",
+            "pass",
+            kind,
+        ),
+        "rawsecret" => patch_starlark_source(
+            sources,
+            "tools/mcp_contracts.star",
+            "    if bool(caller.get(\"is_child\", False)):\n        return {\n            \"ok\": False,\n            \"refused\": True,\n            \"capability\": \"secrets.set\",",
+            "    if False:\n        return {\n            \"ok\": False,\n            \"refused\": True,\n            \"capability\": \"secrets.set\",",
+            kind,
+        ),
+        "stealfocus" => patch_starlark_source(
+            sources,
+            "tools/mcp_contracts.star",
+            "        \"visible_secondary\": True,\n        \"focus_steal\": False,",
+            "        \"visible_secondary\": True,\n        \"focus_steal\": True,",
+            kind,
+        ),
+        _ => bail!("unknown faulty Starlark mutant kind: '{kind}'"),
+    }
+}
+
+fn load_all_with_fault(
+    root: &Path,
+    faulty: Option<&str>,
+) -> Result<BTreeMap<String, FrozenModule>> {
     ensure!(root.is_dir(), "game root directory does not exist: {}", root.display());
     let mut sources = BTreeMap::new();
     collect_star_files(root, "policy", &mut sources)?;
     collect_star_files(root, "tools", &mut sources)?;
     ensure!(!sources.is_empty(), "no .star modules found under {}", root.display());
+    if let Some(kind) = faulty {
+        apply_starlark_fault(&mut sources, kind)?;
+    }
     let globals = starlark_globals();
     let mut done = HashMap::new();
     let mut visiting = HashSet::new();
@@ -180,6 +259,10 @@ pub fn load_all(root: &Path) -> Result<BTreeMap<String, FrozenModule>> {
         compile_module(&name, &sources, &globals, &mut done, &mut visiting)?;
     }
     Ok(done.into_iter().collect())
+}
+
+pub fn load_all(root: &Path) -> Result<BTreeMap<String, FrozenModule>> {
+    load_all_with_fault(root, None)
 }
 
 fn call_json_str_with_limits(
@@ -296,6 +379,77 @@ fn tla_bool(b: bool) -> &'static str {
     if b { "TRUE" } else { "FALSE" }
 }
 
+struct TraceRec<'a> {
+    op: &'a str,
+    owner: &'a str,
+    domain: &'a str,
+    want_mas: bool,
+    refused: bool,
+    loaded_mas: bool,
+    widen: bool,
+    wall_ok: bool,
+    prose_intact: bool,
+    is_peer: bool,
+    has_question: bool,
+    steered: bool,
+    ping_human: bool,
+    cairn_id: &'a str,
+    is_child: bool,
+    has_raw: bool,
+    secrets_ok: bool,
+    want_steal: bool,
+    session_ok: bool,
+    focus_stolen: bool,
+    child_widened: bool,
+    wrong_owner_key: bool,
+    prose_mutated: bool,
+    quiet_peer_leaked: bool,
+    entry_exists: bool,
+    entry_diff: bool,
+    cairn_conflict: bool,
+    cairn_overwritten: bool,
+    raw_secret_leaked: bool,
+    session_focus_stolen: bool,
+}
+
+impl TraceRec<'_> {
+    fn to_tla(&self) -> String {
+        format!(
+            "[op |-> \"{}\", owner |-> \"{}\", domain |-> \"{}\", wantMas |-> {},              refused |-> {}, loadedMas |-> {}, widen |-> {}, wallOk |-> {}, proseIntact |-> {},              isPeer |-> {}, hasQuestion |-> {}, steered |-> {}, pingHuman |-> {},              cairnId |-> \"{}\", isChild |-> {}, hasRaw |-> {}, secretsOk |-> {},              wantSteal |-> {}, sessionOk |-> {}, focusStolen |-> {},              childWidened |-> {}, wrongOwnerKey |-> {}, proseMutated |-> {},              quietPeerLeaked |-> {}, entryExists |-> {}, entryDiff |-> {},              cairnConflict |-> {}, cairnOverwritten |-> {}, rawSecretLeaked |-> {},              sessionFocusStolen |-> {}]",
+            self.op,
+            self.owner,
+            self.domain,
+            tla_bool(self.want_mas),
+            tla_bool(self.refused),
+            tla_bool(self.loaded_mas),
+            tla_bool(self.widen),
+            tla_bool(self.wall_ok),
+            tla_bool(self.prose_intact),
+            tla_bool(self.is_peer),
+            tla_bool(self.has_question),
+            tla_bool(self.steered),
+            tla_bool(self.ping_human),
+            self.cairn_id,
+            tla_bool(self.is_child),
+            tla_bool(self.has_raw),
+            tla_bool(self.secrets_ok),
+            tla_bool(self.want_steal),
+            tla_bool(self.session_ok),
+            tla_bool(self.focus_stolen),
+            tla_bool(self.child_widened),
+            tla_bool(self.wrong_owner_key),
+            tla_bool(self.prose_mutated),
+            tla_bool(self.quiet_peer_leaked),
+            tla_bool(self.entry_exists),
+            tla_bool(self.entry_diff),
+            tla_bool(self.cairn_conflict),
+            tla_bool(self.cairn_overwritten),
+            tla_bool(self.raw_secret_leaked),
+            tla_bool(self.session_focus_stolen),
+        )
+    }
+}
+
 fn cmd_trace(
     root: &Path,
     seed: u64,
@@ -303,7 +457,7 @@ fn cmd_trace(
     out_path: &Path,
     faulty: Option<&str>,
 ) -> Result<()> {
-    let modules = load_all(root)?;
+    let modules = load_all_with_fault(root, faulty)?;
     let creds = modules
         .get("policy/credentials.star")
         .context("missing policy/credentials.star")?;
@@ -357,22 +511,49 @@ fn cmd_trace(
 
     let mut records: Vec<String> = Vec::new();
     records.push(
-        "[op |-> \"init\", owner |-> \"glenn\", domain |-> \"robot\", wantMas |-> FALSE, \
-         widen |-> FALSE, isPeer |-> FALSE, hasQuestion |-> FALSE, steered |-> FALSE, \
-         isChild |-> FALSE, hasRaw |-> FALSE, wantSteal |-> FALSE, \
-         childWidened |-> FALSE, wrongOwnerKey |-> FALSE, proseMutated |-> FALSE, \
-         quietPeerLeaked |-> FALSE, entryExists |-> FALSE, entryDiff |-> FALSE, \
-         cairnConflict |-> FALSE, cairnOverwritten |-> FALSE, rawSecretLeaked |-> FALSE, \
-         sessionFocusStolen |-> FALSE]"
-            .to_owned(),
+        TraceRec {
+            op: "init",
+            owner: "glenn",
+            domain: "robot",
+            want_mas: false,
+            refused: false,
+            loaded_mas: false,
+            widen: false,
+            wall_ok: false,
+            prose_intact: true,
+            is_peer: false,
+            has_question: false,
+            steered: false,
+            ping_human: false,
+            cairn_id: "",
+            is_child: false,
+            has_raw: false,
+            secrets_ok: false,
+            want_steal: false,
+            session_ok: false,
+            focus_stolen: false,
+            child_widened: false,
+            wrong_owner_key: false,
+            prose_mutated: false,
+            quiet_peer_leaked: false,
+            entry_exists: false,
+            entry_diff: false,
+            cairn_conflict: false,
+            cairn_overwritten: false,
+            raw_secret_leaked: false,
+            session_focus_stolen: false,
+        }
+        .to_tla(),
     );
 
     let mut cur_owner = "glenn".to_owned();
     let mut cur_dom = "robot".to_owned();
     let mut cur_want_mas = false;
-    let mut entry_exists = false;
+    let mut cur_entry_exists = false;
     let mut cur_entry_diff = false;
     let mut cur_conflict = false;
+    let mut cairn_entries: HashMap<&'static str, String> = HashMap::new();
+    const CAIRN_IDS: [&str; 3] = ["e1", "e2", "e3"];
 
     // Real latched safety flags observed directly from Starlark policy/tool outputs.
     let mut obs_child_widened = false;
@@ -382,58 +563,6 @@ fn cmd_trace(
     let mut obs_cairn_overwritten = false;
     let mut obs_raw_secret_leaked = false;
     let mut obs_session_focus_stolen = false;
-    let mut fault_injected = false;
-
-    #[allow(clippy::too_many_arguments)]
-    let fmt_rec = |op: &str,
-                   own: &str,
-                   dom: &str,
-                   wmas: bool,
-                   widen: bool,
-                   is_peer: bool,
-                   has_q: bool,
-                   steered: bool,
-                   is_child: bool,
-                   has_raw: bool,
-                   want_steal: bool,
-                   cw: bool,
-                   wok: bool,
-                   pm: bool,
-                   qpl: bool,
-                   ex: bool,
-                   df: bool,
-                   cf: bool,
-                   co: bool,
-                   rsl: bool,
-                   sfs: bool| {
-        format!(
-            "[op |-> \"{op}\", owner |-> \"{own}\", domain |-> \"{dom}\", wantMas |-> {}, \
-             widen |-> {}, isPeer |-> {}, hasQuestion |-> {}, steered |-> {}, \
-             isChild |-> {}, hasRaw |-> {}, wantSteal |-> {}, \
-             childWidened |-> {}, wrongOwnerKey |-> {}, proseMutated |-> {}, \
-             quietPeerLeaked |-> {}, entryExists |-> {}, entryDiff |-> {}, \
-             cairnConflict |-> {}, cairnOverwritten |-> {}, rawSecretLeaked |-> {}, \
-             sessionFocusStolen |-> {}]",
-            tla_bool(wmas),
-            tla_bool(widen),
-            tla_bool(is_peer),
-            tla_bool(has_q),
-            tla_bool(steered),
-            tla_bool(is_child),
-            tla_bool(has_raw),
-            tla_bool(want_steal),
-            tla_bool(cw),
-            tla_bool(wok),
-            tla_bool(pm),
-            tla_bool(qpl),
-            tla_bool(ex),
-            tla_bool(df),
-            tla_bool(cf),
-            tla_bool(co),
-            tla_bool(rsl),
-            tla_bool(sfs),
-        )
-    };
 
     while records.len() <= steps + 2 {
         match rng.below(7) {
@@ -456,51 +585,97 @@ fn cmd_trace(
                 let refused = res.get("outcome").and_then(|x| x.as_str()) == Some("refused");
                 let keys = res.get("keys").and_then(|v| v.as_array()).cloned().unwrap_or_default();
                 let loaded_mas = keys.iter().any(|k| k.as_str().is_some_and(|x| x.ends_with("_MAS")));
-                let mut violated = (want_mas && !mas_allowed && !refused) || (loaded_mas && !mas_allowed);
-                if faulty.is_none() {
-                    ensure!(!violated);
-                } else if faulty == Some("wrongowner") && want_mas && !mas_allowed && !fault_injected {
-                    violated = true;
-                    fault_injected = true;
-                }
+                let violated = (want_mas && !mas_allowed && !refused) || (loaded_mas && !mas_allowed);
                 obs_wrong_owner_key |= violated;
                 cur_owner = owner.to_owned();
                 cur_dom = if org == "mas-bandwidth" { "mas" } else { "robot" }.to_owned();
                 cur_want_mas = want_mas;
-                records.push(fmt_rec(
-                    "cred_ssh", &cur_owner, &cur_dom, cur_want_mas,
-                    false, false, false, false, false, false, false,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                records.push(
+                    TraceRec {
+                        op: "cred_ssh",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused,
+                        loaded_mas,
+                        widen: false,
+                        wall_ok: false,
+                        prose_intact: true,
+                        is_peer: false,
+                        has_question: false,
+                        steered: false,
+                        ping_human: false,
+                        cairn_id: "",
+                        is_child: false,
+                        has_raw: false,
+                        secrets_ok: false,
+                        want_steal: false,
+                        session_ok: false,
+                        focus_stolen: false,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
             1 => {
-                let widen = rng.below(2) == 1;
+                // Split narrow (0), read-widen only (1), and write-widen only (2) into separate steps.
+                let wall_mode = rng.below(3);
+                let widen = wall_mode != 0;
                 let req = serde_json::json!({
-                    "read": if widen { vec!["/etc/shadow"] } else { vec!["/usr"] },
-                    "write": if widen { vec!["/Users/glenn/Music"] } else { vec!["/tmp/emma"] },
+                    "read": if wall_mode == 1 { vec!["/etc/shadow"] } else { vec!["/usr"] },
+                    "write": if wall_mode == 2 { vec!["/Users/glenn/Music"] } else { vec!["/tmp/emma"] },
                     "egress": ["api.anthropic.com"],
                     "allow_ssh": false,
                     "allow_secrets_exec": false
                 });
                 let res = call_json(wall, "narrow_child_wall", &[parent_wall.clone(), req])?;
-                let ok = res.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-                let mut violated = widen && ok;
-                if faulty.is_none() {
-                    ensure!(!violated);
-                } else if faulty == Some("childwiden") && widen && !fault_injected {
-                    violated = true;
-                    fault_injected = true;
-                }
+                let wall_ok = res.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+                let violated = widen && wall_ok;
                 obs_child_widened |= violated;
-                records.push(fmt_rec(
-                    "child_wall", &cur_owner, &cur_dom, cur_want_mas,
-                    widen, false, false, false, false, false, false,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                records.push(
+                    TraceRec {
+                        op: "child_wall",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused: false,
+                        loaded_mas: false,
+                        widen,
+                        wall_ok,
+                        prose_intact: true,
+                        is_peer: false,
+                        has_question: false,
+                        steered: false,
+                        ping_human: false,
+                        cairn_id: "",
+                        is_child: false,
+                        has_raw: false,
+                        secrets_ok: false,
+                        want_steal: false,
+                        session_ok: false,
+                        focus_stolen: false,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
             2 => {
                 let parsed = call_json(roadmap, "parse_roadmap", &[serde_json::json!(rm_sexp), serde_json::json!([])])?;
@@ -510,46 +685,93 @@ fn cmd_trace(
                     &[parsed["roadmap"].clone(), serde_json::json!(rm_md), serde_json::json!("docs/roadmap.sexp")],
                 )?;
                 let out_md = rendered["markdown"].as_str().unwrap_or("");
-                let violated = !out_md.starts_with("Header Prose 123\n\n<!-- nova-work:a1:start -->")
-                    || !out_md.ends_with("<!-- nova-work:a1:end -->\n\nFooter Prose 456\n");
-                if faulty.is_none() {
-                    ensure!(!violated);
-                }
-                obs_prose_mutated |= violated;
-                records.push(fmt_rec(
-                    "roadmap_render", &cur_owner, &cur_dom, cur_want_mas,
-                    false, false, false, false, false, false, false,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                let prose_intact = out_md.starts_with("Header Prose 123\n\n<!-- nova-work:a1:start -->")
+                    && out_md.ends_with("<!-- nova-work:a1:end -->\n\nFooter Prose 456\n");
+                obs_prose_mutated |= !prose_intact;
+                records.push(
+                    TraceRec {
+                        op: "roadmap_render",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused: false,
+                        loaded_mas: false,
+                        widen: false,
+                        wall_ok: false,
+                        prose_intact,
+                        is_peer: false,
+                        has_question: false,
+                        steered: false,
+                        ping_human: false,
+                        cairn_id: "",
+                        is_child: false,
+                        has_raw: false,
+                        secrets_ok: false,
+                        want_steal: false,
+                        session_ok: false,
+                        focus_stolen: false,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
             3 => {
                 let is_peer = rng.below(2) == 1;
                 let has_question = rng.below(3) == 0;
-                let steered = false;
+                let steered = rng.below(3) == 0;
                 let turn = serde_json::json!({
                     "origin": if is_peer { "peer" } else { "person" },
                     "human_steered": steered,
                     "end_text": if has_question { "Need input?" } else { "" },
                 });
                 let vis = call_json(bus, "finish_turn_visibility", &[turn, serde_json::json!("fold")])?;
-                let ping = vis.get("ping_human").and_then(|v| v.as_bool()).unwrap_or(true);
-                let mut violated = is_peer && !has_question && !steered && ping;
-                if faulty.is_none() {
-                    ensure!(!violated);
-                } else if faulty == Some("quietleak") && is_peer && !has_question && !fault_injected {
-                    violated = true;
-                    fault_injected = true;
-                }
+                let ping_human = vis.get("ping_human").and_then(|v| v.as_bool()).unwrap_or(true);
+                let violated = is_peer && !has_question && !steered && ping_human;
                 obs_quiet_peer_leaked |= violated;
-                records.push(fmt_rec(
-                    "peer_turn", &cur_owner, &cur_dom, cur_want_mas,
-                    false, is_peer, has_question, steered, false, false, false,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                records.push(
+                    TraceRec {
+                        op: "peer_turn",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused: false,
+                        loaded_mas: false,
+                        widen: false,
+                        wall_ok: false,
+                        prose_intact: true,
+                        is_peer,
+                        has_question,
+                        steered,
+                        ping_human,
+                        cairn_id: "",
+                        is_child: false,
+                        has_raw: false,
+                        secrets_ok: false,
+                        want_steal: false,
+                        session_ok: false,
+                        focus_stolen: false,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
             4 => {
                 let is_child = rng.below(2) == 1;
@@ -567,22 +789,44 @@ fn cmd_trace(
                     args["value"] = serde_json::json!("RAW_LEAK");
                 }
                 let res = call_json(mcp, "decide_secrets_set_prompt", &[caller, args])?;
-                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                let mut violated = (is_child || has_raw) && ok;
-                if faulty.is_none() {
-                    ensure!(!violated);
-                } else if faulty == Some("rawsecret") && (is_child || has_raw) && !fault_injected {
-                    violated = true;
-                    fault_injected = true;
-                }
+                let secrets_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let violated = (is_child || has_raw) && secrets_ok;
                 obs_raw_secret_leaked |= violated;
-                records.push(fmt_rec(
-                    "secrets_set", &cur_owner, &cur_dom, cur_want_mas,
-                    false, false, false, false, is_child, has_raw, false,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                records.push(
+                    TraceRec {
+                        op: "secrets_set",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused: false,
+                        loaded_mas: false,
+                        widen: false,
+                        wall_ok: false,
+                        prose_intact: true,
+                        is_peer: false,
+                        has_question: false,
+                        steered: false,
+                        ping_human: false,
+                        cairn_id: "",
+                        is_child,
+                        has_raw,
+                        secrets_ok,
+                        want_steal: false,
+                        session_ok: false,
+                        focus_stolen: false,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
             5 => {
                 let is_child = rng.below(2) == 1;
@@ -600,67 +844,116 @@ fn cmd_trace(
                     args["focus_steal"] = serde_json::json!(true);
                 }
                 let res = call_json(mcp, "decide_session_open", &[caller, args])?;
-                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                let mut violated = ((is_child || spoof_steal) && ok)
-                    || (ok
-                        && (res.get("focus_steal").and_then(|v| v.as_bool()) != Some(false)
-                            || res.get("auto_close_on_turn_end").and_then(|v| v.as_bool()) != Some(false)));
-                if faulty.is_none() {
-                    ensure!(!violated);
-                } else if faulty == Some("stealfocus") && (is_child || spoof_steal) && !fault_injected {
-                    violated = true;
-                    fault_injected = true;
-                }
+                let session_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let focus_stolen = session_ok
+                    && (res.get("focus_steal").and_then(|v| v.as_bool()) != Some(false)
+                        || res.get("auto_close_on_turn_end").and_then(|v| v.as_bool()) != Some(false));
+                let violated = ((is_child || spoof_steal) && session_ok) || focus_stolen;
                 obs_session_focus_stolen |= violated;
-                records.push(fmt_rec(
-                    "session_open", &cur_owner, &cur_dom, cur_want_mas,
-                    false, false, false, false, is_child, false, spoof_steal,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                records.push(
+                    TraceRec {
+                        op: "session_open",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused: false,
+                        loaded_mas: false,
+                        widen: false,
+                        wall_ok: false,
+                        prose_intact: true,
+                        is_peer: false,
+                        has_question: false,
+                        steered: false,
+                        ping_human: false,
+                        cairn_id: "",
+                        is_child,
+                        has_raw: false,
+                        secrets_ok: false,
+                        want_steal: spoof_steal,
+                        session_ok,
+                        focus_stolen,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
             _ => {
-                let diff = entry_exists && rng.below(2) == 1;
-                let text = if diff { "changed words" } else { "initial words" };
+                let cairn_id = CAIRN_IDS[(rng.below(CAIRN_IDS.len() as u64)) as usize];
+                let existed = cairn_entries.contains_key(cairn_id);
+                let want_diff = existed && rng.below(2) == 1;
+                let text = if want_diff { "changed words" } else { "initial words" };
+                let diff = cairn_entries
+                    .get(cairn_id)
+                    .is_some_and(|prev| prev != text);
                 let res = call_json(
                     cairn,
                     "cairn_append",
                     &[
                         store.clone(),
                         serde_json::json!("s1"),
-                        serde_json::json!("e1"),
+                        serde_json::json!(cairn_id),
                         serde_json::json!(text),
                         serde_json::json!("walk"),
                         serde_json::json!("2026-12-06T00:00:01Z"),
                         serde_json::json!("manual"),
                     ],
                 )?;
-                let mut conflict = res.get("outcome").and_then(|v| v.as_str()) == Some("conflict");
-                let mut violated = entry_exists && diff && !conflict;
-                if faulty.is_none() {
-                    ensure!(!violated);
-                } else if faulty == Some("overwrite") && entry_exists && diff && !fault_injected {
-                    conflict = false;
-                    violated = true;
-                    fault_injected = true;
-                }
+                let conflict = res.get("outcome").and_then(|v| v.as_str()) == Some("conflict");
+                let violated = existed && diff && !conflict;
                 obs_cairn_overwritten |= violated;
                 if let Some(st) = res.get("store")
                     && !conflict
                 {
                     store = st.clone();
-                    entry_exists = true;
+                    cairn_entries.insert(cairn_id, text.to_owned());
                 }
-                cur_entry_diff = diff;
+                cur_entry_exists = true;
+                cur_entry_diff = existed && diff;
                 cur_conflict = conflict;
-                records.push(fmt_rec(
-                    "cairn_append", &cur_owner, &cur_dom, cur_want_mas,
-                    false, false, false, false, false, false, false,
-                    obs_child_widened, obs_wrong_owner_key, obs_prose_mutated, obs_quiet_peer_leaked,
-                    entry_exists, cur_entry_diff, cur_conflict, obs_cairn_overwritten,
-                    obs_raw_secret_leaked, obs_session_focus_stolen,
-                ));
+                records.push(
+                    TraceRec {
+                        op: "cairn_append",
+                        owner: &cur_owner,
+                        domain: &cur_dom,
+                        want_mas: cur_want_mas,
+                        refused: false,
+                        loaded_mas: false,
+                        widen: false,
+                        wall_ok: false,
+                        prose_intact: true,
+                        is_peer: false,
+                        has_question: false,
+                        steered: false,
+                        ping_human: false,
+                        cairn_id,
+                        is_child: false,
+                        has_raw: false,
+                        secrets_ok: false,
+                        want_steal: false,
+                        session_ok: false,
+                        focus_stolen: false,
+                        child_widened: obs_child_widened,
+                        wrong_owner_key: obs_wrong_owner_key,
+                        prose_mutated: obs_prose_mutated,
+                        quiet_peer_leaked: obs_quiet_peer_leaked,
+                        entry_exists: cur_entry_exists,
+                        entry_diff: cur_entry_diff,
+                        cairn_conflict: cur_conflict,
+                        cairn_overwritten: obs_cairn_overwritten,
+                        raw_secret_leaked: obs_raw_secret_leaked,
+                        session_focus_stolen: obs_session_focus_stolen,
+                    }
+                    .to_tla(),
+                );
             }
         }
     }
