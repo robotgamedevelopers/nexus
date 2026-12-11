@@ -263,3 +263,5 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
 endforeach()
 core_tlc(core_tlc_rescue_trace_faulty RescueViewTrace RescueViewTrace.cfg deadlock
          WALK core_rescue_walk DATA RescueViewTraceData SEED 1 STEPS 1 FAULTY earlyreturn)
+core_tlc(core_tlc_rescue_trace_faulty_scrolloverflow RescueViewTrace RescueViewTrace.cfg invariant PROPERTY Matches
+         WALK core_rescue_walk DATA RescueViewTraceData SEED 1 STEPS 1 FAULTY scrolloverflow)

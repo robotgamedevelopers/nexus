@@ -68,6 +68,34 @@ int main(int argc, char** argv) {
         return walk::write(args.out, "RescueViewTraceData", rec.records, "") ? 0 : 1;
     }
 
+    if (args.faulty == "scrolloverflow") {
+        interface::RescueChord chord{};
+        interface::Input chord_in{};
+        chord_in.kind = interface::InputKind::key_down;
+        chord_in.modifiers = chord.modifiers;
+        chord_in.key_code = chord.key_code;
+        chord_in.key_sym = chord.key_sym;
+        std::uint8_t pty_buf[64]{};
+        InputResult ires{};
+        (void)session.on_input(chord_in, chord, pty_buf, sizeof(pty_buf), ires);
+        for (int i = 0; i < 6; ++i) {
+            const std::uint8_t nl = static_cast<std::uint8_t>('\n');
+            session.feed_pty(&nl, 1);
+        }
+        if (!rec.records.empty()) {
+            const std::string key = "scrollback |-> ";
+            const std::size_t pos = rec.records.back().find(key);
+            if (pos != std::string::npos) {
+                const std::size_t val_start = pos + key.size();
+                const std::size_t val_end = rec.records.back().find(',', val_start);
+                if (val_end != std::string::npos) {
+                    rec.records.back().replace(val_start, val_end - val_start, "3");
+                }
+            }
+        }
+        return walk::write(args.out, "RescueViewTraceData", rec.records, "") ? 0 : 1;
+    }
+
     interface::RescueChord chord{};
     interface::Input chord_in{};
     chord_in.kind = interface::InputKind::key_down;
