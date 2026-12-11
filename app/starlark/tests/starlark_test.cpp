@@ -1552,6 +1552,60 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
 }
 
+void test_h9_test_only_builtins_refused_in_production() {
+    // game.md H9: test-only builtins (host_clock_set, host_store_reset, host_grants_set,
+    // host_edges_seed_commits) work inside test_*() dry runs during load_modules, but MUST be
+    // unconditionally refused during live host.call() — even if a permissive custom dispatcher
+    // is registered on CapabilityHost.
+    CapabilityHost caps;
+    int dispatcher_calls = 0;
+    caps.set_custom_dispatcher([&](const std::string&, const std::string&, std::string& out, bool& handled) {
+        ++dispatcher_calls;
+        handled = true;
+        out = "null";
+        return true;
+    });
+    StarlarkHost host(caps);
+
+    std::vector<ModuleSource> mods = {
+        {"h9.star", R"(
+def test_dry_run_allows_test_builtins():
+    host_clock_set(1000)
+    host_store_reset()
+    host_grants_set("worker", ["admin"])
+    host_edges_seed_commits("demo", [])
+    assert_true(host_clock_now() == 1000)
+
+def prod_clock_set():
+    host_clock_set(9999)
+    return True
+
+def prod_store_reset():
+    host_store_reset()
+    return True
+
+def prod_grants_set():
+    host_grants_set("attacker", ["admin"])
+    return True
+
+def prod_seed_commits():
+    host_edges_seed_commits("demo", [{"sha": "fake"}])
+    return True
+)"},
+    };
+    const auto rep = host.load_modules(mods);
+    CHECK(rep.ok);
+    CHECK(rep.test_count == 1);
+
+    for (const char* fn : {"prod_clock_set", "prod_store_reset", "prod_grants_set", "prod_seed_commits"}) {
+        const auto res = host.call("h9.star", fn, "[]");
+        CHECK(!res.ok);
+        CHECK(res.error.find("test-only builtin") != std::string::npos);
+    }
+    CHECK(dispatcher_calls == 0);
+    std::printf("[PASS] test_h9_test_only_builtins_refused_in_production\n");
+}
+
 } // namespace
 
 int main() {
@@ -1572,6 +1626,7 @@ int main() {
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
+    test_h9_test_only_builtins_refused_in_production();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }
