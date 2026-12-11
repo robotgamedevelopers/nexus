@@ -42,6 +42,9 @@ CONSTANTS
     MaxCmd,
     MaxCompacts,
     MaxSwaps,
+    MaxFails,
+    MaxRestarts,
+    MaxTakes,
     Bug   \* "none" | "outoforderseq" | "stalecompacted" | "duplicatecmd" | "losthandover" | "uncommittedsync"
           \* | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
           \* | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
@@ -141,7 +144,7 @@ TypeOK ==
     /\ srvDurableLastCmd \in [Epochs -> 0..MaxCmd]
     /\ srvOutcome \in [Epochs \X (1..MaxCmd) -> Outcomes]
     /\ srvDrained \in [Epochs -> 0..MaxCmd]
-    /\ fails \in 0..1 /\ restarts \in 0..1 /\ takes \in 0..1
+    /\ fails \in 0..MaxFails /\ restarts \in 0..MaxRestarts /\ takes \in 0..MaxTakes
     /\ clientEpoch \in Epochs
     /\ connClient \in [{1, 2} -> {0, 1}]
     /\ oldApplied \in 0..MaxTx /\ oldApplied <= srvSeq
@@ -247,8 +250,9 @@ WindowApplySnapshot ==
     /\ IF snapWire.seq >= winApplied
        THEN /\ winApplied' = snapWire.seq
             /\ winReplica' = snapWire.state
-       ELSE UNCHANGED <<winApplied, winReplica>>
-    /\ UNCHANGED <<storeVars, deltaWire, badVars, cmdVars, ctlVars>>
+            /\ deltaWire' = {d \in deltaWire : d.seq > snapWire.seq}
+       ELSE UNCHANGED <<winApplied, winReplica, deltaWire>>
+    /\ UNCHANGED <<storeVars, badVars, cmdVars, ctlVars>>
 
 ----------------------------------------------------------------------------
 \* Commands
@@ -363,7 +367,7 @@ ServerExecCmd ==
                                          ELSE srvOutcome[ec]]
              /\ UNCHANGED <<srvDrained, fails, srvHeld>>
           \* the transaction fails; the Failed outcome is recorded durably
-          \/ /\ c = last + 1 /\ fails < 1
+          \/ /\ c = last + 1 /\ fails < MaxFails
              /\ fails' = fails + 1
              /\ cmdWire' = cmdWire \ {c}
              /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
@@ -376,7 +380,7 @@ ServerExecCmd ==
                      /\ srvOutcome' = [srvOutcome EXCEPT ![<<e, c>>] = "failed"]
              /\ UNCHANGED <<cmdExecCount, srvDrained, srvHeld>>
           \* the transaction fails and so does the record write: consumed in memory only
-          \/ /\ c = last + 1 /\ fails < 1
+          \/ /\ c = last + 1 /\ fails < MaxFails
              /\ fails' = fails + 1
              /\ cmdWire' = cmdWire \ {c}
              /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
@@ -417,7 +421,7 @@ MayErase(e) == Drained(e) \/ Bug = "erase-undrained"
 \* hello again; its record is erased by supersede only when drained (write_dedup_unlocked), else
 \* trimmed, which changes nothing this model tracks.
 SessionTaken ==
-    /\ takes < 1
+    /\ takes < MaxTakes
     /\ takes' = takes + 1
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
     /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
@@ -429,7 +433,7 @@ SessionTaken ==
 
 \* The LRU cap drops this epoch's record while its session stays live on this server.
 EvictRecord ==
-    /\ takes < 1
+    /\ takes < MaxTakes
     /\ srvDurableLastCmd[clientEpoch] > 0
     /\ MayErase(clientEpoch)
     /\ takes' = takes + 1
@@ -446,7 +450,7 @@ LinkDrop ==
 
 \* A server restart without handover: the session is forgotten, the records stay.
 ServerRestart ==
-    /\ restarts < 1
+    /\ restarts < MaxRestarts
     /\ restarts' = restarts + 1
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1

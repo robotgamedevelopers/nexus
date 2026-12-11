@@ -1,106 +1,98 @@
 --------------------------- MODULE AppSyncTrace ---------------------------
 (* Trace validation: TLC checks that one run of real nexus::app::sync::{ServerSync, WindowSync}
-   over A2 Store and named channels (app/sync/tests/sync_walk.cpp) preserves ordering,
-   exactly-once command execution, compacted snapshot catch-up, handover retention, and version gate.
-   Bound to AppSync.tla's AckHasOutcome and NoCmdWedge: no step may carry an OutOfOrder ack
-   (ooAcks, the wedge) or an AckEvicted ack (phantomAcks, an answer for a command never run);
-   "failcmd" is a command whose transaction failed (definite Failed, nothing ran, next one runs),
-   "lostcmd" one lost in an outage across a restart without handover (it runs exactly once), and
-   "takeover" another epoch of the same client_id superseding this window's record, then this
-   window's next command reaching the server before its hello (both run, once each).
+   over A2 Store and named channels (app/sync/tests/sync_walk.cpp) is a valid behavior of
+   AppSync.tla and satisfies every AppSync safety invariant alongside Matches. *)
+EXTENDS AppSync, AppSyncTraceData, TLC
 
-   Each record also carries the model's command state read off the code: srvLastCmd
-   (ServerSync::client_last_cmd_seq), wm (the window's acked watermark, Min(winPendingCmds) - 1 or
-   winNextCmd) and pending (|winPendingCmds|). Every record is taken after the link is pumped
-   quiet, with the hello in, so AppSync's NoCmdWedge and its srvLastCmd <= winNextCmd are checked
-   on the real state at every step. *)
-EXTENDS Sequences, Integers, TLC, AppSyncTraceData
+VARIABLE cursor, ooRefused, verRefused, failedCmds, ooAcks, phantomAcks
+allVars == <<cursor, ooRefused, verRefused, failedCmds, ooAcks, phantomAcks, vars>>
 
-VARIABLES cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
-          failedCmds, ooAcks, phantomAcks, stepValid
-
-vars == <<cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
-          failedCmds, ooAcks, phantomAcks, stepValid>>
-
-Init ==
-    /\ cursor = 1
-    /\ srvSeq = Trace[1].srvSeq
-    /\ winApplied = Trace[1].winApplied
-    /\ execCmds = Trace[1].execCmds
-    /\ dedupCmds = Trace[1].dedupCmds
-    /\ snapshots = Trace[1].snapshots
-    /\ deltas = Trace[1].deltas
-    /\ ooRefused = Trace[1].ooRefused
-    /\ verRefused = Trace[1].verRefused
-    /\ failedCmds = Trace[1].failedCmds
-    /\ ooAcks = Trace[1].ooAcks
-    /\ phantomAcks = Trace[1].phantomAcks
-    /\ stepValid = (Trace[1].op = "start" /\ Trace[1].winApplied <= Trace[1].srvSeq /\
-                    Trace[1].ooAcks = 0 /\ Trace[1].phantomAcks = 0)
+ApplyWatermark(wm) ==
+    /\ srvKnown = "hello"
+    /\ srvLastCmd' = Max2(srvLastCmd, wm)
+    /\ srvDrained' = [srvDrained EXCEPT ![clientEpoch] = Max2(@, wm)]
+    /\ UNCHANGED <<winCmdVars, wireCmdVars, srvKnown, srvMemFailed, srvHeld, cmdExecCount,
+                   srvDurableLastCmd, srvOutcome, storeVars, streamVars, badVars, ctlVars>>
 
 Step(r) ==
-    /\ srvSeq' = r.srvSeq
-    /\ winApplied' = r.winApplied
-    /\ execCmds' = r.execCmds
-    /\ dedupCmds' = r.dedupCmds
-    /\ snapshots' = r.snapshots
-    /\ deltas' = r.deltas
     /\ ooRefused' = r.ooRefused
     /\ verRefused' = r.verRefused
     /\ failedCmds' = r.failedCmds
     /\ ooAcks' = r.ooAcks
     /\ phantomAcks' = r.phantomAcks
-    /\ stepValid' =
-        ( /\ r.srvSeq >= srvSeq
-          /\ r.winApplied >= winApplied
-          /\ r.winApplied <= r.srvSeq
-          /\ r.execCmds >= execCmds
-          /\ r.dedupCmds >= dedupCmds
-          /\ r.snapshots >= snapshots
-          /\ r.deltas >= deltas
-          /\ r.ooRefused >= ooRefused
-          /\ r.verRefused >= verRefused
-          /\ r.failedCmds >= failedCmds
-          /\ r.ooAcks = 0
-          /\ r.phantomAcks = 0
-          \* NoCmdWedge (pending seqs are wm+1..wm+pending): the lowest is at most srvLastCmd + 1
-          /\ (r.pending = 0 \/ r.wm <= r.srvLastCmd)
-          \* the server never counts past what this window issued
-          /\ r.srvLastCmd <= r.wm + r.pending
-          /\ CASE r.op = "commit"   -> r.srvSeq > srvSeq
-               [] r.op = "sync"     -> r.winApplied >= winApplied
-               [] r.op = "compact"  -> TRUE
-               [] r.op = "cmd"      -> r.execCmds >= execCmds
-               [] r.op = "dedup"    -> r.dedupCmds = dedupCmds + 1 /\ r.execCmds = execCmds
-               [] r.op = "oo"       -> r.ooRefused = ooRefused + 1 /\ r.winApplied = winApplied
-               [] r.op = "handover" -> r.winApplied = winApplied
-               [] r.op = "restart"  -> r.winApplied >= winApplied /\ r.execCmds = execCmds /\ r.clientEpoch # ""
-               [] r.op = "verfail"  -> r.verRefused = verRefused + 1 /\ r.winApplied = winApplied
-               [] r.op = "failcmd"  -> r.failedCmds = failedCmds + 1 /\ r.execCmds = execCmds
-               [] r.op = "lostcmd"  -> r.execCmds = execCmds + 1
-               [] r.op = "takeover" -> r.execCmds = execCmds + 2
-               [] OTHER             -> FALSE )
+    /\ CASE r.op = "stage"           -> StageStoreTx /\ Keep
+         [] r.op = "commit"          -> CommitStoreTx /\ srvStore'[r.k] = srvSeq + 1 /\ Keep
+         [] r.op = "commit_dedup"    -> CommitDedupTx /\ Keep
+         [] r.op = "compact"         -> ( /\ compacts < MaxCompacts /\ srvFloor <= srvSeq
+                                          /\ r.seq >= srvFloor /\ r.seq <= srvSeq + 1
+                                          /\ srvFloor' = r.seq /\ compacts' = compacts + 1
+                                          /\ UNCHANGED <<srvSeq, srvStore, srvLog, stagedPending,
+                                                         streamVars, badVars, cmdVars, ctlVars>> /\ Keep )
+         [] r.op = "srv_catchup"     -> ServerResumeCatchUp /\ Keep
+         [] r.op = "win_apply_delta" -> WindowApplyDelta /\ winApplied' = r.seq /\ Keep
+         [] r.op = "win_apply_snap"  -> WindowApplySnapshot /\ Keep
+         [] r.op = "win_send_hello"  -> WindowSendHello /\ Keep
+         [] r.op = "win_send_cmd"    -> WindowSendCmd /\ Keep
+         [] r.op = "win_flush"       -> WindowFlush /\ Keep
+         [] r.op = "win_recv_ack"    -> WindowRecvAck /\ (~\E a \in ackWire' : a.c = r.c) /\ Keep
+         [] r.op = "srv_recv_hello"  -> ServerRecvHello /\ Keep
+         [] r.op = "srv_watermark"   -> ApplyWatermark(r.wm) /\ Keep
+         [] r.op = "srv_exec_ok"     -> ServerExecCmd /\ srvLastCmd' = r.c /\ srvOutcome'[<<clientEpoch, r.c>>] = "ok" /\ Keep
+         [] r.op = "srv_exec_fail"   -> ServerExecCmd /\ srvDurableLastCmd'[clientEpoch] = r.c /\ srvOutcome'[<<clientEpoch, r.c>>] = "failed" /\ Keep
+         [] r.op = "srv_exec_dedup"  -> (LET last == IF srvKnown = "none" THEN srvDurableLastCmd[clientEpoch] ELSE srvLastCmd
+                                         IN ServerExecCmd /\ r.c <= last /\ Keep)
+         [] r.op = "srv_park_cmd"    -> ServerExecCmd /\ srvKnown' = "cmd" /\ r.c \in srvHeld' /\ Keep
+         [] r.op = "wire_inject_cmd" -> ( /\ cmdWire' = cmdWire \cup {r.c}
+                                          /\ UNCHANGED <<winCmdVars, ackWire, helloWire, srvCmdVars, durVars,
+                                                         storeVars, streamVars, badVars, ctlVars, oldVars, qVars>> )
+         [] r.op = "oo"              -> UNCHANGED vars
+         [] r.op = "verfail"         -> UNCHANGED vars
+         [] r.op = "handover"        -> SwapHandover /\ Keep
+         [] r.op = "link_drop"       -> LinkDrop /\ NewLink
+         [] r.op = "srv_restart"     -> ServerRestart /\ NewLink
+         [] r.op = "takeover"        -> SessionTaken /\ NewLink
+         [] OTHER                    -> FALSE
 
-TraceNext ==
-    IF cursor < Len(Trace)
+TraceInit ==
+    /\ Init
+    /\ cursor = 1
+    /\ ooRefused = 0
+    /\ verRefused = 0
+    /\ failedCmds = 0
+    /\ ooAcks = 0
+    /\ phantomAcks = 0
+
+TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])
-    ELSE UNCHANGED vars
+    ELSE UNCHANGED allVars
 
-TraceSpec == Init /\ [][TraceNext]_vars
+TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
-Matches ==
-    LET r == Trace[cursor] IN
-    /\ stepValid
-    /\ srvSeq = r.srvSeq
-    /\ winApplied = r.winApplied
-    /\ execCmds = r.execCmds
-    /\ dedupCmds = r.dedupCmds
-    /\ snapshots = r.snapshots
-    /\ deltas = r.deltas
-    /\ ooRefused = r.ooRefused
-    /\ verRefused = r.verRefused
-    /\ failedCmds = r.failedCmds
-    /\ ooAcks = r.ooAcks
-    /\ phantomAcks = r.phantomAcks
+Matches == LET r == Trace[cursor] IN
+    r.observed =>
+        /\ srvSeq = r.srvSeq
+        /\ srvFloor = (IF r.srvFloor = 0 THEN 1 ELSE r.srvFloor)
+        /\ srvStore["k0"] = r.srvStore.k0
+        /\ srvStore["k1"] = r.srvStore.k1
+        /\ srvStore["k2"] = r.srvStore.k2
+        /\ srvStore["k3"] = r.srvStore.k3
+        /\ srvStore["cmd"] = r.srvStore.cmd
+        /\ winApplied = r.winApplied
+        /\ winReplica["k0"] = r.winReplica.k0
+        /\ winReplica["k1"] = r.winReplica.k1
+        /\ winReplica["k2"] = r.winReplica.k2
+        /\ winReplica["k3"] = r.winReplica.k3
+        /\ winReplica["cmd"] = r.winReplica.cmd
+        /\ winNextCmd = r.winNextCmd
+        /\ Cardinality(winPendingCmds) = r.pending
+        /\ Watermark = r.wm
+        /\ srvLastCmd = r.srvLastCmd
+        /\ clientEpoch = r.clientEpoch
+        /\ (\A c \in 1..Len(r.cmdExecs) : cmdExecCount[<<clientEpoch, c>>] = r.cmdExecs[c])
+        /\ ooRefused = r.ooRefused
+        /\ verRefused = r.verRefused
+        /\ failedCmds = r.failedCmds
+        /\ ooAcks = 0
+        /\ phantomAcks = 0
 =============================================================================
