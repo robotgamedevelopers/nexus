@@ -190,7 +190,7 @@ inline bool is_secret_env_name(std::string_view name) noexcept {
 
 inline bool is_already_redacted_value(std::string_view val) noexcept {
     if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') ||
-                            (val.front() == ''' && val.back() == '''))) {
+                            (val.front() == '\\'' && val.back() == '\\''))) {
         val = val.substr(1, val.size() - 2);
     } else if (val.size() >= 4 && val.substr(0, 2) == "\"" && val.substr(val.size() - 2) == "\"") {
         val = val.substr(2, val.size() - 4);
@@ -209,23 +209,21 @@ inline bool is_already_redacted_value(std::string_view val) noexcept {
 inline bool at_env_assignment_boundary(std::string_view s, std::size_t pos) noexcept {
     if (pos == 0) return true;
     const char prev = s[pos - 1];
-    if (prev == '
-' || prev == '' || prev == '"') return true;
-    if (pos >= 2 && s[pos - 2] == '\' && (prev == 'n' || prev == 'r')) return true;
-    if (prev != ' ' && prev != '	') return false;
+    if (prev == '\n' || prev == '\n' || prev == '"') return true;
+    if (pos >= 2 && s[pos - 2] == '\\' && (prev == 'n' || prev == 'r')) return true;
+    if (prev != ' ' && prev != '\t') return false;
     const std::size_t limit = (pos > 64) ? (pos - 64) : 0;
     std::size_t line_start = pos;
     while (line_start > limit) {
         const char ch = s[line_start - 1];
-        if (ch == '
-' || ch == '' || ch == '"') break;
-        if (line_start >= 2 && s[line_start - 2] == '\' && (ch == 'n' || ch == 'r')) break;
+        if (ch == '\n' || ch == '\n' || ch == '"') break;
+        if (line_start >= 2 && s[line_start - 2] == '\\' && (ch == 'n' || ch == 'r')) break;
         --line_start;
     }
     std::string_view prefix = s.substr(line_start, pos - line_start);
-    while (!prefix.empty() && (prefix.front() == ' ' || prefix.front() == '	')) prefix.remove_prefix(1);
+    while (!prefix.empty() && (prefix.front() == ' ' || prefix.front() == '\t')) prefix.remove_prefix(1);
     if (prefix.empty()) return true;
-    while (!prefix.empty() && (prefix.back() == ' ' || prefix.back() == '	')) prefix.remove_suffix(1);
+    while (!prefix.empty() && (prefix.back() == ' ' || prefix.back() == '\t')) prefix.remove_suffix(1);
     return prefix == "export" || prefix == "declare -x" || prefix == "declare -rx" ||
            prefix == "declare -xr" || prefix == "typeset -x";
 }
@@ -356,13 +354,11 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
             const std::size_t val_start = eq + 1;
             if (val_start < s.size()) {
                 std::size_t val_end = val_start;
-                if (s[val_start] == '"' || s[val_start] == ''') {
+                if (s[val_start] == '"' || s[val_start] == '\\'') {
                     const char q = s[val_start];
                     std::size_t p = val_start + 1;
-                    while (p < s.size() && s[p] != '
-' && s[p] != '') {
-                        if (q == '"' && s[p] == '\' && p + 1 < s.size() && s[p + 1] != '
-' && s[p + 1] != '') {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
+                        if (q == '"' && s[p] == '\\' && p + 1 < s.size() && s[p + 1] != '\n' && s[p + 1] != '\n') {
                             p += 2;
                             continue;
                         }
@@ -373,11 +369,10 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                         ++p;
                     }
                     val_end = p;
-                } else if (val_start + 1 < s.size() && s[val_start] == '\' && s[val_start + 1] == '"') {
+                } else if (val_start + 1 < s.size() && s[val_start] == '\\' && s[val_start + 1] == '"') {
                     std::size_t p = val_start + 2;
-                    while (p < s.size() && s[p] != '
-' && s[p] != '') {
-                        if (s[p] == '\' && p + 1 < s.size()) {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
+                        if (s[p] == '\\' && p + 1 < s.size()) {
                             if (s[p + 1] == '"') {
                                 p += 2;
                                 break;
@@ -392,9 +387,8 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                     val_end = p;
                 } else {
                     std::size_t p = val_start;
-                    while (p < s.size() && s[p] != '
-' && s[p] != '' && s[p] != '"') {
-                        if (s[p] == '\' && p + 1 < s.size() && (s[p + 1] == 'n' || s[p + 1] == 'r')) break;
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\n' && s[p] != '"') {
+                        if (s[p] == '\\' && p + 1 < s.size() && (s[p + 1] == 'n' || s[p + 1] == 'r')) break;
                         ++p;
                     }
                     val_end = p;
@@ -417,16 +411,15 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
         }
         if (k_end < s.size() && s[k_end] == '"' && is_secret_env_name(s.substr(pos + 1, k_end - (pos + 1)))) {
             std::size_t p = k_end + 1;
-            while (p < s.size() && (s[p] == ' ' || s[p] == '	')) ++p;
+            while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
             if (p < s.size() && s[p] == ':') {
                 ++p;
-                while (p < s.size() && (s[p] == ' ' || s[p] == '	')) ++p;
+                while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
                 if (p < s.size() && s[p] == '"') {
                     const std::size_t val_open = p;
                     ++p;
-                    while (p < s.size() && s[p] != '
-' && s[p] != '') {
-                        if (s[p] == '\' && p + 1 < s.size()) {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
+                        if (s[p] == '\\' && p + 1 < s.size()) {
                             p += 2;
                             continue;
                         }
@@ -437,7 +430,7 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                         const std::string_view raw_val = s.substr(val_open + 1, p - (val_open + 1));
                         if (!raw_val.empty() && !is_already_redacted_value(raw_val)) {
                             repl.assign(s.data() + pos, (val_open + 1) - pos);
-                            repl.append("[REDACTED:ENV_SECRET]"");
+                            repl.append("[REDACTED:ENV_SECRET]\"");
                             return (p + 1) - pos;
                         }
                     }
@@ -523,9 +516,8 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
     std::size_t line_start = tail.size();
     while (line_start > min_start) {
         const char ch = tail[line_start - 1];
-        if (ch == '
-' || ch == '') break;
-        if (line_start >= 2 && tail[line_start - 2] == '\' && (ch == 'n' || ch == 'r')) break;
+        if (ch == '\n' || ch == '\n') break;
+        if (line_start >= 2 && tail[line_start - 2] == '\\' && (ch == 'n' || ch == 'r')) break;
         --line_start;
     }
     const std::string_view line = tail.substr(line_start);
@@ -565,17 +557,17 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
             }
             if (line[k_end] == '"' && is_secret_env_name(line.substr(q + 1, k_end - (q + 1)))) {
                 std::size_t p = k_end + 1;
-                while (p < line.size() && (line[p] == ' ' || line[p] == '	')) ++p;
+                while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
                 if (p == line.size()) return tail.size() - (line_start + q);
                 if (line[p] == ':') {
                     ++p;
-                    while (p < line.size() && (line[p] == ' ' || line[p] == '	')) ++p;
+                    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
                     if (p == line.size()) return tail.size() - (line_start + q);
                     if (line[p] == '"') {
                         ++p;
                         bool closed = false;
                         while (p < line.size()) {
-                            if (line[p] == '\' && p + 1 < line.size()) {
+                            if (line[p] == '\\' && p + 1 < line.size()) {
                                 p += 2;
                                 continue;
                             }

@@ -1234,40 +1234,23 @@ void test_no_env_print_and_key_shapes() {
 
     // 2. Plain env / printenv / export / declare -x dump: secret vars redacted, non-secret vars preserved
     const std::string env_dump =
-        "PATH=/usr/local/bin:/usr/bin:/bin
-"
-        "HOME=/tmp/example-home
-"
-        "USER=exampleuser
-"
-        "SSH_AUTH_SOCK=/tmp/ssh-agent.sock
-"
-        "SSH_PUBLIC_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKeyMaterial
-"
-        "TOKEN_COUNT=42
-"
-        "API_KEY_PATH=/etc/example/key.path
-"
-        "PASSWORD_FILE=/etc/example/pw.file
-"
-        "HAS_KEY=1
-"
-        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYFICTIONALKEY
-"
-        "NOVA_BUS_PASSWORD=raw_bus_password_12345
-"
-        "export ANTHROPIC_API_KEY="quoted raw secret with spaces 7788"
-"
-        "declare -x MOX_MAIL_PASSWD='single_quoted_secret_4455'
-"
-        "GH_GATE_TOKEN=raw_gate_token_6677
-"
-        "GITHUB_PAT=raw_pat_value_8899
-"
-        "SSH_PRIVATE_KEY=base64_private_key_material_1122
-"
-        "CLIENT_SECRET=exact_registered_pw_9988
-";
+        "PATH=/usr/local/bin:/usr/bin:/bin\n"
+        "HOME=/tmp/example-home\n"
+        "USER=exampleuser\n"
+        "SSH_AUTH_SOCK=/tmp/ssh-agent.sock\n"
+        "SSH_PUBLIC_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKeyMaterial\n"
+        "TOKEN_COUNT=42\n"
+        "API_KEY_PATH=/etc/example/key.path\n"
+        "PASSWORD_FILE=/etc/example/pw.file\n"
+        "HAS_KEY=1\n"
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYFICTIONALKEY\n"
+        "NOVA_BUS_PASSWORD=raw_bus_password_12345\n"
+        "export ANTHROPIC_API_KEY=\"quoted raw secret with spaces 7788\"\n"
+        "declare -x MOX_MAIL_PASSWD='single_quoted_secret_4455'\n"
+        "GH_GATE_TOKEN=raw_gate_token_6677\n"
+        "GITHUB_PAT=raw_pat_value_8899\n"
+        "SSH_PRIVATE_KEY=base64_private_key_material_1122\n"
+        "CLIENT_SECRET=exact_registered_pw_9988\n";
     const std::string scrubbed_env = red.scrub(env_dump);
     CHECK(contains(scrubbed_env, "PATH=/usr/local/bin:/usr/bin:/bin"));
     CHECK(contains(scrubbed_env, "HOME=/tmp/example-home"));
@@ -1297,26 +1280,23 @@ void test_no_env_print_and_key_shapes() {
 
     // 3. JSON-escaped stdout and JSON object env dumps preserve valid JSON framing
     const std::string json_stdout =
-        "{"stdout":"PATH=/usr/bin\nNOVA_BUS_PASSWORD=json_stdout_secret_3344\nHOME=/tmp","exit":0}";
+        "{\"stdout\":\"PATH=/usr/bin\\nNOVA_BUS_PASSWORD=json_stdout_secret_3344\\nHOME=/tmp\",\"exit\":0}";
     const std::string scrubbed_json_stdout = red.scrub(json_stdout);
     CHECK(!contains(scrubbed_json_stdout, "json_stdout_secret_3344"));
     CHECK(scrubbed_json_stdout ==
-          "{"stdout":"PATH=/usr/bin\nNOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]\nHOME=/tmp","exit":0}");
+          "{\"stdout\":\"PATH=/usr/bin\\nNOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]\\nHOME=/tmp\",\"exit\":0}");
 
     const std::string json_env_obj =
-        "{"PATH": "/usr/bin", "AWS_SECRET_ACCESS_KEY": "json_obj_secret_5566", "TOKEN_COUNT": "42"}";
+        "{\"PATH\": \"/usr/bin\", \"AWS_SECRET_ACCESS_KEY\": \"json_obj_secret_5566\", \"TOKEN_COUNT\": \"42\"}";
     const std::string scrubbed_json_obj = red.scrub(json_env_obj);
     CHECK(!contains(scrubbed_json_obj, "json_obj_secret_5566"));
     CHECK(scrubbed_json_obj ==
-          "{"PATH": "/usr/bin", "AWS_SECRET_ACCESS_KEY": "[REDACTED:ENV_SECRET]", "TOKEN_COUNT": "42"}");
+          "{\"PATH\": \"/usr/bin\", \"AWS_SECRET_ACCESS_KEY\": \"[REDACTED:ENV_SECRET]\", \"TOKEN_COUNT\": \"42\"}");
 
     // 4. Streaming holdback across odd chunk boundaries (quoted spaces + JSON object env dump)
     const std::string stream_input =
-        "PATH=/bin
-export NOVA_BUS_PASSWORD="split secret with spaces 9900"
-"
-        "{"CLIENT_SECRET": "split_json_env_secret_1122", "USER": "alice"}
-";
+        "PATH=/bin\nexport NOVA_BUS_PASSWORD=\"split secret with spaces 9900\"\n"
+        "{\"CLIENT_SECRET\": \"split_json_env_secret_1122\", \"USER\": \"alice\"}\n";
     for (std::size_t step : {std::size_t{1}, std::size_t{3}, std::size_t{7}, std::size_t{13}}) {
         StreamRedactor sr(red);
         std::string streamed;
@@ -1328,8 +1308,8 @@ export NOVA_BUS_PASSWORD="split secret with spaces 9900"
         CHECK(!contains(streamed, "split_json_env_secret_1122"));
         CHECK(contains(streamed, "PATH=/bin"));
         CHECK(contains(streamed, "export NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]"));
-        CHECK(contains(streamed, ""CLIENT_SECRET": "[REDACTED:ENV_SECRET]""));
-        CHECK(contains(streamed, ""USER": "alice""));
+        CHECK(contains(streamed, "\"CLIENT_SECRET\": \"[REDACTED:ENV_SECRET]\""));
+        CHECK(contains(streamed, "\"USER\": \"alice\""));
     }
 }
 
