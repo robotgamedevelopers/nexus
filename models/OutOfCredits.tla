@@ -373,7 +373,10 @@ Stop ==
 \* (docs/continuity.md, "Restarting an AI's driver"): the new driver is sent nothing the person did not ask for before
 \* the reset (the server's "Please continue" among it), and what was kept stays kept. "restartsends": the restart that
 \* lifted the credits' hold with the other holds, so the new driver was sent the server's prompt to go on at once (the
-\* code of 2026-12-11, found by review).
+\* code of 2026-12-11, found by review). Unbound: credits_walk takes no restart step (its draws are one random choice
+\* per step for every seed, so a new step would move every seed's trace); the code is held to it by
+\* supervisor_unit_person_restart's out-of-credits cases, and by Supervisor.tla's trace walk with --restarts, which has
+\* no credits.
 RestartAIWith(mode) ==
     /\ open' = (mode = "restartsends" /\ (held \/ waits))
     /\ sent' = IF mode = "restartsends" /\ (held \/ waits) THEN sent + 1 ELSE sent

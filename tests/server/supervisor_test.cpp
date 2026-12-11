@@ -859,6 +859,60 @@ void testPersonRestart() {
         CHECK(!s.state().working);
     }
     {
+        // Review of 194646b1: the server stops mid-restart with child agents about. Idle with children (the restart
+        // ending the driver at once), and mid-turn once the stopped turn ended (retire cleared restartEnd_) while they
+        // live: either way the next server sends no "Please continue" for it.
+        Supervisor s = working();
+        s.message(ChildAgents{1}, kStart + 2);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(s.state().working);           // the child agent keeps the mark
+        s.restart(kStart + 4);
+        CHECK(s.relaunchOwed() && !s.restartEnds());
+        s.shutdown(kStart + 5);
+        CHECK(!s.state().working);
+        Supervisor u = working();
+        u.restart(kStart + 2);
+        u.message(ChildAgents{1}, kStart + 3);
+        u.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(!u.restartEnds() && u.relaunchOwed() && u.phase() == Phase::Ending);
+        u.shutdown(kStart + 5);
+        CHECK(!u.state().working);
+    }
+    {
+        // Review of 194646b1: the driver exits while the restart stops its turn. Ended for the restart: no crash shown,
+        // no failure notice, no recovery owed (recoveries on here), and a new driver started.
+        Config c = config();
+        c.maxRecoveries = 2;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Text{1, "half"}, kStart + 1);
+        s.restart(kStart + 2);
+        o = s.exited("exited with status 1", kStart + 3);
+        bool cut = false, notice = false;
+        for (const Effect& e : o.effects) {
+            cut = cut || (e.what == What::Cut && e.text.find("ended by the restart") != std::string::npos);
+            notice = notice || e.what == What::Notice;
+        }
+        CHECK(cut && !notice && !s.crashed() && !s.owed() && s.state().openTurn == 0);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.lastEnd().why == "ended by the person's restart");
+    }
+    {
+        // Review of 194646b1: `nexus-server restart-ai` (not the person's) never lifts a hold for a sign-in: nothing but
+        // the person brings a sign-in card (re-8ef092a8). The start is said to have failed; the person's own /restart
+        // lifts it and starts the driver.
+        Supervisor s = working();
+        s.message(Credential{Billing::None, ""}, kStart + 2);
+        s.exited("exited with status 0", kStart + 3);
+        CHECK(s.signInHeld());
+        Output o = s.restart(kStart + 4, false);
+        CHECK(s.signInHeld() && s.held() && kinds(o).empty() && !s.relaunchOwed());
+        CHECK(s.takeRestartFailed().find("no login") != std::string::npos);
+        o = s.restart(kStart + 5, true);
+        CHECK(!s.signInHeld() && kinds(o) == std::vector<Kind>{Kind::Start});
+    }
+    {
         // Stopped, with another AI's message waiting and a prompt the person queued before the stop held: the restart's
         // new driver is sent none of them, and the queue stays; only the person's next prompt opens a turn.
         bool stopped = false;

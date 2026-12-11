@@ -1028,23 +1028,31 @@ std::string Supervisor::restartCannotStart() const {
 }
 
 // models/Supervisor.tla PersonRestart (Relaunched, EndsWhatRuns).
-Output Supervisor::restart(Millis now) {
+Output Supervisor::restart(Millis now, bool person) {
     lastNow_ = now;
     if (restartCannotStart().empty()) {
         relaunch_ = true;
+        // Only the person's own restart lifts a hold for a sign-in: "nothing but the person brings a sign-in card"
+        // (rough edge re-8ef092a8; Supervisor.tla RelaunchedBy, AdminNeverPastSignIn). Another's keeps it, and the start
+        // it owes is dropped as a failed start (advance) unless the hold is gone by then.
+        const bool keepSignIn = !person && signInHeld_;
         // Out of credits with a reset ahead, the credits' hold stays (OutOfCredits.tla RestartAIWith): the driver starts
         // (startDriver), and nothing goes to the account before the reset (writeNext), the server's "Please continue"
         // among it. Every other hold lifts, as the person's own act lifts it.
+        if (!creditsHold_ && !keepSignIn) held_ = false;
         if (!creditsHold_) {
-            held_ = false;
             turnErrored_ = false;
             limitErrored_ = false;
         }
         failed_ = 0;
         crashed_ = false;
-        signInHeld_ = false;
-        signInAccount_.clear();
-        noCredential_ = false;
+        if (!keepSignIn) {
+            signInHeld_ = false;
+            signInAccount_.clear();
+            noCredential_ = false;
+        }
+    } else {
+        relaunch_ = false;      // no driver can start: a start an earlier restart owed goes too (Supervisor.tla RelaunchedBy)
     }
     switch (phase_) {
         case Phase::Working:
@@ -1928,7 +1936,12 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     // server's word on a driver that ended with nobody ending it.
     lastEnd_ = Ended{how, phase_ != Phase::Ending ? std::string("it ended by itself, with nobody ending it")
                                                   : ending_.empty() ? std::string("ended by nexus") : ending_};
-    if (phase_ != Phase::Ending) {
+    if (phase_ == Phase::Stopping && restartEnd_) {
+        // It exited while the person's restart stopped its turn: ended for the restart, never a crash, no recovery owed,
+        // the person's words written into the turn given back (models/Supervisor.tla RestartExitCut).
+        restartCutTurn("This turn was ended by the restart: its driver " + how + " before the turn's end.");
+        lastEnd_.why = "ended by the person's restart";
+    } else if (phase_ != Phase::Ending) {
         abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}), now);
     }
     limitRefusal_.clear();
@@ -2076,7 +2089,7 @@ Output Supervisor::shutdown(Millis now) {
     ending_ = "nexus-server stopped";
     // A restart under way ended the turn it stopped for the person, so the next server tells the AI nothing of it
     // (models/Supervisor.tla Shutdown: no mark with re), as the restart's own path tells nothing.
-    if (restartEnd_ && state_.working) {
+    if ((restartEnd_ || relaunch_) && state_.working) {
         state_.working = false;
         out_.durable = true;
     }
@@ -2161,21 +2174,27 @@ void Supervisor::flush(bool cut) {
 // turn and never taken in given back to wait for the new driver, the turn cut with the restart named, no crash shown
 // and no recovery owed; the start the restart owes follows the exit.
 void Supervisor::restartCut(Millis now) {
+    restartCutTurn("This turn was ended by the restart: its driver did not stop it within " +
+        secondsText(config_.timing.stop) + ".");
+    ending_ = "ended by the person's restart, its stopped turn not done within the stop's deadline";
+    retiring_ = true;
+    endQuietly(now);
+}
+
+// The turn the person's restart stopped, ended for it (restartCut, exited): the text gathered kept, the person's words
+// written into it and never taken in given back, the turn cut with `why`.
+void Supervisor::restartCutTurn(const std::string& why) {
     limitRefusal_.clear();
     flush();
     giveBack();
     cutWritten();
-    effect(Effect::What::Cut, "This turn was ended by the restart: its driver did not stop it within " +
-        secondsText(config_.timing.stop) + ".", state_.openTurn);
+    effect(Effect::What::Cut, why, state_.openTurn);
     state_.openTurn = 0;
     turnAnswered_ = false;
     openPrompt_.clear();
     clearContinuation();
     out_.durable = true;
-    ending_ = "ended by the person's restart, its stopped turn not done within the stop's deadline";
     restartEnd_ = false;
-    retiring_ = true;
-    endQuietly(now);
 }
 
 void Supervisor::cutOpen() {

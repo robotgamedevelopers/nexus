@@ -1072,6 +1072,18 @@ void restartAI(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == 2 && idle(s) &&
                                     s.drivers->restartStatus("ada") == "UP"; }, 10));
     CHECK(has(s.drivers->restartAI("bea", "nexus-server restart-ai", &restarted), "the start failed") && !restarted);
+    // Review of 194646b1: the answer reads the drivers file as it is now. ada's line removed: the start failed, and why;
+    // restored: it starts again.
+    writeFile(dir + "/drivers", "ai ada fake " + dir + "\n");     // no driver for her harness any more
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return has(s.transcript().back(), "N Restarting ada's driver"); }, 10));
+    CHECK(has(s.transcript().back(), "the start failed"));
+    CHECK(s.serveUntil([&] { return none(s); }, 10));
+    writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada2.script\nai ada fake " + dir + "\n");
+    const auto before = count(dir + "/starts2.log");
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == before + 1 && idle(s); }, 10));
+    CHECK(!has(s.transcript().back(), "failed") && has(s.transcript().back(), "N Restarting ada's driver: it starts now"));
 }
 
 // The session's account changed: its driver is ended once the turn open has ended (never counted as a failed start),

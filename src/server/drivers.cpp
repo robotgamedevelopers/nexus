@@ -2963,18 +2963,18 @@ std::string Drivers::restartAI(sync::SessionId id) {
     // Asked only once the answer is committed in the session (restartCommitted): a restart is never carried out that
     // the session was not told of.
     pendingRestart_ = PendingRestart{id, s->info.aiName, "the person's /restart in session " + std::to_string(id)};
-    return restartAnswer(s->info.aiName);
+    return restartAnswer(s->info.aiName, true);
 }
 
 void Drivers::restartCommitted(sync::SessionId id, bool committed) {
     std::optional<PendingRestart> pending = std::exchange(pendingRestart_, std::nullopt);
     if (!pending || pending->session != id || !committed) return;
-    restartAsk(pending->ai, pending->by);
+    restartAsk(pending->ai, pending->by, true);
 }
 
 std::string Drivers::restartAI(const std::string& name, const std::string& by, bool* restarted) {
-    const std::string answer = restartAnswer(name, restarted);
-    restartAsk(name, by);
+    const std::string answer = restartAnswer(name, false, restarted);
+    restartAsk(name, by, false);
     return answer;
 }
 
@@ -2988,7 +2988,7 @@ std::vector<sync::SessionId> Drivers::liveSessionsOf(const std::string& name) co
     return out;
 }
 
-std::string Drivers::restartAnswer(const std::string& name, bool* restarted) const {
+std::string Drivers::restartAnswer(const std::string& name, bool person, bool* restarted) const {
     if (restarted != nullptr) *restarted = false;
     const std::vector<sync::SessionId> live = liveSessionsOf(name);
     if (live.empty())
@@ -3000,9 +3000,18 @@ std::string Drivers::restartAnswer(const std::string& name, bool* restarted) con
         const auto it = slots_.find(sid);
         alive = alive || (it != slots_.end() && it->second.sup.alive());
         // No supervisor yet (idle since this server started): one is made for it, and it starts as any other would.
-        const std::string why = it != slots_.end() ? it->second.sup.restartCannotStart()
-            : !resolve(sid).problem.empty() ? resolve(sid).problem : !listed(sid) ? std::string("it is not in ais.json")
+        // The files as they are now, never a supervisor's copy of them (review of 194646b1: a line removed or restored
+        // since read as it was): the drivers file's line and the session's instance on this machine or another
+        // (resolve), its AI in ais.json (listed), and the server stopping. The serve that carries the restart out
+        // brings the supervisor to them first (syncSlot).
+        const ResolvedDriver line = resolve(sid);
+        std::string why = !line.problem.empty() ? line.problem
+            : !listed(sid) ? std::string("it is not in ais.json")
+            : it != slots_.end() && it->second.sup.shuttingDown() ? std::string("nexus-server is stopping")
             : std::string();
+        // Not the person's restart: a hold for a sign-in stays, and only the person's sign-in lifts it (re-8ef092a8).
+        if (why.empty() && !person && it != slots_.end() && it->second.sup.signInHeld())
+            why = "its harness needs a sign-in, which only the person gives: ask them to sign in in " + name + "'s tab";
         if (!why.empty()) failed.push_back((live.size() > 1 ? "in session " + std::to_string(sid) + ", " : std::string()) + why);
         if (it != slots_.end()) {
             const Supervisor& sup = it->second.sup;
@@ -3026,7 +3035,7 @@ std::string Drivers::restartAnswer(const std::string& name, bool* restarted) con
 
 // Never refused (the owner, 2026-12-11: "Just. Restart."): each live session's restart is asked of its slot, made now
 // for a session with none (idle since this server started), and taken at the slot's next serve whatever runs then.
-void Drivers::restartAsk(const std::string& name, const std::string& by) {
+void Drivers::restartAsk(const std::string& name, const std::string& by, bool person) {
     const Millis now = options_.clock();
     for (const sync::SessionId sid : liveSessionsOf(name)) {
         auto it = slots_.find(sid);
@@ -3041,6 +3050,7 @@ void Drivers::restartAsk(const std::string& name, const std::string& by) {
         }
         Slot& slot = it->second;
         slot.restartAskedBy = by;
+        slot.restartByPerson = person;
         slot.restartResult = RestartResult{};
         log(sid, by + " asked to restart " + name + "'s driver");
     }
@@ -3222,7 +3232,7 @@ bool Drivers::serve(Millis now, bool* changed) {
         if (!std::exchange(t.restartAskedBy, {}).empty()) {
             append(out, syncSlot(id, t.sup, now));
             t.restartResult = RestartResult{true, t.sup.relaunchStarts(), t.sup.relaunchesUp(), {}};
-            append(out, t.sup.restart(now));
+            append(out, t.sup.restart(now, t.restartByPerson));
         }
         watchRestart(t);
         retireStale(id, t.sup, out, now);

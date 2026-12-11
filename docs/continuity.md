@@ -121,7 +121,10 @@ line, what it did:
   nothing queued, no message and no timer is released until the person's next prompt.
 - **down, or held**: failed starts held back, a failed driver, a turn that ended in an error, a hold for a sign-in or a
   missing login: every hold on starting lifts and the driver starts. A start that then fails (a login still missing,
-  say) fails as any start does, and says so.
+  say) fails as any start does, and says so. Only the person's own `/restart` lifts a hold for a sign-in: nothing but
+  the person brings a sign-in card (rough edge re-8ef092a8). `nexus-server restart-ai`, an admin AI's or a shell's,
+  keeps that hold: what runs still ends, and the line says the start failed because only the person's sign-in mends it
+  (`AdminNeverPastSignIn`, its exemption for the person's restart alone).
 - **out of credits** with a reset ahead: the driver starts, and the credits' hold stays on everything outbound: the new
   driver is sent nothing before the reset, the server's "Please continue" among it (`OutOfCredits.tla`
   `RestartAIWith`, witness `WCreditsRestartSends`). A wake its harness held through the hold is kept for it. The
@@ -136,7 +139,9 @@ A restart is carried out once its answer is in the session, at each session's ne
 accepted always happens; its driver line is read again from the drivers file first. A start it owes that can no longer
 be given once the old driver has gone (the AI taken out of ais.json, its place moved, the driver that ended said it has
 no login) is dropped and said in the session as a failed start, never left waiting. If the server stops mid-restart,
-the next server sends no "Please continue" for the turn the restart stopped. The log says who
+the next server sends no "Please continue" for the turn the restart stopped, nor for child agents the restart was
+ending. A driver that exits while the restart stops its turn is ended for the restart too: no crash shown, no recovery
+owed, the person's words written into the turn given back (`RestartExitNoCrash`, witness `WSupRestartExitCrash`). The log says who
 asked; `who <name>`'s last driver end says `ended by the person's restart`. A swap waits while a restart's stop or
 start is owed (`Drivers::swappable`).
 

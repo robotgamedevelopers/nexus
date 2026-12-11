@@ -799,7 +799,9 @@ public:
     // the credits'), the failure shown clears, and a start is owed (relaunchOwed) that is given once no driver is
     // alive, with nothing to send, even past a model limit's hold; a start that then fails fails as any start does.
     // Where none can, what runs is still ended, and no start is owed.
-    Output restart(Millis now);
+    // `person`: the person asked (/restart in the AI's tab); false for `nexus-server restart-ai` (an admin AI's or a
+    // shell's), which never lifts a hold for a sign-in.
+    Output restart(Millis now, bool person = true);
     // A start is owed by the person's restart (Supervisor.tla rl). In memory only: a server restart owes none, and
     // a swap waits until it is given (Drivers::swappable).
     bool relaunchOwed() const { return relaunch_; }
@@ -862,6 +864,7 @@ private:
     void problem(const std::string& code, const std::string& cause);   // the effect just made tells this failure
     void endQuietly(Millis now);
     void restartCut(Millis now);
+    void restartCutTurn(const std::string& why);
     void close(Millis now);
     void stopOpen(Millis now);
     void take();

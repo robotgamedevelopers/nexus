@@ -476,8 +476,8 @@ private:
     };
     std::optional<PendingRestart> pendingRestart_;
     std::vector<sync::SessionId> liveSessionsOf(const std::string& name) const;
-    std::string restartAnswer(const std::string& name, bool* restarted = nullptr) const;
-    void restartAsk(const std::string& name, const std::string& by);
+    std::string restartAnswer(const std::string& name, bool person, bool* restarted = nullptr) const;
+    void restartAsk(const std::string& name, const std::string& by, bool person);
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
         Supervisor sup;
@@ -487,6 +487,7 @@ private:
         std::string startAskedBy;
         // The person asked to restart this session's driver (restartAI): who, run at the slot's next serve.
         std::string restartAskedBy;
+        bool restartByPerson = true;    // the person's own /restart, not `restart-ai` (Supervisor::restart)
         // The restart taken last: watched until its driver is up or its start failed (watchRestart, restartStatus).
         RestartResult restartResult;
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""

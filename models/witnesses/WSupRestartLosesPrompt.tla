@@ -4,9 +4,9 @@
 \* reject it.
 EXTENDS MCSupervisor
 
-LosesPrompt(x) ==
-    LET y == Relaunched(x) IN
+LosesPrompt(p, x) ==
+    LET y == RelaunchedBy(p, x) IN
     IF y.waiting # <<>> THEN [y EXCEPT !.waiting = Tail(@), !.fate[Head(y.waiting)] = "cut"] ELSE y
 
-BrokenSpec == Init /\ [][Next \/ PersonRestartWith(LosesPrompt)]_vars
+BrokenSpec == Init /\ [][Next \/ \E p \in BOOLEAN : PersonRestartWith(LosesPrompt, p)]_vars
 =============================================================================

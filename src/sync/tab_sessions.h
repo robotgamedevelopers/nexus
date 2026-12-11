@@ -49,7 +49,9 @@ bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, 
 // of "/restart" to that session, for the server to restart the AI's driver (Drivers::restartAI), which answers in it.
 // False, nothing to send, and `why` for the person: for a tab that shows no session yet, and for a server whose
 // `capabilities` (its Hello's; none: this link does not know, and it is sent) do not say "restart-ai"
-// (sync::kCapRestartAI), which would hand "/restart" to the AI as a prompt.
+// (sync::kCapRestartAI), which would hand "/restart" to the AI as a prompt. Sent when the capabilities are unknown (the
+// native window's relay), as /merge is (mergeSessions): the server answers, and an older one behind such a relay would
+// take it as a prompt, a risk /merge has as well.
 bool restartAI(std::string_view ai, SessionId shown, Action* send, std::string* why,
                const std::optional<std::string>& capabilities = std::nullopt);
 

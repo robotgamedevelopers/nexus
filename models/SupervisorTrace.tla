@@ -105,7 +105,7 @@ Step(r) ==
       [] r.op = "hold"     -> L!SetHoldWith(TRUE)
       [] r.op = "retire-stale" -> L!RetireStale
       [] r.op = "admin"    -> L!AdminStart
-      [] r.op = "restart-ai" -> L!PersonRestart
+      [] r.op = "restart-ai" -> L!PersonRestartBy(r.v = "person")
       [] OTHER             -> FALSE
 
 traceVars == <<s, sent, restarts, switches, l>>
@@ -181,6 +181,7 @@ AdminNeverPastSignIn == L!AdminNeverPastSignIn
 AdminStartMends == L!AdminStartMends
 RestartKeepsPrompts == L!RestartKeepsPrompts
 RestartStartsUnlessItCannot == L!RestartStartsUnlessItCannot
+RestartExitNoCrash == L!RestartExitNoCrash
 RestartOwedOnlyByStart == L!RestartOwedOnlyByStart
 
 =============================================================================

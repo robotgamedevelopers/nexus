@@ -448,13 +448,13 @@ tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
 # The person's restart of an AI's driver (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart), never
-# refused: with its fairness (MCSupervisorRestartAI.cfg: 232,421 distinct states; 31 s on eight workers of an idle
-# Studio, 23 min 52 s on the Studio under load in review, most of it the liveness check), among usage and model limits
+# refused: with its fairness (MCSupervisorRestartAI.cfg: 254,873 distinct states, 30 s on eight workers of an idle
+# Studio; before Settles was taken out of it, 31 s idle and stopped at its 3600 s cap under a load of 7 to 11 with no
+# violation, the liveness check most of it: shrunk, the cap kept), among usage and model limits
 # (MCSupervisorRestartAILimits.cfg, safety: 1,880,097 distinct states, 2 min 18 s on eight workers), and the restart's
 # liveness among them (MCSupervisorRestartAILimitsLive.cfg: 1,989,144 distinct states, 2 min 40 s), all nightly; and its
-# reversed witnesses, per
-# commit: a restart that drops what waits (RestartKeepsPrompts), and one whose owed driver no start gives
-# (RestartRelaunches).
+# reversed witnesses, per commit: a restart that drops what waits (RestartKeepsPrompts), one whose owed driver no start
+# gives (RestartRelaunches), and a driver that exits during the restart's stop shown as a crash (RestartExitNoCrash).
 tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY CAP 3600)
 tlc_test(tlc_supervisor_restart_ai_limits MCSupervisor MCSupervisorRestartAILimits.cfg pass WORKERS 8 NIGHTLY CAP 900)
 tlc_test(tlc_supervisor_restart_ai_limits_live MCSupervisor MCSupervisorRestartAILimitsLive.cfg pass WORKERS 8 NIGHTLY
@@ -463,6 +463,8 @@ tlc_test(tlc_supervisor_witness_restart_loses_prompt WSupRestartLosesPrompt WSup
          PROPERTY RestartKeepsPrompts)
 tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSupRestartNeverStarts.cfg liveness
          PROPERTY RestartRelaunches)
+tlc_test(tlc_supervisor_witness_restart_exit_crash WSupRestartExitCrash WSupRestartExitCrash.cfg action
+         PROPERTY RestartExitNoCrash)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.
@@ -713,15 +715,15 @@ endforeach()
 tlc_test(tlc_supervisor_trace_compactions_reports_seed_4 SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
          REPORTS SEED 4 STEPS 1000)
 # With the person's restarts of the AI's driver among the steps (/restart, `nexus-server restart-ai`; Supervisor.tla
-# PersonRestart), in whatever state the walk is in. Seed 1 restarts 7 times with a turn open or stopping; seed 6 3 so,
-# 4 idle and 4 starting, ending or with none; seed 7 5 times where no driver can start (none configured, the place
-# elsewhere); reports seed 3 among child agents and the harness's own work; churn seed 13 among the AI's removals.
-foreach(seed 1 6 7)
+# PersonRestart), in whatever state the walk is in, one in four by `restart-ai` (which keeps a hold for a sign-in). Seed
+# 1 restarts 6 times with a turn open or stopping; seed 6 4 times where no driver can start; seed 12 a mix of each;
+# reports seed 2 among child agents and the harness's own work; churn seed 13 among the AI's removals.
+foreach(seed 1 6 12)
     tlc_test(tlc_supervisor_trace_restarts_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS
              SEED ${seed} STEPS 600)
 endforeach()
-tlc_test(tlc_supervisor_trace_restarts_reports_seed_3 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS REPORTS
-         SEED 3 STEPS 1000)
+tlc_test(tlc_supervisor_trace_restarts_reports_seed_2 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS REPORTS
+         SEED 2 STEPS 1000)
 tlc_test(tlc_supervisor_trace_restarts_ais_seed_13 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS CHURN
          SEED 13 STEPS 600)
 # A restart that loses the continuation must be rejected (seed 12 restarts with one owed).

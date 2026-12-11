@@ -278,7 +278,7 @@ public:
         }
         // With --restarts, the person restarts the AI's driver, whatever runs (Supervisor.tla PersonRestart).
         if (restartsAI_ && r % 8 == 5 && switches_ < kMaxSwitches) {
-            return restartAI();
+            return restartAI(rng);
         }
         // With --reports, the person picks an account sooner than the other switches come while a turn works (a usage
         // limit then hands its work to the one picked) and while a continuation waits for another account.
@@ -376,6 +376,7 @@ public:
     std::size_t restartsDown() const { return restartsDown_; }
     std::size_t restartsBusy() const { return restartsBusy_; }
     std::size_t restartsFailed() const { return restartsFailed_; }
+    std::size_t restartsAdmin() const { return restartsAdmin_; }
 
 private:
     // The session's model and effort, and its account, as the store keeps them: a restart starts from them.
@@ -455,9 +456,12 @@ private:
         return take("signin", "", 0, "", sup_->signedIn(now_));
     }
 
-    // The person restarts the AI's driver (/restart; Drivers::restartAI), never refused.
-    bool restartAI() {
+    // The person restarts the AI's driver (/restart; Drivers::restartAI), never refused; one time in four it is an admin
+    // AI's `nexus-server restart-ai` ("admin"), which keeps a hold for a sign-in.
+    bool restartAI(Rng& rng) {
         ++switches_;
+        const bool person = rng.below(4) != 0;
+        if (!person) ++restartsAdmin_;
         const Phase phase = sup_->phase();
         if (!sup_->restartCannotStart().empty()) {
             ++restartsFailed_;
@@ -468,7 +472,7 @@ private:
         } else {
             ++restartsDown_;
         }
-        return take("restart-ai", "", 0, "", sup_->restart(now_));
+        return take("restart-ai", "", 0, person ? "person" : "admin", sup_->restart(now_, person));
     }
 
     // An AI with fleet admin asks nexus to start the driver again (Drivers::adminStart).
@@ -1036,6 +1040,7 @@ private:
     std::size_t restartsDown_ = 0;      // restarts with a driver starting or ending, or none alive
     std::size_t restartsBusy_ = 0;      // restarts with a turn open or stopping
     std::size_t restartsFailed_ = 0;    // restarts where no driver can start
+    std::size_t restartsAdmin_ = 0;     // restarts asked by `restart-ai`, not the person
     std::size_t continued_ = 0; // sends of a continuation
     std::size_t lost_ = 0;      // restarts that lost a continuation (the continue fault)
     std::uint64_t astop_ = 0;           // the turn of the stop this step wrote with no turn open, 0 for none
@@ -1159,8 +1164,8 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     }
     if (restartsAI) {
         std::printf("supervisor_walk: restarts: %zu with a turn open or stopping, %zu idle, %zu starting, ending or none, "
-                    "%zu where no driver can start\n", w.restartsBusy(), w.restartsIdle(), w.restartsDown(),
-                    w.restartsFailed());
+                    "%zu where no driver can start; %zu by restart-ai\n", w.restartsBusy(), w.restartsIdle(),
+                    w.restartsDown(), w.restartsFailed(), w.restartsAdmin());
         if (w.restartsBusy() == 0) {
             std::fprintf(stderr, "supervisor_walk: the walk with restarts never restarted a driver with a turn open; try "
                                  "another seed\n");
