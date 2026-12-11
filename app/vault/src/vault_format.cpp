@@ -646,7 +646,8 @@ Status inspect_vault_v2_header(const std::vector<std::uint8_t>& blob, std::strin
 
 Status open_vault_v2(const std::vector<std::uint8_t>& blob, std::string_view expected_seat,
                      const PqIdentity& identity, VaultPayload& out,
-                     std::vector<std::string>* recipients_out) {
+                     std::vector<std::string>* recipients_out,
+                     std::uint64_t min_generation) {
     ParsedHeader hdr;
     Status s = parse_vault_v2(blob, hdr);
     if (!s.ok()) return s;
@@ -722,6 +723,23 @@ Status open_vault_v2(const std::vector<std::uint8_t>& blob, std::string_view exp
     }
     if (!parse_payload(pt, out)) {
         return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt decrypted vault payload encoding", hdr.seat);
+    }
+    if (out.generation != hdr.generation) {
+        out = VaultPayload{};
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "vault envelope header generation (" + std::to_string(hdr.generation) +
+                                ") does not match payload generation",
+                            hdr.seat);
+    }
+    if (min_generation > 0 && out.generation < min_generation) {
+        const std::uint64_t got = out.generation;
+        out = VaultPayload{};
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "vault envelope generation rollback detected (got " + std::to_string(got) +
+                                ", expected >= " + std::to_string(min_generation) + ")",
+                            hdr.seat, "generation >= " + std::to_string(min_generation),
+                            "generation " + std::to_string(got),
+                            "restore latest vault envelope or verify disk against rollback attack");
     }
     return Status::success();
 }
