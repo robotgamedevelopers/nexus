@@ -95,13 +95,17 @@
     - name: every requirement for this architecture, checked as the login
       ansible.builtin.command:
         argv: >-
-          {{ ([] if audit_login == ansible_facts['user_id'] else ['sudo', '-n', '-u', audit_login])
-             + ['/usr/bin/env', '-i', 'PATH=' ~ audit_path, 'HOME=' ~ audit_home, 'USER=' ~ audit_login, 'LANG=C.UTF-8', 'bash', '-s'] }}
+          {{ ['/usr/bin/env', '-i', 'PATH=' ~ audit_path, 'HOME=' ~ audit_home, 'USER=' ~ audit_login, 'LANG=C.UTF-8', 'bash', '-s'] }}
         stdin: |
           cd "$HOME" || cd /
           {% for r in audit_here %}
           if timeout 120 bash -c {{ r.check | quote }} >/dev/null 2>&1 </dev/null; then echo "OK {{ loop.index0 }}"; else echo "MISSING {{ loop.index0 }}"; fi
           {% endfor %}
+      # as the runner login through become (sudo -u from the admin login, or from the fleet's login where the machine
+      # has none), so the fleet's login needs no sudo of its own
+      become: "{{ audit_login != ansible_facts['user_id'] }}"
+      become_user: "{{ audit_login }}"
+      vars: { ansible_pipelining: true }   # the module on stdin: no temporary file the runner login must be let read
       register: audit_run
       changed_when: false
       failed_when: false   # a run that could not start (sudo refused) is named by the answer count below
@@ -203,7 +207,8 @@
     # ---- the first steps of a CI job, as the runner login with a runner's own environment ----
     # Once for each login an active github-runner unit runs as, with the environment a job of that runner starts from:
     # its main process's (/proc/<MainPID>/environ, read as that login, the PATH and TMPDIR its jobs inherit) with the
-    # runner's .env from its working directory on top, as the runner gives every job. A unit with no User= (its jobs would run as root) and an
+    # runner's .env from its working directory on top, as the runner gives every job, and in the unit's mount namespace
+    # when it has one of its own (the sandbox's binds and write set). A unit with no User= (its jobs would run as root) and an
     # environment that cannot be read are gaps (job-run); a machine with no active runner unit runs no CI job and
     # prints NOT-APPLICABLE for it. In a throwaway directory under its TMPDIR, removed after, the probe does what the
     # fleet's workflows do first: dtolnay/rust-toolchain's rustup toolchain install (as the write it needs in rustup's
@@ -236,6 +241,12 @@
             if [ -n "$wd" ]; then
               while IFS= read -r l; do case "$l" in [A-Za-z_]*=*) kv+=("$l") ;; esac; done < <("${run[@]}" cat "$wd/.env" 2>/dev/null)
             fi
+            # a sandboxed unit runs its jobs in a mount namespace of its own, where its TMPDIR is a bind of the runner's
+            # job temp and only its write set is writable: the probe joins that namespace and drops to the login, so it
+            # writes where a job writes (outside it, the bind's mount point is root's and refuses the login)
+            if [ "$("${run[@]}" readlink "/proc/$pid/ns/mnt" 2>/dev/null)" != "$(readlink /proc/self/ns/mnt)" ]; then
+              run=(sudo -n nsenter -t "$pid" -m -- setpriv --reuid="$login" --regid="$(id -g "$login")" --init-groups)
+            fi
             # the runner's environment (its tokens too) goes to the probe on stdin, NUL-separated: an argument of
             # sudo, env or bash is readable by every user in ps
             out=$(printf '%s\0' "${kv[@]}" | "${run[@]}" /usr/bin/env -i LANG=C.UTF-8 bash -c {{ audit_job_loader | quote }} audit-job {{ audit_job_probe | quote }} "$home" "$login" 2>&1)
@@ -247,6 +258,8 @@
           done < <(systemctl list-units --type=service --all --plain --no-legend 'github-runner-*' 2>/dev/null | awk '$2 == "loaded" {print $1}')
           [ -n "$any" ] || echo "ENV none"
           true
+      # as root (through the admin login where the machine has one), which drops to each runner login itself
+      become: "{{ ansible_facts['system'] == 'Linux' }}"
       register: audit_job_run
       changed_when: false
       check_mode: false
@@ -328,6 +341,7 @@
     # ---- WSL2 / Windows unattended reliability (WSL machines only; windows-runners fixes any gap) ----
     - name: the Windows side's unattended reliability (keepalive, SYSTEM watchdog, sleep/crash, Tailscale unattended, Windows OpenSSH)
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv:
           - bash
           - -c

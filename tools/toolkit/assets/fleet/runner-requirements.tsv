@@ -47,6 +47,8 @@ libxdp 1.4-1.6	any	runner-packages	pkg-config --modversion libxdp | grep -Eq '^1
 libsodium	any	runner-packages	pkg-config --exists libsodium
 liburing	any	runner-packages	pkg-config --exists liburing
 libcurl	any	runner-packages	pkg-config --exists libcurl
+fontconfig	any	runner-packages	pkg-config --exists fontconfig
+headless vulkan	any	runner-packages	ldconfig -p | grep -Fq libvulkan.so.1 && compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json' >/dev/null
 s390x cross compilers	amd64	runner-packages	command -v s390x-linux-gnu-gcc && command -v s390x-linux-gnu-g++ && test -d /usr/s390x-linux-gnu/lib
 s390x libraries	amd64	runner-packages	export PKG_CONFIG_LIBDIR=/usr/lib/s390x-linux-gnu/pkgconfig:/usr/share/pkgconfig && pkg-config --exists libsodium libbpf libxdp && test -e /usr/lib/s390x-linux-gnu/libsodium.so && test -e /usr/lib/s390x-linux-gnu/libbpf.so && test -e /usr/lib/s390x-linux-gnu/libxdp.so
 s390x libstdc++	amd64	runner-packages	test -e /usr/lib/s390x-linux-gnu/libstdc++.so.6 && test -d /usr/include/s390x-linux-gnu
