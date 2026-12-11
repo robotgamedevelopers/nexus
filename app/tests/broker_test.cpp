@@ -2469,6 +2469,8 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 
 void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
     RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.directory.nova_bin_dir = "/usr/local/bin";
