@@ -5467,6 +5467,9 @@ int main(int argc, char** argv) {
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
+#if !defined(_WIN32)
+        test_posix_spawn_closes_unpreserved_fds();
+#endif
         test_real_os_subprocess_cli();
         test_h3_large_prompt_and_write_failure_rollback();
         test_no_factory_fallback_scrubs_structural_secrets();
@@ -5475,7 +5478,6 @@ int main(int argc, char** argv) {
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
-        test_posix_spawn_closes_unpreserved_fds();
 #endif
     }
 
