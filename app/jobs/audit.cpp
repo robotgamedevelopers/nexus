@@ -114,8 +114,15 @@ Status write_and_sync_append(const std::string& path, const std::string& line, b
         ::CloseHandle(h);
         return Status{Code::invalid, 0, "audit: refusing non-regular or reparse-point file " + path};
     }
+    // FILE_APPEND_DATA | FILE_WRITE_DATA does not auto-seek on Windows (FILE_WRITE_DATA is kept
+    // for SetEndOfFile rollback on failure), so explicitly seek to EOF and capture the original size.
     LARGE_INTEGER pre_size{};
-    const bool have_pre_size = ::GetFileSizeEx(h, &pre_size) != 0;
+    LARGE_INTEGER zero_offset{};
+    if (!::SetFilePointerEx(h, zero_offset, &pre_size, FILE_END)) {
+        const int err = static_cast<int>(::GetLastError());
+        ::CloseHandle(h);
+        return Status{Code::os, err, "audit: seek to EOF failed on " + path};
+    }
     const char* p = line.data();
     std::size_t rem = line.size();
     while (rem > 0) {
@@ -123,7 +130,7 @@ Status write_and_sync_append(const std::string& path, const std::string& line, b
         DWORD written = 0;
         if (!::WriteFile(h, p, chunk, &written, nullptr) || written == 0) {
             const int err = static_cast<int>(::GetLastError());
-            if (have_pre_size && ::SetFilePointerEx(h, pre_size, nullptr, FILE_BEGIN)) {
+            if (::SetFilePointerEx(h, pre_size, nullptr, FILE_BEGIN)) {
                 (void)::SetEndOfFile(h);
             }
             ::CloseHandle(h);
@@ -162,12 +169,12 @@ Status write_and_sync_append(const std::string& path, const std::string& line, b
         if (n < 0) {
             if (errno == EINTR) continue;
             const int err = errno;
-            (void)::ftruncate(fd, pre_size);
+            const int trunc_rc = ::ftruncate(fd, pre_size); (void)trunc_rc;
             ::close(fd);
             return Status{Code::os, err, "audit: write failed on " + path};
         }
         if (n == 0) {
-            (void)::ftruncate(fd, pre_size);
+            const int trunc_rc = ::ftruncate(fd, pre_size); (void)trunc_rc;
             ::close(fd);
             return Status{Code::os, EIO, "audit: short write on " + path};
         }
