@@ -94,14 +94,19 @@ are never the admin's):
   login or root. The client is nova-fleet openssh's (`/usr/local/bin/ssh`, `scp`) where the machine has it, else the
   system's. `tests/driver/ai_ssh_cases.json` is the call, held by both sides (`test_git_grant.py` `AIsOwn`,
   `ai_ssh_test.go`).
-- `nexus_github` starts no workflow and writes nothing a workflow runs from: `workflow run`, `enable` and `disable`,
+- `nexus_github` starts no workflow itself and writes nothing under `.github/`: `workflow run`, `enable` and `disable`,
   `run rerun`, `issue transfer` and `label clone`, the API's workflow dispatches and run and job reruns, any write
   under `.github/`, any git data written through the API (its pushes go through its own git grant), and every GraphQL
   mutation are the admin's alone. Every other write names its repository (`--repo OWNER/NAME`, or the API path) and
   needs that repository's grant, the line `<ai> github.repo.<owner>.<name>` in the server's `tool-grants` (read as
   `tools/capabilities` reads it: the login's own file, 0600, one link); reads are as before. Until each AI has a GitHub
-  identity of its own (`ai-github-own-login` in `docs/roadmap.sexp`) this is the guard; the self-hosted runners that
-  run as the person stay a way to root for anything that does reach a workflow.
+  identity of its own (`ai-github-own-login` in `docs/roadmap.sexp`) this is the guard. It is not a wall around CI:
+  any change an AI can land in a repository, a push through its git grant, a pull request or a write its
+  `github.repo` grant allows, runs as whatever login runs that repository's CI, through the build, the tests and the
+  scripts the workflows call, not only the workflow files. A repository whose CI runs on self-hosted runners that run
+  as the person (today the Macs' runners run as the person's login, with passwordless sudo; moving them to logins
+  without sudo is in progress) is, for an AI that can push to it or holds its grant, the same as running as the
+  person: root. Grant `github.repo` and git routes on such a repository only to an AI you would give that.
 
 The admin's calls are as they were. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the
 person's login for its git; moving every AI to a GitHub login of its own is on the roadmap (`ai-github-own-login`).

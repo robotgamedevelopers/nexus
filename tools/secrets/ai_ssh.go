@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // ai-ssh: a walled AI's nexus_ssh (drivers/rpc/nexus_rpc/broker_tools.py) runs as the AI's own login on the fleet
@@ -52,7 +53,8 @@ func aiSSHSecret(ai string) string { return "ID_" + strings.ToUpper(ai) }
 // aiSSHArgvRefusal says why argv is not an AI's own client call, or "".
 func aiSSHArgvRefusal(ai string, argv []string) string {
 	if !aiSSHName.MatchString(ai) {
-		return "the AI's name is not a login name (a to z and digits, starting with a letter)"
+		return fmt.Sprintf("the AI's name %q is no fleet login name: the login and its key ID_<NAME> are made only "+
+			"for names of lowercase letters and digits, starting with a letter, at most 32 (no capitals, no '-')", ai)
 	}
 	if len(argv) < 4 || !slices.Contains(aiSSHClients, argv[0]) {
 		return "the client is not one of " + strings.Join(aiSSHClients, ", ")
@@ -83,6 +85,29 @@ func aiSSHArgvRefusal(ai string, argv []string) string {
 			return "the client call lacks -o" + key + "=" + want
 		}
 	}
+	operands := argv[end+1:]
+	remote := func(o string) bool {
+		colon := strings.Index(o, ":")
+		return colon > 0 && !strings.Contains(o[:colon], "/")
+	}
+	if filepath.Base(argv[0]) == "ssh" {
+		if len(operands) < 2 || strings.ContainsAny(operands[0], "@:/") || strings.HasPrefix(operands[0], "-") {
+			return "the ssh call names one machine by its address (no user@, no URI), then its command"
+		}
+	} else {
+		n := 0
+		for _, o := range operands {
+			if remote(o) {
+				n++
+				if strings.ContainsAny(o[:strings.Index(o, ":")], "@[") {
+					return "the scp call names the machine by its address alone (no user@)"
+				}
+			}
+		}
+		if len(operands) != 2 || n != 1 {
+			return "the scp call copies one file between this machine and exactly one host:path"
+		}
+	}
 	return ""
 }
 
@@ -99,12 +124,65 @@ func aiSSHKey(value string) ([]byte, error) {
 	return raw, nil
 }
 
-// aiSSHHost is how ai-ssh reaches the machine: the store's value for a name, a directory for the key, and the client.
+// aiSSHHost is how ai-ssh reaches the machine: the store's value for a name, a directory for the key, the client, and
+// the clock (now, and after, which runs f once d has passed and returns what stops it).
 type aiSSHHost struct {
 	value  func(name string) (string, error)
 	keyDir string
 	run    func(argv, env []string) (int, error)
 	env    []string
+	now    func() time.Time
+	after  func(d time.Duration, f func()) (stop func())
+}
+
+// aiSSHKeyLife is how long a call's key file stays: past the client's login (its ConnectTimeout is 15 s); aiSSHStale
+// how old a key directory a killed helper left must be before a later call removes it.
+const (
+	aiSSHKeyLife = 2 * time.Minute
+	aiSSHStale   = 10 * time.Minute
+)
+
+var aiSSHLeft = regexp.MustCompile(`^[a-z][a-z0-9]{0,31}-[0-9]+$`)
+
+// aiSSHKeyDir makes the key directory if it is not there and refuses one that is not this login's own: a directory, no
+// link, owned by this login, 0700; its parent owned by this login and writable by no one else.
+func aiSSHKeyDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("could not make %s: %v", dir, err)
+	}
+	for _, c := range []struct {
+		path string
+		deny os.FileMode
+	}{{dir, 0o077}, {filepath.Dir(dir), 0o022}} {
+		info, err := os.Lstat(c.path)
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ok || st.Uid != uint32(os.Geteuid()) ||
+			info.Mode().Perm()&c.deny != 0 {
+			return fmt.Errorf("%s is not a directory of this login's that no one else can reach (want owner %d, "+
+				"no %o bits); fix it: chmod %o %s", c.path, os.Geteuid(), c.deny, 0o777&^c.deny, c.path)
+		}
+	}
+	return nil
+}
+
+// aiSSHSweep removes the key directories killed helpers left in dir, those older than aiSSHStale.
+func aiSSHSweep(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !aiSSHLeft.MatchString(e.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info, err := os.Lstat(path); err == nil && info.IsDir() && now.Sub(info.ModTime()) > aiSSHStale {
+			_ = os.RemoveAll(path)
+		}
+	}
 }
 
 func aiSSH(h aiSSHHost, args []string, stderr io.Writer) int {
@@ -130,9 +208,10 @@ func aiSSH(h aiSSHHost, args []string, stderr io.Writer) int {
 	if err != nil {
 		return fail("%s in seat %s: %v", name, aiSSHSeat, err)
 	}
-	if err := os.MkdirAll(h.keyDir, 0o700); err != nil {
-		return fail("could not make %s: %v", h.keyDir, err)
+	if err := aiSSHKeyDir(h.keyDir); err != nil {
+		return fail("%v", err)
 	}
+	aiSSHSweep(h.keyDir, h.now())
 	dir, err := os.MkdirTemp(h.keyDir, ai+"-")
 	if err != nil {
 		return fail("could not make a key directory: %v", err)
@@ -143,6 +222,11 @@ func aiSSH(h aiSSHHost, args []string, stderr io.Writer) int {
 		return fail("could not write the key: %v", err)
 	}
 	clear(key)
+	// The client reads its key once, to log in; the file goes after aiSSHKeyLife whatever the call does next (a job's
+	// wait may hold the client for hours). A helper killed outright (the broker ends a call with SIGKILL) leaves its
+	// directory, which the next call's sweep removes.
+	stop := h.after(aiSSHKeyLife, func() { _ = os.RemoveAll(dir) })
+	defer stop()
 	full := append([]string{argv[0], "-oIdentityFile=" + file}, argv[1:]...)
 	code, err := h.run(full, h.env)
 	if err != nil {
@@ -163,6 +247,11 @@ func aiSSHMain(args []string) int {
 	host := aiSSHHost{
 		keyDir: filepath.Join(h.home, ".nexus", "server", "ai-ssh"),
 		env:    env,
+		now:    time.Now,
+		after: func(d time.Duration, f func()) func() {
+			t := time.AfterFunc(d, f)
+			return func() { t.Stop() }
+		},
 		value: func(name string) (string, error) {
 			var diag bytes.Buffer
 			got := ""

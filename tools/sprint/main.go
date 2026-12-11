@@ -174,6 +174,27 @@ func parseContext(args []string) (caller, string, error) {
 	return c, args[1], nil
 }
 
+// roleFlag is every spelling of --role (one dash or two, with or without "=").
+var roleFlag = regexp.MustCompile(`(?i)^-+role(=(.*))?$`)
+
+// coordinatorRole is whether args ask for the coordinator's role (hook --role coordinator, in any spelling).
+func coordinatorRole(args []string) bool {
+	for i, a := range args {
+		m := roleFlag.FindStringSubmatch(a)
+		if m == nil {
+			continue
+		}
+		value := m[2]
+		if m[1] == "" && i+1 < len(args) {
+			value = args[i+1]
+		}
+		if strings.EqualFold(strings.TrimSpace(value), "coordinator") {
+			return true
+		}
+	}
+	return false
+}
+
 // takeOver is every spelling of up's --take-over, which takes the coordinator's seat from the one recorded.
 var takeOver = regexp.MustCompile(`(?i)^-+take-over(=|$)`)
 
@@ -189,6 +210,11 @@ func adminOnly(c caller, verb string, args []string) error {
 		return errors.New("up runs nova-fleet's plays on every bench and starts the sprint's services as the server's " +
 			"login, outside the wall, so only the AI marked admin in ais.json runs it and no capability grants it; ask " +
 			"the admin AI with nexus_bus_send, naming what the sprint lacks (check names it: nexus_sprint {\"action\":\"check\"})")
+	}
+	if coordinatorRole(args) {
+		return errors.New("the coordinator's seat lands cards (land merges with no CI gate of its own) and deals the " +
+			"sprint, so only the AI marked admin in ais.json takes the role; ask the admin AI with nexus_bus_send, " +
+			"naming why you need it, or hook in with another role")
 	}
 	if slices.ContainsFunc(args, takeOver.MatchString) {
 		return errors.New("--take-over takes the coordinator's seat, which only the AI marked admin in ais.json does; ask " +

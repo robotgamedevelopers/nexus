@@ -182,7 +182,8 @@ var providerAdminFields = map[string]bool{"url": true, "models_url": true, "bala
 // registryWriteGrant is the capability a write needs from an AI that is not the admin, or the refusal of a write no
 // capability allows:
 //
-//   - machine add, set and remove, and service add: refused. A machine row is a host the fleet's plays log into as
+//   - machine add, set and remove, friend add, set and remove, and service add: refused. A friend row is what an AI
+//     is started with (its home, wall directories, git alias: policy/ai_identity.py). A machine row is a host the fleet's plays log into as
 //     the fleet login and the runners it registers; a new service row is a new command run as that login.
 //   - service set and remove: registry.service.<op>.<name>, the one row by name (the bare registry.service.<op> grants
 //     no row), and set takes only --enabled true|false, --every, --keepalive, --reason and --dry-run (serviceSetFields).
@@ -192,6 +193,9 @@ func registryWriteGrant(kind, op, name string, flags []string) (string, error) {
 	switch {
 	case kind == "machine":
 		return "", adminOnlyWrite("machine "+op, "writes a host the fleet's plays log into as the fleet login (root) and the runners it registers")
+	case kind == "friend":
+		return "", adminOnlyWrite("friend "+op, "says what an AI is started with (its home, repository, wall's writable and readable "+
+			"directories, git ssh alias and admin mark), which decides what it reaches outside its wall")
 	case kind == "service" && op == "add":
 		return "", adminOnlyWrite("service add", "makes a new command that the fleet login (root) runs outside every wall")
 	case kind == "service":

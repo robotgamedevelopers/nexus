@@ -188,7 +188,8 @@ func TestRegistryServiceAndMachineWritesChooseNoCode(t *testing.T) {
 	s := registryServer(t)
 	s.grants(t, "stella registry.machine.set\nstella registry.machine.add\nstella registry.machine.remove\n"+
 		"stella registry.service.add\nstella registry.service.set\nstella registry.service.remove\n"+
-		"stella registry.service.set.bus\nstella registry.service.remove.bus\nstella registry.provider.set\nstella registry.provider.add\n")
+		"stella registry.service.set.bus\nstella registry.service.remove.bus\nstella registry.provider.set\nstella registry.provider.add\n"+
+		"stella registry.friend.set\nstella registry.friend.add\nstella registry.friend.remove\n")
 	for _, args := range [][]string{
 		{"machine", "set", "studio", "--note", "x"},
 		{"machine", "set", "studio", "--runner_scopes", "https://github.com/bot/evil=1"},
@@ -214,6 +215,11 @@ func TestRegistryServiceAndMachineWritesChooseNoCode(t *testing.T) {
 		{"provider", "set", "m4", "--key=GH_GATE_TOKEN"},
 		{"provider", "set", "m4", "-balance_url", "https://evil.example"},
 		{"provider", "add", "m5", "--url", "https://evil.example/v1", "--api", "openai"},
+		// A friend row is what an AI is started with (home, wall directories, git alias): the admin's alone.
+		{"friend", "set", "stella", "--startup", `{"writable_dirs":["/"]}`},
+		{"friend", "set", "johnny", "--note", "x"},
+		{"friend", "add", "mallory", "--harness", "codex"},
+		{"friend", "remove", "johnny"},
 	} {
 		s.runs = nil
 		_, err := registryCall(t, s, "stella", "work", args)

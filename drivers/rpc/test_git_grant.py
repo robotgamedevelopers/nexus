@@ -1666,6 +1666,7 @@ class AIsOwn(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         machines = [("hetzner2", "hetzner2.t.ts.net")]
         for output, words in ((b"stella@h: Permission denied (publickey).\n", "has no login for stella"),
+                              (b"Host key verification failed.\r\n", "host key is not the one"),
                               (b'Load key "/k": unknown or unsupported key type\nPermission denied (publickey).',
                                "cannot read its type"),
                               (b"nexus-ai-ssh: stella has no key of its own\n", "has no key of its own")):
@@ -1711,6 +1712,8 @@ class AIsOwn(unittest.TestCase):
                               ["api", "-X", "POST", "repos/robotgamedevelopers/inky/git/refs", "-f", "ref=x"],
                               ["api", "graphql", "-f", "query=mutation { mergePullRequest(input: {}) { clientMutationId } }"]],
             "name the repository": [["pr", "create", "--title", "t", "--body", "b"]],
+            "not OWNER/NAME#N": [["pr", "merge", "robotgamedevelopers/nexus#5", "--repo", "robotgamedevelopers/inky"],
+                                 ["issue", "view", "robotgamedevelopers/nexus#5"]],
             "github.repo.robotgamedevelopers.nexus": [
                 ["pr", "create", "--repo", "robotgamedevelopers/nexus", "--title", "t", "--body", "b"],
                 ["pr", "merge", "5", "--repo", "robotgamedevelopers/nexus"],

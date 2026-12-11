@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testAIKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
@@ -45,6 +46,7 @@ func TestAISSHRunsTheClientWithTheAIsOwnKeyOnly(t *testing.T) {
 			return 7, nil
 		},
 	}
+	h.now, h.after = fakeClock(nil)
 	var stderr bytes.Buffer
 	if code := aiSSH(h, append([]string{"stella", "--"}, ownArgv("stella")...), &stderr); code != 7 {
 		t.Fatalf("exit %d, %s", code, stderr.String())
@@ -60,17 +62,26 @@ func TestAISSHRunsTheClientWithTheAIsOwnKeyOnly(t *testing.T) {
 func TestAISSHRefusesAnythingButTheAIsOwnCall(t *testing.T) {
 	h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return testAIKey, nil },
 		run: func([]string, []string) (int, error) { t.Fatal("the client ran"); return 0, nil }}
+	h.now, h.after = fakeClock(nil)
 	bad := map[string][]string{
-		"person's config":   append([]string{"/usr/bin/ssh", "-F", "/Users/x/.ssh/config"}, ownArgv("stella")[3:]...),
-		"another user":      ownArgv("glenn"),
-		"an identity":       ownArgv("stella", "-i/Users/x/.ssh/id_ed25519"),
-		"an identity file":  ownArgv("stella", "-oIdentityFile=/Users/x/.ssh/id"),
-		"agent forwarding":  ownArgv("stella", "-A"),
-		"a proxy command":   ownArgv("stella", "-oProxyCommand=sh -c id"),
-		"a mux socket":      append(ownArgv("stella")[:11], append([]string{"-oControlPath=/tmp/cm", "-oControlMaster=no", "-oStrictHostKeyChecking=yes"}, ownArgv("stella")[14:]...)...),
-		"an agent":          ownArgv("stella", "-oIdentityAgent=/tmp/agent"),
-		"another program":   append([]string{"/bin/sh"}, ownArgv("stella")[1:]...),
-		"no host key check": ownArgv("stella", "-oStrictHostKeyChecking=no"),
+		"person's config":           append([]string{"/usr/bin/ssh", "-F", "/Users/x/.ssh/config"}, ownArgv("stella")[3:]...),
+		"another user":              ownArgv("glenn"),
+		"an identity":               ownArgv("stella", "-i/Users/x/.ssh/id_ed25519"),
+		"an identity file":          ownArgv("stella", "-oIdentityFile=/Users/x/.ssh/id"),
+		"agent forwarding":          ownArgv("stella", "-A"),
+		"a proxy command":           ownArgv("stella", "-oProxyCommand=sh -c id"),
+		"a mux socket":              append(ownArgv("stella")[:11], append([]string{"-oControlPath=/tmp/cm", "-oControlMaster=no", "-oStrictHostKeyChecking=yes"}, ownArgv("stella")[14:]...)...),
+		"an agent":                  ownArgv("stella", "-oIdentityAgent=/tmp/agent"),
+		"another program":           append([]string{"/bin/sh"}, ownArgv("stella")[1:]...),
+		"no host key check":         ownArgv("stella", "-oStrictHostKeyChecking=no"),
+		"a user in the destination": append(ownArgv("stella")[:len(ownArgv("stella"))-2], "glenn@amd-1", "id"),
+		"an ssh URI":                append(ownArgv("stella")[:len(ownArgv("stella"))-2], "ssh://glenn@amd-1", "id"),
+		"scp between two hosts": append(append([]string{"/usr/bin/scp"}, ownArgv("stella")[1:len(ownArgv("stella"))-2]...),
+			"amd-1:/etc/x", "amd-2:/tmp/x"),
+		"scp as another user": append(append([]string{"/usr/bin/scp"}, ownArgv("stella")[1:len(ownArgv("stella"))-2]...),
+			"/tmp/f", "glenn@amd-1:/tmp/x"),
+		"scp with no host": append(append([]string{"/usr/bin/scp"}, ownArgv("stella")[1:len(ownArgv("stella"))-2]...),
+			"/tmp/f", "/tmp/x"),
 	}
 	for what, argv := range bad {
 		ai := "stella"
@@ -90,6 +101,7 @@ func TestAISSHRefusesAnythingButTheAIsOwnCall(t *testing.T) {
 func TestAISSHWithNoKeyNeverFallsBack(t *testing.T) {
 	h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return "", errors.New("no-name") },
 		run: func([]string, []string) (int, error) { t.Fatal("the client ran"); return 0, nil }}
+	h.now, h.after = fakeClock(nil)
 	var stderr bytes.Buffer
 	if code := aiSSH(h, append([]string{"johnny", "--"}, ownArgv("johnny")...), &stderr); code != 125 ||
 		!strings.Contains(stderr.String(), "ID_JOHNNY") || !strings.Contains(stderr.String(), "never falls back") {
@@ -138,9 +150,80 @@ func TestAISSHTakesTheBrokersCalls(t *testing.T) {
 		ran := false
 		h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return testAIKey, nil },
 			run: func([]string, []string) (int, error) { ran = true; return 0, nil }}
+		h.now, h.after = fakeClock(nil)
 		var stderr bytes.Buffer
 		if code := aiSSH(h, one.Argv[2:], &stderr); code != 0 || !ran {
 			t.Errorf("%s: exit %d %q", name, code, stderr.String())
 		}
+	}
+}
+
+// fakeClock is a clock that stands still at a fixed time and runs nothing later; fired collects what after was given.
+func fakeClock(fired *[]time.Duration) (func() time.Time, func(time.Duration, func()) func()) {
+	at := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	return func() time.Time { return at }, func(d time.Duration, f func()) func() {
+		if fired != nil {
+			*fired = append(*fired, d)
+		}
+		return func() {}
+	}
+}
+
+func TestAISSHSweepsWhatAKilledCallLeftAndRefusesALooseDirectory(t *testing.T) {
+	root := t.TempDir()
+	keys := filepath.Join(root, "ai-ssh")
+	if err := aiSSHKeyDir(keys); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	for name, age := range map[string]time.Duration{"stella-111": time.Hour, "johnny-222": time.Minute, "keep": time.Hour} {
+		p := filepath.Join(keys, name)
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aiSSHSweep(keys, now)
+	for name, kept := range map[string]bool{"stella-111": false, "johnny-222": true, "keep": true} {
+		if _, err := os.Stat(filepath.Join(keys, name)); (err == nil) != kept {
+			t.Errorf("%s: kept %v, want %v", name, err == nil, kept)
+		}
+	}
+	if err := os.Chmod(keys, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := aiSSHKeyDir(keys); err == nil || !strings.Contains(err.Error(), "chmod 700") {
+		t.Fatalf("a 0755 key directory was taken: %v", err)
+	}
+	_ = os.Chmod(keys, 0o700)
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := aiSSHKeyDir(keys); err == nil {
+		t.Fatal("a key directory under a world-writable parent was taken")
+	}
+	_ = os.Chmod(root, 0o700)
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(keys, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := aiSSHKeyDir(link); err == nil {
+		t.Fatal("a link was taken as the key directory")
+	}
+}
+
+func TestAISSHKeyGoesAfterItsLife(t *testing.T) {
+	var fired []time.Duration
+	h := aiSSHHost{keyDir: filepath.Join(t.TempDir(), "ai-ssh"), value: func(string) (string, error) { return testAIKey, nil },
+		run: func([]string, []string) (int, error) { return 0, nil }}
+	h.now, h.after = fakeClock(&fired)
+	var stderr bytes.Buffer
+	if code := aiSSH(h, append([]string{"stella", "--"}, ownArgv("stella")...), &stderr); code != 0 {
+		t.Fatalf("exit %d %s", code, stderr.String())
+	}
+	if len(fired) != 1 || fired[0] != aiSSHKeyLife {
+		t.Fatalf("after: %v", fired)
 	}
 }

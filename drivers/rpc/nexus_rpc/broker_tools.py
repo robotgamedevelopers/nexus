@@ -445,7 +445,7 @@ def scan_gh_args(args, cmd, sub):
             raise ValueError(f"Name targets by number, ref or owner/name, not URL {pos!r}.")
         if (cmd, sub) == ("repo", "view") and _repository(pos) is None:
             raise ValueError("gh repo view: name the repository as owner/name.")
-    return repos
+    return repos, positionals
 
 
 def gh_argv(args, gh=None, *, home=None, cwd=None):
@@ -561,7 +561,10 @@ def gh_for_ai(args, ai, server):
     if (cmd, sub) in GH_ADMIN_ONLY:
         raise ValueError(f"gh {cmd} {sub} is the admin's alone: a workflow run, or a change to which run, starts code "
                          "on the self-hosted runners as the person's login.")
-    repos = scan_gh_args(args, cmd, sub)
+    repos, positionals = scan_gh_args(args, cmd, sub)
+    if cmd != "release" and any("/" in p and "#" in p for p in positionals):
+        raise ValueError("Name the target by its number and the repository with --repo OWNER/NAME, not OWNER/NAME#N, "
+                         "which picks a repository of its own.")
     if cmd == "api":
         method, path = api_args(args[1:]).split(" ", 1)
         if path == "graphql":
@@ -947,7 +950,9 @@ def own_argv(argv, ai, host, address, helper, *, client=own_client):
     """ssh_argv's ssh or scp argv as the AI's own call through the vault helper: [helper, ai-ssh, ai, --, client,
     -F /dev/null, -oUser=<ai>, ...]. The destination is the registry's address."""
     if not LOGIN.fullmatch(ai or ""):
-        raise ValueError(f"nexus_ssh runs as your own login on the machine, and {ai!r} is no login name.")
+        raise ValueError(f"nexus_ssh runs as your own login on the machine, and {ai!r} is no fleet login name: the "
+                         "logins and their keys (ID_<NAME>) are made only for names of lowercase letters and digits, "
+                         "starting with a letter, at most 32 (no capitals, no '-'); ask the admin AI to name you so.")
     if not helper:
         raise ValueError("nexus_ssh needs this conversation's vault binding to reach your own key; none is bound.")
     program = posixpath.basename(argv[0])
@@ -986,6 +991,9 @@ def own_failure(output, ai, host):
         return (f"nexus_ssh could not use your own key: this machine's ssh client ({own_client('ssh')}) cannot read "
                 "its type. The operator installs a client that can (nova-fleet openssh's, at /usr/local/bin/ssh). "
                 "nexus_ssh never falls back to the person's keys.")
+    if b"Host key verification failed" in output or b"REMOTE HOST IDENTIFICATION HAS CHANGED" in output:
+        return (f"{host}'s host key is not the one this machine knows (or it knows none for its address): nexus_ssh "
+                "checks it strictly and never takes a new one. The operator records it (nova-fleet ssh-names).")
     if b"Permission denied (publickey" in output:
         return (f"{host} has no login for {ai} that takes your own key: nexus_ssh reaches a machine only as your own "
                 "login (the ai-logins and ai-users-macos plays make one on each fleet machine), never as the person's "

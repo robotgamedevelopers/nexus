@@ -184,6 +184,10 @@ func TestRefusalsBeforeAnyRun(t *testing.T) {
 		`{"action":"up","args":["--services","run"]}`,
 		`{"action":"hook","args":["--role","coordinator","--take-over","--reason","x"]}`,
 		`{"action":"hook","args":["--Take-Over=true"]}`,
+		// the coordinator's seat lands with no CI gate of its own: the admin's alone, in any spelling.
+		`{"action":"hook","args":["--role","coordinator"]}`,
+		`{"action":"hook","args":["--role=Coordinator"]}`,
+		`{"action":"hook","args":["-role","coordinator","--reason","x"]}`,
 	} {
 		f := &fake{}
 		if _, err := callWith(t, f, "stella", body); err == nil || len(f.calls) != 0 {
@@ -621,10 +625,11 @@ func TestOutputIsHeldToTheDriversSpillFile(t *testing.T) {
 
 // up and --take-over are the admin's: its call runs as given.
 func TestTheAdminRunsUpAndTakesTheSeat(t *testing.T) {
-	for _, body := range []string{`{"action":"up"}`, `{"action":"up","args":["--take-over","--reason","x"]}`} {
+	for _, body := range []string{`{"action":"up"}`, `{"action":"up","args":["--take-over","--reason","x"]}`,
+		`{"action":"hook","args":["--role","coordinator"]}`} {
 		f := &fake{}
 		_, err := call(context.Background(), caller{Name: "rowan", Admin: true}, strings.NewReader(body), testLauncher(t), f.run)
-		if err != nil || len(f.calls) != 1 || !slices.Contains(f.calls[0].argv, "up") {
+		if err != nil || len(f.calls) != 1 || !slices.ContainsFunc(f.calls[0].argv, func(a string) bool { return a == "up" || a == "hook" }) {
 			t.Fatalf("%s: err %v, %d runs", body, err, len(f.calls))
 		}
 	}
