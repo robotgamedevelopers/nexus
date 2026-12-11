@@ -610,8 +610,12 @@ int main(int argc, char** argv) {
                 const CallerIdentity& canceller = use_admin ? glenn_admin : glenn;
                 PlayRunResult pres;
                 if (plays->cancel(canceller, run_id, pres).ok()) {
+                    // Reload from play_store after cancel so skipping store_->upsert() on cancel cannot hide behind inspect().
+                    plays = std::make_unique<PlaysRunner>(jobs, git, clock, audit, pcfg, &play_store);
+                    if (!plays->load().ok()) return 1;
                     read_plays_from_runner();
                     if (play_state[pid - 1] != "cancelled") return 1;
+                    if (plays->cancel(canceller, run_id, refused_res).ok()) return 1;
                     ++audit_step_count;
                     emit("play_cancel_by", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, false,
                          true, false, use_admin);

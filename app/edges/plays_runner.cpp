@@ -150,6 +150,19 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
 
 // Strictly ASCII identifier `^[A-Za-z_][A-Za-z0-9_]*$` — rejects Unicode line breaks (U+0085, U+2028, U+2029),
 // YAML mapping separators (`:`), whitespace, quotes, and non-ASCII bytes.
+bool is_valid_extra_var_key(std::string_view key) {
+    if (key.empty()) return false;
+    const unsigned char c0 = static_cast<unsigned char>(key[0]);
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (std::size_t i = 1; i < key.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(key[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Validates RFC 3629 UTF-8 and refuses C1 controls (U+0080..U+009F) and U+FFFE/U+FFFF noncharacters.
 bool validate_extra_var_value(std::string_view val, std::string& out_why) {
     for (std::size_t i = 0; i < val.size();) {
@@ -223,18 +236,6 @@ bool validate_extra_var_value(std::string_view val, std::string& out_why) {
     return true;
 }
 
-bool is_valid_extra_var_key(std::string_view key) {
-    if (key.empty()) return false;
-    const unsigned char c0 = static_cast<unsigned char>(key[0]);
-    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
-    for (std::size_t i = 1; i < key.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(key[i]);
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
-            return false;
-        }
-    }
-    return true;
-}
 
 std::string yaml_double_quote(std::string_view v) {
     std::string out;
@@ -579,6 +580,12 @@ Status PlaysRunner::cancel(const CallerIdentity& caller, const std::string& run_
         return Status{Code::invalid, 0,
                       "plays cancel: caller '" + caller.principal + "' is not authorized to cancel run '" +
                           run_id + "'"};
+    }
+    if (r->state != "running" && r->state != "completed") {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "plays:cancel:" + run_id,
+                      "refused", "play in non-cancellable state: " + r->state);
+        return Status{Code::invalid, 0,
+                      "plays cancel: run '" + run_id + "' is in state '" + r->state + "' and cannot be cancelled"};
     }
     if (r->job_id > 0) {
         JobRecord jr;

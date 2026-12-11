@@ -2378,11 +2378,15 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
         CHECK(admin_cancel.state == "cancelled");
     }
 
-    // Cancel by owner marks state cancelled cleanly.
+    // Cancel by owner marks state cancelled cleanly, and re-cancelling a cancelled run is refused.
     CHECK_OK(runner.cancel(spec.caller, "run-check-1", replay));
     CHECK(replay.state == "cancelled");
+    {
+        PlayRunResult recancel;
+        CHECK_REFUSED(runner.cancel(spec.caller, "run-check-1", recancel), Code::invalid);
+    }
 
-    // Stale "running" run persisted before a crash is reconciled to "interrupted" on load().
+    // Stale "running" run persisted before a crash is reconciled to "interrupted" on load(), and cannot be cancelled.
     {
         MemoryPlayRunStore crash_store;
         PlayRunResult stale;
@@ -2402,6 +2406,27 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
         std::vector<PlayRunResult> persisted;
         CHECK_OK(crash_store.load_all(persisted));
         CHECK(persisted.size() == 1 && persisted[0].state == "interrupted");
+
+        PlayRunResult bad_cancel;
+        CHECK_REFUSED(restarted.cancel(spec.caller, "run-stale-crash", bad_cancel), Code::invalid);
+    }
+
+    // Failed play run cannot be cancelled either.
+    {
+        MemoryPlayRunStore fail_store;
+        PlayRunResult failed_rec;
+        failed_rec.run_id = "run-failed-1";
+        failed_rec.spec_fingerprint = "cafebabe";
+        failed_rec.owner_principal = "emma";
+        failed_rec.owner = AiOwner::glenn;
+        failed_rec.state = "failed";
+        failed_rec.reason = "plays: non-zero exit";
+        CHECK_OK(fail_store.upsert(failed_rec));
+
+        PlaysRunner fail_runner(jobs, git, clock, audit, cfg, &fail_store);
+        CHECK_OK(fail_runner.load());
+        PlayRunResult bad_cancel;
+        CHECK_REFUSED(fail_runner.cancel(spec.caller, "run-failed-1", bad_cancel), Code::invalid);
     }
 
     CHECK_OK(held.shutdown());
