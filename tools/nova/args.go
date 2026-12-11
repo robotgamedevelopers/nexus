@@ -22,7 +22,7 @@ type command struct {
 	// nexus_sandbox's grants, which the process wall must hold (wall.go).
 	Reads, Writes []string
 	// nexus_fleet: the call is one of the read-only shapes every AI may run (readOnlyFleet); anything else needs the
-	// admin mark or the fleet.run capability (main.go, fleetAllowed).
+	// admin mark or the fleet.run capability, which runs a play only in the shape grantedPlayShape allows (main.go).
 	ReadOnly bool
 }
 

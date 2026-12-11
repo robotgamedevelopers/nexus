@@ -131,16 +131,29 @@ func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
 	env := []string{"PATH=" + dir}
 	store := grants(t, "# the operator's grants\nbot fleet.run\n")
 	self := filepath.Join(bin(t, "nexus-secrets"), "nexus-nova")
+	type play struct {
+		raw  string
+		args []string
+	}
+	// What fleet.run runs: a play, --check and --diff, and after -- only the host and tag selectors and -v.
+	granted := []play{
+		{`{"action":"health","args":["--check","--diff","--","-l","hetzner2","-t","disk","--skip-tags=go","-vv"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2", "-t", "disk", "--skip-tags=go", "-vv"}},
+		{`{"action":"health","args":["--","--limit=bench:&linux,!intel"]}`, []string{"health", "--", "--limit=bench:&linux,!intel"}},
+		{`{"action":"join","args":["--check"]}`, []string{"join", "--check"}},
+		{`{"action":"plays"}`, []string{"plays"}},
+	}
+	// What only the admin runs: every argument as given.
+	adminOnly := []play{
+		{`{"action":"health","args":["--check","--diff","--","-l","hetzner2","-e","name=value"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2", "-e", "name=value"}},
+		{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
+		{`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`, []string{"up", "--check", "--tools", "v1", "box=10.0.0.1"}},
+	}
 	for _, ctx := range [][]string{admin, {"--admin", store, "rowan"}, {store, "bot"}} {
-		for _, c := range []struct {
-			raw  string
-			args []string
-		}{
-			{`{"action":"health","args":["--check","--diff","--","-l","hetzner2","-e","name=value"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2", "-e", "name=value"}},
-			{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
-			{`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`, []string{"up", "--check", "--tools", "v1", "box=10.0.0.1"}},
-			{`{"action":"plays"}`, []string{"plays"}},
-		} {
+		cases := granted
+		if ctx[0] == "--admin" {
+			cases = append(slices.Clone(granted), adminOnly...)
+		}
+		for _, c := range cases {
 			var got ran
 			var out strings.Builder
 			code := mcpCall(t.Context(), "fleet", ctx, []byte(c.raw), self, env, fake("PLAY RECAP\n", 0, &got), &out)
@@ -161,6 +174,43 @@ func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
 // nexus_registry does: its address from the server's nova-registry.json (or the control node's default), its password
 // from the server login's store by the packaged nova-secrets exec, the AI as the actor. The 2026-12-01 dogfood:
 // "nova-config rented list: no store: set NOVA_PG_DSN or --pg", from Muse and from Codex alike.
+// fleet.run is no administration of the fleet (only the admin AI administers it): a granted AI never names an inventory
+// script, an ansible variable, a connection, a module path or a file, and never runs up or commit-guard. Each of these
+// would run code it chose, unwalled, as the server's login with its ssh agent and the record's password.
+func TestFleetRunGrantsNoArgumentThatRunsCode(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	store := grants(t, "bot fleet.run\n")
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a fleet call beyond fleet.run")
+		return 0, nil
+	}
+	for _, raw := range []string{
+		`{"action":"health","args":["--inventory","/work/bot/inv.sh"]}`,
+		`{"action":"health","args":["--inventory=/work/bot/inv.sh"]}`,
+		`{"action":"health","args":["--","-e","ansible_ssh_common_args='-o ProxyCommand=sh -c id'"]}`,
+		`{"action":"health","args":["--","--extra-vars","@/work/bot/vars.yml"]}`,
+		`{"action":"health","args":["--","-eansible_become_exe=/work/bot/x"]}`,
+		`{"action":"health","args":["--","-i","/work/bot/inv.sh"]}`,
+		`{"action":"health","args":["--","-M","/work/bot/modules"]}`,
+		`{"action":"health","args":["--","--ssh-common-args=-oProxyCommand=id"]}`,
+		`{"action":"health","args":["--","-u","root","--private-key","/work/bot/k"]}`,
+		`{"action":"health","args":["--","--vault-password-file","/work/bot/v.sh"]}`,
+		`{"action":"health","args":["--","-c","local"]}`,
+		`{"action":"health","args":["--","-l","@/work/bot/hosts"]}`,
+		`{"action":"health","args":["--","-l","{{lookup('pipe','id')}}"]}`,
+		`{"action":"health","args":["--","-l"]}`,
+		`{"action":"health","args":["newbox"]}`,
+		`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`,
+		`{"action":"commit-guard","args":["--rules","/work/bot/r","HEAD"]}`,
+		`{"action":"commit-guard","args":["HEAD"]}`,
+	} {
+		code, out := call(t, "fleet", []string{store, "bot"}, raw, env, never)
+		if code != 2 || !strings.Contains(out, "admin mark") || strings.Count(out, "\n") != 1 {
+			t.Errorf("%s: exit %d %q", raw, code, out)
+		}
+	}
+}
+
 func TestRecordVerbsReachTheRegistry(t *testing.T) {
 	dir := bin(t, "nova-fleet")
 	env := []string{"PATH=" + dir, "HOME=/nonexistent"}
