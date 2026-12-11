@@ -1003,6 +1003,311 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
+
+void security_and_edge_hardening() {
+    phase("security_and_edge_hardening");
+    ManualClock clock(1700300000);
+
+#if !defined(_WIN32)
+    // 1. Job log_file_path must NEVER follow symlinks (neither at submit nor TOCTOU later) and must use mode 0600.
+    {
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        PolicyCaps caps;
+        TagWallEnforcer wall;
+        MemoryJobStore job_store;
+        nexus::core::held::Manager held;
+        CHECK_OK(held.open());
+        nexus::core::held::Epoch ep = 0;
+        CHECK_OK(held.begin_app(ep));
+        JobManager mgr(held, clock, audit, &job_store, &caps, &wall, nullptr);
+
+        const std::string base = fs::absolute("work/sec").string();
+        fs::create_directories(base);
+
+        // Case A: pre-existing symlink at log_file_path
+        const std::string victim_a = base + "/victim_a.txt";
+        { std::ofstream out(victim_a); out << "untouched-a"; }
+        const std::string link_a = base + "/job_link_a.log";
+        CHECK(::symlink(victim_a.c_str(), link_a.c_str()) == 0);
+
+        JobSpec sp_a;
+        sp_a.principal = "worker-ai";
+        sp_a.name = "symlink-log-a";
+        sp_a.argv = {self, "job-noise"};
+        sp_a.wall.profile_id = "ai-sandbox";
+        sp_a.log_file_path = link_a;
+        JobRecord rec_a;
+        const Status st_a = mgr.submit(sp_a, rec_a);
+        if (st_a.ok()) {
+            while (rec_a.state == JobState::running) CHECK_OK(mgr.poll(rec_a.id, rec_a));
+        }
+        std::string victim_a_after;
+        CHECK_OK(nexus::core::platform::read_file(victim_a, 1024, victim_a_after));
+        CHECK(victim_a_after == "untouched-a");
+
+        // Case B: symlink planted after submit (before append_log / poll)
+        const std::string victim_b = base + "/victim_b.txt";
+        { std::ofstream out(victim_b); out << "untouched-b"; }
+        const std::string link_b = base + "/job_link_b.log";
+
+        JobSpec sp_b;
+        sp_b.principal = "worker-ai";
+        sp_b.name = "symlink-log-b";
+        sp_b.argv = {self, "job-echo"};
+        sp_b.wall.profile_id = "ai-sandbox";
+        sp_b.log_file_path = link_b;
+        JobRecord rec_b;
+        CHECK_OK(mgr.submit(sp_b, rec_b));
+        CHECK(::symlink(victim_b.c_str(), link_b.c_str()) == 0);
+        CHECK_OK(mgr.append_log(rec_b.id, "injected-line\n"));
+        CHECK_OK(mgr.cancel(rec_b.id, rec_b));
+        std::string victim_b_after;
+        CHECK_OK(nexus::core::platform::read_file(victim_b, 1024, victim_b_after));
+        CHECK(victim_b_after == "untouched-b");
+
+        // Case C: newly created log_file_path must have 0600 permissions
+        const std::string mode_log = base + "/mode_job.log";
+        JobSpec sp_c;
+        sp_c.principal = "worker-ai";
+        sp_c.name = "mode-log";
+        sp_c.argv = {self, "job-noise"};
+        sp_c.wall.profile_id = "ai-sandbox";
+        sp_c.log_file_path = mode_log;
+        JobRecord rec_c;
+        CHECK_OK(mgr.submit(sp_c, rec_c));
+        while (rec_c.state == JobState::running) CHECK_OK(mgr.poll(rec_c.id, rec_c));
+        struct stat mst{};
+        CHECK(::lstat(mode_log.c_str(), &mst) == 0);
+        CHECK((mst.st_mode & 0777) == 0600);
+
+        CHECK_OK(held.shutdown());
+    }
+#endif
+
+    // 2. JobManager::append_log must honor max_drain_bytes and bound disk/log growth.
+    {
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        PolicyCaps caps;
+        TagWallEnforcer wall;
+        MemoryJobStore job_store;
+        nexus::core::held::Manager held;
+        CHECK_OK(held.open());
+        nexus::core::held::Epoch ep = 0;
+        CHECK_OK(held.begin_app(ep));
+        JobManager mgr(held, clock, audit, &job_store, &caps, &wall, nullptr);
+
+        const std::string bounded_log = fs::absolute("work/sec/bounded_append.log").string();
+        fs::create_directories(fs::path(bounded_log).parent_path());
+        fs::remove(bounded_log);
+
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "bounded-append";
+        sp.argv = {self, "job-echo"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 4096;
+        sp.max_drain_bytes = 256;
+        sp.log_file_path = bounded_log;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+        CHECK_OK(mgr.append_log(rec.id, std::string(1024, 'X')));
+        CHECK_OK(mgr.append_log(rec.id, std::string(1024, 'Y')));
+        CHECK_OK(mgr.cancel(rec.id, rec));
+        CHECK(rec.log_truncated);
+        CHECK(mgr.tail_log(rec.id).find("[nexus: log truncated]") != std::string::npos);
+        std::uint64_t fsz = 0;
+        CHECK_OK(nexus::core::platform::file_size(bounded_log, fsz));
+        CHECK(fsz <= 256 + 64);
+        CHECK_OK(held.shutdown());
+    }
+
+#if !defined(_WIN32)
+    // 3. FileAuditSink must reject symlinks, use 0600 mode, and reject negative/overflow/trailing-junk seq lines.
+    {
+        const std::string base = fs::absolute("work/sec").string();
+        const std::string audit_victim = base + "/audit_victim.txt";
+        { std::ofstream out(audit_victim); out << "audit-untouched"; }
+        const std::string audit_link = base + "/audit_link.tsv";
+        CHECK(::symlink(audit_victim.c_str(), audit_link.c_str()) == 0);
+
+        FileAuditSink link_sink(audit_link);
+        AuditRecord rec{1, 1700300000, AuditKind::job_spawn, "emma", "j1", "ok", ""};
+        CHECK(!link_sink.append(rec).ok());
+        std::string victim_after;
+        CHECK_OK(nexus::core::platform::read_file(audit_victim, 1024, victim_after));
+        CHECK(victim_after == "audit-untouched");
+
+        const std::string mode_audit = base + "/audit_mode.tsv";
+        fs::remove(mode_audit);
+        FileAuditSink mode_sink(mode_audit);
+        CHECK_OK(mode_sink.append(rec));
+        struct stat ast{};
+        CHECK(::lstat(mode_audit.c_str(), &ast) == 0);
+        CHECK((ast.st_mode & 0777) == 0600);
+
+        const std::string corrupt_audit = base + "/audit_corrupt.tsv";
+        {
+            std::ofstream out(corrupt_audit, std::ios::binary);
+            out << "-1\t1700000000\tjob_spawn\temma\tj1\tok\tneg\n";
+            out << "18446744073709551615\t1700000000\tjob_spawn\temma\tj2\tok\tmax\n";
+            out << "7abc\t1700000000\tjob_spawn\temma\tj3\tok\tjunk\n";
+            out << "3\t1700000001\tjob_spawn\temma\tj4\tok\tvalid\n";
+            out << "4\t12xyz\tjob_spawn\temma\tj5\tok\tbadts\n";
+        }
+        FileAuditSink csink(corrupt_audit);
+        CHECK(csink.all().size() == 1);
+        CHECK(csink.all()[0].seq == 3);
+        AuditLog caudit(clock, &csink);
+        CHECK(caudit.count() == 3);
+        CHECK_OK(caudit.record(AuditKind::job_exit, "emma", "j4", "ok"));
+        CHECK(caudit.count() == 4);
+    }
+
+    // 4. Housekeeper: trailing-slash roots, symlinked root into protected home subdir, and extreme mtime overflow safety.
+    {
+        const std::string base = fs::absolute("work/hk_sec").string();
+        const std::string fake_home = base + "/home";
+        const std::string ssh_cache = fake_home + "/.ssh/cache_with_tag";
+        const std::string managed = base + "/managed";
+        const std::string build_dir = managed + "/proj/build_old";
+        fs::create_directories(ssh_cache);
+        fs::create_directories(build_dir);
+        {
+            std::ofstream(ssh_cache + "/CACHEDIR.TAG") << "Signature: 8a477f597d28d172789f06886806bc55\n";
+            std::ofstream(ssh_cache + "/id_test") << "private-key-material";
+            std::ofstream(build_dir + "/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << base << "/src\n";
+        }
+        const struct utimbuf old_times{static_cast<time_t>(clock.now_seconds() - 48 * 3600),
+                                       static_cast<time_t>(clock.now_seconds() - 48 * 3600)};
+        ::utime((ssh_cache + "/CACHEDIR.TAG").c_str(), &old_times);
+        ::utime((ssh_cache + "/id_test").c_str(), &old_times);
+        ::utime(ssh_cache.c_str(), &old_times);
+        ::utime((build_dir + "/CMakeCache.txt").c_str(), &old_times);
+        ::utime(build_dir.c_str(), &old_times);
+
+        const std::string symlink_root = base + "/link_to_ssh";
+        CHECK(::symlink((fake_home + "/.ssh").c_str(), symlink_root.c_str()) == 0);
+
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        // Trailing slash root + symlinked root pointing into protected home/.ssh
+        auto hkfs = make_posix_housekeep_fs({}, {managed + "/", symlink_root});
+        Housekeeper hk(clock, audit, *hkfs);
+
+        HkSettings st;
+        st.home = fake_home;
+        st.roots = {managed + "/", symlink_root};
+        st.cache_max_bytes = 0;  // would delete CACHEDIR.TAG if not protected!
+        std::vector<HkEntryResult> res;
+        CHECK_OK(hk.run(st, "security-test", res));
+
+        // Trailing-slash root must still clean build_old!
+        CHECK(!fs::exists(build_dir));
+        // Symlinked root into fake_home/.ssh must NEVER delete anything inside .ssh!
+        CHECK(fs::exists(ssh_cache + "/id_test"));
+    }
+#endif
+
+    // 5. Housekeeper quiet-time overflow safety + resolved cmake_home alias comparison.
+    {
+        class FakeHkFs final : public HousekeepFs {
+        public:
+            std::vector<std::string> dirs(const std::string& dir) override {
+                if (dir == "/alias/repo") return {"build"};
+                return {};
+            }
+            HkFacts facts(const std::string& path, bool, bool) override {
+                HkFacts f;
+                if (path == "/alias/repo/build") {
+                    f.exists = true;
+                    f.cmake_cache = true;
+                    f.cmake_home = "/real/repo";
+                    f.resolved = "/real/repo/build";
+                    f.newest_mtime = std::numeric_limits<std::int64_t>::min();
+                }
+                return f;
+            }
+            bool set_aside(const std::string&, const std::string&, std::string&) override { return true; }
+            bool erase(const std::string&, std::string&) override {
+                erased = true;
+                return true;
+            }
+            bool erased = false;
+        };
+
+        FakeHkFs ffs;
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        Housekeeper hk(clock, audit, ffs);
+        HkSettings st;
+        st.roots = {"/alias/repo"};
+        std::vector<HkEntryResult> res;
+        CHECK_OK(hk.run(st, "alias-check", res));
+        CHECK(!ffs.erased);
+    }
+
+    // 6. Housekeeper overflow-safe quiet time when newest_mtime == INT64_MIN on an eligible temp dir.
+    {
+        class OldTempFs final : public HousekeepFs {
+        public:
+            std::vector<std::string> dirs(const std::string& dir) override {
+                if (dir == "/tmproot") return {"nx-work-old"};
+                return {};
+            }
+            HkFacts facts(const std::string& path, bool, bool) override {
+                HkFacts f;
+                if (path == "/tmproot/nx-work-old") {
+                    f.exists = true;
+                    f.newest_mtime = std::numeric_limits<std::int64_t>::min();
+                    f.resolved = "/tmproot/nx-work-old";
+                }
+                return f;
+            }
+            bool set_aside(const std::string&, const std::string&, std::string&) override { return true; }
+            bool erase(const std::string&, std::string&) override {
+                erased = true;
+                return true;
+            }
+            bool erased = false;
+        };
+        OldTempFs tfs;
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        Housekeeper hk(clock, audit, tfs);
+        HkSettings st;
+        st.temps = {"/tmproot"};
+        std::vector<HkEntryResult> res;
+        CHECK_OK(hk.run(st, "overflow-age", res));
+        CHECK(tfs.erased);
+    }
+
+    // 7. ReservePool malformed persisted state clamping & overflow-safe used_slots().
+    {
+        class MalformedReserveStore final : public ReserveStore {
+        public:
+            Status load(int& capacity, std::vector<ReserveLease>& leases) override {
+                capacity = -5;
+                ReserveLease l1{"a", "t1", 1700309000, std::numeric_limits<int>::max(), false, false};
+                ReserveLease l2{"b", "t2", 1700309000, 10, false, false};
+                leases = {l1, l2};
+                return Status{};
+            }
+            Status save(int, const std::vector<ReserveLease>&) override { return Status{}; }
+        };
+        MalformedReserveStore mstore;
+        MemoryAuditSink sink;
+        AuditLog audit(clock, &sink);
+        ReservePool pool(clock, audit, &mstore);
+        CHECK_OK(pool.load());
+        CHECK(pool.capacity() >= 1);
+        int avail = -1;
+        CHECK(!pool.check_slot("c", 1, false, avail));
+        CHECK(avail == 0);
+    }
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -1027,6 +1332,7 @@ int main(int argc, char** argv) {
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
+    security_and_edge_hardening();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif

@@ -2,7 +2,23 @@
 
 #include <chrono>
 #include <fstream>
+#include <cerrno>
+#include <charconv>
+#include <limits>
 #include <sstream>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace nexus::app::jobs {
 
@@ -24,6 +40,119 @@ std::string sanitize_field(const std::string& s) {
         else out.push_back(c);
     }
     return out;
+}
+
+
+bool parse_strict_seq(const std::string& s, std::uint64_t& out) {
+    if (s.empty()) return false;
+    for (char ch : s) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    std::uint64_t v = 0;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) return false;
+    if (v == 0 || v >= std::numeric_limits<std::uint64_t>::max()) return false;
+    out = v;
+    return true;
+}
+
+bool parse_strict_i64(const std::string& s, std::int64_t& out) {
+    if (s.empty()) return false;
+    std::int64_t v = 0;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) return false;
+    out = v;
+    return true;
+}
+
+bool read_regular_nofollow(const std::string& path, std::string& out) {
+    out.clear();
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n > 0) {
+            out.append(buf, static_cast<std::size_t>(n));
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    ::close(fd);
+    return true;
+#else
+    const DWORD attrs = ::GetFileAttributesA(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        return false;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+#endif
+}
+
+Status append_regular_nofollow(const std::string& path, const std::string& line) {
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return Status{Code::os, errno, "audit: cannot open " + path};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return Status{Code::invalid, 0, "audit: refusing non-regular file " + path};
+    }
+    std::size_t off = 0;
+    while (off < line.size()) {
+        const ssize_t n = ::write(fd, line.data() + off, line.size() - off);
+        if (n > 0) {
+            off += static_cast<std::size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            const int err = n < 0 ? errno : EIO;
+            ::close(fd);
+            return Status{Code::os, err, "audit: write failed on " + path};
+        }
+    }
+    ::close(fd);
+    return Status{};
+#else
+    HANDLE h = ::CreateFileA(
+        path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return Status{Code::os, static_cast<int>(::GetLastError()), "audit: cannot open " + path};
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        ::CloseHandle(h);
+        return Status{Code::invalid, 0, "audit: refusing non-regular file " + path};
+    }
+    std::size_t off = 0;
+    while (off < line.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(line.size() - off, 1u << 20));
+        DWORD written = 0;
+        if (!::WriteFile(h, line.data() + off, chunk, &written, nullptr) || written == 0) {
+            const int err = static_cast<int>(::GetLastError());
+            ::CloseHandle(h);
+            return Status{Code::os, err, "audit: write failed on " + path};
+        }
+        off += written;
+    }
+    ::CloseHandle(h);
+    return Status{};
+#endif
 }
 
 }  // namespace
@@ -85,8 +214,9 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
 }
 
 FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
-    std::ifstream in(path_, std::ios::binary);
-    if (!in) return;
+    std::string raw;
+    if (!read_regular_nofollow(path_, raw)) return;
+    std::istringstream in(raw);
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty()) continue;
@@ -102,10 +232,7 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
         cols.push_back(line.substr(pos));
         if (cols.size() < 6) continue;
         AuditRecord rec;
-        try {
-            rec.seq = std::stoull(cols[0]);
-            rec.timestamp = std::stoll(cols[1]);
-        } catch (...) {
+        if (!parse_strict_seq(cols[0], rec.seq) || !parse_strict_i64(cols[1], rec.timestamp)) {
             continue;
         }
         if (!audit_kind_from_name(cols[2], rec.kind)) continue;
@@ -123,13 +250,12 @@ Status FileAuditSink::append(const AuditRecord& record) {
     if (!cache_.empty() && record.seq <= cache_.back().seq) {
         return Status{Code::invalid, 0, "audit: non-monotonic sequence"};
     }
-    std::ofstream out(path_, std::ios::app | std::ios::binary);
-    if (!out) return Status{Code::os, 0, "audit: cannot open " + path_};
+    std::ostringstream out;
     out << record.seq << '\t' << record.timestamp << '\t' << audit_kind_name(record.kind) << '\t'
         << sanitize_field(record.actor) << '\t' << sanitize_field(record.subject) << '\t'
         << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
-    out.flush();
-    if (!out) return Status{Code::os, 0, "audit: write failed on " + path_};
+    Status ws = append_regular_nofollow(path_, out.str());
+    if (!ws.ok()) return ws;
     cache_.push_back(record);
     return Status{};
 }
@@ -139,7 +265,9 @@ std::vector<AuditRecord> FileAuditSink::all() const { return cache_; }
 AuditLog::AuditLog(Clock& clock, AuditSink* sink)
     : clock_(clock), sink_(sink != nullptr ? sink : &fallback_sink_) {
     for (const AuditRecord& r : sink_->all()) {
-        if (r.seq >= next_seq_) next_seq_ = r.seq + 1;
+        if (r.seq >= next_seq_ && r.seq < std::numeric_limits<std::uint64_t>::max()) {
+            next_seq_ = r.seq + 1;
+        }
     }
 }
 
