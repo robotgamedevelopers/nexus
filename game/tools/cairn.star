@@ -54,6 +54,8 @@ def cairn_append(store, session, entry_id, text, source, stamp, publish = ""):
         return {"outcome": "refused", "reason": "invalid session or entry id"}
     if not text:
         return {"outcome": "refused", "reason": "empty entry text"}
+    if publish and publish not in POLICIES:
+        return {"outcome": "refused", "reason": "invalid publish policy '" + publish + "'"}
     st = _clone_store(store)
     sess = st["sessions"].get(session)
     if sess == None:
