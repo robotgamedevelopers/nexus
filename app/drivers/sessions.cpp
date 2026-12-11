@@ -855,7 +855,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
     const bool prev_return_carried = rt.snap.return_carried;
-    const std::uint64_t prev_return_sent_count = rt.snap.return_sent_count;
+    const std::uint32_t prev_return_sent_count = rt.snap.return_sent_count;
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
     const std::uint64_t prev_open_turn = rt.snap.open_turn;
     const bool prev_open_turn_is_peer = rt.snap.open_turn_is_peer;

@@ -17,7 +17,9 @@
 #include <string>
 #include <thread>
 #include <vector>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -2178,7 +2180,7 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     const std::filesystem::path h8_root =
         std::filesystem::temp_directory_path() / ("nexus-h8-ws-" + std::to_string(
 #if defined(_WIN32)
-            static_cast<unsigned long>(::GetCurrentProcessId())
+            static_cast<unsigned long>(::_getpid())
 #else
             static_cast<unsigned long>(::getpid())
 #endif
