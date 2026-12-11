@@ -2337,6 +2337,43 @@ void runner_deadline_and_stderr_flood() {
 #endif
 }
 
+
+void forge_rejects_malformed_repo_name_m16() {
+    ManualClock clk(1700000000);
+    AuditLog audit(clk);
+    MockForgeHttp http;
+    StaticCreds creds;
+    ForgeConfig cfg;
+    cfg.api_base_url = "https://api.github.com";
+    cfg.domain_grants = {{"robotgamedevelopers", AccessDomain::robot}};
+    ForgeClient forge(http, creds, audit, cfg);
+
+    CallerIdentity caller{"emma", "EMMA", AiOwner::glenn, "s1", "robotgamedevelopers"};
+    const std::vector<std::string> bad_names = {
+        "../mas-bandwidth/secret",
+        "nexus/pulls",
+        "nexus?state=all",
+        "nexus#frag",
+        "nexus%2f..",
+        "..",
+        ".",
+        "nexus with space",
+        "a..b",
+    };
+    for (const std::string& bad : bad_names) {
+        PullRequestInfo pr;
+        const Status st = forge.view_pr(caller, RepoRef{"robotgamedevelopers", bad}, 1, pr);
+        CHECK(!st.ok());
+        std::vector<PullRequestInfo> prs;
+        CHECK(!forge.list_prs(caller, RepoRef{"robotgamedevelopers", bad}, "open", prs).ok());
+    }
+    PullRequestInfo pr;
+    CHECK(!forge.view_pr(caller, RepoRef{"robotgamedevelopers/evil", "nexus"}, 1, pr).ok());
+    CHECK(http.connects == 0);
+    CHECK(http.seen.empty());
+    CHECK(creds.token_calls == 0);
+}
+
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -2360,6 +2397,7 @@ int main(int argc, char** argv) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
+        forge_rejects_malformed_repo_name_m16();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }
