@@ -323,7 +323,12 @@ bool is_shunned(const CoreRecord& rec, const std::string& id) {
     return false;
 }
 
-Status validate(const CoreRecord& rec) {
+namespace {
+
+Status validate_fields(const CoreRecord& rec, std::uint64_t slot_bytes) {
+    if (slot_bytes < min_slot_bytes || slot_bytes > max_record_bytes) {
+        return refuse(Code::invalid, "record: invalid slot_bytes");
+    }
     if (rec.handover.size() > max_handover_bytes) return refuse(Code::too_long, "record: handover exceeds 2 MiB limit");
     if (bad_str({rec.last_good.id, rec.last_good.path, rec.probation.previous_last_good,
                  rec.probation.candidate.id, rec.probation.candidate.path, rec.rescue_build, rec.rescue_reason})) {
@@ -333,10 +338,13 @@ Status validate(const CoreRecord& rec) {
     if (has_dup_id(rec.good_ring) || has_dup_id(rec.shun) || has_dup_id(rec.held_processes)) {
         return refuse(Code::invalid, "record: duplicate id");
     }
+    std::uint64_t raw_payload = rec.has_handover ? rec.handover.size() : 0;
+    raw_payload += rec.last_good.id.size() + rec.last_good.path.size() + rec.rescue_build.size() + rec.rescue_reason.size();
     for (const auto& g : rec.good_ring) {
         if (bad_str({g.id}, true) || bad_str({g.path}) || is_shunned(rec, g.id)) {
             return refuse(Code::invalid, "record: invalid or shunned good_ring entry");
         }
+        raw_payload += g.id.size() + g.path.size();
     }
     if (rec.last_good.id.empty() && !rec.good_ring.empty()) {
         return refuse(Code::invalid, "record: good_ring non-empty while last_good empty");
@@ -348,15 +356,74 @@ Status validate(const CoreRecord& rec) {
         if (bad_str({s.id}, true) || bad_str({s.reason}) || s.id == rec.last_good.id) {
             return refuse(Code::invalid, "record: invalid or forbidden shun entry");
         }
+        raw_payload += s.id.size() + s.reason.size();
     }
-    for (const auto& h : rec.held_processes)
+    for (const auto& h : rec.held_processes) {
         if (bad_str({h.id}, true) || bad_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes)
             return refuse(h.metadata.size() > max_handover_bytes ? Code::too_long : Code::invalid, "record: invalid held_process");
+        raw_payload += h.id.size() + h.kind.size() + h.tag.size() + h.metadata.size();
+    }
     const auto& p = rec.probation;
     if (p.active && (p.candidate.id.empty() || p.candidate.id == rec.last_good.id || is_shunned(rec, p.candidate.id) ||
                      p.deadline_ms < p.started_at_ms || p.previous_last_good != rec.last_good.id)) return refuse(Code::invalid, "record: invalid probation state");
     if (!p.active && (!p.candidate.id.empty() || !p.previous_last_good.empty())) return refuse(Code::invalid, "record: inactive probation has leftover fields");
+    if (raw_payload > slot_bytes - kSlotHdr - kHdr) {
+        return refuse(Code::too_long, "record: payload exceeds slot capacity (" + std::to_string(slot_bytes) + " bytes)");
+    }
     return {};
+}
+
+Status encode_body(const CoreRecord& rec, std::string& out) {
+    wire::CoreRecordBuilder b; auto* r = b.GetRoot(); if (!r) return refuse(Code::os, "encode_record: alloc failed");
+    RecEncoder enc{b.main, true};
+    enc.build(r->last_good, rec.last_good);
+    for (const auto& g : rec.good_ring) {
+        auto* w = wire::CoreRecordGoodRingAdd(b.main, r->good_ring); if (!w) return refuse(Code::os, "encode_record: alloc failed");
+        enc.build(*w, g);
+    }
+    for (const auto& sh : rec.shun) {
+        auto* w = wire::CoreRecordShunAdd(b.main, r->shun); if (!w) return refuse(Code::os, "encode_record: alloc failed");
+        enc.str(w->id, sh.id); enc.str(w->reason, sh.reason); w->at_ms = sh.at_ms; w->count = sh.count;
+    }
+    r->probation.active = rec.probation.active; enc.build(r->probation.candidate, rec.probation.candidate);
+    r->probation.started_at_ms = rec.probation.started_at_ms; r->probation.deadline_ms = rec.probation.deadline_ms;
+    enc.str(r->probation.previous_last_good, rec.probation.previous_last_good);
+    for (const auto& hp : rec.held_processes) {
+        auto* w = wire::CoreRecordHeldProcessesAdd(b.main, r->held_processes); if (!w) return refuse(Code::os, "encode_record: alloc failed");
+        enc.str(w->id, hp.id); enc.str(w->kind, hp.kind); enc.str(w->tag, hp.tag);
+        w->pid = hp.pid; w->start_token = hp.start_token; w->generation = hp.generation; enc.bytes(w->metadata, hp.metadata);
+    }
+    r->has_handover = rec.has_handover; if (rec.has_handover) enc.bytes(r->handover, rec.handover);
+    enc.str(r->rescue_build, rec.rescue_build);
+    enc.str(r->rescue_reason, rec.rescue_reason);
+    r->next_frame_seq = rec.next_frame_seq;
+    if (!enc.ok || !b.Lock()) return refuse(Code::os, "encode_record: alloc or Lock failed");
+    const std::int64_t n = wire::CoreRecordMeasure(b);
+    if (n <= 0 || static_cast<std::size_t>(n) > max_record_bytes - kHdr) return refuse(Code::too_long, "encode_record: exceeds size limit");
+    std::string buf(kHdr + static_cast<std::size_t>(n), '\0'); auto* p = reinterpret_cast<std::uint8_t*>(buf.data());
+    std::memcpy(p, "NXCR", 4);
+    p[4] = static_cast<std::uint8_t>(format_major & 0xffu); p[5] = static_cast<std::uint8_t>(format_major >> 8);
+    p[6] = static_cast<std::uint8_t>(format_minor & 0xffu); p[7] = static_cast<std::uint8_t>(format_minor >> 8);
+    wire::TableFixedPut32(p + 8, static_cast<std::uint32_t>(n)); wire::TableFixedPut32(p + 12, wire::schema_crc32c(p, 12));
+    if (wire::CoreRecordSave(b, p + kHdr, n) != n) return refuse(Code::os, "encode_record: save failed");
+    out = std::move(buf); return {};
+}
+
+}  // namespace
+
+Status validate_for_slot(const CoreRecord& rec, std::uint64_t slot_bytes) {
+    if (Status s = validate_fields(rec, slot_bytes); !s.ok()) return s;
+    std::string encoded;
+    if (Status s = encode_body(rec, encoded); !s.ok()) return s;
+    if (kSlotHdr + encoded.size() > slot_bytes) {
+        return refuse(Code::too_long, "record: encoded slot frame (" + std::to_string(kSlotHdr + encoded.size()) +
+                                      " bytes) exceeds slot capacity (" + std::to_string(slot_bytes) + " bytes)");
+    }
+    return {};
+}
+
+Status validate(const CoreRecord& rec) {
+    return validate_for_slot(rec, default_slot_bytes);
 }
 
 Status set_last_good(CoreRecord& rec, const BuildInfo& b) {
@@ -423,7 +490,10 @@ Status upsert_held(CoreRecord& rec, const HeldProcess& proc) {
 Status remove_held(CoreRecord& rec, const std::string& id) { return erase_id(rec.held_processes, id, "remove_held"); }
 Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes) {
     if (bytes.size() > max_handover_bytes) return refuse(Code::too_long, "set_handover: exceeds 2 MiB limit");
-    rec.has_handover = true; rec.handover = bytes; return {};
+    CoreRecord n = rec;
+    n.has_handover = true;
+    n.handover = bytes;
+    return commit(rec, std::move(n));
 }
 bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out) {
     if (!rec.has_handover) { out.clear(); return false; }
@@ -431,40 +501,14 @@ bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out) {
 }
 
 Status encode(const CoreRecord& rec, std::string& out) {
-    Status s = validate(rec); if (!s.ok()) return s;
-    wire::CoreRecordBuilder b; auto* r = b.GetRoot(); if (!r) return refuse(Code::os, "encode_record: alloc failed");
-    RecEncoder enc{b.main, true};
-    enc.build(r->last_good, rec.last_good);
-    for (const auto& g : rec.good_ring) {
-        auto* w = wire::CoreRecordGoodRingAdd(b.main, r->good_ring); if (!w) return refuse(Code::os, "encode_record: alloc failed");
-        enc.build(*w, g);
+    if (Status s = validate_fields(rec, default_slot_bytes); !s.ok()) return s;
+    std::string buf;
+    if (Status s = encode_body(rec, buf); !s.ok()) return s;
+    if (kSlotHdr + buf.size() > default_slot_bytes) {
+        return refuse(Code::too_long, "encode_record: encoded slot frame exceeds default slot capacity");
     }
-    for (const auto& sh : rec.shun) {
-        auto* w = wire::CoreRecordShunAdd(b.main, r->shun); if (!w) return refuse(Code::os, "encode_record: alloc failed");
-        enc.str(w->id, sh.id); enc.str(w->reason, sh.reason); w->at_ms = sh.at_ms; w->count = sh.count;
-    }
-    r->probation.active = rec.probation.active; enc.build(r->probation.candidate, rec.probation.candidate);
-    r->probation.started_at_ms = rec.probation.started_at_ms; r->probation.deadline_ms = rec.probation.deadline_ms;
-    enc.str(r->probation.previous_last_good, rec.probation.previous_last_good);
-    for (const auto& hp : rec.held_processes) {
-        auto* w = wire::CoreRecordHeldProcessesAdd(b.main, r->held_processes); if (!w) return refuse(Code::os, "encode_record: alloc failed");
-        enc.str(w->id, hp.id); enc.str(w->kind, hp.kind); enc.str(w->tag, hp.tag);
-        w->pid = hp.pid; w->start_token = hp.start_token; w->generation = hp.generation; enc.bytes(w->metadata, hp.metadata);
-    }
-    r->has_handover = rec.has_handover; if (rec.has_handover) enc.bytes(r->handover, rec.handover);
-    enc.str(r->rescue_build, rec.rescue_build);
-    enc.str(r->rescue_reason, rec.rescue_reason);
-    r->next_frame_seq = rec.next_frame_seq;
-    if (!enc.ok || !b.Lock()) return refuse(Code::os, "encode_record: alloc or Lock failed");
-    const std::int64_t n = wire::CoreRecordMeasure(b);
-    if (n <= 0 || static_cast<std::size_t>(n) > max_record_bytes - kHdr) return refuse(Code::too_long, "encode_record: exceeds size limit");
-    std::string buf(kHdr + static_cast<std::size_t>(n), '\0'); auto* p = reinterpret_cast<std::uint8_t*>(buf.data());
-    std::memcpy(p, "NXCR", 4);
-    p[4] = static_cast<std::uint8_t>(format_major & 0xffu); p[5] = static_cast<std::uint8_t>(format_major >> 8);
-    p[6] = static_cast<std::uint8_t>(format_minor & 0xffu); p[7] = static_cast<std::uint8_t>(format_minor >> 8);
-    wire::TableFixedPut32(p + 8, static_cast<std::uint32_t>(n)); wire::TableFixedPut32(p + 12, wire::schema_crc32c(p, 12));
-    if (wire::CoreRecordSave(b, p + kHdr, n) != n) return refuse(Code::os, "encode_record: save failed");
-    out = std::move(buf); return {};
+    out = std::move(buf);
+    return {};
 }
 
 Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
