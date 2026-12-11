@@ -53,13 +53,13 @@ if [ "$mode" = --have-only ]; then
 fi
 
 mkdir -p "$caches"
-lock="$caches/core-toolchain-$which.lock"
-until mkdir "$lock" 2>/dev/null; do
+lock="$caches/core-toolchain-$which.lockfile"
+until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
   # A lock older than 30 minutes was left by a job that was cut off.
-  if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; continue; fi
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
   sleep 1
 done
-trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+trap 'rm -f "$lock"' EXIT
 if [ ! -f "$complete" ]; then
   rm -rf "$home"
   mkdir -p "$home"
@@ -81,4 +81,6 @@ if [ ! -f "$complete" ]; then
   test -d "$result" || { echo "::error::$name unpacked, but $result is not there" >&2; exit 1; }
   touch "$complete"
 fi
+rm -f "$lock"
+trap - EXIT
 echo "$result"

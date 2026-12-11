@@ -498,7 +498,7 @@ jobs:
             -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_SANDBOX_TOOLS=ON > /dev/null
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version
-          "$NEXUS_SANDBOX_BIN/socat/socat" -V | head -2
+          "$NEXUS_SANDBOX_BIN/socat/socat" -V | awk 'NR <= 2'
       - name: Install the pinned packages, with the Claude executable
         working-directory: drivers/claude
         # Installed once per lockfile on each runner and kept beside its other caches: WSL2's install took 24 to 47 s
@@ -1592,7 +1592,7 @@ jobs:
             -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_SANDBOX_TOOLS=ON > /dev/null
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version
-          "$NEXUS_SANDBOX_BIN/socat/socat" -V | head -2
+          "$NEXUS_SANDBOX_BIN/socat/socat" -V | awk 'NR <= 2'
       - name: The AppArmor profile for this runner's bwrap
         shell: bash
         run: |
