@@ -47,7 +47,7 @@ std::string error_code_str(ErrorCode c) {
         case ErrorCode::ModelLimit: return "model-limit";
         case ErrorCode::RateLimit: return "rate-limit";
         case ErrorCode::Unreachable: return "unreachable";
-        case ErrorCode::ProviderAccessDenied: return "provider_access_denied";
+        case ErrorCode::ProviderAccessDenied: return "provider-access-denied";
         case ErrorCode::Other: return "other";
     }
     return "other";
@@ -62,7 +62,7 @@ ErrorCode parse_error_code(std::string_view s) {
     if (s == "model-limit") return ErrorCode::ModelLimit;
     if (s == "rate-limit") return ErrorCode::RateLimit;
     if (s == "unreachable") return ErrorCode::Unreachable;
-    if (s == "provider_access_denied") return ErrorCode::ProviderAccessDenied;
+    if (s == "provider-access-denied") return ErrorCode::ProviderAccessDenied;
     return ErrorCode::Other;
 }
 
