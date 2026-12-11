@@ -1,6 +1,6 @@
 # Engine -> Game Declarative UI Kit (app/ui_kit + app/starlark + game/prelude):
 # per pull request and push to main/v2, on the fleet's own nexus-pr runners (< 2 minutes per target).
-# TLA+ model checking + seeded trace walks (APP_UI_KIT_MODELS=ON) run on Linux/macOS benches and nightly verification.
+# TLA+ model checking + seeded trace walks (APP_UI_KIT_MODELS=ON) run in PR CI via the models job inside the 2m cap.
 
 name: app-ui-kit
 
@@ -149,6 +149,41 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
+  models:
+    name: app-ui-kit (models)
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-ui-kit-models
+          rust: "true"
+      - name: Java and the pinned TLC jar from the runner's machine
+        run: bash .github/tla-env.sh
+      - name: Configure, build, and test app/ui_kit (unit + TLC models)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S app/ui_kit -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAPP_UI_KIT_TESTS=ON \
+            -DAPP_UI_KIT_MODELS=ON \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          n=$(ctest --test-dir "$NEXUS_BUILD" -N -L '^model$' | sed -n 's/^Total Tests: //p')
+          if [ "${n:-0}" -le 0 ]; then
+            echo "::error::expected app/ui_kit model TLC checks, ctest lists ${n:-none}"
+            exit 1
+          fi
+          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
+          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$cjobs" --output-on-failure
+
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -159,7 +194,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-ui-kit-everywhere-legs:
     name: app-ui-kit-everywhere-legs
-    needs: [linux, macos, windows]
+    needs: [linux, macos, windows, models]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

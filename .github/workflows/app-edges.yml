@@ -1,7 +1,6 @@
 # Engine layers A6 (app/jobs/) and A12 (app/edges/): per pull request and push on fleet nexus-pr runners,
-# each job in 2 minutes, warnings as errors. TLC per #966 runs in the nightly, with one exception: the push guard's
-# layout model (app/edges/models/AppEdgesPushGuard.tla), its two passing configs and five reversed witnesses, runs
-# here on every pull request (the push-guard-models job), since each takes seconds and gates a security boundary.
+# each job in 2 minutes, warnings as errors, plus the models job running all app/jobs and app/edges TLC models
+# and trace checks (-DNEXUS_APP_JOBS_MODELS=ON, -DNEXUS_APP_EDGES_MODELS=ON, including all push-guard checks).
 name: app-edges
 
 on:
@@ -87,8 +86,8 @@ jobs:
           bash .github/ctest.sh --test-dir "$V2_BUILD/jobs" -LE '^nightly$' -j "$jobs" --output-on-failure
           bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$jobs" --output-on-failure
 
-  push-guard-models:
-    name: app-edges (push-guard models)
+  models:
+    name: app-edges (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -103,45 +102,36 @@ jobs:
             app/edges
             .github
       - name: Java and the pinned TLC jar from the runner's machine
+        run: bash .github/tla-env.sh
+      - name: Configure and build app/jobs and app/edges (unit + TLC models)
         run: |
           set -euo pipefail
-          java=""
-          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
-            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
-          done
-          if [ -z "$java" ]; then
-            echo "::error::no working java on $(hostname -s) (looked on PATH, at \$HOME/sdk/bin/java, /opt/nova/sdk/bin/java and /usr/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
-            exit 1
-          fi
-          echo "JAVA=$java" >> "$GITHUB_ENV"
-          jar=""
-          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar /opt/nova/sdk/tla/tla2tools.jar; do
-            if [ -f "$c" ]; then jar=$c; break; fi
-          done
-          if [ -z "$jar" ]; then
-            echo "::error::no TLC jar on $(hostname -s) (looked at \$HOME/sdk/tla/tla2tools.jar, /opt/tla/tla2tools.jar and /opt/nova/sdk/tla/tla2tools.jar): place tla2tools.jar v1.7.4 there (sha256 in .github/tla2tools.sha256), then re-run"
-            exit 1
-          fi
-          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
-          have=$(sha256sum "$jar" | cut -d' ' -f1)
-          if [ "$want" != "$have" ]; then
-            echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar v1.7.4 (sha256 $have, want $want): replace it with the pinned jar, then re-run"
-            exit 1
-          fi
-          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
-      - name: TLC on the push guard's layout model (2 pass, 5 reversed witnesses)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-edges-push-guard-models")
+          v2env=$(bash .github/v2-build-env.sh "app-edges-models")
           eval "$v2env"
-          cmake -S app/edges -B "$V2_BUILD/edges-models" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DNEXUS_APP_EDGES_TESTS=OFF -DNEXUS_APP_EDGES_MODELS=ON
-          n=$(ctest --test-dir "$V2_BUILD/edges-models" -N -R '^app_tlc_edges_pushguard' | sed -n 's/^Total Tests: //p')
-          if [ "$n" != 7 ]; then
-            echo "::error::expected 7 push-guard TLC checks, ctest lists ${n:-none}"
+          cmake -S app/jobs -B "$V2_BUILD/jobs" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=ON
+          cmake --build "$V2_BUILD/jobs" --parallel "$JOBS"
+          cmake -S app/edges -B "$V2_BUILD/edges" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=ON
+          cmake --build "$V2_BUILD/edges" --parallel "$JOBS"
+      - name: app/jobs and app/edges unit and TLC tests
+        run: |
+          set -euo pipefail
+          for sub in jobs edges; do
+            n=$(ctest --test-dir "$V2_BUILD/$sub" -N -L '^model$' | sed -n 's/^Total Tests: //p')
+            if [ "${n:-0}" -le 0 ]; then
+              echo "::error::expected app/$sub model TLC checks, ctest lists ${n:-none}"
+              exit 1
+            fi
+          done
+          pg=$(ctest --test-dir "$V2_BUILD/edges" -N -R '^app_tlc_edges_pushguard' | sed -n 's/^Total Tests: //p')
+          if [ "$pg" != 7 ]; then
+            echo "::error::expected 7 push-guard TLC checks, ctest lists ${pg:-none}"
             exit 1
           fi
-          bash .github/ctest.sh --test-dir "$V2_BUILD/edges-models" -R '^app_tlc_edges_pushguard' -j 2 --output-on-failure
+          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
+          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD/jobs" -LE '^nightly$' -j "$cjobs" --output-on-failure
+          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$cjobs" --output-on-failure
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
@@ -153,7 +143,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-edges-everywhere-legs:
     name: app-edges-everywhere-legs
-    needs: [linux, macos, push-guard-models]
+    needs: [linux, macos, models]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
