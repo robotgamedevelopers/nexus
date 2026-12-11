@@ -73,6 +73,8 @@ struct TraceRow {
     std::string eval_state = "idle";
     int eval_steps = 0;
     std::string exposed_secret = "none";
+    bool has_error = false;
+    bool server_alive = true;
 
     std::string to_tla() const {
         std::ostringstream os;
@@ -87,7 +89,9 @@ struct TraceRow {
            << ", hasLive |-> " << (has_live ? "TRUE" : "FALSE")
            << ", evalState |-> \"" << eval_state << "\""
            << ", evalSteps |-> " << eval_steps
-           << ", exposedSecret |-> \"" << exposed_secret << "\"]";
+           << ", exposedSecret |-> \"" << exposed_secret << "\""
+           << ", hasError |-> " << (has_error ? "TRUE" : "FALSE")
+           << ", serverAlive |-> " << (server_alive ? "TRUE" : "FALSE") << "]";
         return os.str();
     }
 };
@@ -139,10 +143,20 @@ int main(int argc, char** argv) {
         return m;
     };
 
-    // Initial cold boot to bundle 1.
+    // Startup-broken check (L3c): broken script at startup keeps host alive with has_live=false, has_error=true.
+    auto broken_boot = host.load_modules(make_mods(1, false, true));
+    if (broken_boot.ok || host.live_generation() != 0 || host.last_error().empty()) {
+        std::cerr << "broken startup did not stay alive with surfaced error\n";
+        return 1;
+    }
+    cur.has_error = !host.last_error().empty();
+    cur.server_alive = true;
+    push_row("fail_syntax", 1);
+
+    // Recover from broken startup to valid bundle 1 -> clears error and activates live bundle.
     auto boot_res = host.load_modules(make_mods(1, false, false));
-    if (!boot_res.ok) {
-        std::cerr << "boot failed: " << boot_res.error << "\n";
+    if (!boot_res.ok || !host.last_error().empty()) {
+        std::cerr << "boot recovery failed: " << boot_res.error << "\n";
         return 1;
     }
     push_row("begin_reload", 1);
@@ -150,6 +164,7 @@ int main(int argc, char** argv) {
     cur.live_val = 1;
     cur.generation = host.live_generation();
     cur.has_live = true;
+    cur.has_error = !host.last_error().empty();
     push_row("activate", 1, true);
 
     if (faulty_kind == "activateuntested") {
@@ -164,6 +179,13 @@ int main(int argc, char** argv) {
         auto r = host.load_modules(make_mods(2, false, true));
         (void)r;
         cur.live_val = 0;
+        cur.has_error = true;
+        push_row("fail_syntax", 2);
+    } else if (faulty_kind == "swallowerror") {
+        // Witness: emit FailSyntax(2) pretending error was swallowed (has_error=false) -> violates Matches.
+        auto r = host.load_modules(make_mods(2, false, true));
+        (void)r;
+        cur.has_error = false;
         push_row("fail_syntax", 2);
     }
 
@@ -184,6 +206,7 @@ int main(int argc, char** argv) {
             cur.live_val = cand;
             cur.generation = host.live_generation();
             cur.has_live = true;
+            cur.has_error = !host.last_error().empty();
             push_row("activate", cand, true);
         } else if (choice == 1) {
             // Failed self-test reload preserves last_good.
@@ -194,7 +217,8 @@ int main(int argc, char** argv) {
             }
             push_row("begin_reload", cand);
             push_row("run_tests", cand, false);
-            // live_val and generation remain unchanged.
+            // live_val and generation remain unchanged; error is surfaced.
+            cur.has_error = !host.last_error().empty();
             push_row("abort_reload", cand, false);
         } else if (choice == 2) {
             // Syntax failure preserves last_good.
@@ -203,6 +227,7 @@ int main(int argc, char** argv) {
                 std::cerr << "expected syntax error reload to fail\n";
                 return 1;
             }
+            cur.has_error = !host.last_error().empty();
             push_row("fail_syntax", cand);
         } else if (choice == 3) {
             // Concurrent reader sampling atomic bundle.

@@ -1,12 +1,14 @@
 ----------------------------- MODULE AppStarlark -----------------------------
 (***************************************************************************)
 (* Formal model of Engine Layer A13 (app/starlark: StarlarkHost) and its   *)
-(* S1 reload/capability/bounds invariants:                                 *)
+(* S1 reload/capability/bounds/non-bricking invariants:                    *)
 (*   1. OnlyTestedLive:    no bundle goes live unless its test_* passed    *)
 (*   2. LastGoodPreserved: failed compile or failed test_* keeps last_good *)
 (*   3. EvalBounded:       step budget aborts unbounded loops at MaxSteps  *)
 (*   4. NoRawSecret:       vault capability yields opaque SecretRef only   *)
 (*   5. BundleAtomic:      readers never observe a torn multi-module swap  *)
+(*   6. ServerNeverBricks: broken startup or live edit never bricks server *)
+(*   7. ErrorSurfaced:     failed reload surfaces error; good reload clears*)
 (*                                                                         *)
 (* Mode "good" models the implementation. Reversed witnesses (witnesses/): *)
 (*   "activateuntested"  activates a bundle without passing RunSelfTests   *)
@@ -14,6 +16,8 @@
 (*   "unboundedloop"     continues stepping looping eval past MaxSteps     *)
 (*   "rawsecret"         exposes raw secret bytes to Starlark              *)
 (*   "tornbundle"        updates modules one-by-one so readers see a mix   *)
+(*   "brickonbroken"     bricks server on broken startup or broken reload  *)
+(*   "swallowerror"      drops error diagnostic on failed compile/test     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -26,7 +30,8 @@ CONSTANTS
     MaxGen,
     Mode
 
-ASSUME Mode \in {"good", "activateuntested", "droplastgood", "unboundedloop", "rawsecret", "tornbundle"}
+ASSUME Mode \in {"good", "activateuntested", "droplastgood", "unboundedloop",
+                 "rawsecret", "tornbundle", "brickonbroken", "swallowerror"}
 
 VARIABLES
     live,
@@ -40,10 +45,14 @@ VARIABLES
     evalState,
     evalSteps,
     evalLooping,
-    exposedSecret
+    exposedSecret,
+    lastReloadFailed,
+    hasError,
+    serverAlive
 
 vars == <<live, generation, hasLive, candidate, candPartial, stage, testedOk,
-          readerView, evalState, evalSteps, evalLooping, exposedSecret>>
+          readerView, evalState, evalSteps, evalLooping, exposedSecret,
+          lastReloadFailed, hasError, serverAlive>>
 
 MaxBundle == MaxGen + 1
 ZeroBundle == [m \in Modules |-> 0]
@@ -61,6 +70,9 @@ Init ==
     /\ evalSteps = 0
     /\ evalLooping = FALSE
     /\ exposedSecret = "none"
+    /\ lastReloadFailed = FALSE
+    /\ hasError = FALSE
+    /\ serverAlive = TRUE
 
 \* Parse + freeze a candidate bundle b not currently live.
 BeginReload(b) ==
@@ -72,15 +84,19 @@ BeginReload(b) ==
     /\ candPartial' = {}
     /\ stage' = "compiled"
     /\ testedOk' = testedOk \ {b}
-    /\ UNCHANGED <<live, generation, hasLive, readerView, evalState, evalSteps, evalLooping, exposedSecret>>
+    /\ UNCHANGED <<live, generation, hasLive, readerView, evalState, evalSteps,
+                   evalLooping, exposedSecret, lastReloadFailed, hasError, serverAlive>>
 
-\* Syntax/freeze failure on candidate edit. Good keeps last_good; droplastgood clears live.
+\* Syntax/freeze failure on startup or live edit. Good keeps last_good, stays alive, and surfaces error.
 FailSyntax(b) ==
     /\ stage = "idle"
     /\ generation < MaxGen
     /\ b \in Bundles
     /\ \A m \in Modules : live[m] # b
     /\ live' = IF Mode = "droplastgood" THEN ZeroBundle ELSE live
+    /\ lastReloadFailed' = TRUE
+    /\ hasError' = IF Mode = "swallowerror" THEN FALSE ELSE TRUE
+    /\ serverAlive' = IF Mode = "brickonbroken" THEN FALSE ELSE serverAlive
     /\ UNCHANGED <<generation, hasLive, candidate, candPartial, stage, testedOk,
                    readerView, evalState, evalSteps, evalLooping, exposedSecret>>
 
@@ -91,9 +107,10 @@ RunSelfTests(pass) ==
     /\ stage' = IF pass THEN "tested_ok" ELSE "tested_bad"
     /\ testedOk' = IF pass THEN testedOk \cup {candidate} ELSE testedOk \ {candidate}
     /\ UNCHANGED <<live, generation, hasLive, candidate, candPartial,
-                   readerView, evalState, evalSteps, evalLooping, exposedSecret>>
+                   readerView, evalState, evalSteps, evalLooping, exposedSecret,
+                   lastReloadFailed, hasError, serverAlive>>
 
-\* Atomic activation of a validated bundle (or untested in activateuntested, or start of torn swap in tornbundle).
+\* Atomic activation of a validated bundle (clears error state on activation).
 Activate ==
     /\ IF Mode = "activateuntested"
          THEN stage \in {"compiled", "tested_ok", "tested_bad"}
@@ -101,13 +118,16 @@ Activate ==
     /\ IF Mode = "tornbundle"
          THEN /\ stage' = "activating"
               /\ candPartial' = {}
-              /\ UNCHANGED <<live, generation, hasLive, candidate>>
+              /\ UNCHANGED <<live, generation, hasLive, candidate, lastReloadFailed, hasError, serverAlive>>
          ELSE /\ live' = [m \in Modules |-> candidate]
               /\ generation' = generation + 1
               /\ hasLive' = TRUE
               /\ candidate' = 0
               /\ candPartial' = {}
               /\ stage' = "idle"
+              /\ lastReloadFailed' = FALSE
+              /\ hasError' = FALSE
+              /\ UNCHANGED <<serverAlive>>
     /\ UNCHANGED <<testedOk, readerView, evalState, evalSteps, evalLooping, exposedSecret>>
 
 \* Torn-bundle defect only: non-atomic per-module update while readers can sample mid-swap.
@@ -122,16 +142,23 @@ ActivateModule(m) ==
               /\ hasLive' = TRUE
               /\ candidate' = 0
               /\ stage' = "idle"
-         ELSE UNCHANGED <<generation, hasLive, candidate, stage>>
-    /\ UNCHANGED <<testedOk, readerView, evalState, evalSteps, evalLooping, exposedSecret>>
+              /\ lastReloadFailed' = FALSE
+              /\ hasError' = FALSE
+         ELSE UNCHANGED <<generation, hasLive, candidate, stage, lastReloadFailed, hasError>>
+    /\ UNCHANGED <<testedOk, readerView, evalState, evalSteps, evalLooping, exposedSecret, serverAlive>>
 
-\* Abort a failed or cancelled reload. Good leaves live intact; droplastgood drops live on failed test_*.
+\* Abort a failed or cancelled reload. Good leaves live intact, stays alive, and surfaces error on tested_bad.
 AbortReload ==
     /\ stage \in {"compiled", "tested_bad"}
     /\ live' = IF Mode = "droplastgood" /\ stage = "tested_bad" THEN ZeroBundle ELSE live
     /\ candidate' = 0
     /\ candPartial' = {}
     /\ stage' = "idle"
+    /\ IF stage = "tested_bad"
+         THEN /\ lastReloadFailed' = TRUE
+              /\ hasError' = IF Mode = "swallowerror" THEN FALSE ELSE TRUE
+              /\ serverAlive' = IF Mode = "brickonbroken" THEN FALSE ELSE serverAlive
+         ELSE UNCHANGED <<lastReloadFailed, hasError, serverAlive>>
     /\ UNCHANGED <<generation, hasLive, testedOk, readerView, evalState, evalSteps, evalLooping, exposedSecret>>
 
 \* A concurrent reader thread snapshots the currently active bundle.
@@ -139,7 +166,8 @@ ReaderSample(r) ==
     /\ r \in Readers
     /\ readerView' = [readerView EXCEPT ![r] = live]
     /\ UNCHANGED <<live, generation, hasLive, candidate, candPartial, stage, testedOk,
-                   evalState, evalSteps, evalLooping, exposedSecret>>
+                   evalState, evalSteps, evalLooping, exposedSecret,
+                   lastReloadFailed, hasError, serverAlive>>
 
 \* Start evaluating a Starlark entrypoint on the active bundle.
 StartEval(looping) ==
@@ -150,7 +178,7 @@ StartEval(looping) ==
     /\ evalSteps' = 0
     /\ evalLooping' = looping
     /\ UNCHANGED <<live, generation, hasLive, candidate, candPartial, stage, testedOk,
-                   readerView, exposedSecret>>
+                   readerView, exposedSecret, lastReloadFailed, hasError, serverAlive>>
 
 \* Advance one evaluation statement, honoring MaxSteps (unless Mode = "unboundedloop").
 StepEval ==
@@ -169,7 +197,8 @@ StepEval ==
                        ELSE /\ evalState' = "aborted"
                             /\ UNCHANGED evalSteps
     /\ UNCHANGED <<live, generation, hasLive, candidate, candPartial, stage, testedOk,
-                   readerView, evalLooping, exposedSecret>>
+                   readerView, evalLooping, exposedSecret,
+                   lastReloadFailed, hasError, serverAlive>>
 
 \* Starlark invokes vault capability to request a secret.
 RequestSecret(s) ==
@@ -177,7 +206,8 @@ RequestSecret(s) ==
     /\ \A m \in Modules : live[m] # 0
     /\ exposedSecret' = IF Mode = "rawsecret" THEN "raw" ELSE "ref"
     /\ UNCHANGED <<live, generation, hasLive, candidate, candPartial, stage, testedOk,
-                   readerView, evalState, evalSteps, evalLooping>>
+                   readerView, evalState, evalSteps, evalLooping,
+                   lastReloadFailed, hasError, serverAlive>>
 
 Next ==
     \/ \E b \in Bundles : BeginReload(b) \/ FailSyntax(b)
@@ -205,6 +235,9 @@ TypeOK ==
     /\ evalSteps \in 0..(MaxSteps + 1)
     /\ evalLooping \in BOOLEAN
     /\ exposedSecret \in {"none", "ref", "raw"}
+    /\ lastReloadFailed \in BOOLEAN
+    /\ hasError \in BOOLEAN
+    /\ serverAlive \in BOOLEAN
 
 OnlyTestedLive == \A m \in Modules : live[m] # 0 => live[m] \in testedOk
 
@@ -217,4 +250,8 @@ NoRawSecret == exposedSecret # "raw"
 BundleAtomic ==
     /\ \A m1, m2 \in Modules : live[m1] = live[m2]
     /\ \A r \in Readers : \A m1, m2 \in Modules : readerView[r][m1] = readerView[r][m2]
+
+ServerNeverBricks == serverAlive = TRUE
+
+ErrorSurfaced == lastReloadFailed <=> hasError
 =============================================================================
