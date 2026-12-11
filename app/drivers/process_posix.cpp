@@ -237,10 +237,20 @@ public:
         for (auto& s : argv_strs) argv.push_back(s.data());
         argv.push_back(nullptr);
 
+        auto make_cloexec_pipe = [](int fds[2]) -> bool {
+#if defined(__linux__) || defined(__FreeBSD__)
+            return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+            if (::pipe(fds) != 0) return false;
+            (void)::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+            (void)::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+            return true;
+#endif
+        };
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};
-        if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
-        if (::pipe(out_pipe) != 0) {
+        if (!make_cloexec_pipe(in_pipe)) return Status::failed("stdin pipe failed");
+        if (!make_cloexec_pipe(out_pipe)) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             return Status::failed("stdout pipe failed");
         }
@@ -253,10 +263,14 @@ public:
         if (pid == 0) {
             (void)::signal(SIGPIPE, SIG_DFL);
             (void)::setpgid(0, 0);
-            ::dup2(in_pipe[0], STDIN_FILENO);
-            ::dup2(out_pipe[1], STDOUT_FILENO);
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            if (in_pipe[0] == STDIN_FILENO) (void)::fcntl(STDIN_FILENO, F_SETFD, 0);
+            else ::dup2(in_pipe[0], STDIN_FILENO);
+            if (out_pipe[1] == STDOUT_FILENO) (void)::fcntl(STDOUT_FILENO, F_SETFD, 0);
+            else ::dup2(out_pipe[1], STDOUT_FILENO);
+            if (in_pipe[0] > 2) ::close(in_pipe[0]);
+            if (in_pipe[1] > 2) ::close(in_pipe[1]);
+            if (out_pipe[0] > 2) ::close(out_pipe[0]);
+            if (out_pipe[1] > 2) ::close(out_pipe[1]);
             if (!spec.cwd.empty()) {
                 if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
             }

@@ -1383,5 +1383,36 @@ int main(int argc, char** argv) {
     }
 #endif
 
+#if !defined(_WIN32)
+    // Verify run_walled(capture_output=true) leaks zero FDs in parent and leaks no non-CLOEXEC pipes to child.
+    {
+        auto open_fd_count = []() {
+            int n = 0;
+            for (int fd = 3; fd < 256; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++n;
+            }
+            return n;
+        };
+        const fs::path wroot = fs::temp_directory_path() / "nexus_wall_cloexec_test";
+        fs::create_directories(wroot / "home");
+        fs::create_directories(wroot / "tmp");
+        WallPolicySpec sp;
+        sp.role = SeatRole::admin;
+        sp.seat_name = "admin";
+        sp.login_home = wroot.string();
+        sp.ai_home = (wroot / "home").string();
+        sp.tmp_dir = (wroot / "tmp").string();
+        sp.cwd = (wroot / "home").string();
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh", "-c", "for fd in 3 4 5 6 7 8 9 10 11 12; do if ( eval \": <&$fd\" ) 2>/dev/null; then exit 43; fi; done; echo CLEAN"};
+        const int fds_before = open_fd_count();
+        const RunResult rr = run_walled(sp, default_secret_detector(), true);
+        CHECK(open_fd_count() == fds_before);
+        CHECK(rr.plan.ok());
+        CHECK(rr.exit_code == 0);
+        CHECK(rr.stdout_text.find("CLEAN") != std::string::npos);
+        fs::remove_all(wroot);
+    }
+#endif
     return wall_check::finish("app_wall_test");
 }

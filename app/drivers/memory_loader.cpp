@@ -160,12 +160,23 @@ Status posix_realpath(const std::string& path, std::string& real_out) {
 #endif
 }
 
+bool make_cloexec_pipe(int fds[2]) {
+#if defined(__linux__) || defined(__FreeBSD__)
+    return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+    if (::pipe(fds) != 0) return false;
+    (void)::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return true;
+#endif
+}
+
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out) {
 #if !defined(_WIN32)
     int out_pipe[2]{-1, -1};
     int err_pipe[2]{-1, -1};
-    if (::pipe(out_pipe) != 0) return Status::failed("pipe failed");
-    if (::pipe(err_pipe) != 0) {
+    if (!make_cloexec_pipe(out_pipe)) return Status::failed("pipe failed");
+    if (!make_cloexec_pipe(err_pipe)) {
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         return Status::failed("pipe failed");
     }
@@ -176,12 +187,16 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         return Status::failed("fork failed for git");
     }
     if (pid == 0) {
-        ::dup2(out_pipe[1], STDOUT_FILENO);
-        ::dup2(err_pipe[1], STDERR_FILENO);
-        ::close(out_pipe[0]); ::close(out_pipe[1]);
-        ::close(err_pipe[0]); ::close(err_pipe[1]);
+        if (out_pipe[1] == STDOUT_FILENO) (void)::fcntl(STDOUT_FILENO, F_SETFD, 0);
+        else ::dup2(out_pipe[1], STDOUT_FILENO);
+        if (err_pipe[1] == STDERR_FILENO) (void)::fcntl(STDERR_FILENO, F_SETFD, 0);
+        else ::dup2(err_pipe[1], STDERR_FILENO);
+        if (out_pipe[0] > 2) ::close(out_pipe[0]);
+        if (out_pipe[1] > 2) ::close(out_pipe[1]);
+        if (err_pipe[0] > 2) ::close(err_pipe[0]);
+        if (err_pipe[1] > 2) ::close(err_pipe[1]);
         const int devnull = ::open("/dev/null", O_RDONLY);
-        if (devnull >= 0) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
+        if (devnull >= 0 && devnull != STDIN_FILENO) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
 
         std::vector<char*> argv;
         std::vector<std::string> storage;
@@ -419,12 +434,12 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
 
 #if !defined(_WIN32)
     const std::string dir_str(memory_dir);
-    const int dfd = ::open(dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const int dfd = ::open(dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dfd < 0) {
         if (errno == ENOENT) return Status::ok();
         return Status::failed("cannot open AI memory directory " + dir_str + ": errno " + std::to_string(errno));
     }
-    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW);
+    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     ::close(dfd);
     if (mfd < 0) {
         if (errno == ENOENT) return Status::ok();

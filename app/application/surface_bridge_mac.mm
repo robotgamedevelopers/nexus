@@ -185,7 +185,7 @@ public:
         cap.name[sizeof(cap.name) - 1] = '\0';
 
         char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
-        const int fd = ::mkstemp(tmpl);
+        const int fd = ::mkostemp(tmpl, O_CLOEXEC);
         if (fd < 0) {
             out_error = std::string("mac surface: mkstemp failed: ") + std::strerror(errno);
             return false;
