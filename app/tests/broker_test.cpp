@@ -2172,8 +2172,27 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "ok\n";
 
+    const std::filesystem::path h8_root =
+        std::filesystem::temp_directory_path() / ("nexus-h8-ws-" + std::to_string(
+#if defined(_WIN32)
+            static_cast<unsigned long>(::GetCurrentProcessId())
+#else
+            static_cast<unsigned long>(::getpid())
+#endif
+        ));
+    std::error_code h8_ec;
+    std::filesystem::create_directories(h8_root, h8_ec);
+    const std::filesystem::path h8_file = h8_root / "fictional.txt";
+    {
+        std::ofstream ofs(h8_file, std::ios::binary);
+        ofs << "ok\n";
+    }
+    const std::string h8_root_str = h8_root.string();
+    const std::string h8_file_str = h8_file.string();
+
     BrokerConfig cfg;
     cfg.directory = sample_directory();
+    cfg.directory.allowed_workspace_roots = {h8_root_str};
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.inherited_env = {
@@ -2195,9 +2214,16 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
                                       R"({"action":"run","host":"vision","command":"true"})"),
                        is_err);
     CHECK(!is_err);
+    std::string h8_file_json;
+    for (char ch : h8_file_str) {
+        if (ch == '\\' || ch == '"') h8_file_json.push_back('\\');
+        h8_file_json.push_back(ch);
+    }
     (void)extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
-                                      R"({"action":"copy_to","host":"vision","path":"/tmp/fictional.txt","remote":"/tmp/out.txt"})"),
+                                      std::string(R"({"action":"copy_to","host":"vision","path":")") + h8_file_json +
+                                          R"(","remote":"/tmp/out.txt"})"),
                        is_err);
+    std::filesystem::remove_all(h8_root, h8_ec);
     CHECK(!is_err);
     CHECK(runner.specs.size() == 2);
 
