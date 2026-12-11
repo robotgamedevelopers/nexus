@@ -197,6 +197,7 @@ std::string bytes_to_hex(const std::uint8_t* data, std::size_t len) {
 }
 
 bool hex_to_bytes(std::string_view hex, Bytes& out) {
+    if (!out.empty()) ::crypto_wipe(out.data(), out.size());
     out.clear();
     if (hex.size() % 2 != 0) return false;
     out.reserve(hex.size() / 2);
@@ -209,6 +210,7 @@ bool hex_to_bytes(std::string_view hex, Bytes& out) {
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         int hi = 0, lo = 0;
         if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) {
+            if (!out.empty()) ::crypto_wipe(out.data(), out.size());
             out.clear();
             return false;
         }

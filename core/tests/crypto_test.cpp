@@ -1035,7 +1035,7 @@ void move_assign_heap_staging_alias_and_sig_edges() {
         CHECK(!hex_to_bytes("abc", hex_out));
         CHECK(hex_out.empty());
 
-        // RFC 8032 Section 7.1 TEST 1 (empty message) & TEST 2 (0x72).
+        // RFC 8032 Section 7.1 TEST 1 (empty message).
         const auto ed_seed1 = from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
         const auto ed_want_pk1 = from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         const auto ed_want_sig1 = from_hex(
@@ -1085,13 +1085,19 @@ void move_assign_heap_staging_alias_and_sig_edges() {
         CHECK_OK(sign_app_signature("key-1", payload, sk1_arr, pq_sk, app_sig));
         CHECK_OK(verify_app_signature(keys, payload, app_sig));
 
+        Bytes pq_sig;
+        CHECK_OK(mldsa65_sign(payload.data(), payload.size(), pq_sk.data(), pq_sk.size(), pq_sig));
+        const std::string pq_sig_hex = bytes_to_hex(pq_sig.data(), pq_sig.size());
+
         // Classical-only / PQ-only / untrusted key / tampered payload refusals.
         CHECK_REFUSED(verify_app_signature(keys, payload, "-"), nexus::core::platform::Code::invalid);
-        CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 key-1 - " + pq_hex), nexus::core::platform::Code::invalid);
+        CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 key-1 - " + pq_sig_hex), nexus::core::platform::Code::invalid);
         CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 key-1 " + bytes_to_hex(sig1.data(), sig1.size()) + " -"),
                       nexus::core::platform::Code::invalid);
-        CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 other-key " + bytes_to_hex(sig1.data(), sig1.size()) + " " + pq_hex),
-                      nexus::core::platform::Code::invalid);
+        const auto untrusted = verify_app_signature(
+            keys, payload, "NXSIG1 other-key " + bytes_to_hex(sig1.data(), sig1.size()) + " " + pq_sig_hex);
+        CHECK(!untrusted.ok() && untrusted.code == nexus::core::platform::Code::invalid &&
+              untrusted.what.find("untrusted key_id") != std::string::npos);
         Bytes bad_payload = payload;
         bad_payload[0] ^= 0x01u;
         CHECK_REFUSED(verify_app_signature(keys, bad_payload, app_sig), nexus::core::platform::Code::invalid);
