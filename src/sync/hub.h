@@ -321,6 +321,11 @@ public:
         (void)id;
         return "This server runs no drivers: there is nothing to restart.";
     }
+    // Whether the answer restartAI gave was committed in the session: only then is the restart carried out.
+    virtual void restartCommitted(SessionId id, bool committed) {
+        (void)id;
+        (void)committed;
+    }
     // The blank slate of session `id` (Hub::blankSlate; Glenn, 2026-12-09): its work stopped as stop() stops it, its
     // `queued` prompts (the store's queue) dropped, and what waits for its driver dropped but another AI's message
     // (blankDriverState), committed the same way. Responder::stop() alone keeps the queue (an archive's own stop of

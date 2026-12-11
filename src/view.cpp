@@ -6293,8 +6293,11 @@ struct Builder {
         const auto last = tab.draft.find_last_not_of(" \t\r\n");
         const bool restartText = first != std::string::npos &&
             std::string_view(tab.draft).substr(first, last - first + 1) == "/restart";
+        // So does a bundle from 1.0.69 or before, which maps "/restart" to the window's restart: a draft of exactly
+        // "/restart" is the AI's, whatever rules are applied; only "/restart window" restarts the window.
         if (restartText && (plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Queue ||
-                            plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release))
+                            plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release ||
+                            plan.delivery == policy::Delivery::Restart))
             plan.delivery = policy::Delivery::RestartAI;
         if (plan.delivery == policy::Delivery::Restart) {
             model.set_draft(active, {});    // the command itself is no draft to keep

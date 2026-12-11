@@ -47,6 +47,7 @@
 #include "peer_talk.h"
 #include "credits_bubble.h"
 #include "pending_dash.h"
+#include "policy/stale.h"
 #ifdef NEXUS_TAKE_QUEUE_SHOT
 #include "policy/host.h"
 #include "server/supervisor.h"
@@ -13276,6 +13277,38 @@ void slashRestartRestartsTheWindowOnly() {
     CHECK(h.view.problem.find("not supported here") != std::string::npos);
 }
 
+// Under the client rules of 1.0.69 and before, applied on the owner's machine (~/.nexus/client/policy.bundle.json),
+// "/restart" is the window's restart: a draft of exactly "/restart" still reaches the AI's restart (view.cpp, review of
+// 06cebecc), never the window's and never the AI as a prompt. The bundle is the packaged one with that row put back.
+// Plant: drop Delivery::Restart from the restartText conversion in view.cpp promptKey.
+void oldRulesRestartIsTheAIs() {
+    std::string why;
+    std::string bundle = policy::packagedBundle("client", why);
+    CHECK(why.empty() && !bundle.empty());
+    const std::string now = "\\\"op\\\": \\\"restart_ai\\\"";
+    const auto at = bundle.find(now);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    bundle.replace(at, now.size(), "\\\"op\\\": \\\"restart\\\"");
+    const std::string path = "./old-restart-rules.bundle.json";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << bundle;
+    }
+    auto host = std::make_shared<policy::Host>("client");
+    CHECK(host->adopt(path, why) != 0 && why.empty());
+    Harness h;
+    h.view.application = host;
+    int restarts = 0, aiRestarts = 0;
+    h.view.restartClient = [&] { ++restarts; };
+    h.view.restartAI = [&] { ++aiRestarts; };
+    h.frame();
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(aiRestarts == 1 && restarts == 0 && h.active().draft.empty() && h.active().transcript.empty());
+}
+
 // /help opens the help sheet over the whole window: the slash commands and the keyboard, each in groups, one short row
 // per command or key, made from the live command table and bindings. /restart is among the commands. (Its keys, scroll
 // and frames: test_help_overlay.cpp.)
@@ -15207,6 +15240,7 @@ const InputCase kInputCases[] = {
     {"aTerminalWithNoShellShowsItsLine", [] { aTerminalWithNoShellShowsItsLine(); }},
     {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
     {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
+    {"oldRulesRestartIsTheAIs", [] { oldRulesRestartIsTheAIs(); }},
     {"helpIsASheet", [] { helpIsASheet(); }},
     {"scannerTwoThirdsAndGreyOverflowPill", [] { scannerTwoThirdsAndGreyOverflowPill(); }},
 };

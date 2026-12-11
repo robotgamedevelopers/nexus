@@ -739,6 +739,150 @@ void testPersonRestart() {
         Output o = u.restart(kStart + 4);
         CHECK(!u.relaunchOwed() && (u.phase() == Phase::Ending || u.phase() == Phase::None));
     }
+    const auto said = [](const Output& o, const std::string& part) {
+        for (const Effect& e : o.effects)
+            if (e.what == What::Notice && e.text.find(part) != std::string::npos) return true;
+        return false;
+    };
+    {
+        // Review of 06cebecc: the AI taken out of ais.json while the restart's stopped turn ends. The start it owed is
+        // dropped once the old driver has gone, said as a failed start, and never left waiting (it held every swap).
+        Supervisor s = working();
+        s.restart(kStart + 2);
+        s.setPresent(false, kStart + 3);
+        s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        Output o = s.exited("exited with status 0", kStart + 5);
+        CHECK(!s.relaunchOwed() && !s.restartEnds() && kinds(o).empty());
+        CHECK(said(o, "restart could not start its driver: it is not in ais.json"));
+        CHECK(s.takeRestartFailed() == "it is not in ais.json" && s.takeRestartFailed().empty());
+    }
+    {
+        // Review of 06cebecc: the old driver says it has no login while its turn stops. The start is dropped, said, and
+        // the hold for a sign-in stays (only the person's sign-in or prompt lifts it).
+        Supervisor s = working();
+        s.restart(kStart + 2);
+        s.message(Credential{Billing::None, ""}, kStart + 3);
+        s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        Output o = s.exited("exited with status 0", kStart + 5);
+        CHECK(!s.relaunchOwed() && s.held() && kinds(o).empty() && said(o, "no login"));
+    }
+    {
+        // Review of 06cebecc: out of credits with a reset ahead, after a server's start while the AI worked (its "Please
+        // continue" waits for the reset). The restart starts the driver, and nothing reaches the account before the
+        // reset, the "Please continue" among it; at the reset it goes.
+        Config c = config();
+        c.account = "first";
+        std::uint64_t wall = 1796090000ull * 1000;
+        c.wallMs = [&wall] { return wall; };
+        c.outAtStart = sync::Credits{true, 1796090400, "first"};
+        sync::DriverState st;
+        st.working = true;
+        st.nextTurn = 3;
+        st.session = "s-7";
+        Output o;
+        Supervisor s(c, st, kStart, &o);
+        CHECK(s.held() && s.creditsHeld() && kinds(o).empty());
+        o = s.restart(kStart + 1);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.held() && s.creditsHeld());
+        o = s.message(Hello{1, "h"}, kStart + 2);
+        CHECK(written(o).empty() && s.state().openTurn == 0);
+        wall = 1796090401ull * 1000;
+        o = s.tick(kStart + 3);
+        CHECK(written(o).size() == 1 && s.state().openTurn == 3);
+    }
+    {
+        // Out of credits after a usage limit (rotationExhausted, a reset ahead), another AI's message sent then: the
+        // restart starts a driver and sends it nothing before the reset.
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        std::uint64_t wall = 1796090000ull * 1000;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        s.rotationExhausted();
+        s.prompt("from the bus", kStart, false);
+        CHECK(s.creditsHeld());
+        o = s.restart(kStart + 1);
+        if (s.phase() == Phase::Ending) o = s.exited("exited with status 0", kStart + 2);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        o = s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(written(o).empty() && s.state().openTurn == 0 && s.creditsHeld());
+    }
+    {
+        // A wake its harness held through the credits' hold is kept across the restart (the AI's own wake).
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        std::uint64_t wall = 1796090000ull * 1000;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        s.rotationExhausted();
+        s.message(Wake{"1 sub-agent finished:\n- a: done"}, kStart + 1);
+        CHECK(s.wakeHeld());
+        s.restart(kStart + 2);
+        s.exited("exited with status 0", kStart + 3);
+        CHECK(s.wakeHeld());
+    }
+    {
+        // A driver that ignores the restart's stop: at the stop's deadline the turn is cut for the restart, with no
+        // crash shown, no failure notice and no recovery owed, the person's words written into it given back; the
+        // driver started again after its exit.
+        Supervisor s = working("go");
+        s.restart(kStart + 2);
+        Output o = s.tick(kStart + 2 + 200);
+        bool cutForRestart = false, notice = false;
+        for (const Effect& e : o.effects) {
+            cutForRestart = cutForRestart || (e.what == What::Cut && e.text.find("ended by the restart") != std::string::npos);
+            notice = notice || e.what == What::Notice;
+        }
+        CHECK(cutForRestart && !notice && !s.crashed() && !s.owed() && ended(s, o));
+        o = s.exited("killed by signal 9", kStart + 2 + 400);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.shownActivity() != sync::Activity::Down);
+    }
+    {
+        // The server stops while a restart's stopped turn runs: the next server tells the AI nothing of it (no working
+        // mark), as the restart's own path tells nothing.
+        Supervisor s = working();
+        s.restart(kStart + 2);
+        CHECK(s.state().working);
+        s.shutdown(kStart + 3);
+        CHECK(!s.state().working);
+    }
+    {
+        // Stopped, with another AI's message waiting and a prompt the person queued before the stop held: the restart's
+        // new driver is sent none of them, and the queue stays; only the person's next prompt opens a turn.
+        bool stopped = false;
+        Config c = config();
+        c.stopped = [&stopped] { return stopped; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        stopped = true;
+        s.prompt("from the bus", kStart + 2, false, false, true);
+        const auto waiting = s.state().waiting;
+        o = s.restart(kStart + 3);
+        o = s.exited("exited with status 0", kStart + 4);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        o = s.message(Hello{1, "h"}, kStart + 5);
+        CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting == waiting);
+        o = s.tick(kStart + 6);
+        CHECK(written(o).empty() && s.state().openTurn == 0);
+        stopped = false;
+        o = s.prompt("hi", kStart + 7);
+        CHECK(s.state().openTurn != 0);
+    }
 }
 
 void testSignIn() {

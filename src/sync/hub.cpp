@@ -2570,8 +2570,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 const std::string said = responder_ ? responder_->restartAI(action.session)
                                                     : std::string("This server runs no drivers: there is nothing to restart.");
                 std::vector<SessionChange> upd{{answer(said), {}}};
-                if (!commitNoticeOrdered(action.session, session, upd, client, action.num, why))
-                    return false;
+                const bool ok = commitNoticeOrdered(action.session, session, upd, client, action.num, why);
+                if (responder_) responder_->restartCommitted(action.session, ok);
+                if (!ok) return false;
                 refresh(action.session);
                 return true;
             }

@@ -505,7 +505,10 @@ HarnessFires(s) ==
 \* declarations all stay, for the new driver. It is no stop: the AI stopped stays stopped, one not stopped is not
 \* stopped by it, and no turn opens of it. The faults: "restartWakes" ends the person's stop, as a restart that
 \* told the AI to go on would; "restartDropsQueue" drops the queue, as a restart made of the blank slate would.
-\* RestartsOn says whether an instance takes it: StopGreyLive.cfg leaves it out (NoRestartsOn), to keep its 60 s per
+\* No trace binds this module to the code (it has none: the server's stop paths are bound through Supervisor.tla's
+\* trace and the hub's units), so the restart's part here is held to the code by supervisor_unit_person_restart's
+\* stopped cases (a stopped AI's new driver is sent nothing: no turn, no waiting message, no queued prompt) and
+\* ais_functional_restart_ai. RestartsOn says whether an instance takes it: StopGreyLive.cfg leaves it out (NoRestartsOn), to keep its 60 s per
 \* commit; StopGreyRestartLive.cfg checks the same liveness with it, nightly.
 RestartsOn == TRUE
 NoRestartsOn == FALSE

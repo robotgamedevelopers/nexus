@@ -805,6 +805,12 @@ public:
     bool relaunchOwed() const { return relaunch_; }
     // The open turn the person's restart stopped ends its driver at its end (Supervisor.tla re).
     bool restartEnds() const { return restartEnd_; }
+    // Why the start a restart owed was dropped (Supervisor.tla DropOwed), once: Drivers reads it for `restart-ai`.
+    std::string takeRestartFailed() { return std::exchange(restartFailed_, {}); }
+    // How many drivers the person's restarts started, and how many of those said hello (Drivers: `restart-ai` waits
+    // for the start's result).
+    std::uint64_t relaunchStarts() const { return relaunchStarts_; }
+    std::uint64_t relaunchesUp() const { return relaunchesUp_; }
     // The notice in flight will not be confirmed (a restart: why 1; its driver ended: why 2): it is to be sent again,
     // labelled, with the newer evidence seen meanwhile over the lines it supersedes.
     void resendEndedWork(std::uint8_t why);
@@ -855,6 +861,7 @@ private:
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void problem(const std::string& code, const std::string& cause);   // the effect just made tells this failure
     void endQuietly(Millis now);
+    void restartCut(Millis now);
     void close(Millis now);
     void stopOpen(Millis now);
     void take();
@@ -917,6 +924,10 @@ private:
     bool endAfterStop_ = false;         // a blank slate's harness, ended at its first idle point (blankSlate, retire)
     bool relaunch_ = false;             // the person's restart owes a start (restart, startDriver; Supervisor.tla rl)
     bool restartEnd_ = false;           // its stopped turn's end ends the driver (restart, retire; Supervisor.tla re)
+    std::string restartFailed_;         // why the start the last restart owed was dropped (DropOwed), until read
+    std::uint64_t relaunchStarts_ = 0;  // drivers started for a restart (relaunchStarts); in memory only
+    std::uint64_t relaunchesUp_ = 0;    // of those, the ones that said hello
+    bool relaunchStarting_ = false;     // the driver alive was started for a restart and has not said hello
     // The person's prompt stands right behind the pending goal clear (kPendingGoalClear): the clear goes, then it.
     bool clearWithPerson_ = false;
     std::uint64_t silentTurn_ = 0;      // the goal clear's turn: what the harness says of it is no reply

@@ -448,12 +448,17 @@ tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
 # The person's restart of an AI's driver (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart), never
-# refused: with its fairness (MCSupervisorRestartAI.cfg: 196,758 distinct states, 28 s on eight workers of the Studio),
-# and among usage and model limits (MCSupervisorRestartAILimits.cfg: 1,880,097 distinct states, 2 min 18 s on eight workers), both nightly; and its reversed witnesses, per
+# refused: with its fairness (MCSupervisorRestartAI.cfg: 232,421 distinct states; 31 s on eight workers of an idle
+# Studio, 23 min 52 s on the Studio under load in review, most of it the liveness check), among usage and model limits
+# (MCSupervisorRestartAILimits.cfg, safety: 1,880,097 distinct states, 2 min 18 s on eight workers), and the restart's
+# liveness among them (MCSupervisorRestartAILimitsLive.cfg: 1,989,144 distinct states, 2 min 40 s), all nightly; and its
+# reversed witnesses, per
 # commit: a restart that drops what waits (RestartKeepsPrompts), and one whose owed driver no start gives
 # (RestartRelaunches).
-tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY CAP 3600)
 tlc_test(tlc_supervisor_restart_ai_limits MCSupervisor MCSupervisorRestartAILimits.cfg pass WORKERS 8 NIGHTLY CAP 900)
+tlc_test(tlc_supervisor_restart_ai_limits_live MCSupervisor MCSupervisorRestartAILimitsLive.cfg pass WORKERS 8 NIGHTLY
+         CAP 1800)
 tlc_test(tlc_supervisor_witness_restart_loses_prompt WSupRestartLosesPrompt WSupRestartLosesPrompt.cfg action
          PROPERTY RestartKeepsPrompts)
 tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSupRestartNeverStarts.cfg liveness

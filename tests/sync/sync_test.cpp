@@ -1181,14 +1181,6 @@ void usage_of_acp_harnesses() {
     CHECK(usage(2) == "**Usage**\nUsage 60% used");
 }
 
-// The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
-// /clear) are answered by Nexus in every state: out of credits (Hub::setCredits), signed out (an account whose email
-// needs a verified login the server has not got), and mid-turn. Nothing goes to the AI as a prompt (the responder is
-// never asked to send or queue, nothing is queued), and each answer is a notice marked `answer`, which hide mode shows
-// (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"). /goal <text> sets the goal, and its
-// text is the person's prompt: sent as one, so the check while out of credits and refused, with the reason as the
-// answer, while signed out. Plant: build a command answer with entry(EntryKind::Notice, ...) in Hub::applyMessage, or
-// drop a row from SERVER_COMMANDS, and this goes red.
 // /restart (Drivers::restartAI behind the responder): typed in a session's tab, it reaches the responder for that session
 // alone, whose answer is the one notice in that session, marked as the command's; nothing is sent to the AI as a prompt,
 // nothing queued, and the other AI's session is untouched. Words after it are one line, and reach nothing. The window's
@@ -1201,7 +1193,12 @@ void restart_reaches_only_its_ai() {
             asked.push_back(id);
             return "Restarting ada's driver: it ends now and starts again.";
         }
+        // The restart is carried out only once its answer is in the session (review of 06cebecc).
+        void restartCommitted(SessionId id, bool ok) override {
+            committed.push_back({id, ok});
+        }
         std::vector<SessionId> asked;
+        std::vector<std::pair<SessionId, bool>> committed;
     };
     Restarts responder;
     MemoryStore store;
@@ -1211,6 +1208,7 @@ void restart_reaches_only_its_ai() {
     const auto other = store.find(1)->transcript.size();
     CHECK(hub.apply(act(ActionKind::Send, 2, "/restart")));
     CHECK(responder.asked == std::vector<SessionId>{2});
+    CHECK((responder.committed == std::vector<std::pair<SessionId, bool>>{{2, true}}));
     const auto* s = store.find(2);
     CHECK(s->transcript.size() == before + 1 && s->transcript.back()->kind == EntryKind::Notice &&
           s->transcript.back()->answer && s->transcript.back()->text.find("Restarting ada") != std::string::npos);
@@ -1229,6 +1227,14 @@ void restart_reaches_only_its_ai() {
     CHECK(hasCapability(kHello.capabilities, kCapRestartAI));
 }
 
+// The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
+// /clear) are answered by Nexus in every state: out of credits (Hub::setCredits), signed out (an account whose email
+// needs a verified login the server has not got), and mid-turn. Nothing goes to the AI as a prompt (the responder is
+// never asked to send or queue, nothing is queued), and each answer is a notice marked `answer`, which hide mode shows
+// (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"). /goal <text> sets the goal, and its
+// text is the person's prompt: sent as one, so the check while out of credits and refused, with the reason as the
+// answer, while signed out. Plant: build a command answer with entry(EntryKind::Notice, ...) in Hub::applyMessage, or
+// drop a row from SERVER_COMMANDS, and this goes red.
 void every_command_answered_out_of_credits_and_signed_out() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {

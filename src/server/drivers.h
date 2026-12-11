@@ -462,6 +462,22 @@ private:
         Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
         Tracked finished;               // background jobs seen to end on their own since its last write (endJobs)
     };
+    struct RestartResult {
+        bool watching = false;
+        std::uint64_t startsBase = 0;   // the supervisor's relaunchStarts() when it was taken
+        std::uint64_t upBase = 0;       // and its relaunchesUp()
+        std::string failed;             // why its start failed; empty while watching, or once its driver is up
+    };
+    // A /restart whose answer is being committed in its session (restartAI(SessionId), restartCommitted).
+    struct PendingRestart {
+        sync::SessionId session = 0;
+        std::string ai;
+        std::string by;
+    };
+    std::optional<PendingRestart> pendingRestart_;
+    std::vector<sync::SessionId> liveSessionsOf(const std::string& name) const;
+    std::string restartAnswer(const std::string& name, bool* restarted = nullptr) const;
+    void restartAsk(const std::string& name, const std::string& by);
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
         Supervisor sup;
@@ -471,8 +487,11 @@ private:
         std::string startAskedBy;
         // The person asked to restart this session's driver (restartAI): who, run at the slot's next serve.
         std::string restartAskedBy;
+        // The restart taken last: watched until its driver is up or its start failed (watchRestart, restartStatus).
+        RestartResult restartResult;
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""
     };
+    void watchRestart(Slot& t);
 
     std::string aiOf(sync::SessionId id) const;
     bool busPeer_ = false;      // the bus message prepareBus admitted last is peer talk (Supervisor's Prompt effect)
@@ -657,6 +676,9 @@ public:
     // why. `by` says who asked, for the log; `restarted` (when given) is set when a start is owed in every session.
     std::string restartAI(const std::string& name, const std::string& by, bool* restarted = nullptr);
     std::string restartAI(sync::SessionId id) override;
+    void restartCommitted(sync::SessionId id, bool committed) override;
+    // `nexus-server restart-ai`'s wait: PENDING, UP, or FAILED and why (watchRestart).
+    std::string restartStatus(const std::string& name) const;
 private:
     // A board file copy running off the loop, and what the loop does when it is done: the answer, or empty with why.
     struct FileJob {

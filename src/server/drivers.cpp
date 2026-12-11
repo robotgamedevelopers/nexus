@@ -1805,7 +1805,7 @@ bool Drivers::swappable(std::string* why) const {
         }
         // The person's restart owes a start (Supervisor::relaunchOwed), which a swap's record does not carry: the swap
         // waits for it (Supervisor.tla Adopt takes no driver while rl holds).
-        if (t.sup.relaunchOwed() || t.sup.restartEnds()) {
+        if (t.sup.relaunchOwed() || t.sup.restartEnds() || !t.restartAskedBy.empty()) {
             *why = "session " + std::to_string(id) + "'s driver is being restarted";
             return false;
         }
@@ -2957,36 +2957,58 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
 }
 
 std::string Drivers::restartAI(sync::SessionId id) {
+    pendingRestart_.reset();
     const sync::StoredSession* s = store_.find(id);
     if (s == nullptr) return "This session is gone: there is nothing to restart.";
-    return restartAI(s->info.aiName, "the person's /restart in session " + std::to_string(id));
+    // Asked only once the answer is committed in the session (restartCommitted): a restart is never carried out that
+    // the session was not told of.
+    pendingRestart_ = PendingRestart{id, s->info.aiName, "the person's /restart in session " + std::to_string(id)};
+    return restartAnswer(s->info.aiName);
+}
+
+void Drivers::restartCommitted(sync::SessionId id, bool committed) {
+    std::optional<PendingRestart> pending = std::exchange(pendingRestart_, std::nullopt);
+    if (!pending || pending->session != id || !committed) return;
+    restartAsk(pending->ai, pending->by);
 }
 
 std::string Drivers::restartAI(const std::string& name, const std::string& by, bool* restarted) {
-    if (restarted != nullptr) *restarted = false;
-    std::vector<std::pair<sync::SessionId, Slot*>> live;
-    for (auto& [sid, slot] : slots_) {
+    const std::string answer = restartAnswer(name, restarted);
+    restartAsk(name, by);
+    return answer;
+}
+
+// The AI's live sessions on this server: every one the store holds open, with a supervisor or not.
+std::vector<sync::SessionId> Drivers::liveSessionsOf(const std::string& name) const {
+    std::vector<sync::SessionId> out;
+    for (const sync::SessionId sid : store_.ids()) {
         const sync::StoredSession* s = store_.find(sid);
-        if (s == nullptr || s->info.aiName != name || store_.closed(sid)) continue;
-        live.emplace_back(sid, &slot);
+        if (s != nullptr && s->info.aiName == name && !store_.closed(sid)) out.push_back(sid);
     }
+    return out;
+}
+
+std::string Drivers::restartAnswer(const std::string& name, bool* restarted) const {
+    if (restarted != nullptr) *restarted = false;
+    const std::vector<sync::SessionId> live = liveSessionsOf(name);
     if (live.empty())
         return "Restarting " + name + ": the start failed: " + name + " has no session on this server, so there was no "
                "driver to start. Its first prompt starts one, on the files as they are then.";
-    // Never refused (the owner, 2026-12-11: "Just. Restart."): each session's restart is taken at the slot's next
-    // serve, whatever runs then (Supervisor::restart). Where no driver can start, what runs still ends, and this says
-    // the start failed and why.
     std::vector<std::string> failed;
-    bool busy = false, stopped = false;
-    for (const auto& [sid, slot] : live) {
-        const Supervisor& sup = slot->sup;
-        if (const std::string why = sup.restartCannotStart(); !why.empty())
-            failed.push_back((live.size() > 1 ? "in session " + std::to_string(sid) + ", " : std::string()) + why);
-        busy = busy || sup.state().openTurn != 0 || sup.snapshot().childAgents != 0 || sup.snapshot().harnessBusy;
-        stopped = stopped || sup.stoppedNow();
-        slot->restartAskedBy = by;
-        log(sid, by + " asked to restart " + name + "'s driver" +
-                 (sup.restartCannotStart().empty() ? std::string() : "; no driver can start: " + sup.restartCannotStart()));
+    bool busy = false, stopped = false, alive = false;
+    for (const sync::SessionId sid : live) {
+        const auto it = slots_.find(sid);
+        alive = alive || (it != slots_.end() && it->second.sup.alive());
+        // No supervisor yet (idle since this server started): one is made for it, and it starts as any other would.
+        const std::string why = it != slots_.end() ? it->second.sup.restartCannotStart()
+            : !resolve(sid).problem.empty() ? resolve(sid).problem : !listed(sid) ? std::string("it is not in ais.json")
+            : std::string();
+        if (!why.empty()) failed.push_back((live.size() > 1 ? "in session " + std::to_string(sid) + ", " : std::string()) + why);
+        if (it != slots_.end()) {
+            const Supervisor& sup = it->second.sup;
+            busy = busy || sup.state().openTurn != 0 || sup.snapshot().childAgents != 0 || sup.snapshot().harnessBusy;
+            stopped = stopped || sup.stoppedNow();
+        }
     }
     std::string line = "Restarting " + name + (live.size() > 1 ? "'s " + std::to_string(live.size()) + " drivers" : "'s driver");
     if (!failed.empty()) {
@@ -2996,10 +3018,68 @@ std::string Drivers::restartAI(const std::string& name, const std::string& by, b
     }
     if (restarted != nullptr) *restarted = true;
     line += busy ? ": the work that ran is stopped and its driver ends with its child agents, then it starts again"
-                 : ": it ends now and starts again";
+                 : alive ? ": it ends now and starts again" : ": it starts now";
     line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
     line += stopped ? " It stays stopped until your next prompt." : " What you queued goes to it once it is up.";
     return line;
+}
+
+// Never refused (the owner, 2026-12-11: "Just. Restart."): each live session's restart is asked of its slot, made now
+// for a session with none (idle since this server started), and taken at the slot's next serve whatever runs then.
+void Drivers::restartAsk(const std::string& name, const std::string& by) {
+    const Millis now = options_.clock();
+    for (const sync::SessionId sid : liveSessionsOf(name)) {
+        auto it = slots_.find(sid);
+        if (it == slots_.end()) {
+            const sync::StoredSession* stored = store_.find(sid);
+            Output out;
+            it = slots_.emplace(sid, Slot(Supervisor(config(sid, resolve(sid)), stored->driver, now, &out,
+                                                     stored->queue))).first;
+            run(sid, std::move(out), now, false);
+            it = slots_.find(sid);
+            if (it == slots_.end()) continue;
+        }
+        Slot& slot = it->second;
+        slot.restartAskedBy = by;
+        slot.restartResult = RestartResult{};
+        log(sid, by + " asked to restart " + name + "'s driver");
+    }
+}
+
+// What `nexus-server restart-ai` waits on: each live session's restart taken, and its driver up (it said hello) or its
+// start failed (why). PENDING while any is not yet either.
+std::string Drivers::restartStatus(const std::string& name) const {
+    std::string failed;
+    bool pending = false;
+    for (const sync::SessionId sid : liveSessionsOf(name)) {
+        const auto it = slots_.find(sid);
+        if (it == slots_.end()) continue;
+        const Slot& slot = it->second;
+        if (!slot.restartAskedBy.empty() || slot.restartResult.watching) pending = true;
+        else if (!slot.restartResult.failed.empty())
+            failed += (failed.empty() ? "" : "; ") + ("session " + std::to_string(sid) + ": " + slot.restartResult.failed);
+    }
+    if (pending) return "PENDING";
+    return failed.empty() ? "UP" : "FAILED " + failed;
+}
+
+// After each step of a slot whose restart was taken: its driver up, or its start failed, and why.
+void Drivers::watchRestart(Slot& t) {
+    RestartResult& r = t.restartResult;
+    if (!r.watching) return;
+    Supervisor& sup = t.sup;
+    if (const std::string why = sup.takeRestartFailed(); !why.empty()) {
+        r = RestartResult{false, 0, 0, why};
+    } else if (sup.relaunchesUp() > r.upBase) {
+        r = RestartResult{};
+    } else if (!sup.relaunchOwed() && !sup.restartEnds() && sup.relaunchStarts() == r.startsBase &&
+               sup.phase() != Phase::Starting) {
+        // No start owed and none given: no driver could start for it.
+        r = RestartResult{false, 0, 0, sup.restartCannotStart().empty() ? std::string("no driver was started")
+                                                                        : sup.restartCannotStart()};
+    } else if (sup.relaunchStarts() > r.startsBase && sup.phase() == Phase::None && !sup.relaunchOwed()) {
+        r = RestartResult{false, 0, 0, "its driver " + sup.lastEnd().exit + " before it said hello: " + sup.lastEnd().why};
+    }
 }
 
 // The driver's exit, if it has exited: what it wrote before, then the exit.
@@ -3138,7 +3218,13 @@ bool Drivers::serve(Millis now, bool* changed) {
             append(out, t.sup.adminStart(now));
         }
         // The person's restart (restartAI), asked since the last serve: taken whatever runs now (Supervisor::restart).
-        if (!std::exchange(t.restartAskedBy, {}).empty()) append(out, t.sup.restart(now));
+        // Its driver line read again from the drivers file first (syncSlot), so the new launch is the line as it is now.
+        if (!std::exchange(t.restartAskedBy, {}).empty()) {
+            append(out, syncSlot(id, t.sup, now));
+            t.restartResult = RestartResult{true, t.sup.relaunchStarts(), t.sup.relaunchesUp(), {}};
+            append(out, t.sup.restart(now));
+        }
+        watchRestart(t);
         retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.
         if (hub_ && out.usageLimit) {

@@ -1032,12 +1032,16 @@ Output Supervisor::restart(Millis now) {
     lastNow_ = now;
     if (restartCannotStart().empty()) {
         relaunch_ = true;
-        held_ = false;
-        creditsHold_ = false;
+        // Out of credits with a reset ahead, the credits' hold stays (OutOfCredits.tla RestartAIWith): the driver starts
+        // (startDriver), and nothing goes to the account before the reset (writeNext), the server's "Please continue"
+        // among it. Every other hold lifts, as the person's own act lifts it.
+        if (!creditsHold_) {
+            held_ = false;
+            turnErrored_ = false;
+            limitErrored_ = false;
+        }
         failed_ = 0;
         crashed_ = false;
-        turnErrored_ = false;
-        limitErrored_ = false;
         signInHeld_ = false;
         signInAccount_.clear();
         noCredential_ = false;
@@ -1915,7 +1919,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     childModels_.clear();
     childEfforts_.clear();
     harnessBusy_ = false;
-    heldWake_.reset();
+    if (!relaunch_) heldWake_.reset();
     compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
         return finish();
@@ -1929,6 +1933,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     }
     limitRefusal_.clear();
     // The driver the person's restart is ending (its stopped turn's driver, gone however it went) is no failed start.
+    // A wake its harness held through the credits' hold is kept for the new driver (it is the AI's own wake).
     const bool counted = !finished_ && !held_ && !down_ && !retiring_ && !relaunch_;
     restartEnd_ = false;
     if (counted) {
@@ -2044,6 +2049,8 @@ Output Supervisor::tick(Millis now) {
     } else if (phase_ == Phase::Starting) {
         end(config_.name + "'s driver did not say hello within " + secondsText(config_.timing.hello) + ", so it was "
             "ended. Check that " + quoted(config_.command) + " is a nexus driver (docs/driver-protocol.md).", now);
+    } else if (phase_ == Phase::Stopping && restartEnd_) {
+        restartCut(now);
     } else if (phase_ == Phase::Stopping) {
         end(config_.name + "'s driver did not end the stopped turn within " + secondsText(config_.timing.stop) +
             ", so it was ended.", now);
@@ -2067,6 +2074,12 @@ Output Supervisor::shutdown(Millis now) {
     }
     down_ = true;
     ending_ = "nexus-server stopped";
+    // A restart under way ended the turn it stopped for the person, so the next server tells the AI nothing of it
+    // (models/Supervisor.tla Shutdown: no mark with re), as the restart's own path tells nothing.
+    if (restartEnd_ && state_.working) {
+        state_.working = false;
+        out_.durable = true;
+    }
     dropOwed();     // the next server starts with none owed; a turn this cuts is told to go on by its start
     if (phase_ == Phase::None || phase_ == Phase::Ending) {
         return finish();
@@ -2143,6 +2156,28 @@ void Supervisor::flush(bool cut) {
 }
 
 // The open turn ends without its done. Its prompt is never written again.
+// models/Supervisor.tla RestartCut: the turn the person's restart stopped did not end by the stop's deadline. The
+// driver is ended for the restart, never as a failure: the text gathered kept, the person's words written into the
+// turn and never taken in given back to wait for the new driver, the turn cut with the restart named, no crash shown
+// and no recovery owed; the start the restart owes follows the exit.
+void Supervisor::restartCut(Millis now) {
+    limitRefusal_.clear();
+    flush();
+    giveBack();
+    cutWritten();
+    effect(Effect::What::Cut, "This turn was ended by the restart: its driver did not stop it within " +
+        secondsText(config_.timing.stop) + ".", state_.openTurn);
+    state_.openTurn = 0;
+    turnAnswered_ = false;
+    openPrompt_.clear();
+    clearContinuation();
+    out_.durable = true;
+    ending_ = "ended by the person's restart, its stopped turn not done within the stop's deadline";
+    restartEnd_ = false;
+    retiring_ = true;
+    endQuietly(now);
+}
+
 void Supervisor::cutOpen() {
     cutWritten();
     effect(Effect::What::Cut, "The reply was cut short. Whether " + config_.name + " got the prompt is unknown; send "
@@ -2210,10 +2245,15 @@ void Supervisor::close(Millis now) {
 }
 
 void Supervisor::startDriver(Millis now) {
-    if (phase_ != Phase::None || !(deliverable() || relaunch_) || held_ || down_ || !config_.here || !config_.present) {
+    // The start the person's restart owes is given past the credits' hold alone (restart): it sends nothing.
+    if (phase_ != Phase::None || !(deliverable() || relaunch_) || (held_ && !(relaunch_ && creditsHold_)) || down_ ||
+            !config_.here || !config_.present) {
         return;
     }
-    relaunch_ = false;          // the person's restart owed this start (restart; Supervisor.tla StartDriver)
+    if (std::exchange(relaunch_, false)) {  // the person's restart owed this start (restart; Supervisor.tla StartDriver)
+        ++relaunchStarts_;
+        relaunchStarting_ = true;
+    }
     restartEnd_ = false;
     childAgents_ = 0;
     childLabels_.clear();
@@ -2345,6 +2385,11 @@ void Supervisor::startDriver(Millis now) {
 // The oldest waiting prompt, to an idle driver, as the next turn: durable before the line is written.
 void Supervisor::writeNext() {
     if (phase_ != Phase::Idle || !deliverable()) {
+        return;
+    }
+    // A driver the person's restart started past the credits' hold is sent nothing before the reset (restart): the
+    // person's own prompt lifts the hold first (prompt), and the reset lifts it (liftCreditsHold).
+    if (held_ && creditsHold_) {
         return;
     }
     // The stop has ended, and the person's prompt that ended it has not reached this session yet (the hub ends the stop
@@ -2653,6 +2698,17 @@ driver::Send Supervisor::sendOf(std::uint64_t turn, const std::string& prompt) c
 // What follows every event: the oldest queued prompt taken at a turn's end, a driver under an old account ended, a
 // driver started for a waiting prompt, or the prompt written to an idle one.
 void Supervisor::advance(Millis now) {
+    // models/Supervisor.tla DropOwed: a start the person's restart owes, with no driver alive, that cannot be given is
+    // dropped and said as a failed start, never left to wait (it would hold every swap).
+    if (relaunch_ && phase_ == Phase::None && ((held_ && !creditsHold_) || !restartCannotStart().empty())) {
+        relaunch_ = false;
+        const std::string cannot = restartCannotStart();
+        const std::string why = !cannot.empty() ? cannot
+            : signInHeld_ || noCredential_ ? std::string("its harness has no login it can use: sign in, then prompt it")
+            : std::string("starting it is held back");
+        restartFailed_ = why;
+        effect(Effect::What::Notice, config_.name + "'s restart could not start its driver: " + why + ".");
+    }
     if (state_.modelLimitPending || awaitingRotation() ||
         (!state_.continuationPrompt.empty() && config_.command.empty())) {
         // Held, the start the person's restart owes is still given: it opens no turn, and what is held stays held
@@ -2890,6 +2946,11 @@ std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines, st
 
 Output Supervisor::finish() {
     markWorking();
+    // A driver started for the person's restart said hello (up), or ended before it (its start failed).
+    if (relaunchStarting_ && phase_ != Phase::Starting) {
+        relaunchStarting_ = false;
+        if (phase_ == Phase::Idle || phase_ == Phase::Working || phase_ == Phase::Stopping) ++relaunchesUp_;
+    }
     // A stop seen is kept until the person's prompt (prompt) or stoppedSeen takes it: a step between the hub's end of
     // the stop and that prompt (Drivers::send retires or configures first) must not lose it.
     if (stoppedNow()) lastStopped_ = true;
