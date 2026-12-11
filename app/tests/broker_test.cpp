@@ -2611,11 +2611,25 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         std::vector<std::string> next_imap_fetch_resps;
         std::vector<std::string> next_smtp_resps;
 
+        std::vector<HttpRequest> http_reqs;
         bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls, std::string&) override {
             out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
             return true;
         }
-        HttpResponse http_request(const HttpRequest&) override { return {}; }
+        HttpResponse http_request(const HttpRequest& req) override {
+            http_reqs.push_back(req);
+            HttpResponse r;
+            r.status_code = 200;
+            r.tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            if (req.url.find("createSession") != std::string::npos) {
+                r.body = R"({"accessJwt":"tok","did":"did:plc:emma","handle":"emma.bsky.social"})";
+            } else if (req.url.find("resolveHandle") != std::string::npos) {
+                r.body = R"({"did":"did:plc:target"})";
+            } else {
+                r.body = R"({"uri":"at://did:plc:emma/app.bsky.feed.post/1","cid":"bafy1"})";
+            }
+            return r;
+        }
         bool mail_session(const std::string& proto, const std::string&, std::uint16_t,
                           const std::vector<std::string>& cmds, PqTlsSessionInfo& out_tls,
                           std::vector<std::string>& out_resps, std::string&) override {
@@ -2644,8 +2658,10 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     };
 
     ScriptedMailTransport tls;
+    std::uint64_t audit_clock_t = 0;
     BrokerConfig cfg;
     cfg.directory = sample_directory();
+    cfg.clock_ms = [&]() -> std::uint64_t { return (audit_clock_t += 5ULL); };
     cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100123ULL; };
     cfg.tls_transport = &tls;
     McpServer srv(std::move(cfg));
@@ -2771,6 +2787,44 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         if (cmd.find("Subject: =?UTF-8?B?") != std::string::npos) saw_encoded_subj = true;
     }
     CHECK(saw_encoded_subj);
+
+    // 3i. wall_clock_ms is split from monotonic audit clock_ms for both nexus_mail Date/Message-ID and nexus_bsky createdAt.
+    bool saw_exact_date_mid = false;
+    for (const std::string& cmd : tls.smtp_cmds.back()) {
+        if (cmd.find("Date: Fri, 11 Dec 2026 18:35:00 +0000\r\n") != std::string::npos &&
+            cmd.find("Message-ID: <nexus-1797014100-") != std::string::npos) {
+            saw_exact_date_mid = true;
+        }
+    }
+    CHECK(saw_exact_date_mid);
+
+    tls.http_reqs.clear();
+    const std::string bsky_post = extract_text(
+        call_tool_json(srv, emma, 54, "nexus_bsky", R"({"action":"post","text":"hello wall clock"})"), is_err);
+    CHECK(!is_err && bsky_post.find("Posted on Bluesky") != std::string::npos);
+    const std::string bsky_follow = extract_text(
+        call_tool_json(srv, emma, 55, "nexus_bsky", R"({"action":"follow","actor":"rowan.bsky.social"})"), is_err);
+    CHECK(!is_err && bsky_follow.find("Followed @rowan.bsky.social") != std::string::npos);
+    int bsky_wall_hits = 0;
+    for (const auto& hr : tls.http_reqs) {
+        if (hr.url.find("createRecord") != std::string::npos) {
+            CHECK(hr.body.find("\"createdAt\":\"2026-12-11T18:35:00.123Z\"") != std::string::npos);
+            CHECK(hr.body.find("1970-01-01") == std::string::npos);
+            ++bsky_wall_hits;
+        }
+    }
+    CHECK(bsky_wall_hits == 2);
+
+    // 3j. {0} empty IMAP literal does not swallow the following tagged completion.
+    std::string lit0_err;
+    CHECK(check_imap_tagged_responses({
+        "A001 OK LOGIN",
+        "A002 OK EXAMINE",
+        "* 1 FETCH (UID 1 BODY[] {0}",
+        ")",
+        "A003 OK FETCH completed",
+        "A004 OK LOGOUT",
+    }, lit0_err, 4));
 }
 
 
