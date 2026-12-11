@@ -22,12 +22,14 @@
 (*                      and delivering ExitStatus (DeadLentHasStatus)      *)
 (*   "allowheldinstall" core install permitted from inside a held child    *)
 (*                      (InstallNeverFromHeld fails)                       *)
+(*   "unverifiedorphan" crash-recovery orphan kill skips token check and   *)
+(*                      kills a reused stranger PID (NoStrangerKilled)     *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Slots, Mode, MaxApps, MaxRestarts, MaxLives
 
-ASSUME Mode \in {"held", "killonswap", "leakhandle", "partiallend", "killreaped", "stalepid", "lenddead", "allowheldinstall", "doubleexit"}
+ASSUME Mode \in {"held", "killonswap", "leakhandle", "partiallend", "killreaped", "stalepid", "lenddead", "allowheldinstall", "doubleexit", "unverifiedorphan"}
 
 VARIABLES
     coreEpoch,        \* current core incarnation (starts at 1, increments on CoreRestart)
@@ -42,6 +44,7 @@ VARIABLES
     killed,           \* killed[c]: kill_group fired while child was alive
     reapCount,        \* reapCount[c]: times this life was reaped (at most once)
     pidOwner,         \* pidOwner[c]: "none", "ours", "stranger"
+    orphanChecked,    \* orphanChecked[c]: TRUE after crash-recovery orphan check/kill ran for slot c
     coreHandles,      \* coreHandles[c]: 0 or 1 (whether core holds channel handle set open)
     childEndOpen,     \* childEndOpen[c]: whether spawn left child-side handle open in core
     lentEpoch,        \* lentEpoch[c]: appEpoch currently holding lent descriptors (0 = none)
@@ -56,7 +59,7 @@ VARIABLES
     installViolation  \* witness flag: core install succeeded from inside a held child
 
 metaVars   == <<coreEpoch, appEpoch, appConnected, restarts>>
-procVars   == <<procState, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner>>
+procVars   == <<procState, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, orphanChecked>>
 handleVars == <<coreHandles, childEndOpen, lentEpoch, lentCopies>>
 recVars    == <<recState, recEpoch, lives>>
 faultVars  == <<killedBySwap, strangerKilled, leakedHandle, staleAdopted, installViolation>>
@@ -75,6 +78,7 @@ Init ==
     /\ killed = [c \in Slots |-> FALSE]
     /\ reapCount = [c \in Slots |-> 0]
     /\ pidOwner = [c \in Slots |-> "none"]
+    /\ orphanChecked = [c \in Slots |-> FALSE]
     /\ coreHandles = [c \in Slots |-> 0]
     /\ childEndOpen = [c \in Slots |-> FALSE]
     /\ lentEpoch = [c \in Slots |-> 0]
@@ -109,8 +113,8 @@ AppBegin ==
                                               ELSE exitStatus[c]]
             /\ reapCount' = [c \in Slots |-> IF procState[c] \in {"alive", "dead_unreaped"} THEN reapCount[c] + 1 ELSE reapCount[c]]
             /\ recState' = [c \in Slots |-> IF procState[c] \in {"alive", "dead_unreaped"} THEN "exited" ELSE recState[c]]
-            /\ UNCHANGED <<coreEpoch, restarts, pidOwner, coreHandles, childEndOpen, recEpoch, lives, strangerKilled, leakedHandle, staleAdopted, installViolation>>
-       ELSE UNCHANGED <<coreEpoch, restarts, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
+            /\ UNCHANGED <<coreEpoch, restarts, pidOwner, orphanChecked, coreHandles, childEndOpen, recEpoch, lives, strangerKilled, leakedHandle, staleAdopted, installViolation>>
+       ELSE UNCHANGED <<coreEpoch, restarts, procState, exitStatus, killed, reapCount, pidOwner, orphanChecked, coreHandles, childEndOpen, recVars, faultVars>>
 
 AppDisconnect ==
     /\ appConnected = TRUE
@@ -129,8 +133,8 @@ AppDisconnect ==
                                               ELSE exitStatus[c]]
             /\ reapCount' = [c \in Slots |-> IF procState[c] \in {"alive", "dead_unreaped"} THEN reapCount[c] + 1 ELSE reapCount[c]]
             /\ recState' = [c \in Slots |-> IF procState[c] \in {"alive", "dead_unreaped"} THEN "exited" ELSE recState[c]]
-            /\ UNCHANGED <<coreEpoch, appEpoch, restarts, pidOwner, coreHandles, childEndOpen, recEpoch, lives, strangerKilled, leakedHandle, staleAdopted, installViolation>>
-       ELSE UNCHANGED <<coreEpoch, appEpoch, restarts, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
+            /\ UNCHANGED <<coreEpoch, appEpoch, restarts, pidOwner, orphanChecked, coreHandles, childEndOpen, recEpoch, lives, strangerKilled, leakedHandle, staleAdopted, installViolation>>
+       ELSE UNCHANGED <<coreEpoch, appEpoch, restarts, procState, exitStatus, killed, reapCount, pidOwner, orphanChecked, coreHandles, childEndOpen, recVars, faultVars>>
 
 ----------------------------------------------------------------------------
 \* Held process lifecycle.
@@ -147,6 +151,7 @@ Spawn(c) ==
     /\ killed' = [killed EXCEPT ![c] = FALSE]
     /\ reapCount' = [reapCount EXCEPT ![c] = 0]
     /\ pidOwner' = [pidOwner EXCEPT ![c] = "ours"]
+    /\ orphanChecked' = [orphanChecked EXCEPT ![c] = FALSE]
     /\ coreHandles' = [coreHandles EXCEPT ![c] = 1]
     /\ childEndOpen' = [childEndOpen EXCEPT ![c] = (Mode = "leakhandle")]
     /\ lentEpoch' = [lentEpoch EXCEPT ![c] = 0]
@@ -160,7 +165,7 @@ Spawn(c) ==
 ChildExit(c) ==
     /\ procState[c] = "alive"
     /\ procState' = [procState EXCEPT ![c] = "dead_unreaped"]
-    /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, faultVars>>
+    /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, orphanChecked, handleVars, recVars, faultVars>>
 
 PollAlive(c) ==
     /\ procState[c] = "alive"
@@ -172,7 +177,7 @@ PollExited(c) ==
     /\ exitStatus' = [exitStatus EXCEPT ![c] = IF killed[c] THEN "killed" ELSE "exit"]
     /\ reapCount' = [reapCount EXCEPT ![c] = reapCount[c] + 1]
     /\ recState' = [recState EXCEPT ![c] = "exited"]
-    /\ UNCHANGED <<metaVars, exitDelivered, exitNotices, lentWasDead, killed, pidOwner, handleVars, recEpoch, lives, faultVars>>
+    /\ UNCHANGED <<metaVars, exitDelivered, exitNotices, lentWasDead, killed, pidOwner, orphanChecked, handleVars, recEpoch, lives, faultVars>>
 
 DeliverExit(c) ==
     /\ appConnected = TRUE
@@ -180,7 +185,7 @@ DeliverExit(c) ==
     /\ ~exitDelivered[c]
     /\ exitDelivered' = [exitDelivered EXCEPT ![c] = TRUE]
     /\ exitNotices' = [exitNotices EXCEPT ![c] = IF exitNotices[c] < 2 THEN exitNotices[c] + 1 ELSE 2]
-    /\ UNCHANGED <<metaVars, procState, exitStatus, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, faultVars>>
+    /\ UNCHANGED <<metaVars, procState, exitStatus, lentWasDead, killed, reapCount, pidOwner, orphanChecked, handleVars, recVars, faultVars>>
 
 Lend(c) ==
     /\ appConnected = TRUE
@@ -194,7 +199,7 @@ Lend(c) ==
             /\ lentCopies' = [lentCopies EXCEPT ![c] = IF (lentEpoch[c] = appEpoch \/ lentCopies[c] > 0) /\ lentCopies[c] < 2 THEN lentCopies[c] + 1 ELSE IF lentCopies[c] >= 2 THEN 2 ELSE 1]
             /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
             /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
-            /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
+            /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, orphanChecked, coreHandles, childEndOpen, recVars, faultVars>>
        ELSE
             /\ lentWasDead' = [lentWasDead EXCEPT ![c] = (procState[c] \in {"dead_unreaped", "exited"})]
             /\ IF procState[c] = "dead_unreaped"
@@ -213,7 +218,7 @@ Lend(c) ==
             /\ lentEpoch' = [lentEpoch EXCEPT ![c] = appEpoch]
             /\ lentCopies' = [lentCopies EXCEPT ![c] = IF lentEpoch[c] = appEpoch THEN lentCopies[c] + 1 ELSE 1]
             /\ leakedHandle' = (leakedHandle \/ (lentEpoch[c] = appEpoch /\ Mode = "leakhandle"))
-            /\ UNCHANGED <<metaVars, killed, pidOwner, coreHandles, childEndOpen, recEpoch, lives, killedBySwap, strangerKilled, staleAdopted, installViolation>>
+            /\ UNCHANGED <<metaVars, killed, pidOwner, orphanChecked, coreHandles, childEndOpen, recEpoch, lives, killedBySwap, strangerKilled, staleAdopted, installViolation>>
 
 LendRefused(c) ==
     /\ appConnected = TRUE
@@ -239,7 +244,7 @@ Reclaim(c) ==
     /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
     /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
     /\ lentWasDead' = [lentWasDead EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
+    /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, orphanChecked, coreHandles, childEndOpen, recVars, faultVars>>
 
 Stop(c) ==
     /\ procState[c] \in {"alive", "dead_unreaped"}
@@ -249,7 +254,7 @@ Stop(c) ==
     /\ reapCount' = [reapCount EXCEPT ![c] = reapCount[c] + 1]
     /\ recState' = [recState EXCEPT ![c] = "exited"]
     /\ strangerKilled' = (strangerKilled \/ (pidOwner[c] = "stranger"))
-    /\ UNCHANGED <<metaVars, exitDelivered, exitNotices, lentWasDead, pidOwner, handleVars, recEpoch, lives, killedBySwap, leakedHandle, staleAdopted, installViolation>>
+    /\ UNCHANGED <<metaVars, exitDelivered, exitNotices, lentWasDead, pidOwner, orphanChecked, handleVars, recEpoch, lives, killedBySwap, leakedHandle, staleAdopted, installViolation>>
 
 StopRefused(c) ==
     /\ Mode # "killreaped"
@@ -267,7 +272,7 @@ Retire(c) ==
     /\ IF Mode = "leakhandle"
        THEN /\ procState' = [procState EXCEPT ![c] = "retired"]
             /\ leakedHandle' = TRUE
-            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, coreHandles, childEndOpen, lentEpoch, lentCopies, recVars, killedBySwap, strangerKilled, staleAdopted, installViolation>>
+            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, orphanChecked, coreHandles, childEndOpen, lentEpoch, lentCopies, recVars, killedBySwap, strangerKilled, staleAdopted, installViolation>>
        ELSE /\ procState' = [procState EXCEPT ![c] = "retired"]
             /\ coreHandles' = [coreHandles EXCEPT ![c] = 0]
             /\ lentEpoch' = [lentEpoch EXCEPT ![c] = 0]
@@ -276,13 +281,13 @@ Retire(c) ==
             /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
             /\ lentWasDead' = [lentWasDead EXCEPT ![c] = FALSE]
             /\ recState' = [recState EXCEPT ![c] = "retired"]
-            /\ UNCHANGED <<metaVars, exitStatus, killed, reapCount, pidOwner, childEndOpen, recEpoch, lives, faultVars>>
+            /\ UNCHANGED <<metaVars, exitStatus, killed, reapCount, pidOwner, orphanChecked, childEndOpen, recEpoch, lives, faultVars>>
 
 PidReused(c) ==
     /\ procState[c] \in {"exited", "retired", "stale", "lost"}
     /\ pidOwner[c] # "stranger"
     /\ pidOwner' = [pidOwner EXCEPT ![c] = "stranger"]
-    /\ UNCHANGED <<metaVars, procState, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, handleVars, recVars, faultVars>>
+    /\ UNCHANGED <<metaVars, procState, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, orphanChecked, handleVars, recVars, faultVars>>
 
 ----------------------------------------------------------------------------
 \* Core restart and persisted HeldTable reconciliation.
@@ -305,7 +310,27 @@ CoreRestart ==
     /\ exitDelivered' = [c \in Slots |-> FALSE]
     /\ exitNotices' = [c \in Slots |-> 0]
     /\ lentWasDead' = [c \in Slots |-> FALSE]
+    /\ orphanChecked' = [c \in Slots |-> FALSE]
     /\ UNCHANGED <<killed, reapCount, pidOwner, recEpoch, lives, faultVars>>
+
+KillOrphan(c) ==
+    /\ procState[c] = "stale"
+    /\ recState[c] = "running"
+    /\ ~orphanChecked[c]
+    /\ orphanChecked' = [orphanChecked EXCEPT ![c] = TRUE]
+    /\ IF Mode = "unverifiedorphan"
+       THEN \* Bug: crash-recovery orphan kill skips token verification and signals a reused stranger PID.
+            /\ strangerKilled' = (strangerKilled \/ (pidOwner[c] = "stranger"))
+            /\ killed' = [killed EXCEPT ![c] = IF pidOwner[c] = "ours" THEN TRUE ELSE killed[c]]
+            /\ pidOwner' = [pidOwner EXCEPT ![c] = IF pidOwner[c] = "ours" THEN "none" ELSE pidOwner[c]]
+       ELSE \* Token-verified orphan kill (held.cpp:221): kills only if token/start-time matches ("ours"),
+            \* leaving stranger processes untouched.
+            /\ IF pidOwner[c] = "ours"
+               THEN /\ killed' = [killed EXCEPT ![c] = TRUE]
+                    /\ pidOwner' = [pidOwner EXCEPT ![c] = "none"]
+               ELSE UNCHANGED <<killed, pidOwner>>
+            /\ UNCHANGED strangerKilled
+    /\ UNCHANGED <<metaVars, procState, exitStatus, exitDelivered, exitNotices, lentWasDead, reapCount, handleVars, recVars, killedBySwap, leakedHandle, staleAdopted, installViolation>>
 
 Reconcile(c) ==
     /\ procState[c] = "stale"
@@ -313,10 +338,22 @@ Reconcile(c) ==
        THEN \* Bug: adopts stale persisted PID from earlier coreEpoch without verifying epoch/token.
             /\ procState' = [procState EXCEPT ![c] = "alive"]
             /\ staleAdopted' = TRUE
-            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, killedBySwap, strangerKilled, leakedHandle, installViolation>>
+            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, orphanChecked, handleVars, recVars, killedBySwap, strangerKilled, leakedHandle, installViolation>>
        ELSE /\ procState' = [procState EXCEPT ![c] = "lost"]
             /\ recState' = [recState EXCEPT ![c] = "lost"]
-            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, handleVars, recEpoch, lives, faultVars>>
+            /\ IF recState[c] = "running" /\ ~orphanChecked[c]
+               THEN /\ orphanChecked' = [orphanChecked EXCEPT ![c] = TRUE]
+                    /\ IF Mode = "unverifiedorphan"
+                       THEN /\ strangerKilled' = (strangerKilled \/ (pidOwner[c] = "stranger"))
+                            /\ killed' = [killed EXCEPT ![c] = IF pidOwner[c] = "ours" THEN TRUE ELSE killed[c]]
+                            /\ pidOwner' = [pidOwner EXCEPT ![c] = IF pidOwner[c] = "ours" THEN "none" ELSE pidOwner[c]]
+                       ELSE /\ IF pidOwner[c] = "ours"
+                               THEN /\ killed' = [killed EXCEPT ![c] = TRUE]
+                                    /\ pidOwner' = [pidOwner EXCEPT ![c] = "none"]
+                               ELSE UNCHANGED <<killed, pidOwner>>
+                            /\ UNCHANGED strangerKilled
+                    /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, reapCount, handleVars, recEpoch, lives, killedBySwap, leakedHandle, staleAdopted, installViolation>>
+               ELSE UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, orphanChecked, handleVars, recEpoch, lives, faultVars>>
 
 ----------------------------------------------------------------------------
 \* Open Question 4: `core install` origin check.
@@ -336,7 +373,7 @@ Next ==
         \/ Spawn(c) \/ ChildExit(c) \/ PollAlive(c) \/ PollExited(c)
         \/ DeliverExit(c) \/ Lend(c) \/ LendRefused(c) \/ PartialLendFail(c) \/ Reclaim(c)
         \/ Stop(c) \/ StopRefused(c) \/ KillReaped(c) \/ Retire(c)
-        \/ PidReused(c) \/ Reconcile(c) \/ CoreInstallFromHeld(c)
+        \/ PidReused(c) \/ KillOrphan(c) \/ Reconcile(c) \/ CoreInstallFromHeld(c)
 
 Spec == Init /\ [][Next]_vars
 
@@ -355,6 +392,7 @@ TypeOK ==
     /\ killed \in [Slots -> BOOLEAN]
     /\ reapCount \in [Slots -> 0..2]
     /\ pidOwner \in [Slots -> {"none", "ours", "stranger"}]
+    /\ orphanChecked \in [Slots -> BOOLEAN]
     /\ coreHandles \in [Slots -> 0..1]
     /\ childEndOpen \in [Slots -> BOOLEAN]
     /\ lentEpoch \in [Slots -> 0..MaxApps]

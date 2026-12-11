@@ -1,9 +1,25 @@
 // nexus core, layer 5: held processes. held.h says what each call promises; CoreHeld.tla names each step.
 #include "held/held.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <thread>
+#if !defined(_WIN32)
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#endif
 
 namespace nexus::core::held {
 
@@ -15,6 +31,21 @@ const char* state_name(State state) {
         case State::retired: return "retired"; case State::lost: return "lost";
     }
     return "unknown";
+}
+
+bool env_buffer_has_held_token(const char* buf, std::size_t len, const std::string& token) {
+    if (buf == nullptr || len == 0 || token.empty()) return false;
+    const std::string needle = std::string(held_env_name) + "=" + token;
+    std::size_t pos = 0;
+    while (pos < len) {
+        std::size_t end = pos;
+        while (end < len && buf[end] != '\0') ++end;
+        if (end - pos == needle.size() && std::memcmp(buf + pos, needle.data(), needle.size()) == 0) {
+            return true;
+        }
+        pos = end + 1;
+    }
+    return false;
 }
 
 namespace {
@@ -67,6 +98,330 @@ Status build_environment(bool inherit, const std::vector<std::string>& overrides
     return Status{};
 }
 
+#if defined(__linux__) || defined(__APPLE__)
+void wait_pgrp_exit(pid_t p, int term_timeout_ms) {
+    const int budget = std::max(0, term_timeout_ms);
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        if (::kill(-p, 0) != 0 && errno == ESRCH) return;
+        const auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count();
+        if (el >= budget) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+#endif
+
+#if defined(__linux__)
+struct FdGuard {
+    int fd = -1;
+    FdGuard() = default;
+    explicit FdGuard(int f) : fd(f) {}
+    ~FdGuard() { if (fd >= 0) ::close(fd); }
+    FdGuard(const FdGuard&) = delete;
+    FdGuard& operator=(const FdGuard&) = delete;
+    FdGuard(FdGuard&& o) noexcept : fd(o.fd) { o.fd = -1; }
+    FdGuard& operator=(FdGuard&& o) noexcept {
+        if (this != &o) {
+            if (fd >= 0) ::close(fd);
+            fd = o.fd;
+            o.fd = -1;
+        }
+        return *this;
+    }
+};
+
+struct ProcStatInfo {
+    pid_t pgrp = 0;
+    std::uint64_t starttime = 0;
+};
+
+bool read_proc_stat_info(pid_t target, ProcStatInfo& out) {
+    const std::string path = "/proc/" + std::to_string(target) + "/stat";
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[4096];
+    std::size_t total = 0;
+    while (total + 1 < sizeof(buf)) {
+        const ssize_t n = ::read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (n > 0) {
+            total += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    ::close(fd);
+    buf[total] = '\0';
+    const std::string text(buf, total);
+    const std::size_t rp = text.rfind(')');
+    if (rp == std::string::npos || rp + 2 >= text.size()) return false;
+    const char* cur = text.c_str() + rp + 1;
+    while (*cur == ' ') ++cur;
+    // After ')', field 0 is state, field 1 is ppid, field 2 is pgrp, field 19 is starttime.
+    int idx = 0;
+    bool got_pgrp = false, got_start = false;
+    while (*cur != '\0') {
+        const char* tok = cur;
+        while (*cur != '\0' && *cur != ' ' && *cur != '\n') ++cur;
+        if (idx == 2) {
+            char* end = nullptr;
+            const long v = std::strtol(tok, &end, 10);
+            if (end != cur || v <= 0) return false;
+            out.pgrp = static_cast<pid_t>(v);
+            got_pgrp = true;
+        } else if (idx == 19) {
+            char* end = nullptr;
+            const unsigned long long v = std::strtoull(tok, &end, 10);
+            if (end != cur) return false;
+            out.starttime = static_cast<std::uint64_t>(v);
+            got_start = true;
+            break;
+        }
+        while (*cur == ' ') ++cur;
+        ++idx;
+    }
+    return got_pgrp && got_start;
+}
+
+bool read_proc_environ_has_token(pid_t target, const std::string& token) {
+    const std::string env_path = "/proc/" + std::to_string(target) + "/environ";
+    const int fd = ::open(env_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    std::string env_buf;
+    static constexpr std::size_t kMaxEnvBytes = 256u * 1024u;
+    char tmp[4096];
+    while (env_buf.size() < kMaxEnvBytes) {
+        const ssize_t n = ::read(fd, tmp, sizeof(tmp));
+        if (n > 0) {
+            const std::size_t room = kMaxEnvBytes - env_buf.size();
+            env_buf.append(tmp, std::min<std::size_t>(static_cast<std::size_t>(n), room));
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    ::close(fd);
+    return env_buffer_has_held_token(env_buf.data(), env_buf.size(), token);
+}
+
+bool open_and_verify_linux_target(pid_t target_pid, pid_t expected_pgrp, const std::string& token,
+                                  bool require_token, bool& out_has_token, int& out_pidfd, bool& out_enosys) {
+    out_has_token = false;
+    out_pidfd = -1;
+    out_enosys = false;
+    // Open pidfd BEFORE reading /proc/<pid>/stat start time to close the PID-reuse race window.
+#ifdef SYS_pidfd_open
+    const int pfd = static_cast<int>(::syscall(SYS_pidfd_open, target_pid, 0));
+    if (pfd < 0) {
+        if (errno == ENOSYS) {
+            out_enosys = true;
+        } else {
+            return false;
+        }
+    } else {
+        (void)::fcntl(pfd, F_SETFD, FD_CLOEXEC);
+        out_pidfd = pfd;
+    }
+#else
+    out_enosys = true;
+#endif
+    FdGuard guard(out_pidfd);
+    ProcStatInfo st1{};
+    if (!read_proc_stat_info(target_pid, st1) || st1.pgrp != expected_pgrp) return false;
+    out_has_token = read_proc_environ_has_token(target_pid, token);
+    if (require_token && !out_has_token) return false;
+    ProcStatInfo st2{};
+    if (!read_proc_stat_info(target_pid, st2) || st2.starttime != st1.starttime || st2.pgrp != expected_pgrp) return false;
+    out_pidfd = guard.fd;
+    guard.fd = -1;
+    return true;
+}
+
+std::vector<pid_t> collect_pgrp_members_linux(pid_t target_pgrp, pid_t exclude_pid, pid_t own_pid) {
+    std::vector<pid_t> out;
+    DIR* dir = ::opendir("/proc");
+    if (dir == nullptr) return out;
+    while (struct dirent* ent = ::readdir(dir)) {
+        const char* s = ent->d_name;
+        if (*s < '1' || *s > '9') continue;
+        char* end = nullptr;
+        const long v = std::strtol(s, &end, 10);
+        if (end == s || *end != '\0' || v <= 1) continue;
+        const pid_t cand = static_cast<pid_t>(v);
+        if (cand == exclude_pid || cand == own_pid) continue;
+        ProcStatInfo st{};
+        if (read_proc_stat_info(cand, st) && st.pgrp == target_pgrp) out.push_back(cand);
+    }
+    ::closedir(dir);
+    return out;
+}
+
+void terminate_pidfds_linux(const std::vector<FdGuard>& fds, pid_t pgrp, int term_timeout_ms) {
+    if (fds.empty()) return;
+    bool send_enosys = false;
+    auto send_sig = [&](int fd, int sig) {
+#ifdef SYS_pidfd_send_signal
+        if (::syscall(SYS_pidfd_send_signal, fd, sig, nullptr, 0) < 0 && errno == ENOSYS) send_enosys = true;
+#else
+        (void)fd;
+        (void)sig;
+        send_enosys = true;
+#endif
+    };
+    for (const FdGuard& g : fds) send_sig(g.fd, SIGTERM);
+    if (send_enosys) {
+        (void)::kill(-pgrp, SIGTERM);
+        wait_pgrp_exit(pgrp, term_timeout_ms);
+        (void)::kill(-pgrp, SIGKILL);
+        return;
+    }
+    auto all_exited = [](const std::vector<FdGuard>& v) -> bool {
+        for (const FdGuard& g : v) {
+            struct pollfd pf{g.fd, POLLIN, 0};
+            const int r = ::poll(&pf, 1, 0);
+            if (r == 0) return false;
+            if (r < 0 && errno != EINTR) return false;
+            if (r > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) return false;
+        }
+        return true;
+    };
+    const int budget = std::max(0, term_timeout_ms);
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        if (all_exited(fds)) return;
+        const auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count();
+        if (el >= budget) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (const FdGuard& g : fds) send_sig(g.fd, SIGKILL);
+}
+#elif defined(__APPLE__)
+bool read_apple_proc_has_token(pid_t target, const std::string& token) {
+    static constexpr std::size_t kMaxEnvBytes = 256u * 1024u;
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, static_cast<int>(target)};
+    std::size_t sz = 0;
+    if (::sysctl(mib, 3, nullptr, &sz, nullptr, 0) != 0 || sz == 0 || sz > kMaxEnvBytes) return false;
+    std::string env_buf(sz, '\0');
+    if (::sysctl(mib, 3, env_buf.data(), &sz, nullptr, 0) != 0) return false;
+    env_buf.resize(sz);
+    return env_buffer_has_held_token(env_buf.data(), env_buf.size(), token);
+}
+#endif
+
+void terminate_verified_orphan(std::int64_t pid, const std::string& token, int term_timeout_ms) {
+#if defined(__linux__) || defined(__APPLE__)
+    if (pid <= 1 || token.empty()) return;
+    const pid_t p = static_cast<pid_t>(pid);
+    if (static_cast<std::int64_t>(p) != pid) return;
+    const pid_t own_pid = ::getpid();
+    const pid_t own_pgid = ::getpgrp();
+    const pid_t own_sid = ::getsid(0);
+    // Never signal our own process, process group, or session.
+    if (p == own_pid || p == own_pgid || (own_sid > 0 && p == own_sid)) return;
+
+    const pid_t pg = ::getpgid(p);
+    if (pg >= 0 && pg != p) return;  // Alive PID belongs to another process group; never signal.
+    if (pg < 0 && errno != ESRCH) return;
+    const bool leader_alive = (pg == p);
+
+#if defined(__linux__)
+    if (leader_alive) {
+        bool has_token = false;
+        int leader_fd = -1;
+        bool leader_enosys = false;
+        if (open_and_verify_linux_target(p, p, token, true, has_token, leader_fd, leader_enosys)) {
+            FdGuard leader_guard(leader_fd);
+            if (leader_enosys) {
+                (void)::kill(-p, SIGTERM);
+                wait_pgrp_exit(p, term_timeout_ms);
+                (void)::kill(-p, SIGKILL);
+                return;
+            }
+            std::vector<FdGuard> group_fds;
+            group_fds.push_back(std::move(leader_guard));
+            for (pid_t m : collect_pgrp_members_linux(p, p, own_pid)) {
+                bool m_tok = false;
+                int mfd = -1;
+                bool m_enosys = false;
+                if (open_and_verify_linux_target(m, p, token, false, m_tok, mfd, m_enosys) && mfd >= 0) {
+                    group_fds.push_back(FdGuard(mfd));
+                } else if (mfd >= 0) {
+                    ::close(mfd);
+                }
+            }
+            terminate_pidfds_linux(group_fds, p, term_timeout_ms);
+            return;
+        }
+        if (leader_fd >= 0) ::close(leader_fd);
+        // If leader is still alive (e.g. token mismatch), never touch it; only fall through if it just died.
+        if (::getpgid(p) >= 0 || errno != ESRCH) return;
+    }
+
+    // Leader p already died (ESRCH): verify surviving members of PGID p so they don't escape.
+    const std::vector<pid_t> members = collect_pgrp_members_linux(p, 0, own_pid);
+    if (members.empty()) return;
+    bool any_token_verified = false;
+    bool any_enosys = false;
+    std::vector<FdGuard> group_fds;
+    for (pid_t m : members) {
+        bool m_tok = false;
+        int mfd = -1;
+        bool m_enosys = false;
+        if (open_and_verify_linux_target(m, p, token, false, m_tok, mfd, m_enosys)) {
+            if (m_tok) any_token_verified = true;
+            if (m_enosys) {
+                any_enosys = true;
+            } else if (mfd >= 0) {
+                group_fds.push_back(FdGuard(mfd));
+            }
+        } else if (mfd >= 0) {
+            ::close(mfd);
+        }
+    }
+    if (!any_token_verified) return;
+    if (any_enosys) {
+        (void)::kill(-p, SIGTERM);
+        wait_pgrp_exit(p, term_timeout_ms);
+        (void)::kill(-p, SIGKILL);
+        return;
+    }
+    terminate_pidfds_linux(group_fds, p, term_timeout_ms);
+#elif defined(__APPLE__)
+    bool verified = false;
+    if (leader_alive) {
+        verified = read_apple_proc_has_token(p, token);
+    } else {
+        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, static_cast<int>(p)};
+        std::size_t bytes = 0;
+        if (::sysctl(mib, 4, nullptr, &bytes, nullptr, 0) == 0 && bytes > 0) {
+            std::vector<kinfo_proc> procs(bytes / sizeof(kinfo_proc) + 4);
+            bytes = procs.size() * sizeof(kinfo_proc);
+            if (::sysctl(mib, 4, procs.data(), &bytes, nullptr, 0) == 0) {
+                const std::size_t count = bytes / sizeof(kinfo_proc);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const pid_t m = procs[i].kp_proc.p_pid;
+                    if (m > 1 && m != own_pid && read_apple_proc_has_token(m, token)) {
+                        verified = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!verified) return;
+
+    (void)::kill(-p, SIGTERM);
+    wait_pgrp_exit(p, term_timeout_ms);
+    (void)::kill(-p, SIGKILL);
+#endif
+#else
+    (void)pid; (void)token; (void)term_timeout_ms;
+#endif
+}
 }  // namespace
 
 Manager::~Manager() { (void)shutdown(); }
@@ -137,6 +492,8 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     notify(Step::open, 0, nullptr);
     for (Entry& e : entries_) {
         if (e.record.state != State::running) continue;
+        // Terminate any still-alive orphaned process group from the crashed core after token verification (core.md M6).
+        terminate_verified_orphan(e.record.pid, e.record.token, term_timeout_ms_);
         HeldRecord next = e.record; next.state = State::lost; next.has_exit_status = false;
         if (!(s = persist_record(next)).ok()) return s;
         e.record = std::move(next);
@@ -440,6 +797,19 @@ Status Manager::retire(HeldId id) {
     retired_meta_.push_back(std::move(meta));
     while (retired_meta_.size() > kMaxRetiredMeta) retired_meta_.pop_front();
     return Status{};
+}
+
+Status Manager::prune_lost() {
+    std::vector<HeldId> lost_ids;
+    for (const Entry& e : entries_) {
+        if (e.record.state == State::lost) lost_ids.push_back(e.record.id);
+    }
+    Status first_err;
+    for (HeldId id : lost_ids) {
+        Status rs = retire(id);
+        if (!rs.ok() && first_err.ok()) first_err = rs;
+    }
+    return first_err;
 }
 
 Status Manager::get(HeldId id, HeldInfo& out) const {

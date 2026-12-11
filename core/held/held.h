@@ -24,6 +24,8 @@ extern const char* const held_env_name;  // "NEXUS_CORE_HELD"
 
 enum class State { running = 1, exited, retired, lost };
 const char* state_name(State state);
+// Returns true iff a NUL-delimited process environment buffer contains exact "NEXUS_CORE_HELD=<token>".
+bool env_buffer_has_held_token(const char* buf, std::size_t len, const std::string& token);
 
 struct ChannelSpec { std::vector<int> target_fds; std::string name; Handle held_handle, child_handle; };
 struct SpawnRequest {
@@ -106,6 +108,9 @@ public: Manager() = default;
     Status mark_exit_delivered(HeldId id);
     Status stop(HeldId id, ExitStatus& out);
     Status retire(HeldId id);
+    // Retires and removes all State::lost entries (explicit after open() so callers/tests can inspect reconciled
+    // State::lost records before pruning; production core startup calls prune_lost() immediately after open()).
+    Status prune_lost();
     Status get(HeldId id, HeldInfo& out) const;
     std::vector<HeldInfo> list() const;
 
