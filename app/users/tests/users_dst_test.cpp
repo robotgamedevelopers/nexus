@@ -6,7 +6,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <map>
 #include <set>
 #include <string>
@@ -165,7 +171,21 @@ int main(int argc, char** argv) {
     }
 
     namespace fs = std::filesystem;
-    const fs::path sb = fs::current_path() / "users_dst_sb";
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path sb = fs::current_path() / ("users_dst_sb-" + std::to_string(pid) + "-" + std::to_string(tick));
+    struct SbGuard {
+        fs::path dir;
+        ~SbGuard() {
+            std::error_code dec;
+            fs::remove_all(dir, dec);
+        }
+    } sb_guard{sb};
     std::error_code ec;
     fs::remove_all(sb, ec);
     const fs::path d_rowan_home = sb / "ai" / "rowan";

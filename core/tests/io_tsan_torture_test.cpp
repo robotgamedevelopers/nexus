@@ -655,6 +655,7 @@ void torture_multithreaded_tsan_hammer(const std::string& self_exe) {
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "run") == 0) return 0;
     if (int child = children::run(argc, argv); child >= 0) return child;
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
     std::string self_exe;

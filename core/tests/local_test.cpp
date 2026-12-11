@@ -439,6 +439,7 @@ int main(int argc, char** argv) {
     int child = children::run(argc, argv);
     if (child >= 0) return child;
     CHECK_OK(self_path(self));
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
 #if !defined(_WIN32)

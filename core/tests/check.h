@@ -2,8 +2,16 @@
 // program that ran no check at all, so a test that does nothing cannot pass.
 #pragma once
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <string>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "platform/platform.h"
 
@@ -42,6 +50,40 @@ inline int finish(const char* name) {
     std::printf("%s: %d checks, %d failed\n", name, passes() + failures(), failures());
     return failures() == 0 ? 0 : 1;
 }
+
+// Isolates a test process into a unique per-process subdirectory of its current working directory,
+// restoring the original working directory and removing the scratch directory on scope exit.
+class ScopedWorkDir {
+public:
+    ScopedWorkDir() {
+        namespace fs = std::filesystem;
+        orig_ = fs::current_path();
+#if defined(_WIN32)
+        const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+        const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+        const auto tick = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        dir_ = orig_ / ("run-" + std::to_string(pid) + "-" + std::to_string(tick));
+        std::error_code ec;
+        fs::remove_all(dir_, ec);
+        fs::create_directories(dir_);
+        fs::current_path(dir_);
+    }
+    ~ScopedWorkDir() {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        if (!orig_.empty()) fs::current_path(orig_, ec);
+        if (!dir_.empty()) fs::remove_all(dir_, ec);
+    }
+    ScopedWorkDir(const ScopedWorkDir&) = delete;
+    ScopedWorkDir& operator=(const ScopedWorkDir&) = delete;
+
+private:
+    std::filesystem::path orig_;
+    std::filesystem::path dir_;
+};
 
 }  // namespace check
 
