@@ -32,7 +32,7 @@ ASSUME AdminSeat \in Seats
 ASSUME Owners = {"glenn", "patrick"}
 ASSUME PQRecipients \cap ClassicRecipients = {}
 ASSUME "none" \notin (Seats \cup PQRecipients \cup ClassicRecipients \cup Values \cup Owners)
-ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat"}
+ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat", "stdoutunseal"}
 
 AllRecipients == PQRecipients \cup ClassicRecipients
 SigAlgs == {"mldsa65_ed25519", "ed25519_only"}
@@ -218,6 +218,26 @@ EmitToolOrBus(hasSecret, isPem) ==
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
                    lastExec, privateKeyExposed, seatKey>>
 
+\* Standalone CLI `unseal` prints decrypted plaintext to stdout ONLY for the operator holding the seat key.
+\* Non-operator callers (AI seats) are refused fail-closed; `lastOut` stays scoped to AI/tool/bus outputs.
+StdoutUnseal(caller, targetSeat, sec) ==
+    /\ caller \in ({"operator"} \cup Seats) /\ targetSeat \in Seats /\ sec \in Secrets
+    /\ seatReg[targetSeat] # "none"
+    /\ vaultFile[targetSeat].entries[sec] # "none"
+    /\ IF caller = "operator"
+         THEN /\ lastOutcome' = "stdout_unseal_operator"
+              /\ lastRefusalFix' = FALSE
+              /\ lastLeak' = FALSE
+         ELSE IF BadMode = "stdoutunseal"
+           THEN /\ lastOutcome' = "stdout_unseal_non_operator"
+                /\ lastRefusalFix' = FALSE
+                /\ lastLeak' = FALSE
+           ELSE /\ lastOutcome' = "refused_stdout_unseal"
+                /\ lastRefusalFix' = TRUE
+                /\ lastLeak' = FALSE
+    /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
+                   lastOut, lastExec, privateKeyExposed, seatKey>>
+
 Next ==
     \/ FlipDisk
     \/ \E s \in Seats, r \in AllRecipients, o \in Owners : RegisterSeat(s, r, o)
@@ -227,6 +247,7 @@ Next ==
     \/ \E s \in Seats, alg \in SigAlgs : MintAIKeys(s, alg)
     \/ \E c \in Seats : AuthorizeExec(c)
     \/ \E hs, ip \in BOOLEAN : EmitToolOrBus(hs, ip)
+    \/ \E c \in ({"operator"} \cup Seats), t \in Seats, sec \in Secrets : StdoutUnseal(c, t, sec)
 
 Spec == Init /\ [][Next]_vars
 
@@ -265,6 +286,10 @@ OutputAlwaysRedacted ==
 ExecAdminOnly ==
     lastExec.granted => (lastExec.caller = AdminSeat)
 
+OperatorOnlyStdoutUnseal ==
+    /\ lastOutcome # "stdout_unseal_non_operator"
+    /\ (lastOutcome = "refused_stdout_unseal" => lastRefusalFix)
+
 AllSafe ==
     /\ TypeOK
     /\ PostQuantumOnly
@@ -274,4 +299,5 @@ AllSafe ==
     /\ PrivateKeysStayInVault
     /\ OutputAlwaysRedacted
     /\ ExecAdminOnly
+    /\ OperatorOnlyStdoutUnseal
 =============================================================================

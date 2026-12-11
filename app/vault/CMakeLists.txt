@@ -43,6 +43,7 @@ add_library(nexus_app_vault STATIC
     src/vault_seat.cpp
     src/vault_compat.cpp
     src/redactor.cpp
+    src/vault_cli.cpp
 )
 add_library(nexus::app::vault ALIAS nexus_app_vault)
 add_library(n2_app_3_vault ALIAS nexus_app_vault)
@@ -61,6 +62,20 @@ target_link_libraries(nexus_vault_probe PRIVATE nexus_app_vault)
 target_compile_options(nexus_vault_probe PRIVATE ${vault_warnings})
 if(NOT NEXUS_VAULT_FUZZ)
     vault_add_inputs_check(nexus_vault_probe)
+endif()
+
+add_executable(nexus-vault src/vault_cli_main.cpp)
+target_link_libraries(nexus-vault PRIVATE nexus_app_vault)
+target_compile_options(nexus-vault PRIVATE ${vault_warnings})
+vault_check_link_libraries(nexus-vault)
+if(NOT NEXUS_VAULT_FUZZ)
+    add_custom_target(build_unit_vault_cli_inputs ALL
+        COMMAND ${CMAKE_COMMAND} -DPLATFORM=${vault_platform} -DFORMAT=${vault_inputs_format}
+                -DTOOL=${vault_inputs_tool} -DSANITIZED=${vault_inputs_sanitized}
+                -DBINARY=$<TARGET_FILE:nexus-vault> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_inputs_check.cmake
+        DEPENDS nexus-vault
+        COMMENT "build_unit_vault_cli_inputs: verify linked shared libraries of $<TARGET_FILE_NAME:nexus-vault>"
+        VERBATIM)
 endif()
 
 if(NEXUS_VAULT_TESTS OR NEXUS_VAULT_MODELS)
