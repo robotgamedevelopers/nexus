@@ -454,14 +454,16 @@ def deal_card(card_id, seat_name, consumer_kind, now_ms, lease_ms = 600000):
             return _fail("not_reading", "card " + card_id + " is not in reading state")
         if seat_name in card["author_seats"]:
             return _fail("self_review_forbidden", seat_name + " authored " + card_id + " and cannot review it")
-        slot = 1
+        max_slot = 0
         for item in _all_records(KEY_CONSUMER):
             oc = item["value"]
             if oc["card_id"] == card_id and oc["kind"] == "read" and oc["attempt"] == card["attempt"]:
                 if oc["seat"] == seat_name and oc["state"] in ["dealt", "taken", "done"]:
                     return _fail("duplicate_reviewer", seat_name + " already assigned review of " + card_id)
-                if oc["state"] in ["dealt", "taken"]:
-                    slot += 1
+                rs = oc.get("review_slot", 0)
+                if rs > max_slot:
+                    max_slot = rs
+        slot = max_slot + 1
         card["gen"] = card["gen"] + 1
         cid = card_id + ".r" + str(slot) + "." + str(card["attempt"])
         cons = new_consumer(cid, card_id, "read", card["attempt"], card["gen"], seat_name, now_ms, lease_ms, slot)
@@ -742,8 +744,8 @@ def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", re
             return _fail("not_ready_to_land", "card " + card_id + " state is " + c0["state"])
         if expected_head_sha and c0["head_sha"] != expected_head_sha:
             return _fail("head_mismatch", "expected head differs from card finished head")
-        if not c0["read_ok"] and c0["reviews_required"] > 0:
-            return _fail("unreviewed", "cannot land card without required read-ok")
+        if c0["reviews_required"] > 0 and (not c0["read_ok"] or c0.get("read_ok_count", 0) < c0["reviews_required"]):
+            return _fail("unreviewed", "cannot land card without required read-ok count")
         if not c0["gate_ok"] or not c0["paths_ok"] or not is_full_sha(c0["head_sha"]):
             return _fail("gates_or_paths_not_ok", "cannot land without green DONE-WHEN and PATHS check at Head SHA")
         touched = edges_diff_paths(c0["stream"], c0["base_sha"], c0["head_sha"])
@@ -776,7 +778,7 @@ def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", re
         expected = {KEY_CARD + card_id: rec["version"], KEY_STREAM + card["stream"]: st_rec["version"]}
         writes = {}
 
-        if not mres["ok"] and mres["base_moved"]:
+        if not mres["ok"] and mres["base_moved"] and is_full_sha(mres.get("new_base_sha", "")):
             c["base_sha"] = mres["new_base_sha"]
             st["base_sha"] = mres["new_base_sha"]
             c["gate_ok"] = False
@@ -796,6 +798,15 @@ def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", re
             writes[KEY_CARD + card_id] = c
             return {"ok": True, "expected": expected, "writes": writes, "result": {"status": "conflict", "card": c}}
 
+        if not is_full_sha(mres.get("merge_sha", "")):
+            jid = "j-" + card_id + "-badsha-" + str(c["attempt"])
+            j = new_judgement(jid, card_id, c["stream"], "merge-conflict", ["rework", "hold", "drop"], "merge returned invalid merge_sha", now_ms)
+            c["state"] = "held"
+            c["hold_reason"] = "merge returned invalid merge_sha"
+            expected[KEY_JUDGE + jid] = store_get(KEY_JUDGE + jid)["version"]
+            writes[KEY_JUDGE + jid] = j
+            writes[KEY_CARD + card_id] = c
+            return {"ok": True, "expected": expected, "writes": writes, "result": {"status": "conflict", "card": c}}
         c["state"] = "landed"
         c["merge_sha"] = mres["merge_sha"]
         st["base_sha"] = mres["merge_sha"]
@@ -1082,3 +1093,34 @@ def test_card_machine_post_done_land_rate_and_refuted():
     assert_true(store_cas_tx({KEY_JUDGE + jid: 0}, {KEY_JUDGE + jid: j})["ok"], "seed land-rate judgement")
     assert_eq(retry_judgement("emma", jid)["code"], "post_done_land_rate_retry_blocked", "no retry after stream done")
     assert_eq(judge_decision("emma", jid, "retry", "try again")["code"], "post_done_land_rate_retry_blocked", "judge retry blocked after stream done")
+
+def test_h5_reviewer_slot_uniqueness_and_land_guards():
+    # game.md H5: second reviewer dealt after first finishes must get slot 2 (never overwrite .r1.<attempt>),
+    # and land_card must enforce read_ok_count >= reviews_required.
+    base_sha = _setup_basic_sprint()
+    head_sha = "bbbb222222222222222222222222222222222222"
+    bus_set_session("w3", "sess-w3-1")
+    assert_true(hook_seat("w3", "worker")["ok"], "w3 hook")
+    assert_true(add_card("s1", "c-h5", ["game/sprint/a.star"], ["ok"], [], "pro", 50, "producer", 2)["ok"], "add c-h5 with 2 reviews")
+
+    d = deal_card("c-h5", "w1", "work", 100)
+    assert_true(d["ok"], "deal work")
+    edges_setup_head("s1", "sprint/s1/c-h5", base_sha, head_sha, ["game/sprint/a.star"], "Emma Antigravity", "emma@example.com", {"ok": True})
+    assert_true(finish_work(d["value"]["id"], d["value"]["gen"], "w1", head_sha, "Verdict: LAND\nHead: " + head_sha)["ok"], "finish work")
+
+    # Deal reviewer 1 -> completes review (slot 1)
+    rv1 = deal_card("c-h5", "w2", "read", 110)
+    assert_true(rv1["ok"] and rv1["value"]["review_slot"] == 1, "reviewer 1 gets slot 1")
+    assert_true(submit_read(rv1["value"]["id"], rv1["value"]["gen"], "w2", "yes")["ok"], "submit r1 yes")
+
+    # Deal reviewer 2 after r1 is done -> MUST get slot 2 (distinct consumer id, r1 preserved!)
+    rv2 = deal_card("c-h5", "w3", "read", 120)
+    assert_true(rv2["ok"] and rv2["value"]["review_slot"] == 2 and rv2["value"]["id"] != rv1["value"]["id"], "reviewer 2 must get slot 2 without overwriting r1")
+    r1_rec = store_get(KEY_CONSUMER + rv1["value"]["id"])
+    assert_true(r1_rec["exists"] and r1_rec["value"]["state"] == "done", "reviewer 1 record preserved")
+
+    # Before r2 finishes, landing must still be refused; after r2 + gates, landing succeeds
+    assert_true(not land_card("c-h5", "", False, head_sha, "", 125)["ok"], "cannot land before required reviews complete")
+    assert_true(submit_read(rv2["value"]["id"], rv2["value"]["gen"], "w3", "yes")["ok"], "submit r2 yes")
+    assert_true(judge_gates("c-h5", 130)["ok"], "gates green")
+    assert_true(land_card("c-h5", "", False, head_sha, "", 140)["ok"], "land succeeds once 2 reviews ok")

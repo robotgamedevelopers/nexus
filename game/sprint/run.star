@@ -92,7 +92,10 @@ def run_tick(now_ms, policy_overrides = {}):
             why = "offline seat reclaim" if offline else "lease expired"
             rel = release_consumer(actor, cons["id"], cons["gen"], why)
             if rel["ok"]:
-                jobs_reserve_release(cons["seat"])
+                r_after = store_get(KEY_ROW + cons["seat"])
+                hand_empty = (not r_after["exists"]) or len(r_after["value"]["hand"]) == 0
+                if offline or hand_empty:
+                    jobs_reserve_release(cons["seat"])
                 summary["reclaimed"].append(cons["id"])
 
     # 3. Run gates on judging cards.
