@@ -24,7 +24,7 @@ if(MSVC)
         set(app_drivers_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
     endif()
 else()
-    set(app_drivers_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
+    set(app_drivers_warnings -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 endif()
 
 if(NOT TARGET nexus_app_store)

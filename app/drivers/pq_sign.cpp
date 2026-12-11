@@ -38,7 +38,7 @@ inline std::uint64_t load_be64(const std::uint8_t* p) {
 }
 
 inline void store_be64(std::uint8_t* p, std::uint64_t v) {
-    for (int i = 0; i < 8; ++i) p[i] = static_cast<std::uint8_t>(v >> (56 - 8 * i));
+    for (std::size_t i = 0; i < 8; ++i) p[i] = static_cast<std::uint8_t>(v >> (56 - 8 * i));
 }
 
 inline std::uint32_t rotr32(std::uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
@@ -83,7 +83,7 @@ public:
         store_be64(buf_.data() + 56, total_ * 8u);
         compress(buf_.data());
         Bytes out(32);
-        for (int i = 0; i < 8; ++i) store_be32(out.data() + i * 4, h_[i]);
+        for (std::size_t i = 0; i < 8; ++i) store_be32(out.data() + i * 4, h_[i]);
         return out;
     }
 
@@ -100,7 +100,7 @@ private:
             0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
         };
         std::uint32_t w[64];
-        for (int i = 0; i < 16; ++i) w[i] = load_be32(blk + i * 4);
+        for (std::size_t i = 0; i < 16; ++i) w[i] = load_be32(blk + i * 4);
         for (int i = 16; i < 64; ++i) {
             const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
             const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
@@ -108,7 +108,7 @@ private:
         }
         std::uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3];
         std::uint32_t e = h_[4], f = h_[5], g = h_[6], h = h_[7];
-        for (int i = 0; i < 64; ++i) {
+        for (std::size_t i = 0; i < 64; ++i) {
             const std::uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
             const std::uint32_t ch = (e & f) ^ ((~e) & g);
             const std::uint32_t t1 = h + S1 + ch + K[i] + w[i];
@@ -175,7 +175,7 @@ public:
         store_be64(buf_.data() + 120, bits_lo);
         compress(buf_.data());
         Bytes out(64);
-        for (int i = 0; i < 8; ++i) store_be64(out.data() + i * 8, h_[i]);
+        for (std::size_t i = 0; i < 8; ++i) store_be64(out.data() + i * 8, h_[i]);
         return out;
     }
 
@@ -204,7 +204,7 @@ private:
             0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL,
         };
         std::uint64_t w[80];
-        for (int i = 0; i < 16; ++i) w[i] = load_be64(blk + i * 8);
+        for (std::size_t i = 0; i < 16; ++i) w[i] = load_be64(blk + i * 8);
         for (int i = 16; i < 80; ++i) {
             const std::uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
             const std::uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
@@ -212,7 +212,7 @@ private:
         }
         std::uint64_t a = h_[0], b = h_[1], c = h_[2], d = h_[3];
         std::uint64_t e = h_[4], f = h_[5], g = h_[6], h = h_[7];
-        for (int i = 0; i < 80; ++i) {
+        for (std::size_t i = 0; i < 80; ++i) {
             const std::uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
             const std::uint64_t ch = (e & f) ^ ((~e) & g);
             const std::uint64_t t1 = h + S1 + ch + K[i] + w[i];
@@ -246,17 +246,17 @@ void keccak_f1600(std::uint64_t st[25]) {
         0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
         0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
     };
-    static constexpr int RHO[25] = {
+    static constexpr unsigned RHO[25] = {
         0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14
     };
     static constexpr int PI[25] = {
         0, 10, 20, 5, 15, 16, 1, 11, 21, 6, 7, 17, 2, 12, 22, 23, 8, 18, 3, 13, 14, 24, 9, 19, 4
     };
-    for (int round = 0; round < 24; ++round) {
+    for (std::size_t round = 0; round < 24; ++round) {
         std::uint64_t C[5]{}, D[5]{}, B[25]{};
         for (int x = 0; x < 5; ++x) C[x] = st[x] ^ st[x + 5] ^ st[x + 10] ^ st[x + 15] ^ st[x + 20];
         for (int x = 0; x < 5; ++x) D[x] = C[(x + 4) % 5] ^ rotl64(C[(x + 1) % 5], 1);
-        for (int i = 0; i < 25; ++i) B[PI[i]] = RHO[i] == 0 ? (st[i] ^ D[i % 5]) : rotl64(st[i] ^ D[i % 5], RHO[i]);
+        for (std::size_t i = 0; i < 25; ++i) B[PI[i]] = RHO[i] == 0 ? (st[i] ^ D[i % 5]) : rotl64(st[i] ^ D[i % 5], RHO[i]);
         for (int y = 0; y < 25; y += 5) {
             for (int x = 0; x < 5; ++x) {
                 st[y + x] = B[y + x] ^ ((~B[y + ((x + 1) % 5)]) & B[y + ((x + 2) % 5)]);
@@ -323,17 +323,17 @@ void fe_zero(Fe& h) { h.fill(0); }
 void fe_one(Fe& h) { h.fill(0); h[0] = 1; }
 
 void fe_add(Fe& h, const Fe& f, const Fe& g) {
-    for (int i = 0; i < 10; ++i) h[i] = f[i] + g[i];
+    for (std::size_t i = 0; i < 10; ++i) h[i] = f[i] + g[i];
 }
 void fe_sub(Fe& h, const Fe& f, const Fe& g) {
-    for (int i = 0; i < 10; ++i) h[i] = f[i] - g[i];
+    for (std::size_t i = 0; i < 10; ++i) h[i] = f[i] - g[i];
 }
 void fe_neg(Fe& h, const Fe& f) {
-    for (int i = 0; i < 10; ++i) h[i] = -f[i];
+    for (std::size_t i = 0; i < 10; ++i) h[i] = -f[i];
 }
 
 void fe_carry(Fe& h) {
-    for (int i = 0; i < 10; ++i) {
+    for (std::size_t i = 0; i < 10; ++i) {
         const int shift = (i % 2 == 0) ? 26 : 25;
         const std::int64_t half = std::int64_t{1} << (shift - 1);
         const std::int64_t carry = (h[i] + half) >> shift;
@@ -345,7 +345,7 @@ void fe_carry(Fe& h) {
         }
     }
     // Second carry pass handles h[0] propagation cleanly.
-    for (int i = 0; i < 2; ++i) {
+    for (std::size_t i = 0; i < 2; ++i) {
         const int shift = (i % 2 == 0) ? 26 : 25;
         const std::int64_t half = std::int64_t{1} << (shift - 1);
         const std::int64_t carry = (h[i] + half) >> shift;
@@ -395,7 +395,7 @@ void fe_sq(Fe& h, const Fe& f) { fe_mul(h, f, f); }
 
 void fe_sq2(Fe& h, const Fe& f) {
     fe_sq(h, f);
-    for (int i = 0; i < 10; ++i) h[i] *= 2;
+    for (std::size_t i = 0; i < 10; ++i) h[i] *= 2;
     fe_carry(h);
 }
 
@@ -406,7 +406,7 @@ void fe_frombytes(Fe& h, const std::uint8_t s[32]) {
         return (b[idx >> 3] >> (idx & 7)) & 1;
     };
     int bp = 0;
-    for (int i = 0; i < 10; ++i) {
+    for (std::size_t i = 0; i < 10; ++i) {
         const int w = (i % 2 == 0) ? 26 : 25;
         std::int64_t acc = 0;
         for (int k = 0; k < w; ++k) {
@@ -423,7 +423,7 @@ void fe_tobytes(std::uint8_t s[32], const Fe& x) {
     fe_carry(h);
     // Normalize into [0, p-1] (constant-step reduction twice for negative values / >= p).
     for (int pass = 0; pass < 3; ++pass) {
-        for (int i = 0; i < 10; ++i) {
+        for (std::size_t i = 0; i < 10; ++i) {
             const int w = (i % 2 == 0) ? 26 : 25;
             const std::int64_t mod = std::int64_t{1} << w;
             std::int64_t q = h[i] >> w;
@@ -445,7 +445,7 @@ void fe_tobytes(std::uint8_t s[32], const Fe& x) {
     q = (h[8] + q) >> 26;
     q = (h[9] + q) >> 25;
     h[0] += 19 * q;
-    for (int i = 0; i < 10; ++i) {
+    for (std::size_t i = 0; i < 10; ++i) {
         const int w = (i % 2 == 0) ? 26 : 25;
         const std::int64_t mod = std::int64_t{1} << w;
         const std::int64_t carry = h[i] >> w;
@@ -454,7 +454,7 @@ void fe_tobytes(std::uint8_t s[32], const Fe& x) {
     }
     std::memset(s, 0, 32);
     int bp = 0;
-    for (int i = 0; i < 10; ++i) {
+    for (std::size_t i = 0; i < 10; ++i) {
         const int w = (i % 2 == 0) ? 26 : 25;
         for (int k = 0; k < w; ++k) {
             if ((h[i] >> k) & 1) s[bp >> 3] |= static_cast<std::uint8_t>(1u << (bp & 7));
@@ -466,7 +466,7 @@ void fe_tobytes(std::uint8_t s[32], const Fe& x) {
 bool fe_isnonzero(const Fe& f) {
     std::uint8_t b[32], z = 0;
     fe_tobytes(b, f);
-    for (int i = 0; i < 32; ++i) z |= b[i];
+    for (std::size_t i = 0; i < 32; ++i) z |= b[i];
     return z != 0;
 }
 
@@ -566,7 +566,7 @@ const Fe& ed_d() {
 const Fe& ed_d2() {
     static const Fe v = []() {
         Fe r = ed_d();
-        for (int i = 0; i < 10; ++i) r[i] *= 2;
+        for (std::size_t i = 0; i < 10; ++i) r[i] *= 2;
         fe_carry(r);
         return r;
     }();
@@ -719,21 +719,21 @@ void sc_reduce(std::uint8_t s[64]) {
     std::array<std::uint64_t, 4> acc{};
     for (int bit = 511; bit >= 0; --bit) {
         std::uint64_t carry = (s[bit >> 3] >> (bit & 7)) & 1u;
-        for (int i = 0; i < 4; ++i) {
+        for (std::size_t i = 0; i < 4; ++i) {
             const std::uint64_t nxt = acc[i] >> 63;
             acc[i] = (acc[i] << 1) | carry;
             carry = nxt;
         }
         bool ge = true;
-        for (int i = 3; i >= 0; --i) {
-            if (acc[i] != kL[i]) {
-                ge = acc[i] > kL[i];
+        for (std::size_t r = 4; r-- > 0;) {
+            if (acc[r] != kL[r]) {
+                ge = acc[r] > kL[r];
                 break;
             }
         }
         if (ge) {
             std::uint64_t borrow = 0;
-            for (int i = 0; i < 4; ++i) {
+            for (std::size_t i = 0; i < 4; ++i) {
                 const std::uint64_t sub = kL[i] + borrow;
                 const std::uint64_t prev = acc[i];
                 acc[i] = prev - sub;
@@ -741,8 +741,8 @@ void sc_reduce(std::uint8_t s[64]) {
             }
         }
     }
-    for (int i = 0; i < 4; ++i) {
-        for (int b = 0; b < 8; ++b) {
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (std::size_t b = 0; b < 8; ++b) {
             s[i * 8 + b] = static_cast<std::uint8_t>(acc[i] >> (8 * b));
         }
     }
@@ -752,15 +752,15 @@ void sc_reduce(std::uint8_t s[64]) {
 void sc_muladd(std::uint8_t s[32], const std::uint8_t a[32], const std::uint8_t b[32], const std::uint8_t c[32]) {
     // Exact 256-bit schoolbook multiply + add in base 2^8 -> 64 bytes, then sc_reduce!
     std::uint64_t acc[64]{};
-    for (int i = 0; i < 32; ++i) acc[i] = c[i];
-    for (int i = 0; i < 32; ++i) {
-        for (int j = 0; j < 32; ++j) {
+    for (std::size_t i = 0; i < 32; ++i) acc[i] = c[i];
+    for (std::size_t i = 0; i < 32; ++i) {
+        for (std::size_t j = 0; j < 32; ++j) {
             acc[i + j] += static_cast<std::uint64_t>(a[i]) * static_cast<std::uint64_t>(b[j]);
         }
     }
     std::uint8_t buf[64]{};
     std::uint64_t carry = 0;
-    for (int i = 0; i < 64; ++i) {
+    for (std::size_t i = 0; i < 64; ++i) {
         const std::uint64_t v = acc[i] + carry;
         buf[i] = static_cast<std::uint8_t>(v & 0xFFu);
         carry = v >> 8;
@@ -827,15 +827,15 @@ const std::array<std::int32_t, 256>& dsa_zetas() {
         // Compute zetas dynamically from primitive root 1753 and bit-reversal (exact FIPS 204 Algorithm 41).
         std::array<std::int32_t, 256> pows{};
         pows[0] = 1;
-        for (int i = 1; i < 256; ++i) {
+        for (std::size_t i = 1; i < 256; ++i) {
             pows[i] = static_cast<std::int32_t>((static_cast<std::int64_t>(pows[i - 1]) * 1753) % kDsaQ);
         }
-        auto br8 = [](int v) {
-            int r = 0;
-            for (int b = 0; b < 8; ++b) r = (r << 1) | ((v >> b) & 1);
+        auto br8 = [](std::size_t v) {
+            std::size_t r = 0;
+            for (std::size_t b = 0; b < 8; ++b) r = (r << 1) | ((v >> b) & 1u);
             return r;
         };
-        for (int k = 0; k < 256; ++k) {
+        for (std::size_t k = 0; k < 256; ++k) {
             const std::int64_t val = pows[br8(k)];
             std::int32_t m = static_cast<std::int32_t>((val * (std::int64_t{1} << 32)) % kDsaQ);
             if (m > kDsaQ / 2) m -= kDsaQ;
@@ -849,11 +849,11 @@ const std::array<std::int32_t, 256>& dsa_zetas() {
 
 void poly_ntt(Poly& p) {
     const auto& zetas = dsa_zetas();
-    int k = 0;
-    for (int len = 128; len >= 1; len >>= 1) {
-        for (int start = 0; start < 256; start += 2 * len) {
+    std::size_t k = 0;
+    for (std::size_t len = 128; len >= 1; len >>= 1) {
+        for (std::size_t start = 0; start < 256; start += 2 * len) {
             const std::int32_t zeta = zetas[++k];
-            for (int j = start; j < start + len; ++j) {
+            for (std::size_t j = start; j < start + len; ++j) {
                 const std::int32_t t = montgomery_reduce(static_cast<std::int64_t>(zeta) * p[j + len]);
                 p[j + len] = p[j] - t;
                 p[j] = p[j] + t;
@@ -866,11 +866,11 @@ void poly_invntt_tomont(Poly& p) {
     const auto& zetas = dsa_zetas();
     // f = 256^-1 * 2^64 mod q = 41978 (in Montgomery domain so invntt multiplies outputs by R = 2^32 mod q)
     constexpr std::int32_t kF = 41978;
-    int k = 256;
-    for (int len = 1; len < 256; len <<= 1) {
-        for (int start = 0; start < 256; start += 2 * len) {
+    std::size_t k = 256;
+    for (std::size_t len = 1; len < 256; len <<= 1) {
+        for (std::size_t start = 0; start < 256; start += 2 * len) {
             const std::int32_t zeta = -zetas[--k];
-            for (int j = start; j < start + len; ++j) {
+            for (std::size_t j = start; j < start + len; ++j) {
                 const std::int32_t t = p[j];
                 p[j] = t + p[j + len];
                 p[j + len] = t - p[j + len];
@@ -878,28 +878,28 @@ void poly_invntt_tomont(Poly& p) {
             }
         }
     }
-    for (int j = 0; j < 256; ++j) {
+    for (std::size_t j = 0; j < 256; ++j) {
         p[j] = montgomery_reduce(static_cast<std::int64_t>(kF) * p[j]);
     }
 }
 
 void poly_pointwise_montgomery(Poly& c, const Poly& a, const Poly& b) {
-    for (int i = 0; i < 256; ++i) {
+    for (std::size_t i = 0; i < 256; ++i) {
         c[i] = montgomery_reduce(static_cast<std::int64_t>(a[i]) * b[i]);
     }
 }
 
 void poly_add(Poly& c, const Poly& a, const Poly& b) {
-    for (int i = 0; i < 256; ++i) c[i] = a[i] + b[i];
+    for (std::size_t i = 0; i < 256; ++i) c[i] = a[i] + b[i];
 }
 void poly_sub(Poly& c, const Poly& a, const Poly& b) {
-    for (int i = 0; i < 256; ++i) c[i] = a[i] - b[i];
+    for (std::size_t i = 0; i < 256; ++i) c[i] = a[i] - b[i];
 }
-void poly_reduce(Poly& a) { for (int i = 0; i < 256; ++i) a[i] = reduce32(a[i]); }
-void poly_freeze(Poly& a) { for (int i = 0; i < 256; ++i) a[i] = freeze(a[i]); }
+void poly_reduce(Poly& a) { for (std::size_t i = 0; i < 256; ++i) a[i] = reduce32(a[i]); }
+void poly_freeze(Poly& a) { for (std::size_t i = 0; i < 256; ++i) a[i] = freeze(a[i]); }
 
 void poly_shiftl(Poly& a) {
-    for (int i = 0; i < 256; ++i) a[i] <<= kDsaD;
+    for (std::size_t i = 0; i < 256; ++i) a[i] <<= kDsaD;
 }
 
 void power2round(std::int32_t a, std::int32_t& a1, std::int32_t& a0) {
@@ -930,7 +930,7 @@ std::int32_t use_hint(std::int32_t a, std::int32_t hint) {
 }
 
 std::int32_t poly_chknorm(const Poly& a, std::int32_t B) {
-    for (int i = 0; i < 256; ++i) {
+    for (std::size_t i = 0; i < 256; ++i) {
         std::int32_t t = a[i] >> 31;
         t = a[i] - (t & (2 * a[i]));
         if (t >= B) return 1;
@@ -945,7 +945,7 @@ void rej_ntt_poly(Poly& a, const std::uint8_t rho[32], std::uint8_t col_j, std::
     sp.absorb(idx, 2);
     sp.finalize();
     std::uint8_t buf[3]{};
-    int ctr = 0;
+    std::size_t ctr = 0;
     while (ctr < 256) {
         sp.squeeze(buf, 3);
         const std::uint32_t t = (static_cast<std::uint32_t>(buf[0]) |
@@ -961,7 +961,7 @@ void expand_s_poly(Poly& a, const std::uint8_t rhop[64], std::uint16_t nonce) {
     std::uint8_t n[2] = {static_cast<std::uint8_t>(nonce), static_cast<std::uint8_t>(nonce >> 8)};
     sp.absorb(n, 2);
     sp.finalize();
-    int ctr = 0;
+    std::size_t ctr = 0;
     while (ctr < 256) {
         std::uint8_t byte = 0;
         sp.squeeze(&byte, 1);
@@ -980,7 +980,7 @@ void expand_mask_poly(Poly& a, const std::uint8_t rhopp[64], std::uint16_t nonce
     sp.finalize();
     std::uint8_t buf[640]{};
     sp.squeeze(buf, 640);
-    for (int i = 0; i < 64; ++i) {
+    for (std::size_t i = 0; i < 64; ++i) {
         const std::uint8_t* p = buf + 10 * i;
         std::int32_t t0 = static_cast<std::int32_t>(p[0]) | (static_cast<std::int32_t>(p[1]) << 8) | ((static_cast<std::int32_t>(p[2]) & 0x0F) << 16);
         std::int32_t t1 = (static_cast<std::int32_t>(p[2]) >> 4) | (static_cast<std::int32_t>(p[3]) << 4) | (static_cast<std::int32_t>(p[4]) << 12);
@@ -1001,7 +1001,7 @@ void sample_in_ball(Poly& c, const std::uint8_t seed[kDsaCTildeBytes]) {
     sp.squeeze(signs_buf, 8);
     std::uint64_t signs = load_le64(signs_buf);
     c.fill(0);
-    for (int i = 256 - kDsaTau; i < 256; ++i) {
+    for (std::size_t i = 256 - kDsaTau; i < 256; ++i) {
         std::uint8_t b = 0;
         do {
             sp.squeeze(&b, 1);
@@ -1013,7 +1013,7 @@ void sample_in_ball(Poly& c, const std::uint8_t seed[kDsaCTildeBytes]) {
 }
 
 void polyt1_pack(std::uint8_t* r, const Poly& a) {
-    for (int i = 0; i < 64; ++i) {
+    for (std::size_t i = 0; i < 64; ++i) {
         r[5 * i + 0] = static_cast<std::uint8_t>(a[4 * i + 0]);
         r[5 * i + 1] = static_cast<std::uint8_t>((a[4 * i + 0] >> 8) | (a[4 * i + 1] << 2));
         r[5 * i + 2] = static_cast<std::uint8_t>((a[4 * i + 1] >> 6) | (a[4 * i + 2] << 4));
@@ -1022,7 +1022,7 @@ void polyt1_pack(std::uint8_t* r, const Poly& a) {
     }
 }
 void polyt1_unpack(Poly& r, const std::uint8_t* a) {
-    for (int i = 0; i < 64; ++i) {
+    for (std::size_t i = 0; i < 64; ++i) {
         r[4 * i + 0] = (static_cast<std::int32_t>(a[5 * i + 0]) | (static_cast<std::int32_t>(a[5 * i + 1]) << 8)) & 0x3FF;
         r[4 * i + 1] = ((static_cast<std::int32_t>(a[5 * i + 1]) >> 2) | (static_cast<std::int32_t>(a[5 * i + 2]) << 6)) & 0x3FF;
         r[4 * i + 2] = ((static_cast<std::int32_t>(a[5 * i + 2]) >> 4) | (static_cast<std::int32_t>(a[5 * i + 3]) << 4)) & 0x3FF;
@@ -1031,9 +1031,9 @@ void polyt1_unpack(Poly& r, const std::uint8_t* a) {
 }
 
 void polyt0_pack(std::uint8_t* r, const Poly& a) {
-    for (int i = 0; i < 32; ++i) {
+    for (std::size_t i = 0; i < 32; ++i) {
         std::uint32_t t[8];
-        for (int j = 0; j < 8; ++j) t[j] = static_cast<std::uint32_t>((1 << (kDsaD - 1)) - a[8 * i + j]);
+        for (std::size_t j = 0; j < 8; ++j) t[j] = static_cast<std::uint32_t>((1 << (kDsaD - 1)) - a[8 * i + j]);
         r[13 * i + 0] = static_cast<std::uint8_t>(t[0]);
         r[13 * i + 1] = static_cast<std::uint8_t>((t[0] >> 8) | (t[1] << 5));
         r[13 * i + 2] = static_cast<std::uint8_t>(t[1] >> 3);
@@ -1050,7 +1050,7 @@ void polyt0_pack(std::uint8_t* r, const Poly& a) {
     }
 }
 void polyt0_unpack(Poly& r, const std::uint8_t* a) {
-    for (int i = 0; i < 32; ++i) {
+    for (std::size_t i = 0; i < 32; ++i) {
         std::uint32_t t[8];
         t[0] = (static_cast<std::uint32_t>(a[13 * i + 0]) | (static_cast<std::uint32_t>(a[13 * i + 1]) << 8)) & 0x1FFF;
         t[1] = ((static_cast<std::uint32_t>(a[13 * i + 1]) >> 5) | (static_cast<std::uint32_t>(a[13 * i + 2]) << 3) | (static_cast<std::uint32_t>(a[13 * i + 3]) << 11)) & 0x1FFF;
@@ -1060,26 +1060,26 @@ void polyt0_unpack(Poly& r, const std::uint8_t* a) {
         t[5] = ((static_cast<std::uint32_t>(a[13 * i + 8]) >> 1) | (static_cast<std::uint32_t>(a[13 * i + 9]) << 7)) & 0x1FFF;
         t[6] = ((static_cast<std::uint32_t>(a[13 * i + 9]) >> 6) | (static_cast<std::uint32_t>(a[13 * i + 10]) << 2) | (static_cast<std::uint32_t>(a[13 * i + 11]) << 10)) & 0x1FFF;
         t[7] = ((static_cast<std::uint32_t>(a[13 * i + 11]) >> 3) | (static_cast<std::uint32_t>(a[13 * i + 12]) << 5)) & 0x1FFF;
-        for (int j = 0; j < 8; ++j) r[8 * i + j] = (1 << (kDsaD - 1)) - static_cast<std::int32_t>(t[j]);
+        for (std::size_t j = 0; j < 8; ++j) r[8 * i + j] = (1 << (kDsaD - 1)) - static_cast<std::int32_t>(t[j]);
     }
 }
 
 void polyeta_pack(std::uint8_t* r, const Poly& a) {
-    for (int i = 0; i < 128; ++i) {
+    for (std::size_t i = 0; i < 128; ++i) {
         const std::uint8_t t0 = static_cast<std::uint8_t>(kDsaEta - a[2 * i + 0]);
         const std::uint8_t t1 = static_cast<std::uint8_t>(kDsaEta - a[2 * i + 1]);
         r[i] = t0 | static_cast<std::uint8_t>(t1 << 4);
     }
 }
 void polyeta_unpack(Poly& r, const std::uint8_t* a) {
-    for (int i = 0; i < 128; ++i) {
+    for (std::size_t i = 0; i < 128; ++i) {
         r[2 * i + 0] = kDsaEta - static_cast<std::int32_t>(a[i] & 0x0Fu);
         r[2 * i + 1] = kDsaEta - static_cast<std::int32_t>(a[i] >> 4);
     }
 }
 
 void polyz_pack(std::uint8_t* r, const Poly& a) {
-    for (int i = 0; i < 128; ++i) {
+    for (std::size_t i = 0; i < 128; ++i) {
         const std::uint32_t t0 = static_cast<std::uint32_t>(kDsaGamma1 - a[2 * i + 0]);
         const std::uint32_t t1 = static_cast<std::uint32_t>(kDsaGamma1 - a[2 * i + 1]);
         r[5 * i + 0] = static_cast<std::uint8_t>(t0);
@@ -1090,7 +1090,7 @@ void polyz_pack(std::uint8_t* r, const Poly& a) {
     }
 }
 void polyz_unpack(Poly& r, const std::uint8_t* a) {
-    for (int i = 0; i < 128; ++i) {
+    for (std::size_t i = 0; i < 128; ++i) {
         const std::uint32_t t0 = static_cast<std::uint32_t>(a[5 * i + 0]) | (static_cast<std::uint32_t>(a[5 * i + 1]) << 8) | ((static_cast<std::uint32_t>(a[5 * i + 2]) & 0x0Fu) << 16);
         const std::uint32_t t1 = (static_cast<std::uint32_t>(a[5 * i + 2]) >> 4) | (static_cast<std::uint32_t>(a[5 * i + 3]) << 4) | (static_cast<std::uint32_t>(a[5 * i + 4]) << 12);
         r[2 * i + 0] = kDsaGamma1 - static_cast<std::int32_t>(t0);
@@ -1099,7 +1099,7 @@ void polyz_unpack(Poly& r, const std::uint8_t* a) {
 }
 
 void polyw1_pack(std::uint8_t* r, const Poly& a) {
-    for (int i = 0; i < 128; ++i) {
+    for (std::size_t i = 0; i < 128; ++i) {
         r[i] = static_cast<std::uint8_t>((a[2 * i + 0] & 0x0F) | ((a[2 * i + 1] & 0x0F) << 4));
     }
 }
@@ -1231,7 +1231,7 @@ bool ed25519_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
     std::uint8_t rbytes[32];
     ge_p3_tobytes(rbytes, Rcheck);
     std::uint8_t diff = 0;
-    for (int i = 0; i < 32; ++i) diff |= (rbytes[i] ^ sig[i]);
+    for (std::size_t i = 0; i < 32; ++i) diff = static_cast<std::uint8_t>(diff | (rbytes[i] ^ sig[i]));
     return diff == 0;
 }
 
@@ -1249,23 +1249,23 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     const std::uint8_t* K = seedbuf + 96;
 
     std::array<std::array<Poly, kDsaL>, kDsaK> A{};
-    for (int i = 0; i < kDsaK; ++i) {
-        for (int j = 0; j < kDsaL; ++j) {
+    for (std::size_t i = 0; i < kDsaK; ++i) {
+        for (std::size_t j = 0; j < kDsaL; ++j) {
             rej_ntt_poly(A[i][j], rho, static_cast<std::uint8_t>(j), static_cast<std::uint8_t>(i));
         }
     }
     std::array<Poly, kDsaL> s1{};
     std::array<Poly, kDsaK> s2{};
-    for (int i = 0; i < kDsaL; ++i) expand_s_poly(s1[i], rhop, static_cast<std::uint16_t>(i));
-    for (int i = 0; i < kDsaK; ++i) expand_s_poly(s2[i], rhop, static_cast<std::uint16_t>(kDsaL + i));
+    for (std::size_t i = 0; i < kDsaL; ++i) expand_s_poly(s1[i], rhop, static_cast<std::uint16_t>(i));
+    for (std::size_t i = 0; i < kDsaK; ++i) expand_s_poly(s2[i], rhop, static_cast<std::uint16_t>(kDsaL + i));
 
     auto s1_hat = s1;
     for (auto& p : s1_hat) poly_ntt(p);
 
     std::array<Poly, kDsaK> t1{}, t0{};
-    for (int i = 0; i < kDsaK; ++i) {
+    for (std::size_t i = 0; i < kDsaK; ++i) {
         Poly t{};
-        for (int j = 0; j < kDsaL; ++j) {
+        for (std::size_t j = 0; j < kDsaL; ++j) {
             Poly prod{};
             poly_pointwise_montgomery(prod, A[i][j], s1_hat[j]);
             poly_add(t, t, prod);
@@ -1274,12 +1274,12 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
         poly_invntt_tomont(t);
         poly_add(t, t, s2[i]);
         poly_freeze(t);
-        for (int n = 0; n < 256; ++n) power2round(t[n], t1[i][n], t0[i][n]);
+        for (std::size_t n = 0; n < 256; ++n) power2round(t[n], t1[i][n], t0[i][n]);
     }
 
     pk_out.assign(kMlDsa65PublicKeyBytes, 0);
     std::memcpy(pk_out.data(), rho, 32);
-    for (int i = 0; i < kDsaK; ++i) polyt1_pack(pk_out.data() + 32 + i * 320, t1[i]);
+    for (std::size_t i = 0; i < kDsaK; ++i) polyt1_pack(pk_out.data() + 32 + i * 320, t1[i]);
 
     Bytes tr = shake256(pk_out, 64);
 
@@ -1288,9 +1288,9 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     std::memcpy(sk_out.data() + off, rho, 32); off += 32;
     std::memcpy(sk_out.data() + off, K, 32); off += 32;
     std::memcpy(sk_out.data() + off, tr.data(), 64); off += 64;
-    for (int i = 0; i < kDsaL; ++i) { polyeta_pack(sk_out.data() + off, s1[i]); off += 128; }
-    for (int i = 0; i < kDsaK; ++i) { polyeta_pack(sk_out.data() + off, s2[i]); off += 128; }
-    for (int i = 0; i < kDsaK; ++i) { polyt0_pack(sk_out.data() + off, t0[i]); off += 416; }
+    for (std::size_t i = 0; i < kDsaL; ++i) { polyeta_pack(sk_out.data() + off, s1[i]); off += 128; }
+    for (std::size_t i = 0; i < kDsaK; ++i) { polyeta_pack(sk_out.data() + off, s2[i]); off += 128; }
+    for (std::size_t i = 0; i < kDsaK; ++i) { polyt0_pack(sk_out.data() + off, t0[i]); off += 416; }
     return Status::ok();
 }
 
@@ -1305,9 +1305,9 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
 
     std::array<Poly, kDsaL> s1{};
     std::array<Poly, kDsaK> s2{}, t0{};
-    for (int i = 0; i < kDsaL; ++i) { polyeta_unpack(s1[i], sk.data() + off); poly_ntt(s1[i]); off += 128; }
-    for (int i = 0; i < kDsaK; ++i) { polyeta_unpack(s2[i], sk.data() + off); poly_ntt(s2[i]); off += 128; }
-    for (int i = 0; i < kDsaK; ++i) { polyt0_unpack(t0[i], sk.data() + off); poly_ntt(t0[i]); off += 416; }
+    for (std::size_t i = 0; i < kDsaL; ++i) { polyeta_unpack(s1[i], sk.data() + off); poly_ntt(s1[i]); off += 128; }
+    for (std::size_t i = 0; i < kDsaK; ++i) { polyeta_unpack(s2[i], sk.data() + off); poly_ntt(s2[i]); off += 128; }
+    for (std::size_t i = 0; i < kDsaK; ++i) { polyt0_unpack(t0[i], sk.data() + off); poly_ntt(t0[i]); off += 416; }
 
     // FIPS 204 pure ML-DSA M' = 0x00 || 0x00 || M -> mu = SHAKE256(tr || M', 64)
     KeccakSponge mu_sp(136);
@@ -1330,8 +1330,8 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
     rpp_sp.squeeze(rhopp, 64);
 
     std::array<std::array<Poly, kDsaL>, kDsaK> A{};
-    for (int i = 0; i < kDsaK; ++i) {
-        for (int j = 0; j < kDsaL; ++j) {
+    for (std::size_t i = 0; i < kDsaK; ++i) {
+        for (std::size_t j = 0; j < kDsaL; ++j) {
             rej_ntt_poly(A[i][j], rho, static_cast<std::uint8_t>(j), static_cast<std::uint8_t>(i));
         }
     }
@@ -1339,15 +1339,15 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
     std::uint16_t kappa = 0;
     for (;;) {
         std::array<Poly, kDsaL> y{}, y_hat{}, z{};
-        for (int j = 0; j < kDsaL; ++j) {
+        for (std::size_t j = 0; j < kDsaL; ++j) {
             expand_mask_poly(y[j], rhopp, kappa++);
             y_hat[j] = y[j];
             poly_ntt(y_hat[j]);
         }
 
         std::array<Poly, kDsaK> w{}, w1{}, w0{};
-        for (int i = 0; i < kDsaK; ++i) {
-            for (int j = 0; j < kDsaL; ++j) {
+        for (std::size_t i = 0; i < kDsaK; ++i) {
+            for (std::size_t j = 0; j < kDsaL; ++j) {
                 Poly prod{};
                 poly_pointwise_montgomery(prod, A[i][j], y_hat[j]);
                 poly_add(w[i], w[i], prod);
@@ -1355,11 +1355,11 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
             poly_reduce(w[i]);
             poly_invntt_tomont(w[i]);
             poly_freeze(w[i]);
-            for (int n = 0; n < 256; ++n) decompose(w[i][n], w1[i][n], w0[i][n]);
+            for (std::size_t n = 0; n < 256; ++n) decompose(w[i][n], w1[i][n], w0[i][n]);
         }
 
         std::uint8_t w1_packed[kDsaK * 128];
-        for (int i = 0; i < kDsaK; ++i) polyw1_pack(w1_packed + i * 128, w1[i]);
+        for (std::size_t i = 0; i < kDsaK; ++i) polyw1_pack(w1_packed + i * 128, w1[i]);
 
         KeccakSponge ch_sp(136);
         ch_sp.absorb(mu, 64);
@@ -1373,7 +1373,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         poly_ntt(cp);
 
         bool reject = false;
-        for (int j = 0; j < kDsaL; ++j) {
+        for (std::size_t j = 0; j < kDsaL; ++j) {
             Poly cs1{};
             poly_pointwise_montgomery(cs1, cp, s1[j]);
             poly_invntt_tomont(cs1);
@@ -1384,7 +1384,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         if (reject) continue;
 
         std::array<Poly, kDsaK> r0{}, h{};
-        for (int i = 0; i < kDsaK; ++i) {
+        for (std::size_t i = 0; i < kDsaK; ++i) {
             Poly cs2{};
             poly_pointwise_montgomery(cs2, cp, s2[i]);
             poly_invntt_tomont(cs2);
@@ -1396,7 +1396,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         if (reject) continue;
 
         int hint_count = 0;
-        for (int i = 0; i < kDsaK; ++i) {
+        for (std::size_t i = 0; i < kDsaK; ++i) {
             Poly ct0{};
             poly_pointwise_montgomery(ct0, cp, t0[i]);
             poly_invntt_tomont(ct0);
@@ -1404,7 +1404,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
             if (poly_chknorm(ct0, kDsaGamma2)) { reject = true; break; }
             Poly w0_ct0{};
             poly_add(w0_ct0, r0[i], ct0);
-            for (int n = 0; n < 256; ++n) {
+            for (std::size_t n = 0; n < 256; ++n) {
                 h[i][n] = make_hint(w0_ct0[n], w1[i][n]);
                 hint_count += h[i][n];
             }
@@ -1413,12 +1413,12 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
 
         sig_out.assign(kMlDsa65SignatureBytes, 0);
         std::memcpy(sig_out.data(), c_tilde, kDsaCTildeBytes);
-        for (int j = 0; j < kDsaL; ++j) polyz_pack(sig_out.data() + kDsaCTildeBytes + j * 640, z[j]);
+        for (std::size_t j = 0; j < kDsaL; ++j) polyz_pack(sig_out.data() + kDsaCTildeBytes + j * 640, z[j]);
         std::uint8_t* hbuf = sig_out.data() + kDsaCTildeBytes + kDsaL * 640;
         std::memset(hbuf, 0, kDsaOmega + kDsaK);
         int k = 0;
-        for (int i = 0; i < kDsaK; ++i) {
-            for (int n = 0; n < 256; ++n) {
+        for (std::size_t i = 0; i < kDsaK; ++i) {
+            for (std::size_t n = 0; n < 256; ++n) {
                 if (h[i][n] != 0) hbuf[k++] = static_cast<std::uint8_t>(n);
             }
             hbuf[kDsaOmega + i] = static_cast<std::uint8_t>(k);
@@ -1433,10 +1433,10 @@ bool mldsa65_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
     const std::uint8_t* c_tilde = sig.data();
 
     std::array<Poly, kDsaK> t1{};
-    for (int i = 0; i < kDsaK; ++i) polyt1_unpack(t1[i], pk.data() + 32 + i * 320);
+    for (std::size_t i = 0; i < kDsaK; ++i) polyt1_unpack(t1[i], pk.data() + 32 + i * 320);
 
     std::array<Poly, kDsaL> z{};
-    for (int j = 0; j < kDsaL; ++j) {
+    for (std::size_t j = 0; j < kDsaL; ++j) {
         polyz_unpack(z[j], sig.data() + kDsaCTildeBytes + j * 640);
         if (poly_chknorm(z[j], kDsaGamma1 - kDsaBeta)) return false;
     }
@@ -1445,7 +1445,7 @@ bool mldsa65_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
     std::array<Poly, kDsaK> h{};
     const std::uint8_t* hbuf = sig.data() + kDsaCTildeBytes + kDsaL * 640;
     int k = 0;
-    for (int i = 0; i < kDsaK; ++i) {
+    for (std::size_t i = 0; i < kDsaK; ++i) {
         if (hbuf[kDsaOmega + i] < k || hbuf[kDsaOmega + i] > kDsaOmega) return false;
         for (int idx = k; idx < hbuf[kDsaOmega + i]; ++idx) {
             if (idx > k && hbuf[idx] <= hbuf[idx - 1]) return false;
@@ -1470,12 +1470,12 @@ bool mldsa65_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
     Poly cp{};
     sample_in_ball(cp, c_tilde);
     poly_ntt(cp);
-    for (int j = 0; j < kDsaL; ++j) poly_ntt(z[j]);
+    for (std::size_t j = 0; j < kDsaL; ++j) poly_ntt(z[j]);
 
     std::uint8_t w1_packed[kDsaK * 128];
-    for (int i = 0; i < kDsaK; ++i) {
+    for (std::size_t i = 0; i < kDsaK; ++i) {
         Poly acc{};
-        for (int j = 0; j < kDsaL; ++j) {
+        for (std::size_t j = 0; j < kDsaL; ++j) {
             Poly Aij{}, prod{};
             rej_ntt_poly(Aij, rho, static_cast<std::uint8_t>(j), static_cast<std::uint8_t>(i));
             poly_pointwise_montgomery(prod, Aij, z[j]);
@@ -1491,7 +1491,7 @@ bool mldsa65_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
         poly_freeze(acc);
 
         Poly w1{};
-        for (int n = 0; n < 256; ++n) w1[n] = use_hint(acc[n], h[i][n]);
+        for (std::size_t n = 0; n < 256; ++n) w1[n] = use_hint(acc[n], h[i][n]);
         polyw1_pack(w1_packed + i * 128, w1);
     }
 

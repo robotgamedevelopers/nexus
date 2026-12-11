@@ -25,7 +25,8 @@ namespace {
 bool is_valid_catalog_id(std::string_view s) {
     if (s.empty() || s.size() > 128) return false;
     if (!std::isalnum(static_cast<unsigned char>(s.front()))) return false;
-    for (unsigned char c : s) {
+    for (char c_raw : s) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == ':' || c == '/' || c == '-')) return false;
     }
     return true;
@@ -800,7 +801,8 @@ bool is_valid_subagent_cid(std::string_view cid) {
     if (cid.empty() || cid.size() > 128) return false;
     const unsigned char first = static_cast<unsigned char>(cid.front());
     if (!std::isalnum(first)) return false;
-    for (unsigned char c : cid) {
+    for (char c_raw : cid) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
     }
     return true;

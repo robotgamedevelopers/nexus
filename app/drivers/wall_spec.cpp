@@ -121,7 +121,8 @@ bool is_valid_ai_name(std::string_view name) {
     if (name.empty() || name.size() > 64) return false;
     const unsigned char first = static_cast<unsigned char>(name.front());
     if (!(std::isalnum(first) || first == '_')) return false;
-    for (unsigned char c : name) {
+    for (char c_raw : name) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
     }
     return ai_name::windows_alias_reason(name) == nullptr;

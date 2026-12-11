@@ -11,7 +11,8 @@ namespace {
 
 bool valid_account_name(std::string_view s) {
     if (s.empty() || s.size() > 128) return false;
-    for (unsigned char c : s) {
+    for (char c_raw : s) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == '@' || c == '+' || c == '-')) return false;
     }
     return true;
