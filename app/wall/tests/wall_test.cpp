@@ -1383,5 +1383,90 @@ int main(int argc, char** argv) {
     }
 #endif
 
+#if !defined(_WIN32)
+    // fable-whole.md M13: wall_floor allows ~/.nexus/server/harness and ~/.nexus/server/builds/<child>;
+    // build_plan must admit those read grants instead of refusing them against the implicit ~/.nexus/server deny,
+    // while still refusing ~/.nexus/server/keys, ~/.nexus/server/builds itself, and explicit caller denies.
+    {
+        const fs::path mroot = fs::temp_directory_path() / "nexus_wall_m13_test";
+        fs::remove_all(mroot);
+        fs::create_directories(mroot / "home");
+        fs::create_directories(mroot / "tmp");
+        fs::create_directories(mroot / ".nexus/server/harness/agy");
+        fs::create_directories(mroot / ".nexus/server/builds/v2");
+        fs::create_directories(mroot / ".nexus/server/keys");
+
+        HostCapabilities mac;
+        mac.os = TargetOS::macos;
+        mac.arch = CpuArch::arm64;
+
+        HostCapabilities lin;
+        lin.os = TargetOS::linux_os;
+        lin.arch = CpuArch::x86_64;
+        lin.landlock_available = true;
+        lin.landlock_abi = 6;
+        lin.seccomp_available = true;
+
+        auto make_base_spec = [&]() {
+            WallPolicySpec s;
+            s.role = SeatRole::ai;
+            s.seat_name = "emma";
+            s.login_home = mroot.string();
+            s.ai_home = (mroot / "home").string();
+            s.tmp_dir = (mroot / "tmp").string();
+            s.cwd = (mroot / "home").string();
+            s.net_deny = true;
+            s.preflight_command = false;
+            s.argv = {"/bin/sh"};
+            return s;
+        };
+
+        // 1) harness and builds/<child> read grants succeed on both macOS and Linux.
+        {
+            WallPolicySpec s = make_base_spec();
+            s.extra_read_dirs = {
+                (mroot / ".nexus/server/harness/agy").string(),
+                (mroot / ".nexus/server/builds/v2").string(),
+            };
+            const WallPlan pm = build_plan(s, mac);
+            CHECK(pm.ok());
+            const WallPlan pl = build_plan(s, lin);
+            CHECK(pl.ok());
+            // Seatbelt is last-match-wins: the carveout allow must appear AFTER the DENY rule for ~/.nexus/server.
+            const std::size_t deny_pos = pm.darwin.profile_text.rfind(
+                "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY");
+            const std::size_t allow_pos = pm.darwin.profile_text.rfind("(allow file-read* (subpath (param \"READ");
+            CHECK(deny_pos != std::string::npos);
+            CHECK(allow_pos != std::string::npos);
+            CHECK(allow_pos > deny_pos);
+        }
+
+        // 2) ~/.nexus/server/keys and ~/.nexus/server/builds (root) remain refused.
+        for (const std::string& bad :
+             {(mroot / ".nexus/server/keys").string(), (mroot / ".nexus/server/builds").string()}) {
+            WallPolicySpec s = make_base_spec();
+            s.extra_read_dirs = {bad};
+            const WallPlan pm = build_plan(s, mac);
+            CHECK(!pm.ok());
+            CHECK(contains_code(pm.refusals, "wall_floor_read"));
+            const WallPlan pl = build_plan(s, lin);
+            CHECK(!pl.ok());
+            CHECK(contains_code(pl.refusals, "wall_floor_read"));
+        }
+
+        // 3) Explicit caller deny of ~/.nexus/server still overrides the carveout.
+        {
+            WallPolicySpec s = make_base_spec();
+            s.deny_dirs = {(mroot / ".nexus/server").string()};
+            s.extra_read_dirs = {(mroot / ".nexus/server/harness/agy").string()};
+            const WallPlan pm = build_plan(s, mac);
+            CHECK(!pm.ok());
+            CHECK(contains_code(pm.refusals, "grant_inside_deny"));
+        }
+
+        fs::remove_all(mroot);
+    }
+#endif
+
     return wall_check::finish("app_wall_test");
 }

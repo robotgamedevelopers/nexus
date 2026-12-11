@@ -1414,12 +1414,46 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
 
     // 4. Explicit deny_dirs & sibling homes + protected dirs.
     std::vector<std::string> all_denies = spec.deny_dirs;
+    std::vector<std::string> implicit_nexus_server_denies;
+    std::vector<std::string> login_home_forms;
     if (!plan.unwalled) {
         if (!spec.login_home.empty()) {
+            const std::string clean_lh = trim_trailing_slashes(lexically_clean_posix(spec.login_home));
+            const std::string real_lh = real_if_exists(clean_lh);
+            push_unique(login_home_forms, fold_firmlink(clean_lh));
+            if (!real_lh.empty()) push_unique(login_home_forms, fold_firmlink(real_lh));
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.ssh");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-secrets");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-bus");
-            all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus/server");
+            const std::string nx_srv_raw = trim_trailing_slashes(spec.login_home) + "/.nexus/server";
+            all_denies.push_back(nx_srv_raw);
+
+            // Track the implicit ~/.nexus/server deny so the wall_floor carveouts
+            // (~/.nexus/server/harness and ~/.nexus/server/builds/<child>) are not
+            // rejected by our own default deny unless the caller explicitly denied it.
+            const std::string nx_srv_clean = trim_trailing_slashes(lexically_clean_posix(nx_srv_raw));
+            const std::string nx_srv_real = real_if_exists(nx_srv_clean);
+            bool caller_explicitly_denied = false;
+            for (const std::string& exp_d : spec.deny_dirs) {
+                if (!is_abs(exp_d)) continue;
+                const std::string ec = trim_trailing_slashes(lexically_clean_posix(exp_d));
+                const std::string er = real_if_exists(ec);
+                auto covers = [&](const std::string& target, const std::string& denied) -> bool {
+                    if (target.empty() || denied.empty()) return false;
+                    return (host.os == TargetOS::macos)
+                               ? under_path_casefolded(fold_firmlink(target), fold_firmlink(denied))
+                               : under_path(target, denied);
+                };
+                if (covers(nx_srv_clean, ec) || covers(nx_srv_real, ec) ||
+                    covers(nx_srv_clean, er) || covers(nx_srv_real, er)) {
+                    caller_explicitly_denied = true;
+                    break;
+                }
+            }
+            if (!caller_explicitly_denied) {
+                push_unique(implicit_nexus_server_denies, nx_srv_clean);
+                if (!nx_srv_real.empty()) push_unique(implicit_nexus_server_denies, nx_srv_real);
+            }
         }
         for (const std::string& sib : spec.sibling_homes) {
             if (!sib.empty()) all_denies.push_back(sib);
@@ -1499,6 +1533,30 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return under_path(p, r);
     };
+    auto is_implicit_nexus_server_deny = [&](const std::string& d) -> bool {
+        for (const std::string& imp : implicit_nexus_server_denies) {
+            if (host.os == TargetOS::macos) {
+                if (eq_casefolded(fold_firmlink(d), fold_firmlink(imp))) return true;
+            } else if (d == imp) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto is_nexus_server_carveout = [&](const std::string& path) -> bool {
+        if (path.empty() || implicit_nexus_server_denies.empty()) return false;
+        const std::string cand = fold_firmlink(trim_trailing_slashes(path));
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            const std::string builds = lh + "/.nexus/server/builds";
+            const std::string harness = lh + "/.nexus/server/harness";
+            if ((under_path_casefolded(cand, builds) && !eq_casefolded(cand, builds)) ||
+                under_path_casefolded(cand, harness)) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     // 5. Resolve & wallFloor check AI home, TMPDIR, and extra grants (unless unwalled admin).
     auto add_dir_checked = [&](const std::string& kind, const std::string& raw, std::vector<std::string>& dst,
@@ -1525,6 +1583,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (!plan.unwalled) {
             // Re-run deny check AFTER real_if_exists symlink canonicalization AND APFS case/firmlink folding!
             for (const std::string& d : plan.deny_dirs) {
+                if (is_implicit_nexus_server_deny(d) &&
+                    is_nexus_server_carveout(clean) && is_nexus_server_carveout(real)) {
+                    continue;
+                }
                 if (match_os_under(clean, d) || match_os_under(real, d)) {
                     plan.refusals.push_back({"grant_inside_deny",
                                              kind + " grant " + real + " resolves inside denied path " + d});
@@ -1684,6 +1746,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     if (!plan.unwalled) {
         for (const std::string& d : plan.deny_dirs) {
             for (const std::string& r : plan.read_dirs) {
+                if (is_implicit_nexus_server_deny(d) && is_nexus_server_carveout(r)) {
+                    continue;
+                }
                 if (match_os_under(r, d)) {
                     plan.refusals.push_back(
                         {"grant_inside_deny", "granted path " + r + " lies inside denied dir " + d});
@@ -1844,6 +1909,29 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
                 sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            }
+        }
+        // Seatbelt is last-match-wins: re-allow verified ~/.nexus/server/{harness,builds/<child>}
+        // grants after the implicit ~/.nexus/server deny while keeping all other ~/.nexus/server
+        // paths (keys, master.key, ais, state) denied.
+        auto under_non_implicit_deny = [&](const std::string& path) -> bool {
+            for (const std::string& d : plan.deny_dirs) {
+                if (is_implicit_nexus_server_deny(d)) continue;
+                if (match_os_under(path, d)) return true;
+            }
+            return false;
+        };
+        for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
+            if (is_nexus_server_carveout(plan.read_dirs[i]) && !under_non_implicit_deny(plan.read_dirs[i])) {
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
+            }
+        }
+        for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
+            if (is_nexus_server_carveout(plan.write_dirs[i]) && !under_non_implicit_deny(plan.write_dirs[i])) {
+                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
+                if (!plan.no_unix_in_writes) {
+                    sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
+                }
             }
         }
         // deny_write is path-based, as in v1 (profile.go): renaming an ancestor that lies inside the write grant
