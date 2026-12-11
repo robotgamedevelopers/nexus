@@ -2307,16 +2307,51 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
             CHECK_REFUSED(runner.run(bk_spec, bk_res), Code::invalid);
         }
 
-        // Values containing U+0085 / U+2028 / U+2029 MUST be escaped as \u0085 / \u2028 / \u2029 in double-quoted YAML!
+        // Values containing U+2028 / U+2029 and valid multi-byte UTF-8 MUST succeed and escape line/paragraph seps.
         {
-            PlaySpec nel_spec = robot_spec;
-            nel_spec.run_id = "run-nel-escape-check";
-            nel_spec.extra_vars = {{"nel_val", std::string("a\xc2\x85") + "b\xe2\x80\xa8" + "c\xe2\x80\xa9" + "d"}};
-            PlayRunResult nel_res;
-            CHECK_OK(runner.run(nel_spec, nel_res));
-            std::string nel_yml;
-            CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-nel-escape-check.yml", 65536, nel_yml));
-            CHECK(nel_yml.find("\"nel_val\": !unsafe \"a\\u0085b\\u2028c\\u2029d\"\n") != std::string::npos);
+            PlaySpec u_spec = robot_spec;
+            u_spec.run_id = "run-unicode-sep-escape-check";
+            u_spec.extra_vars = {
+                {"sep_val", std::string("a\xe2\x80\xa8") + "b\xe2\x80\xa9" + "c\xc3\xa9\xf0\x9f\x98\x80"},
+            };
+            PlayRunResult u_res;
+            CHECK_OK(runner.run(u_spec, u_res));
+            std::string u_yml;
+            CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-unicode-sep-escape-check.yml", 65536, u_yml));
+            CHECK(u_yml.find("\"sep_val\": !unsafe \"a\\u2028b\\u2029c\xc3\xa9\xf0\x9f\x98\x80\"\n") != std::string::npos);
+        }
+
+        // Intake MUST refuse C1 controls (U+0080..U+009F), U+FFFE/U+FFFF, and malformed UTF-8 in extra_vars values!
+        {
+            struct BadValCase {
+                std::string val;
+                std::string expected_substr;
+            };
+            const std::vector<BadValCase> bad_vals = {
+                {std::string("a\xc2\x80") + "z", "C1 control"},           // U+0080 (PAD)
+                {std::string("a\xc2\x85") + "z", "C1 control"},           // U+0085 (NEL)
+                {std::string("a\xc2\x9b") + "z", "C1 control"},           // U+009B (CSI)
+                {std::string("a\xc2\x9f") + "z", "C1 control"},           // U+009F (APC)
+                {std::string("a\xef\xbf\xbe") + "z", "U+FFFE"},          // U+FFFE noncharacter
+                {std::string("a\xef\xbf\xbf") + "z", "U+FFFE"},          // U+FFFF noncharacter
+                {std::string("trunc\xe2\x80"), "malformed UTF-8"},        // truncated 3-byte
+                {std::string("cont\x80z"), "malformed UTF-8"},             // stray continuation
+                {std::string("over\xc0\xafz"), "malformed UTF-8"},        // overlong 2-byte '/'
+                {std::string("over3\xe0\x80\xafz"), "malformed UTF-8"},  // overlong 3-byte
+                {std::string("sur\xed\xa0\x80z"), "malformed UTF-8"},    // UTF-16 high surrogate U+D800
+                {std::string("hi\xf4\x90\x80\x80z"), "malformed UTF-8"},// > U+10FFFF
+                {std::string("bad\xffz"), "malformed UTF-8"},              // invalid lead byte
+            };
+            for (const BadValCase& bv : bad_vals) {
+                PlaySpec bv_spec = robot_spec;
+                bv_spec.run_id = "run-bad-utf8-val-check";
+                bv_spec.extra_vars = {{"bad_val", bv.val}};
+                PlayRunResult bv_res;
+                const Status st = runner.run(bv_spec, bv_res);
+                CHECK(!st.ok());
+                CHECK(st.code == Code::invalid);
+                CHECK(st.what.find(bv.expected_substr) != std::string::npos);
+            }
         }
 
         // robot_b passes domain check on robot host, so refusal proves owner check itself blocks replay & cancel.

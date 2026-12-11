@@ -6,6 +6,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -158,6 +160,45 @@ public:
     }
 };
 
+class WalkPlayRunStore final : public PlayRunStore {
+public:
+    std::function<void(const PlayRunResult&)> on_upsert;
+    bool fail_next_terminal_upsert = false;
+
+    Status load_all(std::vector<PlayRunResult>& out) override {
+        out = records_;
+        return Status{};
+    }
+
+    Status upsert(const PlayRunResult& rec) override {
+        if (fail_next_terminal_upsert && rec.state != "running") {
+            fail_next_terminal_upsert = false;
+            return Status{Code::os, 0, "walk: simulated crash before terminal persist"};
+        }
+        bool updated = false;
+        for (PlayRunResult& r : records_) {
+            if (r.run_id == rec.run_id) {
+                r = rec;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) records_.push_back(rec);
+        if (on_upsert) on_upsert(rec);
+        return Status{};
+    }
+
+    const PlayRunResult* find(const std::string& run_id) const {
+        for (const PlayRunResult& r : records_) {
+            if (r.run_id == run_id) return &r;
+        }
+        return nullptr;
+    }
+
+private:
+    std::vector<PlayRunResult> records_;
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -166,7 +207,9 @@ int main(int argc, char** argv) {
 
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    const bool faulty = args.faulty == "mergestalehead";
+    const bool faulty_mergestalehead = args.faulty == "mergestalehead";
+    const bool faulty_unauthorizedcancel = args.faulty == "unauthorizedcancel";
+    const bool faulty = faulty_mergestalehead || faulty_unauthorizedcancel;
     if (!args.faulty.empty() && !faulty) return 2;
 
     std::string self_exe = argv[0];
@@ -254,10 +297,14 @@ int main(int argc, char** argv) {
     ForgeClient forge(http, creds, audit);
 
     PlaysConfig pcfg{play_bin, ssh_bin, WallSpec{false, "walk-play", {}, {}, false}, {}, 60};
-    PlaysRunner plays(jobs, git, clock, audit, pcfg);
+    WalkPlayRunStore play_store;
+    auto plays = std::make_unique<PlaysRunner>(jobs, git, clock, audit, pcfg, &play_store);
+    if (!plays->load().ok()) return 1;
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
-    CallerIdentity glenn{"emma", "EMMA", AiOwner::glenn, "sg", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers", false};
+    CallerIdentity glenn{"emma", "EMMA", AiOwner::glenn, "sg", "mas-bandwidth", false};
+    CallerIdentity glenn_other{"glenn-other", "GLENN_OTHER", AiOwner::glenn, "sg2", "mas-bandwidth", false};
+    CallerIdentity glenn_admin{"glenn-admin", "GLENN_ADMIN", AiOwner::glenn, "sa", "mas-bandwidth", true};
 
     int pr_head = 0;
     int ci_head = 0;
@@ -267,10 +314,37 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, std::string>> res_tokens;
     bool bench_active = false;
     std::string bench_result = "none";
-    std::string play_state[2] = {"none", "none"};
-    std::string play_owner[2] = {"none", "none"};
-    bool play_persisted[2] = {false, false};
+    std::string play_state[3] = {"none", "none", "none"};
+    std::string play_owner[3] = {"none", "none", "none"};
+    bool play_persisted[3] = {false, false, false};
     int audit_step_count = 0;
+
+    auto read_plays_from_runner = [&]() {
+        for (int i = 0; i < 3; ++i) {
+            const std::string run_id = "play-" + std::to_string(i + 1);
+            PlayRunResult insp;
+            const PlayRunResult* stored = play_store.find(run_id);
+            play_persisted[i] = (stored != nullptr);
+            if (plays->inspect(run_id, insp).ok()) {
+                if (insp.state == "completed") {
+                    play_state[i] = insp.check_mode ? "check" : "applied";
+                } else {
+                    play_state[i] = insp.state;
+                }
+                play_owner[i] = (insp.owner == AiOwner::glenn) ? "glenn" : "patrick";
+            } else if (stored != nullptr) {
+                if (stored->state == "completed") {
+                    play_state[i] = stored->check_mode ? "check" : "applied";
+                } else {
+                    play_state[i] = stored->state;
+                }
+                play_owner[i] = (stored->owner == AiOwner::glenn) ? "glenn" : "patrick";
+            } else {
+                play_state[i] = "none";
+                play_owner[i] = "none";
+            }
+        }
+    };
 
     std::vector<std::string> records;
     auto emit = [&](const std::string& op, const std::string& c = "\"glenn\"", const std::string& r = "\"mas\"",
@@ -295,21 +369,54 @@ int main(int argc, char** argv) {
                           ", benchReserved |-> " + std::to_string(bench_reserved) +
                           ", benchActive |-> " + walk::boolean(bench_active) +
                           ", benchResult |-> \"" + bench_result + "\"" +
-                          ", playState |-> <<\"" + play_state[0] + "\", \"" + play_state[1] + "\">>" +
-                          ", playOwner |-> <<\"" + play_owner[0] + "\", \"" + play_owner[1] + "\">>" +
+                          ", playState |-> <<\"" + play_state[0] + "\", \"" + play_state[1] + "\", \"" +
+                          play_state[2] + "\">>" +
+                          ", playOwner |-> <<\"" + play_owner[0] + "\", \"" + play_owner[1] + "\", \"" +
+                          play_owner[2] + "\">>" +
                           ", playPersisted |-> <<" + walk::boolean(play_persisted[0]) + ", " +
-                          walk::boolean(play_persisted[1]) + ">>" +
+                          walk::boolean(play_persisted[1]) + ", " + walk::boolean(play_persisted[2]) + ">>" +
                           ", auditLen |-> " + std::to_string(audit_step_count) + "]");
     };
 
+    play_store.on_upsert = [&](const PlayRunResult& rec) {
+        if (rec.state == "running") {
+            int rec_pid = 1;
+            if (rec.run_id == "play-2") rec_pid = 2;
+            else if (rec.run_id == "play-3") rec_pid = 3;
+            read_plays_from_runner();
+            ++audit_step_count;
+            const std::string c_lit = (play_owner[rec_pid - 1] == "glenn") ? "\"glenn\"" : "\"patrick\"";
+            emit("play_start", c_lit, "\"mas\"", "\"mas\"", 1, false, 1, true, rec_pid, rec.check_mode);
+        }
+    };
+
+    read_plays_from_runner();
     emit("init");
     walk::Random rnd(args.seed);
     bool faulted = false;
 
     while (static_cast<int>(records.size()) - 1 < args.steps || (faulty && !faulted)) {
+        if (faulty_unauthorizedcancel && !faulted) {
+            const FleetHostRecord hr{"vision", "10.0.0.10", "emma", 22, {"linux"}, AccessDomain::robot, ""};
+            const PlaySpec ps{"play-1", patrick, walk_dir + "/playrepo", "site.yml", {hr}, {}, {},
+                              false, true, walk_dir + "/scratch", 30};
+            PlayRunResult pres;
+            if (!plays->run(ps, pres).ok()) return 1;
+            read_plays_from_runner();
+            ++audit_step_count;
+            emit("play_finish", "\"patrick\"", "\"mas\"", "\"mas\"", 1, false, 1, true, 1, false);
+            PlayRunResult refused_res;
+            if (plays->cancel(glenn, "play-1", refused_res).ok()) return 1;
+            // Faulty trace claims non-owner non-admin cancel succeeded.
+            play_state[0] = "cancelled";
+            ++audit_step_count;
+            emit("play_cancel_by", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, 1, false,
+                 true, false, false);
+            faulted = true;
+            break;
+        }
         const unsigned act = rnd.below(12);
         if (act == 0) {
-            // Git domain & cache authorization probe (real authorize_domain, plus refusal checks).
             const bool is_glenn = rnd.below(2) == 1;
             const bool is_mas_repo = rnd.below(2) == 1;
             const bool is_mas_cache = rnd.below(2) == 1;
@@ -324,11 +431,9 @@ int main(int argc, char** argv) {
                      is_mas_cache ? "\"mas\"" : "\"robot\"");
             }
         } else if (act == 1) {
-            // Push guard probe on protected vs feature branch.
             const bool prot = rnd.below(2) == 0;
             PushRequest pr_req{"/tmp/nonexistent", {"mas-bandwidth", "nexus"}, "origin", "https://github.com/mas-bandwidth/nexus.git",
                                prot ? "main" : "feat/walk", false, false};
-            // Verify guard via real GitEngine::push on protected branch vs clean authorization!
             if (prot) {
                 PushResult pr_res;
                 (void)git.push(glenn, pr_req, pr_res);  // MUST refuse protected branch
@@ -371,8 +476,7 @@ int main(int argc, char** argv) {
             pr_head = nh;
             http.pr_head = nh;
             emit("forge_head", "\"glenn\"", "\"mas\"", "\"mas\"", nh);
-            if (faulty) {
-                // Faulty walk injects a stale merge record right after head moved while expected is old head!
+            if (faulty_mergestalehead) {
                 const int old_h = nh == 1 ? 2 : 1;
                 pr_state = "merged";
                 ++audit_step_count;
@@ -443,33 +547,76 @@ int main(int argc, char** argv) {
                 emit("bench_finish", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, matched);
             }
         } else if (act == 10) {
-            const int pid = 1 + static_cast<int>(rnd.below(2));
-            if (play_state[pid - 1] == "none") {
+            read_plays_from_runner();
+            std::vector<int> avail_pids;
+            for (int i = 0; i < 3; ++i) {
+                if (play_state[i] == "none") avail_pids.push_back(i + 1);
+            }
+            if (!avail_pids.empty()) {
+                const int pid = avail_pids[rnd.below(static_cast<unsigned>(avail_pids.size()))];
                 const bool ck = rnd.below(2) == 1;
-                FleetHostRecord hr{"vision", "10.0.0.10", "emma", 22, {"linux"}, AccessDomain::robot, ""};
-                PlaySpec ps{"play-" + std::to_string(pid), glenn, walk_dir + "/playrepo", "site.yml", {hr}, {}, {},
-                            ck, true, walk_dir + "/scratch", 30};
-                PlayRunResult pres;
-                if (plays.run(ps, pres).ok() && pres.state == "completed") {
-                    play_state[pid - 1] = "running";
-                    play_owner[pid - 1] = "glenn";
-                    play_persisted[pid - 1] = true;
+                const CallerIdentity& starter =
+                    (pid == 1) ? patrick : (pid == 2 ? glenn : (rnd.below(2) == 1 ? glenn : patrick));
+                const FleetHostRecord hr{"vision", "10.0.0.10", "emma", 22, {"linux"}, AccessDomain::robot, ""};
+                const PlaySpec ps{"play-" + std::to_string(pid), starter, walk_dir + "/playrepo", "site.yml", {hr}, {},
+                                  {}, ck, true, walk_dir + "/scratch", 30};
+                if (pid == 3) {
+                    // Simulate process crash after pre-spawn "running" persist, then reload and verify "interrupted".
+                    play_store.fail_next_terminal_upsert = true;
+                    PlayRunResult pres;
+                    if (plays->run(ps, pres).ok()) return 1;
+                    plays = std::make_unique<PlaysRunner>(jobs, git, clock, audit, pcfg, &play_store);
+                    if (!plays->load().ok()) return 1;
+                    read_plays_from_runner();
+                    if (play_state[pid - 1] != "interrupted") return 1;
                     ++audit_step_count;
-                    emit("play_start", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
-                    play_state[pid - 1] = ck ? "check" : "applied";
-                    ++audit_step_count;
-                    emit("play_finish", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
+                    emit("play_crash_restart");
+                } else {
+                    PlayRunResult pres;
+                    if (plays->run(ps, pres).ok() && pres.state == "completed") {
+                        read_plays_from_runner();
+                        if (play_state[pid - 1] != (ck ? "check" : "applied")) return 1;
+                        ++audit_step_count;
+                        const std::string c_lit = (play_owner[pid - 1] == "glenn") ? "\"glenn\"" : "\"patrick\"";
+                        emit("play_finish", c_lit, "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
+                    } else {
+                        return 1;
+                    }
                 }
             }
         } else if (act == 11) {
-            const int pid = 1 + static_cast<int>(rnd.below(2));
-            if (play_state[pid - 1] == "check" || play_state[pid - 1] == "applied") {
+            read_plays_from_runner();
+            std::vector<int> cancellable;
+            for (int i = 0; i < 3; ++i) {
+                if (play_state[i] == "check" || play_state[i] == "applied") cancellable.push_back(i + 1);
+            }
+            if (!cancellable.empty()) {
+                const int pid = cancellable[rnd.below(static_cast<unsigned>(cancellable.size()))];
+                const std::string run_id = "play-" + std::to_string(pid);
+                const std::string pre_state = play_state[pid - 1];
+                // Refuse non-owner non-admin cancel and verify real PlaysRunner::inspect() state is unchanged.
+                PlayRunResult refused_res;
+                if (play_owner[pid - 1] == "patrick") {
+                    if (plays->cancel(glenn, run_id, refused_res).ok()) return 1;
+                } else {
+                    if (plays->cancel(patrick, run_id, refused_res).ok()) return 1;
+                    if (plays->cancel(glenn_other, run_id, refused_res).ok()) return 1;
+                }
+                read_plays_from_runner();
+                if (play_state[pid - 1] != pre_state) return 1;
+
+                // Cancel via explicit admin (when play is owned by patrick) or owner (when owned by glenn).
+                const bool use_admin = (play_owner[pid - 1] == "patrick");
+                const CallerIdentity& canceller = use_admin ? glenn_admin : glenn;
                 PlayRunResult pres;
-                if (plays.cancel(glenn, "play-" + std::to_string(pid), pres).ok()) {
-                    play_state[pid - 1] = "cancelled";
+                if (plays->cancel(canceller, run_id, pres).ok()) {
+                    read_plays_from_runner();
+                    if (play_state[pid - 1] != "cancelled") return 1;
                     ++audit_step_count;
                     emit("play_cancel_by", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, false,
-                         true, false, false);
+                         true, false, use_admin);
+                } else {
+                    return 1;
                 }
             }
         }

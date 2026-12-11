@@ -18,7 +18,8 @@ Step(r) ==
       [] r.op = "bench_finish"  -> BenchFinish(r.pathsOk)
       [] r.op = "play_start"     -> PlayStart(r.pid, r.c, r.pq)
       [] r.op = "play_finish"    -> PlayFinish(r.pid, r.ck)
-      [] r.op = "play_cancel_by" -> PlayCancelBy(r.pid, r.c, r.adm)
+      [] r.op = "play_cancel_by"     -> PlayCancelBy(r.pid, r.c, r.adm)
+      [] r.op = "play_crash_restart" -> PlayCrashRestart
       [] OTHER                  -> FALSE
 
 TraceInit == Init /\ cursor = 1 /\ lastAudit = 0

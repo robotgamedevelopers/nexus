@@ -150,6 +150,79 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
 
 // Strictly ASCII identifier `^[A-Za-z_][A-Za-z0-9_]*$` — rejects Unicode line breaks (U+0085, U+2028, U+2029),
 // YAML mapping separators (`:`), whitespace, quotes, and non-ASCII bytes.
+// Validates RFC 3629 UTF-8 and refuses C1 controls (U+0080..U+009F) and U+FFFE/U+FFFF noncharacters.
+bool validate_extra_var_value(std::string_view val, std::string& out_why) {
+    for (std::size_t i = 0; i < val.size();) {
+        const unsigned char b0 = static_cast<unsigned char>(val[i]);
+        std::uint32_t cp = 0;
+        std::size_t len = 0;
+        if (b0 <= 0x7Fu) {
+            cp = b0;
+            len = 1;
+        } else if ((b0 & 0xE0u) == 0xC0u) {
+            if (b0 < 0xC2u || i + 1 >= val.size()) {
+                out_why = "malformed UTF-8";
+                return false;
+            }
+            const unsigned char b1 = static_cast<unsigned char>(val[i + 1]);
+            if ((b1 & 0xC0u) != 0x80u) {
+                out_why = "malformed UTF-8";
+                return false;
+            }
+            cp = (static_cast<std::uint32_t>(b0 & 0x1Fu) << 6u) | static_cast<std::uint32_t>(b1 & 0x3Fu);
+            len = 2;
+        } else if ((b0 & 0xF0u) == 0xE0u) {
+            if (i + 2 >= val.size()) {
+                out_why = "malformed UTF-8";
+                return false;
+            }
+            const unsigned char b1 = static_cast<unsigned char>(val[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(val[i + 2]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u ||
+                (b0 == 0xE0u && b1 < 0xA0u) || (b0 == 0xEDu && b1 >= 0xA0u)) {
+                out_why = "malformed UTF-8";
+                return false;
+            }
+            cp = (static_cast<std::uint32_t>(b0 & 0x0Fu) << 12u) |
+                 (static_cast<std::uint32_t>(b1 & 0x3Fu) << 6u) |
+                 static_cast<std::uint32_t>(b2 & 0x3Fu);
+            len = 3;
+        } else if ((b0 & 0xF8u) == 0xF0u) {
+            if (b0 > 0xF4u || i + 3 >= val.size()) {
+                out_why = "malformed UTF-8";
+                return false;
+            }
+            const unsigned char b1 = static_cast<unsigned char>(val[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(val[i + 2]);
+            const unsigned char b3 = static_cast<unsigned char>(val[i + 3]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u ||
+                (b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 > 0x8Fu)) {
+                out_why = "malformed UTF-8";
+                return false;
+            }
+            cp = (static_cast<std::uint32_t>(b0 & 0x07u) << 18u) |
+                 (static_cast<std::uint32_t>(b1 & 0x3Fu) << 12u) |
+                 (static_cast<std::uint32_t>(b2 & 0x3Fu) << 6u) |
+                 static_cast<std::uint32_t>(b3 & 0x3Fu);
+            len = 4;
+        } else {
+            out_why = "malformed UTF-8";
+            return false;
+        }
+
+        if (cp >= 0x80u && cp <= 0x9Fu) {
+            out_why = "C1 control character (U+0080..U+009F) forbidden";
+            return false;
+        }
+        if (cp == 0xFFFEu || cp == 0xFFFFu) {
+            out_why = "noncharacter U+FFFE/U+FFFF forbidden";
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
 bool is_valid_extra_var_key(std::string_view key) {
     if (key.empty()) return false;
     const unsigned char c0 = static_cast<unsigned char>(key[0]);
@@ -346,6 +419,13 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
                           "refused", "raw secret forbidden");
             return Status{Code::invalid, 0, "plays: raw secret values forbidden in extra_vars"};
+        }
+        std::string val_why;
+        if (!validate_extra_var_value(kv.second, val_why)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
+                          "refused", val_why);
+            return Status{Code::invalid, 0,
+                          "plays: extra_vars value for '" + kv.first + "' rejected: " + val_why};
         }
     }
 

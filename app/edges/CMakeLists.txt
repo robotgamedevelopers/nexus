@@ -167,4 +167,6 @@ if(NEXUS_APP_EDGES_MODELS)
     endforeach()
     edges_tlc(app_tlc_edges_trace_faulty AppEdgesTrace AppEdgesTrace.cfg deadlock
               WALK app_edges_walk DATA AppEdgesTraceData SEED 1 STEPS 1 FAULTY mergestalehead)
+    edges_tlc(app_tlc_edges_trace_faulty_unauthorizedcancel AppEdgesTrace AppEdgesTrace.cfg deadlock
+              WALK app_edges_walk DATA AppEdgesTraceData SEED 1 STEPS 1 FAULTY unauthorizedcancel)
 endif()
