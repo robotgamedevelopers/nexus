@@ -1196,7 +1196,8 @@ void every_command_answered_out_of_credits_and_signed_out() {
         }
     };
     const std::vector<std::string> commands{"/info", "/usage", "/update", "/update all", "/agents", "/model", "/model m1", "/model m1 high", "/effort",
-        "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name clear", "/name", "/compact", "/clear"};
+        "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name clear", "/name", "/compact", "/clear", "/restart",
+        "/restart now"};
     enum class State { OutOfCredits, SignedOut, MidTurn };
     for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
         const char* named = state == State::OutOfCredits ? "out of credits" : state == State::SignedOut ? "signed out" : "mid-turn";
