@@ -135,7 +135,7 @@ void write_pat_roster(const std::string& state) {
     }
     {
         std::ofstream out(state + "/nexus-config/ais.json", std::ios::binary);
-        out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\"}]}";
+        out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\",\"admin\":true}]}";
     }
 }
 

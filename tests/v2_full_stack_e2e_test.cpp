@@ -47,6 +47,14 @@ namespace cr = nexus::core::rescue;
 namespace cl = nexus::core::link;
 namespace ae = nexus::app::engine;
 
+class Day1BridgeCaps final : public nexus::app::jobs::CapabilityChecker {
+public:
+    bool granted(const std::string& principal, const std::string& capability) const override {
+        return principal == "pat-ai-1" && capability == "nova.cli.bridge";
+    }
+};
+
+
 struct SpawnedEnginePeer {
     cp::Process proc;
     cp::Handle core_conn;
@@ -177,7 +185,7 @@ void write_pat_roster(const std::string& state_dir) {
     }
     {
         std::ofstream out(state_dir + "/nexus-config/ais.json", std::ios::binary);
-        out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\"},{\"name\":\"pat-ai-2\",\"accounts\":[\"pat-work\"]}]}";
+        out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\",\"admin\":false},{\"name\":\"pat-ai-2\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
     }
 }
 
@@ -230,8 +238,8 @@ void run_whole_stack_3tier_e2e(
     // Spawn supervised `nexus-engine` (loading `application.dylib` / `application.so`) over L6 IPC,
     // lending a real descriptor across L6 SCM_RIGHTS!
     write_pat_roster(base_dir + "/engine-state");
-    // api_write below names actor rowan; the grant is the actor the script checks, not a built-in seat.
-    seed_engine_grant(base_dir + "/engine-state", "rowan", "registry.machine.add");
+    // api_write names the transport owner. The grant is that principal, not a payload seat.
+    seed_engine_grant(base_dir + "/engine-state", "pat", "registry.machine.add");
     SpawnedEnginePeer eng1 = spawn_supervised_engine(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
 
@@ -273,14 +281,14 @@ void run_whole_stack_3tier_e2e(
         eng1, 4,
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
-        "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");
+        "\"actor\":\"pat\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");
     E2E_CHECK(s5_fleet_1.find("\"ok\":true") != std::string::npos);
 
     const std::string s5_fleet_2 = l6_rpc(
         eng1, 5,
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"mini-m5\","
-        "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
+        "\"actor\":\"pat\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
     E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
 
     E2E_CHECK(l6_rpc(
@@ -318,17 +326,17 @@ void run_whole_stack_3tier_e2e(
         "{\"op\":\"bus.send\",\"to\":\"pat-ai-2\",\"subject\":\"v2-cutover\",\"body\":\"all 31 layers live\"}");
     E2E_CHECK(bus_rcpt.find("\"ok\":true") != std::string::npos);
 
-    // Day-1 host CLI bridge check: nova-sprint & nova-cairn bridged cleanly without live DB migration!
+    // Day-1 host CLI bridge: a spawned engine has no checker and fails closed.
     const std::string day1_sprint = l6_rpc(
         eng1, 13,
         "{\"op\":\"nova.cli.bridge\",\"tool\":\"nova-sprint\",\"args\":[\"status\",\"--json\"]}");
-    E2E_CHECK(day1_sprint.find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(day1_sprint.find("nova-sprint-day1-bridge:status --json") != std::string::npos);
+    E2E_CHECK(day1_sprint.find("\"ok\":false") != std::string::npos);
+    E2E_CHECK(day1_sprint.find("capability") != std::string::npos);
     const std::string day1_cairn = l6_rpc(
         eng1, 14,
         "{\"op\":\"nova.cli.bridge\",\"tool\":\"nova-cairn\",\"args\":[\"index\"]}");
-    E2E_CHECK(day1_cairn.find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(day1_cairn.find("nova-cairn-day1-bridge:index") != std::string::npos);
+    E2E_CHECK(day1_cairn.find("\"ok\":false") != std::string::npos);
+    E2E_CHECK(day1_cairn.find("capability") != std::string::npos);
     std::printf("[PASS] Phase 2: A7 MCP -> A13 Starlark -> S2/S4/S5/S7/S8 -> A2 Store + A9 Bus committed\n");
 
     // -------------------------------------------------------------------------
@@ -513,8 +521,8 @@ void run_whole_stack_3tier_e2e(
     // -------------------------------------------------------------------------
     const std::string ssp_state = base_dir + "/ssp-server-state";
     write_pat_roster(ssp_state);
-    // SSP client api_write uses the roster admin (pat-ai-1) as the actor.
-    seed_engine_grant(ssp_state, "pat-ai-1", "registry.machine.add");
+    // The SSP server transport is the human owner. The client payload actor is that owner.
+    seed_engine_grant(ssp_state, "pat", "registry.machine.add");
     const std::string ready_file = base_dir + "/ssp.ready";
     cp::Process ssp_srv;
     {
@@ -593,22 +601,32 @@ void run_whole_stack_3tier_e2e(
         bridge_cfg.nova_bin_dir = nova_bin;
         ae::UnifiedServerEngine bridge_eng(bridge_cfg);
         E2E_CHECK(bridge_eng.open(false).ok());
+        const std::string unset = bridge_eng.handle_rpc(
+            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
+        E2E_CHECK(unset.find(R"("ok":false)") != std::string::npos);
+        E2E_CHECK(unset.find("capability") != std::string::npos);
+        bridge_eng.close();
 
-        const std::string sprint_out = bridge_eng.handle_rpc(
+        Day1BridgeCaps caps;
+        bridge_cfg.bridge_caps = &caps;
+        ae::UnifiedServerEngine granted_eng(bridge_cfg);
+        E2E_CHECK(granted_eng.open(false).ok());
+
+        const std::string sprint_out = granted_eng.handle_rpc(
             "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
         E2E_CHECK(sprint_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(sprint_out.find("nova-sprint") != std::string::npos);
         E2E_CHECK(sprint_out.find("status") != std::string::npos);
 
-        const std::string cairn_out = bridge_eng.handle_rpc(
+        const std::string cairn_out = granted_eng.handle_rpc(
             "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
         E2E_CHECK(cairn_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(cairn_out.find("nova-cairn") != std::string::npos);
 
-        const std::string denied_out = bridge_eng.handle_rpc(
+        const std::string denied_out = granted_eng.handle_rpc(
             "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
         E2E_CHECK(denied_out.find(R"("ok":false)") != std::string::npos);
-        bridge_eng.close();
+        granted_eng.close();
     }
     // Phase 6b: Unified v1 -> v2 cutover supervision guard (#1120):
     //   1. Non-dry-run cutover REFUSES DryRunServiceController (unit files & launchd/systemd never diverge)
@@ -713,6 +731,7 @@ void run_whole_stack_3tier_e2e(
 
     fs::remove_all(base_dir);
 }
+
 
 }  // namespace
 
