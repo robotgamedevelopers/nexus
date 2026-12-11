@@ -17,9 +17,9 @@ possible in Starlark.
 | (a) Layer rework: nexus core, its nine layers (settled with Glenn, 2026-12-04; docs/design/nexus-2.md) | ❌ |
 | (a) Layer rework: the application layer, A1 to A13 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
 | (a) Layer rework: the scripting layer, S1 to S9 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
-| (b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3) | ❌ |
+| (b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3) | ✅ |
 | (b) security secrets/no-env-print: key shapes and environment dumps redacted from tool results before they are recorded (A3) | ❌ |
-| (b) security secrets/scanner: a secret scan on every bus message (A9) | ❌ |
+| (b) security secrets/scanner: a secret scan on every bus message (A9) | ✅ |
 | (b) security practice/push-guard: the push guard for AI sessions in nexus, on every driver (A5) | ✅ |
 | (b) security practice/nexus-lock: the desktop client lock (Touch ID, Windows Hello, idle relock) kept in the 2.0 window (A11) | ❌ |
 | (b) security github/nexus-own-login: AI GitHub work through the broker's central login config, never Glenn's login (A7) | ❌ |
@@ -49,7 +49,7 @@ possible in Starlark.
 | (c) Built-in nexus_bsky tool (pure C++, zero Python, TLS X25519MLKEM768): each AI has its own Bluesky account and works it from inside nexus, with the server holding the credential (A3, A7, S2) | ❌ |
 | (c) Built-in nexus_mail tool (pure C++ IMAP/SMTP, zero Python, TLS X25519MLKEM768): each AI has its own mailbox on Mox and works it from inside nexus, with the server holding the credential (A3, A7, S2) | ❌ |
 | (c) Built-in nexus_discord tool (pure C++, zero Python, TLS X25519MLKEM768): each AI has its own Discord bot token held strictly per AI and runs guilds, channels, read, send, reply and react from inside nexus (A3, A7, S2) | ❌ |
-| (c) The server refuses secrets.exec for every non-admin AI; per-AI credentials only ever reach a process the server spawns itself | ❌ |
+| (c) The server refuses secrets.exec for every non-admin AI; per-AI credentials only ever reach a process the server spawns itself | ✅ |
 | (c) Machines serving both orgs (hetzner1, hetzner2): the wall on a shared machine is a glenn-side user and a patrick-side user, nexus running each job as the owner's user (A4, A12; the fleet side is owned by the Email setup session, sovereign git/) | ❌ |
 | (c) Git caches by domain: nexus workers clone through one shared cache in the home lab, one per fleet machine outside it, and S3 bundles (--bundle-uri) on AWS spot, each under its domain's cache user (A12; the caches are fleet work, sovereign git) | ❌ |
 | Decision, needs Glenn: settle the application and scripting layer lists in docs/design/nexus-2-layers.md (A1 to A13, S1 to S9, proposed) | ❌ |
@@ -147,7 +147,7 @@ possible in Starlark.
 | (e) Per-session bus hooks for an AI's harness sessions outside nexus (Claude Code and the like), so two outside sessions of one AI can both listen; not part of the sessions spec | ❌ |
 | (e) Organizations: people, installations and what they share (not started; TBD). Governing rule, the owner's words: "A name and an id for everything that is globally unique, so we can work with others." Every shared thing (human, organization, installation, AI, session, resource) has a readable name and a globally unique id, shown as <name>-<guid>; references across installations use the id. Identities: each human has a GUID minted once at first setup that travels with them across installations ("I guess we also need a human guid don't we?"); each organization has a GUID; organizations list owners and members by human GUID, never by name. The owner: "So really, the spec is that there are "Organizations""; "And humans (and their AIs) have access to organizations or don't."; "and each resource is allowed to be accessed by one or more organizations."; "and people have an assignment, agreed between both humans, which organizations they have access to."; "and an organization has owners."; "All access is on a per-person, and per-organization (git repo) basis."; "eventually, there could be employees, they could have access to the orgs, but not be owners." A person has their own nexus installation (its server GUID). An organization is the unit of sharing and has two roles for humans: owners (one or more; they agree its membership, which resources it may use, and its spending) and members (access only, not owners; for example future employees); each human's AIs follow that human's role. Resources (git repositories, machines, rented accounts for CI and burst capacity: cloud spot instances, rented servers, any rented runner) each list the one or more organizations allowed to use them; who owns and pays for a resource is a separate field from who may use it. A person is a member of an organization or not, by an assignment the humans involved agree on (the organization's owners and the person), never taken unilaterally; an AI's access follows its human's, per organization, with no partial or AI-only membership. Access = a member of an organization the resource allows, by agreement, never by default. A person's own machines and accounts belong to them. On a fleet its owner's work has priority and a guest's work yields (reservation slots, CI queues, process priority), the same in reverse on the other's fleet. Installations coordinate through the organizations they share | ❌ |
 | (a) v1 -> v2 cutover: fix cutover review findings C1-C5, H1-H4, N1 before enabling -DNEXUS_ENABLE_CUTOVER=ON (on v2, default off) | ❌ |
-| complete | 0% |
+| complete | 3% |
 
 [Source data](roadmap.sexp)
 
@@ -168,14 +168,14 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ✅ |
 | core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ✅ |
 | Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ✅ |
-| Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
-| Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ❌ |
+| Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ✅ |
+| Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ✅ |
 | Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (functional test plus a fleet check on the Studio) | ❌ |
-| Core layer 5: held processes: children that outlive an application swap (the AI sessions, ptys), lent to the application server | ❌ |
+| Core layer 5: held processes: children that outlive an application swap (the AI sessions, ptys), lent to the application server | ✅ |
 | Core layer 6: the versioned core/application interface over schema: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ✅ |
-| Core layer 7: application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ❌ |
+| Core layer 7: application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ✅ |
 | Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ✅ |
-| Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal, the vendor's AI CLI in a terminal with its own login in its own config directory (core holds no credential), and four recovery verbs: status, logs, rollback, last-good (proposed) | ❌ |
+| Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal, the vendor's AI CLI in a terminal with its own login in its own config directory (core holds no credential), and four recovery verbs: status, logs, rollback, last-good (proposed) | ✅ |
 | Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
 | Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
 | Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ✅ |
@@ -209,7 +209,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ✅ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 30% |
+| complete | 41% |
 
 [Source data](roadmap.sexp)
 
