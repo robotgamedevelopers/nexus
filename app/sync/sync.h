@@ -219,6 +219,10 @@ struct ServerOptions {
     // (ChannelTransport::drop_link), forgets what it held for it, and tick returns Closed with the
     // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
+    // Max snapshot capture retries under concurrent store churn (fable-whole.md M24 / state.md M6).
+    int max_snapshot_attempts = 4;
+    // Optional deterministic test hook called before poll_watches on each snapshot capture attempt.
+    std::function<void(int)> on_snapshot_attempt_for_tests;
     SyncObserver* observer = nullptr;
 };
 
