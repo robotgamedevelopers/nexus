@@ -231,6 +231,19 @@ void forge_writes_fail_closed() {
     CHECK_REFUSED(s, Code::invalid);
     CHECK(contains(s.what, "; audit not written: "));
     CHECK(http.seen.size() == seen_now);
+    // A create_pr the domain check refuses leaves no intent behind: the check comes before the intent.
+    sink.fail_when = [](const AuditRecord&) { return false; };
+    const std::size_t intents_before = [&] {
+        std::size_t n = 0;
+        for (const AuditRecord& r : sink.all()) n += r.outcome == "intent" ? 1 : 0;
+        return n;
+    }();
+    s = forge.create_pr(patrick, cpr, pr);
+    CHECK_REFUSED(s, Code::invalid);
+    std::size_t intents_after = 0;
+    for (const AuditRecord& r : sink.all()) intents_after += r.outcome == "intent" ? 1 : 0;
+    CHECK(intents_after == intents_before);
+    CHECK(http.seen.size() == seen_now);
 }
 
 #if !defined(_WIN32)
