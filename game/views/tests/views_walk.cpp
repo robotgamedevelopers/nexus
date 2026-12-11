@@ -1,5 +1,6 @@
 #include "views_host.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -67,14 +68,16 @@ std::string format_record(const TraceState& st) {
     return os.str();
 }
 
-std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool include_extra_k2) {
+std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool include_mail_k2) {
     std::vector<std::string> rels = {
         "game/views/ui_dsl.star",
         "game/views/theme.star",
         "game/views/workspace.star",
         "game/views/fleet_app.star",
-        "game/views/mail_app.star",
     };
+    if (include_mail_k2) {
+        rels.push_back("game/views/mail_app.star");
+    }
     std::vector<ModuleSource> out;
     for (const auto& rel : rels) {
         std::ifstream in(fs::path(root) / rel, std::ios::in | std::ios::binary);
@@ -86,22 +89,96 @@ std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool in
         ss << in.rdbuf();
         out.push_back(ModuleSource{rel, ss.str()});
     }
-    if (include_extra_k2) {
-        out.push_back(ModuleSource{
-            "game/views/extra_k2.star",
-            "load(\"game/views/ui_dsl.star\", \"ui\")\n"
-            "def build_k2():\n"
-            "    return ui.surface(\"k2.view\", \"K2\", root=ui.column([ui.text(\"k2\", key=\"k2\")], key=\"k2.root\"))\n"
-            "def test_k2():\n"
-            "    assert_true(ui.validate_surface(build_k2())[\"ok\"], \"k2 ok\")\n",
-        });
-    }
     return out;
 }
 
 uint32_t next_rng(uint32_t& state) {
     state = state * 1664525u + 1013904223u;
     return state;
+}
+
+bool contains_key(const std::vector<std::string>& keys, const std::string& target) {
+    return std::find(keys.begin(), keys.end(), target) != keys.end();
+}
+
+void observe_host_state(
+    const ViewsHost& host,
+    TraceState& st,
+    uint64_t& last_observed_gen,
+    bool update_last_good) {
+    auto snap = host.snapshot();
+    if (!snap || !snap->bundle) {
+        std::cerr << "observe_host_state: missing live snapshot/bundle\n";
+        std::exit(1);
+    }
+    const uint64_t real_gen = host.live_generation();
+    const int prev_mapped_gen = st.live_gen;
+    if (snap->generation != last_observed_gen) {
+        st.live_gen = (st.live_gen == 1) ? 2 : 1;
+        last_observed_gen = snap->generation;
+    }
+    if (update_last_good) {
+        st.last_good_gen = st.live_gen;
+    }
+    st.live_tested = (snap->bundle->test_count() > 0);
+
+    st.live_keys.clear();
+    if (contains_key(snap->known_keys, "fleet.table")) {
+        st.live_keys.insert("k1");
+    }
+    if (contains_key(snap->known_keys, "mail.table")) {
+        st.live_keys.insert("k2");
+    }
+
+    st.ephemeral_keys.clear();
+    for (const auto& ek : host.ephemeral_keys()) {
+        if (ek == "fleet.table") {
+            st.ephemeral_keys.insert("k1");
+        } else if (ek == "mail.table") {
+            st.ephemeral_keys.insert("k2");
+        } else {
+            st.ephemeral_keys.insert(ek);
+        }
+    }
+
+    bool locked_ok = true;
+    std::string layer_mode = "dark";
+    if (const auto* lo = snap->ui_layer.as_object()) {
+        for (const char* lk : {
+                 "rescue_chord",
+                 "client_lock",
+                 "lock_idle_minutes",
+                 "overlay_hotkey",
+                 "agent_caps",
+                 "admin_grants",
+                 "security_policy",
+             }) {
+            if (lo->count(lk) > 0) {
+                locked_ok = false;
+            }
+        }
+        auto it = lo->find("theme_mode");
+        if (it != lo->end()) {
+            layer_mode = it->second.as_string_or("dark");
+        }
+    }
+    st.locked_intact = locked_ok;
+
+    std::string resolved_mode = "dark";
+    if (const auto* to = snap->resolved_theme.as_object()) {
+        auto it = to->find("theme_mode");
+        if (it != to->end()) {
+            resolved_mode = it->second.as_string_or("dark");
+        }
+    }
+    st.palette = resolved_mode;
+
+    st.reader_bundle_gen = st.live_gen;
+    if (snap->generation != real_gen || resolved_mode != layer_mode) {
+        st.reader_theme_gen = (prev_mapped_gen == st.live_gen) ? ((st.live_gen == 1) ? 2 : 1) : prev_mapped_gen;
+    } else {
+        st.reader_theme_gen = st.live_gen;
+    }
 }
 
 } // namespace
@@ -142,20 +219,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Track logical 2-generation domain (1/2) mapped directly from ViewsHost behavior.
     TraceState st;
     st.op = "init";
+    uint64_t last_observed_gen = init_rep.generation;
     st.live_gen = 1;
-    st.last_good_gen = 1;
-    st.live_tested = true;
-    st.live_keys = {"k1", "k2"};
-    st.ephemeral_keys = {};
-    st.locked_intact = true;
-    st.palette = "dark";
-    st.reader_bundle_gen = 1;
-    st.reader_theme_gen = 1;
-    st.next_gen = 1;
-    st.next_keys = {"k1", "k2"};
+    observe_host_state(host, st, last_observed_gen, true);
+    st.next_gen = st.live_gen;
+    st.next_keys = st.live_keys;
 
     std::vector<std::string> recs;
     recs.push_back(format_record(st));
@@ -205,14 +275,14 @@ int main(int argc, char** argv) {
         }
 
         if (pick == 0) {
-            std::string key = (next_rng(rng) % 2u == 0u || st.live_keys.count("k2") == 0) ? "k1" : "k2";
+            std::string key = (st.live_keys.count("k2") > 0 && st.ephemeral_keys.count("k2") == 0) ? "k2" : ((next_rng(rng) % 2u == 0u || st.live_keys.count("k2") == 0) ? "k1" : "k2");
             std::string real_k = (key == "k1") ? "fleet.table" : "mail.table";
             EphemeralWidgetState es;
             es.scroll_offset = static_cast<double>(step * 10);
             host.set_ephemeral(real_k, es);
             st.op = "add_ephemeral";
             st.key_arg = key;
-            st.ephemeral_keys.insert(key);
+            observe_host_state(host, st, last_observed_gen, false);
         } else if (pick == 1) {
             has_k2_in_bundle = !has_k2_in_bundle;
             const auto& chosen = has_k2_in_bundle ? base_with_k2 : base_no_k2;
@@ -222,28 +292,19 @@ int main(int argc, char** argv) {
                 return 1;
             }
             st.op = "clean_swap";
-            st.next_gen = (st.live_gen == 1) ? 2 : 1;
-            st.next_keys = has_k2_in_bundle ? std::set<std::string>{"k1", "k2"} : std::set<std::string>{"k1"};
-            st.live_gen = st.next_gen;
-            st.last_good_gen = st.next_gen;
-            st.live_tested = true;
-            st.live_keys = st.next_keys;
-            // Prune ephemeral against surviving keys (mirrors ViewsHost).
-            if (st.live_keys.count("k2") == 0) {
-                st.ephemeral_keys.erase("k2");
-            }
-            st.reader_bundle_gen = st.live_gen;
-            st.reader_theme_gen = st.live_gen;
+            observe_host_state(host, st, last_observed_gen, true);
+            st.next_gen = st.live_gen;
+            st.next_keys = st.live_keys;
         } else if (pick == 2) {
             auto broken = has_k2_in_bundle ? base_with_k2 : base_no_k2;
             broken[0].source += "\ndef broken_syntax(\n";
-            uint64_t prev_gen = host.live_generation();
             CompileReport br = host.load_from_sources(broken);
-            if (br.ok || host.live_generation() != prev_gen) {
+            if (br.ok) {
                 std::cerr << "broken reload failed to reject cleanly\n";
                 return 1;
             }
             st.op = "reject_broken";
+            observe_host_state(host, st, last_observed_gen, false);
         } else if (pick == 3) {
             LayerOpOutcome lk = host.apply_ui_layer_op("set", "rescue_chord", detail::JsonValue("Alt+X"), "emma", "walk");
             if (lk.ok) {
@@ -251,6 +312,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             st.op = "refuse_locked";
+            observe_host_state(host, st, last_observed_gen, false);
         } else {
             std::string next_pal = (st.palette == "dark") ? "high_contrast" : "dark";
             LayerOpOutcome okp =
@@ -261,12 +323,8 @@ int main(int argc, char** argv) {
             }
             st.op = "valid_palette";
             st.pal_arg = next_pal;
-            st.palette = next_pal;
-            st.next_gen = (st.live_gen == 1) ? 2 : 1;
-            st.live_gen = st.next_gen;
-            st.last_good_gen = st.next_gen;
-            st.reader_bundle_gen = st.next_gen;
-            st.reader_theme_gen = st.next_gen;
+            observe_host_state(host, st, last_observed_gen, true);
+            st.next_gen = st.live_gen;
         }
         recs.push_back(format_record(st));
     }
