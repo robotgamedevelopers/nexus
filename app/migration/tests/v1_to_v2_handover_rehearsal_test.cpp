@@ -3,6 +3,7 @@
 // (macOS Client ~/.nexus/client + macOS/Linux Server ~/.nexus/server).
 
 #include "../handover.h"
+#include "../../store/store.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
 
