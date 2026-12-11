@@ -569,6 +569,7 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
                             ++p;
                         }
                         if (!closed) return tail.size() - (line_start + q);
+                        if (p + 1 == line.size()) return 0u;
                     }
                 }
             }
