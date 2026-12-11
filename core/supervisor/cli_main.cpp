@@ -9,6 +9,7 @@
 
 #include "boot/boot.h"
 #include "held/held.h"
+#include "interface/app_abi.h"
 #include "rescue/rescue.h"
 #include "rescue/terminal.h"
 #include "supervisor/daemon.h"
@@ -17,16 +18,6 @@
 
 namespace {
 using namespace nexus::core;
-
-struct NexusAppRunOptsRaw {
-    std::uint32_t struct_size = sizeof(NexusAppRunOptsRaw);
-    std::uint32_t abi_version = 1u;
-    std::intptr_t connection_handle = 0;
-    std::uint32_t flags = 0;
-    std::uint32_t expected_held = 0;
-    std::uint64_t heartbeat_timeout_ms = 0;
-    char error_buf[512]{};
-};
 
 void set_env_var(const char* k, const std::string& v) {
 #if defined(_WIN32)
@@ -66,7 +57,9 @@ int run_app_host(int argc, char** argv) {
     set_env_var("NEXUS_APP_ROOT", root);
     set_env_var("NEXUS_APP_DIR", app_dir);
     set_env_var("NEXUS_APP_BUILD_ID", build_id);
-    NexusAppRunOptsRaw opts{};
+    NexusAppRunOptions opts{};
+    opts.struct_size = static_cast<std::uint32_t>(sizeof(opts));
+    opts.abi_version = 1u;
     opts.connection_handle = static_cast<std::intptr_t>(platform::standard_handle(0));
     for (int i = 5; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect-handover") == 0) {
@@ -75,8 +68,7 @@ int run_app_host(int argc, char** argv) {
     }
     std::fprintf(stdout, "IFACE\n");
     std::fflush(stdout);
-    using AbiFn = int (*)(NexusAppRunOptsRaw*);
-    AbiFn fn = nullptr;
+    NexusAppRunFn fn = nullptr;
     static_assert(sizeof fn == sizeof sym, "fn ptr");
     std::memcpy(&fn, &sym, sizeof fn);
     const int rc = fn(&opts);

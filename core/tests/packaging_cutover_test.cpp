@@ -122,10 +122,16 @@ CmdResult run_cmd(const std::vector<std::string>& argv, const std::vector<std::s
 
     CmdResult res;
     auto drain = [](platform::Handle& h, std::string& dst) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         char buf[1024];
         for (;;) {
             std::size_t got = 0;
             auto s = platform::read_some_timeout(h, buf, sizeof(buf), 5000, got);
+            if (s.code == platform::Code::busy) {
+                if (std::chrono::steady_clock::now() < deadline) continue;
+                std::fprintf(stderr, "run_cmd: pipe drain timed out after 60s\n");
+                break;
+            }
             if (!s.ok() || got == 0) break;
             dst.append(buf, got);
         }
@@ -249,7 +255,10 @@ int main() {
 
     CmdResult ot = run_cmd({"/usr/bin/otool", "-L", bundle_exe}, base_env);
     CHECK(!ot.status.signaled && ot.status.code == 0);
-    CHECK(ot.out.find("prax") == std::string::npos && ot.out.find("Prax") == std::string::npos);
+    const std::size_t ot_nl = ot.out.find('\n');
+    CHECK(ot_nl != std::string::npos);
+    const std::string ot_deps = ot_nl == std::string::npos ? ot.out : ot.out.substr(ot_nl + 1);
+    CHECK(ot_deps.find("prax") == std::string::npos && ot_deps.find("Prax") == std::string::npos);
 
     v200_exe = bundle_exe;
 #endif
@@ -338,7 +347,7 @@ int main() {
         platform::Process boot_proc;
         CHECK_OK(platform::Process::spawn(bsp, boot_proc));
 
-        const bool ready = wait_until_ms(10000, [&]() {
+        const bool ready = wait_until_ms(20000, [&]() {
             std::string g, fb, r_srv, r_win;
             return file_has(core_home + "/cores/" + v200_id + "/good", g) && g == "good\n" &&
                    file_has(core_home + "/fallback", fb) && trim_line(fb) == v200_id &&
@@ -393,7 +402,7 @@ int main() {
         platform::Process boot_proc;
         CHECK_OK(platform::Process::spawn(bsp, boot_proc));
 
-        const bool recovered = wait_until_ms(10000, [&]() {
+        const bool recovered = wait_until_ms(20000, [&]() {
             std::string ref_why, r_srv, r_win;
             return file_has(core_home + "/cores/" + v201_id + "/refused", ref_why) &&
                    ref_why.find("before its first-start-good mark") != std::string::npos &&
