@@ -1091,7 +1091,7 @@ if(NEXUS_PROGRAM_CLIENT)
     # default-output unit, which asks macOS for the microphone; Prax's WASAPI backend on Windows; and on Linux a
     # PulseAudio or ALSA stream of nexus's own (src/ui_audio_pcm.h), since Prax has no Linux backend and its default
     # there plays nothing.
-    target_sources(nexus PRIVATE src/ui_sounds.cpp src/ui_audio.cpp src/offscreen.cpp)
+    target_sources(nexus PRIVATE src/ui_sounds.cpp src/ui_audio.cpp src/offscreen.cpp src/studio_host/studio_host.cpp)
     # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
     # of the one program (launch_mode.h).
     target_sources(nexus PRIVATE src/ui_tool.cpp)
