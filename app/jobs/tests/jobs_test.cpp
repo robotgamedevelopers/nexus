@@ -1016,7 +1016,9 @@ void m11_reserve_and_ledger_store_failure_atomicity() {
 
     // 1. ReservePool rolls back in-memory mutations when store->save() fails.
     FaultyReserveStore rstore;
-    ReservePool pool(clk, audit, &rstore);
+    PolicyCaps caps;
+    caps.grants.insert({"emma", "reserve.set"});
+    ReservePool pool(clk, audit, &rstore, &caps);
     CHECK_OK(pool.load());
 
     ReserveRequest set_req;
