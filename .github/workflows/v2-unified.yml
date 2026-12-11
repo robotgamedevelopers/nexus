@@ -1,8 +1,9 @@
 # Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover):
 # verifies that a plain top-level `cmake -S . -B "$NEXUS_BUILD"` builds the unified Kernel, Engine,
-# and Game stack within all dependency allow-lists and passes the
-# whole-stack 3-tier E2E runtime (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
-# client E2E, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS fleet runners.
+# and Game stack within all dependency allow-lists and passes the mock-backed whole-stack 3-tier E2E
+# verification harness (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
+# `--verify-client` check, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS
+# fleet runners. Note: this 31-layer E2E is mock-backed, not yet a live real-CLI or interactive-window E2E.
 
 name: v2-unified
 
@@ -43,7 +44,7 @@ jobs:
         with:
           name: v2-unified-${{ matrix.target }}
           rust: "true"
-      - name: Configure, build, verify link allow-lists, and run 31-layer E2E stack
+      - name: Configure, build, verify link allow-lists, and run mock-backed 31-layer E2E stack
         shell: bash
         env:
           BUILD_CC: ${{ matrix.cc }}
@@ -86,7 +87,7 @@ jobs:
         with:
           name: v2-unified-macos-arm64
           rust: "true"
-      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run 31-layer E2E stack
+      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run mock-backed 31-layer E2E stack
         shell: bash
         run: |
           set -euo pipefail
