@@ -92,12 +92,13 @@ void testFixed() {
 }
 
 void testRe2() {
-    const char* bad[] = {"(?<=a)b", "(?<!a)b", "(?>a+)b", "(a)\\1", "a++b", "(?=a)"};
+    const char* bad[] = {"(?<=a)b", "(?<!a)b", "(?>a+)b", "(a)\\1", "a++b", "(?=a)",
+                         "{2}", "{1,2}", "{1001}", "a|{2}", "(?i)*", "(?i-)", "(?-)", "(?--i)"};
     for (const char* pattern : bad) {
         if (nexus::schemacheck::re2Refusal(pattern).empty()) fail(__FILE__, __LINE__, std::string("RE2 took ") + pattern);
     }
     const char* good[] = {R"json(^\d+-\d+$)json", R"json(^[A-Za-z0-9._-]{1,64}$)json", "(?i)abc", "^(?:a|b)$",
-                          R"json((?P<verb>[a-z]+))json", R"json(\p{Ll})json"};
+                          R"json((?P<verb>[a-z]+))json", R"json(\p{Ll})json", "{", "{foo}", "(?i-m:a)", "(?i-i)"};
     for (const char* pattern : good) {
         const std::string why = nexus::schemacheck::re2Refusal(pattern);
         if (!why.empty()) fail(__FILE__, __LINE__, std::string("RE2 refused ") + pattern + ": " + why);
@@ -250,6 +251,14 @@ int main() {
     testMeta();
     testSubset();
     testShape();
+    {
+        std::string deep(600, '[');
+        deep.append(600, ']');
+        nexus::schemacheck::Json parsed;
+        std::string err;
+        CHECK(!nexus::schemacheck::parseJson(deep, parsed, err));
+        CHECK(err.find("deep") != std::string::npos);
+    }
     testRun();
     testRealSchemas();
     if (failures != 0) {

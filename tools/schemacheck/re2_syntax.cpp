@@ -8,6 +8,7 @@ namespace {
 
 struct Node {
     bool counted = false;
+    bool flags_only = false;
     int rmin = 0;
     int rmax = -1;
     std::vector<Node> kids;
@@ -390,28 +391,35 @@ struct Parser {
                 ok = fail("error parsing regexp: invalid or unsupported Perl syntax: `(?>`");
             } else {
                 bool saw = false;
-                bool used_i = false, used_m = false, used_s = false, used_u = false;
+                bool neg = false;
+                bool saw_after_dash = false;
                 while (ok && i < s.size() && s[i] != ':' && s[i] != ')') {
                     const char f = s[i++];
-                    if (f == '-') continue;
-                    bool* slot = nullptr;
-                    if (f == 'i') slot = &used_i;
-                    else if (f == 'm') slot = &used_m;
-                    else if (f == 's') slot = &used_s;
-                    else if (f == 'U') slot = &used_u;
-                    else ok = fail("error parsing regexp: invalid or unsupported Perl syntax");
-                    if (ok && slot != nullptr) {
-                        if (*slot) ok = fail("error parsing regexp: invalid or unsupported Perl syntax");
-                        *slot = true;
+                    if (f == '-') {
+                        if (neg) {
+                            ok = fail("error parsing regexp: invalid or unsupported Perl syntax");
+                            break;
+                        }
+                        neg = true;
+                        saw_after_dash = false;
+                        continue;
+                    }
+                    if (f == 'i' || f == 'm' || f == 's' || f == 'U') {
                         saw = true;
+                        if (neg) saw_after_dash = true;
+                    } else {
+                        ok = fail("error parsing regexp: invalid or unsupported Perl syntax");
                     }
                 }
-                if (ok && !saw) ok = fail("error parsing regexp: invalid or unsupported Perl syntax");
+                if (ok && (!saw || (neg && !saw_after_dash))) {
+                    ok = fail("error parsing regexp: invalid or unsupported Perl syntax");
+                }
                 if (ok && i < s.size() && s[i] == ':') {
                     ++i;
                     ok = parseAlt(out);
                 } else if (ok) {
                     out = Node{};
+                    out.flags_only = true;
                 }
             }
         } else {
@@ -478,7 +486,17 @@ bool Parser::parseAtom(Node& out) {
     if (i >= s.size()) return fail("error parsing regexp: missing argument to repetition operator");
     const char c = s[i];
     if (c == '*' || c == '+' || c == '?') return fail("error parsing regexp: missing argument to repetition operator");
-    if (c == '^' || c == '$' || c == '.' || c == '{') {
+    if (c == '{') {
+        int min = 0;
+        int max = -1;
+        const Brace brace = parseBrace(min, max);
+        if (brace == Brace::Bad) return false;
+        if (brace == Brace::Yes) return fail("error parsing regexp: missing argument to repetition operator");
+        ++i;
+        out = Node{};
+        return true;
+    }
+    if (c == '^' || c == '$' || c == '.') {
         ++i;
         out = Node{};
         return true;
@@ -507,15 +525,22 @@ bool Parser::applyQuant(Node& atom) {
     bool counted = false;
     int min = 0;
     int max = -1;
+    auto checkRepeatable = [&]() -> bool {
+        if (atom.flags_only) return fail("error parsing regexp: missing argument to repetition operator");
+        return true;
+    };
     if (s[i] == '*') {
+        if (!checkRepeatable()) return false;
         min = 0;
         max = -1;
         ++i;
     } else if (s[i] == '+') {
+        if (!checkRepeatable()) return false;
         min = 1;
         max = -1;
         ++i;
     } else if (s[i] == '?') {
+        if (!checkRepeatable()) return false;
         min = 0;
         max = 1;
         ++i;
@@ -523,6 +548,7 @@ bool Parser::applyQuant(Node& atom) {
         const Brace brace = parseBrace(min, max);
         if (brace == Brace::No) return true;
         if (brace == Brace::Bad) return false;
+        if (!checkRepeatable()) return false;
         counted = true;
     } else {
         return true;

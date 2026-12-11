@@ -3,12 +3,13 @@
 
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace nexus::schemacheck {
 
 enum class JsonKind { Null, Bool, Number, String, Array, Object };
+
+struct JsonMember;
 
 struct Json {
     JsonKind kind = JsonKind::Null;
@@ -17,9 +18,21 @@ struct Json {
     std::string text;  // string contents, or the number literal
     std::string raw;
     std::vector<Json> array;
-    std::vector<std::pair<std::string, Json>> object;
+    std::vector<JsonMember> object;
+
+    Json();
+    ~Json();
+    Json(const Json&);
+    Json(Json&&) noexcept;
+    Json& operator=(const Json&);
+    Json& operator=(Json&&) noexcept;
 
     const Json* field(std::string_view key) const;
+};
+
+struct JsonMember {
+    std::string first;
+    Json second;
 };
 
 // Parses one JSON value. On failure returns false and sets error; nothing is fetched.

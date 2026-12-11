@@ -124,7 +124,7 @@ bool jsonTypeName(std::string_view name) {
            name == "string" || name == "integer";
 }
 
-enum class Meta { Absent, String, Bool, Number, NonNeg, Positive, Schema, Schemas, Strings, Any, Enum, Vocab, DepReq, Type, Map };
+enum class Meta { Absent, String, Bool, Number, NonNeg, Positive, Schema, Schemas, Examples, Strings, Any, Enum, Vocab, DepReq, Type, Map };
 
 Meta metaKind(std::string_view key) {
     struct Row {
@@ -139,7 +139,7 @@ Meta metaKind(std::string_view key) {
         {"const", Meta::Any}, {"contains", Meta::Schema}, {"contentEncoding", Meta::String},
         {"contentMediaType", Meta::String}, {"contentSchema", Meta::Schema}, {"default", Meta::Any},
         {"dependentRequired", Meta::DepReq}, {"dependentSchemas", Meta::Map}, {"deprecated", Meta::Bool},
-        {"description", Meta::String}, {"else", Meta::Schema}, {"enum", Meta::Enum}, {"examples", Meta::Schemas},
+        {"description", Meta::String}, {"else", Meta::Schema}, {"enum", Meta::Enum}, {"examples", Meta::Examples},
         {"exclusiveMaximum", Meta::Number}, {"exclusiveMinimum", Meta::Number}, {"format", Meta::String},
         {"if", Meta::Schema}, {"items", Meta::Schema}, {"maxContains", Meta::NonNeg}, {"maxItems", Meta::NonNeg},
         {"maxLength", Meta::NonNeg}, {"maxProperties", Meta::NonNeg}, {"maximum", Meta::Number},
@@ -209,10 +209,7 @@ void metaCheck(const Json& schema, const std::string& path, std::vector<std::str
             metaSchema(value, at, errors);
             continue;
         }
-        if (kind == Meta::Schemas) {
-            // examples is typed as Schemas by mistake? handled below if key == examples
-        }
-        if (key == "examples") {
+        if (kind == Meta::Examples) {
             if (value.kind != JsonKind::Array) errors.push_back(at + " must be an array");
             continue;
         }

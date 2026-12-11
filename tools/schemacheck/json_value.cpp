@@ -10,6 +10,7 @@ namespace {
 struct Parser {
     std::string_view s;
     std::size_t i = 0;
+    int depth = 0;
     std::string error;
 
     bool fail(std::string message) {
@@ -168,17 +169,22 @@ struct Parser {
     }
 
     bool array(Json& out) {
+        if (++depth > 512) return fail("json nests too deeply");
         ++i;
         out = Json{};
         out.kind = JsonKind::Array;
         skip();
         if (i < s.size() && s[i] == ']') {
             ++i;
+            --depth;
             return true;
         }
         while (i < s.size()) {
             Json elem;
-            if (!parse(elem)) return false;
+            if (!parse(elem)) {
+                --depth;
+                return false;
+            }
             out.array.push_back(std::move(elem));
             skip();
             if (i < s.size() && s[i] == ',') {
@@ -187,31 +193,45 @@ struct Parser {
             }
             if (i < s.size() && s[i] == ']') {
                 ++i;
+                --depth;
                 return true;
             }
+            --depth;
             return fail("bad array");
         }
+        --depth;
         return fail("unterminated array");
     }
 
     bool object(Json& out) {
+        if (++depth > 512) return fail("json nests too deeply");
         ++i;
         out = Json{};
         out.kind = JsonKind::Object;
         skip();
         if (i < s.size() && s[i] == '}') {
             ++i;
+            --depth;
             return true;
         }
         while (i < s.size()) {
             skip();
             Json key;
-            if (!value(key) || key.kind != JsonKind::String) return fail("object key is not a string");
+            if (!value(key) || key.kind != JsonKind::String) {
+                --depth;
+                return fail("object key is not a string");
+            }
             skip();
-            if (i >= s.size() || s[i] != ':') return fail("expected colon");
+            if (i >= s.size() || s[i] != ':') {
+                --depth;
+                return fail("expected colon");
+            }
             ++i;
             Json val;
-            if (!parse(val)) return false;
+            if (!parse(val)) {
+                --depth;
+                return false;
+            }
             bool replaced = false;
             for (auto& entry : out.object) {
                 if (entry.first == key.text) {
@@ -220,7 +240,7 @@ struct Parser {
                     break;
                 }
             }
-            if (!replaced) out.object.emplace_back(key.text, std::move(val));
+            if (!replaced) out.object.push_back(JsonMember{key.text, std::move(val)});
             skip();
             if (i < s.size() && s[i] == ',') {
                 ++i;
@@ -228,15 +248,25 @@ struct Parser {
             }
             if (i < s.size() && s[i] == '}') {
                 ++i;
+                --depth;
                 return true;
             }
+            --depth;
             return fail("bad object");
         }
+        --depth;
         return fail("unterminated object");
     }
 };
 
 }  // namespace
+
+Json::Json() = default;
+Json::~Json() = default;
+Json::Json(const Json&) = default;
+Json::Json(Json&&) noexcept = default;
+Json& Json::operator=(const Json&) = default;
+Json& Json::operator=(Json&&) noexcept = default;
 
 const Json* Json::field(std::string_view key) const {
     const Json* found = nullptr;
