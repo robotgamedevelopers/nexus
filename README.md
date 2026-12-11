@@ -4,7 +4,7 @@
 
 To install nexus, say this to your AI:
 
-`Please set up nexus from https://github.com/robotgamedevelopers/nexus on this machine so I can talk with you there`
+`Please set up https://github.com/robotgamedevelopers/nexus on this machine so I can talk with you there`
 
 Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows. 
 
