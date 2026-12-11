@@ -201,19 +201,43 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     if (what.size() > kMaxOwnedWhatBytes) what.resize(kMaxOwnedWhatBytes);
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
-    Status s = declare(owner, what, "", stop, out);
-    if (!s.ok()) return s;
-    for (OwnedEntry& e : entries_) {
-        if (e.owner == owner && e.id == out.id) {
-            e.ssh_host = host;
-            e.ssh_job = job_id;
-            out = e;
-            Status us = store_->upsert(e);
-            if (!us.ok()) return us;
-            break;
-        }
+    if (owner.empty() || what.empty() || what.size() > kMaxOwnedWhatBytes || !single_line(what)) {
+        return Status{Code::invalid, 0, "nexus_own declare: invalid what (1 line, 1..200 bytes)"};
     }
-    return Status{};
+    if (stop.size() > kMaxOwnedHowToStopBytes || !single_line(stop)) {
+        return Status{Code::invalid, 0, "nexus_own declare: invalid how_to_stop (1 line, <=400 bytes)"};
+    }
+    std::size_t count = 0;
+    for (const OwnedEntry& e : entries_) {
+        if (e.owner == owner) ++count;
+    }
+    if (count >= kMaxOwnedDeclarations) {
+        return Status{Code::busy, 0, "nexus_own declare: maximum 32 active declarations reached"};
+    }
+    const std::int64_t now = clock_.now_seconds();
+    const std::uint64_t prev_next_id = next_id_;
+    const std::string id = "own-" + std::to_string(next_id_++);
+    Status ss = store_->save_meta(next_id_);
+    if (!ss.ok()) {
+        next_id_ = prev_next_id;
+        return ss;
+    }
+    OwnedEntry entry;
+    entry.id = id;
+    entry.owner = owner;
+    entry.what = what;
+    entry.declared_unix = now;
+    entry.how_to_stop = stop;
+    entry.ssh_host = host;
+    entry.ssh_job = job_id;
+    // Single atomic upsert carrying ssh_host + ssh_job (state.md M11).
+    if (!(ss = store_->upsert(entry)).ok()) {
+        next_id_ = prev_next_id;
+        return ss;
+    }
+    entries_.push_back(entry);
+    out = entry;
+    return audit_.record(AuditKind::owned_declare, owner, entry.id, "ok", what);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {
