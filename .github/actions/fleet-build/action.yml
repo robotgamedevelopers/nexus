@@ -60,6 +60,9 @@ runs:
         # The nightly's tests on a Mac share it with per-pull-request jobs that have 2 minutes (mini-m5, 2026-12-03: ctest -j 18
         # of TLC javas took its load to 367): a third of the cores there. Every other job keeps all of them.
         tests=$cores
+        # The build's parallelism is the runner's share of the cores (.github/job-cores.sh: NOVA_JOB_CORES, or the share of
+        # a host several nexus-pr runners use, mini-m5's 6 of 18); the tests keep one per core.
+        jobs=$(sh .github/job-cores.sh)
         if [ "$RUNNER_OS" = macOS ] && [ "$GITHUB_WORKFLOW" = nightly ]; then tests=$(( (cores + 2) / 3 )); fi
         build="$RUNNER_WORKSPACE/fleet-build/$NAME"
         case "$build" in "$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout"; exit 1 ;; esac
@@ -121,8 +124,8 @@ runs:
           echo "CCACHE_MAXSIZE=20G"
           echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
           echo "NEXUS_CARGO_TARGET_DIR=$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
-          echo "JOBS=$cores"
-          echo "CARGO_BUILD_JOBS=$cores"
+          echo "JOBS=$jobs"
+          echo "CARGO_BUILD_JOBS=$jobs"
           echo "TEST_JOBS=$tests"
         } >> "$GITHUB_ENV"
-        echo "$(hostname -s) ($RUNNER_NAME): $cores cores; build directory $build ($(du -sh "$build" | cut -f1))"
+        echo "$(hostname -s) ($RUNNER_NAME): $cores cores, $jobs build jobs; build directory $build ($(du -sh "$build" | cut -f1))"

@@ -1,4 +1,5 @@
-# Nexus v2 installable macOS Nexus.app + IOSurface/shm bridge + cutover packaging & hot-swap E2E
+# Nexus v2 installable macOS Nexus.app + IOSurface/shm bridge + cutover packaging & hot-swap E2E (Linux here; macOS
+# is v2-macos.yml's `v2-macos (cutover)` job)
 # (app/application + app/cutover + core): per pull request and push on fleet nexus-pr runners (< 2 minutes).
 
 name: app-cutover
@@ -7,6 +8,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -17,6 +19,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches app-cutover's layers or one they build on; otherwise they are skipped and app-cutover-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: app-cutover (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate app-cutover
+
   linux:
     strategy:
       fail-fast: false
@@ -29,6 +58,8 @@ jobs:
             cc: clang
             cxx: clang++
     name: app-cutover (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -52,30 +83,5 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cutover-tmp"
           export TMPDIR="$RUNNER_TEMP/cutover-tmp"
           cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_COMPILER="$BUILD_CC"             -DCMAKE_CXX_COMPILER="$BUILD_CXX"             -DCMAKE_C_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DNEXUS_CUTOVER_TESTS=ON             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
-  macos:
-    name: app-cutover (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory and Rust/Cargo cache
-        uses: ./.github/actions/fleet-build
-        with:
-          name: app-cutover-macos
-          rust: "true"
-      - name: Build and run Nexus.app + IOSurface bridge + cutover packaging & swap E2E
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
-          export PATH="$cargo_bin:$PATH"
-          mkdir -p "$RUNNER_TEMP/cutover-tmp"
-          export TMPDIR="$RUNNER_TEMP/cutover-tmp"
-          cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DNEXUS_CUTOVER_TESTS=ON             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure

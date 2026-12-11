@@ -33,7 +33,10 @@ name: ci
 on:
   push:
     branches: [main]
+  # v1's CI: pull requests against main only. A pull request against v2 builds none of v1 (its 5 macOS jobs ran on
+  # every v2 push); v2's checks are its own workflows, and v2-lint.yml runs this file's runners checks there.
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

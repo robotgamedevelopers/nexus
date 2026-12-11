@@ -8,6 +8,7 @@ on:
   push:
     branches: [v2, main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -18,12 +19,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches app-edges's layers or one they build on; otherwise they are skipped and app-edges-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: app-edges (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate app-edges
+
   linux:
     strategy:
       fail-fast: false
       matrix:
         compiler: [gcc, clang]
     name: app-edges (linux-${{ matrix.compiler }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -55,94 +85,6 @@ jobs:
           bash .github/ctest.sh --test-dir "$V2_BUILD/jobs" -LE '^nightly$' -j "$jobs" --output-on-failure
           bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$jobs" --output-on-failure
 
-  macos:
-    name: app-edges (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            core
-            app/vault
-            app/jobs
-            app/common
-            app/edges
-            .github
-      - name: Build app/jobs and app/edges (macos universal)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-edges-macos")
-          eval "$v2env"
-          jobs=$JOBS
-          cmake -S app/jobs -B "$V2_BUILD/jobs"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
-          cmake --build "$V2_BUILD/jobs" --parallel "$jobs"
-          cmake -S app/edges -B "$V2_BUILD/edges"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
-          cmake --build "$V2_BUILD/edges" --parallel "$jobs"
-      - name: Run app_jobs_test and app_edges_test
-        run: |
-          set -euo pipefail
-          jobs=$TEST_JOBS
-          bash .github/ctest.sh --test-dir "$V2_BUILD/jobs" -LE '^nightly$' -j "$jobs" --output-on-failure
-          bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$jobs" --output-on-failure
-
-  push-guard-models:
-    name: app-edges (push-guard models)
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            core
-            app/vault
-            app/jobs
-            app/common
-            app/edges
-            .github
-      - name: Java and the pinned TLC jar from the runner's machine
-        run: |
-          set -euo pipefail
-          java=""
-          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
-            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
-          done
-          if [ -z "$java" ]; then
-            echo "::error::no working java on $(hostname -s) (looked on PATH, at \$HOME/sdk/bin/java, /opt/nova/sdk/bin/java and /usr/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
-            exit 1
-          fi
-          echo "JAVA=$java" >> "$GITHUB_ENV"
-          jar=""
-          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar /opt/nova/sdk/tla/tla2tools.jar; do
-            if [ -f "$c" ]; then jar=$c; break; fi
-          done
-          if [ -z "$jar" ]; then
-            echo "::error::no TLC jar on $(hostname -s) (looked at \$HOME/sdk/tla/tla2tools.jar, /opt/tla/tla2tools.jar and /opt/nova/sdk/tla/tla2tools.jar): place tla2tools.jar v1.7.4 there (sha256 in .github/tla2tools.sha256), then re-run"
-            exit 1
-          fi
-          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
-          have=$(sha256sum "$jar" | cut -d' ' -f1)
-          if [ "$want" != "$have" ]; then
-            echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar v1.7.4 (sha256 $have, want $want): replace it with the pinned jar, then re-run"
-            exit 1
-          fi
-          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
-      - name: TLC on the push guard's layout model (2 pass, 5 reversed witnesses)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-edges-push-guard-models")
-          eval "$v2env"
-          cmake -S app/edges -B "$V2_BUILD/edges-models" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DNEXUS_APP_EDGES_TESTS=OFF -DNEXUS_APP_EDGES_MODELS=ON
-          n=$(ctest --test-dir "$V2_BUILD/edges-models" -N -R '^app_tlc_edges_pushguard' | sed -n 's/^Total Tests: //p')
-          if [ "$n" != 7 ]; then
-            echo "::error::expected 7 push-guard TLC checks, ctest lists ${n:-none}"
-            exit 1
-          fi
-          bash .github/ctest.sh --test-dir "$V2_BUILD/edges-models" -R '^app_tlc_edges_pushguard' -j 2 --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -153,8 +95,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-edges-everywhere-legs:
     name: app-edges-everywhere-legs
-    needs: [linux, macos, push-guard-models]
-    if: always()
+    needs: [changes, linux]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -175,6 +117,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-edges-everywhere 2m
 
@@ -185,7 +128,7 @@ jobs:
       || ((needs.app-edges-everywhere-legs.outputs.state != 'passed' && needs.app-edges-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-edges-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

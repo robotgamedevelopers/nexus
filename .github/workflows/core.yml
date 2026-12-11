@@ -8,8 +8,9 @@
 #   freebsd                         cross-compiled on the Linux X64 runners (no FreeBSD runner): clang over FreeBSD
 #                                   14.5's base system
 #   android                         cross-compiled on the Linux X64 runners: the NDK, arm64-v8a
-#   macos                           the macOS ARM64 runners, native, arm64 and x86-64 in one; the tests run
-#   ios                             the macOS ARM64 runners, the iOS SDK, compile only
+#   macos                           v2-macos.yml: core in the one arm64 build of every layer; the tests run
+#   macos universal, ios            the nightly (nightly.yml v2-macos-universal): arm64 and x86-64 in one, and the
+#                                   iOS SDK, compile only (iOS is parked: "MacOS only for now")
 #   windows-msvc, windows-clang-cl  the Windows X64 runners (captain), native; the tests run
 # Every build runs core's own check, a target of its ALL: build_unit_core_inputs (what core links, and what the
 # probe that calls all of core loads, each on the platform's allowed list; Prax refused first). The cross toolchains come from the machine's
@@ -28,6 +29,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -38,12 +40,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches core's layers or one they build on; otherwise they are skipped and core-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: core (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate core
+
   build:
     strategy:
       fail-fast: false
       matrix:
         target: [linux-gcc, linux-clang, linux-arm64-gcc, linux-arm64-clang, freebsd, android]
     name: core (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -63,37 +94,14 @@ jobs:
         if: matrix.target == 'linux-gcc' || matrix.target == 'linux-clang'
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  apple:
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [macos, ios]
-    name: core (${{ matrix.target }})
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
-          sparse-checkout: |
-            core
-            .github
-      - name: Build core alone, with its checks
-        run: |
-          v2env=$(bash .github/v2-build-env.sh "core-${{ matrix.target }}")
-          eval "$v2env"
-          bash .github/core-build.sh "${{ matrix.target }}" "$V2_BUILD"
-      - name: Core's tests
-        if: matrix.target == 'macos'
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   windows:
     strategy:
       fail-fast: false
       matrix:
         compiler: [msvc, clang-cl]
     name: core (windows-${{ matrix.compiler }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 2
     defaults:
@@ -150,8 +158,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   core-everywhere-legs:
     name: core-everywhere-legs
-    needs: [build, apple, windows]
-    if: always()
+    needs: [changes, build, windows]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -172,6 +180,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py core-everywhere 2m
 
@@ -182,7 +191,7 @@ jobs:
       || ((needs.core-everywhere-legs.outputs.state != 'passed' && needs.core-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [core-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

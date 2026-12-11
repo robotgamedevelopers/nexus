@@ -36,8 +36,8 @@ ALL_GREEN = [leg("app-ui-kit (linux-gcc)", "success"), leg("app-ui-kit (macos)",
              leg("app-ui-kit (windows-msvc)", "success")]
 
 
-def judge(legs, need_results, optional=()):
-    return everywhere.judge(OWN, "2m", need_results, legs, list(optional))
+def judge(legs, need_results, optional=(), unchanged=""):
+    return everywhere.judge(OWN, "2m", need_results, legs, list(optional), unchanged)
 
 
 def read(path):
@@ -255,6 +255,39 @@ class Verdict(unittest.TestCase):
         v = judge(ALL_GREEN, needs(linux="success"), optional=["app-ui-kit (freebsd)"])
         self.assertTrue(any("matches no leg" in n for n in v.notes))
 
+    # The change-detect gate (.github/changes.py): a workflow whose layers the change does not touch skips its legs.
+    UNCHANGED = "app/ui_kit and what it needs are unchanged"
+    GATED = [leg("app-ui-kit (changes)", "success"), leg("app-ui-kit (linux-gcc)", "skipped", runner="", steps=False),
+             leg("app-ui-kit (windows-msvc)", "skipped", runner="", steps=False)]
+
+    def test_unchanged_layer_skipped_legs_pass(self):
+        v = judge(self.GATED, needs(changes="success", linux="skipped", windows="skipped"), unchanged=self.UNCHANGED)
+        self.assertEqual((v.state, v.marker, v.title), ("passed", "", OWN))
+        self.assertEqual(v.line, f"{OWN}: every leg passed (3), 2 not needed by this change")
+        self.assertIn(("app-ui-kit (linux-gcc)", f"not needed ({self.UNCHANGED})"),
+                      [(r["name"], r["label"]) for r in v.rows])
+
+    def test_skipped_legs_without_the_gate_stay_not_verified(self):
+        v = judge(self.GATED, needs(changes="success", linux="skipped", windows="skipped"))
+        self.assertEqual((v.state, v.marker), ("not-verified", "not verified: 2 did not run"))
+
+    def test_unchanged_never_excuses_a_leg_that_ran(self):
+        legs = self.GATED[:1] + [leg("app-ui-kit (linux-gcc)", "failure"),
+                                 leg("app-ui-kit (windows-msvc)", "cancelled", runner="", took=0, steps=False)]
+        v = judge(legs, needs(changes="success", linux="failure", windows="cancelled"), unchanged=self.UNCHANGED)
+        self.assertEqual(v.state, "red")
+        self.assertIn(("app-ui-kit (windows-msvc)", "did not run (no runner)"), bad(v))
+
+    def test_unchanged_by_needs_alone(self):
+        v = judge(None, needs(changes="success", linux="skipped", windows="skipped"), unchanged=self.UNCHANGED)
+        self.assertEqual((v.state, v.marker), ("passed", ""))
+
+    def test_failed_gate_is_red_and_its_skips_not_verified(self):
+        legs = [leg("app-ui-kit (changes)", "failure")] + self.GATED[1:]
+        v = judge(legs, needs(changes="failure", linux="skipped", windows="skipped"))
+        self.assertEqual(v.state, "red")
+        self.assertEqual(len(v.unverified), 2)
+
     def test_limit(self):
         self.assertEqual(everywhere.limit_seconds("2m"), 120)
         self.assertEqual(everywhere.limit_seconds("90s"), 90)
@@ -329,6 +362,14 @@ class Main(unittest.TestCase):
     def test_needs_malformed_is_red(self):
         code, out, _, o = self.run_main(ALL_GREEN, {}, env_extra={"NEEDS": "[1, 2]"})
         self.assertEqual((code, o["state"]), (1, "red"))
+
+    def test_unchanged_from_the_environment(self):
+        legs = [leg("app-ui-kit (changes)", "success"), leg("app-ui-kit (macos)", "skipped", runner="", steps=False)]
+        code, out, md, o = self.run_main(legs, needs(changes="success", macos="skipped"),
+                                         env_extra={"UNCHANGED": "nothing it builds changed"})
+        self.assertEqual((code, o["state"], o["marker"]), (0, "passed", ""))
+        self.assertIn("| app-ui-kit (macos) | not needed (nothing it builds changed) | required |", md)
+        self.assertNotIn("::warning", out)
 
     def test_optional_named_in_summary(self):
         legs = ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "cancelled", took=120)]

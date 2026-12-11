@@ -9,6 +9,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +20,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches app-starlark's layers or one they build on; otherwise they are skipped and app-starlark-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: app-starlark (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate app-starlark
+
   linux:
     strategy:
       fail-fast: false
@@ -31,6 +59,8 @@ jobs:
             cc: clang
             cxx: clang++
     name: app-starlark (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -65,37 +95,6 @@ jobs:
               --target-dir "$NEXUS_CARGO_TARGET_DIR"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  macos:
-    name: app-starlark (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory and Rust/Cargo cache
-        uses: ./.github/actions/fleet-build
-        with:
-          name: app-starlark-macos
-          rust: "true"
-      - name: Configure, build, and test app/starlark
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
-          export PATH="$cargo_bin:$PATH"
-          cmake -S app/starlark -B "$NEXUS_BUILD" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DNEXUS_STARLARK_TESTS=ON \
-            -DNEXUS_STARLARK_MODELS=OFF \
-            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          env -u CC -u CXX -u CFLAGS -u CXXFLAGS \
-            cargo test --release --locked --offline \
-              --manifest-path app/starlark/rust/Cargo.toml \
-              --target-dir "$NEXUS_CARGO_TARGET_DIR"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -106,8 +105,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-starlark-everywhere-legs:
     name: app-starlark-everywhere-legs
-    needs: [linux, macos]
-    if: always()
+    needs: [changes, linux]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -128,6 +127,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-starlark-everywhere 2m
 
@@ -138,7 +138,7 @@ jobs:
       || ((needs.app-starlark-everywhere-legs.outputs.state != 'passed' && needs.app-starlark-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-starlark-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

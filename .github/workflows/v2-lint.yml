@@ -1,0 +1,59 @@
+# v2's fast gate, per pull request against v2 (a draft's too: the only v2 check a draft runs) and push to v2, one Linux
+# job: the CI's own checkers, which ci.yml's runners job runs for main. No build, no TLC.
+#
+#   hosted-runners-check     every workflow names fleet runners only, after its planted cases
+#   nightly-no-limit-check   the nightly has no time limit, after its planted cases
+#   ctest-selftest           the ctest wrapper refuses a skipped test and an empty selection
+#   source-times --selftest  fleet-build's per-directory source times
+#   everywhere_test          the -everywhere verdict over planted legs
+#   changes_test, check      the change-detect gate over planted changes, and every v2 workflow carries it
+
+name: v2-lint
+
+on:
+  push:
+    branches: [v2]
+  pull_request:
+    branches: [v2]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-lint-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: v2-lint
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            tests/ci
+            cmake
+            CMakeLists.txt
+      - name: The check refuses a GitHub-hosted runner, as planted
+        run: bash .github/hosted-runners-check.sh --selftest
+      - name: Only fleet runners
+        run: bash .github/hosted-runners-check.sh
+      - name: The nightly has no time limit, as planted
+        run: bash .github/nightly-no-limit-check.sh --selftest
+      - name: The nightly has no time limit
+        run: bash .github/nightly-no-limit-check.sh
+      - name: The ctest wrapper refuses a skipped test and an empty selection
+        run: bash .github/ctest-selftest.sh
+      - name: Source times, as planted
+        run: bash .github/source-times.sh --selftest
+      - name: The everywhere verdict, as planted
+        run: python3 -I .github/everywhere_test.py
+      - name: The change-detect gate, as planted
+        run: python3 -I .github/changes_test.py
+      - name: Every v2 workflow carries the gate
+        run: python3 -I .github/changes.py check .

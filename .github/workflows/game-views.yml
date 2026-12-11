@@ -1,6 +1,6 @@
 # Game Layers S3 (declarative window views, theme/keymap layer, custom tabs) and S9 UI (sprint dashboard) in
 # Starlark over a standalone C++17 + starlark-rust 0.14.3 host: per pull request and push, on the fleet's own
-# self-hosted Linux, macOS, and Windows runners, each job in 2 minutes. Zero TLC runs here (#966).
+# self-hosted Linux and Windows runners (macOS: v2-macos.yml), each job in 2 minutes. Zero TLC runs here (#966).
 
 name: game-views
 
@@ -8,6 +8,7 @@ on:
   push:
     branches: [main, v2, emma/game-s7-s8-sprint]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +19,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches game-views's layers or one they build on; otherwise they are skipped and game-views-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: game-views (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate game-views
+
   linux:
     strategy:
       fail-fast: false
@@ -30,6 +58,8 @@ jobs:
             cc: clang
             cxx: clang++
     name: game-views (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -62,41 +92,14 @@ jobs:
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  macos:
-    name: game-views (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory and Rust/Cargo cache
-        uses: ./.github/actions/fleet-build
-        with:
-          name: game-views-macos
-          rust: "true"
-      - name: Configure, build, and test game/views
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
-          export PATH="$cargo_bin:$PATH"
-          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DNEXUS_VIEWS_TESTS=ON \
-            -DNEXUS_VIEWS_MODELS=OFF \
-            -DNEXUS_VIEWS_CARGO_OFFLINE=ON
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   windows:
     strategy:
       fail-fast: false
       matrix:
         compiler: [msvc, clang-cl]
     name: game-views (windows-${{ matrix.compiler }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 2
     defaults:
@@ -152,8 +155,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   game-views-everywhere-legs:
     name: game-views-everywhere-legs
-    needs: [linux, macos, windows]
-    if: always()
+    needs: [changes, linux, windows]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -174,6 +177,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py game-views-everywhere 2m
 
@@ -184,7 +188,7 @@ jobs:
       || ((needs.game-views-everywhere-legs.outputs.state != 'passed' && needs.game-views-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [game-views-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

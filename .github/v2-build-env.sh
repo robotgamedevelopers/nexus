@@ -10,7 +10,9 @@
 #                        at checkout, so a changed source is always newer than the objects built before it.
 #   ccache               the machine's nexus-ci cache (the one fleet-build uses), through CMAKE_<LANG>_COMPILER_LAUNCHER,
 #                        so a runner whose directory is new compiles little
-#   JOBS, TEST_JOBS      every core of the machine for the build, and one test per core
+#   JOBS, TEST_JOBS      the runner's share of the machine's cores for the build (.github/job-cores.sh: NOVA_JOB_CORES,
+#                        or the share of a host several nexus-pr runners use, mini-m5's 6 of 18), and one test per
+#                        core of the machine
 #
 # Usage, in a bash step (two lines, so that a failure here fails the step: eval of a failed $(...) would not):
 #   v2env=$(bash .github/v2-build-env.sh NAME)
@@ -39,6 +41,7 @@ if [ ${#missing[@]} -gt 0 ]; then
   echo "::error::$(hostname -s) lacks ${missing[*]} on the runner's PATH: the fleet installs them (nova-fleet runner-packages)" >&2
   exit 1
 fi
+jobs=$(sh "$(dirname "$0")/job-cores.sh")
 build="$RUNNER_WORKSPACE/v2-build/$name"
 case "$build" in "$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout" >&2; exit 1 ;; esac
 mkdir -p "$build" "$caches/ccache"
@@ -67,11 +70,11 @@ vars=(
   "CMAKE_C_COMPILER_LAUNCHER=ccache"
   "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
   "CMAKE_OBJCXX_COMPILER_LAUNCHER=ccache"
-  "JOBS=$cores"
+  "JOBS=$jobs"
   "TEST_JOBS=$cores"
 )
 for v in "${vars[@]}"; do
   printf 'export %q\n' "$v"
   if [ -n "${GITHUB_ENV:-}" ]; then echo "$v" >> "$GITHUB_ENV"; fi
 done
-echo "v2-build-env.sh: $(hostname -s) ($RUNNER_NAME), $cores cores; build directory $build ($(du -sh "$build" | cut -f1))" >&2
+echo "v2-build-env.sh: $(hostname -s) ($RUNNER_NAME), $cores cores, $jobs build jobs; build directory $build ($(du -sh "$build" | cut -f1))" >&2
