@@ -1,4 +1,5 @@
 #include "store.h"
+#include "win32_fs_detail.h"
 
 #include <atomic>
 #include <cstdio>
@@ -824,7 +825,9 @@ void test_os_real_flock_and_persistence() {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
 
-    // 4. Verify adopt_lock_fd swap handover on POSIX.
+#endif
+
+    // 4. Verify adopt_lock_fd swap handover on both POSIX and Windows (state.md M10).
     {
         const int held_fd = s1->lock_descriptor();
         CHECK(held_fd >= 0);
@@ -836,7 +839,6 @@ void test_os_real_flock_and_persistence() {
         CHECK(str_of(adopted->get("cards", "c1")->value) == "persisted");
         CHECK(adopted->close().is_ok());
     }
-#endif
 
     CHECK(s1->close().is_ok());
 
@@ -1211,6 +1213,74 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+void test_win32_fs_durable_rename_and_adopt_lock_m10() {
+    using namespace nexus::app::store::win32_detail;
+
+    // 1. Durable rename flags MUST include both MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH.
+    CHECK((kDurableRenameFlags & kMoveFileReplaceExisting) == kMoveFileReplaceExisting);
+    CHECK((kDurableRenameFlags & kMoveFileWriteThrough) == kMoveFileWriteThrough);
+    CHECK(kDurableRenameFlags == (kMoveFileReplaceExisting | kMoveFileWriteThrough));
+
+    const FileIdentity id_a{0x1234u, 0x0001u, 0x0002u, false};
+    const FileIdentity id_b{0x1234u, 0x0001u, 0x0003u, false};
+    const FileIdentity id_reparse{0x1234u, 0x0001u, 0x0002u, true};
+
+    // 2. Negative or invalid descriptor fails closed.
+    {
+        const AdoptDecision d1 = decide_adopt_lock("/win/store", -1, true, id_a, id_a, LockProbeResult::LockedByOther);
+        CHECK(!d1.status.is_ok());
+        CHECK(d1.action == AdoptAction::None);
+
+        const AdoptDecision d2 = decide_adopt_lock("/win/store", 5, false, id_a, id_a, LockProbeResult::LockedByOther);
+        CHECK(!d2.status.is_ok());
+        CHECK(d2.action == AdoptAction::None);
+    }
+
+    // 3. Reparse points on either handed handle or named lock file are refused.
+    {
+        const AdoptDecision d1 = decide_adopt_lock("/win/store", 5, true, id_reparse, id_a, LockProbeResult::LockedByOther);
+        CHECK(d1.status.code() == Status::Code::Refused);
+        CHECK(d1.action == AdoptAction::None);
+
+        const AdoptDecision d2 = decide_adopt_lock("/win/store", 5, true, id_a, id_reparse, LockProbeResult::LockedByOther);
+        CHECK(d2.status.code() == Status::Code::Refused);
+        CHECK(d2.action == AdoptAction::None);
+    }
+
+    // 4. File identity mismatch (different file/volume/index) is rejected.
+    {
+        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_b, LockProbeResult::LockedByOther);
+        CHECK(!d.status.is_ok());
+        CHECK(d.status.message().find("does not match") != std::string::npos);
+        CHECK(d.action == AdoptAction::None);
+    }
+
+    // 5. Handing-over process still holds the exclusive lock -> succeeds by duplicating handed handle (never Busy!).
+    {
+        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_a, LockProbeResult::LockedByOther);
+        CHECK(d.status.is_ok());
+        CHECK(d.action == AdoptAction::DuplicateHandedHandle);
+    }
+
+    // 6. Handing-over process already released -> succeeds by taking ownership of newly locked probe handle.
+    {
+        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_a, LockProbeResult::Acquired);
+        CHECK(d.status.is_ok());
+        CHECK(d.action == AdoptAction::TakeProbedLock);
+    }
+
+    // 7. Unexpected probe failure propagates failure cleanly.
+    {
+        const AdoptDecision d = decide_adopt_lock("/win/store", 5, true, id_a, id_a, LockProbeResult::Failed,
+                                                  Status::failed("LockFileEx error 5"));
+        CHECK(!d.status.is_ok());
+        CHECK(d.status.message().find("LockFileEx error 5") != std::string::npos);
+        CHECK(d.action == AdoptAction::None);
+    }
+
+    std::printf("  PASS test_win32_fs_durable_rename_and_adopt_lock_m10\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1238,6 +1308,7 @@ int main(int argc, char** argv) {
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
+        test_win32_fs_durable_rename_and_adopt_lock_m10();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");
