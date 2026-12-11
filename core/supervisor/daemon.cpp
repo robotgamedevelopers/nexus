@@ -49,75 +49,8 @@ std::string answer(const platform::Status& s, const std::string& ok_text) {
 
 }  // namespace
 
-ShellTerminal::ShellTerminal(std::string root, std::string core_id)
-    : root_(std::move(root)), core_id_(std::move(core_id)) {}
-
-Status ShellTerminal::start(std::uint16_t cols, std::uint16_t rows) {
-    platform::Handle controller, terminal;
-    if (Status s = platform::open_terminal(controller, terminal, cols, rows); !s.ok()) {
-        return s;
-    }
-    std::string shell;
-    if (!platform::environment_value("SHELL", shell) || shell.empty() || shell[0] != '/') {
-        shell = "/bin/sh";
-    }
-    std::string path;
-    (void)platform::environment_value("PATH", path);
-    if (!core_id_.empty()) {
-        path = root_ + "/cores/" + core_id_ + (path.empty() ? "" : ":" + path);
-    }
-    platform::SpawnOptions sp{};
-    sp.argv = {shell, "-i"};
-    sp.inherit_environment = false;
-    for (const std::string& entry : platform::environment_entries()) {
-        const std::string name = entry.substr(0, entry.find('='));
-        if (name != "TERM" && name != "PATH" && name != "NEXUS_CORE_ROOT") {
-            sp.environment.push_back(entry);
-        }
-    }
-    sp.environment.push_back("TERM=xterm");
-    sp.environment.push_back("PATH=" + path);
-    sp.environment.push_back("NEXUS_CORE_ROOT=" + root_);
-    sp.directory = root_;
-    sp.handles = {{0, terminal.get()}, {1, terminal.get()}, {2, terminal.get()}};
-    sp.terminal = true;
-    if (Status s = platform::Process::spawn(sp, shell_); !s.ok()) {
-        return s;
-    }
-    controller_ = std::move(controller);
-    return Status{};
-}
-
-bool ShellTerminal::running() {
-    if (!shell_.running()) {
-        return false;
-    }
-    bool ended = false;
-    platform::ExitStatus status{};
-    if (!shell_.poll(ended, status).ok() || ended) {
-        controller_.reset();
-        return false;
-    }
-    return true;
-}
-
-void ShellTerminal::read(std::vector<std::uint8_t>& out) {
-    std::uint8_t buf[4096];
-    for (int i = 0; i < 16 && controller_.valid(); ++i) {
-        std::size_t got = 0;
-        if (!platform::read_terminal(controller_, buf, sizeof buf, got).ok() || got == 0) {
-            return;
-        }
-        out.insert(out.end(), buf, buf + got);
-    }
-}
-
-Status ShellTerminal::write(const std::vector<std::uint8_t>& bytes) {
-    return platform::write_all(controller_, bytes.data(), bytes.size());
-}
-
 Daemon::Daemon(DaemonOptions options, Supervisor& supervisor, AppPeer& peer, rescue::DisplayRuntime& runtime,
-               boot::Clock& clock, std::FILE* log, DaemonObserver* observer, RescueTerminal* terminal)
+               boot::Clock& clock, std::FILE* log, DaemonObserver* observer, rescue::RescueTerminal* terminal)
     : options_(std::move(options)),
       supervisor_(supervisor),
       peer_(peer),
