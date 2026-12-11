@@ -27,7 +27,7 @@ def eligible_for_work(row, card, policy = None):
     cfg = policy if policy != None else DEFAULT_POLICY
     if row["role"] not in ["worker"]:
         return False
-    if row["held"] or row["retired"] or not row["online"]:
+    if row["held"] or row["retired"] or not row["online"] or row.get("stopped", False) or row.get("credits_out", False):
         return False
     if row["session"] == "" and row.get("kind", "ai") == "ai":
         return False
@@ -42,7 +42,7 @@ def eligible_for_read(row, card, existing_reviewers, policy = None):
     cfg = policy if policy != None else DEFAULT_POLICY
     if row["role"] not in ["worker", "reader"]:
         return False
-    if row["held"] or row["retired"] or not row["online"]:
+    if row["held"] or row["retired"] or not row["online"] or row.get("stopped", False) or row.get("credits_out", False):
         return False
     if row["session"] == "" and row.get("kind", "ai") == "ai":
         return False
@@ -88,3 +88,9 @@ def test_default_policy_excludes_held_coord_and_author():
     ]
     assert_eq(select_worker_seat(rows, card), "w1", "coord and held w2 skipped")
     assert_eq(select_reader_seat(rows, card, []), "w3", "self-review author w1 and held seats excluded")
+    rows_stopped = [
+        {"name": "w_stop", "role": "worker", "kind": "ai", "held": False, "retired": False, "online": True, "stopped": True, "session": "s4", "hand": [], "tiers": ["pro"]},
+        {"name": "w_ooc", "role": "worker", "kind": "ai", "held": False, "retired": False, "online": True, "credits_out": True, "session": "s5", "hand": [], "tiers": ["pro"]},
+    ]
+    assert_eq(select_worker_seat(rows_stopped, card), None, "stopped and out-of-credits seats excluded from work")
+    assert_eq(select_reader_seat(rows_stopped, card, []), None, "stopped and out-of-credits seats excluded from read")
