@@ -191,6 +191,9 @@ function(nexus_android_window)
         nexus_android_launch nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue nexus_ui_audio_aaudio
         prax::studio_app prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select
         android aaudio log)
+    if(TARGET prax::app_android)
+        target_link_libraries(nexus_android PRIVATE prax::app_android)
+    endif()
     set_target_properties(nexus_android PROPERTIES OUTPUT_NAME nexus)
     # The activity's entry is the library's only export (cmake/android_exports.map): everything else stays inside it,
     # and what nothing reaches is left out.
