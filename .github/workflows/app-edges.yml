@@ -89,7 +89,7 @@ jobs:
   models:
     name: app-edges (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -108,10 +108,10 @@ jobs:
           set -euo pipefail
           v2env=$(bash .github/v2-build-env.sh "app-edges-models")
           eval "$v2env"
-          cmake -S app/jobs -B "$V2_BUILD/jobs" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S app/jobs -B "$V2_BUILD/jobs" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=ON
           cmake --build "$V2_BUILD/jobs" --parallel "$JOBS"
-          cmake -S app/edges -B "$V2_BUILD/edges" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S app/edges -B "$V2_BUILD/edges" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=ON
           cmake --build "$V2_BUILD/edges" --parallel "$JOBS"
       - name: app/jobs and app/edges unit and TLC tests

@@ -120,7 +120,7 @@ jobs:
   models:
     name: app-vault (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -136,7 +136,7 @@ jobs:
           set -euo pipefail
           v2env=$(bash .github/v2-build-env.sh "app-vault-models")
           eval "$v2env"
-          cmake -S app/vault -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S app/vault -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_VAULT_TESTS=ON -DNEXUS_VAULT_MODELS=ON
           cmake --build "$V2_BUILD" --parallel "$JOBS"
       - name: app/vault unit and TLC tests

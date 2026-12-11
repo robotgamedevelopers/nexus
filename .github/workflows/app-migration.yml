@@ -105,7 +105,7 @@ jobs:
   models:
     name: app-migration (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           v2env=$(bash .github/v2-build-env.sh "app-migration-models")
           eval "$v2env"
-          cmake -S app/migration -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S app/migration -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
             -DAPP_MIGRATION_TESTS=ON -DAPP_MIGRATION_MODELS=ON
           cmake --build "$V2_BUILD" --parallel "$JOBS"
       - name: app/migration unit and TLC tests

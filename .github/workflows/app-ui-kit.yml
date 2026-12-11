@@ -152,7 +152,7 @@ jobs:
   models:
     name: app-ui-kit (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -170,7 +170,7 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S app/ui_kit -B "$NEXUS_BUILD" -G Ninja \
+          cmake -S app/ui_kit -B "$NEXUS_BUILD" -G Ninja -DNEXUS_TLC_UNCAPPED=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DAPP_UI_KIT_TESTS=ON \
             -DAPP_UI_KIT_MODELS=ON \

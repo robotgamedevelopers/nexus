@@ -82,7 +82,7 @@ jobs:
   models:
     name: app-security (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -98,10 +98,10 @@ jobs:
           set -euo pipefail
           v2env=$(bash .github/v2-build-env.sh "app-security-models")
           eval "$v2env"
-          cmake -S app/wall -B "$V2_BUILD/wall" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S app/wall -B "$V2_BUILD/wall" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=ON
           cmake --build "$V2_BUILD/wall" --parallel "$JOBS"
-          cmake -S app/users -B "$V2_BUILD/users" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S app/users -B "$V2_BUILD/users" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=ON
           cmake --build "$V2_BUILD/users" --parallel "$JOBS"
       - name: app/wall and app/users unit and TLC tests
