@@ -113,8 +113,8 @@ function(core_add_inputs_check program)
         add_custom_target(build_unit_core_inputs ALL)
     endif()
     add_custom_target(build_unit_core_inputs_${program} ALL
-        COMMAND ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DFORMAT=${core_inputs_format} -DTOOL=${core_inputs_tool}
-                -DBINARY=$<TARGET_FILE:${program}> -DSANITIZED=${sanitized} -P ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake
+        COMMAND "${CMAKE_COMMAND}" "-DPLATFORM=${core_platform}" "-DFORMAT=${core_inputs_format}" "-DTOOL=${core_inputs_tool}"
+                "-DBINARY=$<TARGET_FILE:${program}>" "-DSANITIZED=${sanitized}" -P "${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake"
         DEPENDS ${program}
         COMMENT "build_unit_core_inputs: what $<TARGET_FILE_NAME:${program}> loads, against core's list for ${core_platform}"
         VERBATIM)

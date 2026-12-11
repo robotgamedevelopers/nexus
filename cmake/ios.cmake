@@ -39,7 +39,10 @@ else()
     set(NEXUS_IOS_SIMULATOR OFF)
     set(NEXUS_RUST_TARGET aarch64-apple-ios)
 endif()
-set(NEXUS_RUST_TARGET_ENV "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+set(NEXUS_RUST_TARGET_ENV "")
+if(NOT "${CMAKE_OSX_DEPLOYMENT_TARGET}" STREQUAL "")
+    set(NEXUS_RUST_TARGET_ENV "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+endif()
 
 # The desktop window (the overlay over AppKit, its terminals and sprint tab), its logic over lib/process, and the
 # desktop link and nexus-server (NEXUS_LINK: the link over /usr/bin/ssh, with the server) are not iOS's. The defaults are set here, before CMakeLists.txt's options read them; turning one on fails.
@@ -72,9 +75,15 @@ if(NOT NEXUS_CARGO)
 endif()
 cmake_path(GET NEXUS_CARGO PARENT_PATH nexus_cargo_bin)
 find_program(NEXUS_RUSTC rustc HINTS "${nexus_cargo_bin}" NO_DEFAULT_PATH)
+if(NOT NEXUS_RUSTC)
+    message(FATAL_ERROR "nexus: no rustc beside ${NEXUS_CARGO}; cannot verify ${NEXUS_RUST_TARGET} standard library")
+endif()
 execute_process(COMMAND "${NEXUS_RUSTC}" --print target-libdir --target ${NEXUS_RUST_TARGET}
     OUTPUT_VARIABLE nexus_rust_libdir OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE nexus_rust_result ERROR_QUIET)
-file(GLOB nexus_rust_std "${nexus_rust_libdir}/libstd-*.rlib")
+set(nexus_rust_std "")
+if(nexus_rust_result EQUAL 0 AND NOT nexus_rust_libdir STREQUAL "")
+    file(GLOB nexus_rust_std "${nexus_rust_libdir}/libstd-*.rlib")
+endif()
 if(NOT nexus_rust_result EQUAL 0 OR NOT nexus_rust_std)
     message(FATAL_ERROR "nexus: ${NEXUS_RUSTC} has no standard library for ${NEXUS_RUST_TARGET}, which the iOS build "
         "of Starlark (policy/native) needs. With rustup: `rustup target add ${NEXUS_RUST_TARGET}`")
