@@ -23,7 +23,17 @@ struct CliOptions {
 };
 
 // Runs the C++ vault CLI subcommand (`keygen`, `seal`/`encrypt`, `unseal`/`decrypt`, `inspect`, `rekey`,
-// `import-sops`, `import-age`, `help`) replacing legacy Go `nexus-sops` and `nexus-age-keygen`.
+// `import-sops`, `import-age`, `help`), providing the standalone C++ vault CLI surface (legacy Go
+// `nexus-sops` / `nexus-age-keygen` remain until cutover).
+//
+// Standalone-file vs live store: `rekey` operates on standalone `.nv2` files; live seat-store rotation
+// with registry/key-file updates goes through `VaultStore::rekey_seat(...)`.
+//
+// Operator-stdout exception (`OutputAlwaysRedacted` / `PrivateKeysStayInVault`): `keygen` without `-o`
+// writes the newly generated private identity to operator stdout, and `unseal --format kv|json|raw` writes
+// decrypted secret bytes to operator stdout when explicitly requested by the human operator. The vault
+// CLI is an operator-only command and is never exposed to walled AI tools or logged to bus/transcripts.
+//
 // Exit codes: 0 = ok, 1 = runtime/crypto/policy refusal, 2 = usage/argument error.
 int run_vault_cli(const std::vector<std::string>& args, CliIo& io, const CliOptions& opts = {});
 

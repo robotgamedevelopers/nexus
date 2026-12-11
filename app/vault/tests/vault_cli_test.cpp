@@ -362,6 +362,72 @@ int main() {
         CHECK(dec_age.out == "LEGACY_AGE_SECRET=age_val_42\n");
     }
 
+    // Cold-review regressions (#1355):
+    // 1. keygen -o must refuse to overwrite an existing key file (preserving original bytes).
+    {
+        const std::string existing_key = (work / "existing-key.nxkey").string();
+        const std::string sentinel = "# existing key sentinel
+";
+        CHECK_OK(fs::durable_replace(existing_key, sentinel.data(), sentinel.size()));
+        const auto kg_overwrite = run_cli({"keygen", "-o", existing_key});
+        CHECK(kg_overwrite.rc == 1);
+        CHECK(kg_overwrite.err.find("refusing to overwrite") != std::string::npos);
+        SecretBytes after;
+        CHECK_OK(fs::secure_read_file(existing_key, 4096, after, false));
+        CHECK(after.view_utf8() == sentinel);
+    }
+
+    // 2. seal --name / --value-file preserves multi-line PEM with '=' and ':' verbatim via unseal --format raw,
+    //    --set preserves '=' and ':', and malformed KV input never echoes secret text to stderr.
+    {
+        const std::string pem_key = (work / "pem-seat.nxkey").string();
+        const auto kg_p = run_cli({"keygen", "-o", pem_key});
+        CHECK(kg_p.rc == 0);
+        const std::string pub_p = kg_p.out.substr(std::string("Public key: ").size(),
+                                                  kg_p.out.find('
+') - std::string("Public key: ").size());
+
+        const std::string pem_body =
+            "-----BEGIN OPENSSH PRIVATE KEY-----
+"
+            "b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHI=:
+"
+            "line2=with:colons==
+"
+            "-----END OPENSSH PRIVATE KEY-----
+";
+        const std::string pem_in = (work / "input.pem").string();
+        const std::string pem_nv2 = (work / "pem-vault.nv2").string();
+        CHECK_OK(fs::durable_replace(pem_in, pem_body.data(), pem_body.size()));
+
+        const auto sl_pem = run_cli(
+            {"seal", "--seat", "pem-seat", "--recipient", pub_p, "--name", "SSH_KEY", "--value-file", pem_in,
+             "--set", "EXTRA_KV=alpha=beta:gamma", "--out", pem_nv2});
+        CHECK(sl_pem.rc == 0);
+        CHECK(sl_pem.out == "SEAL OK seat=pem-seat entries=2 recipients=1
+");
+
+        const auto un_pem = run_cli(
+            {"unseal", "--seat", "pem-seat", "--key", pem_key, "--in", pem_nv2, "--only", "SSH_KEY", "--format", "raw"});
+        CHECK(un_pem.rc == 0);
+        CHECK(un_pem.out == pem_body);
+
+        const auto un_kv = run_cli(
+            {"unseal", "--seat", "pem-seat", "--key", pem_key, "--in", pem_nv2, "--only", "EXTRA_KV", "--format", "raw"});
+        CHECK(un_kv.rc == 0);
+        CHECK(un_kv.out == "alpha=beta:gamma");
+
+        // Malformed KV input must fail without echoing secret bytes to stderr.
+        const std::string bad_kv_out = (work / "bad-kv.nv2").string();
+        const auto bad_kv = run_cli(
+            {"seal", "--seat", "pem-seat", "--recipient", pub_p, "--out", bad_kv_out},
+            "NOT_A_VALID_LINE_SUPER_SECRET_LEAK_CHECK_999
+");
+        CHECK(bad_kv.rc == 1);
+        CHECK(bad_kv.err.find("SUPER_SECRET_LEAK_CHECK_999") == std::string::npos);
+        CHECK(bad_kv.err.find("secret contents omitted") != std::string::npos);
+    }
+
     fs_std::remove_all(work, ec);
     return check::finish("vault_cli_test");
 }

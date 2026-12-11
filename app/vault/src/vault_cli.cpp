@@ -207,6 +207,16 @@ int cmd_keygen(const std::vector<std::string>& args, CliIo& io, const CliOptions
 
     std::string encoded = encode_private_identity(id);
     if (!out_path.empty()) {
+        std::error_code ec;
+        if (std::filesystem::exists(out_path, ec) || std::filesystem::is_symlink(out_path, ec)) {
+            wipe_memory(encoded.data(), encoded.size());
+            return fail_status(
+                *io.err,
+                Status::fail(ErrorCode::io_error,
+                             "refusing to overwrite existing key file '" + out_path + "'",
+                             {}, {}, {}, "remove the existing file or choose a new -o path"),
+                1);
+        }
         const Status ws = fs::durable_replace(out_path, encoded.data(), encoded.size());
         wipe_memory(encoded.data(), encoded.size());
         if (!ws.ok()) {
@@ -226,6 +236,9 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
     std::string in_path;
     std::string out_path;
     std::vector<std::string> recipients;
+    std::vector<std::pair<std::string, std::string>> set_pairs;
+    std::vector<std::pair<std::string, std::string>> value_files;
+    std::string pending_name;
 
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -253,6 +266,39 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
                 return 2;
             }
             out_path = args[++i];
+        } else if (a == "--set") {
+            if (i + 1 >= args.size()) {
+                *io.err << "nexus-vault seal: missing NAME=VALUE after --set\n";
+                return 2;
+            }
+            const std::string& kv = args[++i];
+            const std::size_t eq = kv.find('=');
+            if (eq == std::string::npos || eq == 0) {
+                *io.err << "nexus-vault seal: --set expects NAME=VALUE\n";
+                return 2;
+            }
+            set_pairs.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+        } else if (a == "--name") {
+            if (i + 1 >= args.size()) {
+                *io.err << "nexus-vault seal: missing value after --name\n";
+                return 2;
+            }
+            if (!pending_name.empty()) {
+                *io.err << "nexus-vault seal: previous --name was not paired with --value-file\n";
+                return 2;
+            }
+            pending_name = args[++i];
+        } else if (a == "--value-file") {
+            if (i + 1 >= args.size()) {
+                *io.err << "nexus-vault seal: missing path after --value-file\n";
+                return 2;
+            }
+            if (pending_name.empty()) {
+                *io.err << "nexus-vault seal: --value-file requires a preceding --name NAME\n";
+                return 2;
+            }
+            value_files.emplace_back(std::move(pending_name), args[++i]);
+            pending_name.clear();
         } else {
             *io.err << "nexus-vault seal: unknown option '" << a << "'\n";
             return 2;
@@ -261,6 +307,11 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
 
     if (seat.empty() || out_path.empty() || recipients.empty()) {
         *io.err << "nexus-vault seal: --seat, --recipient, and --out are required\n";
+        return 2;
+    }
+    const bool has_explicit = !set_pairs.empty() || !value_files.empty() || !pending_name.empty();
+    if (has_explicit && !in_path.empty()) {
+        *io.err << "nexus-vault seal: cannot combine --in with --set/--name/--value-file\n";
         return 2;
     }
     if (!is_valid_seat_name(seat)) {
@@ -272,18 +323,42 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
         return fail_status(*io.err, vs, 1);
     }
 
-    SecretBytes input_raw;
-    const Status rs = in_path.empty()
-                          ? read_stream_secret(io.in, kMaxVaultFileBytes, input_raw)
-                          : fs::secure_read_file(in_path, kMaxVaultFileBytes, input_raw, false);
-    if (!rs.ok()) {
-        return fail_status(*io.err, rs, 1);
-    }
-
     VaultPayload payload;
     payload.generation = 1;
-    if (const Status ps = compat::parse_legacy_kv_bundle(input_raw.view_utf8(), payload.secrets); !ps.ok()) {
-        return fail_status(*io.err, ps, 1);
+    if (has_explicit) {
+        for (const auto& kv : set_pairs) {
+            payload.secrets[kv.first] = SecretBytes(kv.second);
+        }
+        for (const auto& vf : value_files) {
+            SecretBytes raw_val;
+            if (const Status rs = fs::secure_read_file(vf.second, kMaxVaultFileBytes, raw_val, false); !rs.ok()) {
+                return fail_status(*io.err, rs, 1);
+            }
+            payload.secrets[vf.first] = std::move(raw_val);
+        }
+        if (!pending_name.empty()) {
+            SecretBytes stdin_val;
+            if (const Status rs = read_stream_secret(io.in, kMaxVaultFileBytes, stdin_val); !rs.ok()) {
+                return fail_status(*io.err, rs, 1);
+            }
+            payload.secrets[pending_name] = std::move(stdin_val);
+        }
+    } else {
+        SecretBytes input_raw;
+        const Status rs = in_path.empty()
+                              ? read_stream_secret(io.in, kMaxVaultFileBytes, input_raw)
+                              : fs::secure_read_file(in_path, kMaxVaultFileBytes, input_raw, false);
+        if (!rs.ok()) {
+            return fail_status(*io.err, rs, 1);
+        }
+        if (const Status ps = compat::parse_legacy_kv_bundle(input_raw.view_utf8(), payload.secrets); !ps.ok()) {
+            // Never echo raw secret bytes from invalid KV lines to stderr.
+            return fail_status(
+                *io.err,
+                Status::fail(ps.code, "invalid KV bundle syntax (secret contents omitted)", seat, {}, {},
+                             "use --name NAME --value-file PATH or --set NAME=VALUE for multi-line or raw values"),
+                1);
+        }
     }
     if (const Status ns = validate_secret_names(payload.secrets); !ns.ok()) {
         return fail_status(*io.err, ns, 1);
@@ -351,8 +426,12 @@ int cmd_unseal(const std::vector<std::string>& args, CliIo& io) {
         *io.err << "nexus-vault unseal: --seat, --key, and --in are required\n";
         return 2;
     }
-    if (format != "names" && format != "kv" && format != "json") {
-        *io.err << "nexus-vault unseal: --format must be names, kv, or json\n";
+    if (format != "names" && format != "kv" && format != "json" && format != "raw") {
+        *io.err << "nexus-vault unseal: --format must be names, kv, json, or raw\n";
+        return 2;
+    }
+    if (format == "raw" && only_name.empty()) {
+        *io.err << "nexus-vault unseal: --format raw requires --only NAME\n";
         return 2;
     }
 
@@ -394,6 +473,8 @@ int cmd_unseal(const std::vector<std::string>& args, CliIo& io) {
         for (const auto& kv : selected) {
             *io.out << kv.first << "=" << kv.second << "\n";
         }
+    } else if (format == "raw") {
+        *io.out << selected.front().second;
     } else {
         *io.out << "{";
         for (std::size_t i = 0; i < selected.size(); ++i) {
