@@ -215,7 +215,7 @@ def test_orchestrator():
     bad_td = api_teardown({"actor": "partial_td", "name": "box-tmp"})
     _assert(not bad_td["ok"] and bad_td["code"] == "forbidden", "teardown without remove grant refused")
     still_intact = api_show("rented", "box-tmp")
-    _assert(still_intact["ok"] and still_intact["record"]["provider_id"] == "lat-99", "refused teardown must not clear provider_id")
+    _assert(still_intact["ok"] and still_intact["row"]["provider_id"] == "lat-99", "refused teardown must not clear provider_id")
 
     _assert(api_teardown({"actor": "admin", "name": "box-tmp"})["ok"], "teardown succeeds")
     _assert(not api_show("rented", "box-tmp")["ok"], "teardown removed rented row")
