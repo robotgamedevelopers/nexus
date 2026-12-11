@@ -30,11 +30,13 @@
 #include "core/platform/platform.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -61,6 +63,9 @@ struct EngineConfig {
     std::uint32_t viewport_h = 720;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
+    // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
+    // Empty: no grants. Nothing is implied for any seat name.
+    std::vector<std::pair<std::string, std::string>> initial_grants;
     float scale = 1.0f;
     // This window's sync client_id: unique per window, so two windows on one server never share
     // a command-dedup lineage. Empty: WindowSync makes one unique to this window instance.
@@ -71,6 +76,23 @@ struct EngineConfig {
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
 };
+
+// AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
+// Both files absent: files_present is false and the roster is empty.
+// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
+// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
+struct ConfiguredRoster {
+    bool files_present = false;
+    std::string owner;
+    std::string workspace_org;
+    std::vector<std::string> ais;
+    std::vector<bool> is_admin;
+    std::vector<std::string> accounts;
+    std::string admin_name;
+};
+
+[[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend {
@@ -159,6 +181,28 @@ public:
     // structured Engine/Game commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
 
+    // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
+    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special.
+    [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
+    [[nodiscard]] bool seat_is_admin(const std::string& ai_name) const;
+    [[nodiscard]] std::string seat_account(const std::string& ai_name) const;
+
+    // Window and SSP principal: the human owner bound at open. The SSP shared key
+    // authenticates the window, not an AI seat. Never the admin seat, and never a name
+    // taken from an RPC payload.
+    [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_owner_; }
+    [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
+    [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
+
+    // Credential issued for one seat at driver spawn. Presenting it authenticates that
+    // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
+    [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
+    [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
+    [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
+
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
@@ -229,6 +273,16 @@ private:
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
+
+    std::string roster_owner_;
+    std::string roster_org_;
+    std::string roster_admin_;
+    std::map<std::string, std::string> driver_credentials_;
+    mutable std::mutex driver_cred_mu_;
+    std::vector<std::string> roster_ais_;
+    std::vector<bool> roster_is_admin_;
+    std::vector<std::string> roster_accounts_;
+    std::string rpc_caller_;
 };
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
