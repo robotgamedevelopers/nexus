@@ -1,4 +1,5 @@
 #include "views_host.h"
+#include "walk_harness.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -14,21 +15,9 @@ namespace {
 using namespace nexus::views;
 namespace fs = std::filesystem;
 
-std::string tla_set(const std::set<std::string>& items) {
-    std::string out = "{";
-    bool first = true;
-    for (const auto& s : items) {
-        if (!first) {
-            out += ", ";
-        }
-        first = false;
-        out += "\"" + s + "\"";
-    }
-    out += "}";
-    return out;
-}
-
-std::string tla_bool(bool b) { return b ? "TRUE" : "FALSE"; }
+using walk::next_rng;
+using walk::tla_bool;
+using walk::tla_set;
 
 struct TraceState {
     std::string op;
@@ -99,38 +88,20 @@ std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool in
     return out;
 }
 
-uint32_t next_rng(uint32_t& state) {
-    state = state * 1664525u + 1013904223u;
-    return state;
-}
+
 
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string repo_root;
-    uint32_t seed = 1;
-    size_t steps = 20;
-    std::string out_path;
-    std::string faulty;
-
-    std::vector<std::string> pos;
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        if (a == "--root" && i + 1 < argc) {
-            repo_root = argv[++i];
-        } else if (a.rfind("--faulty-", 0) == 0) {
-            faulty = a.substr(9);
-        } else {
-            pos.push_back(a);
-        }
-    }
-    if (pos.size() < 3 || repo_root.empty()) {
-        std::cerr << "usage: nexus_game_views_walk --root <repo> <seed> <steps> <out.tla> [--faulty-...]\n";
+    walk::WalkArgs wargs;
+    if (!walk::parse_walk_args(argc, argv, "nexus_game_views_walk", wargs)) {
         return 2;
     }
-    seed = static_cast<uint32_t>(std::stoul(pos[0]));
-    steps = static_cast<size_t>(std::stoul(pos[1]));
-    out_path = pos[2];
+    const std::string& repo_root = wargs.repo_root;
+    uint32_t seed = wargs.seed;
+    size_t steps = wargs.steps;
+    const std::string& out_path = wargs.out_path;
+    const std::string& faulty = wargs.faulty;
 
     ViewsHost host;
     auto base_no_k2 = read_sources_for_walk(repo_root, false);
@@ -271,19 +242,9 @@ int main(int argc, char** argv) {
         recs.push_back(format_record(st));
     }
 
-    std::ofstream out(out_path, std::ios::out | std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        std::cerr << "unable to write " << out_path << "\n";
+    if (!walk::write_tla_trace("GameViewsReloadTraceData", recs, out_path)) {
         return 1;
     }
-    out << "---- MODULE GameViewsReloadTraceData ----\n"
-        << "EXTENDS Sequences, Integers\n"
-        << "Trace == <<\n";
-    for (size_t i = 0; i < recs.size(); ++i) {
-        out << "  " << recs[i] << (i + 1 < recs.size() ? "," : "") << "\n";
-    }
-    out << ">>\n====\n";
-    out.flush();
 
     std::cout << "views_walk: seed=" << seed << " records " << recs.size() << " wrote " << out_path << "\n";
     return 0;

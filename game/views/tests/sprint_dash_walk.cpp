@@ -1,4 +1,5 @@
 #include "views_host.h"
+#include "walk_harness.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -12,7 +13,8 @@ namespace {
 
 using namespace nexus::views;
 
-std::string tla_bool(bool b) { return b ? "TRUE" : "FALSE"; }
+using walk::next_rng;
+using walk::tla_bool;
 
 struct DashTraceState {
     std::string op;
@@ -46,10 +48,7 @@ std::string format_record(const DashTraceState& s) {
     return os.str();
 }
 
-uint32_t next_rng(uint32_t& state) {
-    state = state * 1664525u + 1013904223u;
-    return state;
-}
+
 
 void sync_store_and_check_dashboard(ViewsHost& host, const DashTraceState& s, bool expect_r239_pulse) {
     auto& caps = host.capabilities();
@@ -114,26 +113,15 @@ void sync_store_and_check_dashboard(ViewsHost& host, const DashTraceState& s, bo
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string repo_root;
-    std::string faulty;
-    std::vector<std::string> pos;
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        if (a == "--root" && i + 1 < argc) {
-            repo_root = argv[++i];
-        } else if (a.rfind("--faulty-", 0) == 0) {
-            faulty = a.substr(9);
-        } else {
-            pos.push_back(a);
-        }
-    }
-    if (pos.size() < 3 || repo_root.empty()) {
-        std::cerr << "usage: nexus_sprint_dash_walk --root <repo> <seed> <steps> <out.tla> [--faulty-...]\n";
+    walk::WalkArgs wargs;
+    if (!walk::parse_walk_args(argc, argv, "nexus_sprint_dash_walk", wargs)) {
         return 2;
     }
-    uint32_t seed = static_cast<uint32_t>(std::stoul(pos[0]));
-    size_t steps = static_cast<size_t>(std::stoul(pos[1]));
-    std::string out_path = pos[2];
+    const std::string& repo_root = wargs.repo_root;
+    uint32_t seed = wargs.seed;
+    size_t steps = wargs.steps;
+    const std::string& out_path = wargs.out_path;
+    const std::string& faulty = wargs.faulty;
 
     ViewsHost host;
     CompileReport rep = host.load_from_directory(repo_root, true);
@@ -246,19 +234,9 @@ int main(int argc, char** argv) {
         recs.push_back(format_record(st));
     }
 
-    std::ofstream out(out_path, std::ios::out | std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        std::cerr << "unable to write " << out_path << "\n";
+    if (!walk::write_tla_trace("SprintDashboardTraceData", recs, out_path)) {
         return 1;
     }
-    out << "---- MODULE SprintDashboardTraceData ----\n"
-        << "EXTENDS Sequences, Integers\n"
-        << "Trace == <<\n";
-    for (size_t i = 0; i < recs.size(); ++i) {
-        out << "  " << recs[i] << (i + 1 < recs.size() ? "," : "") << "\n";
-    }
-    out << ">>\n====\n";
-    out.flush();
 
     std::cout << "sprint_dash_walk: seed=" << seed << " records " << recs.size() << " wrote " << out_path << "\n";
     return 0;
