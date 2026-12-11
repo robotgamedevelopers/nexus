@@ -229,6 +229,30 @@ void preallocate_basics() {
     CHECK(!fs::exists(pn));
 }
 
+void remove_tree_nofollow() {
+    // core.md M8: remove_tree uses fd-anchored openat(O_NOFOLLOW | O_DIRECTORY) + unlinkat and never follows symlinks.
+    CHECK_OK(durable_make_directory("work/rt_tree/sub"));
+    CHECK_OK(durable_replace("work/rt_tree/sub/a.txt", "hi", 2));
+    CHECK_OK(durable_make_directory("work/rt_outside"));
+    CHECK_OK(durable_replace("work/rt_outside/keep.txt", "safe", 4));
+#if !defined(_WIN32)
+    fs::create_directory_symlink(fs::absolute("work/rt_outside"), "work/rt_tree/sub/escape");
+    fs::create_directory_symlink(fs::absolute("work/rt_outside"), "work/rt_root_link");
+    // Removing a symlink root removes only the symlink, preserving target directory contents.
+    CHECK_OK(remove_tree("work/rt_root_link"));
+    CHECK(fs::symlink_status("work/rt_root_link").type() == fs::file_type::not_found);
+    CHECK(fs::exists("work/rt_outside/keep.txt"));
+    CHECK(read("work/rt_outside/keep.txt") == "safe");
+#endif
+    // Removing a tree containing a nested symlink removes the tree and symlink, preserving target directory contents.
+    CHECK_OK(remove_tree("work/rt_tree"));
+    CHECK(!fs::exists("work/rt_tree"));
+    CHECK(fs::exists("work/rt_outside/keep.txt"));
+    CHECK(read("work/rt_outside/keep.txt") == "safe");
+    // Removing a non-existent path is a clean no-op.
+    CHECK_OK(remove_tree("work/rt_does_not_exist"));
+}
+
 }  // namespace
 
 int main() {    fs::remove_all("work");
@@ -245,6 +269,8 @@ int main() {    fs::remove_all("work");
     fsync_ordering();
     phase("preallocate_basics");
     preallocate_basics();
+    phase("remove_tree_nofollow");
+    remove_tree_nofollow();
     fs::remove_all("work");
     return check::finish("core_durable_test");
 }
