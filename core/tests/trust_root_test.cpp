@@ -1,10 +1,13 @@
-// whole.md H8: app-signing trust root must NEVER be trust-on-first-use from a CLI argument.
+// whole.md H8: app-signing trust root must NEVER be trust-on-first-use from a CLI argument,
+// existing trust roots must not be overwritten without --replace, and keygen/sign-app/trust-key
+// provide a cold-followable explicit signing workflow.
 // Zero real time, zero sockets, zero network: calls supervisor::recovery_verb directly in-process.
 #include "crypto/pq_sign.h"
 #include "platform/platform.h"
 #include "supervisor/supervisor.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -16,11 +19,46 @@
 
 namespace {
 
-int run_verb(const std::vector<std::string>& args) {
-    std::FILE* sink = std::tmpfile();
-    if (!sink) return 99;
-    const int rc = nexus::core::supervisor::recovery_verb(args, sink, sink);
-    std::fclose(sink);
+void clear_origin_env() {
+    static const char* kVars[] = {
+        "NEXUS_SESSION", "NEXUS_CONNECTION", "NEXUS_CORE_HELD", "NEXUS_GIT_GRANT",
+        "NEXUS_AGENT", "NEXUS_PARENT", "NEXUS_CHILD",
+    };
+    for (const char* v : kVars) {
+#if defined(_WIN32)
+        (void)_putenv_s(v, "");
+#else
+        (void)::unsetenv(v);
+#endif
+    }
+}
+
+std::string read_tmp(std::FILE* f) {
+    std::fflush(f);
+    std::rewind(f);
+    std::string out;
+    char buf[512];
+    for (;;) {
+        const std::size_t n = std::fread(buf, 1, sizeof(buf), f);
+        if (n == 0) break;
+        out.append(buf, n);
+    }
+    return out;
+}
+
+int run_verb(const std::vector<std::string>& args, std::string* out_s = nullptr, std::string* err_s = nullptr) {
+    std::FILE* fo = std::tmpfile();
+    std::FILE* fe = std::tmpfile();
+    if (!fo || !fe) {
+        if (fo) std::fclose(fo);
+        if (fe) std::fclose(fe);
+        return 99;
+    }
+    const int rc = nexus::core::supervisor::recovery_verb(args, fo, fe);
+    if (out_s) *out_s = read_tmp(fo);
+    if (err_s) *err_s = read_tmp(fe);
+    std::fclose(fo);
+    std::fclose(fe);
     return rc;
 }
 
@@ -30,6 +68,8 @@ int main() {
     namespace fs = std::filesystem;
     namespace plat = nexus::core::platform;
     namespace crypto = nexus::core::crypto;
+
+    clear_origin_env();
 
 #if defined(_WIN32)
     const auto pid = static_cast<unsigned long>(_getpid());
@@ -57,11 +97,12 @@ int main() {
         "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f:"
         "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f";
 
-    // 1. Fresh root without trusted_keys: place-app with --sign-seeds MUST FAIL CLOSED (no TOFU!).
-    const std::string root1 = (base / "root1").string();
-    const int rc_tofu = run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_a});
-    if (rc_tofu == 0) {
-        std::fprintf(stderr, "H8 FAIL: place-app succeeded without pinned trusted_keys (TOFU still present!)\n");
+    // 1. Fresh root without trusted_keys: place-app with --sign-seeds MUST FAIL CLOSED with "trusted_keys missing".
+    const std::string root1 = (base / "nested" / "root1").string();
+    std::string out_s, err_s;
+    const int rc_tofu = run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_a}, &out_s, &err_s);
+    if (rc_tofu == 0 || err_s.find("trusted_keys missing") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: expected trusted_keys missing refusal, got rc=%d err=%s\n", rc_tofu, err_s.c_str());
         return 2;
     }
     if (fs::exists(root1 + "/trusted_keys")) {
@@ -69,37 +110,76 @@ int main() {
         return 3;
     }
 
-    // 2. trust-key refuses malformed key files.
+    // 2. trust-key refuses malformed key files and leaves no trusted_keys.
     const std::string bad_keys = (base / "bad_keys.pub").string();
     const std::string bad_text = "not-a-valid-key-line\n";
     if (!plat::durable_replace(bad_keys, bad_text.data(), bad_text.size()).ok()) return 4;
-    if (run_verb({"trust-key", "--root", root1, "--key-file", bad_keys}) == 0) {
+    if (run_verb({"trust-key", "--root", root1, "--key-file", bad_keys}, &out_s, &err_s) == 0) {
         std::fprintf(stderr, "H8 FAIL: trust-key accepted malformed key file\n");
         return 5;
     }
-    if (fs::exists(root1 + "/trusted_keys")) {
-        std::fprintf(stderr, "H8 FAIL: malformed trust-key left trusted_keys on disk\n");
-        return 6;
-    }
+    if (fs::exists(root1 + "/trusted_keys")) return 6;
 
-    // 3. Explicit trust-key with valid public key file pins root1/trusted_keys.
-    std::string tk_a;
+    // 3. Explicit trust-key creates missing nested root and pins key-a.
+    std::string tk_a, tk_b;
     if (!crypto::format_trusted_key_from_seeds(seeds_a, tk_a).ok()) return 7;
-    const std::string good_keys = (base / "key_a.pub").string();
-    if (!plat::durable_replace(good_keys, tk_a.data(), tk_a.size()).ok()) return 8;
-    if (run_verb({"trust-key", "--root", root1, "--key-file", good_keys}) != 0) {
-        std::fprintf(stderr, "H8 FAIL: trust-key failed on valid key file\n");
-        return 9;
+    if (!crypto::format_trusted_key_from_seeds(seeds_b, tk_b).ok()) return 8;
+    const std::string keys_a_file = (base / "key_a.pub").string();
+    const std::string keys_b_file = (base / "key_b.pub").string();
+    if (!plat::durable_replace(keys_a_file, tk_a.data(), tk_a.size()).ok()) return 9;
+    if (!plat::durable_replace(keys_b_file, tk_b.data(), tk_b.size()).ok()) return 10;
+    if (run_verb({"trust-key", "--root", root1, "--key-file", keys_a_file}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: trust-key failed on valid key file: %s\n", err_s.c_str());
+        return 11;
     }
 
-    // 4. place-app with pinned key-a succeeds; place-app with unpinned key-b FAILS CLOSED.
-    if (run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_a}) != 0) {
-        std::fprintf(stderr, "H8 FAIL: place-app failed for explicitly pinned key-a\n");
-        return 10;
+    // 4. place-app with pinned key-a succeeds; unpinned key-b FAILS CLOSED.
+    if (run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_a}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: place-app failed for pinned key-a: %s\n", err_s.c_str());
+        return 12;
     }
-    if (run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_b}) == 0) {
+    if (run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_b}, &out_s, &err_s) == 0) {
         std::fprintf(stderr, "H8 FAIL: place-app accepted unpinned key-b\n");
-        return 11;
+        return 13;
+    }
+
+    // 5. Overwriting existing different trusted_keys WITHOUT --replace MUST FAIL CLOSED!
+    if (run_verb({"trust-key", "--root", root1, "--key-file", keys_b_file}, &out_s, &err_s) == 0 ||
+        err_s.find("--replace") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: trust-key overwrote existing pin without --replace (err=%s)\n", err_s.c_str());
+        return 14;
+    }
+    // With --replace: succeeds, prints old & new sha256 fingerprints, and switches pin to key-b.
+    if (run_verb({"trust-key", "--root", root1, "--key-file", keys_b_file, "--replace"}, &out_s, &err_s) != 0 ||
+        out_s.find("old_sha256=") == std::string::npos || out_s.find("new_sha256=") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: trust-key --replace failed or missed fingerprints (out=%s err=%s)\n", out_s.c_str(), err_s.c_str());
+        return 15;
+    }
+    if (run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_b}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: place-app failed for newly replaced key-b: %s\n", err_s.c_str());
+        return 16;
+    }
+
+    // 6. Full cold workflow: keygen -> sign-app -> trust-key -> place-app --signature-file.
+    const std::string root2 = (base / "cold_root").string();
+    const std::string priv_key = (base / "cold.key").string();
+    const std::string pub_key = (base / "cold.pub").string();
+    const std::string sig_file = (base / "app.sig").string();
+    if (run_verb({"keygen", "--id", "cold-mac", "--out-key", priv_key, "--out-pub", pub_key}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: keygen failed: %s\n", err_s.c_str());
+        return 17;
+    }
+    if (run_verb({"sign-app", "--key", priv_key, "--app", fake_app, "--out", sig_file}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: sign-app failed: %s\n", err_s.c_str());
+        return 18;
+    }
+    if (run_verb({"trust-key", "--root", root2, "--key-file", pub_key}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: trust-key cold failed: %s\n", err_s.c_str());
+        return 19;
+    }
+    if (run_verb({"place-app", "--root", root2, "--app", fake_app, "--signature-file", sig_file}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: place-app --signature-file failed: %s\n", err_s.c_str());
+        return 20;
     }
 
     fs::remove_all(base, ec);

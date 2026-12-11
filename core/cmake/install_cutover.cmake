@@ -1,4 +1,4 @@
-# Stages a complete $NEXUS_CORE_HOME ({boot, current, cores/<id>/core, apps/<hash>/{application.dylib|so|dll, manifest.bin, placed}, trusted_keys})
+# Stages a complete $NEXUS_CORE_HOME ({boot, current, cores/<id>/core, apps/<hash>/{application.dylib|so|dll, manifest.bin, placed}, trusted_keys}); requires TRUSTED_KEYS_FILE or pre-pinned trusted_keys (no TOFU)
 # when NEXUS_STAGE_CORE_HOME is set at cmake --install time or invoked via `cmake -P install_cutover.cmake`.
 cmake_minimum_required(VERSION 3.20)
 

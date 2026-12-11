@@ -1,72 +1,62 @@
-# Set up nexus v2 on a fresh Mac
+# Setting up nexus v2 on a fresh Mac (in progress)
 
-> **Current `v2` status (truthful snapshot):** `v2` is under active development toward the Patrick L1–L6 delivery milestones ([ROADMAP.md](ROADMAP.md)).
-> - **Working today on `v2`:** Kernel (`core/` L1–L9), engine libraries (`app/` A1–A13), Starlark game layer (`game/` S1–S9), explicit pinned app-signing trust root (`core trust-key` / `core install --trusted-keys`, zero TOFU), and mock-backed verification harnesses.
-> - **Still in progress (marked explicitly in steps below):** Config-driven roster & owner identity (L2), live window-to-server `WindowSync` and real Claude/Codex CLI turns with sign-in (L3), real interactive `Nexus.app` window & hotkey overlay (L4), automated TCC reset/preflight & install audit fixes (L5b), and cold-start acceptance (L6).
-> - To install the current working interactive v1 app today, use branch `main` and follow [docs/setup.md](setup.md).
+> **Truthful `v2` status:** `v2` is under active development toward the Patrick L1–L6 delivery milestones ([ROADMAP.md](ROADMAP.md)).
+> - **Implemented on `v2` today:** `core/` kernel targets, `app/` engine libraries, `game/` Starlark modules, explicit pinned app-signing (`nexus-core keygen`, `sign-app`, `trust-key`, `install --trusted-keys`, zero TOFU), and unit/mock-backed verification tests.
+> - **Still in progress (marked below):** Config-driven roster & owner identity (L2), live window-to-server `WindowSync` and real Claude/Codex CLI turns with sign-in (L3), real interactive `Nexus.app` window & hotkey overlay (L4), automated TCC reset/preflight & install audit fixes (L5b), and cold-start acceptance (L6).
 
-You are the AI setting up `v2` on a fresh Apple Silicon Mac. Follow each step in order and verify every check before moving on.
+### 1. Prerequisites
 
-## 1. Prerequisites
-
-Check that the machine has:
-- Apple Silicon macOS (macOS 15+ / 26 recommended)
+Check that the fresh Apple Silicon Mac has:
 - Xcode Command Line Tools (`xcode-select -p`)
 - CMake 3.28+, Ninja, and Rust/Cargo (`command -v cmake ninja cargo`)
 - At least one harness CLI installed for L3(b)+ real turns (`command -v claude` or `command -v codex`)
 
-## 2. Build nexus v2
+### 2. Build nexus v2
 
-Clone or open the repository on branch `v2` and configure a Release build:
+On a fresh `$HOME` with an empty Cargo cache, either pre-fetch Rust crates (`cargo fetch --manifest-path app/starlark/rust/Cargo.toml`) or pass `-DNEXUS_CARGO_OFFLINE=OFF` so offline builds do not fail resolving crates such as `allocative`:
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_CARGO_OFFLINE=OFF
 cmake --build build --parallel
-```
-
-Verify the core and engine unit tests pass:
-
-```sh
 ctest --test-dir build --output-on-failure -L unit
 ```
 
-## 3. Pin the app-signing trust root (explicit trust, no TOFU)
+### 3. Generate a signing key, pin the trust root, and sign the app (no TOFU)
 
-`nexus-core` **refuses** unsigned or unpinned application modules (`trusted_keys missing ...; refusing unsigned/unpinned builds`) and **never** trusts a signing key on first use from a CLI argument (`whole.md` H8).
+`nexus-core` **refuses** unsigned or unpinned application modules (`trusted_keys missing ...`) and **never** trusts a signing key on first use from a CLI argument (`whole.md` H8). Overwriting an existing different trust root is also refused unless `--replace` is passed (which prints and logs old and new SHA-256 fingerprints).
 
-Pin the public key file (`KEY_ID ED25519_PK_HEX MLDSA65_PK_HEX`, one key per line) explicitly from outside any live nexus session:
-
-```sh
-./build/core/nexus-core trust-key --root "$HOME/.nexus/core" --key-file /path/to/trusted_keys.pub
-```
-
-Or pass `--trusted-keys /path/to/trusted_keys.pub` directly to `nexus-core install`:
+Run these steps from outside any live nexus session:
 
 ```sh
-./build/core/nexus-core install   --root "$HOME/.nexus/core"   --executable ./build/core/nexus-core   --install-boot   --trusted-keys /path/to/trusted_keys.pub   --app ./build/app/application.dylib   --signature /path/to/application.sig   --write-service
+# 1. Generate an Ed25519 + ML-DSA-65 signing keypair (private key written 0600; keep it offline/owner-only)
+./build/core/nexus-core keygen --id local-mac --out-key "$HOME/.nexus/signing.key" --out-pub "$HOME/.nexus/signing.pub"
+
+# 2. Sign ./build/application.dylib to a signature file
+./build/core/nexus-core sign-app --key "$HOME/.nexus/signing.key" --app ./build/application.dylib --out ./build/application.sig
+
+# 3. Pin the public key explicitly as the trust root (creates ~/.nexus/core if missing)
+./build/core/nexus-core trust-key --root "$HOME/.nexus/core" --key-file "$HOME/.nexus/signing.pub"
+
+# 4. Install core + boot launcher + signed application.dylib
+./build/core/nexus-core install \
+  --root "$HOME/.nexus/core" \
+  --executable ./build/core/nexus-core \
+  --install-boot \
+  --trusted-keys "$HOME/.nexus/signing.pub" \
+  --app ./build/application.dylib \
+  --signature-file ./build/application.sig \
+  --write-service
 ```
 
-Check that `$HOME/.nexus/core/trusted_keys` exists and matches your pinned public key file before placing or activating any application build.
+Check that `$HOME/.nexus/core/trusted_keys` exists and matches `$HOME/.nexus/signing.pub`.
 
-## 4. macOS code signing & TCC privacy grants
+### 4. macOS code signing & TCC privacy grants *(L5b — in progress)*
 
-- **Persistent local signer:** `core/cmake/macos_signing.cmake` signs macOS binaries with the persistent `"Nexus Local Signer"` identity so privacy grants survive upgrades.
-- **TCC grants *(L5b — in progress)*:** Upgrading from ad-hoc signing to a persistent signer requires resetting per-folder TCC grants and naming `AssociatedBundleIdentifiers` in the LaunchAgent (`t-v2-macos-tcc-reset`), and preflighting guarded folders (`Documents`, `Desktop`, `Downloads`, external/network volumes) before opening an AI workspace (`t-v2-tcc-preflight`). Until L5b lands, grant Terminal/Nexus access only to its own workspace directory.
+- `core/cmake/macos_signing.cmake` uses `"Nexus Local Signer"` when present in the login keychain (falling back to ad-hoc signing otherwise).
+- Automated TCC grant reset on upgrade from ad-hoc signing (`t-v2-macos-tcc-reset`) and privacy preflight before opening guarded folders (`t-v2-tcc-preflight`) are tracked under L5b.
 
-## 5. Configuration (`ais.json`, `accounts.json`, owner & role)
+### 5. Configuration & first Claude turn *(L2, L3, L4, L6 — in progress)*
 
-*(L2 — in progress: removing hard-coded roster defaults in `app/engine/engine.cpp`.)*
-
-Once L2 lands, configure:
-1. **Owner:** set the human owner in the server config (never hard-coded).
-2. **Roster (`ais.json` / `accounts.json`):** list each AI, its harness (`claude`, `codex`, etc.), and its role:
-   - First AI (installer) defaults to **admin** (`"admin": true`, runs as your login).
-   - Every additional AI defaults to **sandboxed** (walled to its workspace, credentials held in the server vault).
-
-## 6. First interactive launch & Claude turn
-
-*(L3(a)/(b), L4, L6 — in progress.)*
-
-1. Launch `Nexus.app` (L4 real interactive core + app window with `⌘-~` hotkey overlay).
-2. Sign in to your Claude/Codex account inside the nexus window (L3(b)).
-3. Select the first AI tab from the roster, send a prompt, and verify a real Claude turn completes and persists across restart (L6 acceptance).
+- **L2 (in progress):** Configure human owner and AI roster (`ais.json` / `accounts.json`: first AI admin, additional AIs sandboxed).
+- **L3–L4 (in progress):** Launch real interactive `Nexus.app` (hotkey overlay), sign in to Claude/Codex, and run live turns.
+- **L6 (acceptance):** Fresh macOS login follows these steps cold and completes a real Claude turn.
