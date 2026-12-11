@@ -862,6 +862,21 @@ void housekeeping_safe_posix_and_bug10() {
     auto hkfs = make_posix_housekeep_fs({}, {root});
     Housekeeper hk(clock, audit, *hkfs);
 
+    // fable-whole.md M23: git repo with stray CMakeCache.txt must be classified as Clone, NEVER deleted as Build!
+    const std::string git_with_cmake = root + "/proj/git_with_cmake";
+    fs::create_directories(git_with_cmake + "/.git");
+    {
+        std::ofstream cf(git_with_cmake + "/CMakeCache.txt");
+        cf << "CMAKE_HOME_DIRECTORY:INTERNAL=" << (base + "/other_src") << "\n";
+    }
+    {
+        const auto old_t = fs::file_time_type::clock::now() - std::chrono::hours(72);
+        std::error_code ec;
+        fs::last_write_time(git_with_cmake + "/CMakeCache.txt", old_t, ec);
+        fs::last_write_time(git_with_cmake + "/.git", old_t, ec);
+        fs::last_write_time(git_with_cmake, old_t, ec);
+    }
+
     HkSettings st;
     st.home = base + "/fake_home";
     st.roots = {root, st.home + "/.nexus"};  // protected root must be ignored!
@@ -877,6 +892,7 @@ void housekeeping_safe_posix_and_bug10() {
     CHECK(!fs::exists(root + "/.nexus-spill-99"));
     CHECK(fs::exists(root + "/proj/kept_build/.nexus-keep"));  // .nexus-keep untouched
     CHECK(fs::exists(outside + "/secret.txt"));                // symlink escape NEVER touched!
+    CHECK(fs::exists(git_with_cmake + "/.git"));               // M23: git repo with CMakeCache.txt preserved!
 #endif
 }
 
