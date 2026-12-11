@@ -569,6 +569,29 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
         std::fclose(f);
         return rc;
     };
+    // whole.md L1: with no daemon running, `core status` must report `stopped` (not `running`),
+    // and when a daemon is running, `resolve_status_phase` must prefer the live daemon phase.
+    {
+        const std::string out_path = root + "/status_offline.txt";
+        std::FILE* sf = std::fopen(out_path.c_str(), "wb");
+        CHECK(sf != nullptr);
+        if (sf) {
+            CHECK(supervisor::recovery_verb({"status", root}, sf, sf) == 0);
+            std::fclose(sf);
+            std::string st_out;
+            CHECK_OK(platform::read_file(out_path, 65536, st_out));
+            CHECK(st_out.find("app.phase=stopped\n") != std::string::npos);
+            CHECK(st_out.find("app.phase=running\n") == std::string::npos);
+            CHECK(st_out.find("daemon=(not running)\n") != std::string::npos);
+        }
+        CHECK(supervisor::resolve_status_phase(true, "ok phase=running last_good=abc candidate=(none) shun_count=0", true, false, false) == "running");
+        CHECK(supervisor::resolve_status_phase(true, "ok phase=checking last_good=abc candidate=def shun_count=0", true, false, false) == "checking");
+        CHECK(supervisor::resolve_status_phase(true, "ok phase=rescue last_good=abc candidate=(none) shun_count=0", true, false, false) == "rescue");
+        CHECK(supervisor::resolve_status_phase(false, "", true, false, false) == "stopped");
+        CHECK(supervisor::resolve_status_phase(false, "", true, true, false) == "probation");
+        CHECK(supervisor::resolve_status_phase(false, "", true, false, true) == "rescue");
+        CHECK(supervisor::resolve_status_phase(false, "", false, false, false) == "rescue");
+    }
     CHECK(run_cli({"status", root}) == 0);
     CHECK(run_cli({"logs", root, "10"}) == 0);
     CHECK(run_cli({"rollback", root}) == 0);

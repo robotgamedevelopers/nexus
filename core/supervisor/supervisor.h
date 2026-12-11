@@ -254,6 +254,11 @@ private: friend struct WalkFaultAccess;
 std::string control_endpoint(const std::string& root);
 Status control_request(const std::string& root, const std::string& request, std::string& reply);
 
+// whole.md L1: resolves the `app.phase` line for `core status`, preferring the running daemon's live
+// phase over the on-disk record and reporting "stopped" (not "running") when no daemon is running.
+std::string resolve_status_phase(bool daemon_up, const std::string& live_reply,
+                                 bool has_last_good, bool in_probation, bool has_rescue_reason);
+
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out = stdout, std::FILE* err = stderr);
 int cli_main(int argc, char** argv, std::FILE* out = stdout, std::FILE* err = stderr);
 

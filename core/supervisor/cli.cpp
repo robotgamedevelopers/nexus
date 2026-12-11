@@ -120,11 +120,12 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
         return 1;
     }
     const std::string cur = read_link_id(root, "current"), fb = read_link_id(root, "fallback");
-    const char* app_phase = !rec.rescue_reason.empty() || rec.last_good.id.empty() ? "rescue" : (rec.probation.active ? "probation" : "running");
+    const std::string app_phase = resolve_status_phase(
+        daemon_up, live, !rec.last_good.id.empty(), rec.probation.active, !rec.rescue_reason.empty());
     std::fprintf(out, "root=%s\nboot.current=%s (%s)\nboot.fallback=%s (%s)\nstorage.slots=%s active_slot=%d generation=%llu ballast_bytes=%llu\napp.phase=%s\napp.last_good=%s\n",
                  root.c_str(), cur.c_str(), boot_build_state(root, cur).c_str(), fb.c_str(), boot_build_state(root, fb).c_str(),
                  st.slots_present ? "ready" : "none", st.active_slot, static_cast<unsigned long long>(st.generation),
-                 static_cast<unsigned long long>(st.ballast_size), app_phase, rec.last_good.id.empty() ? "(none)" : rec.last_good.id.c_str());
+                 static_cast<unsigned long long>(st.ballast_size), app_phase.c_str(), rec.last_good.id.empty() ? "(none)" : rec.last_good.id.c_str());
     std::fprintf(out, "storage.slot_a=%s/%llu storage.slot_b=%s/%llu\n", st.slot_kind[0].c_str(), static_cast<unsigned long long>(st.slot_generation[0]),
                  st.slot_kind[1].c_str(), static_cast<unsigned long long>(st.slot_generation[1]));
     std::fprintf(out, "app.good_ring="); if (rec.good_ring.empty()) std::fprintf(out, "(empty)");
@@ -427,6 +428,27 @@ int cmd_service_config(const std::vector<std::string>& args, std::FILE* out, std
 }
 
 }  // namespace
+
+std::string resolve_status_phase(bool daemon_up, const std::string& live_reply,
+                                 bool has_last_good, bool in_probation, bool has_rescue_reason) {
+    if (daemon_up && live_reply.rfind("ok ", 0) == 0) {
+        const std::string key = "phase=";
+        std::size_t pos = live_reply.find(key, 3);
+        while (pos != std::string::npos) {
+            if (pos == 3 || live_reply[pos - 1] == ' ') {
+                const std::size_t val_start = pos + key.size();
+                const std::size_t val_end = live_reply.find(' ', val_start);
+                const std::string val = live_reply.substr(
+                    val_start, val_end == std::string::npos ? std::string::npos : val_end - val_start);
+                if (!val.empty()) return val;
+            }
+            pos = live_reply.find(key, pos + 1);
+        }
+    }
+    if (has_rescue_reason || !has_last_good) return "rescue";
+    if (in_probation) return "probation";
+    return "stopped";
+}
 
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     const std::string word = args.empty() ? std::string() : args[0];
