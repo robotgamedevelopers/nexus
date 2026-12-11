@@ -79,7 +79,7 @@ public:
         if (ceiling_ > 0) u.ceiling = ver(ceiling_);
         u.manual = "by hand";
         engine_ = Engine({u});
-        policy_.everyMs = fault_ == Fault::Rate ? 1 : kInterval * kTick;
+        policy_.everyMs = fault_ == Fault::Rate ? 1 : static_cast<std::uint64_t>(kInterval) * kTick;
         if (personPin_) policy_.pins[harness] = ver(1);
         installed_ = 1;
         files_[file(1)] = 1;
@@ -221,7 +221,7 @@ private:
 
     // What the model's Check needs (DueTimer \/ DueOld), from the walk's own record of the book.
     bool due(const Book& b) const {
-        const bool timer = !b.lastCheck || now_ * kTick >= *b.lastCheck + kInterval * kTick;
+        const bool timer = !b.lastCheck || static_cast<std::uint64_t>(now_) * kTick >= *b.lastCheck + static_cast<std::uint64_t>(kInterval) * kTick;
         return timer || (b.tooOld && b.tooOldSeen != b.installed);
     }
 
@@ -273,7 +273,7 @@ private:
             checkFails_ = chance(4);
             Ports p = ports();
             const CheckResult r = check(*engine_.updater(harness_), kProgram, p);
-            engine_.checked(harness_, now_ * kTick, r);
+            engine_.checked(harness_, static_cast<std::uint64_t>(now_) * kTick, r);
             record("checked");
             return;
         }
@@ -284,7 +284,7 @@ private:
         const Phase was = b.phase;
         const bool wasDue = due(b);
         const bool q = fault_ == Fault::Busy ? true : quiet();
-        const std::optional<Step> s = engine_.next(harness_, now_ * kTick, policy_, q);
+        const std::optional<Step> s = engine_.next(harness_, static_cast<std::uint64_t>(now_) * kTick, policy_, q);
         if (!s) {
             if (was == Phase::Idle && b.phase == Phase::Waiting) {
                 if (!wasDue) early_ = true;
@@ -299,7 +299,7 @@ private:
                 break;
             case StepKind::Look: {
                 Ports p = ports();
-                engine_.checked(harness_, now_ * kTick, look(kProgram, p));
+                engine_.checked(harness_, static_cast<std::uint64_t>(now_) * kTick, look(kProgram, p));
                 record("look");
                 break;
             }
@@ -323,7 +323,7 @@ private:
         const Result r = update(*engine_.updater(harness_), kProgram, target_, "/keep", b.refused, p);
         if (r.end == Result::End::Kept && kBreaks.contains(num(r.to))) keptBreaker_ = true;
         if (r.end == Result::End::RolledBack) rolledBack_ = true;
-        engine_.updated(harness_, now_ * kTick, r);
+        engine_.updated(harness_, static_cast<std::uint64_t>(now_) * kTick, r);
         pins_.clear();
         if (installedNow_) {
             ++updates_;

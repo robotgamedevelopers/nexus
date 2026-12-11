@@ -2722,7 +2722,7 @@ void testRecover() {
     harnessFails(h, kStart + 2);
     h.tick(kStart + 12);
     h.exited("exited with status 0", kStart + 13);     // retired: not a failed start
-    for (int k = 0; k < 3; ++k) {
+    for (Millis k = 0; k < 3; ++k) {
         h.exited("exited with status 1", kStart + 14 + k);  // each start fails before its hello
     }
     CHECK(h.held() && h.activity() == sync::Activity::Down && !h.recoveryDue());

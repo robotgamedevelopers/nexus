@@ -201,7 +201,7 @@ void board() {
 void boardListing() {
     sync::Notes n;
     std::string why;
-    for (int i = 1; i <= 25; ++i)
+    for (std::uint64_t i = 1; i <= 25; ++i)
         sync::postNote(n, "ada", "", "note " + std::to_string(i) + "\nsecond line", {}, kT0 + i, false, &why);
     CHECK(sync::takeNote(n, "bo", "nb-25", kT0 + 30, &why));
     const std::string listed = sync::boardText(n, "cy");

@@ -91,8 +91,9 @@ const char* const kHello = "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":
                            "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n";
 
 Millis now() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
+    return static_cast<Millis>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
 }
 
 bool has(const std::string& text, const std::string& part) {

@@ -226,7 +226,7 @@ void scheduled(const std::string& self, const char* tracePath = nullptr) {
     sample("due");
     require(eventually([&] { services.tick(5000); return starts(temp.path) == 1; }), "periodic first run");
     sample("launch");
-    for (int i = 1; i <= 12; ++i) pump(services, 5000 + i * 5000);
+    for (std::uint64_t i = 1; i <= 12; ++i) pump(services, 5000 + i * 5000);
     sample("observe");
     require(starts(temp.path) == 1 && !fs::exists(temp.path / "overlap"), "periodic service overlapped");
     std::ofstream(temp.path / "release") << "done\n";

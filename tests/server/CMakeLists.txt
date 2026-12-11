@@ -13,6 +13,9 @@
 #   model_nightly  TLC: Supervisor.tla on its larger instance
 
 set(warnings ${NEXUS_WARNINGS})
+if(NOT MSVC)
+    list(APPEND warnings -Wconversion -Wswitch-enum)
+endif()
 
 # The state cursor's walk (models/GreyCursorTrace.tla): the supervisor, what the window holds and how it draws it.
 add_executable(grey_cursor_walk grey_cursor_walk.cpp)

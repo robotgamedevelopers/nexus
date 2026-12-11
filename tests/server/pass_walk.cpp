@@ -116,12 +116,10 @@ std::string tlaBool(bool b) {
 }
 
 const char* actionKindName(sync::ActionKind k) {
-    switch (k) {
-    case sync::ActionKind::Send: return "Send";
-    case sync::ActionKind::Queue: return "Queue";
-    case sync::ActionKind::Stop: return "Stop";
-    default: return "Send";
-    }
+    if (k == sync::ActionKind::Send) return "Send";
+    if (k == sync::ActionKind::Queue) return "Queue";
+    if (k == sync::ActionKind::Stop) return "Stop";
+    return "Send";
 }
 
 // `resumes`: how many of kInterruptedPrompt's entries came before this one in its transcript.
