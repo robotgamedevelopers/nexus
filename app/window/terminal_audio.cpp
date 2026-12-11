@@ -388,12 +388,15 @@ CueSpec unpack_cue(PackedCue packed) noexcept {
 
 SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate) {
     SynthesizedCue out;
-    out.sample_rate = std::max<std::uint32_t>(8000, sample_rate);
+    constexpr std::uint32_t kMinSampleRate = 8000u;
+    constexpr std::uint32_t kMaxSampleRate = 384000u;
+    out.sample_rate = std::clamp<std::uint32_t>(sample_rate, kMinSampleRate, kMaxSampleRate);
     const PackedCue p = pack_cue(spec);
     if (p.word == 0) return out;
     const CueSpec u = unpack_cue(p);
+    const double raw_len = static_cast<double>(u.duration_ms) * static_cast<double>(out.sample_rate) / 1000.0;
     const std::uint32_t len =
-        std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::llround(u.duration_ms * out.sample_rate / 1000.0)));
+        std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::llround(raw_len)));
     out.samples.resize(len);
     constexpr double kPi = 3.14159265358979323846;
     double phase = 0.0;

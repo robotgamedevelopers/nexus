@@ -20,7 +20,7 @@ option(APP_WINDOW_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 if(MSVC)
     set(app_window_warnings /W4 /w44061 /w44062 /WX /permissive- /utf-8)
 else()
-    set(app_window_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
+    set(app_window_warnings -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 endif()
 
 if(NOT TARGET nexus_app_sync)
