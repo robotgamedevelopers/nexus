@@ -119,6 +119,17 @@ int main() {
     CHECK(plan(host, "Enter", "/stop").delivery == Delivery::Stop);
     CHECK(plan(host, "Enter", "/quit").delivery == Delivery::Quit);
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
+    // /restart restarts the tab's AI's driver (the window sends it to the server, which decides), /restart window the
+    // window; any other word after it is one line naming both, and nothing is sent or restarted. Plant: map "/restart"
+    // back to {"op": "restart"}.
+    for (const char* key : {"Enter", "Command+Enter"}) {
+        CHECK(plan(host, key, "/restart").delivery == Delivery::RestartAI);
+        CHECK(plan(host, key, "  /restart  ").delivery == Delivery::RestartAI);
+        CHECK(plan(host, key, "/restart window").delivery == Delivery::Restart);
+        const auto other = plan(host, key, "/restart now");
+        CHECK(!sent(other) && other.delivery == Delivery::None && other.notices.size() == 1 &&
+              other.notices.front().find("/restart window") != std::string::npos);
+    }
     CHECK(plan(host, "Enter", "/load").delivery == Delivery::Load);
     // /new is Command-N typed, its words the new session's name; /terminal is Command-T typed; /close closes at once
     // (Glenn, 2026-12-08). None is sent, and /new alone names nothing. Plant: drop their rows from prompt_key.
@@ -198,12 +209,13 @@ int main() {
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
     // /help is listed first, in Essentials, since the help key went (2026-12-05).
     // /new and /terminal sit in Tabs, each after its key's row (Glenn, 2026-12-08).
-    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop", "/account",
+    // /restart sits in Conversation after /stop (2026-12-11); /restart window is the window's, unlisted.
+    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop", "/restart", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
-    for (const char* unlisted : {"/secrets", "/restart", "/close", "/quit"}) all.push_back(unlisted);
+    for (const char* unlisted : {"/secrets", "/close", "/quit"}) all.push_back(unlisted);
     // /select, /switch and /login are gone: none is listed nor run, and each answers with the one form to use.
     for (const auto& c : all) CHECK(c != "/switch" && c != "/select" && c != "/login");
     for (const auto& name : window) {

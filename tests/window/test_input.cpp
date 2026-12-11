@@ -47,6 +47,7 @@
 #include "peer_talk.h"
 #include "credits_bubble.h"
 #include "pending_dash.h"
+#include "policy/stale.h"
 #ifdef NEXUS_TAKE_QUEUE_SHOT
 #include "policy/host.h"
 #include "server/supervisor.h"
@@ -13228,36 +13229,84 @@ void aTerminalThatCannotStartLeavesNoTab() {
 
 // Terminals stand after the AIs: a drag across the zones changes nothing; a drag among terminals reorders them;
 // Command-digits follow positions.
-// /restart reaches the window's restart seam (main.cpp, client_restart.h) and is never sent; the command leaves no draft
-// behind, the other tabs keep theirs, and where the window cannot restart it says so.
+// /restart restarts the tab's AI's driver: it reaches the window's seam that sends "/restart" to the server
+// (view.restartAI, frame_host.cpp; Drivers::restartAI decides), never the window's own restart and never the AI as a
+// prompt. /restart window reaches the window's restart seam (main.cpp, client_restart.h). Either leaves no draft
+// behind, the other tabs keep theirs; anything else after /restart is one line naming both, the draft kept; and where
+// the window cannot do either it says so.
 void slashRestartRestartsTheWindowOnly() {
     Harness h;
-    int restarts = 0;
+    int restarts = 0, aiRestarts = 0;
     h.view.restartClient = [&] { ++restarts; };
+    h.view.restartAI = [&] { ++aiRestarts; };
     h.model.set_draft(1, "emma's unsent words");
     h.type("/restart");
     h.enter();
     h.frame();
-    CHECK(restarts == 1 && h.active().draft.empty() && h.active().transcript.empty() && h.active().queue.empty());
+    CHECK(aiRestarts == 1 && restarts == 0 && h.active().draft.empty() && h.active().transcript.empty() &&
+          h.active().queue.empty());
     CHECK(h.model.tab(1).draft == "emma's unsent words");
     h.type("  /restart  ");
     h.enter(style::kCommand);
     h.frame();
-    CHECK(restarts == 2 && h.active().draft.empty());
-    // Anything after it is refused with a line that says what /restart does, and the draft stays.
+    CHECK(aiRestarts == 2 && restarts == 0 && h.active().draft.empty());
+    h.type("/restart window");
+    h.enter();
+    h.frame();
+    CHECK(restarts == 1 && aiRestarts == 2 && h.active().draft.empty() && h.active().transcript.empty());
+    // Anything else after it is refused with a line that names both forms, and the draft stays.
     h.type("/restart now");
     h.enter();
     h.frame();
-    CHECK(restarts == 2 && h.active().draft == "/restart now" && h.active().transcript.empty());
-    CHECK(h.view.problem.find("never the server") != std::string::npos);
+    CHECK(restarts == 1 && aiRestarts == 2 && h.active().draft == "/restart now" && h.active().transcript.empty());
+    CHECK(h.view.problem.find("/restart window") != std::string::npos);
     h.model.set_draft(h.model.active(), {});
-    // A window with no restart (iOS, Windows) says so cleanly.
-    h.view.restartClient = nullptr;
+    // A window with no server says so for /restart, and one with no restart of its own (iOS, Windows) for /restart
+    // window; neither sends anything.
+    h.view.restartAI = nullptr;
     h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(h.active().transcript.empty() && h.view.problem.find("no nexus server") != std::string::npos);
+    h.model.set_draft(h.model.active(), {});
+    h.view.restartClient = nullptr;
+    h.type("/restart window");
     h.enter();
     h.frame();
     CHECK(h.active().draft.empty() && h.active().transcript.empty());
     CHECK(h.view.problem.find("not supported here") != std::string::npos);
+}
+
+// Under the client rules of 1.0.69 and before, applied on the owner's machine (~/.nexus/client/policy.bundle.json),
+// "/restart" is the window's restart: a draft of exactly "/restart" still reaches the AI's restart (view.cpp, review of
+// 06cebecc), never the window's and never the AI as a prompt. The bundle is the packaged one with that row put back.
+// Plant: drop Delivery::Restart from the restartText conversion in view.cpp promptKey.
+void oldRulesRestartIsTheAIs() {
+    std::string why;
+    std::string bundle = policy::packagedBundle("client", why);
+    CHECK(why.empty() && !bundle.empty());
+    const std::string now = "\\\"op\\\": \\\"restart_ai\\\"";
+    const auto at = bundle.find(now);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    bundle.replace(at, now.size(), "\\\"op\\\": \\\"restart\\\"");
+    const std::string path = "./old-restart-rules.bundle.json";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << bundle;
+    }
+    auto host = std::make_shared<policy::Host>("client");
+    CHECK(host->adopt(path, why) != 0 && why.empty());
+    Harness h;
+    h.view.application = host;
+    int restarts = 0, aiRestarts = 0;
+    h.view.restartClient = [&] { ++restarts; };
+    h.view.restartAI = [&] { ++aiRestarts; };
+    h.frame();
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(aiRestarts == 1 && restarts == 0 && h.active().draft.empty() && h.active().transcript.empty());
 }
 
 // /help opens the help sheet over the whole window: the slash commands and the keyboard, each in groups, one short row
@@ -15191,6 +15240,7 @@ const InputCase kInputCases[] = {
     {"aTerminalWithNoShellShowsItsLine", [] { aTerminalWithNoShellShowsItsLine(); }},
     {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
     {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
+    {"oldRulesRestartIsTheAIs", [] { oldRulesRestartIsTheAIs(); }},
     {"helpIsASheet", [] { helpIsASheet(); }},
     {"scannerTwoThirdsAndGreyOverflowPill", [] { scannerTwoThirdsAndGreyOverflowPill(); }},
 };

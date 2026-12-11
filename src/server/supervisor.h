@@ -784,6 +784,35 @@ public:
     // nothing waiting the AI shows idle and its next prompt or message starts its driver. Never a login asked: a hold
     // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
     Output adminStart(Millis now);
+    // ---- The person's restart (/restart in the AI's tab, `nexus-server restart-ai`; Drivers::restartAI) ----
+    // A new launch that reads the files as they are now (the drivers file, the launcher's profile and the grants in its
+    // config.json), resuming the same harness session as any start does (Supervisor.tla PersonRestart). The owner,
+    // 2026-12-11: "Restart should restart. It takes priority." / "Just. Restart.": never refused, in any state.
+    // Why no driver can start for it, in a few words after "the start failed: ", or empty when one can (CanStart): the
+    // server stopping, its AI not in ais.json, no driver in the drivers file, or its place on another machine.
+    std::string restartCannotStart() const;
+    // Ends what runs and owes a start: an open turn gets a stop, as the person's stop writes one, and the driver is ended
+    // once that turn has ended (restartEnd_, by retire); a driver starting, or idle with child agents or its harness's
+    // own work about, is ended quietly at once, and they end with it. It is no blank slate: what waits and what is
+    // queued are kept for the new driver, and a stopped AI stays stopped (its new driver opens no turn). Where a driver
+    // can start (restartCannotStart() empty), every hold on starting lifts (failed starts, a sign-in's, a missing login,
+    // the credits'), the failure shown clears, and a start is owed (relaunchOwed) that is given once no driver is
+    // alive, with nothing to send, even past a model limit's hold; a start that then fails fails as any start does.
+    // Where none can, what runs is still ended, and no start is owed.
+    // `person`: the person asked (/restart in the AI's tab); false for `nexus-server restart-ai` (an admin AI's or a
+    // shell's), which never lifts a hold for a sign-in.
+    Output restart(Millis now, bool person = true);
+    // A start is owed by the person's restart (Supervisor.tla rl). In memory only: a server restart owes none, and
+    // a swap waits until it is given (Drivers::swappable).
+    bool relaunchOwed() const { return relaunch_; }
+    // The open turn the person's restart stopped ends its driver at its end (Supervisor.tla re).
+    bool restartEnds() const { return restartEnd_; }
+    // Why the start a restart owed was dropped (Supervisor.tla DropOwed), once: Drivers reads it for `restart-ai`.
+    std::string takeRestartFailed() { return std::exchange(restartFailed_, {}); }
+    // How many drivers the person's restarts started, and how many of those said hello (Drivers: `restart-ai` waits
+    // for the start's result).
+    std::uint64_t relaunchStarts() const { return relaunchStarts_; }
+    std::uint64_t relaunchesUp() const { return relaunchesUp_; }
     // The notice in flight will not be confirmed (a restart: why 1; its driver ended: why 2): it is to be sent again,
     // labelled, with the newer evidence seen meanwhile over the lines it supersedes.
     void resendEndedWork(std::uint8_t why);
@@ -834,6 +863,8 @@ private:
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void problem(const std::string& code, const std::string& cause);   // the effect just made tells this failure
     void endQuietly(Millis now);
+    void restartCut(Millis now);
+    void restartCutTurn(const std::string& why);
     void close(Millis now);
     void stopOpen(Millis now);
     void take();
@@ -849,7 +880,8 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_ and ending_ (what is
+    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_, relaunch_ and restartEnd_ (a
+    // swap waits for them: Drivers::swappable) and ending_ (what is
     // told of an end, in memory only) is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
@@ -893,6 +925,12 @@ private:
     std::optional<std::string> joinNext_;
     std::uint64_t blankTurn_ = 0;       // the turn a blank slate stopped: its done stops what outlives it (blankSlate)
     bool endAfterStop_ = false;         // a blank slate's harness, ended at its first idle point (blankSlate, retire)
+    bool relaunch_ = false;             // the person's restart owes a start (restart, startDriver; Supervisor.tla rl)
+    bool restartEnd_ = false;           // its stopped turn's end ends the driver (restart, retire; Supervisor.tla re)
+    std::string restartFailed_;         // why the start the last restart owed was dropped (DropOwed), until read
+    std::uint64_t relaunchStarts_ = 0;  // drivers started for a restart (relaunchStarts); in memory only
+    std::uint64_t relaunchesUp_ = 0;    // of those, the ones that said hello
+    bool relaunchStarting_ = false;     // the driver alive was started for a restart and has not said hello
     // The person's prompt stands right behind the pending goal clear (kPendingGoalClear): the clear goes, then it.
     bool clearWithPerson_ = false;
     std::uint64_t silentTurn_ = 0;      // the goal clear's turn: what the harness says of it is no reply

@@ -626,7 +626,7 @@
     "secrets_needs_account": "Select a connected AI account to open its vault.",
     "stop_needs_ai": "Select an AI conversation to stop its current turn.",
     "close_needs_ai": "Select an AI conversation connected to its server to close its session.",
-    "restart_unsupported": "/restart is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way.",
+    "restart_unsupported": "/restart window is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way.",
     "quit_unsupported": "This window cannot quit itself.",
     "select_usage": "Use {command} followed by one account email.",
     "help_failed": "/help: {reason}",

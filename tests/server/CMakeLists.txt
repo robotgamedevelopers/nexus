@@ -196,7 +196,7 @@ foreach(group start turns waiting waiting_unbounded bus_backlog coming_back prot
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
-              blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start)
+              blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start person_restart)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -396,7 +396,7 @@ endif()
 
 # Each case in a directory of its own under the build tree.
 if(NOT WIN32)
-    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route primary_admin restart
+    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume restart_ai primary_route primary_admin restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
                  stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
                  usage_card_claude usage_card_claude_no_fable usage_card_codex usage_card_antigravity usage_card_grok
@@ -447,6 +447,24 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
+# The person's restart of an AI's driver (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart), never
+# refused: with its fairness (MCSupervisorRestartAI.cfg: 254,873 distinct states, 30 s on eight workers of an idle
+# Studio; before Settles was taken out of it, 31 s idle and stopped at its 3600 s cap under a load of 7 to 11 with no
+# violation, the liveness check most of it: shrunk, the cap kept), among usage and model limits
+# (MCSupervisorRestartAILimits.cfg, safety: 1,880,097 distinct states, 2 min 18 s on eight workers), and the restart's
+# liveness among them (MCSupervisorRestartAILimitsLive.cfg: 1,989,144 distinct states, 2 min 40 s), all nightly; and its
+# reversed witnesses, per commit: a restart that drops what waits (RestartKeepsPrompts), one whose owed driver no start
+# gives (RestartRelaunches), and a driver that exits during the restart's stop shown as a crash (RestartExitNoCrash).
+tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY CAP 3600)
+tlc_test(tlc_supervisor_restart_ai_limits MCSupervisor MCSupervisorRestartAILimits.cfg pass WORKERS 8 NIGHTLY CAP 900)
+tlc_test(tlc_supervisor_restart_ai_limits_live MCSupervisor MCSupervisorRestartAILimitsLive.cfg pass WORKERS 8 NIGHTLY
+         CAP 1800)
+tlc_test(tlc_supervisor_witness_restart_loses_prompt WSupRestartLosesPrompt WSupRestartLosesPrompt.cfg action
+         PROPERTY RestartKeepsPrompts)
+tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSupRestartNeverStarts.cfg liveness
+         PROPERTY RestartRelaunches)
+tlc_test(tlc_supervisor_witness_restart_exit_crash WSupRestartExitCrash WSupRestartExitCrash.cfg action
+         PROPERTY RestartExitNoCrash)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.
@@ -696,6 +714,18 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_supervisor_trace_compactions_reports_seed_4 SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
          REPORTS SEED 4 STEPS 1000)
+# With the person's restarts of the AI's driver among the steps (/restart, `nexus-server restart-ai`; Supervisor.tla
+# PersonRestart), in whatever state the walk is in, one in four by `restart-ai` (which keeps a hold for a sign-in). Seed
+# 1 restarts 6 times with a turn open or stopping; seed 6 4 times where no driver can start; seed 12 a mix of each;
+# reports seed 2 among child agents and the harness's own work; churn seed 13 among the AI's removals.
+foreach(seed 1 6 12)
+    tlc_test(tlc_supervisor_trace_restarts_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS
+             SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_supervisor_trace_restarts_reports_seed_2 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS REPORTS
+         SEED 2 STEPS 1000)
+tlc_test(tlc_supervisor_trace_restarts_ais_seed_13 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS CHURN
+         SEED 13 STEPS 600)
 # A restart that loses the continuation must be rejected (seed 12 restarts with one owed).
 tlc_test(tlc_supervisor_trace_faulty_continue_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK REPORTS SEED 12 STEPS 1000 FAULTY continue)

@@ -462,6 +462,22 @@ private:
         Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
         Tracked finished;               // background jobs seen to end on their own since its last write (endJobs)
     };
+    struct RestartResult {
+        bool watching = false;
+        std::uint64_t startsBase = 0;   // the supervisor's relaunchStarts() when it was taken
+        std::uint64_t upBase = 0;       // and its relaunchesUp()
+        std::string failed;             // why its start failed; empty while watching, or once its driver is up
+    };
+    // A /restart whose answer is being committed in its session (restartAI(SessionId), restartCommitted).
+    struct PendingRestart {
+        sync::SessionId session = 0;
+        std::string ai;
+        std::string by;
+    };
+    std::optional<PendingRestart> pendingRestart_;
+    std::vector<sync::SessionId> liveSessionsOf(const std::string& name) const;
+    std::string restartAnswer(const std::string& name, bool person, bool* restarted = nullptr) const;
+    void restartAsk(const std::string& name, const std::string& by, bool person);
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
         Supervisor sup;
@@ -469,8 +485,14 @@ private:
         mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
         // An admin AI asked to start this session's driver again (adminStart): who, run at the slot's next serve.
         std::string startAskedBy;
+        // The person asked to restart this session's driver (restartAI): who, run at the slot's next serve.
+        std::string restartAskedBy;
+        bool restartByPerson = true;    // the person's own /restart, not `restart-ai` (Supervisor::restart)
+        // The restart taken last: watched until its driver is up or its start failed (watchRestart, restartStatus).
+        RestartResult restartResult;
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""
     };
+    void watchRestart(Slot& t);
 
     std::string aiOf(sync::SessionId id) const;
     bool busPeer_ = false;      // the bus message prepareBus admitted last is peer talk (Supervisor's Prompt effect)
@@ -644,6 +666,21 @@ private:
     // the start is asked of its slot (startAskedBy, run at its next serve: Supervisor::adminStart) and logged; down for
     // another reason, what mends it. Refused, in one line, for an AI without admin.
     std::string adminStart(sync::SessionId from, const std::string& name);
+public:
+    // The person's restart of AI `name`'s driver (/restart in its tab: restartAI(SessionId); `nexus-server restart-ai
+    // <ai>`): every live session of that AI, never another AI's, ends what runs and starts its driver again on the
+    // files as they are now: the drivers file, the launcher's profile and the grants in its config.json
+    // (docs/continuity.md, "Restarting an AI's driver"; Supervisor.tla PersonRestart). Never refused: each session's
+    // restart is asked of its slot (restartAskedBy) and taken at its next serve, whatever runs then
+    // (Supervisor::restart). The answer is one plain paragraph for the person (or the verb's caller): what is ended and
+    // that it starts again, or, where no driver can start (Supervisor::restartCannotStart), that the start failed and
+    // why. `by` says who asked, for the log; `restarted` (when given) is set when a start is owed in every session.
+    std::string restartAI(const std::string& name, const std::string& by, bool* restarted = nullptr);
+    std::string restartAI(sync::SessionId id) override;
+    void restartCommitted(sync::SessionId id, bool committed) override;
+    // `nexus-server restart-ai`'s wait: PENDING, UP, or FAILED and why (watchRestart).
+    std::string restartStatus(const std::string& name) const;
+private:
     // A board file copy running off the loop, and what the loop does when it is done: the answer, or empty with why.
     struct FileJob {
         sync::SessionId id = 0;

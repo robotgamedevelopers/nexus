@@ -1157,7 +1157,8 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/new the plan", Does::New},
         {"/terminal", Does::Terminal},
         {"/close", Does::Close},        // rowan's one session: what /clear does (Glenn, 2026-12-08)
-        {"/restart", Does::Restart},
+        {"/restart", Does::Server},     // the tab's AI's driver: "/restart" up to the server, which decides
+        {"/restart window", Does::Restart},
         {"/quit", Does::Quit},
     };
     for (const bool signedOut : {false, true}) {

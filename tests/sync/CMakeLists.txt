@@ -466,6 +466,12 @@ tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
 tlc_test(tlc_stop_grey_harness StopGrey StopGreyHarness.cfg pass)
 # Its liveness apart (FinishedReleased, BlankSlateGoesGrey): with the safety in one cfg it outruns the 60 s cap.
 tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
+# The person's restart (StopGrey.tla Restart): it leaves a stopped AI stopped and opens no turn, and keeps what waits.
+tlc_test(tlc_stop_grey_restart StopGrey StopGreyRestart.cfg pass NIGHTLY CAP 900)
+tlc_test(tlc_stop_grey_restart_live StopGrey StopGreyRestartLive.cfg pass NIGHTLY CAP 900)
+tlc_test(tlc_stop_grey_witness_restart_wakes StopGrey witnesses/WStopGreyRestartWakes.cfg action PROPERTY RestartStaysStopped)
+tlc_test(tlc_stop_grey_witness_restart_drops_queue StopGrey witnesses/WStopGreyRestartDropsQueue.cfg action
+         PROPERTY RestartKeepsWork)
 tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
 tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
          PROPERTY StopAllEndsEvery)
@@ -550,6 +556,10 @@ tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCred
 # passed (NothingSentWhileHeld); what came during it goes once it passes (HeldDeliversAfterWait), and its reversed
 # witness, the server that kept it and never sent it.
 tlc_test(tlc_out_of_credits_witness_wait_sent WCreditsWaitSent witnesses/WCreditsWaitSent.cfg invariant PROPERTY BrokenWaitSent)
+# The person's restart out of credits keeps the credits' hold (OutOfCredits.tla RestartAIWith): the one that lifted it
+# sent "Please continue" before the reset.
+tlc_test(tlc_out_of_credits_witness_restart_sends WCreditsRestartSends witnesses/WCreditsRestartSends.cfg invariant
+         PROPERTY BrokenRestartSends)
 tlc_test(tlc_out_of_credits_wait_delivers OutOfCredits OutOfCreditsWaitLive.cfg pass)
 tlc_test(tlc_out_of_credits_witness_wait_stuck WCreditsWaitStuck witnesses/WCreditsWaitStuck.cfg liveness)
 

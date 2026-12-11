@@ -176,7 +176,9 @@ when started for you (by `setup`, its login item or `new`; `serve` run by hand l
 its own and those of the drivers and helpers it starts, begins with the time it was written, UTC to the millisecond:
 `2026-12-01T01:00:55.123Z nexus-server: serving on ...`; src/server/log_stamp.h),
 and takes UDP on ports 60001 to 60999, one per window. `nexus-server stop` stops it. `nexus-server stop-turn <session|ai>` stops one AI's current turn,
-as Command–Escape does, for when no window can send it; the log records every stop with what it stopped. If the
+as Command–Escape does, for when no window can send it; the log records every stop with what it stopped.
+`nexus-server restart-ai <ai>` restarts one AI's driver as `/restart` in its tab does (docs/continuity.md, "Restarting
+an AI's driver"). If the
 disk fails under the store, the server stops; started again, it opens the store from what is durable.
 
 An AI is reached through a driver, a child process of `nexus-server` per AI that speaks the line protocol

@@ -60,6 +60,12 @@ BothKinds == BOOLEAN
 YesAdminStarts == TRUE
 AnyHold(x) == TRUE
 
+\* For the instances that take the person's restart (`PersonRestarts <- YesPersonRestarts`: MCSupervisorRestartAI.cfg,
+\* WSupRestartCutsWork.cfg, WSupRestartNeverStarts.cfg), and for the witness of a restart whose owed driver no start
+\* gives (`RelaunchStarts <- NoRelaunchStarts`: WSupRestartNeverStarts.cfg).
+YesPersonRestarts == TRUE
+NoRelaunchStarts == FALSE
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

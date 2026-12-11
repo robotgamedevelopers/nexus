@@ -46,7 +46,8 @@ VARIABLES s, sent, restarts, switches, l
 \* The walk adopts drivers of both kinds of harness and flips the hold (SupervisorTrace.cfg puts these in for
 \* Supervisor's HarnessKinds and HoldChoices, so that its Next takes the steps the trace records).
 TraceKinds == BOOLEAN
-\* The walk's admin starts (SupervisorTrace.cfg puts this in for Supervisor's AdminStarts).
+\* The walk's admin starts and the person's restarts (SupervisorTrace.cfg puts this in for Supervisor's AdminStarts and
+\* PersonRestarts).
 TraceAdmin == TRUE
 
 L == INSTANCE Supervisor WITH Prompts <- TracePrompts, MaxWaiting <- TraceMaxWaiting,
@@ -63,7 +64,7 @@ Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "sess
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
            "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale", "reports", "hold",
-           "sh"}
+           "sh", "rl", "re"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -104,6 +105,7 @@ Step(r) ==
       [] r.op = "hold"     -> L!SetHoldWith(TRUE)
       [] r.op = "retire-stale" -> L!RetireStale
       [] r.op = "admin"    -> L!AdminStart
+      [] r.op = "restart-ai" -> L!PersonRestartBy(r.v = "person")
       [] OTHER             -> FALSE
 
 traceVars == <<s, sent, restarts, switches, l>>
@@ -177,5 +179,9 @@ StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 SignInHeldIsHeld == L!SignInHeldIsHeld
 AdminNeverPastSignIn == L!AdminNeverPastSignIn
 AdminStartMends == L!AdminStartMends
+RestartKeepsPrompts == L!RestartKeepsPrompts
+RestartStartsUnlessItCannot == L!RestartStartsUnlessItCannot
+RestartExitNoCrash == L!RestartExitNoCrash
+RestartOwedOnlyByStart == L!RestartOwedOnlyByStart
 
 =============================================================================

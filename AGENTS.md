@@ -525,9 +525,11 @@ Tabs
   better name" (/account is the only account-selection command),
   "don't duplicate
   /goal off/clear -- /goal clear", "make sure to document /model <model> <effort>"). The sheet lists no window
-  commands (`/restart`, `/close`, `/quit` work typed; owner: "these are just ESC") but `/help`, Essentials' "show help"
+  commands (`/restart window`, `/close`, `/quit` work typed; owner: "these are just ESC") but `/help`, Essentials' "show help"
   since the help key went (2026-12-05); the one row that closes
-  anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). The groups are
+  anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). `/restart` ("Restart AI", the
+  tab's AI's driver ended, whatever runs, and started again, queued work kept: "Just. Restart."; 2026-12-11, "Maybe there should be a new slash command
+  /restart") is listed in Conversation after `/stop`; the window's own restart moved to `/restart window`. The groups are
   Essentials (the overlay key, esc, `/help`: no help key since 2026-12-05), AI, Sound, Prompt, Tabs, Conversation and Model and account, in one section
   with no heading, balanced into three columns ("So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
   challenging"); the output's rows are ⌘H (in AI), double-click and click-drag (in Prompt) ("cmd-H and double

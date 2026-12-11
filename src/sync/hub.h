@@ -314,6 +314,18 @@ public:
     virtual std::string aiInfo(const std::string&) const { return {}; }
     virtual std::string catalog(const SessionInfo&) const { return {}; }
     virtual std::vector<SessionChange> stop(SessionId id) = 0;
+    // The person's /restart in session `id`'s tab: its AI's driver ended at a quiet point and started again, so that a
+    // new launch reads the files as they are now (Drivers::restartAI). The answer, one paragraph the hub shows in that
+    // session as the command's answer. A responder with no drivers restarts nothing and says so.
+    virtual std::string restartAI(SessionId id) {
+        (void)id;
+        return "This server runs no drivers: there is nothing to restart.";
+    }
+    // Whether the answer restartAI gave was committed in the session: only then is the restart carried out.
+    virtual void restartCommitted(SessionId id, bool committed) {
+        (void)id;
+        (void)committed;
+    }
     // The blank slate of session `id` (Hub::blankSlate; Glenn, 2026-12-09): its work stopped as stop() stops it, its
     // `queued` prompts (the store's queue) dropped, and what waits for its driver dropped but another AI's message
     // (blankDriverState), committed the same way. Responder::stop() alone keeps the queue (an archive's own stop of

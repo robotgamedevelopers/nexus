@@ -2563,6 +2563,19 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 refresh(action.session);
                 return true;
             }
+            // /restart: this session's AI's driver ended at a quiet point and started again, so that a new launch reads
+            // the files as they are now (Drivers::restartAI; docs/continuity.md "Restarting an AI's driver"). Never a
+            // prompt: the answer, a restart or why not, shows in this session as the command's.
+            if (plan.delivery == policy::Delivery::RestartAI) {
+                const std::string said = responder_ ? responder_->restartAI(action.session)
+                                                    : std::string("This server runs no drivers: there is nothing to restart.");
+                std::vector<SessionChange> upd{{answer(said), {}}};
+                const bool ok = commitNoticeOrdered(action.session, session, upd, client, action.num, why);
+                if (responder_) responder_->restartCommitted(action.session, ok);
+                if (!ok) return false;
+                refresh(action.session);
+                return true;
+            }
             // /merge: every session of this AI made one (docs/merge.md); never a prompt, and never a question.
             if (plan.delivery == policy::Delivery::Merge) return startMerge(action, session, why, client);
             // /close all: every session of this AI archived, and one fresh session left (docs/merge.md).

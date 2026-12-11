@@ -239,7 +239,8 @@ Init ==
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
             lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
             stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
-            sh |-> FALSE, adm |-> FALSE]
+            sh |-> FALSE, adm |-> FALSE, rl |-> FALSE, rq |-> FALSE, re |-> FALSE, rf |-> FALSE,
+            rs |-> FALSE, rp |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -354,7 +355,8 @@ Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
 WriteNext(x) == WriteNextWith(Told, x)
 
-\* Start a driver when a prompt waits and none is alive and the instance is here, in the session's directory, under
+\* Start a driver when a prompt waits, or the person's restart owes one (rl: PersonRestart), and none is alive and the
+\* instance is here, in the session's directory, under
 \* the session's account, with --resume the last ID reported by that account in that directory. An incompatible ID
 \* is dropped (D), and when the conversation has turns the first send owes a summary, said in a notice. With no driver
 \* configured the start names no program, and so nothing to resume: it fails, as the exit that follows says.
@@ -363,13 +365,18 @@ Drop(x) ==
     THEN [(IF x.next > 1 THEN Fx(x, E("N", 0, 0)) ELSE x) EXCEPT !.session = "", !.sdir = "", !.owner = "",
                                                                  !.summary = @ \/ x.next > 1]
     ELSE x
+\* Whether a start gives the driver the person's restart owes (PersonRestart): TRUE; the witness WSupRestartNeverStarts
+\* replaces it with FALSE.
+RelaunchStarts == TRUE
 StartDriverWith(D(_), x) ==
-    IF x.phase = "none" /\ (x.waiting # <<>> \/ x.cont # 0) /\ ~x.blocked /\ ~x.down /\ x.here /\ ~x.absent
+    IF x.phase = "none" /\ (x.waiting # <<>> \/ x.cont # 0 \/ (x.rl /\ RelaunchStarts)) /\ ~x.blocked /\ ~x.down /\ x.here /\
+       ~x.absent
     THEN LET y == D(x) IN
          ClearAgents([y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
                    !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account,
                    !.told = IF y.unconf THEN Default ELSE y.setting,
-                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim, !.stale = FALSE, !.hidden = FALSE])
+                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim, !.stale = FALSE, !.hidden = FALSE,
+                   !.rl = FALSE, !.re = FALSE, !.rs = y.rl])
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
 
@@ -381,9 +388,10 @@ Cleared(x) == (x.told.m # "" /\ x.setting.m = "") \/ (x.told.e # "" /\ x.setting
 Moved(x) == x.ddir # x.dir \/ ~x.here
 \* A driver started under another limit than the session's (Supervisor::retire's driverLimited_ check).
 OtherLimit(x) == x.dlim # x.lim
+\* So is one whose turn the person's restart stopped (re), once that turn has ended (PersonRestart).
 RetireAll(C(_), L(_), x) ==
-    IF x.phase = "idle" /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent)
-    THEN [QuietEnd(x) EXCEPT !.retiring = TRUE] ELSE x
+    IF x.phase = "idle" /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent \/ x.re)
+    THEN [QuietEnd(x) EXCEPT !.retiring = TRUE, !.re = FALSE] ELSE x
 RetireWith(C(_), x) == RetireAll(C, OtherLimit, x)
 Retire(x) == RetireWith(Cleared, x)
 
@@ -402,24 +410,45 @@ Take(x) ==
 \* continuation owed, nothing queued is taken: it is the next send.
 Awaiting(x) == x.cont # 0 /\ x.open = 0 /\ ~x.pend /\ x.account \in x.exh
 Held(x) == x.pend \/ Awaiting(x) \/ (x.cont # 0 /\ x.unconf)
-AdvanceAll(Tk(_), Rt(_), Wn(_), x) ==
-    IF Held(x) THEN x ELSE Wn(StartDriver(Rt(IF x.cont = 0 THEN Tk(x) ELSE x)))
+\* Where a driver may start for the person's restart (PersonRestart): the server running, the instance here, the AI in
+\* ais.json, a driver configured.
+CanStart(x) == ~x.down /\ x.here /\ ~x.absent /\ ~x.unconf
+\* A start the person's restart owes (rl) with no driver alive that cannot be given (the AI taken out of ais.json, its
+\* place moved, its driver taken out of the drivers file, the server stopping, or starting held: the driver it ended
+\* said it has no login) is dropped, said in the session as a failed start (a notice), and never waits on: it would
+\* hold every swap (review of 06cebecc). rf marks it.
+DropOwed(x) ==
+    IF x.rl /\ x.phase = "none" /\ (x.blocked \/ ~CanStart(x))
+    THEN [Fx(x, E("N", 0, 0)) EXCEPT !.rl = FALSE, !.rf = TRUE]
+    ELSE x
+\* Held, the start the person's restart owes (rl) is still given: it opens no turn, and what is held stays held.
+AdvanceAll(Tk(_), Rt(_), Wn(_), x0) ==
+    LET x == DropOwed(x0) IN
+    IF Held(x) THEN (IF x.rl THEN StartDriver(x) ELSE x) ELSE Wn(StartDriver(Rt(IF x.cont = 0 THEN Tk(x) ELSE x)))
 AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
 \* Every step starts with no effects, and is not a stop, a sign-in or a removal until it says so.
 Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE,
-                                !.adm = FALSE])
+                                !.adm = FALSE, !.rq = FALSE, !.rf = FALSE, !.rp = FALSE])
 
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
-ExitedWith(x) ==
-    LET y == IF x.phase = "ending" THEN x ELSE Abandon(x)
-        count == ~y.finished /\ ~y.blocked /\ ~y.down /\ ~y.retiring
+\* A driver that exits while the person's restart stops its turn (re) is ended for the restart, as RestartCut ends one
+\* that misses the stop's deadline: the text kept, the turn cut, no crash shown and no recovery owed (review of
+\* 194646b1). The witness WSupRestartExitCrash abandons it, as the code before did. RestartCut is defined below, so
+\* this takes it as Ab's alternative.
+ExitedVia(Ab(_), x) ==
+    LET y == IF x.phase = "ending" THEN x ELSE Ab(x)
+        count == ~y.finished /\ ~y.blocked /\ ~y.down /\ ~y.retiring /\ ~y.rl
         f == IF count THEN y.failed + 1 ELSE y.failed
         z == ClearAgents([y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
-                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.stale = FALSE, !.hidden = FALSE])
+                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.stale = FALSE, !.hidden = FALSE, !.re = FALSE,
+                       !.rs = FALSE])
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
+RestartExitCut(x) == [CutOpen(Flush(x)) EXCEPT !.re = FALSE]
+RestartOrAbandon(x) == IF x.phase = "stopping" /\ x.re THEN RestartExitCut(x) ELSE Abandon(x)
+ExitedWith(x) == ExitedVia(RestartOrAbandon, x)
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
 \* driver is started until the person's next prompt, and this one is ended once no turn is open. The hold is for a
@@ -617,14 +646,20 @@ TimeoutA(Starting(_), Stopping(_), A(_)) ==
                       [] x.phase = "ending" /\ x.stage = "closed"   -> [x EXCEPT !.stage = "termed"]
                       [] OTHER                                      -> [x EXCEPT !.stage = "killed"])
 TimeoutWith(Starting(_), Stopping(_)) == TimeoutA(Starting, Stopping, Advance)
-Timeout == TimeoutWith(End, End)
+\* A turn the person's restart stopped (re) whose done does not come by the stop's deadline: the driver is ended for
+\* the restart, as at the turn's end, never as a failure: the text gathered kept, the turn cut, no crash shown, no
+\* recovery owed, and the start the restart owes follows its exit (review of 06cebecc: it showed a crash notice).
+RestartCut(x) == [QuietEnd(CutOpen(Flush(x))) EXCEPT !.retiring = TRUE, !.re = FALSE]
+StopTimedOut(x) == IF x.re THEN RestartCut(x) ELSE End(x)
+Timeout == TimeoutWith(End, StopTimedOut)
 
 \* The server stops: every driver is ended, and none is started again. A driver with no turn open is ended quietly.
 \* Whether the AI was working is kept (mark) for the next server, which tells it to go on.
 Shutdown ==
     /\ ~s.down
     /\ Keep
-    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0 \/ OwedWork(s) \/ s.agents \/ s.busy, !.owe = FALSE,
+    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = ~s.re /\ ~s.rl /\ (s.open # 0 \/ OwedWork(s) \/ s.agents \/ s.busy),
+                                   !.owe = FALSE,
                                    !.owework = FALSE] IN
             CASE x.phase \in {"none", "ending"} -> x
               [] x.open # 0                     -> End(x)
@@ -672,7 +707,7 @@ Restarted(x) ==
               !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
               !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
-              !.reports = TRUE, !.hold = FALSE])))
+              !.reports = TRUE, !.hold = FALSE, !.rl = FALSE, !.re = FALSE, !.rs = FALSE])))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -806,6 +841,56 @@ AdminStartWith(Ok(_)) ==
                                                      !.errored = FALSE, !.adm = TRUE])))
 AdminStart == AdminStartWith(AdminMends)
 
+\* The person's restart of the AI's driver (/restart typed in its tab, or `nexus-server restart-ai <ai>`;
+\* Supervisor::restart, Drivers::restartAI): a new launch that reads the files as they are now (the drivers file, the
+\* launcher's profile and the grants in its config.json), resuming the same harness session as any start does. The
+\* owner, 2026-12-11: "Restart should restart. It takes priority." / "If in doubt, just restart." / "Just. Restart.": it
+\* is taken in every state, never refused, never asked about. It ends what runs: an open turn gets a stop, as the
+\* person's stop writes one, and its driver is ended once that turn has ended (re, by Retire); a driver starting, or
+\* idle with child agents or its harness's own work about, is ended quietly at once, and they end with it; one ending
+\* goes on ending. It is no blank slate: what waits and what is queued are kept, and go to the new driver. Where a
+\* driver may start (CanStart: the server running, the instance here, the AI in ais.json, a driver configured), every
+\* hold on starting is lifted, a sign-in's and a missing credential's among them (the person's own act, as a prompt
+\* is), the failure shown cleared, and a start is owed (rl, in memory only), which StartDriver gives once no driver
+\* is alive, with nothing to send (it opens no turn), even past a model limit's or a continuation's hold (Advance).
+\* A start that fails then fails as any start does. Where none may start, the step still ends what runs, owes no
+\* start, and the code says the start failed and why (rf); one owed that can no longer be given when the old driver has
+\* gone is dropped and said as a failed start (DropOwed). Out of credits the credits' hold is the code's alone
+\* (OutOfCredits.tla RestartAIWith): it is kept, so nothing goes to the account before the reset. A turn whose done does
+\* not come by the stop's deadline is ended for the restart, never as a crash (RestartCut), and a server that stops
+\* mid-restart keeps no working mark for it (Shutdown), so the next start sends no "Please continue" for it. It counts as a change (switches). PersonRestarts says
+\* whether an instance takes it: FALSE here, so that the instances before it keep their state spaces;
+\* MCSupervisorRestartAI.cfg and the code's trace (SupervisorTrace.cfg) turn it on. The witness WSupRestartLosesPrompt
+\* gives a restart that drops what waits, and WSupRestartNeverStarts a StartDriver that ignores rl (RelaunchStarts
+\* FALSE). rq is the ghost of a step that took it.
+PersonRestarts == FALSE
+EndsWhatRuns(x) ==
+    CASE x.phase = "working"               -> [x EXCEPT !.phase = "stopping", !.stops = RecordOutput(@, x.open), !.re = TRUE]
+      [] x.phase = "stopping"              -> [x EXCEPT !.re = TRUE]
+      [] x.phase \in {"idle", "starting"}  -> [QuietEnd(x) EXCEPT !.retiring = TRUE]
+      [] OTHER                             -> x
+\* p: the person asked (/restart in the AI's tab), or not (`nexus-server restart-ai`, an admin AI's or a shell's). Only
+\* the person's own restart lifts a hold for a sign-in (sh) and a missing credential with it: "nothing but the person
+\* brings a sign-in card" (rough edge re-8ef092a8; AdminNeverPastSignIn). Another's keeps that hold, so the start it
+\* owes is dropped as a failed start (DropOwed) unless the hold is gone by then. rp is the ghost of p.
+RelaunchedBy(p, x) ==
+    LET keep == ~p /\ x.sh
+        y == IF CanStart(x)
+             THEN ClearThr(ClearLerr([x EXCEPT !.rq = TRUE, !.rp = p, !.rl = TRUE, !.blocked = keep, !.failed = 0,
+                                               !.crashed = FALSE, !.errored = FALSE, !.sh = keep,
+                                               !.nocred = keep /\ x.nocred]))
+             ELSE [x EXCEPT !.rq = TRUE, !.rp = p, !.rf = TRUE, !.rl = FALSE]   \* and a start owed before goes with it
+    IN EndsWhatRuns(y)
+Relaunched(x) == RelaunchedBy(TRUE, x)
+PersonRestartWith(R(_, _), p) ==
+    /\ PersonRestarts
+    /\ switches < MaxSwitches
+    /\ switches' = switches + 1
+    /\ UNCHANGED <<sent, restarts>>
+    /\ s' = Advance(R(p, Fresh))
+PersonRestartBy(p) == PersonRestartWith(RelaunchedBy, p)
+PersonRestart == \E p \in BOOLEAN : PersonRestartBy(p)
+
 \* The session's limit changed (lim: its AI is limited to its directory, from the files; Supervisor::setLimited).
 \* Tightened while a turn runs on a driver started without the limit (dlim, the ghost of `--limit cwd`), that turn is
 \* stopped at once, as the person's stop does, with a notice; the driver is then ended once no turn is open (Retire's
@@ -908,6 +993,7 @@ AdoptWith(R, H) ==
     /\ s.ad < MaxAdopts
     /\ s.procs > 0 /\ s.phase \notin {"none", "starting"}
     /\ ~s.down
+    /\ ~s.rl /\ ~s.re    \* what the person's restart owes is not in the swap's record: the swap waits (Drivers::swappable)
     /\ Keep
     /\ \E r \in R, h \in H : s' = [Fresh EXCEPT !.stale = TRUE, !.ad = @ + 1,
                                          !.reports = IF s.stale THEN @ ELSE r, !.hold = h]
@@ -979,6 +1065,7 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ HiddenWork
     \/ SetHold
     \/ AdminStart
+    \/ PersonRestart
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -997,7 +1084,7 @@ NextWith(P, M(_), Ex, T, R) == NextWithAll(P, QueuePrompt, Stop, M, Ex, T, R)
 \* through this.
 NextAdvance(A(_)) ==
     NextAI(PromptWith(A), QueuePromptWith(A), Stop, LAMBDA m : MessageA(m, Gather, A), ExitA(ExitedWith, A),
-               TimeoutA(End, End, A), RestartA(Restarted, A), SetSetting,
+               TimeoutA(End, StopTimedOut, A), RestartA(Restarted, A), SetSetting,
                LAMBDA a : SetAccountWith(LAMBDA x, b : A(Switched(x, b)), a),
                LAMBDA d, h : SetPlaceWith(LAMBDA x, e, g : A([x EXCEPT !.dir = e, !.here = g]), d, h),
                RemoveAIA(Removed, A), AddBackA(A)) \/ (\E v \in BOOLEAN : SetLimit(v)) \/ BrokenA(A)
@@ -1074,6 +1161,9 @@ TypeOK ==
     /\ s.reports \in BOOLEAN /\ s.hold \in BOOLEAN /\ s.hidden \in BOOLEAN
     /\ s.hidden => s.procs = 1 /\ ~s.reports
     /\ s.sh \in BOOLEAN /\ s.adm \in BOOLEAN
+    /\ s.rl \in BOOLEAN /\ s.rq \in BOOLEAN /\ s.re \in BOOLEAN /\ s.rf \in BOOLEAN /\ s.rs \in BOOLEAN /\ s.rp \in BOOLEAN
+    /\ s.rs => s.procs = 1
+    /\ s.re => s.procs = 1
 
 \* Starting is held for a sign-in only while it is held (sh: Supervisor::signInHeld).
 SignInHeldIsHeld == s.sh => s.blocked
@@ -1083,7 +1173,7 @@ SignInHeldIsHeld == s.sh => s.blocked
 \* so nothing but the person brings a sign-in card for it (rough edge re-8ef092a8).
 AdminNeverPastSignIn ==
     [][/\ s'.adm => ~s.sh
-       /\ s.sh /\ s'.procs > s.procs => sent' > sent \/ s'.signin \/ restarts' > restarts]_vars
+       /\ s.sh /\ s'.procs > s.procs => sent' > sent \/ s'.signin \/ restarts' > restarts \/ (s'.rq /\ s'.rp)]_vars
 
 \* An admin's start mends what it may: the AI no longer shows down.
 AdminStartMends == [][s'.adm => ActivityOf(s') # "down"]_vars
@@ -1115,8 +1205,11 @@ QueueSound ==
     /\ \A p \in DOMAIN s.fate : (s.fate[p] = "queued") = (\E i \in 1 .. Len(s.queue) : s.queue[i] = p)
 
 \* A prompt waits only while the driver cannot take it.
+\* An idle driver has nothing waiting, but where what waits is held for the person's choice after a model limit, or for
+\* an account that has not hit its limit (Held), with a driver the person's restart started past that hold (rs): it
+\* waits with it.
 WaitingSound ==
-    /\ s.phase = "idle" => s.waiting = <<>>
+    /\ s.phase = "idle" /\ ~(Held(s) /\ s.rs) => s.waiting = <<>>
     /\ \A i \in 1 .. Len(s.waiting) : s.fate[s.waiting[i]] = "waiting"
 
 \* The failed-start limit holds.
@@ -1166,27 +1259,27 @@ CancelledBy(x, y) == {p \in DOMAIN x.fate : x.fate[p] = "waiting" /\ y.fate[p] =
 StopEndsWhatRuns ==
     [][s'.asked =>
          CASE s.phase = "working"
-              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.phase = "stopping",
+              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.rq = FALSE, !.rf = FALSE, !.rp = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.phase = "stopping",
                                 !.stops = Append(@, s.open), !.astop = 0]
            [] s.phase # "working" /\ s.open = 0 /\ s.cont # 0
               -> s'.cont = 0 /\ s'.fate[s.cont] = "cut" /\ s'.stops = s.stops /\ s'.astop = 0
            [] TakesBack(s)
-              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.astop = 0,
+              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.rq = FALSE, !.rf = FALSE, !.rp = FALSE, !.signin = FALSE, !.removing = FALSE, !.astop = 0,
                                 !.waiting = Tail(@), !.fate[Head(s.waiting)] = "cut"]
            [] s.phase = "starting" /\ s.waiting # <<>> /\ s.cont = 0
-              -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.waiting = Tail(@),
+              -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.rq = FALSE, !.rf = FALSE, !.rp = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.waiting = Tail(@),
                                 !.fate[Head(s.waiting)] = "cut", !.astop = 0]
            [] StopsAgents(s)
-              -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE,
+              -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.rq = FALSE, !.rf = FALSE, !.rp = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE,
                                 !.astop = s.next - 1]
            [] OTHER
-              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.astop = 0]]_vars
+              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.rq = FALSE, !.rf = FALSE, !.rp = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.astop = 0]]_vars
 
 \* No stop is kept for later: a stop is written, or a turn cancelled, only in the step of the person's stop that
 \* found it running, or in the step that tightened the limit under it (SetLimit), or in the step that took the AI
 \* out of ais.json, for the turn open then. So a stop that found nothing never touches a turn that begins after it.
 NoLatchedStop ==
-    [][/\ Len(s'.stops) > Len(s.stops) => s'.asked \/ (s'.lim /\ ~s.lim) \/ s'.removing
+    [][/\ Len(s'.stops) > Len(s.stops) => s'.asked \/ (s'.lim /\ ~s.lim) \/ s'.removing \/ s'.rq
        /\ CancelledBy(s, s') # {} => s'.asked \/ (restarts' > restarts /\ s.unconf)]_vars
 
 \* A turn ends only by its done or by a cut with its notice.
@@ -1290,13 +1383,14 @@ CrashShowsDown == [][CrashShowsDownStep(ActivityOf)]_vars
 
 \* Down (red) never quietly turns into idle: it leaves only for busy (the person's prompt, a queued one, a start), when
 \* a driver says hello, when the AI's driver is configured again, when its instance is on this machine again, when
-\* its account signs in, when its AI is back in ais.json, when an AI with fleet admin starts it again (AdminStart), or
-\* by a restart or the server stopping.
+\* its account signs in, when its AI is back in ais.json, when an AI with fleet admin starts it again (AdminStart), when
+\* the person restarts it (PersonRestart), or by a restart or the server stopping.
 DownLeavesByWorkStep(A(_)) ==
     A(s) = "down" /\ A(s') = "idle" =>
         \/ s.phase = "starting" /\ s'.phase = "idle"
         \/ s'.signin
         \/ s'.adm
+        \/ s'.rq
         \/ s.unconf /\ ~s'.unconf
         \/ ~s.here /\ s'.here
         \/ s.absent /\ ~s'.absent
@@ -1389,7 +1483,7 @@ OneResumeAtATime ==
 \* first among the waiting prompts, in the same step: the AI is told to go on, with nobody's nudge (Glenn,
 \* 2026-11-30). The person's stop and the AI taken out of ais.json (the person's own edit) are not the server's.
 ServerStopTold ==
-    [][Len(s'.stops) > Len(s.stops) /\ ~s'.asked /\ ~s'.removing => FirstIsServers(s')]_vars
+    [][Len(s'.stops) > Len(s.stops) /\ ~s'.asked /\ ~s'.removing /\ ~s'.rq => FirstIsServers(s')]_vars
 
 \* A turn the person stopped is never told to go on: the person's stop leaves no server prompt waiting that it found
 \* none of, and takes back one the server's stop of the same turn put first.
@@ -1399,8 +1493,8 @@ PersonStopNotResumed ==
 
 \* Child agents and the harness's own work are never dropped by the server going away: a stop keeps the mark for them,
 \* as for a turn open (Supervisor::markWorking). Stated on the reports themselves, so that a stop whose mark forgets
-\* them (WSupAgentsForgotten) is rejected.
-AgentsSurviveStop == [][~s.down /\ s'.down /\ (s.agents \/ s.busy) => s'.mark]_vars
+\* them (WSupAgentsForgotten) is rejected. But for the person's restart under way (re): it ends them with the driver.
+AgentsSurviveStop == [][~s.down /\ s'.down /\ (s.agents \/ s.busy) /\ ~s.re /\ ~s.rl => s'.mark]_vars
 
 \* The mark is only ever held while the server stops or after it stopped: a server that runs reads the work itself.
 MarkOnlyWhenStopped == s.mark => s.down
@@ -1474,4 +1568,32 @@ StaleRetireNeverCutsWork ==
 \* driver whose harness does not report all its work, or whose AI is held (retire_at_idle false), is kept until it
 \* ends of itself (its next natural restart).
 StaleEventuallyFresh == s.stale ~> (~s.stale \/ s.agents \/ s.busy \/ ~s.reports \/ s.hold)
+
+----------------------------------------------------------------------------
+\* The person's restart of the AI's driver (PersonRestart).
+
+\* A restart loses no prompt: what waited or was queued before it still waits or is queued after it, for the new
+\* driver (it is no blank slate), and the step writes none (it opens no turn: a stopped AI stays stopped).
+RestartKeepsPrompts ==
+    [][s'.rq => /\ \A p \in DOMAIN s.fate : s.fate[p] \in {"queued", "waiting"} => s'.fate[p] \in {"queued", "waiting"}
+                /\ Len(s'.written) = Len(s.written)]_vars
+
+\* A restart starts a driver, or says it could not: where one may start, a start is owed (rl) or given in the step;
+\* where none may, the step says so (rf), and only then.
+RestartStartsUnlessItCannot ==
+    [][s'.rq => /\ CanStart(s) => s'.rl \/ s'.phase = "starting" \/ (s'.rf /\ ~s'.rp /\ s.sh)
+                /\ ~CanStart(s) => s'.rf /\ ~s'.rl]_vars
+
+\* A driver that exits while the restart stops its turn is no crash and owes no recovery (review of 194646b1).
+RestartExitNoCrash ==
+    [][s.re /\ s.phase = "stopping" /\ s'.procs < s.procs /\ restarts' = restarts => ~s'.crashed /\ ~s'.owe]_vars
+
+\* The driver a restart owes is given only by a start (or forgotten by the server's own restart, which owes none):
+\* never dropped silently.
+RestartOwedOnlyByStart ==
+    [][s.rl /\ ~s'.rl => s'.phase = "starting" \/ restarts' > restarts \/ s'.rf]_vars
+
+\* A restart's driver is started, or its start said to have failed: what it owes leaves (RestartOwedOnlyByStart)
+\* unless the server stops, which owes none to the next. So it never holds a swap for long (Adopt waits on rl).
+RestartRelaunches == s.rl ~> (~s.rl \/ s.down)
 =============================================================================

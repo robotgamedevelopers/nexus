@@ -6288,13 +6288,18 @@ struct Builder {
             view.problem = look.words.enable_sign_out;
             return;
         }
-        // An applied bundle from before /restart sends it as a message: the command is the window's, never the AI's.
+        // An applied bundle from before /restart sends it as a message: the command is nexus's, never the AI's. Since
+        // /restart restarts the tab's AI's driver (and /restart window this window), it is taken as that.
         const auto last = tab.draft.find_last_not_of(" \t\r\n");
         const bool restartText = first != std::string::npos &&
             std::string_view(tab.draft).substr(first, last - first + 1) == "/restart";
-        if (plan.delivery == policy::Delivery::Restart ||
-                (restartText && (plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Queue ||
-                                 plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release))) {
+        // So does a bundle from 1.0.69 or before, which maps "/restart" to the window's restart: a draft of exactly
+        // "/restart" is the AI's, whatever rules are applied; only "/restart window" restarts the window.
+        if (restartText && (plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Queue ||
+                            plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release ||
+                            plan.delivery == policy::Delivery::Restart))
+            plan.delivery = policy::Delivery::RestartAI;
+        if (plan.delivery == policy::Delivery::Restart) {
             model.set_draft(active, {});    // the command itself is no draft to keep
             view.problem.clear();
             if (view.restartClient) view.restartClient();
@@ -6356,6 +6361,19 @@ struct Builder {
             model.set_draft(active, {});
             view.problem.clear();
             view.mergeSessions("/merge");
+            return;
+        }
+        if (plan.delivery == policy::Delivery::RestartAI) {
+            // /restart: sent to the server, which restarts the tab's AI's driver at a quiet point or says why not, in
+            // this session (Drivers::restartAI). Never a question: the server decides against what runs when it gets it.
+            if (model.tab(active).kind != TabKind::AI) return;
+            if (!view.restartAI) {
+                view.problem = "This window has no nexus server to restart an AI's driver on.";
+                return;
+            }
+            model.set_draft(active, {});
+            view.problem.clear();
+            view.restartAI();
             return;
         }
         if (plan.delivery == policy::Delivery::CloseAll) {
