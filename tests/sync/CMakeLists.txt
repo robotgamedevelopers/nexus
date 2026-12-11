@@ -556,6 +556,10 @@ tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCred
 # passed (NothingSentWhileHeld); what came during it goes once it passes (HeldDeliversAfterWait), and its reversed
 # witness, the server that kept it and never sent it.
 tlc_test(tlc_out_of_credits_witness_wait_sent WCreditsWaitSent witnesses/WCreditsWaitSent.cfg invariant PROPERTY BrokenWaitSent)
+# The person's restart out of credits keeps the credits' hold (OutOfCredits.tla RestartAIWith): the one that lifted it
+# sent "Please continue" before the reset.
+tlc_test(tlc_out_of_credits_witness_restart_sends WCreditsRestartSends witnesses/WCreditsRestartSends.cfg invariant
+         PROPERTY BrokenRestartSends)
 tlc_test(tlc_out_of_credits_wait_delivers OutOfCredits OutOfCreditsWaitLive.cfg pass)
 tlc_test(tlc_out_of_credits_witness_wait_stuck WCreditsWaitStuck witnesses/WCreditsWaitStuck.cfg liveness)
 
