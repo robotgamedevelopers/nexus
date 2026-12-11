@@ -2526,7 +2526,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             const std::string_view seg = (crlf == std::string::npos)
                                              ? std::string_view(encoded_long).substr(line_start)
                                              : std::string_view(encoded_long).substr(line_start, crlf - line_start);
-            CHECK(seg.size() <= 75u);
+            CHECK(((line_start == 0 ? std::size_t{9} : std::size_t{0}) + seg.size()) <= 75u);
             if (crlf == std::string::npos) break;
             line_start = crlf + 2;
         }
@@ -2587,6 +2587,19 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         CHECK(err.find("535") != std::string::npos);
         CHECK(!check_smtp_responses({"220 mail", "250 OK", "550 5.1.1 User unknown"}, err));
         CHECK(!check_smtp_responses({"421 4.7.0 Try again later"}, err));
+        // Fail closed on zero SMTP responses or missing 250 after 354 DATA
+        CHECK(!check_smtp_responses({}, err));
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "354 Go"}, err));
+        // Bare-LF literal lines in IMAP skip exact bytes without overcounting
+        CHECK(check_imap_tagged_responses({
+            "A001 OK LOGIN\n",
+            "A002 OK EXAMINE\n",
+            "* 1 FETCH (UID 42 BODY[] {23}\n",
+            "A001 NO inside bare LF\n",
+            ")\n",
+            "A003 OK FETCH completed\n",
+            "A004 OK LOGOUT\n",
+        }, err, 4));
     }
 
     // 3. Deterministic end-to-end McpServer nexus_mail tests (zero sockets, zero real time)
@@ -2633,6 +2646,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     ScriptedMailTransport tls;
     BrokerConfig cfg;
     cfg.directory = sample_directory();
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100123ULL; };
     cfg.tls_transport = &tls;
     McpServer srv(std::move(cfg));
     CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-mail", false, {}, {}, ""};

@@ -14,7 +14,8 @@
 namespace nexus::app::broker {
 
 BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor);
+                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor,
+                              ClockMsFn wall_clock_ms = {});
 
 BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                               const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor,
@@ -37,7 +38,7 @@ MailHeaders parse_rfc5322_headers(const std::vector<std::string>& lines);
 bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::string& out_error,
                                  int expected_tags = 0);
 std::string sanitize_utf8(std::string_view s);
-std::string encode_rfc2047_if_non_ascii(std::string_view s);
+std::string encode_rfc2047_if_non_ascii(std::string_view s, std::size_t first_line_prefix_len = 9u);
 std::string decode_rfc2047(std::string_view input);
 bool check_smtp_responses(const std::vector<std::string>& resps, std::string& out_error);
 bool parse_imap_search_uids(const std::vector<std::string>& resps, std::size_t limit,

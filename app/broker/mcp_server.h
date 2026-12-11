@@ -38,6 +38,9 @@ struct BrokerConfig {
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
     ClockMsFn clock_ms;
+    // Wall-clock UTC epoch milliseconds for external protocol timestamps (bsky createdAt, mail Date/Message-ID);
+    // kept separate from monotonic audit clock_ms.
+    ClockMsFn wall_clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
     std::string presented_auth_token;
