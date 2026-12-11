@@ -4,6 +4,7 @@
 #include "walk.h"
 
 #include <algorithm>
+#include <functional>
 #include <cstdlib>
 #include <filesystem>
 #include <sys/stat.h>
@@ -94,6 +95,7 @@ struct TracePrivOps final : public PrivilegeOps {
     std::uint32_t gid = 0;
     std::uint32_t egid = 0;
     std::vector<std::string> sup_groups{"nexus_ai_450", "wheel"};
+    std::function<void(UserStep)> on_after_step;
 
     void reset_root(const std::vector<std::string>& init_sup) {
         uid = 0; euid = 0; gid = 0; egid = 0;
@@ -109,18 +111,23 @@ struct TracePrivOps final : public PrivilegeOps {
             if (g == kSharedGroupGid) sup_groups.push_back("nexus_ai_450");
         }
         if (sup_groups.empty()) sup_groups.push_back("nexus_ai_450");
+        if (on_after_step) on_after_step(UserStep::drop_sup);
         return {true, {}, {}};
     }
     Status drop_setgid(std::uint32_t g) override {
         gid = g; egid = g;
+        if (on_after_step) on_after_step(UserStep::drop_gid);
         return {true, {}, {}};
     }
     Status drop_setuid(std::uint32_t u) override {
         uid = u; euid = u;
+        if (on_after_step) on_after_step(UserStep::drop_uid);
         return {true, {}, {}};
     }
     Status verify_setuid0_fails(std::uint32_t expected) override {
-        return (uid == expected && euid == expected) ? Status{true, {}, {}} : Status{false, "mismatch", "bad uid"};
+        if (uid != expected || euid != expected) return {false, "mismatch", "bad uid"};
+        if (on_after_step) on_after_step(UserStep::verify_drop);
+        return {true, {}, {}};
     }
 };
 
@@ -233,7 +240,7 @@ struct Recorder : public UserObserver {
         admin_audited = false; wall_ready = false; sibling_reads.clear();
     }
 
-    void on_step(UserStep step, const std::string&, const std::string&) override {
+    void record_after_drop(UserStep step) {
         if (step == UserStep::drop_sup) {
             proc_sup = priv ? priv->sup_groups : std::vector<std::string>{};
             phase = "dropping_gid";
@@ -254,6 +261,8 @@ struct Recorder : public UserObserver {
             emit("verify_drop");
         }
     }
+
+    void on_step(UserStep, const std::string&, const std::string&) override {}
 };
 
 }  // namespace
@@ -277,6 +286,7 @@ int main(int argc, char** argv) {
     Recorder rec;
     rec.init_dirs();
     rec.priv = &priv;
+    priv.on_after_step = [&](UserStep st) { rec.record_after_drop(st); };
     rec.faulty_nonadminasowner = (args.faulty == "nonadminasowner");
     rec.faulty_sharedhomeread = (args.faulty == "sharedhomeread");
     rec.emit("init");
