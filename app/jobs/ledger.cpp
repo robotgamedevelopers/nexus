@@ -115,8 +115,8 @@ Status MemoryOwnedStore::remove(const std::string& owner, const std::string& id)
     return Status{};
 }
 
-OwnedLedger::OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store)
-    : clock_(clock), audit_(audit), store_(store != nullptr ? store : &fallback_store_) {}
+OwnedLedger::OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store, EndedWorkTracker* ended_work)
+    : clock_(clock), audit_(audit), store_(store != nullptr ? store : &fallback_store_), ended_work_(ended_work) {}
 
 Status OwnedLedger::load() { return store_->load(next_id_, entries_); }
 
@@ -168,6 +168,20 @@ Status OwnedLedger::release(const std::string& owner, const std::string& id) {
         }
     }
     return Status{Code::not_found, 0, "nexus_own release: unknown declaration " + id};
+}
+
+Status OwnedLedger::release_or_ended_work(const std::string& owner, const std::string& session_id,
+                                          const std::string& id, std::vector<std::string>& out_cleared_lines) {
+    out_cleared_lines.clear();
+    constexpr std::string_view kEndedPrefix = "ended-work-";
+    if (id.size() >= kEndedPrefix.size() && id.compare(0, kEndedPrefix.size(), kEndedPrefix) == 0) {
+        if (ended_work_ == nullptr) {
+            return Status{Code::invalid, 0, "nexus_own release: ended-work tracker not bound"};
+        }
+        const std::string& target_session = session_id.empty() ? owner : session_id;
+        return ended_work_->release_notice_by_id(target_session, id, out_cleared_lines);
+    }
+    return release(owner, id);
 }
 
 std::vector<OwnedEntry> OwnedLedger::list(const std::string& owner) const {

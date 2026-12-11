@@ -984,6 +984,104 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
+void own_release_ended_work_r25() {
+    // 1. Strict id parsing: ended-work-<n> with n >= 1 and no leading zeros.
+    std::uint64_t parsed = 0;
+    CHECK(parse_ended_work_id("ended-work-1", parsed) && parsed == 1);
+    CHECK(parse_ended_work_id("ended-work-17", parsed) && parsed == 17);
+    CHECK(parse_ended_work_id("ended-work-999999999999", parsed) && parsed == 999999999999ULL);
+    for (const char* bad : {"", "own-1", "work-1", "ended-work-", "ended-work-0", "ended-work-01",
+                            "ended-work-1x", "ended-work--1", "ended-work-99999999999999999999"}) {
+        CHECK(!parse_ended_work_id(bad, parsed) && parsed == 0);
+    }
+
+    // 2. Releasing an in-flight ended-work-<n> notice via OwnedLedger carries every cleared line,
+    //    clears the notice, promotes newer evidence seen while in flight to the next notice,
+    //    and leaves a stale confirm_notice harmless.
+    ManualClock clk(1700000000);
+    AuditLog audit(clk);
+    EndedWorkTracker tracker(clk, audit);
+    OwnedLedger ledger(clk, audit, nullptr, &tracker);
+    CHECK_OK(tracker.load());
+    CHECK_OK(ledger.load());
+
+    CHECK_OK(tracker.start_session("sess-1"));
+    EndedWorkLine line1;
+    line1.label = "build-worker";
+    line1.pid = 4242;
+    line1.outcome = EndedOutcome::ended;
+    line1.at_unix = 1700000010;
+    line1.verified_at_unix = 1700000012;
+    CHECK_OK(tracker.note_session_ended("sess-1", {line1}));
+
+    std::uint64_t nid1 = 0;
+    std::string block1;
+    bool has1 = false;
+    CHECK_OK(tracker.write_notice("sess-1", nid1, block1, has1));
+    CHECK(has1 && nid1 == 1);
+
+    // Newer evidence arrives while ended-work-1 is in flight -> held in later_updates.
+    EndedWorkLine upd;
+    upd.label = "subagent-2";
+    upd.pid = 4343;
+    upd.outcome = EndedOutcome::left_running;
+    upd.at_unix = 1700000020;
+    CHECK_OK(tracker.record_newer_evidence("sess-1", upd));
+
+    // Malformed & mismatched ended-work ids refused cleanly.
+    std::vector<std::string> cleared;
+    CHECK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-0", cleared).code == Code::invalid);
+    CHECK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-abc", cleared).code == Code::invalid);
+    CHECK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-99", cleared).code == Code::not_found);
+    CHECK(cleared.empty());
+
+    // Release ended-work-1: returns every cleared line and promotes later_updates into the next notice.
+    CHECK_OK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-1", cleared));
+    CHECK(cleared.size() == 1);
+    CHECK(cleared[0].find("build-worker") != std::string::npos);
+    CHECK(cleared[0].find("4242") != std::string::npos);
+
+    // Already released -> not_found; stale confirm_notice fails cleanly without disturbing promoted updates.
+    CHECK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-1", cleared).code == Code::not_found);
+    CHECK(!tracker.confirm_notice("sess-1", 1).ok());
+
+    // Newer evidence is now the next notice (ended-work-2), and remains releaseable even after restart!
+    std::uint64_t nid2 = 0;
+    std::string block2;
+    bool has2 = false;
+    CHECK_OK(tracker.write_notice("sess-1", nid2, block2, has2));
+    CHECK(has2 && nid2 == 2);
+    CHECK(block2.find("subagent-2") != std::string::npos);
+
+    CHECK_OK(tracker.restore_after_restart());
+    EndedSessionState st_after_restart;
+    CHECK(tracker.inspect("sess-1", st_after_restart));
+    CHECK(st_after_restart.active_notice_id == 2 && st_after_restart.carried_notice_id == 0 && st_after_restart.repeated);
+
+    CHECK_OK(ledger.release_or_ended_work("emma", "sess-1", "ended-work-2", cleared));
+    CHECK(cleared.size() == 1);
+    CHECK(cleared[0].find("subagent-2") != std::string::npos);
+    CHECK(cleared[0].find("newer evidence") != std::string::npos);
+
+    EndedSessionState st_done;
+    CHECK(tracker.inspect("sess-1", st_done));
+    CHECK(st_done.active_notice_id == 0 && st_done.pending_lines.empty() && st_done.updates.empty());
+
+    // 3. Normal own-<n> declarations still release through release_or_ended_work.
+    OwnedEntry entry;
+    CHECK_OK(ledger.declare("emma", "benchmark on b1", "+1h", "pkill bench", entry));
+    CHECK_OK(ledger.release_or_ended_work("emma", "sess-1", entry.id, cleared));
+    CHECK(cleared.empty());
+    CHECK(ledger.list("emma").empty());
+
+    // 4. Audit log recorded ended_notice released events.
+    int released_audits = 0;
+    for (const AuditRecord& ae : audit.entries()) {
+        if (ae.kind == AuditKind::ended_notice && ae.outcome == "released") ++released_audits;
+    }
+    CHECK(released_audits == 2);
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -1004,6 +1102,7 @@ int main(int argc, char** argv) {
     wall_plan_channel_never_drained();
 #endif
     ended_work_three_step_and_updates();
+    own_release_ended_work_r25();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();

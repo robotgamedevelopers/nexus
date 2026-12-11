@@ -1,6 +1,7 @@
 #include "jobs/jobs.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -438,6 +439,66 @@ Status EndedWorkTracker::confirm_notice(const std::string& session_id, std::uint
     Status s = persist(*st);
     if (!s.ok()) return s;
     return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "confirmed");
+}
+
+bool parse_ended_work_id(std::string_view id, std::uint64_t& out_notice_id) noexcept {
+    out_notice_id = 0;
+    constexpr std::string_view kPrefix = "ended-work-";
+    if (id.size() <= kPrefix.size() || id.compare(0, kPrefix.size(), kPrefix) != 0) return false;
+    const std::string_view num = id.substr(kPrefix.size());
+    if (num.empty() || num.size() > 20 || num[0] == '0') return false;
+    for (char ch : num) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    std::uint64_t parsed = 0;
+    const char* begin = num.data();
+    const char* end = begin + num.size();
+    auto r = std::from_chars(begin, end, parsed);
+    if (r.ec != std::errc{} || r.ptr != end || parsed == 0) return false;
+    out_notice_id = parsed;
+    return true;
+}
+
+Status EndedWorkTracker::release_notice(const std::string& session_id, std::uint64_t notice_id,
+                                        std::vector<std::string>& out_cleared_lines) {
+    out_cleared_lines.clear();
+    if (session_id.empty() || notice_id == 0) {
+        return Status{Code::invalid, 0, "ended-work release: invalid session_id or notice_id"};
+    }
+    EndedSessionState* st = find(session_id);
+    if (st == nullptr || st->active_notice_id != notice_id ||
+        (st->pending_lines.empty() && st->updates.empty())) {
+        return Status{Code::not_found, 0,
+                      "No notice ended-work-" + std::to_string(notice_id) +
+                          " waits for session " + session_id + "."};
+    }
+    for (const EndedWorkLine& l : st->pending_lines) out_cleared_lines.push_back(format_line(l));
+    for (const EndedWorkLine& u : st->updates) out_cleared_lines.push_back(format_line(u));
+    if (st->overflow_count > 0) {
+        out_cleared_lines.push_back("(" + std::to_string(st->overflow_count) +
+                                    " older ended-work lines omitted; see server audit log)");
+    }
+    st->pending_lines.clear();
+    st->updates.clear();
+    st->overflow_count = 0;
+    st->carried_notice_id = 0;
+    st->active_notice_id = 0;
+    st->arrived = false;
+    st->repeated = false;
+    promote_later(*st);
+    Status s = persist(*st);
+    if (!s.ok()) return s;
+    return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "released");
+}
+
+Status EndedWorkTracker::release_notice_by_id(const std::string& session_id, std::string_view id,
+                                              std::vector<std::string>& out_cleared_lines) {
+    out_cleared_lines.clear();
+    std::uint64_t notice_id = 0;
+    if (!parse_ended_work_id(id, notice_id)) {
+        return Status{Code::invalid, 0, "ended-work release: invalid id " + std::string(id)};
+    }
+    return release_notice(session_id, notice_id, out_cleared_lines);
 }
 
 bool EndedWorkTracker::inspect(const std::string& session_id, EndedSessionState& out) const {
