@@ -190,9 +190,9 @@ inline bool is_secret_env_name(std::string_view name) noexcept {
 
 inline bool is_already_redacted_value(std::string_view val) noexcept {
     if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') ||
-                            (val.front() == '\\'' && val.back() == '\\''))) {
+                            (val.front() == '\'' && val.back() == '\''))) {
         val = val.substr(1, val.size() - 2);
-    } else if (val.size() >= 4 && val.substr(0, 2) == "\"" && val.substr(val.size() - 2) == "\"") {
+    } else if (val.size() >= 4 && val.substr(0, 2) == "\\\"" && val.substr(val.size() - 2) == "\\\"") {
         val = val.substr(2, val.size() - 4);
     }
     if (val.empty()) return true;
@@ -354,7 +354,7 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
             const std::size_t val_start = eq + 1;
             if (val_start < s.size()) {
                 std::size_t val_end = val_start;
-                if (s[val_start] == '"' || s[val_start] == '\\'') {
+                if (s[val_start] == '"' || s[val_start] == '\'') {
                     const char q = s[val_start];
                     std::size_t p = val_start + 1;
                     while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
