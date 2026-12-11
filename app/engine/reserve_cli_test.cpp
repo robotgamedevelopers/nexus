@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 #if defined(_WIN32)
@@ -83,6 +84,33 @@ int main() {
     CHECK(out.find("available=2/4") != std::string::npos);
     const std::string tok_a = extract_field(out, "lease");
     CHECK(!tok_a.empty());
+
+    // 3b. status without --owner shows counts/capacity only (no lease tokens or other owners);
+    //     status --owner <name> shows only that caller's own lease summary without raw token.
+    CHECK(run_reserve_cli({"status"}, state_dir, clock, out, err) == 0);
+    CHECK(out.find("capacity=4 available=2 active=1") != std::string::npos);
+    CHECK(out.find("token=") == std::string::npos);
+    CHECK(out.find(tok_a) == std::string::npos);
+    CHECK(out.find("owner=worker-a") == std::string::npos);
+
+    CHECK(run_reserve_cli({"status", "--owner", "worker-a"}, state_dir, clock, out, err) == 0);
+    CHECK(out.find("lease owner=worker-a slots=2") != std::string::npos);
+    CHECK(out.find("token=") == std::string::npos);
+    CHECK(out.find(tok_a) == std::string::npos);
+
+    CHECK(run_reserve_cli({"status", "--owner", "worker-b"}, state_dir, clock, out, err) == 0);
+    CHECK(out.find("capacity=4 available=2 active=1") != std::string::npos);
+    CHECK(out.find("worker-a") == std::string::npos);
+    CHECK(out.find(tok_a) == std::string::npos);
+
+    // 3c. reserve-audit.jsonl must never contain raw lease tokens.
+    {
+        std::ifstream af(state_dir + "/reserve-audit.jsonl");
+        std::string audit_contents((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>());
+        CHECK(!audit_contents.empty());
+        CHECK(audit_contents.find(tok_a) == std::string::npos);
+        CHECK(audit_contents.find("[redacted-lease]") != std::string::npos);
+    }
 
     // 4. Contended acquire (3 slots when only 2 available) returns exit 75 (kReserveNoSlotExit).
     CHECK(run_reserve_cli({"acquire", "--owner", "worker-b", "--slots", "3", "--minutes", "10"},

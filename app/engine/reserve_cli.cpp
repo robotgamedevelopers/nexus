@@ -26,7 +26,7 @@ bool parse_strict_int(const std::string& s, int& out) {
 
 const char* kReserveUsage =
     "usage: nexus-engine reserve <status|acquire|renew|release|set> --state-dir <dir> [options]\n"
-    "  status\n"
+    "  status [--owner <name>]\n"
     "  acquire --owner <name> [--slots <n>] [--exclusive] [--minutes <m>] [--job]\n"
     "  renew   --owner <name> --lease <token> [--minutes <m>]\n"
     "  release --owner <name> --lease <token>\n"
@@ -143,13 +143,39 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
         return 1;
     }
 
+    // Never persist raw lease tokens to reserve-audit.jsonl.
+    class RedactingReserveAuditSink final : public jobs::AuditSink {
+    public:
+        explicit RedactingReserveAuditSink(jobs::AuditSink& inner) : inner_(inner) {}
+        jobs::Status append(const jobs::AuditRecord& record) override {
+            jobs::AuditRecord scrubbed = record;
+            if (scrubbed.kind == jobs::AuditKind::reserve_acquire ||
+                scrubbed.kind == jobs::AuditKind::reserve_renew ||
+                scrubbed.kind == jobs::AuditKind::reserve_release) {
+                scrubbed.subject = "[redacted-lease]";
+            }
+            return inner_.append(scrubbed);
+        }
+        std::vector<jobs::AuditRecord> all() const override { return inner_.all(); }
+    private:
+        jobs::AuditSink& inner_;
+    };
+
     A2ReserveStore rstore(*st);
-    jobs::FileAuditSink audit_sink(state_dir + "/reserve-audit.jsonl");
+    jobs::FileAuditSink raw_audit_sink(state_dir + "/reserve-audit.jsonl");
+    RedactingReserveAuditSink audit_sink(raw_audit_sink);
     jobs::AuditLog audit(clock, &audit_sink);
     jobs::ReservePool pool(clock, audit, &rstore, caps);
     if (const auto lst = pool.load(); !lst.ok()) {
         out_stderr = "nexus-engine reserve: load failed: " + lst.what + "\n";
         return 1;
+    }
+
+    const bool status_has_owner = (verb == "status" && !req.owner.empty());
+    if (verb == "status" && req.owner.empty()) {
+        // ReservePool::execute requires a non-empty owner; use a non-matching observer name
+        // so stale leases are still expired and capacity/available counts remain authoritative.
+        req.owner = "_status_observer";
     }
 
     jobs::ReserveReply reply;
@@ -165,14 +191,16 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
     }
 
     if (verb == "status") {
+        const auto active_count = pool.active_leases().size();
         out_stdout = "state=status capacity=" + std::to_string(reply.capacity) +
-                     " available=" + std::to_string(reply.available) + "\n";
-        const auto leases = pool.active_leases();
-        for (const auto& l : leases) {
-            out_stdout += "lease owner=" + l.owner + " token=" + l.token +
-                          " slots=" + std::to_string(l.slots) +
-                          " exclusive=" + (l.exclusive ? "1" : "0") +
-                          " expires=" + std::to_string(l.expires_unix) + "\n";
+                     " available=" + std::to_string(reply.available) +
+                     " active=" + std::to_string(active_count) + "\n";
+        if (status_has_owner && reply.has_lease) {
+            // Print only the caller's own lease summary, never raw lease tokens or other owners' leases.
+            out_stdout += "lease owner=" + reply.your_lease.owner +
+                          " slots=" + std::to_string(reply.your_lease.slots) +
+                          " exclusive=" + (reply.your_lease.exclusive ? "1" : "0") +
+                          " expires=" + std::to_string(reply.your_lease.expires_unix) + "\n";
         }
         return 0;
     }
