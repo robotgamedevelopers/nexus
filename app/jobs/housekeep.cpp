@@ -200,8 +200,15 @@ bool verify_housekeep_adopt(const HkAdoptRecord& recorded, bool is_live_child, b
                             std::int64_t actual_start_unix, std::string& reason_out) {
     if (recorded.pid <= 0) { reason_out = "invalid recorded pid"; return false; }
     if (!is_live_child) { reason_out = "recorded process is not a live child"; return false; }
-    if (!has_actual_start) { reason_out = "process start time unavailable"; return false; }
-    if (std::abs(actual_start_unix - recorded.started_unix) > 2) {
+    if (!has_actual_start || actual_start_unix <= 0) { reason_out = "process start time unavailable"; return false; }
+    if (recorded.started_unix <= 0) {
+        reason_out = "skipping stale status for pid " + std::to_string(recorded.pid) + " (start time mismatch)";
+        return false;
+    }
+    const std::uint64_t a = static_cast<std::uint64_t>(actual_start_unix);
+    const std::uint64_t b = static_cast<std::uint64_t>(recorded.started_unix);
+    const std::uint64_t diff = a >= b ? (a - b) : (b - a);
+    if (diff > 2) {
         reason_out = "skipping stale status for pid " + std::to_string(recorded.pid) + " (start time mismatch)";
         return false;
     }
@@ -785,7 +792,11 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         const std::int64_t ref_time = c.kind == HkKind::Job ? f.collected_at : f.newest_mtime;
         const std::int64_t need_age = c.kind == HkKind::Clone ? settings.clone_quiet_seconds
                                       : (c.kind == HkKind::Job ? settings.job_keep_seconds : settings.quiet_seconds);
-        if (now - ref_time < need_age) {
+        const bool within_quiet = need_age > 0 &&
+            (ref_time > now ||
+             static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(ref_time) <
+                 static_cast<std::uint64_t>(need_age));
+        if (within_quiet) {
             results.push_back({c.path, c.kind, "kept", "within quiet time", f.bytes});
             continue;
         }
