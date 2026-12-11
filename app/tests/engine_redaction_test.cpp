@@ -15,6 +15,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
@@ -97,6 +103,50 @@ std::string run_echo_job(const vault::Redactor* redactor, const fs::path& work_d
     std::string out = mgr.tail_log(rec.id);
     (void)held.shutdown();
     return out;
+}
+
+// The engine holds every seat's secrets and seat private keys in memory (the vault and the shared redactor's needles)
+// for its whole life. A crash must not write them to disk in a core file, and on Linux no other process of the same
+// user may read them through /proc/<pid>/mem, /proc/<pid>/environ or ptrace. After open(): the soft core limit is 0
+// and (Linux) the process is not dumpable. The soft limit is raised to the hard one first, so a shell's "ulimit -c 0"
+// cannot pass this test on the old code by accident.
+void test_open_disables_core_dumps_and_memory_reads() {
+#if !defined(_WIN32)
+    struct rlimit before{};
+    CHECK(::getrlimit(RLIMIT_CORE, &before) == 0);
+    if (before.rlim_max != 0) {
+        struct rlimit raised = before;
+        raised.rlim_cur = before.rlim_max;
+        CHECK(::setrlimit(RLIMIT_CORE, &raised) == 0);
+    }
+#if defined(__linux__)
+    CHECK(::prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) == 0);
+#endif
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_core";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        const auto st = eng.open();
+        CHECK(st.ok());
+        struct rlimit after{};
+        CHECK(::getrlimit(RLIMIT_CORE, &after) == 0);
+        std::printf("  core limit after open: soft=%llu hard=%llu\n",
+                    static_cast<unsigned long long>(after.rlim_cur), static_cast<unsigned long long>(after.rlim_max));
+        CHECK(after.rlim_cur == 0);
+        CHECK(after.rlim_max == before.rlim_max);  // only the soft limit: a child may raise its own again
+#if defined(__linux__)
+        const int dumpable = ::prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
+        std::printf("  dumpable after open: %d\n", dumpable);
+        CHECK(dumpable == 0);
+#endif
+        eng.close();
+    }
+    fs::remove_all(base, ec);
+#endif
 }
 
 void test_all_seats_and_live_observer() {
@@ -874,6 +924,7 @@ void test_audit_starlark_and_forge_redaction() {
 
 
 int main() {
+    test_open_disables_core_dumps_and_memory_reads();
     test_all_seats_and_live_observer();
     test_corrupt_seat_marks_unusable_without_bricking_open();
     test_concurrent_redactor_add_and_scrub();
