@@ -1,7 +1,9 @@
 #include "edges/edges.h"
 
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -58,12 +60,84 @@ private:
     std::size_t i_ = 0;
 
     void skip_ws() {
-        while (i_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[i_]))) ++i_;
+        while (i_ < s_.size()) {
+            const char c = s_[i_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++i_;
+            } else {
+                break;
+            }
+        }
     }
     bool consume(char c) {
         skip_ws();
         if (i_ < s_.size() && s_[i_] == c) { ++i_; return true; }
         return false;
+    }
+    bool parse_hex4(std::uint32_t& out) {
+        if (i_ + 4 > s_.size()) return false;
+        std::uint32_t v = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const char ch = s_[i_++];
+            std::uint32_t d = 0;
+            if (ch >= '0' && ch <= '9') d = static_cast<std::uint32_t>(ch - '0');
+            else if (ch >= 'a' && ch <= 'f') d = 10u + static_cast<std::uint32_t>(ch - 'a');
+            else if (ch >= 'A' && ch <= 'F') d = 10u + static_cast<std::uint32_t>(ch - 'A');
+            else return false;
+            v = (v << 4) | d;
+        }
+        out = v;
+        return true;
+    }
+    static void append_utf8(std::string& out, std::uint32_t cp) {
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    bool consume_utf8_into(std::string& out) {
+        const auto c = static_cast<unsigned char>(s_[i_ - 1]);
+        std::size_t extra = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((c & 0xE0u) == 0xC0u) {
+            extra = 1;
+            cp = c & 0x1Fu;
+            min_cp = 0x80u;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            extra = 2;
+            cp = c & 0x0Fu;
+            min_cp = 0x800u;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            extra = 3;
+            cp = c & 0x07u;
+            min_cp = 0x10000u;
+        } else {
+            return false;
+        }
+        if (i_ + extra > s_.size()) return false;
+        out.push_back(static_cast<char>(c));
+        for (std::size_t k = 0; k < extra; ++k) {
+            const auto b = static_cast<unsigned char>(s_[i_++]);
+            if ((b & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6) | (b & 0x3Fu);
+            out.push_back(static_cast<char>(b));
+        }
+        if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            return false;
+        }
+        return true;
     }
     bool parse_str(std::string& out) {
         skip_ws();
@@ -80,17 +154,45 @@ private:
                     case '"': out += '"'; break;
                     case '\\': out += '\\'; break;
                     case '/': out += '/'; break;
+                    case 'b': out += '\b'; break;
+                    case 'f': out += '\f'; break;
                     case 'n': out += '\n'; break;
                     case 'r': out += '\r'; break;
                     case 't': out += '\t'; break;
-                    default: out += e; break;
+                    case 'u': {
+                        std::uint32_t cp = 0;
+                        if (!parse_hex4(cp)) return false;
+                        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                            if (i_ + 2 > s_.size() || s_[i_] != '\\' || s_[i_ + 1] != 'u') {
+                                return false;
+                            }
+                            i_ += 2;
+                            std::uint32_t lo = 0;
+                            if (!parse_hex4(lo) || lo < 0xDC00u || lo > 0xDFFFu) return false;
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                            return false;
+                        }
+                        append_utf8(out, cp);
+                        break;
+                    }
+                    default: return false;
                 }
             } else {
-                if (static_cast<unsigned char>(c) < 0x20) return false;
-                out += c;
+                const auto uc = static_cast<unsigned char>(c);
+                if (uc < 0x20u) return false;
+                if (uc < 0x80u) {
+                    out += c;
+                } else if (!consume_utf8_into(out)) {
+                    return false;
+                }
             }
         }
         return false;
+    }
+    static bool is_digit_uc(char c) {
+        const auto uc = static_cast<unsigned char>(c);
+        return uc >= '0' && uc <= '9';
     }
     bool parse_val(JsonVal& out, int depth) {
         if (depth > 32) return false;
@@ -130,20 +232,29 @@ private:
         if (s_.compare(i_, 4, "true") == 0) { i_ += 4; out = JsonVal{}; out.kind = JKind::bool_v; out.b = true; return true; }
         if (s_.compare(i_, 5, "false") == 0) { i_ += 5; out = JsonVal{}; out.kind = JKind::bool_v; out.b = false; return true; }
         if (s_.compare(i_, 4, "null") == 0) { i_ += 4; out = JsonVal{}; out.kind = JKind::null_v; return true; }
-        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
-            std::size_t start = i_;
+        if (c == '-' || is_digit_uc(c)) {
+            const std::size_t start = i_;
             if (s_[i_] == '-') ++i_;
-            if (i_ >= s_.size() || !std::isdigit(static_cast<unsigned char>(s_[i_]))) return false;
-            while (i_ < s_.size()) {
-                const auto uc = static_cast<unsigned char>(s_[i_]);
-                if (std::isdigit(uc) || s_[i_] == '.' || s_[i_] == 'e' || s_[i_] == 'E' ||
-                    s_[i_] == '+' || s_[i_] == '-') {
-                    ++i_;
-                } else {
-                    break;
-                }
+            if (i_ >= s_.size() || !is_digit_uc(s_[i_])) return false;
+            if (s_[i_] == '0') {
+                ++i_;
+                if (i_ < s_.size() && is_digit_uc(s_[i_])) return false;
+            } else {
+                while (i_ < s_.size() && is_digit_uc(s_[i_])) ++i_;
+            }
+            if (i_ < s_.size() && s_[i_] == '.') {
+                ++i_;
+                if (i_ >= s_.size() || !is_digit_uc(s_[i_])) return false;
+                while (i_ < s_.size() && is_digit_uc(s_[i_])) ++i_;
+            }
+            if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
+                ++i_;
+                if (i_ < s_.size() && (s_[i_] == '+' || s_[i_] == '-')) ++i_;
+                if (i_ >= s_.size() || !is_digit_uc(s_[i_])) return false;
+                while (i_ < s_.size() && is_digit_uc(s_[i_])) ++i_;
             }
             const std::string tok = s_.substr(start, i_ - start);
+            errno = 0;
             char* endp = nullptr;
             const double val = std::strtod(tok.c_str(), &endp);
             if (endp != tok.c_str() + tok.size() || !std::isfinite(val)) return false;
