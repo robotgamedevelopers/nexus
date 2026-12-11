@@ -98,8 +98,7 @@ jobs:
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/bus -B $dir -A x64 @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build $dir --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $dir
           "APP_BUS_BUILD=$dir" >> $env:GITHUB_ENV
       - name: app/bus tests
         run: |

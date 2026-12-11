@@ -11,6 +11,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted') { throw "v2-build-dir.ps1 runs on
 $root = if (Test-Path 'D:\') { 'D:\nexus-ci' } else { "$env:RUNNER_TEMP\nexus-ci" }
 $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
 $dir = "$root\$runner\v2-$Name"
+& "$PSScriptRoot\windows-clean-dir.ps1" -Dir $dir
 $src = "$PWD".Replace('\', '/')
 if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMakeCache.txt" -SimpleMatch "CMAKE_HOME_DIRECTORY:INTERNAL=$src" -Quiet)) {
   Write-Host "v2-build-dir.ps1: $dir was configured from another source tree; starting it again"

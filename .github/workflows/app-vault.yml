@@ -107,8 +107,7 @@ jobs:
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/vault -B $dir -A x64 @toolset -DNEXUS_VAULT_MODELS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build $dir --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $dir
           foreach ($made in @('nexus_app_vault.lib', 'nexus_vault_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
