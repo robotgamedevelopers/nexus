@@ -78,6 +78,7 @@
 // Unresolved).
 
 #include <algorithm>
+#include <utility>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -176,6 +177,9 @@ const char* effectKind(Effect::What w) {
         case Effect::What::Cut: return "X";
         case Effect::What::Compacted: return "C";
         case Effect::What::Notice: return "N";
+        // Not in Supervisor.tla (its Kinds): left out of the trace (unmodelled).
+        case Effect::What::ModelShown:
+        case Effect::What::EffortShown: return "?";
     }
     return "?";
 }
@@ -946,10 +950,14 @@ private:
             o << (i ? ", " : "") << stops_[i];
         }
         o << ">>, fx |-> <<";
+        // The setting bubbles (ModelShown, EffortShown: Supervisor::settingsInEffect) are not in Supervisor.tla: the
+        // trace leaves them out, so it binds the rest exactly; supervisor_unit_settings_shown has their rule.
+        bool firstFx = true;
         for (std::size_t i = 0; i < out.effects.size(); ++i) {
             const Effect& e = out.effects[i];
+            if (e.what == Effect::What::ModelShown || e.what == Effect::What::EffortShown) continue;
             const bool prompt = e.what == Effect::What::Prompt;
-            o << (i ? ", " : "") << "[k |-> " << str(effectKind(e.what)) << ", t |-> " << e.turn << ", p |-> "
+            o << (std::exchange(firstFx, false) ? "" : ", ") << "[k |-> " << str(effectKind(e.what)) << ", t |-> " << e.turn << ", p |-> "
               << (prompt ? promptId(e.text) : 0) << "]";
         }
         o << ">>, resumed |-> " << str(resumed_) << ", setting |-> " << settingName(s.model(), s.effort())
@@ -1044,9 +1052,9 @@ private:
     std::string resumed_;
     std::string toldModel_;     // what the driver alive was told, from the settings lines written to it
     std::string toldEffort_;
-    // One count per Effect::What, Compacted the last: a kind past the array wrote into records_ beside it and broke the
+    // One count per Effect::What, EffortShown the last: a kind past the array wrote into records_ beside it and broke the
     // heap (the compactions walks, from when Compacted was added).
-    static constexpr std::size_t kEffectKinds = static_cast<std::size_t>(Effect::What::Compacted) + 1;
+    static constexpr std::size_t kEffectKinds = static_cast<std::size_t>(Effect::What::EffortShown) + 1;
     std::size_t counts_[kEffectKinds] = {};
     std::vector<std::string> records_;
 };

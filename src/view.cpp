@@ -4638,7 +4638,9 @@ struct Builder {
         const float pitch = look.ui.line_pitch * k();
         const float em = kit->theme.types[PrKitTextRole_Body].size;
         const auto selection = prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity));
-        const auto muted = prColor16FromColor(faded(rgb(style.noticeInk), look.ui.prompt_markup_opacity));
+        // In the blue informational bubble the labels are its ink at full strength: the muted ink is too faint there.
+        const auto muted = infoBlock_ ? prColor16FromColor(rgb(look.colors.info_ink)) :
+            prColor16FromColor(faded(rgb(style.noticeInk), look.ui.prompt_markup_opacity));
         const float rowGap = style.listItemGapLines * pitch;
         view.sessionInfoLabels.clear();
         view.sessionInfoValues.clear();

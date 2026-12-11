@@ -1831,7 +1831,23 @@ void infoNoticeBubbles() {
         CHECK(h.findText(h.window(), "Usage") != kPrLayoutNodeNone && h.findText(h.window(), "37% used") != kPrLayoutNodeNone);
         checkTextPaint(h, "37% used", 0xffffff, 0x1479b0);
         CHECK(bold("37% used") && bold("Usage"));
-        checkTextPaint(h, "inky", 0xffffff, 0x1479b0);
+        // A bare /name's answer: its block in the blue bubble, the name in white.
+        std::vector<PrLayoutNode> stack{h.window()};
+        std::string named;
+        while (!stack.empty()) {
+            const PrLayoutNode node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                const std::string text = t.data ? std::string(t.data, t.size) : std::string();
+                if (text.find("inky") != std::string::npos && text.find("Renamed") == std::string::npos) named = text;
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
+        if (named.empty()) std::fprintf(stderr, "no /name answer drawn\n");
+        CHECK(!named.empty());
+        if (!named.empty()) checkTextPaint(h, named, 0xffffff, 0x1479b0);
     }
     // The policy's colours and words: a person's layer sets the fill and rewords the model switch.
     std::string why;
@@ -1849,7 +1865,7 @@ void infoNoticeBubbles() {
 // at 2x as the window draws them (offscreen.h), to look at: an ordinary notice, then the blue bubbles.
 int infoShot(const char* path) {
     Harness h;
-    h.extent = h.view.extent = {1000, 1100};
+    h.extent = h.view.extent = {1000, 1700};
     h.view.application = std::make_shared<policy::Host>("client");
     h.frame();
     h.model.append(0, Entry{EntryKind::Person, "/model opus"});

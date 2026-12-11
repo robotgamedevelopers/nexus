@@ -1667,9 +1667,9 @@ void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool 
     CHECK(std::count(after.begin(), after.end(), "F Third.") == 1);
     // Said once in effect, ahead of the reply on it (Glenn, 2026-12-11: "When we actually switch to a new model"), never
     // at the pick.
-    const auto said = std::find_if(after.begin(), after.end(), [](const std::string& line) {
+    const auto shown = std::find_if(after.begin(), after.end(), [](const std::string& line) {
         return line.starts_with("N Switched to ") && has(line, "onnet"); });
-    CHECK(said != after.end() && std::find(said, after.end(), "F Third.") != after.end());
+    CHECK(shown != after.end() && std::find(shown, after.end(), "F Third.") != after.end());
 }
 
 // The usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."), end to end per
