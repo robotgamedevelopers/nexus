@@ -64,8 +64,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 int main() {
     static const std::uint8_t c1[] = {1, 1,0,0,0,0,0,0,0, 4,0,0,0,'e','m','m','a', 2, 5,0,0,0, 0};
     static const std::uint8_t c2[] = {1, 1,0,0,0,0,0,0,0, 1,0,0,0,0,0,0,0, 0xff,0xff,0xff,0xff};
+    static const std::uint8_t c3[] = {10,0,0,0, 0x7b,0x2e,0xad,0x60};  // agents=10, row_w=1e20f (float-cast-overflow regression)
     fuzz_one(c1, sizeof(c1));
     fuzz_one(c2, sizeof(c2));
+    fuzz_one(c3, sizeof(c3));
     fuzz_one(nullptr, 0);
     return 0;
 }
