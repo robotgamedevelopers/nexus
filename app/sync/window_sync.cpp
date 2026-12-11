@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 #include <random>
 
 namespace nexus::app::sync {
 namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
+constexpr std::size_t kMaxWireFrameBytes = kMaxFrameBytes + 12u;
 
 store::SchemaVersion read_schema(store::Reader& r) {
     std::uint16_t mj = r.u16();
@@ -152,9 +154,11 @@ std::uint64_t WindowSync::acked_cmd_watermark_unlocked() const {
     // Every seq at or below the watermark has had its outcome delivered, so this window never
     // sends it again. Commands still pending (sent or not) are above it, so a server without a
     // durable record for this epoch can adopt it and still run every pending command.
-    std::uint64_t lowest_pending = next_cmd_seq_ + 1;
+    if (pending_cmds_.empty()) return next_cmd_seq_;
+    std::uint64_t lowest_pending = pending_cmds_.front().cmd_seq;
     for (const auto& p : pending_cmds_) lowest_pending = std::min(lowest_pending, p.cmd_seq);
-    return lowest_pending - 1;
+    if (lowest_pending == 0) return 0;
+    return std::min(next_cmd_seq_, lowest_pending - 1);
 }
 
 // The one WindowHello encoder: send_hello() and tick()'s reconnect hello both come here, so the
@@ -216,6 +220,9 @@ void WindowSync::on_link_reconnected() {
 Status WindowSync::send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq) {
     if (name.empty()) return Status::make(Code::Refused, "empty command name");
     std::lock_guard<std::mutex> g(mu_);
+    if (next_cmd_seq_ == std::numeric_limits<std::uint64_t>::max()) {
+        return Status::make(Code::Refused, "command sequence exhausted");
+    }
     std::uint64_t seq = ++next_cmd_seq_;
     pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false});
     if (out_cmd_seq) *out_cmd_seq = seq;
@@ -363,6 +370,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
     }
     if (!vr.ok || vr.rem != 0) return Status::make(Code::Failed, "malformed DeltaBatch");
 
+    if (tx_seq == 0) return Status::make(Code::Failed, "malformed DeltaBatch tx_seq");
     if (tx_seq <= applied_seq_) return Status::ok();
     if (prev_seq != applied_seq_ || tx_seq <= prev_seq) {
         ++out_of_order_refusals_;
@@ -472,6 +480,10 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         sb.crc = crc;
         sb.bytes.clear();
     }
+    if (sb.active && sb.total_size > 0 && data.empty()) {
+        staging_blobs_.erase(blob_id);
+        return Status::make(Code::Failed, "empty non-final blob chunk");
+    }
     if (!sb.active || sb.total_size != total_size || sb.crc != crc || offset != sb.bytes.size() ||
         data.size() > sb.total_size - offset) {
         staging_blobs_.erase(blob_id);
@@ -510,15 +522,17 @@ Status WindowSync::pump_channel(const std::string& ch) {
     std::uint8_t scratch[kRxScratchBytes];
     auto& buf = rx_frames_[ch];
     for (int iter = 0; iter < 64; ++iter) {
+        if (buf.size() >= kMaxWireFrameBytes) break;
+        const std::size_t want = std::min(sizeof(scratch), kMaxWireFrameBytes - buf.size());
         std::size_t got = 0;
-        Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
+        Status rs = transport_.receive(ch, scratch, want, got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
-        buf.insert(buf.end(), scratch, scratch + got);
-        if (buf.size() > kMaxFrameBytes + 64u) {
+        if (got > want) {
             buf.clear();
             return Status::make(Code::Failed, "window rx buffer exceeded limit");
         }
+        buf.insert(buf.end(), scratch, scratch + got);
     }
 
     for (;;) {
@@ -625,6 +639,12 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     if (!ds.is_ok()) {
         if (ds.code == Code::VersionMismatch) observe(SyncStep::VersionRefused, app_seq, 0, 1);
         return ds;
+    }
+    if (cid.empty()) return Status::make(Code::Failed, "corrupt handover payload");
+    for (const auto& cmd : cmds) {
+        if (cmd.cmd_seq == 0 || cmd.name.empty()) {
+            return Status::make(Code::Failed, "corrupt handover payload");
+        }
     }
 
     std::lock_guard<std::mutex> g(mu_);

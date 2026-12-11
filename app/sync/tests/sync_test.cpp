@@ -2751,6 +2751,135 @@ void test_window_client_id_unique_by_default() {
     CHECK(w1.client_id() != w2.client_id());
 }
 
+void test_protocol_watermark_rx_frame_boundary_and_malformed_frames() {
+    // 1. Corrupt handover containing cmd_seq == 0 or empty client_id/cmd.name must fail rather
+    //    than underflowing WindowSync::acked_command_watermark() to UINT64_MAX.
+    {
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::WindowSync win(ch.window_side());
+        store_ns::Writer hw;
+        hw.u32(sync_ns::wire::kHandoverMagic);
+        sync_ns::wire::write_version(hw, sync_ns::SyncVersion{});
+        hw.str("w-bad-cmdseq");
+        hw.u64(0);
+        hw.u64(1);
+        hw.u32(0);
+        hw.u32(0);
+        hw.u32(1);
+        hw.str("w-bad-cmdseq");
+        hw.u64(0);  // invalid cmd_seq == 0
+        hw.str("op");
+        hw.bytes({});
+        hw.u32(0);
+        hw.u64(77);
+        hw.u32(store_ns::crc32c(hw.out()));
+        CHECK(win.restore_handover(hw.out()).code == sync_ns::Code::Failed);
+        CHECK(win.acked_command_watermark() == 0);
+    }
+
+    // 2. DeltaBatch with tx_seq == 0 must fail loudly instead of silently returning Status::ok().
+    {
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::WindowSync win(ch.window_side());
+        store_ns::Writer db;
+        db.u64(0);
+        db.u64(0);
+        db.u32(0);
+        ch.inject_server_to_window(
+            sync_ns::kChannelState,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::DeltaBatch, db.out()));
+        CHECK(win.tick().code == sync_ns::Code::Failed);
+    }
+
+    // 3. Empty non-final BlobChunk when total_size > 0 must fail rather than stalling progress.
+    {
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::WindowSync win(ch.window_side());
+        store_ns::Writer bc;
+        bc.str("blob-empty");
+        bc.u64(10);
+        bc.u32(0);
+        bc.u64(0);
+        bc.bytes({});
+        ch.inject_server_to_window(
+            sync_ns::kChannelBlob,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::BlobChunk, bc.out()));
+        CHECK(win.tick().code == sync_ns::Code::Failed);
+    }
+
+    // 4. Chunked near-kMaxFrameBytes frame on ServerSync must finish without deadlocking, and
+    //    back-to-back near-max frames crossing kMaxFrameBytes + 64 on WindowSync must drain cleanly.
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "rx-boundary", store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair ch;
+        ch.set_max_read_chunk(32u * 1024u);
+        sync_ns::ServerSync srv(*store, ch.server_side());
+        std::size_t handled_bytes = 0;
+        srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction&, sync_ns::CommandResult& res) {
+            handled_bytes = cmd.payload.size();
+            res.accepted = true;
+            return store_ns::Status::ok();
+        });
+        CHECK(srv.start().is_ok());
+
+        sync_ns::WindowOptions wo;
+        wo.client_id = "w-max-frame";
+        sync_ns::WindowSync win(ch.window_side(), wo);
+        CHECK(win.send_hello().is_ok());
+        for (int i = 0; i < 8 && !win.ready(); ++i) {
+            CHECK(srv.tick().is_ok());
+            CHECK(win.tick().is_ok());
+        }
+        CHECK(win.ready());
+
+        // ServerSync side: Command payload near kMaxFrameBytes (~32 MiB - 1024 bytes) arrives in 32 KiB chunks.
+        const std::size_t big_cmd_len = sync_ns::kMaxFrameBytes - 1024u;
+        store_ns::Bytes big_payload(big_cmd_len, 0x5Au);
+        CHECK(win.send_command("big", big_payload, nullptr).is_ok());
+        for (int i = 0; i < 64 && win.pending_command_count() > 0; ++i) {
+            CHECK(srv.tick().is_ok());
+            CHECK(win.tick().is_ok());
+        }
+        CHECK(handled_bytes == big_cmd_len);
+        CHECK(win.pending_command_count() == 0);
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1 && acks[0].accepted);
+
+        // WindowSync side: near-max BlobChunk followed back-to-back by a SyncError exceeds kMaxFrameBytes + 64.
+        ch.set_max_read_chunk(0);
+        const std::size_t blob_len = sync_ns::kMaxFrameBytes - 128u;
+        store_ns::Bytes blob_data(blob_len, 0x33u);
+        const std::uint32_t blob_crc = store_ns::crc32c(blob_data);
+        store_ns::Writer b1;
+        b1.str("max-blob");
+        b1.u64(blob_len);
+        b1.u32(blob_crc);
+        b1.u64(0);
+        b1.bytes(blob_data);
+        ch.inject_server_to_window(
+            sync_ns::kChannelBlob,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::BlobChunk, b1.out()));
+        store_ns::Writer b2;
+        b2.str("tail-blob");
+        b2.u64(3);
+        const std::uint8_t tail_bytes[3] = {'a', 'b', 'c'};
+        b2.u32(store_ns::crc32c(store_ns::ByteSpan(tail_bytes, 3)));
+        b2.u64(0);
+        b2.bytes(store_ns::ByteSpan(tail_bytes, 3));
+        ch.inject_server_to_window(
+            sync_ns::kChannelBlob,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::BlobChunk, b2.out()));
+        for (int i = 0; i < 16 && !win.get_blob("tail-blob").has_value(); ++i) {
+            CHECK(win.tick().is_ok());
+        }
+        CHECK(win.get_blob("max-blob").has_value() && win.get_blob("max-blob")->size() == blob_len);
+        CHECK(win.get_blob("tail-blob").has_value() && win.get_blob("tail-blob")->size() == 3);
+        srv.stop();
+    }
+}
+
 // Round 5 review: the sync.state outbox. A peer whose sync.state the link refuses for good keeps
 // saying hello (force_resync), 25 at a time, over a 200 KB store. The server reads no hello or
 // resync request while sync.state frames wait, so it queues one snapshot, not one per hello.
@@ -2869,6 +2998,7 @@ int main(int argc, char** argv) {
         test_cmd_read_before_hello_is_held_then_runs();
         test_dedup_cap_evicts_oldest_gone_window();
         test_window_client_id_unique_by_default();
+        test_protocol_watermark_rx_frame_boundary_and_malformed_frames();
         review_r3_old_window_lost_cmd_runs_once();
         review_r3_new_window_meets_old_server();
         review_r3_held_bound_two_every_cmd_once();
