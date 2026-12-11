@@ -13,10 +13,13 @@ bool is_tok_char(char c) {
 }
 
 bool is_upper_alnum(char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
-bool is_ident_boundary_before(std::string_view text, std::size_t pos) {
-    return pos == 0 || !is_tok_char(text[pos - 1]);
+bool is_ascii_alnum(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
+// Strictly O(N) prefix scanner (fable-whole.md H17): never skips secrets glued directly after an
+// identifier character (e.g. xAKIA..., foo_ghp_...), and advances past `end` so repeated prefixes
+// (e.g. 640 KB of "AKIA") inspect each byte at most once.
 void scan_prefix(std::string_view text, std::string_view prefix, std::string_view rule,
                  std::size_t min_tail, bool (*pred)(char), std::vector<ScanFinding>& out) {
     std::size_t pos = 0;
@@ -26,11 +29,11 @@ void scan_prefix(std::string_view text, std::string_view prefix, std::string_vie
         const std::size_t tail_start = hit + prefix.size();
         std::size_t end = tail_start;
         while (end < text.size() && pred(text[end])) ++end;
-        if (end - tail_start >= min_tail && is_ident_boundary_before(text, hit)) {
+        if (end - tail_start >= min_tail) {
             out.push_back(ScanFinding{std::string(rule), hit, end - hit});
             pos = end;
         } else {
-            pos = hit + 1;
+            pos = std::max(end, hit + 1);
         }
     }
 }
@@ -138,7 +141,7 @@ void scan_bearer_and_kv(std::string_view text, std::vector<ScanFinding>& out) {
         while (fpos < text.size()) {
             const auto hit = find_ci(text, key_sv, fpos);
             if (hit == std::string_view::npos) break;
-            if (hit > 0 && is_tok_char(text[hit - 1])) {
+            if (hit > 0 && is_ascii_alnum(text[hit - 1])) {
                 fpos = hit + key_sv.size();
                 continue;
             }

@@ -161,6 +161,49 @@ void test_addressing_and_sessions() {
     check(bus.who().find("server=" + guid) != std::string::npos, "who lists server GUID");
 }
 
+
+void test_secret_scanner_h17_no_evasion_linear_and_body_cap() {
+    std::printf("-- secret_scanner_h17_no_evasion_linear_and_body_cap\n");
+    InMemoryBusStore store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    RecordingSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.add_ai("rowan").ok, "add rowan");
+    const std::string e1 = bus.open_session("emma", "main", "local", true);
+    (void)bus.open_session("rowan", "main", "local", true);
+
+    // 1. H17 evasion closed: secrets glued directly after letter, digit, _, -, or . are caught.
+    const std::vector<std::string> evaded = {
+        "xAKIAIOSFODNN7EXAMPLE",
+        "foo_ghp_1234567890abcdef1234567890",
+        "bar-sk-ant-api03-secretvalue12345678",
+        "a.xoxb-1234567890-abcdef1234",
+        "0AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+        "MY_API_KEY=supersecretvalue1234",
+    };
+    for (const auto& s : evaded) {
+        const ScanResult sr = scanner.scan(s, SecretPolicy::Refuse);
+        check(!sr.clean, "h17 evaded secret detected by scanner");
+        const SendReceipt rc = bus.send(SendRequest{e1, {}, "rowan", "h17", s, {}, {}});
+        check(!rc.status.ok && rc.status.code == "secret_detected", "h17 evaded secret refused by bus");
+    }
+
+    // 2. H17 quadratic DoS closed: 640 KB of repeated AKIA scans in linear O(N) time.
+    std::string flood;
+    flood.reserve(640 * 1024);
+    for (int i = 0; i < 160000; ++i) flood += "AKIA";
+    const ScanResult flood_sr = scanner.scan(flood, SecretPolicy::Refuse);
+    check(!flood_sr.clean && flood_sr.findings.size() == 1, "h17 640KB AKIA flood scanned in single linear finding");
+
+    // 3. H17 body size cap: > kMaxBodyBytes refused fail-closed before persistence.
+    std::string huge(kMaxBodyBytes + 1, 'a');
+    const SendReceipt big_rc = bus.send(SendRequest{e1, {}, "rowan", "too big", huge, {}, {}});
+    check(!big_rc.status.ok && big_rc.status.code == "body_too_large", "h17 oversized body refused");
+    check(bus.snapshot().messages.empty(), "h17 oversized body never persisted");
+}
+
 void test_secret_scanner_gate() {
     std::printf("-- secret_scanner_gate\n");
     MemoryStoreBackend store;
@@ -940,6 +983,7 @@ void test_refused_stored_ai_names_are_reported() {
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
+    test_secret_scanner_h17_no_evasion_linear_and_body_cap();
     test_dynamic_redactor_hook_refuses_send_wake_board();
     test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();

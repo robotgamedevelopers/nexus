@@ -15,6 +15,7 @@
 namespace nexus::app::bus {
 
 inline constexpr std::size_t kMaxSubjectBytes = 4096;
+inline constexpr std::size_t kMaxBodyBytes = 1024 * 1024;
 inline constexpr std::size_t kMaxReplyToBytes = 256;
 inline constexpr std::size_t kMaxNoteChars = 4000;
 inline constexpr std::size_t kMaxSlugBytes = 128;
