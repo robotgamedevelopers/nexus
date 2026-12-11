@@ -191,6 +191,10 @@ def split_request(line, route=None):
     if slash != "/" or not there:
         raise ValueError("Unknown git host.")
     repository = parse_repository(repository)
+    if repository.endswith(".git"):
+        # One .git is taken off what is asked, and no listed name ends in .git: a second would make the name decided
+        # and the name ssh asks for (ssh_argv takes one off again) two different repositories.
+        raise ValueError("Invalid GitHub repository.")
     for each in there:
         if each.takes(repository):
             return each, repository

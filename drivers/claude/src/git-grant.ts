@@ -128,7 +128,10 @@ export function gitRouteRequest(line: string, routes: GitRoutes): {route: GitRou
     let repository = line.slice(slash + 1);
     if (repository.endsWith('/')) repository = repository.slice(0, -1);
     if (repository.endsWith('.git')) repository = repository.slice(0, -4);
-    if (!repositoryPattern.test(repository) || repository.includes('..')) throw new Error('Invalid GitHub repository.');
+    // One .git is taken off what is asked, and no listed name ends in .git: a second would make the name decided and
+    // the name ssh asks for two different repositories.
+    if (!repositoryPattern.test(repository) || repository.includes('..') || repository.endsWith('.git'))
+        throw new Error('Invalid GitHub repository.');
     for (const route of there) {
         if ('repository' in route ? route.repository === repository
             : route.repositories.some(pattern => repoMatches(pattern, repository))) return {route, repository};
@@ -158,7 +161,8 @@ export function gitHubSshArgs(alias: string, service: string, repo: string): str
  * allowed). */
 export function gitRouteSshArgs(route: GitRoute | GitExtraRoute, service: string,
     repository = 'repository' in route ? route.repository : ''): string[] {
-    if (!repositoryPattern.test(repository) || repository.includes('..')) throw new Error('Invalid git host route');
+    if (!repositoryPattern.test(repository) || repository.includes('..') || repository.endsWith('.git'))
+        throw new Error('Invalid git host route');
     return ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
         '-oClearAllForwardings=yes', '-oForwardAgent=no', '-oHostname=' + route.host, '-oHostKeyAlias=' + route.hostKey,
         '-p', String(route.port), route.user + '@' + route.alias, service + ' ' + repository + '.git'];

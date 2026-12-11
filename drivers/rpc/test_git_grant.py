@@ -427,7 +427,7 @@ class ExtraRoutes(unittest.TestCase):
     def test_a_set_of_routes_that_does_not_read_is_refused_whole(self):
         for texts in CASES["bad_routes"]:
             with self.subTest(routes=texts), self.assertRaises(ValueError):
-                parse_routes(json.loads(texts))
+                parse_routes(texts)
         # The home's route alone reads exactly as it did.
         (home,) = parse_routes([MAS_ROUTE])
         self.assertEqual((home.repository, home.repositories), ("mas-bandwidth/rowan", None))

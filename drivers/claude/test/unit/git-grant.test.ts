@@ -20,7 +20,7 @@ import { parseArguments } from '../../src/driver.js';
 // repository's root: the launcher, the server rules and the rpc driver answer them too.
 const kCases = JSON.parse(readFileSync(new URL('../../../../../tests/policy/git_host_cases.json', import.meta.url), 'utf8')) as {
     route_requests: {routes: string[]; asks: {asked: string; host?: string; repository?: string; refused?: string}[]};
-    bad_routes: string[];
+    bad_routes: string[][];
 };
 
 const kMas = 'git-mas.tailbd3740.ts.net';
@@ -203,7 +203,7 @@ void test('extra routes reach exactly what the shared cases say, and refuse the 
 
 void test('a set of routes that does not read is refused whole', () => {
     for (const texts of kCases.bad_routes)
-        assert.throws(() => gitRoutes(JSON.parse(texts) as string[]), /Invalid git host route/u, texts);
+        assert.throws(() => gitRoutes(texts), /Invalid git host route/u, JSON.stringify(texts));
     // The home's route alone reads exactly as it did, and gitRoute takes no extra route.
     assert.deepEqual(gitRoutes([JSON.stringify(kRoute)]), {home: gitRoute(JSON.stringify(kRoute)), extras: []});
     assert.deepEqual(gitRoutes([]), {extras: []});
