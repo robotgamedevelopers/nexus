@@ -29,7 +29,7 @@ if(MSVC)
         set(vault_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
     endif()
 else()
-    set(vault_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+    set(vault_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wno-sign-conversion -Wswitch-enum)
 endif()
 
 add_library(nexus_app_vault STATIC
