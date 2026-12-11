@@ -1369,6 +1369,19 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     };
 
     if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
+    // Cutover C5 (t-v2-cutover-c5): refuse re-running cutover on an already-committed host so
+    // live v2 stores and the sole v1 service-unit backup are never overwritten or destroyed.
+    if (!opts.v2_root_dir.empty()) {
+        std::string existing_marker;
+        if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, existing_marker).ok() &&
+            existing_marker == "committed\n") {
+            rep.status = Status::Refused(
+                "cutover already committed on this host; roll back to v1 before re-running cutover (t-v2-cutover-c5)",
+                "run rollback_to_v1 first if you intend to re-run cutover");
+            fill_rep();
+            return rep;
+        }
+    }
     v1_bootable_ = opts.v1_bootable_on_rollback;
     Status qst = acquire_quiesce_locks(opts.v1);
     if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
@@ -1450,13 +1463,20 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         if (!sst.ok()) return abort_pre(&world, Status::IoError("L3 save failed: " + sst.what));
     }
 
-    if (world.services.server_unit_present) {
-        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-server.unit", world.services.server_unit_bytes);
-        if (!bst.ok()) return abort_pre(&world, std::move(bst));
-    }
-    if (world.services.macos_client_plist_present) {
-        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-client.plist", world.services.macos_client_plist_bytes);
-        if (!bst.ok()) return abort_pre(&world, std::move(bst));
+    // Write-once v1 service-unit backup preservation (t-v2-cutover-c5): never overwrite an existing
+    // v1 backup from a prior cutover run with a potentially already-swapped v2 unit.
+    {
+        std::error_code bak_ec;
+        const std::string srv_bak = opts.v2_root_dir + "/service-backup/v1-server.unit";
+        if (world.services.server_unit_present && !fs::exists(srv_bak, bak_ec)) {
+            Status bst = write_durable_text(srv_bak, world.services.server_unit_bytes);
+            if (!bst.ok()) return abort_pre(&world, std::move(bst));
+        }
+        const std::string cli_bak = opts.v2_root_dir + "/service-backup/v1-client.plist";
+        if (world.services.macos_client_plist_present && !fs::exists(cli_bak, bak_ec)) {
+            Status bst = write_durable_text(cli_bak, world.services.macos_client_plist_bytes);
+            if (!bst.ok()) return abort_pre(&world, std::move(bst));
+        }
     }
     if (!staged_v2_server_unit.empty())
         (void)write_durable_text(opts.v2_root_dir + "/service-staged/v2-server.unit", staged_v2_server_unit);

@@ -855,6 +855,31 @@ void run_functional_rehearsal_for_host(HostKind host) {
         }
     }
 
+    // Step 4b (t-v2-cutover-c5): Re-running execute_cutover on an already-committed host MUST be
+    // refused and MUST leave the sole v1 service-unit backup untouched byte-for-byte!
+    {
+        std::string srv_bak_before, cli_bak_before;
+        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-server.unit",
+                                               1024 * 1024, srv_bak_before).ok());
+        if (host == HostKind::MacOs) {
+            CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-client.plist",
+                                                   1024 * 1024, cli_bak_before).ok());
+        }
+        HandoverEngine rerun_eng;
+        const HandoverReport rerun = rerun_eng.execute_cutover(
+            fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(!rerun.status.ok() && rerun.status.code == StatusCode::Refused);
+        std::string srv_bak_after, cli_bak_after;
+        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-server.unit",
+                                               1024 * 1024, srv_bak_after).ok());
+        CHECK(srv_bak_after == srv_bak_before);
+        if (host == HostKind::MacOs) {
+            CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/service-backup/v1-client.plist",
+                                                   1024 * 1024, cli_bak_after).ok());
+            CHECK(cli_bak_after == cli_bak_before);
+        }
+    }
+
     // Step 5: Instant manual rollback back to 1.0.39 restores v1 service units byte-for-byte!
     CHECK(clean_engine.rollback_to_v1(fx.opts, "operator requested instant rollback rehearsal").ok());
     CHECK(clean_engine.phase() == HandoverPhase::RolledBackToV1);
