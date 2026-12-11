@@ -2,6 +2,8 @@
 #include "app/broker/social_services.h"
 
 #include <algorithm>
+#include <ctime>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <set>
@@ -520,6 +522,214 @@ std::string quote_display_name(std::string_view s) {
 
 }  // namespace
 
+
+int hex_val(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+std::string base64_decode_rfc2047(std::string_view in) {
+    auto b64_idx = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
+        if (c >= '0' && c <= '9') return 52 + (c - '0');
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::string out;
+    out.reserve((in.size() * 3) / 4 + 1);
+    int val = 0, valb = -8;
+    for (unsigned char c : in) {
+        if (c == '=') break;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        const int d = b64_idx(c);
+        if (d < 0) return {};
+        val = (val << 6) + d;
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back(static_cast<char>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return out;
+}
+
+std::string decode_rfc2047(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    std::size_t pos = 0;
+    bool prev_encoded = false;
+    while (pos < input.size()) {
+        const std::size_t start = input.find("=?", pos);
+        if (start == std::string_view::npos) {
+            out.append(input.data() + pos, input.size() - pos);
+            break;
+        }
+        const std::string_view gap = input.substr(pos, start - pos);
+        bool gap_ws_only = !gap.empty();
+        for (char c : gap) {
+            if (c != ' ' && c != '\t') { gap_ws_only = false; break; }
+        }
+        const std::size_t q1 = input.find('?', start + 2);
+        const std::size_t q2 = (q1 != std::string_view::npos) ? input.find('?', q1 + 1) : std::string_view::npos;
+        const std::size_t end = (q2 != std::string_view::npos) ? input.find("?=", q2 + 1) : std::string_view::npos;
+        if (q1 == std::string_view::npos || q2 == std::string_view::npos || end == std::string_view::npos ||
+            q2 != q1 + 2) {
+            out.append(input.data() + pos, (start + 2) - pos);
+            pos = start + 2;
+            prev_encoded = false;
+            continue;
+        }
+        const char enc = input[q1 + 1];
+        const std::string_view payload = input.substr(q2 + 1, end - (q2 + 1));
+        std::string decoded;
+        bool ok = false;
+        if (enc == 'B' || enc == 'b') {
+            decoded = base64_decode_rfc2047(payload);
+            ok = !decoded.empty() || payload.empty();
+        } else if (enc == 'Q' || enc == 'q') {
+            ok = true;
+            for (std::size_t i = 0; i < payload.size(); ++i) {
+                if (payload[i] == '_') {
+                    decoded.push_back(' ');
+                } else if (payload[i] == '=' && i + 2 < payload.size()) {
+                    const int hi = hex_val(payload[i + 1]);
+                    const int lo = hex_val(payload[i + 2]);
+                    if (hi >= 0 && lo >= 0) {
+                        decoded.push_back(static_cast<char>((hi << 4) | lo));
+                        i += 2;
+                    } else {
+                        decoded.push_back(payload[i]);
+                    }
+                } else {
+                    decoded.push_back(payload[i]);
+                }
+            }
+        }
+        if (ok) {
+            if (!(prev_encoded && gap_ws_only)) {
+                out.append(gap.data(), gap.size());
+            }
+            out.append(decoded);
+            pos = end + 2;
+            prev_encoded = true;
+        } else {
+            out.append(input.data() + pos, (end + 2) - pos);
+            pos = end + 2;
+            prev_encoded = false;
+        }
+    }
+    return clean_one_line(out);
+}
+
+std::string rfc5322_utc_date_now() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#if defined(_WIN32)
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    char buf[64];
+    if (std::strftime(buf, sizeof(buf), "%a, %d %b %Y %H:%M:%S +0000", &utc) == 0) {
+        return "Thu, 01 Jan 1970 00:00:00 +0000";
+    }
+    return std::string(buf);
+}
+
+std::string make_outbound_message_id(std::string_view address) {
+    static std::atomic<std::uint64_t> seq{0};
+    const std::uint64_t n = ++seq;
+    const std::time_t now = std::time(nullptr);
+    std::string domain = "nexus.local";
+    const auto at = address.find('@');
+    if (at != std::string_view::npos && at + 1 < address.size()) {
+        domain = std::string(address.substr(at + 1));
+    }
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "<nexus-%lld-%llu@%s>",
+                  static_cast<long long>(now), static_cast<unsigned long long>(n), domain.c_str());
+    return std::string(buf);
+}
+
+bool is_imap_fetch_header_line(std::string_view line, std::string& out_uid, bool& out_unread) {
+    if (line.size() < 8 || line[0] != '*') return false;
+    const std::string low = ascii_lower_copy(line);
+    if (low.find(" fetch ") == std::string::npos) return false;
+    out_uid.clear();
+    out_unread = true;
+    const std::size_t uid_pos = low.find("uid ");
+    if (uid_pos != std::string::npos) {
+        std::size_t p = uid_pos + 4;
+        while (p < line.size() && line[p] >= '0' && line[p] <= '9') {
+            out_uid.push_back(line[p]);
+            ++p;
+        }
+    }
+    const std::size_t fl_pos = low.find("flags (");
+    if (fl_pos != std::string::npos) {
+        const std::size_t fl_end = low.find(')', fl_pos + 7);
+        const std::string_view flags_sv = (fl_end != std::string::npos)
+                                              ? std::string_view(low).substr(fl_pos + 7, fl_end - (fl_pos + 7))
+                                              : std::string_view(low).substr(fl_pos + 7);
+        if (flags_sv.find("\\seen") != std::string_view::npos) out_unread = false;
+    }
+    return true;
+}
+
+std::vector<std::string> format_imap_list_summary(const std::vector<std::string>& fetch_resps) {
+    std::vector<std::string> formatted;
+    bool in_msg = false;
+    std::string cur_uid;
+    bool cur_unread = true;
+    std::vector<std::string> cur_hdrs;
+
+    auto flush_msg = [&]() {
+        if (!in_msg) return;
+        const MailHeaders h = parse_rfc5322_headers(cur_hdrs);
+        std::string line = "uid=" + (cur_uid.empty() ? std::string("?") : cur_uid);
+        if (cur_unread) line += " *unread*";
+        if (!h.date.empty()) line += " [" + h.date + "]";
+        line += " from=" + (h.from.empty() ? std::string("(unknown)") : clean_one_line(h.from));
+        line += " subject=" + (h.subject.empty() ? std::string("(no subject)") : h.subject);
+        formatted.push_back(std::move(line));
+        in_msg = false;
+        cur_uid.clear();
+        cur_unread = true;
+        cur_hdrs.clear();
+    };
+
+    for (const std::string& raw : fetch_resps) {
+        const std::string trimmed = trim_cr_lf(raw);
+        if (trimmed.size() >= 5 && trimmed[0] == 'A' && trimmed[1] == '0' && trimmed[2] == '0' &&
+            trimmed[3] >= '1' && trimmed[3] <= '4' && trimmed[4] == ' ') {
+            flush_msg();
+            continue;
+        }
+        std::string uid_parsed;
+        bool unread_parsed = true;
+        if (is_imap_fetch_header_line(trimmed, uid_parsed, unread_parsed)) {
+            flush_msg();
+            in_msg = true;
+            cur_uid = std::move(uid_parsed);
+            cur_unread = unread_parsed;
+            continue;
+        }
+        if (in_msg) {
+            if (trimmed == ")") {
+                flush_msg();
+            } else {
+                cur_hdrs.push_back(raw);
+            }
+        }
+    }
+    flush_msg();
+    return formatted;
+}
+
 MailHeaders parse_rfc5322_headers(const std::vector<std::string>& lines) {
     MailHeaders hdrs;
     std::vector<std::string> unfolded;
@@ -544,7 +754,7 @@ MailHeaders parse_rfc5322_headers(const std::vector<std::string>& lines) {
         const std::string val = trim_ws(std::string_view(line).substr(colon + 1));
         if (key == "from" && hdrs.from.empty()) hdrs.from = val;
         else if (key == "reply-to" && hdrs.reply_to.empty()) hdrs.reply_to = val;
-        else if (key == "subject" && hdrs.subject.empty()) hdrs.subject = clean_one_line(val);
+        else if (key == "subject" && hdrs.subject.empty()) hdrs.subject = decode_rfc2047(val);
         else if (key == "message-id" && hdrs.message_id.empty()) hdrs.message_id = val;
         else if (key == "references" && hdrs.references.empty()) hdrs.references = val;
         else if (key == "date" && hdrs.date.empty()) hdrs.date = clean_one_line(val);
@@ -554,18 +764,21 @@ MailHeaders parse_rfc5322_headers(const std::vector<std::string>& lines) {
 
 bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::string& out_error) {
     for (const std::string& raw : resps) {
-        const std::string line = trim_ws(raw);
-        if (line.empty()) continue;
-        // Tagged responses: e.g. "A001 NO ...", "A002 BAD ..."
-        const std::size_t sp1 = line.find(' ');
-        if (sp1 == std::string::npos) continue;
-        const std::string_view tag(line.data(), sp1);
-        if (tag == "*") continue;
-        const std::string_view rest = std::string_view(line).substr(sp1 + 1);
+        const std::string line = trim_cr_lf(raw);
+        // Match ONLY our exact sent command tags (A001..A004) at column 0 so untagged responses and
+        // fetched message headers/bodies ("Not bad at all", "Subject: no", "X-Spam-Flag: NO",
+        // "From: No Reply") are never misclassified as IMAP rejections or echoed outside the banner.
+        if (line.size() < 7 || line[0] != 'A' || line[1] != '0' || line[2] != '0' ||
+            line[3] < '1' || line[3] > '4' || line[4] != ' ') {
+            continue;
+        }
+        const std::string_view tag(line.data(), 4);
+        const std::string_view rest = std::string_view(line).substr(5);
         const std::size_t sp2 = rest.find(' ');
         const std::string status = ascii_lower_copy(sp2 == std::string_view::npos ? rest : rest.substr(0, sp2));
         if (status == "no" || status == "bad") {
-            out_error = "IMAP server rejected command: " + clean_one_line(line);
+            const std::string upper_status = (status == "no") ? "NO" : "BAD";
+            out_error = "IMAP server rejected command: " + std::string(tag) + " " + upper_status;
             return false;
         }
     }
@@ -792,8 +1005,11 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
                 if (!check_imap_tagged_responses(fetch_resps, why)) {
                     return svc_proto_err("MAIL ERROR", action, acct.address, dec, why);
                 }
-                if (fetch_resps.empty()) {
-                    for (const std::string& id_str : uids) out += "UID " + id_str + "\n";
+                const std::vector<std::string> summary = format_imap_list_summary(fetch_resps);
+                if (!summary.empty()) {
+                    for (const std::string& line : summary) out += line + "\n";
+                } else if (fetch_resps.empty()) {
+                    for (const std::string& id_str : uids) out += "uid=" + id_str + "\n";
                 } else {
                     for (const std::string& line : fetch_resps) out += clean_one_line(trim_cr_lf(line)) + "\n";
                 }
@@ -869,8 +1085,12 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
         rcpt_joined += to_list[i];
     }
 
+    const std::string out_date = rfc5322_utc_date_now();
+    const std::string out_msg_id = make_outbound_message_id(acct.address);
     std::string mime = "From: \"" + quote_display_name(caller.ai_name) + " (AI)\" <" + acct.address + ">\r\n"
                        "To: " + rcpt_joined + "\r\n"
+                       "Date: " + out_date + "\r\n"
+                       "Message-ID: " + out_msg_id + "\r\n"
                        "Subject: " + subject + "\r\n"
                        "MIME-Version: 1.0\r\n"
                        "Content-Type: text/plain; charset=utf-8\r\n"
@@ -900,7 +1120,7 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
         return svc_proto_err("MAIL ERROR", action, acct.address, dec, why);
     }
     ok.text = (action == "send" ? "Sent email from " : "Replied from ") + caller.ai_name + " (AI) <" + acct.address +
-              "> to " + rcpt_joined;
+              "> to " + rcpt_joined + " (Message-ID: " + out_msg_id + ")";
     return ok;
 }
 

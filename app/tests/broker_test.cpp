@@ -2494,6 +2494,17 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         // Already ending with orig_mid does not duplicate
         CHECK(build_reply_references("<msg-1@example.org> <msg-2@example.org>", "<msg-2@example.org>") ==
               "<msg-1@example.org> <msg-2@example.org>");
+        // RFC 2047 Base64 and Q-encoded Subject decoding (including adjacent encoded-words)
+        const MailHeaders h_b64 = parse_rfc5322_headers({
+            "Subject: =?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?=
+",
+        });
+        CHECK(h_b64.subject == "HelloWorld");
+        const MailHeaders h_q = parse_rfc5322_headers({
+            "Subject: =?utf-8?Q?Caf=C3=A9_Update?= 2026
+",
+        });
+        CHECK(h_q.subject == "CafÃ© Update 2026");
     }
 
     // 2. Pure RFC 3501 SEARCH UID parsing + limit cap + tagged error check + SMTP 4xx/5xx check
@@ -2510,6 +2521,17 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         CHECK(!check_imap_tagged_responses({"A001 NO authentication failed"}, err));
         CHECK(err.find("A001 NO") != std::string::npos);
         CHECK(!check_imap_tagged_responses({"A003 BAD unknown argument LIMIT"}, err));
+        // Fetched message bodies and headers with "no"/"bad" as 2nd word MUST NOT trip IMAP rejection!
+        CHECK(check_imap_tagged_responses({
+            "* 1 FETCH (UID 42 FLAGS () BODY[] {120}",
+            "From: No Reply <noreply@example.org>",
+            "Subject: no",
+            "X-Spam-Flag: NO",
+            "",
+            "Not bad at all",
+            ")",
+            "A003 OK FETCH completed",
+        }, err));
 
         CHECK(check_smtp_responses({"220 mail.example.org ESMTP", "250 OK", "354 End data with <CR><LF>.<CR><LF>", "250 Queued"}, err));
         CHECK(!check_smtp_responses({"220 mail", "535 5.7.8 Authentication credentials invalid"}, err));
@@ -2574,7 +2596,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     CHECK(tls.imap_cmds[0][2] == "A003 UID SEARCH ALL");
     CHECK(tls.imap_cmds[0][2].find("LIMIT") == std::string::npos);
     CHECK(tls.imap_cmds[1][2].find("A003 UID FETCH 40,30 ") == 0);
-    CHECK(list_out.find("bob@example.org") != std::string::npos);
+    CHECK(list_out.find("uid=40 from=bob@example.org subject=Newest ") != std::string::npos);
     CHECK(list_out.find("mail-secret-pass") == std::string::npos);  // redacted!
 
     // 3b. Empty mailbox * SEARCH -> single IMAP session, clean empty notice
@@ -2624,7 +2646,48 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     CHECK(r_mime.find("Content-Type: text/plain; charset=utf-8\r\n") != std::string::npos);
     CHECK(r_mime.find("In-Reply-To: <m2@example.org>\r\n") != std::string::npos);
     CHECK(r_mime.find("References: <m1@example.org> <m2@example.org>\r\n") != std::string::npos);
+
+    // 3g. Regression: body/headers with "Not bad at all", "Subject: no", "X-Spam-Flag: NO", "From: No Reply"
+    // MUST succeed across list, read, and reply, and outbound mail MUST include Date: & Message-ID:!
+    tls.next_imap_search_resps = {"* SEARCH 77", "A003 OK SEARCH completed"};
+    tls.next_imap_fetch_resps = {
+        "* 1 FETCH (UID 77 FLAGS () BODY[] {140}",
+        "From: No Reply <noreply@example.org>",
+        "Subject: no",
+        "X-Spam-Flag: NO",
+        "Date: Fri, 11 Dec 2026 18:40:00 +0000",
+        "Message-ID: <m77@example.org>",
+        "",
+        "Not bad at all",
+        ")",
+        "A003 OK FETCH completed",
+    };
+    const std::string list_nb = extract_text(
+        call_tool_json(srv, emma, 50, "nexus_mail", R"({"action":"list","limit":5})"), is_err);
+    CHECK(!is_err);
+    CHECK(list_nb.find("uid=77 *unread* [Fri, 11 Dec 2026 18:40:00 +0000] from=No Reply <noreply@example.org> subject=no") != std::string::npos);
+
+    const std::string read_nb = extract_text(
+        call_tool_json(srv, emma, 51, "nexus_mail", R"({"action":"read","uid":"77"})"), is_err);
+    CHECK(!is_err);
+    CHECK(read_nb.find("Not bad at all") != std::string::npos);
+
+    tls.smtp_cmds.clear();
+    tls.next_smtp_resps = {"220 mail ESMTP", "250 OK", "235 OK", "250 OK", "250 OK", "354 Go", "250 Queued", "221 Bye"};
+    const std::string reply_nb = extract_text(
+        call_tool_json(srv, emma, 52, "nexus_mail", R"({"action":"reply","uid":"77","body":"Thanks!"})"), is_err);
+    CHECK(!is_err);
+    CHECK(reply_nb.find("(Message-ID: <nexus-") != std::string::npos);
+    CHECK(!tls.smtp_cmds.empty());
+    bool saw_date_and_mid = false;
+    for (const std::string& cmd : tls.smtp_cmds.back()) {
+        if (cmd.find("Date: ") != std::string::npos && cmd.find("Message-ID: <nexus-") != std::string::npos) {
+            saw_date_and_mid = true;
+        }
+    }
+    CHECK(saw_date_and_mid);
 }
+
 
 }  // namespace
 
