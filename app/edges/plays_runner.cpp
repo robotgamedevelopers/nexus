@@ -36,7 +36,8 @@ bool ci_eq(std::string_view a, std::string_view lower_b) noexcept {
 
 bool is_forbidden_ansible_extra_var_key(std::string_view key) noexcept {
     if (key.empty() || key.size() > 128) return true;
-    for (unsigned char c : key) {
+    for (char ch : key) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         if (c < 0x20u || c == 0x7Fu || c == ' ' || c == '\t' || c == '=') return true;
     }
     if (key.size() >= 8 && ci_eq(key.substr(0, 8), "ansible_")) return true;
@@ -44,12 +45,27 @@ bool is_forbidden_ansible_extra_var_key(std::string_view key) noexcept {
            ci_eq(key, "inventory_hostname") || ci_eq(key, "inventory_hostname_short");
 }
 
+bool contains_jinja_template(std::string_view val) noexcept {
+    return val.find("{{") != std::string_view::npos ||
+           val.find("{%") != std::string_view::npos ||
+           val.find("{#") != std::string_view::npos;
+}
+
 bool is_safe_limit_host_token(std::string_view tok) noexcept {
-    if (tok.empty() || tok[0] == '-') return false;
-    for (unsigned char c : tok) {
-        if (c <= 0x20u || c == 0x7Fu || c == ',' || c == ';') return false;
+    if (tok.empty() || tok[0] == '-' || tok[0] == '@') return false;
+    for (char ch : tok) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c <= 0x20u || c == 0x7Fu || c == ',' || c == ';' || c == '@' ||
+            c == '*' || c == '!' || c == '&' || c == '~' || c == ':' || c == '[' || c == ']') {
+            return false;
+        }
     }
     return true;
+}
+
+bool caller_authorized_for_run(const CallerIdentity& caller, const PlayRunResult& rec) noexcept {
+    if (caller.owner == AiOwner::glenn) return true;
+    return !rec.owner_principal.empty() && caller.principal == rec.owner_principal;
 }
 
 std::string fingerprint_spec(const PlaySpec& spec, const std::vector<FleetHostRecord>& resolved_hosts) {
@@ -167,7 +183,20 @@ PlaysRunner::PlaysRunner(JobManager& jobs, GitEngine& git, Clock& clock, AuditLo
       store_(store != nullptr ? store : &fallback_store_),
       redactor_(redactor != nullptr ? redactor : &owned_redactor_) {}
 
-Status PlaysRunner::load() { return store_->load_all(runs_); }
+Status PlaysRunner::load() {
+    Status ls = store_->load_all(runs_);
+    if (!ls.ok()) return ls;
+    // Reconcile stale in-flight "running" records left by a crash/restart so they never stick forever.
+    for (PlayRunResult& r : runs_) {
+        if (r.state == "running") {
+            r.state = "interrupted";
+            r.reason = "plays: interrupted by restart";
+            Status us = store_->upsert(r);
+            if (!us.ok()) return us;
+        }
+    }
+    return Status{};
+}
 
 PlayRunResult* PlaysRunner::find_run(const std::string& run_id) {
     for (PlayRunResult& r : runs_) if (r.run_id == run_id) return &r;
@@ -237,6 +266,11 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
                           "refused", "ansible control variable forbidden");
             return Status{Code::invalid, 0, "plays: ansible control variable forbidden in extra_vars: " + kv.first};
         }
+        if (contains_jinja_template(kv.second)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
+                          "refused", "jinja template forbidden");
+            return Status{Code::invalid, 0, "plays: Jinja template expressions forbidden in extra_vars: " + kv.first};
+        }
         if (Redactor::contains_secret_shape(kv.second)) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
                           "refused", "raw secret forbidden");
@@ -246,6 +280,13 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
 
     const std::string fp = fingerprint_spec(spec, resolved_hosts);
     if (const PlayRunResult* prev = find_run(spec.run_id)) {
+        if (!caller_authorized_for_run(spec.caller, *prev)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:replay:" + spec.run_id,
+                          "refused", "caller not authorized for run");
+            return Status{Code::invalid, 0,
+                          "plays: caller '" + spec.caller.principal + "' is not authorized to replay run '" +
+                              spec.run_id + "'"};
+        }
         if (prev->spec_fingerprint != fp) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
                           "refused", "conflicting spec");
@@ -323,6 +364,8 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
 
     out.run_id = spec.run_id;
     out.spec_fingerprint = fp;
+    out.owner_principal = spec.caller.principal;
+    out.owner = spec.caller.owner;
     out.check_mode = spec.check_mode;
     out.playbook_head_sha = head40;
     out.inventory_path = inv_path;
@@ -377,8 +420,22 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
 }
 
 Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
+    CallerIdentity admin{};
+    admin.principal = "admin";
+    admin.owner = AiOwner::glenn;
+    return cancel(admin, run_id, out);
+}
+
+Status PlaysRunner::cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out) {
     PlayRunResult* r = find_run(run_id);
     if (r == nullptr) return Status{Code::not_found, 0, "plays cancel: unknown run_id"};
+    if (!caller_authorized_for_run(caller, *r)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "plays:cancel:" + run_id,
+                      "refused", "caller not authorized for run");
+        return Status{Code::invalid, 0,
+                      "plays cancel: caller '" + caller.principal + "' is not authorized to cancel run '" +
+                          run_id + "'"};
+    }
     if (r->job_id > 0) {
         JobRecord jr;
         Status gs = jobs_.get(r->job_id, jr);

@@ -2236,9 +2236,63 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     conflict.check_mode = false;
     CHECK_REFUSED(runner.run(conflict, replay), Code::exists);
 
-    // Cancel marks state cancelled cleanly.
-    CHECK_OK(runner.cancel("run-check-1", replay));
+    // Jinja template expressions in extra_vars values must be refused (controller lookup/pipe RCE).
+    for (const std::string& bad_val : {std::string("{{ lookup('pipe', 'id') }}"),
+                                       std::string("{% if 1 %}x{% endif %}"),
+                                       std::string("{# comment #}")}) {
+        PlaySpec jinja_spec = spec;
+        jinja_spec.run_id = "run-jinja-bad";
+        jinja_spec.extra_vars = {{"msg", bad_val}};
+        PlayRunResult jres;
+        CHECK_REFUSED(runner.run(jinja_spec, jres), Code::invalid);
+    }
+
+    // limit_hosts must reject @file and Ansible pattern metacharacters.
+    for (const std::string& bad_lim : {std::string("@hosts.txt"), std::string("web*"), std::string("!db"),
+                                       std::string("web&db"), std::string("~regex"), std::string("a:b"),
+                                       std::string("web[0]")}) {
+        PlaySpec lim_spec = spec;
+        lim_spec.run_id = "run-limit-bad";
+        lim_spec.limit_hosts = {bad_lim};
+        PlayRunResult lres;
+        CHECK_REFUSED(runner.run(lim_spec, lres), Code::invalid);
+    }
+
+    // Owner authorization on replay and cancel: non-owner non-admin refused; owner & admin allowed.
+    {
+        CallerIdentity other_robot{"other-robot", "robot", AiOwner::patrick, "s-other", "robot"};
+        PlaySpec other_replay = spec;
+        other_replay.caller = other_robot;
+        PlayRunResult ores;
+        CHECK_REFUSED(runner.run(other_replay, ores), Code::invalid);
+        CHECK_REFUSED(runner.cancel(other_robot, "run-check-1", ores), Code::invalid);
+    }
+
+    // Cancel by owner marks state cancelled cleanly.
+    CHECK_OK(runner.cancel(spec.caller, "run-check-1", replay));
     CHECK(replay.state == "cancelled");
+
+    // Stale "running" run persisted before a crash is reconciled to "interrupted" on load().
+    {
+        MemoryPlayRunStore crash_store;
+        PlayRunResult stale;
+        stale.run_id = "run-stale-crash";
+        stale.spec_fingerprint = "deadbeef";
+        stale.owner_principal = "emma";
+        stale.owner = AiOwner::glenn;
+        stale.state = "running";
+        stale.reason = "running";
+        CHECK_OK(crash_store.upsert(stale));
+
+        PlaysRunner restarted(jobs, git, clock, audit, cfg, &crash_store);
+        CHECK_OK(restarted.load());
+        PlayRunResult inspected;
+        CHECK_OK(restarted.inspect("run-stale-crash", inspected));
+        CHECK(inspected.state == "interrupted");
+        std::vector<PlayRunResult> persisted;
+        CHECK_OK(crash_store.load_all(persisted));
+        CHECK(persisted.size() == 1 && persisted[0].state == "interrupted");
+    }
 
     CHECK_OK(held.shutdown());
 }

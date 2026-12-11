@@ -542,7 +542,9 @@ struct PlaySpec {
 struct PlayRunResult {
     std::string run_id;
     std::string spec_fingerprint;
-    std::string state;  // "completed", "failed", "cancelled"
+    std::string owner_principal;
+    AiOwner owner = AiOwner::patrick;
+    std::string state;  // "running", "completed", "failed", "cancelled", "interrupted"
     bool idempotent_replay = false;
     bool check_mode = false;
     int exit_code = -1;
@@ -590,6 +592,7 @@ public:
     [[nodiscard]] Status load();
     [[nodiscard]] Status run(const PlaySpec& spec, PlayRunResult& out);
     [[nodiscard]] Status cancel(const std::string& run_id, PlayRunResult& out);
+    [[nodiscard]] Status cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out);
     [[nodiscard]] Status inspect(const std::string& run_id, PlayRunResult& out) const;
 
 private:
