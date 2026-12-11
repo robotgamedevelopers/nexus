@@ -1167,11 +1167,15 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
 
     if (!rt.snap.driver_down && rt.snap.open_turn == 0) {
         if (!rt.snap.queue.empty()) {
-            std::string next_p = rt.snap.queue.front();
-            Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
-            if (!os.is_ok()) return os;
+            SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
-            return persist_session(rt.snap);
+            Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, now_ms, nullptr, next_p.is_peer);
+            if (!os.is_ok()) {
+                rt.snap.queue.push_front(std::move(next_p));
+                (void)persist_session(rt.snap);
+                return os;
+            }
+            return Status::ok();
         }
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);

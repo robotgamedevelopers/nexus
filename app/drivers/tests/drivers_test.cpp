@@ -4385,7 +4385,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "guid-signin", "/mem/home", mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "guid-signin", "/mem/home", mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "s-signin";
@@ -4513,7 +4513,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     CHECK(st::Store::open(fs2, "/mem/drivers-signin-q", st::OpenOptions{}, store2).is_ok());
     ToggleFailHost thost;
     std::unique_ptr<DriverSessionManager> mgr2;
-    CHECK(DriverSessionManager::open(*store2, thost, "guid-signin-q", "/mem/home", mgr2).is_ok());
+    CHECK(open_test_mgr(*store2, thost, "guid-signin-q", "/mem/home", mgr2).is_ok());
     SessionConfig qcfg;
     qcfg.session_id = "s-q";
     qcfg.ai_name = "emma";
@@ -4539,7 +4539,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     CHECK(!mgr2->resume_after_sign_in("s-q", 2000ULL).is_ok());
     CHECK(mgr2->session("s-q")->queue.size() == 1);
     if (!mgr2->session("s-q")->queue.empty()) {
-        CHECK(mgr2->session("s-q")->queue.front() == "precious queued prompt");
+        CHECK(mgr2->session("s-q")->queue.front().text == "precious queued prompt");
     }
 }
 
