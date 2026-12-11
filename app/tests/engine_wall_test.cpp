@@ -883,6 +883,22 @@ void test_walled_job_and_driver_enforcement() {
                 CHECK(enf.wrap_driver(xcfg, base_lo, a, fds).is_ok());
                 for (int fd : fds) ::close(fd);
             }
+            // Empty ai_name must NOT fall back to session_id for own_harness_home.
+            {
+                const fs::path h_sid = root / ".nexus/server/harness/claude/sess-only";
+                fs::create_directories(h_sid, ec);
+                drv::SessionConfig sc = ncfg;
+                sc.ai_name.clear();
+                sc.session_id = "sess-only";
+                sc.account = "glenn-shared";
+                sc.account_home = root.string();
+                sc.harness = drv::Harness::Claude;
+                sc.read_dirs = {h_sid.string()};
+                std::vector<std::string> a = {"/bin/true"};
+                std::vector<int> fds;
+                CHECK(!enf.wrap_driver(sc, base_lo, a, fds).is_ok());
+                CHECK(fds.empty());
+            }
         }
     }
 #endif

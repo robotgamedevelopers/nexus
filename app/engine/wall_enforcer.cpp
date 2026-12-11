@@ -430,7 +430,9 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
     pspec.tmp_dir = state_dir_ + "/tmp";
     pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
-    pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, pspec.seat_name);
+    // Never fall back to session_id for own_harness_home: empty ai_name leaves own_harness_home empty
+    // so no ~/.nexus/server/harness/*/* carve-out is granted.
+    pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, scfg.ai_name);
     pspec.extra_read_dirs = scfg.read_dirs;
     if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
         pspec.extra_write_dirs.push_back(scfg.memory_dir);
