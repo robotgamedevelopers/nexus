@@ -2523,26 +2523,24 @@ void test_discord_full_parity() {
                        PqTlsSessionInfo&, std::string&) override { return false; }
     };
 
-    AccountDirectory dir = make_test_directory();
-    PolicyEvaluator pol(dir);
-    AuditLog audit;
-    DefaultSecretRedactor red;
-    FakeProcRunner runner;
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
     DiscordMockTransport dt;
-    McpServer srv(dir, pol, audit, red, runner, dt);
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    cfg.tls_transport = &dt;
+    McpServer srv(std::move(cfg));
 
-    CallerContext emma;
-    emma.ai_name = "emma";
-    emma.owner = "glenn";
-    emma.workspace_org = "mas-bandwidth";
-    emma.session_id = "d1";
-
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "d1", false, {}, {}, ""};
     bool is_err = false;
+
     // 1. guilds & channels
     const std::string guilds = extract_text(call_tool_json(srv, emma, 1, "nexus_discord", R"({"action":"guilds"})"), is_err);
-    CHECK(!is_err && guilds.find("100	Studio") != std::string::npos);
+    CHECK(!is_err && guilds.find("100\tStudio") != std::string::npos);
     const std::string chans = extract_text(call_tool_json(srv, emma, 2, "nexus_discord", R"({"action":"channels","guild_id":"100"})"), is_err);
-    CHECK(!is_err && chans.find("555	type=0	general") != std::string::npos);
+    CHECK(!is_err && chans.find("555\ttype=0\tgeneral") != std::string::npos);
 
     // 2. read with [BOT] framing + before snowflake pagination
     const std::string rd = extract_text(
@@ -2595,23 +2593,28 @@ void test_discord_full_parity() {
     dt.bot_flag = true;
 
     // 8. Duplicate DISCORD_ secret across two AIs refused
-    AccountDirectory dup_dir = make_test_directory();
-    dup_dir.discord_accounts["rowan"] = {"rowan-bot", "https://discord.com/api/v10", "DISCORD_EMMA"};
-    PolicyEvaluator dup_pol(dup_dir);
-    McpServer dup_srv(dup_dir, dup_pol, audit, red, runner, dt);
+    BrokerConfig dup_cfg;
+    dup_cfg.directory = sample_directory();
+    dup_cfg.directory.discord_accounts["rowan"] = {"rowan-bot", "https://discord.com/api/v10", "DISCORD_EMMA"};
+    dup_cfg.audit_sink = &audit;
+    dup_cfg.process_runner = &runner;
+    dup_cfg.tls_transport = &dt;
+    McpServer dup_srv(std::move(dup_cfg));
     const std::string dup_r = extract_text(call_tool_json(dup_srv, emma, 11, "nexus_discord", R"({"action":"guilds"})"), is_err);
     CHECK(is_err && dup_r.find("unique per AI") != std::string::npos);
 
     // 9. Non-https api_base refused before any HTTP request
-    AccountDirectory http_dir = make_test_directory();
-    http_dir.discord_accounts["emma"].api_base = "http://discord.com/api/v10";
-    PolicyEvaluator http_pol(http_dir);
+    BrokerConfig http_cfg;
+    http_cfg.directory = sample_directory();
+    http_cfg.directory.discord_accounts["emma"].api_base = "http://discord.com/api/v10";
+    http_cfg.audit_sink = &audit;
+    http_cfg.process_runner = &runner;
+    http_cfg.tls_transport = &dt;
     const std::size_t before_calls = dt.seen.size();
-    McpServer http_srv(http_dir, http_pol, audit, red, runner, dt);
+    McpServer http_srv(std::move(http_cfg));
     (void)extract_text(call_tool_json(http_srv, emma, 12, "nexus_discord", R"({"action":"guilds"})"), is_err);
     CHECK(is_err && dt.seen.size() == before_calls);
 }
-
 }  // namespace
 
 int main() {
