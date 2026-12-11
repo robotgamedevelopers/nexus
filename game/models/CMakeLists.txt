@@ -52,3 +52,7 @@ foreach(seed 1 2 3)
 endforeach()
 game_tlc(game_tlc_trace_faulty GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY Matches
          WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY overwrite)
+foreach(mutant wrongowner childwiden quietleak rawsecret stealfocus)
+    game_tlc(game_tlc_trace_faulty_${mutant} GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY Matches
+             WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY ${mutant})
+endforeach()

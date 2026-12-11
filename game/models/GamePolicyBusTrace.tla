@@ -6,12 +6,12 @@ allVars == <<cursor, vars>>
 
 Step(r) ==
     CASE r.op = "cred_ssh"       -> CredSsh(r.owner, r.domain, r.wantMas)
-      [] r.op = "child_wall"     -> ChildWall(TRUE)
+      [] r.op = "child_wall"     -> ChildWall(r.widen)
       [] r.op = "roadmap_render" -> RoadmapRender
-      [] r.op = "peer_turn"      -> PeerTurn(TRUE, FALSE, FALSE)
+      [] r.op = "peer_turn"      -> PeerTurn(r.isPeer, r.hasQuestion, r.steered)
       [] r.op = "cairn_append"   -> CairnAppend(r.entryDiff)
-      [] r.op = "secrets_set"    -> SecretsSet(TRUE, TRUE)
-      [] r.op = "session_open"   -> SessionOpen(FALSE, TRUE)
+      [] r.op = "secrets_set"    -> SecretsSet(r.isChild, r.hasRaw)
+      [] r.op = "session_open"   -> SessionOpen(r.isChild, r.wantSteal)
       [] OTHER                   -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -28,11 +28,11 @@ Matches == LET r == Trace[cursor] IN
     /\ entryExists = r.entryExists
     /\ entryDiff = r.entryDiff
     /\ cairnConflict = r.cairnConflict
-    /\ ~childWidened
-    /\ ~wrongOwnerKey
-    /\ ~proseMutated
-    /\ ~quietPeerLeaked
-    /\ ~cairnOverwritten
-    /\ ~rawSecretLeaked
-    /\ ~sessionFocusStolen
+    /\ childWidened = r.childWidened
+    /\ wrongOwnerKey = r.wrongOwnerKey
+    /\ proseMutated = r.proseMutated
+    /\ quietPeerLeaked = r.quietPeerLeaked
+    /\ cairnOverwritten = r.cairnOverwritten
+    /\ rawSecretLeaked = r.rawSecretLeaked
+    /\ sessionFocusStolen = r.sessionFocusStolen
 =============================================================================
