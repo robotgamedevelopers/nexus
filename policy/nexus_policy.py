@@ -362,6 +362,23 @@ def git_extra_routes(config, ai):
     return routes, refusals
 
 
+def git_host_flags(config, ai, remote):
+    """Every --git-host value the launcher gives a walled AI's driver, in order, and the lines it writes to the server
+    log for what it does not give: the home's route (git_route; none for a home on github.com, whose grant is its own)
+    and then the extra routes (git_extra_routes). Each value is the route as JSON, keys sorted, no spaces. The trace
+    walk of models/GitRoutes.tla (tests/policy/git_routes_walk.py) calls this, as the launcher does."""
+    values, said = [], []
+    route, refusal = git_route(config, ai, remote)
+    if refusal:
+        said.append(f"no git grant for {ai}'s home: {refusal}")
+    if route:
+        values.append(json.dumps(route, sort_keys=True, separators=(",", ":")))
+    routes, refusals = git_extra_routes(config, ai)
+    said += [f"no extra git route for {ai}: {why}" for why in refusals]
+    values += [json.dumps(each, sort_keys=True, separators=(",", ":")) for each in routes]
+    return values, said
+
+
 def push_guard(environ, home=None):
     """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
     (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
@@ -733,26 +750,20 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
-            elif walled:
-                # A home on a second git host (git_hosts.py, docs/policy.md "Git hosts"): the host is read here from
-                # the AI's own registry row and must be on the closed list; the driver is given the list's address,
-                # user, port and pinned key name and the AI's own ssh alias for that host. With no alias of its own
-                # the AI gets no grant, and the server's log says why: nothing falls back to the person's login or
-                # another AI's alias. A remote on github.com is never taken here: its grant is the one above.
-                route, refusal = git_route(git_config, args.ai, identity.get("repository") or "")
-                if refusal:
-                    print(f"nexus_policy: no git grant for {args.ai}'s home: {refusal}", file=sys.stderr)
-                if route:
-                    extra.extend(["--git-host", json.dumps(route, sort_keys=True, separators=(",", ":"))])
             if walled:
-                # Extra routes beside the home, wherever the home is (git_extra_routes, docs/policy.md "Git hosts"):
-                # one more --git-host per listed host where the AI has its own alias and a list of repositories, each
-                # reaching exactly the repositories listed. The home's route above is unchanged by them.
-                routes, refusals = git_extra_routes(git_config, args.ai)
-                for why in refusals:
-                    print(f"nexus_policy: no extra git route for {args.ai}: {why}", file=sys.stderr)
-                for route in routes:
-                    extra.extend(["--git-host", json.dumps(route, sort_keys=True, separators=(",", ":"))])
+                # A home on a second git host (docs/policy.md "Git hosts"): the host is read here from the AI's own
+                # registry row and must be on the closed list; the driver is given the list's address, user, port and
+                # pinned key name and the AI's own ssh alias for that host. With no alias of its own the AI gets no
+                # grant, and the server's log says why: nothing falls back to the person's login or another AI's alias.
+                # A remote on github.com is never taken here: its grant is the one above. Then the extra routes,
+                # wherever the home is: one more --git-host per listed host where the AI has its own alias and a list
+                # of repositories, each reaching exactly the repositories listed; the home's route is unchanged by
+                # them (git_host_flags).
+                values, said = git_host_flags(git_config, args.ai, identity.get("repository") or "")
+                for line in said:
+                    print(f"nexus_policy: {line}", file=sys.stderr)
+                for value in values:
+                    extra.extend(["--git-host", value])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
             if not checking:

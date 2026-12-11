@@ -32,6 +32,7 @@ CONSTANTS
     Home,       \* each AI's home: <<host, <<owner, name>>>>, or None
     None,
     Star,       \* the "*" of "owner/*"
+    MaxList,    \* the longest list the person's edits give in this instance (the walk's may be longer)
     Faulty
 
 Repos == Owners \X Names
@@ -121,7 +122,7 @@ Init ==
 
 Next ==
     \/ \E h \in Hosts, a \in AIs, v \in Aliases \cup {None} : EditAlias(h, a, v)
-    \/ \E h \in Hosts, a \in AIs, s \in SUBSET Patterns : EditRepos(h, a, s)
+    \/ \E h \in Hosts, a \in AIs, s \in {t \in SUBSET Patterns : Cardinality(t) <= MaxList} : EditRepos(h, a, s)
     \/ \E v \in BOOLEAN : EditBad(v)
     \/ \E a \in AIs, h \in AskHosts, r \in Repos : Ask(a, h, r)
 
