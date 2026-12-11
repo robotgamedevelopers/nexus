@@ -1022,6 +1022,17 @@ void run_functional_rehearsal_for_host(HostKind host) {
         }
         sub_fx.opts.service_controller = &sub_ctrl;
 
+        // t-v2-cutover-n1: an empty health_probe MUST be refused before touching locks, units, or marker.
+        {
+            HandoverEngine n1_eng;
+            const HandoverReport n1_rep = n1_eng.execute_cutover(sub_fx.opts, HealthProbeFn{});
+            CHECK(!n1_rep.status.ok() && n1_rep.status.code == StatusCode::Refused);
+            CHECK(n1_rep.phase == HandoverPhase::V1Running);
+            CHECK(n1_rep.service_owner == ServiceOwner::V1);
+            CHECK(n1_rep.v2_fenced);
+            CHECK(!fs::exists(sub_fx.opts.v2_root_dir + "/cutover.marker"));
+        }
+
         // 8a: Activation fails -> unit file bytes restored to v1 AND restore_v1 executed!
         HandoverEngine sub_eng;
         const HandoverReport fail_act_rep = sub_eng.execute_cutover(
