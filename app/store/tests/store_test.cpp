@@ -1211,6 +1211,181 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+void test_watch_commit_order_and_unwatch_barrier_m1() {
+    MemFs fs;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(fs, "/watch_m1", make_opts(), s).is_ok());
+
+    // 1. Concurrent commits MUST deliver watch batches in strict commit (tx_seq) order.
+    {
+        std::mutex m;
+        std::condition_variable cv;
+        bool in_cb1 = false;
+        bool release_cb1 = false;
+        std::vector<std::uint64_t> seen_seqs;
+
+        WatcherId wid = s->watch(WatchFilter{"session", ""}, [&](const WatchBatch& b) {
+            {
+                std::lock_guard<std::mutex> g(m);
+                seen_seqs.push_back(b.tx_seq);
+                if (b.tx_seq == 1) {
+                    in_cb1 = true;
+                    cv.notify_all();
+                }
+            }
+            if (b.tx_seq == 1) {
+                std::unique_lock<std::mutex> lk(m);
+                cv.wait(lk, [&]() { return release_cb1; });
+            }
+        });
+
+        std::thread t1([&]() {
+            std::uint64_t seq = 0;
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("session", "k1", SchemaVersion{1, 0, 1}, bytes_of("v1"));
+            }, &seq).is_ok());
+            CHECK(seq == 1);
+        });
+
+        {
+            std::unique_lock<std::mutex> lk(m);
+            cv.wait(lk, [&]() { return in_cb1; });
+        }
+
+        // While t1 is paused inside cb(seq=1), t2 and t3 commit seq=2 and seq=3.
+        std::thread t2([&]() {
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("session", "k2", SchemaVersion{1, 0, 1}, bytes_of("v2"));
+            }).is_ok());
+        });
+        std::thread t3([&]() {
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("session", "k3", SchemaVersion{1, 0, 1}, bytes_of("v3"));
+            }).is_ok());
+        });
+
+        // Wait until both seq=2 and seq=3 have durably committed while cb(seq=1) is still paused.
+        while (s->seq() < 3) {
+            std::this_thread::yield();
+        }
+        {
+            std::lock_guard<std::mutex> g(m);
+            release_cb1 = true;
+            cv.notify_all();
+        }
+        t1.join();
+        t2.join();
+        t3.join();
+        s->unwatch(wid);
+
+        CHECK(seen_seqs.size() == 3);
+        CHECK(seen_seqs[0] == 1 && seen_seqs[1] == 2 && seen_seqs[2] == 3);
+    }
+
+    // 2. unwatch() waits for an in-flight callback to return, and no callback runs after unwatch() returns.
+    {
+        std::mutex m;
+        std::condition_variable cv;
+        bool in_cb = false;
+        bool allow_cb_finish = false;
+        std::atomic<bool> unwatch_returned{false};
+        std::atomic<int> cb_calls{0};
+
+        WatcherId wid = 0;
+        wid = s->watch(WatchFilter{"session", ""}, [&](const WatchBatch&) {
+            cb_calls.fetch_add(1);
+            {
+                std::lock_guard<std::mutex> g(m);
+                in_cb = true;
+                cv.notify_all();
+            }
+            {
+                std::unique_lock<std::mutex> lk(m);
+                cv.wait(lk, [&]() { return allow_cb_finish; });
+            }
+            // unwatch() MUST NOT have returned while this callback is still running!
+            CHECK(!unwatch_returned.load());
+        });
+
+        std::thread writer([&]() {
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("session", "k4", SchemaVersion{1, 0, 1}, bytes_of("v4"));
+            }).is_ok());
+        });
+
+        {
+            std::unique_lock<std::mutex> lk(m);
+            cv.wait(lk, [&]() { return in_cb; });
+        }
+
+        std::thread unwatcher([&]() {
+            s->unwatch(wid);
+            unwatch_returned.store(true);
+        });
+
+        // Queue another commit while the watcher is being unwatched; the unwatched callback must NOT see it.
+        std::thread writer2([&]() {
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("session", "k5", SchemaVersion{1, 0, 1}, bytes_of("v5"));
+            }).is_ok());
+        });
+
+        // Wait until both seq=5 is durably committed AND unwatcher has erased wid inside unwatch()
+        // and is waiting on the in-flight callback barrier (zero sleep, zero scheduling race).
+        while (s->seq() < 5 || s->watcher_count() > 0) {
+            std::this_thread::yield();
+        }
+        CHECK(!unwatch_returned.load());
+        {
+            std::lock_guard<std::mutex> g(m);
+            allow_cb_finish = true;
+            cv.notify_all();
+        }
+
+        unwatcher.join();
+        writer.join();
+        writer2.join();
+        CHECK(unwatch_returned.load());
+        CHECK(cb_calls.load() == 1);
+
+        // Any commit after unwatch() returns never invokes the unwatched callback.
+        CHECK(s->transact([&](Transaction& tx) {
+            return tx.put("session", "k6", SchemaVersion{1, 0, 1}, bytes_of("v6"));
+        }).is_ok());
+        CHECK(cb_calls.load() == 1);
+    }
+
+    // 3. Re-entrant unwatch(self) and re-entrant commit() inside a callback do not deadlock and keep strict order.
+    {
+        std::vector<std::uint64_t> observer_seqs;
+        WatcherId obs_id = s->watch(WatchFilter{"session", ""}, [&](const WatchBatch& b) {
+            observer_seqs.push_back(b.tx_seq);
+        });
+
+        int self_calls = 0;
+        WatcherId self_id = 0;
+        self_id = s->watch(WatchFilter{"session", ""}, [&](const WatchBatch&) {
+            ++self_calls;
+            s->unwatch(self_id);
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("session", "k8", SchemaVersion{1, 0, 1}, bytes_of("v8"));
+            }).is_ok());
+        });
+
+        CHECK(s->transact([&](Transaction& tx) {
+            return tx.put("session", "k7", SchemaVersion{1, 0, 1}, bytes_of("v7"));
+        }).is_ok());
+
+        CHECK(self_calls == 1);
+        CHECK(observer_seqs.size() == 2);
+        CHECK(observer_seqs[0] == 7 && observer_seqs[1] == 8);
+        s->unwatch(obs_id);
+    }
+
+    CHECK(s->close().is_ok());
+    std::printf("  PASS test_watch_commit_order_and_unwatch_barrier_m1\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1238,6 +1413,7 @@ int main(int argc, char** argv) {
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
+        test_watch_commit_order_and_unwatch_barrier_m1();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");

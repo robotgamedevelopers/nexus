@@ -289,17 +289,17 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
             *committed_seq = target_seq;
         }
 
-        if (!store_.opts_.fault_watch_before_sync) {
-            watchers_copy = store_.watchers_;
-        } else {
-            watchers_copy.clear();
+        if (!store_.opts_.fault_watch_before_sync && !store_.watchers_.empty() && !watch_events.empty()) {
+            // Queue under mu_ right after seq_ = target_seq so watch batches always drain in
+            // strict commit order (state.md M1).
+            store_.pending_watch_batches_.push_back(Store::PendingWatchBatch{target_seq, std::move(watch_events)});
         }
         need_compact = store_.opts_.auto_compact_bytes > 0 &&
                        store_.journal_.log_bytes() >= store_.opts_.auto_compact_bytes;
     }
 
-    if (!watchers_copy.empty() && !watch_events.empty()) {
-        store_.dispatch_watches(std::move(watchers_copy), target_seq, watch_events);
+    if (!store_.opts_.fault_watch_before_sync) {
+        store_.drain_watch_queue();
     }
 
     if (need_compact) {
@@ -387,12 +387,16 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
 }
 
 Status Store::close() {
-    std::lock_guard<std::mutex> g(mu_);
+    std::unique_lock<std::mutex> lk(mu_);
     if (closed_) {
         return Status::ok();
     }
     closed_ = true;
     watchers_.clear();
+    pending_watch_batches_.clear();
+    while (watch_draining_ && watch_drainer_thread_ != std::this_thread::get_id()) {
+        watch_cv_.wait(lk);
+    }
     journal_.close();
     lock_.reset();
     return Status::ok();
@@ -529,11 +533,17 @@ WatcherId Store::watch(WatchFilter filter, WatchCallback cb) {
 }
 
 void Store::unwatch(WatcherId id) {
-    std::lock_guard<std::mutex> g(mu_);
+    std::unique_lock<std::mutex> lk(mu_);
     watchers_.erase(
         std::remove_if(watchers_.begin(), watchers_.end(),
                        [id](const Watcher& w) { return w.id == id; }),
         watchers_.end());
+    // Wait for any in-flight callback for this watcher on another thread to finish before
+    // returning so callers can safely destroy callback-captured state immediately after unwatch()
+    // (state.md M1). Re-entrant unwatch() from inside the watcher's own callback returns immediately.
+    while (active_callback_watcher_ == id && watch_drainer_thread_ != std::this_thread::get_id()) {
+        watch_cv_.wait(lk);
+    }
 }
 
 Status Store::compact() {
@@ -864,6 +874,66 @@ void Store::dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t t
     }
 }
 
+void Store::drain_watch_queue() {
+    std::unique_lock<std::mutex> lk(mu_);
+    if (watch_draining_ && watch_drainer_thread_ == std::this_thread::get_id()) {
+        return;
+    }
+    while (watch_draining_) {
+        watch_cv_.wait(lk);
+    }
+    if (pending_watch_batches_.empty()) {
+        return;
+    }
+    watch_draining_ = true;
+    watch_drainer_thread_ = std::this_thread::get_id();
+
+    while (!pending_watch_batches_.empty()) {
+        PendingWatchBatch pending = std::move(pending_watch_batches_.front());
+        pending_watch_batches_.pop_front();
+
+        std::vector<WatcherId> ids;
+        ids.reserve(watchers_.size());
+        for (const auto& w : watchers_) {
+            ids.push_back(w.id);
+        }
+
+        for (WatcherId wid : ids) {
+            WatchCallback cb;
+            WatchBatch batch;
+            batch.tx_seq = pending.tx_seq;
+            bool found = false;
+            for (const auto& w : watchers_) {
+                if (w.id == wid) {
+                    found = true;
+                    for (const auto& e : pending.events) {
+                        if (w.filter.matches(e)) {
+                            batch.events.push_back(e);
+                        }
+                    }
+                    if (!batch.events.empty()) {
+                        cb = w.cb;
+                    }
+                    break;
+                }
+            }
+            if (!found || !cb) {
+                continue;
+            }
+            active_callback_watcher_ = wid;
+            lk.unlock();
+            cb(batch);
+            lk.lock();
+            active_callback_watcher_ = 0;
+            watch_cv_.notify_all();
+        }
+    }
+
+    watch_draining_ = false;
+    watch_drainer_thread_ = std::thread::id{};
+    watch_cv_.notify_all();
+}
+
 std::uint64_t Store::seq() const {
     std::lock_guard<std::mutex> g(mu_);
     return seq_;
@@ -896,6 +966,11 @@ bool Store::failed() const {
 int Store::lock_descriptor() const {
     std::lock_guard<std::mutex> g(mu_);
     return lock_ != nullptr ? lock_->descriptor() : -1;
+}
+
+std::size_t Store::watcher_count() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return watchers_.size();
 }
 
 void Store::set_max_payload_for_test(std::uint64_t bytes) {
