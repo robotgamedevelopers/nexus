@@ -2466,6 +2466,152 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+void test_discord_full_parity() {
+    struct DiscordMockTransport final : public PqTlsTransport {
+        bool bot_flag = true;
+        bool rate_limit_next = false;
+        std::vector<HttpRequest> seen;
+
+        bool check_pq_tls(std::string_view, std::uint16_t, PqTlsSessionInfo& out, std::string&) override {
+            out.tls13 = true;
+            out.group = "X25519MLKEM768";
+            return true;
+        }
+        HttpResponse http_request(const HttpRequest& req) override {
+            seen.push_back(req);
+            HttpResponse r;
+            r.tls.tls13 = true;
+            r.tls.group = "X25519MLKEM768";
+            if (req.url.find("/users/@me") != std::string::npos && req.url.find("/guilds") == std::string::npos) {
+                r.status_code = 200;
+                r.body = bot_flag ? R"({"id":"1","username":"emma-bot","bot":true})"
+                                  : R"({"id":"1","username":"human","bot":false})";
+                return r;
+            }
+            if (rate_limit_next) {
+                rate_limit_next = false;
+                r.status_code = 429;
+                r.body = R"({"message":"You are being rate limited.","retry_after":5})";
+                return r;
+            }
+            if (req.url.find("/users/@me/guilds") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"([{"id":"100","name":"Studio"}])";
+            } else if (req.url.find("/guilds/100/channels") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"([{"id":"555","type":0,"name":"general"}])";
+            } else if (req.method == "GET" && req.url.find("/channels/555/messages") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"([{"id":"902","timestamp":"2026-12-11T00:01:00Z","author":{"username":"rowan-bot","bot":true},"content":"bot hello"},)"
+                         R"({"id":"901","timestamp":"2026-12-11T00:00:00Z","author":{"global_name":"Patrick","bot":false},"content":"human hi"}])";
+            } else if (req.method == "POST" && req.url.find("/channels/555/messages") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"({"id":"999"})";
+            } else if (req.method == "PUT" && req.url.find("/reactions/") != std::string::npos) {
+                r.status_code = 204;
+                r.body = "";
+            } else {
+                r.status_code = 404;
+                r.body = "{}";
+            }
+            return r;
+        }
+        bool imap_exchange(std::string_view, std::uint16_t, const std::vector<std::string>&,
+                           std::vector<std::string>&, PqTlsSessionInfo&, std::string&) override { return false; }
+        bool smtp_send(std::string_view, std::uint16_t, const std::string&, const std::string&,
+                       const std::string&, const std::string&, const std::string&,
+                       PqTlsSessionInfo&, std::string&) override { return false; }
+    };
+
+    AccountDirectory dir = make_test_directory();
+    PolicyEvaluator pol(dir);
+    AuditLog audit;
+    DefaultSecretRedactor red;
+    FakeProcRunner runner;
+    DiscordMockTransport dt;
+    McpServer srv(dir, pol, audit, red, runner, dt);
+
+    CallerContext emma;
+    emma.ai_name = "emma";
+    emma.owner = "glenn";
+    emma.workspace_org = "mas-bandwidth";
+    emma.session_id = "d1";
+
+    bool is_err = false;
+    // 1. guilds & channels
+    const std::string guilds = extract_text(call_tool_json(srv, emma, 1, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    CHECK(!is_err && guilds.find("100	Studio") != std::string::npos);
+    const std::string chans = extract_text(call_tool_json(srv, emma, 2, "nexus_discord", R"({"action":"channels","guild_id":"100"})"), is_err);
+    CHECK(!is_err && chans.find("555	type=0	general") != std::string::npos);
+
+    // 2. read with [BOT] framing + before snowflake pagination
+    const std::string rd = extract_text(
+        call_tool_json(srv, emma, 3, "nexus_discord", R"({"action":"read","channel_id":"555","before":"950","limit":10})"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(rd.find("Patrick: human hi") != std::string::npos);
+    CHECK(rd.find("Patrick [BOT]") == std::string::npos);
+    CHECK(rd.find("rowan-bot [BOT]: bot hello") != std::string::npos);
+    CHECK(!dt.seen.empty() && dt.seen.back().url.find("before=950") != std::string::npos);
+
+    // 2b. invalid before/after refused
+    (void)extract_text(call_tool_json(srv, emma, 4, "nexus_discord", R"({"action":"read","channel_id":"555","before":"abc"})"), is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, emma, 5, "nexus_discord", R"({"action":"read","channel_id":"555","before":"1","after":"2"})"), is_err);
+    CHECK(is_err);
+
+    // 3. send verifies allowed_mentions.parse=[]
+    const std::string sent = extract_text(
+        call_tool_json(srv, emma, 6, "nexus_discord", R"({"action":"send","channel_id":"555","text":"hello @everyone"})"),
+        is_err);
+    CHECK(!is_err && sent.find("Sent message 999") != std::string::npos);
+    CHECK(dt.seen.back().body.find("\"parse\":[]") != std::string::npos);
+
+    // 4. reply verifies replied_user=false and message_reference
+    const std::string rep = extract_text(
+        call_tool_json(srv, emma, 7, "nexus_discord", R"({"action":"reply","channel_id":"555","message_id":"901","text":"ack"})"),
+        is_err);
+    CHECK(!is_err && rep.find("Replied with message 999") != std::string::npos);
+    CHECK(dt.seen.back().body.find("\"replied_user\":false") != std::string::npos);
+    CHECK(dt.seen.back().body.find("\"message_id\":\"901\"") != std::string::npos);
+
+    // 5. react
+    const std::string rx = extract_text(
+        call_tool_json(srv, emma, 8, "nexus_discord", R"({"action":"react","channel_id":"555","message_id":"901","emoji":"thumbsup"})"),
+        is_err);
+    CHECK(!is_err && rx.find("Reacted with thumbsup") != std::string::npos);
+
+    // 6. 429 rate-limit reports clean retry_after
+    dt.rate_limit_next = true;
+    const std::string rl = extract_text(
+        call_tool_json(srv, emma, 9, "nexus_discord", R"({"action":"read","channel_id":"555"})"),
+        is_err);
+    CHECK(is_err && rl.find("DISCORD RATE LIMITED") != std::string::npos && rl.find("retry_after=5s") != std::string::npos);
+
+    // 7. Non-bot /users/@me refused
+    dt.bot_flag = false;
+    const std::string nb = extract_text(call_tool_json(srv, emma, 10, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    CHECK(is_err && nb.find("not a bot account") != std::string::npos);
+    dt.bot_flag = true;
+
+    // 8. Duplicate DISCORD_ secret across two AIs refused
+    AccountDirectory dup_dir = make_test_directory();
+    dup_dir.discord_accounts["rowan"] = {"rowan-bot", "https://discord.com/api/v10", "DISCORD_EMMA"};
+    PolicyEvaluator dup_pol(dup_dir);
+    McpServer dup_srv(dup_dir, dup_pol, audit, red, runner, dt);
+    const std::string dup_r = extract_text(call_tool_json(dup_srv, emma, 11, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    CHECK(is_err && dup_r.find("unique per AI") != std::string::npos);
+
+    // 9. Non-https api_base refused before any HTTP request
+    AccountDirectory http_dir = make_test_directory();
+    http_dir.discord_accounts["emma"].api_base = "http://discord.com/api/v10";
+    PolicyEvaluator http_pol(http_dir);
+    const std::size_t before_calls = dt.seen.size();
+    McpServer http_srv(http_dir, http_pol, audit, red, runner, dt);
+    (void)extract_text(call_tool_json(http_srv, emma, 12, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    CHECK(is_err && dt.seen.size() == before_calls);
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2635,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_discord_full_parity();
     return check::finish("app_broker_test");
 }
