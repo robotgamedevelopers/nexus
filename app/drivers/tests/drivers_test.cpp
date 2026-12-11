@@ -1342,6 +1342,7 @@ void test_posix_spawn_closes_unpreserved_fds() {
         if (l == "KEPT-FD-OK") saw_kept = true;
         std::printf("    child: %s\n", l.c_str());
     }
+    std::fflush(stdout);
     ::close(9);
     ::close(8);
     CHECK(saw_kept);
