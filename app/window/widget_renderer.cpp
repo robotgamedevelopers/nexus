@@ -806,10 +806,6 @@ std::string_view canonical_window_action(std::string_view raw) noexcept {
 
 namespace {
 
-// Shipped default bindings JSON loaded at startup through the single apply_config_json path.
-inline constexpr std::string_view kShippedStartupBindingsJson =
-    R"({"window_keys":{"Command+K":"quick_switcher","Command+Shift+T":"undo_close_tab","Command+T":"open_terminal","Command+W":"close_tab","Command+F":"find","Command+Escape":"stop"},"ui_keys":{"dismiss":"Escape"}})";
-
 bool is_routed_widget_action(std::string_view canon) noexcept {
     return canon == "quick_switcher" || canon == "undo_close_tab" || canon == "new_terminal" ||
            canon == "close_tab" || canon == "find" || canon == "hide_mode" ||
@@ -829,9 +825,7 @@ KeyBindingTable::KeyBindingTable() noexcept
           KeyBindingEntry{KeyCode::CharH, true, ShiftMatch::Ignore, true, UiActionKind::ShortcutToggleHideMode, "hide_mode"},
           KeyBindingEntry{KeyCode::Escape, false, ShiftMatch::Ignore, true, UiActionKind::DismissModal, "dismiss_modal"},
           KeyBindingEntry{KeyCode::Escape, true, ShiftMatch::Ignore, true, UiActionKind::None, "stop"},
-      } {
-    (void)apply_config_json(kShippedStartupBindingsJson);
-}
+      } {}
 
 bool KeyBindingTable::collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept {
     for (const KeyBindingEntry& e : entries_) {

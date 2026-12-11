@@ -29,6 +29,9 @@ DEFAULT_BINDING_GROUPS = {
         {"key": "Command+=", "action": "zoom_in", "desc": "Zoom in", "listed": True},
         {"key": "Command+Shift++", "action": "zoom_in", "desc": "Zoom in", "listed": False},
         {"key": "Command+-", "action": "zoom_out", "desc": "Zoom out", "listed": True},
+        {"key": "Command+K", "action": "quick_switcher", "desc": "Quick switcher", "listed": True},
+        {"key": "Command+F", "action": "find", "desc": "Find in view", "listed": True},
+        {"key": "Command+Shift+T", "action": "undo_close_tab", "desc": "Undo close tab", "listed": True},
         {"key": "Command+T", "action": "open_terminal", "desc": "New terminal", "listed": True},
         {"key": "Command+W", "action": "close_tab", "desc": "Close tab", "listed": True},
         {"key": "Command+Escape", "action": "stop", "desc": "Stop AI", "listed": True, "locked": True},
@@ -251,6 +254,16 @@ def list_binding_help_rows(group = "", mac_mode = True, config_overrides = {}):
                 "desc": entry.get("desc", ""),
             })
     return rows
+
+def export_config_json(config_overrides = {}):
+    """Export canonical window_keys and ui_keys maps for production C++ WindowShell startup."""
+    win_map = {}
+    for entry in _effective_group("window_keys", config_overrides, True):
+        win_map[entry["key"]] = entry["action"]
+    ui_map = {}
+    for entry in _effective_group("ui_keys", config_overrides, True):
+        ui_map[entry["action"]] = entry["key"]
+    return {"window_keys": win_map, "ui_keys": ui_map}
 
 def test_bindings_table():
     if normalize_key("Shift+Ctrl+h") != "Ctrl+Shift+H":

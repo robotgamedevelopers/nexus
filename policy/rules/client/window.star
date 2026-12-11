@@ -655,6 +655,9 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+=", "zoom_in"),
     ("Command+Shift++", "zoom_in"),
     ("Command+-", "zoom_out"),
+    ("Command+K", "quick_switcher"),
+    ("Command+F", "find"),
+    ("Command+Shift+T", "undo_close_tab"),
     ("Command+T", "open_terminal"),
     ("Command+W", "close_tab"),
     ("Command+Escape", "stop"),
@@ -664,7 +667,8 @@ def _window_command(action):
     # A window_keys action as the window's command, or None for one it does not know.
     if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
         return ["select_tab", int(action[4:]) - 1]
-    return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
+    return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "quick_switcher": ["quick_switcher"],
+            "find": ["find"], "undo_close_tab": ["undo_close_tab"], "open_terminal": ["open_terminal"],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
 
 def _shortcuts(config):

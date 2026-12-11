@@ -2002,6 +2002,9 @@ int main() {
         // Verify v2 exact Shift behaviour: Command-Shift-K, Command-Shift-W, Command-Shift-F, Command-Shift-H all match!
         WindowShell sh2(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 600.0, false);
         sh2.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+        // Zero hardcoded unlocked shortcuts in C++: load from config JSON (as UnifiedWindowEngine::open does from bindings.star).
+        CHECK(sh2.load_key_bindings_config(
+            R"({"window_keys":{"Command+K":"quick_switcher","Command+Shift+T":"undo_close_tab","Command+T":"open_terminal","Command+W":"close_tab","Command+F":"find","Command+Escape":"stop"},"ui_keys":{"dismiss":"Escape"}})"));
         auto make_cmd_shift = [](KeyCode kc) {
             KeyEvent ev{};
             ev.key = kc;
