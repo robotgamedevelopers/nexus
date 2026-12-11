@@ -606,6 +606,10 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     if (req.body.empty()) {
         return fail(Status::Refused("empty_body", "message body cannot be empty", "provide non-empty body"));
     }
+    if (req.body.size() > kMaxBodyBytes) {
+        return fail(Status::Refused("body_too_large", "message body exceeds 1048576 bytes",
+                                    "keep bus message body <= 1 MiB"));
+    }
 
     std::string subj = req.subject;
     std::string body = req.body;
