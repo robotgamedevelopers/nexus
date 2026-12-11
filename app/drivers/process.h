@@ -24,6 +24,10 @@ struct HandoverProcessState {
     int stdin_fd = -1;
     int stdout_fd = -1;
     int stderr_fd = -1;
+    // The launch decision the driver was started under (DriverSessionManager::launch_key), carried in memory from
+    // the manager that detached it to the one that adopts it, never through the store. An adopter whose decision now
+    // differs (or that is handed none) stops the process instead of keeping it.
+    std::string launch_key;
 };
 
 class ProcessHandle {

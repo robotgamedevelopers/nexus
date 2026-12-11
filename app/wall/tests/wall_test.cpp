@@ -1235,6 +1235,103 @@ int main(int argc, char** argv) {
             CHECK(!deserialize_linux_plan(forged, bad, &perr));
             CHECK(perr.find("seccomp") != std::string::npos);
         }
+        // (e) The parser on its own terms (PR #1270 clearing review, note 3): it refuses what the serialiser never
+        //     emits even when the counts still match, so it holds without trusting the carrier.
+        {
+            // A rule path is the last field of an R line: put a byte inside the first rule's path, counts untouched.
+            auto with_path_byte = [&](char byte) {
+                std::string t = enc;
+                const std::size_t r = t.find("R\t");
+                const std::size_t path_at = t.find('/', r);
+                t.insert(path_at + 2, 1, byte);
+                return t;
+            };
+            // NUL in a rule path (std::string carries it; a C string would cut the path short).
+            const std::string nul = with_path_byte('\0');
+            CHECK(nul.size() == enc.size() + 1);
+            CHECK(!deserialize_linux_plan(nul, bad, &perr));
+            CHECK(perr.find("control character") != std::string::npos);
+            // Tab in a rule path (the field separator: the parser would take it as part of the path).
+            CHECK(!deserialize_linux_plan(with_path_byte('\t'), bad, &perr));
+            CHECK(perr.find("control character") != std::string::npos);
+            // Every other control byte too.
+            for (char byte : {'\r', '\x01', '\x1f', '\x7f'}) {
+                CHECK(!deserialize_linux_plan(with_path_byte(byte), bad, &perr));
+                CHECK(perr.find("control character") != std::string::npos);
+            }
+            // A duplicated header line, each one, in place, same value: refused, not last-wins.
+            for (const char* key : {"abi=", "hfs=", "hnet=", "scp=", "sec=", "n="}) {
+                std::string t = enc;
+                const std::size_t at = t.find(std::string("\n") + key) + 1;
+                const std::size_t eol = t.find('\n', at);
+                t.insert(eol + 1, t.substr(at, eol - at + 1));
+                CHECK(!deserialize_linux_plan(t, bad, &perr));
+                CHECK(perr.find("duplicated header line") != std::string::npos);
+            }
+            // A duplicated sec= line that flips the value, the way a last-wins parser would be fooled.
+            {
+                std::string t = enc;
+                t.insert(t.find("\nn=") + 1, "sec=0\n");
+                CHECK(!deserialize_linux_plan(t, bad, &perr));
+                CHECK(perr.find("duplicated header line") != std::string::npos);
+            }
+            // Anything else the serialiser never writes, with counts and values still valid.
+            auto noncanonical = [&](const std::string& t) {
+                LinuxWallPlan d;
+                CHECK(t != enc);
+                CHECK(!deserialize_linux_plan(t, d, &perr));
+                CHECK(perr.find("canonical") != std::string::npos);
+                CHECK(d.rules.empty() && d.seccomp_program.empty());
+            };
+            {  // a leading zero
+                std::string t = enc;
+                t.replace(t.find("abi=5"), 5, "abi=05");
+                noncanonical(t);
+            }
+            {  // headers out of order
+                std::string t = enc;
+                const std::size_t a = t.find("abi=");
+                const std::size_t h = t.find("hfs=");
+                const std::string abi_line = t.substr(a, h - a);
+                t.erase(a, abi_line.size());
+                t.insert(t.find("hnet="), abi_line);
+                noncanonical(t);
+            }
+            {  // a header left out
+                std::string t = enc;
+                const std::size_t a = t.find("scp=");
+                t.erase(a, t.find('\n', a) - a + 1);
+                noncanonical(t);
+            }
+            {  // sections out of order: the port before the rules
+                std::string t = enc;
+                const std::size_t pa = t.find("P\t");
+                const std::string pline = t.substr(pa, t.find('\n', pa) - pa + 1);
+                t.erase(pa, pline.size());
+                t.insert(t.find("R\t"), pline);
+                noncanonical(t);
+            }
+            {  // no newline after END
+                noncanonical(enc.substr(0, enc.size() - 1));
+            }
+            {  // a keep fd below 3 is never written; above, one F line per fd, after the seccomp section
+                LinuxWallPlan k = lp;
+                k.keep_fds = {7};
+                std::string ke;
+                CHECK(serialize_linux_plan(k, ke, &perr));
+                LinuxWallPlan kd;
+                CHECK(deserialize_linux_plan(ke, kd, &perr) && kd.keep_fds.size() == 1 && kd.keep_fds[0] == 7);
+                std::string t = ke;
+                const std::size_t fa = t.find("F\t");
+                const std::string fline = t.substr(fa, t.find('\n', fa) - fa + 1);
+                t.erase(fa, fline.size());
+                t.insert(t.find("B\t"), fline);
+                noncanonical(t);
+            }
+            // The plan as written still parses, after all of that.
+            LinuxWallPlan again;
+            CHECK(deserialize_linux_plan(enc, again, &perr));
+        }
         // (d) The planner refuses a hostile name before it reaches the plan.
         {
             WallPolicySpec s;
