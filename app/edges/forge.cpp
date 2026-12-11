@@ -180,7 +180,8 @@ std::string lower_ascii(std::string s) {
 bool is_valid_forge_segment(std::string_view s) {
     if (s.empty() || s.size() > 100 || s == "." || s == "..") return false;
     if (s.find("..") != std::string_view::npos) return false;
-    for (const unsigned char c : s) {
+    for (const char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                         (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
         if (!ok) return false;
