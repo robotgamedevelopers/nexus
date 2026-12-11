@@ -198,7 +198,7 @@ jobs:
           # nexus_secrets (tools/secrets): its unit tests, on a store and fake sops made in each test's own directory.
           (cd tools/secrets && GOTOOLCHAIN=local "$go" vet . && GOTOOLCHAIN=local "$go" test -count=1 .)
           # The sprint tool's C++17 helper (tools/sprint): its unit tests and SprintHook trace walk.
-          (cd tools/sprint && sh build.sh test "$runtime/nexus-sprint-test" && sh build.sh walk "$runtime/nexus-sprint-walk" && "$runtime/nexus-sprint-test" && "$runtime/nexus-sprint-walk")
+          (cd tools/sprint && sh build.sh test "$runtime/nexus-sprint-test" && sh build.sh walk "$runtime/nexus-sprint-walk" && sh build.sh functional "$runtime/nexus-sprint-functional" && "$runtime/nexus-sprint-test" && "$runtime/nexus-sprint-walk")
           # The fleet records helper (tools/config): its unit tests, on rows alone.
           (cd tools/config && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           python3 -m venv "$runtime/venv"

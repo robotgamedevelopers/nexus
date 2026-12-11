@@ -13,6 +13,7 @@ constexpr std::size_t kQueueLines = 40u;
 struct Result {
     std::string output;
     int code = 0;
+    std::size_t total_output_bytes = 0;
 };
 
 struct FramedOutput {

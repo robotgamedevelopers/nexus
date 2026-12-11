@@ -106,7 +106,7 @@ if(NOT NEXUS_V1_LEGACY)
         if(MSVC)
             set(nexus_sprint_warnings /W4 /WX)
         else()
-            set(nexus_sprint_warnings -Wall -Wextra -Wpedantic -Werror)
+            set(nexus_sprint_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
         endif()
         set(nexus_sprint_core_srcs
             tools/sprint/json.cpp
@@ -139,6 +139,17 @@ if(NOT NEXUS_V1_LEGACY)
             CXX_EXTENSIONS OFF)
         add_test(NAME sprint_walk_test COMMAND nexus_sprint_walk)
         set_tests_properties(sprint_walk_test PROPERTIES LABELS unit TIMEOUT 120)
+
+        add_executable(nexus_sprint_functional_test tools/sprint/sprint_functional_test.cpp ${nexus_sprint_core_srcs})
+        target_compile_options(nexus_sprint_functional_test PRIVATE ${nexus_sprint_warnings})
+        set_target_properties(nexus_sprint_functional_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME sprint_functional_test COMMAND nexus_sprint_functional_test)
+        set_tests_properties(sprint_functional_test PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tools/sprint
+            LABELS functional TIMEOUT 240)
     endif()
 
     include(cmake/no_test_timeouts.cmake)
@@ -960,6 +971,12 @@ if(NEXUS_LINK)
     add_executable(nexus_sprint_walk ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_walk.cpp ${nexus_sprint_core_srcs})
     target_compile_options(nexus_sprint_walk PRIVATE ${NEXUS_WARNINGS})
     set_target_properties(nexus_sprint_walk PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    add_executable(nexus_sprint_functional_test ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_functional_test.cpp ${nexus_sprint_core_srcs})
+    target_compile_options(nexus_sprint_functional_test PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_sprint_functional_test PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)

@@ -6,6 +6,8 @@
 #include "sprint.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <signal.h>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -271,9 +273,13 @@ void test_confine() {
     CHECK(confine(c, "hold", {"kim", "--reason", "/not/a/path"}, out, err));
     CHECK(out[2] == "/not/a/path");
 
-    // policy check with version string passes; with path outside fails
+    // policy check with version string ("4", "default") passes; bare filename ("v2") is confined inside project
+    CHECK(confine(c, "policy check", {"4"}, out, err));
+    CHECK(out[0] == "4");
+    CHECK(confine(c, "policy check", {"default"}, out, err));
+    CHECK(out[0] == "default");
     CHECK(confine(c, "policy check", {"v2"}, out, err));
-    CHECK(out[0] == "v2");
+    CHECK(out[0] != "v2" && out[0].size() > 3 && out[0].compare(out[0].size() - 3, 3, "/v2") == 0);
     CHECK(!confine(c, "policy check", {"/etc/passwd"}, out, err));
 
     // Admin bypasses confinement
@@ -555,6 +561,588 @@ void test_cap_output_utf8() {
     CHECK(cap_output("short") == "short");
 }
 
+
+bool is_valid_utf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80u) {
+            ++i;
+        } else if ((c & 0xE0u) == 0xC0u) {
+            if (i + 1 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0u) != 0x80u) return false;
+            i += 2;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            if (i + 2 >= s.size() ||
+                (static_cast<unsigned char>(s[i + 1]) & 0xC0u) != 0x80u ||
+                (static_cast<unsigned char>(s[i + 2]) & 0xC0u) != 0x80u) return false;
+            i += 3;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            if (i + 3 >= s.size() ||
+                (static_cast<unsigned char>(s[i + 1]) & 0xC0u) != 0x80u ||
+                (static_cast<unsigned char>(s[i + 2]) & 0xC0u) != 0x80u ||
+                (static_cast<unsigned char>(s[i + 3]) & 0xC0u) != 0x80u) return false;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct HostSeamGuard {
+    HostSeamGuard(std::string host, std::string home) {
+        set_host_seams_for_test(
+            [h = std::move(host)](std::string& out) { out = h; return true; },
+            [hm = std::move(home)](std::string& out) { out = hm; return true; });
+    }
+    ~HostSeamGuard() { reset_host_seams_for_test(); }
+};
+
+void test_up_without_db_credentials() {
+    // 1. TestUpRunsWithoutDatabaseCredentials
+    {
+        const std::string text = R"({"services": [{"name": "sprint-run", "enabled": true,
+  "argv": ["/h/.local/bin/nova-secrets", "exec", "--store", "/h/s", "--as", "studio", "--key", "/h/k", "--pins=/h/p", "--sops", "/b/sops",
+           "--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD,NOVA_SPRINT_PG_PASSWORD", "--", "/h/.local/bin/nova-sprint", "run"],
+  "env": {"HOME": "/h", "NOVA_BUS_USER": "bus", "NOVA_PG_ADMIN_PASSWORD": "admin", "NOVA_SPRINT_PG_PASSWORD": "sprint", "NOVA_SECRETS_KEY": "/env/k"},
+  "cwd": "/h"}]})";
+        Launcher l;
+        std::string err;
+        CHECK(sprint_launcher(text, l, err));
+
+        FakeRunner f;
+        f.answers = {{"ok\n", 0, 3}, {"ok\n", 0, 3}};
+        Result r;
+        CHECK(call_sprint(Caller{"rowan", "", false}, R"({"action":"up","args":[]})", l, f.fn(), r, err));
+        CHECK(call_sprint(Caller{"rowan", "", false}, R"({"action":"show","args":[]})", l, f.fn(), r, err));
+        CHECK(f.calls.size() == 2);
+
+        const auto& up = f.calls[0];
+        const auto& show = f.calls[1];
+        const std::vector<std::string> want_up = {
+            "/h/.local/bin/nova-secrets", "exec", "--store", "/h/s", "--as", "studio", "--key", "/h/k",
+            "--pins=/h/p", "--sops", "/b/sops", "--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD", "--",
+            "/h/.local/bin/nova-sprint", "up", "--as", "rowan"};
+        CHECK(up.argv == want_up);
+        for (const auto& kv : up.env) {
+            CHECK(kv.rfind("NOVA_PG_ADMIN_PASSWORD=", 0) != 0);
+            CHECK(kv.rfind("NOVA_SPRINT_PG_PASSWORD=", 0) != 0);
+        }
+        for (const auto& kv : std::vector<std::string>{
+                 "NOVA_SECRETS_STORE=/h/s", "NOVA_SECRETS_KEY=/env/k", "NOVA_SECRETS_SEAT=studio",
+                 "NOVA_SECRETS_PINS=/h/p", "HOME=/h", "NOVA_BUS_USER=bus",
+                 "NOVA_SPRINT_AS=rowan", "NOVA_SPRINT_BUS_OWNER=nexus-server"}) {
+            CHECK(has_item(up.env, kv));
+        }
+        auto want_show_argv = l.prefix;
+        want_show_argv.push_back(l.sprint);
+        want_show_argv.push_back("show");
+        want_show_argv.push_back("--as");
+        want_show_argv.push_back("rowan");
+        CHECK(show.argv == want_show_argv);
+        CHECK(show.env == acting_env(l, "rowan"));
+        CHECK(has_item(show.env, "NOVA_SPRINT_PG_PASSWORD=sprint"));
+        CHECK(has_item(show.env, "NOVA_PG_ADMIN_PASSWORD=admin"));
+    }
+
+    // 2. TestUpWithTheLiveSprintRunPrefix (no --pins -> default $HOME/.config/nova-secrets/pins)
+    {
+        HostSeamGuard guard("elsewhere.local", "/nothome");
+        const std::string text = R"({"services": [{"name": "sprint-run", "enabled": true,
+  "argv": ["/Users/glenn/.local/bin/nova-secrets", "exec", "--store", "/Users/glenn/.local/share/nova/secrets", "--as", "studio",
+           "--key", "/Users/glenn/.config/nova-secrets/studio.key", "--sops", "/opt/homebrew/bin/sops",
+           "--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD,NOVA_SPRINT_PG_PASSWORD", "--", "/Users/glenn/.local/bin/nova-sprint", "run", "--listen", "100.76.29.55:8080"],
+  "env": {"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "HOME": "/Users/glenn", "NOVA_BUS_REDIS": "r:6379", "NOVA_BUS_USER": "bus",
+          "NOVA_PG_DSN": "postgres://sprint@db/sprint", "NOVA_PG_PASSWORD_ENV": "NOVA_SPRINT_PG_PASSWORD", "PATH": "/Users/glenn/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"},
+  "cwd": "/Users/glenn"}]})";
+        Launcher l;
+        std::string err;
+        CHECK(sprint_launcher(text, l, err));
+        FakeRunner f;
+        Result r;
+        CHECK(call_sprint(Caller{"emma", "", false}, R"({"action":"up"})", l, f.fn(), r, err));
+        CHECK(f.calls.size() == 1);
+        const std::vector<std::string> want = {
+            "/Users/glenn/.local/bin/nova-secrets", "exec", "--store", "/Users/glenn/.local/share/nova/secrets",
+            "--as", "studio", "--key", "/Users/glenn/.config/nova-secrets/studio.key",
+            "--sops", "/opt/homebrew/bin/sops", "--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD", "--",
+            "/Users/glenn/.local/bin/nova-sprint", "up", "--as", "emma"};
+        CHECK(f.calls[0].argv == want);
+        for (const auto& kv : std::vector<std::string>{
+                 "NOVA_SECRETS_STORE=/Users/glenn/.local/share/nova/secrets",
+                 "NOVA_SECRETS_SEAT=studio",
+                 "NOVA_SECRETS_KEY=/Users/glenn/.config/nova-secrets/studio.key",
+                 "NOVA_SECRETS_PINS=/Users/glenn/.config/nova-secrets/pins"}) {
+            CHECK(has_item(f.calls[0].env, kv));
+        }
+        for (const auto& kv : f.calls[0].env) {
+            CHECK(kv.rfind("NOVA_PG_ADMIN_PASSWORD=", 0) != 0);
+            CHECK(kv.rfind("NOVA_SPRINT_PG_PASSWORD=", 0) != 0);
+        }
+    }
+
+    // 3. TestUpWithOnlyDatabaseCredentialsDropsThePrefix
+    {
+        HostSeamGuard guard("mini-m5.tail.ts.net", "/nothome");
+        Launcher l;
+        l.prefix = {"/b/nova-secrets", "exec", "--store=/s", "--only", "NOVA_SPRINT_PG_PASSWORD", "--"};
+        l.sprint = "/b/nova-sprint";
+        l.env = {"HOME=/h"};
+
+        std::vector<std::string> argv_out, env_out;
+        std::string err;
+        CHECK(l.without_db_credentials(l.argv("emma", "up", {"--dash", "tailnet"}), acting_env(l, "emma"),
+                                       argv_out, env_out, err));
+        const std::vector<std::string> want_argv = {"/b/nova-sprint", "up", "--dash", "tailnet", "--as", "emma"};
+        CHECK(argv_out == want_argv);
+        const std::vector<std::string> want_env = {
+            "HOME=/h", "NOVA_SPRINT_AS=emma", "NOVA_SPRINT_BUS_OWNER=nexus-server",
+            "NOVA_SECRETS_STORE=/s", "NOVA_SECRETS_KEY=/h/.config/nova-secrets/mini-m5.key",
+            "NOVA_SECRETS_PINS=/h/.config/nova-secrets/pins", "NOVA_SECRETS_SEAT=mini-m5"};
+        CHECK(env_out == want_env);
+
+        // No HOME in service -> login home stands in
+        l.env.clear();
+        CHECK(l.without_db_credentials(l.argv("emma", "up", {}), acting_env(l, "emma"),
+                                       argv_out, env_out, err));
+        CHECK(has_item(env_out, "NOVA_SECRETS_PINS=/nothome/.config/nova-secrets/pins"));
+    }
+
+    // 4. TestUpRefusesTwoOnly and --only= joined form
+    {
+        HostSeamGuard guard("h", "/h");
+        Launcher l;
+        l.prefix = {"/b/nova-secrets", "exec", "--only", "A", "--only=NOVA_SPRINT_PG_PASSWORD", "--"};
+        l.sprint = "/b/nova-sprint";
+        l.env = {"HOME=/h"};
+        FakeRunner f;
+        Result r;
+        std::string err;
+        CHECK(!call_sprint(Caller{"emma", "", false}, R"({"action":"up"})", l, f.fn(), r, err));
+        CHECK(contains(err, "more than one --only"));
+        CHECK(f.calls.empty());
+
+        // Single --only= joined form drops the DB credential
+        l.prefix = {"/b/nova-secrets", "exec", "--only=A,NOVA_SPRINT_PG_PASSWORD", "--"};
+        std::vector<std::string> argv_out, env_out;
+        CHECK(l.without_db_credentials(l.argv("emma", "up", {}), {}, argv_out, env_out, err));
+        const std::vector<std::string> want_argv = {
+            "/b/nova-secrets", "exec", "--only=A", "--", "/b/nova-sprint", "up", "--as", "emma"};
+        CHECK(argv_out == want_argv);
+    }
+}
+
+void test_confine_hardening() {
+    const fs::path base = fs::temp_directory_path() / ("nexus-sprint-sec-" + std::to_string(::getpid()));
+    fs::remove_all(base);
+    const fs::path proj = base / "proj";
+    const fs::path outside = base / "outside";
+    fs::create_directories(proj / "briefs");
+    fs::create_directories(outside);
+    fs::create_symlink(outside, proj / "link");
+
+    char real_buf[4096];
+    const std::string real_proj = (::realpath(proj.c_str(), real_buf) != nullptr) ? real_buf : proj.string();
+    Caller emma{"emma", proj.string(), false};
+    Launcher l = test_launcher();
+
+    // Allowed cases from d988ac86
+    struct GoodCase {
+        std::string body;
+        std::vector<std::string> want_tail;
+    };
+    const std::vector<GoodCase> good = {
+        {R"({"action":"policy check","args":["4"]})", {"policy", "check", "4", "--as", "emma"}},
+        {R"({"action":"policy check","args":["default"]})", {"policy", "check", "default", "--as", "emma"}},
+        {R"({"action":"policy check","args":["--epoch","2","4"]})", {"policy", "check", "--epoch", "2", "4", "--as", "emma"}},
+        {R"({"action":"policy check","args":["p.star"]})", {"policy", "check", real_proj + "/p.star", "--as", "emma"}},
+        {R"({"action":"policy check","args":["ais.json"]})", {"policy", "check", real_proj + "/ais.json", "--as", "emma"}},
+        {R"({"action":"policy check","args":["v4"]})", {"policy", "check", real_proj + "/v4", "--as", "emma"}},
+        {R"({"action":"policy check","args":["--epoch","1","p.star"]})", {"policy", "check", "--epoch", "1", real_proj + "/p.star", "--as", "emma"}},
+        {R"({"action":"policy set","args":["-epoch","1","p.star","-reason","/etc is not a path"]})",
+         {"policy", "set", "-epoch", "1", real_proj + "/p.star", "-reason", "/etc is not a path", "--as", "emma"}},
+        {R"({"action":"restore","args":["--epoch","1","new.dump"]})", {"restore", "--epoch", "1", real_proj + "/new.dump", "--as", "emma"}},
+        {R"({"action":"bundle add","args":["--file=briefs/c1.md"]})", {"bundle", "add", "--file=" + real_proj + "/briefs/c1.md", "--as", "emma"}},
+    };
+    for (const auto& gc : good) {
+        FakeRunner f;
+        Result r;
+        std::string err;
+        CHECK(call_sprint(emma, gc.body, l, f.fn(), r, err));
+        CHECK(f.calls.size() == 1);
+        if (!f.calls.empty()) {
+            const auto& argv = f.calls[0].argv;
+            CHECK(argv.size() >= gc.want_tail.size());
+            if (argv.size() >= gc.want_tail.size()) {
+                std::vector<std::string> tail(argv.end() - static_cast<std::ptrdiff_t>(gc.want_tail.size()), argv.end());
+                CHECK(tail == gc.want_tail);
+            }
+        }
+    }
+
+    // Refused cases: single-dash, multi-dash, --file, -brief-file, -repo, pre-positional flags
+    const std::vector<std::string> bad = {
+        R"({"action":"backup","args":["-out=/etc/passwd"]})",
+        R"({"action":"backup","args":["---out=/etc/passwd"]})",
+        R"({"action":"backup","args":["-out","/etc/passwd"]})",
+        R"({"action":"backup","args":["-out=/tmp/x"]})",
+        R"({"action":"bundle add","args":["--file=/etc/shadow"]})",
+        R"({"action":"bundle add","args":["--file","/etc/hosts"]})",
+        R"({"action":"bundle add","args":["-file=../outside/x"]})",
+        R"({"action":"add","args":["--stream","s","-brief-file=/etc/passwd"]})",
+        R"({"action":"add","args":["--stream","s","---brief-file=/etc/passwd"]})",
+        R"({"action":"add","args":["--stream","s","-brief-file","/etc/passwd"]})",
+        R"({"action":"add","args":["--stream","s","-brief-file","../outside/x"]})",
+        R"({"action":"policy set","args":["--epoch","1","../outside/x","--reason","x"]})",
+        R"({"action":"policy set","args":["--unknown-flag","val","../outside/x","--reason","x"]})",
+        R"({"action":"policy check","args":["--epoch","1","../outside/x"]})",
+        R"({"action":"policy check","args":["-epoch","1","link/x"]})",
+        R"({"action":"policy check","args":["--unknown-flag","1","../outside/x"]})",
+        R"({"action":"restore","args":["--epoch","1","../outside/x"]})",
+        R"({"action":"restore","args":["--unknown-flag","1","link/x"]})",
+        R"({"action":"stream add","args":["s","-repo=/etc"]})",
+        R"({"action":"stream add","args":["s","-repo","/etc"]})",
+        R"({"action":"stream add","args":["s","---repo=/etc"]})",
+        R"({"action":"stream add","args":["s","--repo","file:///etc"]})",
+    };
+    for (const auto& body : bad) {
+        FakeRunner f;
+        Result r;
+        std::string err;
+        CHECK(!call_sprint(emma, body, l, f.fn(), r, err));
+        CHECK(f.calls.empty());
+    }
+
+    fs::remove_all(base);
+}
+
+void test_verb_maps_to_argv_as_caller() {
+    Launcher l = test_launcher();
+    struct Case {
+        std::string body;
+        std::vector<std::string> tail;
+        bool is_cold;
+    };
+    const std::vector<Case> cases = {
+        {R"({"action":"take","args":["c1@2"]})", {"take", "c1@2", "--as", "stella"}, false},
+        {R"({"action":"finish","args":["c1@2","--head","abc","--epoch","3"]})",
+         {"finish", "c1@2", "--head", "abc", "--epoch", "3", "--as", "stella"}, false},
+        {R"({"action":"stream add","args":["s","--repo","o/r"]})",
+         {"stream", "add", "s", "--repo", "o/r", "--as", "stella"}, false},
+        {R"({"action":"policy activate","args":["4"]})", {"policy", "activate", "4", "--as", "stella"}, false},
+        {R"({"action":"next"})", {"next", "--as", "stella"}, false},
+        {R"({"action":"help","args":["take"]})", {"help", "take"}, true},
+        {R"({"action":"version"})", {"version"}, true},
+    };
+    for (const auto& c : cases) {
+        FakeRunner f;
+        f.answers = {{"ok\n", 0, 3}};
+        Result r;
+        std::string err;
+        CHECK(call_sprint(Caller{"stella", "", false}, c.body, l, f.fn(), r, err));
+        CHECK(r.code == 0 && r.output == "ok\n");
+        CHECK(f.calls.size() == 1);
+        auto want = l.prefix;
+        want.push_back(l.sprint);
+        want.insert(want.end(), c.tail.begin(), c.tail.end());
+        CHECK(f.calls[0].argv == want);
+        CHECK(f.calls[0].dir == l.dir);
+        const bool has_as = has_item(f.calls[0].env, "NOVA_SPRINT_AS=stella");
+        CHECK(has_as == !c.is_cold);
+    }
+}
+
+void test_stdin_goes_to_wake() {
+    Launcher l = test_launcher();
+    FakeRunner f;
+    Result r;
+    std::string err;
+    CHECK(call_sprint(Caller{"emma", "", false}, R"({"action":"wake","stdin":"DEAL c1@1\n"})", l, f.fn(), r, err));
+    CHECK(f.calls.size() == 1);
+    CHECK(f.calls[0].stdin_data == "DEAL c1@1\n");
+
+    FakeRunner f2;
+    CHECK(!call_sprint(Caller{"emma", "", false}, R"({"action":"take","args":["c"],"stdin":"x"})", l, f2.fn(), r, err));
+    CHECK(f2.calls.empty());
+}
+
+void test_work_board_verbs_pass_and_never_hook() {
+    const fs::path proj = fs::temp_directory_path() / ("nexus-sprint-wb-" + std::to_string(::getpid()));
+    fs::create_directories(proj);
+    Caller stella{"stella", proj.string(), false};
+    Launcher l = test_launcher();
+
+    struct WbCase {
+        std::string verb;
+        std::vector<std::string> args;
+    };
+    const std::vector<WbCase> cases = {
+        {"work add", {"/tmp/x is flaky: find out why", "--note", "/var/log says so", "--for", "kim"}},
+        {"work next", {}},
+        {"work done", {"w1", "--result", "/etc/hosts was the cause; fixed"}},
+        {"work block", {"w1", "--on", "a key from glenn"}},
+        {"work unblock", {"w1"}},
+        {"work list", {"--blocked", "--all"}},
+        {"work drop", {"w1", "--reason", "done elsewhere"}},
+        {"work renew", {"w1"}},
+    };
+    for (const auto& c : cases) {
+        std::ostringstream body;
+        body << "{\"action\":" << json_quote(c.verb) << ",\"args\":[";
+        for (std::size_t i = 0; i < c.args.size(); ++i) {
+            if (i > 0) body << ",";
+            body << json_quote(c.args[i]);
+        }
+        body << "]}";
+
+        FakeRunner f;
+        Result r;
+        std::string err;
+        CHECK(call_sprint(stella, body.str(), l, f.fn(), r, err));
+        CHECK(f.calls.size() == 1);
+        std::vector<std::string> want_tail = {"work", c.verb.substr(5)};
+        want_tail.insert(want_tail.end(), c.args.begin(), c.args.end());
+        want_tail.push_back("--as");
+        want_tail.push_back("stella");
+        const auto& argv = f.calls[0].argv;
+        CHECK(argv.size() >= want_tail.size());
+        if (argv.size() >= want_tail.size()) {
+            std::vector<std::string> got_tail(argv.end() - static_cast<std::ptrdiff_t>(want_tail.size()), argv.end());
+            CHECK(got_tail == want_tail);
+        }
+        CHECK(has_item(f.calls[0].env, "NOVA_SPRINT_AS=stella"));
+        CHECK(has_item(f.calls[0].env, "NOVA_SPRINT_BUS_OWNER=nexus-server"));
+
+        // Even a "hook in first" refusal hooks no one in for work board
+        FakeRunner f2;
+        f2.answers = {{"SPRINT REFUSED x: hook in first: nova-sprint hook --as stella --role worker\n", 1, 0}};
+        CHECK(call_sprint(stella, body.str(), l, f2.fn(), r, err));
+        CHECK(f2.calls.size() == 1);
+        CHECK(!contains(r.output, "nexus did not hook you in"));
+    }
+    fs::remove_all(proj);
+}
+
+void test_exit_and_text_pass_through() {
+    Launcher l = test_launcher();
+    for (int code : {1, 2}) {
+        FakeRunner f;
+        f.answers = {{"SPRINT REFUSED take: not dealt to this row\nnext: nova-sprint next --as stella\n", code, 0}};
+        Result r;
+        std::string err;
+        CHECK(call_sprint(Caller{"stella", "", false}, R"({"action":"take","args":["c1@1"]})", l, f.fn(), r, err));
+        CHECK(r.code == code);
+        CHECK(r.output.rfind("SPRINT REFUSED take: not dealt", 0) == 0);
+        CHECK(f.calls.size() == 1);
+    }
+    auto fail_runner = [](const RunSpec&, Result&, std::string& err) -> bool {
+        err = "nova-sprint could not be run: no such file";
+        return false;
+    };
+    Result r;
+    std::string err;
+    CHECK(!call_sprint(Caller{"stella", "", false}, R"({"action":"next"})", l, fail_runner, r, err));
+    CHECK(contains(err, "could not be run"));
+}
+
+void test_bus_owner_beside_acting_name() {
+    Launcher l = test_launcher();
+    struct Case {
+        std::string body;
+        bool owner;
+    };
+    for (const auto& c : std::vector<Case>{
+             {R"({"action":"take","args":["c1@1"]})", true},
+             {R"({"action":"next"})", true},
+             {R"({"action":"help"})", false},
+             {R"({"action":"version"})", false},
+         }) {
+        FakeRunner f;
+        Result r;
+        std::string err;
+        CHECK(call_sprint(Caller{"stella", "", false}, c.body, l, f.fn(), r, err));
+        CHECK(has_item(f.calls[0].env, "NOVA_SPRINT_BUS_OWNER=nexus-server") == c.owner);
+    }
+}
+
+void test_output_held_to_spill_file() {
+    CHECK(kMaxOutput == (64u << 20));
+    for (std::size_t n : std::vector<std::size_t>{0u, 10u, 1u << 20, kMaxOutput}) {
+        const std::string in(n, 'q');
+        CHECK(cap_output(in) == in);
+    }
+    // 65 MiB -> truncated to exact 64 MiB with Go-matching notice
+    {
+        const std::string in(65u << 20, 'a');
+        const std::string got = cap_output(in);
+        const std::string notice =
+            "\n\n[Result truncated: the full result is 68157440 bytes; only its start is kept, 64 MiB with this note. "
+            "Name one record: action show with args [<name>]; for the queue, action queue with args [\"--state\", <state>] "
+            "or [\"--json\"] (nova-sprint help show, help queue).]";
+        CHECK(got.size() == kMaxOutput);
+        CHECK(got.compare(got.size() - notice.size(), notice.size(), notice) == 0);
+        CHECK(got.substr(0, 16) == std::string(16, 'a'));
+    }
+    // UTF-8 boundary preservation for 2-, 3-, and 4-byte codepoints
+    for (const std::string& ch : std::vector<std::string>{"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"}) {
+        for (int shift = 0; shift < 4; ++shift) {
+            std::string in(static_cast<std::size_t>(shift), 'x');
+            const std::size_t reps = (kMaxOutput / ch.size()) + 4u;
+            in.reserve(in.size() + reps * ch.size());
+            for (std::size_t i = 0; i < reps; ++i) in += ch;
+            const std::string out = cap_output(in);
+            CHECK(out.size() <= kMaxOutput);
+            const std::size_t note_pos = out.rfind("\n\n[Result truncated:");
+            CHECK(note_pos != std::string::npos);
+            if (note_pos != std::string::npos) {
+                std::size_t start = (note_pos > 64u) ? (note_pos - 64u) : 0u;
+                while (start < note_pos && (static_cast<unsigned char>(out[start]) & 0xC0u) == 0x80u) ++start;
+                CHECK(is_valid_utf8(out.substr(start, note_pos - start)));
+            }
+            CHECK(contains(out, "full result is " + std::to_string(in.size()) + " bytes"));
+        }
+    }
+    // Explicit total_bytes > out.size() reports the true original/total size rather than capped buffer size
+    {
+        const std::string capped(kMaxOutput + 1024u, 'z');
+        const std::size_t true_total = 100u << 20;
+        const std::string out = cap_output(capped, true_total);
+        CHECK(out.size() == kMaxOutput);
+        CHECK(contains(out, "full result is " + std::to_string(true_total) + " bytes"));
+    }
+}
+
+void test_read_services_permissions() {
+    const fs::path base = fs::temp_directory_path() / ("nexus-sprint-perm-" + std::to_string(::getpid()));
+    fs::remove_all(base);
+    fs::create_directories(base);
+    const fs::path file = base / "services.json";
+    {
+        std::ofstream(file) << R"({"services":[]})";
+    }
+    ::chmod(file.c_str(), 0600);
+    std::string data, err;
+    CHECK(read_services(file.string(), data, err));
+    CHECK(data == R"({"services":[]})");
+
+    for (mode_t mode : {mode_t{0620}, mode_t{0602}, mode_t{0666}}) {
+        ::chmod(file.c_str(), mode);
+        err.clear();
+        CHECK(!read_services(file.string(), data, err));
+        CHECK(contains(err, "only it can write"));
+    }
+    ::chmod(file.c_str(), 0600);
+    const fs::path link = base / "link.json";
+    fs::create_symlink(file, link);
+    CHECK(!read_services(link.string(), data, err));
+    fs::remove_all(base);
+}
+
+void test_deadlines_and_exec_hardening() {
+    // 1. Shared deadline across multi-step call_sprint and rehook_sprint
+    {
+        Launcher l = test_launcher();
+        FakeRunner f;
+        f.answers = {
+            {"SPRINT REFUSED hold: hook in first: nova-sprint hook --as stella --role worker\n", 1, 0},
+            {"nova-sprint hold\nwho: coordinator\n", 0, 0},
+        };
+        Result r;
+        std::string err;
+        CHECK(call_sprint(Caller{"stella", "", false}, R"({"action":"hold","args":["x"]})", l, f.fn(), r, err));
+        CHECK(f.calls.size() == 2);
+        CHECK(f.calls[0].deadline.has_value() && f.calls[1].deadline.has_value());
+        CHECK(*f.calls[0].deadline == *f.calls[1].deadline);
+    }
+    {
+        Launcher l = test_launcher();
+        FakeRunner f;
+        f.answers = {shown_row_out("stella", "worker", "bus-old"), {"HOOKED stella\n", 0, 0}};
+        Result r;
+        std::string err;
+        CHECK(rehook_sprint("stella", l, f.fn(), r, err));
+        CHECK(f.calls.size() == 2);
+        CHECK(f.calls[0].deadline.has_value() && f.calls[1].deadline.has_value());
+        CHECK(*f.calls[0].deadline == *f.calls[1].deadline);
+        CHECK(f.calls[0].deadline_sec == kRehookDeadlineSec);
+        CHECK(kRehookDeadlineSec <= 100);
+    }
+
+    // 2. Bounded waitpid when child closes stdout/stderr and stays alive
+    {
+        RunSpec spec;
+        spec.argv = {"/bin/sh", "-c", "exec >/dev/null 2>&1; exec sleep 5"};
+        spec.env = {"PATH=/usr/bin:/bin"};
+        spec.deadline_sec = 1;
+        spec.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+        Result r;
+        std::string err;
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!exec_run(spec, r, err));
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        CHECK(contains(err, "did not finish"));
+        CHECK(elapsed_ms < 3000);
+    }
+
+    // 3. Post-reap WaitDelay: child exits 0 while grandchild holds stdout open
+    {
+        RunSpec spec;
+        spec.argv = {"/bin/sh", "-c", "(sleep 5) & echo done; exit 0"};
+        spec.env = {"PATH=/usr/bin:/bin"};
+        spec.deadline_sec = 30;
+        spec.wait_delay_ms = 200;
+        Result r;
+        std::string err;
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(exec_run(spec, r, err));
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        CHECK(r.code == 0);
+        CHECK(r.output == "done\n");
+        CHECK(elapsed_ms < 3000);
+    }
+
+    // 4. Signalled child exit code is 255 (matching Go)
+    {
+        RunSpec spec;
+        spec.argv = {"/bin/sh", "-c", "kill -9 $$"};
+        spec.env = {"PATH=/usr/bin:/bin"};
+        Result r;
+        std::string err;
+        CHECK(exec_run(spec, r, err));
+        CHECK(r.code == 255);
+    }
+
+    // 5. SIGPIPE reset to SIG_DFL in child even when parent ignores SIGPIPE
+    {
+        auto prev = ::signal(SIGPIPE, SIG_IGN);
+        RunSpec spec;
+        spec.argv = {"/bin/sh", "-c", "kill -PIPE $$"};
+        spec.env = {"PATH=/usr/bin:/bin"};
+        Result r;
+        std::string err;
+        CHECK(exec_run(spec, r, err));
+        ::signal(SIGPIPE, prev);
+        CHECK(r.code == 255);
+    }
+
+    // 6. Deduplicate duplicate env var names last-wins
+    {
+        const std::vector<std::string> raw = {"A=1", "B=2", "A=3", "C=4", "B=5"};
+        const std::vector<std::string> want = {"A=3", "C=4", "B=5"};
+        CHECK(dedup_env(raw) == want);
+
+        RunSpec spec;
+        spec.argv = {"/bin/sh", "-c", "printf '%s:%s' \"$FOO\" \"$BAR\""};
+        spec.env = {"PATH=/usr/bin:/bin", "FOO=old", "BAR=1", "FOO=new"};
+        Result r;
+        std::string err;
+        CHECK(exec_run(spec, r, err));
+        CHECK(r.code == 0 && r.output == "new:1");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -568,6 +1156,16 @@ int main() {
     test_rehook();
     test_read_services_and_exec();
     test_cap_output_utf8();
+    test_up_without_db_credentials();
+    test_confine_hardening();
+    test_verb_maps_to_argv_as_caller();
+    test_stdin_goes_to_wake();
+    test_work_board_verbs_pass_and_never_hook();
+    test_exit_and_text_pass_through();
+    test_bus_owner_beside_acting_name();
+    test_output_held_to_spill_file();
+    test_read_services_permissions();
+    test_deadlines_and_exec_hardening();
 
     std::cout << "nexus_sprint_test: " << g_checks << " checks, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;

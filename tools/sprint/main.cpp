@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
         std::cerr << err << "\n";
         return 2;
     }
-    const std::string out = nexus::sprint_tool::cap_output(r.output);
+    const std::string out = nexus::sprint_tool::cap_output(r.output, r.total_output_bytes);
     if (r.code != 0) {
         std::fwrite(out.data(), 1, out.size(), stderr);
         std::cerr << "\nnova-sprint exited " << r.code << "\n";

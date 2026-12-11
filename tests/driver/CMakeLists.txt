@@ -551,6 +551,12 @@ if(TARGET nexus_sprint_walk)
     add_test(NAME driver_sprint_walk COMMAND nexus_sprint_walk)
     set_tests_properties(driver_sprint_walk PROPERTIES LABELS unit TIMEOUT 120)
 endif()
+if(TARGET nexus_sprint_functional_test)
+    add_test(NAME driver_sprint_functional COMMAND nexus_sprint_functional_test)
+    set_tests_properties(driver_sprint_functional PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/sprint
+        LABELS functional TIMEOUT 240)
+endif()
 
 if(TARGET nexus_tools_tool)
     add_test(NAME driver_config_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/config_package.py ${CMAKE_BINARY_DIR}/nexus-config)

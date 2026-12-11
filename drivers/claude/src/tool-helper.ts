@@ -11,7 +11,7 @@ export const kHelperOutputMax = kDefaultLimits.file;
 export interface SessionToolContext {helper: string; store: string; args?: string[]}
 
 /** How long the driver waits for a call of `tool` with `action` (s): tools.json's timeoutSeconds, the helper's own
- * limit and a margin (nexus-sprint ends any nova-sprint verb itself at 10 minutes, tools/sprint kDeadline). */
+ * limit and a margin (nexus-sprint ends any nova-sprint verb itself at 10 minutes, tools/sprint/sprint.hpp kDeadlineSec). */
 export function helperWait(tool: string, action: string): number {
     return servedTimeout(tool, action);
 }

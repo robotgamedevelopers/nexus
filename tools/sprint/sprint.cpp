@@ -12,11 +12,13 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sstream>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace nexus::sprint_tool {
 
@@ -27,9 +29,37 @@ const char* const kStarted = "SECRETS EXEC STARTING ";
 
 namespace {
 
+bool default_hostname(std::string& out) {
+    char buf[256];
+    if (::gethostname(buf, sizeof(buf)) != 0) return false;
+    buf[sizeof(buf) - 1] = '\0';
+    if (buf[0] == '\0') return false;
+    out = buf;
+    return true;
+}
+
+bool default_user_home(std::string& out) {
+    if (const char* h = std::getenv("HOME"); h != nullptr && h[0] != '\0') {
+        out = h;
+        return true;
+    }
+    if (const struct passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] != '\0') {
+        out = pw->pw_dir;
+        return true;
+    }
+    return false;
+}
+
+HostnameFn g_hostname_fn = default_hostname;
+UserHomeFn g_user_home_fn = default_user_home;
+
 bool starts_with(const std::string& s, const char* prefix) {
     const std::size_t n = std::char_traits<char>::length(prefix);
     return s.size() >= n && s.compare(0, n, prefix) == 0;
+}
+
+bool starts_with(const std::string& s, const std::string& prefix) {
+    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
 }
 
 bool iequals(const std::string& a, const std::string& b) {
@@ -64,6 +94,46 @@ bool is_cold_verb(const std::string& v) {
     return v == "help" || v == "version";
 }
 
+bool is_db_credential(const std::string& name) {
+    return name == "NOVA_PG_ADMIN_PASSWORD" || name == "NOVA_SPRINT_PG_PASSWORD";
+}
+
+std::string env_key(const std::string& kv) {
+    const std::size_t eq = kv.find('=');
+    return (eq == std::string::npos) ? kv : kv.substr(0, eq);
+}
+
+bool env_value(const std::vector<std::string>& env, const std::string& name, std::string& val_out) {
+    const std::string pfx = name + "=";
+    for (std::size_t i = env.size(); i > 0; --i) {
+        if (starts_with(env[i - 1], pfx)) {
+            val_out = env[i - 1].substr(pfx.size());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_var(const std::vector<std::string>& env, const std::string& name) {
+    std::string ignored;
+    return env_value(env, name, ignored);
+}
+
+bool flag_value(const std::vector<std::string>& args, const std::string& flag, std::string& val_out) {
+    const std::string pfx = flag + "=";
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == flag && i + 1 < args.size()) {
+            val_out = args[i + 1];
+            return true;
+        }
+        if (starts_with(args[i], pfx)) {
+            val_out = args[i].substr(pfx.size());
+            return true;
+        }
+    }
+    return false;
+}
+
 bool is_acting_name_flag(const std::string& a) {
     std::size_t i = 0;
     while (i < a.size() && a[i] == '-') ++i;
@@ -82,16 +152,41 @@ bool is_internal_flag(const std::string& a) {
     return a.compare(i, 8, "internal") == 0;
 }
 
-bool is_path_flag(const std::string& name) {
-    return name == "--brief-file" || name == "--out";
+std::string trim_leading_dashes(const std::string& name) {
+    std::size_t i = 0;
+    while (i < name.size() && name[i] == '-') ++i;
+    return name.substr(i);
 }
 
-bool is_text_flag(const std::string& name) {
-    return name == "--reason" || name == "--gate" || name == "--note" || name == "--result" || name == "--on";
+std::string normalize_flag(const std::string& name) {
+    const std::string trimmed = trim_leading_dashes(name);
+    if (trimmed.empty()) return name;
+    return "--" + trimmed;
+}
+
+bool is_path_flag(const std::string& canon) {
+    return canon == "--brief-file" || canon == "--out" || canon == "--file";
+}
+
+bool is_text_flag(const std::string& canon) {
+    return canon == "--reason" || canon == "--gate" || canon == "--note" || canon == "--result" ||
+           canon == "--on" || canon == "--epoch" || canon == "--stream" || canon == "--state" ||
+           canon == "--head" || canon == "--role" || canon == "--width" || canon == "--tiers" ||
+           canon == "--base" || canon == "--mode" || canon == "--forge" || canon == "--land" ||
+           canon == "--sentinel" || canon == "--needs" || canon == "--usage" || canon == "--cost";
 }
 
 bool is_path_verb(const std::string& verb) {
     return verb == "policy set" || verb == "policy check" || verb == "restore";
+}
+
+bool is_policy_version(const std::string& s) {
+    if (s == "default") return true;
+    if (s.empty()) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
 }
 
 bool is_local_repo(const std::string& v) {
@@ -184,13 +279,16 @@ Runner wrap_in_nexus(const Runner& run) {
     };
 }
 
-std::vector<std::string> who_runs(const Launcher& l, const std::string& verb, const Runner& run) {
+std::vector<std::string> who_runs(const Launcher& l, const std::string& verb, const Runner& run,
+                                  SteadyTimePoint deadline) {
     RunSpec spec;
     spec.argv.push_back(l.sprint);
     spec.argv.push_back("help");
     for (const auto& w : split_fields(verb)) spec.argv.push_back(w);
     spec.env = l.env;
     spec.dir = l.dir;
+    spec.deadline_sec = kDeadlineSec;
+    spec.deadline = deadline;
     Result help;
     std::string err;
     if (!run(spec, help, err) || help.code != 0) return {};
@@ -214,11 +312,13 @@ std::vector<std::string> who_runs(const Launcher& l, const std::string& verb, co
 }
 
 bool identity_from_show(const Launcher& l, const std::string& ai, const std::vector<std::string>& env,
-                        const Runner& run, const Result& refused, Result& out) {
+                        const Runner& run, const Result& refused, SteadyTimePoint deadline, Result& out) {
     RunSpec spec;
     spec.argv = l.argv(ai, "show", {});
     spec.env = env;
     spec.dir = l.dir;
+    spec.deadline_sec = kDeadlineSec;
+    spec.deadline = deadline;
     Result shown;
     std::string err;
     if (!run(spec, shown, err) || shown.code != 0) {
@@ -301,6 +401,16 @@ void set_nonblock(int fd) {
 
 }  // namespace
 
+void set_host_seams_for_test(HostnameFn host_fn, UserHomeFn home_fn) {
+    g_hostname_fn = host_fn ? std::move(host_fn) : HostnameFn(default_hostname);
+    g_user_home_fn = home_fn ? std::move(home_fn) : UserHomeFn(default_user_home);
+}
+
+void reset_host_seams_for_test() {
+    g_hostname_fn = default_hostname;
+    g_user_home_fn = default_user_home;
+}
+
 bool is_valid_verb(const std::string& v) {
     if (v.empty()) return false;
     int words = 0;
@@ -343,15 +453,17 @@ bool is_work_board(const std::string& verb) {
     return starts_with(verb, "work ");
 }
 
-std::string cap_output(const std::string& out) {
-    if (out.size() <= kMaxOutput) return out;
+std::string cap_output(const std::string& out, std::size_t total_bytes) {
+    const std::size_t full_size = std::max(out.size(), total_bytes);
+    if (full_size <= kMaxOutput) return out;
     std::ostringstream note;
-    note << "\n\n[Result truncated: the full result is " << out.size()
+    note << "\n\n[Result truncated: the full result is " << full_size
          << " bytes; only its start is kept, " << (kMaxOutput >> 20) << " MiB with this note. "
          << kNarrowing << "]";
     const std::string notice = note.str();
     std::size_t cut = (kMaxOutput > notice.size()) ? (kMaxOutput - notice.size()) : 0u;
-    while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) {
+    if (cut > out.size()) cut = out.size();
+    while (cut > 0 && cut < out.size() && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) {
         --cut;
     }
     return out.substr(0, cut) + notice;
@@ -393,11 +505,27 @@ std::string first_line(const std::string& out) {
     return "no output";
 }
 
+std::vector<std::string> dedup_env(const std::vector<std::string>& env) {
+    std::unordered_map<std::string, std::size_t> last_index;
+    last_index.reserve(env.size());
+    for (std::size_t i = 0; i < env.size(); ++i) {
+        last_index[env_key(env[i])] = i;
+    }
+    std::vector<std::string> out;
+    out.reserve(last_index.size());
+    for (std::size_t i = 0; i < env.size(); ++i) {
+        if (last_index[env_key(env[i])] == i) {
+            out.push_back(env[i]);
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> acting_env(const Launcher& l, const std::string& ai) {
     std::vector<std::string> env = l.env;
     env.push_back("NOVA_SPRINT_AS=" + ai);
     env.push_back("NOVA_SPRINT_BUS_OWNER=nexus-server");
-    return env;
+    return dedup_env(env);
 }
 
 std::vector<std::string> Launcher::argv(const std::string& ai, const std::string& verb,
@@ -411,6 +539,130 @@ std::vector<std::string> Launcher::argv(const std::string& ai, const std::string
         out.push_back(ai);
     }
     return out;
+}
+
+bool Launcher::without_db_credentials(const std::vector<std::string>& argv_in,
+                                      const std::vector<std::string>& env_in,
+                                      std::vector<std::string>& argv_out,
+                                      std::vector<std::string>& env_out,
+                                      std::string& err) const {
+    std::vector<std::string> out;
+    out.reserve(env_in.size() + 4);
+    for (const auto& kv : dedup_env(env_in)) {
+        if (!is_db_credential(env_key(kv))) {
+            out.push_back(kv);
+        }
+    }
+
+    std::vector<std::string> pfx = prefix;
+    std::size_t end = pfx.size();
+    for (std::size_t i = 0; i < pfx.size(); ++i) {
+        if (pfx[i] == "--") {
+            end = i;
+            break;
+        }
+    }
+    const std::vector<std::string> flags(pfx.begin(), pfx.begin() + static_cast<std::ptrdiff_t>(end));
+
+    std::string home;
+    if (!env_value(out, "HOME", home)) {
+        if (!g_user_home_fn(home) || home.empty()) {
+            err = "up: the sprint service names no HOME and this login has none, so the seat's nova-secrets configuration has no default";
+            return false;
+        }
+    }
+    const std::string config = clean_path((std::filesystem::path(home) / ".config" / "nova-secrets").string());
+
+    std::string seat;
+    if (!env_value(out, "NOVA_SECRETS_SEAT", seat)) {
+        if (!flag_value(flags, "--as", seat)) {
+            std::string h;
+            if (!g_hostname_fn(h) || h.empty()) {
+                err = "up: the sprint service names no nova-secrets seat and the host has no name to default it from";
+                return false;
+            }
+            const std::size_t dot = h.find('.');
+            seat = (dot == std::string::npos) ? h : h.substr(0, dot);
+        }
+    }
+
+    struct SecretSetting {
+        const char* env;
+        const char* flag;
+        std::string def;
+    };
+    const SecretSetting settings[] = {
+        {"NOVA_SECRETS_STORE", "--store", clean_path((std::filesystem::path(config) / "store").string())},
+        {"NOVA_SECRETS_KEY", "--key", clean_path((std::filesystem::path(config) / (seat + ".key")).string())},
+        {"NOVA_SECRETS_PINS", "--pins", clean_path((std::filesystem::path(config) / "pins").string())},
+    };
+    for (const auto& s : settings) {
+        if (!has_var(out, s.env)) {
+            std::string val;
+            if (!flag_value(flags, s.flag, val)) {
+                val = s.def;
+            }
+            out.push_back(std::string(s.env) + "=" + val);
+        }
+    }
+    if (!has_var(out, "NOVA_SECRETS_SEAT")) {
+        out.push_back("NOVA_SECRETS_SEAT=" + seat);
+    }
+
+    std::optional<std::size_t> only;
+    for (std::size_t i = 0; i < flags.size(); ++i) {
+        if (flags[i] == "--only" || starts_with(flags[i], "--only=")) {
+            if (only.has_value()) {
+                err = "up: the sprint service's nova-secrets prefix has more than one --only";
+                return false;
+            }
+            only = i;
+        }
+    }
+
+    const std::size_t tail_start = std::min(prefix.size(), argv_in.size());
+    if (only.has_value()) {
+        std::size_t at = *only;
+        std::string names;
+        if (starts_with(flags[*only], "--only=")) {
+            names = flags[*only].substr(7);
+        } else if (*only + 1 < end) {
+            at = *only + 1;
+            names = flags[*only + 1];
+        }
+        std::vector<std::string> kept;
+        std::size_t pos = 0;
+        while (pos <= names.size()) {
+            const std::size_t comma = names.find(',', pos);
+            const std::string item = (comma == std::string::npos) ? names.substr(pos)
+                                                                  : names.substr(pos, comma - pos);
+            if (!item.empty() && !is_db_credential(item)) {
+                kept.push_back(item);
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+        if (kept.empty()) {
+            argv_out.assign(argv_in.begin() + static_cast<std::ptrdiff_t>(tail_start), argv_in.end());
+            env_out = std::move(out);
+            return true;
+        }
+        std::string joined;
+        for (std::size_t i = 0; i < kept.size(); ++i) {
+            if (i > 0) joined.push_back(',');
+            joined += kept[i];
+        }
+        if (at == *only) {
+            pfx[at] = "--only=" + joined;
+        } else {
+            pfx[at] = joined;
+        }
+    }
+
+    argv_out = std::move(pfx);
+    argv_out.insert(argv_out.end(), argv_in.begin() + static_cast<std::ptrdiff_t>(tail_start), argv_in.end());
+    env_out = std::move(out);
+    return true;
 }
 
 bool Request::check(std::string& err) const {
@@ -474,25 +726,29 @@ bool confine(const Caller& c, const std::string& verb, const std::vector<std::st
         return true;
     }
     out = args;
-    int plain = 0;
+    const bool is_pv = is_path_verb(verb);
     bool in_path = false;
+    bool expect_repo = false;
     for (std::size_t i = 0; i < out.size(); ++i) {
         const std::string a = out[i];
         const std::size_t eq_pos = a.find('=');
         const bool eq = (eq_pos != std::string::npos);
         const std::string name = eq ? a.substr(0, eq_pos) : a;
         const std::string value = eq ? a.substr(eq_pos + 1) : std::string{};
-        const bool is_flag = starts_with(a, "-");
+        const bool is_flag = starts_with(a, "-") && !trim_leading_dashes(name).empty();
+        const std::string canon = is_flag ? normalize_flag(name) : std::string{};
 
-        if (is_flag && is_text_flag(name)) {
-            if (!eq) ++i;
+        if (is_flag && is_text_flag(canon)) {
+            if (!eq && i + 1 < out.size()) ++i;
             in_path = false;
+            expect_repo = false;
             continue;
         }
-        if (is_flag && (is_path_flag(name) || name == "--repo")) {
-            in_path = is_path_flag(name);
+        if (is_flag && (is_path_flag(canon) || canon == "--repo")) {
+            in_path = is_path_flag(canon);
+            expect_repo = (canon == "--repo") && !eq;
             if (!eq) continue;
-            if (name == "--repo" && !is_local_repo(value)) continue;
+            if (canon == "--repo" && !is_local_repo(value)) continue;
             std::string p;
             if (!own_path(c, value, p, err)) return false;
             out[i] = name + "=" + p;
@@ -500,19 +756,20 @@ bool confine(const Caller& c, const std::string& verb, const std::vector<std::st
         }
         if (is_flag) {
             in_path = false;
+            expect_repo = false;
             continue;
         }
         bool is_path = false;
-        if (i > 0 && out[i - 1] == "--repo") {
+        if (expect_repo) {
+            expect_repo = false;
             is_path = is_local_repo(a);
         } else if (in_path) {
             is_path = true;
-        } else if (plain == 0 && is_path_verb(verb)) {
-            is_path = (verb != "policy check") || (a.find_first_of("/~") != std::string::npos) || starts_with(a, ".");
+        } else if (is_pv) {
+            is_path = (verb != "policy check") || !is_policy_version(a);
         } else {
             is_path = starts_with(a, "/") || starts_with(a, "~") || starts_with(a, "file:");
         }
-        ++plain;
         if (is_path) {
             std::string p;
             if (!own_path(c, a, p, err)) return false;
@@ -558,6 +815,7 @@ bool sprint_launcher(const std::string& data, Launcher& out, std::string& err) {
                         if (kv.first == "NOVA_SPRINT_AS") continue;
                         if (kv.second.is_string()) l.env.push_back(kv.first + "=" + kv.second.s);
                     }
+                    l.env = dedup_env(l.env);
                     std::sort(l.env.begin(), l.env.end());
                 }
                 if (const JsonValue* cwd = json_find_ci(sv, "cwd"); cwd && cwd->is_string()) l.dir = cwd->s;
@@ -633,17 +891,33 @@ bool call_sprint(const Caller& c, const std::string& request_json, const Launche
     std::vector<std::string> args;
     if (!confine(c, r.verb, r.args, args, err)) return false;
 
+    const SteadyTimePoint shared_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kDeadlineSec);
     const Runner run = wrap_in_nexus(raw_run);
     RunSpec spec;
     spec.argv = l.argv(c.name, r.verb, args);
-    spec.env = is_cold_verb(r.verb) ? l.env : acting_env(l, c.name);
+    spec.env = is_cold_verb(r.verb) ? dedup_env(l.env) : acting_env(l, c.name);
     spec.dir = l.dir;
+    spec.deadline_sec = kDeadlineSec;
+    spec.deadline = shared_deadline;
     if (r.stdin_data.has_value()) spec.stdin_data = *r.stdin_data;
+
+    if (r.verb == "up") {
+        std::vector<std::string> up_argv, up_env;
+        if (!l.without_db_credentials(spec.argv, spec.env, up_argv, up_env, err)) {
+            return false;
+        }
+        spec.argv = std::move(up_argv);
+        spec.env = std::move(up_env);
+    }
 
     Result first;
     if (!run(spec, first, err)) return false;
     if (first.code == 0 && !r.full) {
-        first.output = shaped(r.verb, args, first.output);
+        const std::string orig = first.output;
+        first.output = shaped(r.verb, args, orig);
+        if (first.output != orig) {
+            first.total_output_bytes = first.output.size();
+        }
     }
     if (first.code != 1 || r.verb == "hook" || r.verb == "unhook") {
         out = std::move(first);
@@ -655,21 +929,23 @@ bool call_sprint(const Caller& c, const std::string& request_json, const Launche
         return true;
     }
     if (r.verb == "identity" && args.empty()) {
-        return identity_from_show(l, c.name, spec.env, run, first, out);
+        return identity_from_show(l, c.name, spec.env, run, first, shared_deadline, out);
     }
     if (role == "worker") {
-        const auto who = who_runs(l, r.verb, run);
+        const auto who = who_runs(l, r.verb, run, shared_deadline);
         if (who.size() == 1 && who[0] == "coordinator") {
             out.output = "SPRINT REFUSED " + r.verb + ": " + r.verb +
                          " is the coordinator's verb (nova-sprint help " + r.verb +
                          ": who: coordinator) and your sprint row is a worker's, so hooking in as a worker would not "
                          "let you run it. Ask the coordinator, or read the record with nexus_sprint show.\n";
             out.code = 1;
+            out.total_output_bytes = out.output.size();
             return true;
         }
     }
     out.output = first.output + hook_fix(r.verb, role);
     out.code = first.code;
+    out.total_output_bytes = out.output.size();
     return true;
 }
 
@@ -679,12 +955,14 @@ bool rehook_sprint(const std::string& ai, const Launcher& l, const Runner& run,
         err = json_quote(ai) + " is not a nova-bus name";
         return false;
     }
+    const SteadyTimePoint shared_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kRehookDeadlineSec);
     const auto env = acting_env(l, ai);
     RunSpec show_spec;
     show_spec.argv = l.argv(ai, "show", {ai});
     show_spec.env = env;
     show_spec.dir = l.dir;
     show_spec.deadline_sec = kRehookDeadlineSec;
+    show_spec.deadline = shared_deadline;
     Result shown;
     if (!run(show_spec, shown, err)) return false;
     if (shown.code != 0) {
@@ -723,6 +1001,7 @@ bool rehook_sprint(const std::string& ai, const Launcher& l, const Runner& run,
     hook_spec.env = env;
     hook_spec.dir = l.dir;
     hook_spec.deadline_sec = kRehookDeadlineSec;
+    hook_spec.deadline = shared_deadline;
     Result hooked;
     if (!run(hook_spec, hooked, err)) return false;
     if (hooked.code != 0) {
@@ -776,6 +1055,13 @@ bool exec_run(const RunSpec& spec, Result& out, std::string& err, const LogSink&
         err = "nova-sprint could not be run: empty argv";
         return false;
     }
+    const SteadyTimePoint deadline =
+        spec.deadline.value_or(std::chrono::steady_clock::now() + std::chrono::seconds(spec.deadline_sec));
+    if (std::chrono::steady_clock::now() >= deadline) {
+        err = "nova-sprint did not finish within " + std::to_string(spec.deadline_sec) + "s and was ended";
+        return false;
+    }
+
     int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
@@ -794,14 +1080,16 @@ bool exec_run(const RunSpec& spec, Result& out, std::string& err, const LogSink&
     set_cloexec(err_pipe[0]);
     set_cloexec(err_pipe[1]);
 
+    const std::vector<std::string> env_dedup = dedup_env(spec.env);
+
     std::vector<char*> c_argv;
     c_argv.reserve(spec.argv.size() + 1);
     for (const auto& a : spec.argv) c_argv.push_back(const_cast<char*>(a.c_str()));
     c_argv.push_back(nullptr);
 
     std::vector<char*> c_env;
-    c_env.reserve(spec.env.size() + 1);
-    for (const auto& e : spec.env) c_env.push_back(const_cast<char*>(e.c_str()));
+    c_env.reserve(env_dedup.size() + 1);
+    for (const auto& e : env_dedup) c_env.push_back(const_cast<char*>(e.c_str()));
     c_env.push_back(nullptr);
 
     const pid_t pid = ::fork();
@@ -813,6 +1101,7 @@ bool exec_run(const RunSpec& spec, Result& out, std::string& err, const LogSink&
         return false;
     }
     if (pid == 0) {
+        ::signal(SIGPIPE, SIG_DFL);
         ::close(in_pipe[1]);
         ::close(out_pipe[0]);
         ::close(err_pipe[0]);
@@ -864,70 +1153,127 @@ bool exec_run(const RunSpec& spec, Result& out, std::string& err, const LogSink&
         in_pipe[1] = -1;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(spec.deadline_sec);
     std::string raw_out;
+    std::size_t total_read = 0;
     bool timed_out = false;
+    bool child_exited = false;
+    int status = 0;
+    std::optional<SteadyTimePoint> drain_deadline;
+    const int wait_delay_ms = std::max(0, spec.wait_delay_ms);
     char buf[8192];
 
-    while (in_pipe[1] >= 0 || out_pipe[0] >= 0) {
+    while (!child_exited || in_pipe[1] >= 0 || out_pipe[0] >= 0) {
         const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            timed_out = true;
-            break;
-        }
-        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        const int timeout_ms = static_cast<int>(std::min<long long>(rem_ms, 500));
-
-        struct pollfd fds[2];
-        nfds_t nfds = 0;
-        int idx_in = -1, idx_out = -1;
-        if (in_pipe[1] >= 0) {
-            idx_in = static_cast<int>(nfds);
-            fds[nfds++] = {in_pipe[1], POLLOUT, 0};
-        }
-        if (out_pipe[0] >= 0) {
-            idx_out = static_cast<int>(nfds);
-            fds[nfds++] = {out_pipe[0], POLLIN, 0};
-        }
-        const int pr = ::poll(fds, nfds, timeout_ms);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (idx_in >= 0 && (fds[idx_in].revents & (POLLOUT | POLLERR | POLLHUP))) {
-            const ssize_t nw = ::write(in_pipe[1], spec.stdin_data.data() + in_off,
-                                       spec.stdin_data.size() - in_off);
-            if (nw > 0) {
-                in_off += static_cast<std::size_t>(nw);
-                if (in_off >= spec.stdin_data.size()) {
+        if (!child_exited) {
+            const pid_t w = ::waitpid(pid, &status, WNOHANG);
+            if (w == pid) {
+                child_exited = true;
+                if (in_pipe[1] >= 0) {
                     ::close(in_pipe[1]);
                     in_pipe[1] = -1;
                 }
-            } else if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                ::close(in_pipe[1]);
-                in_pipe[1] = -1;
+                drain_deadline = std::min(deadline, now + std::chrono::milliseconds(wait_delay_ms));
+            } else if (w < 0 && errno != EINTR) {
+                if (in_pipe[1] >= 0) ::close(in_pipe[1]);
+                if (out_pipe[0] >= 0) ::close(out_pipe[0]);
+                err = std::string("nova-sprint wait failed: ") + std::strerror(errno);
+                return false;
             }
         }
-        if (idx_out >= 0 && (fds[idx_out].revents & (POLLIN | POLLHUP | POLLERR))) {
-            for (;;) {
-                const ssize_t nr = ::read(out_pipe[0], buf, sizeof(buf));
-                if (nr > 0) {
-                    if (raw_out.size() < kMaxOutput + 65536u) {
-                        raw_out.append(buf, static_cast<std::size_t>(nr));
+
+        if (child_exited) {
+            if (out_pipe[0] < 0) break;
+            if (now >= *drain_deadline) {
+                for (;;) {
+                    const ssize_t nr = ::read(out_pipe[0], buf, sizeof(buf));
+                    if (nr > 0) {
+                        const std::size_t nread = static_cast<std::size_t>(nr);
+                        total_read += nread;
+                        if (raw_out.size() < kMaxOutput + 65536u) {
+                            const std::size_t keep = std::min(nread, (kMaxOutput + 65536u) - raw_out.size());
+                            raw_out.append(buf, keep);
+                        }
+                        continue;
                     }
-                    continue;
+                    if (nr == 0) {
+                        ::close(out_pipe[0]);
+                        out_pipe[0] = -1;
+                    }
+                    break;
                 }
-                if (nr == 0) {
+                break;
+            }
+        } else {
+            if (now >= deadline) {
+                timed_out = true;
+                break;
+            }
+        }
+
+        const SteadyTimePoint eff_deadline = child_exited ? *drain_deadline : deadline;
+        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(eff_deadline - now).count();
+        const long long bounded_rem = std::max<long long>(0, rem_ms);
+
+        if (in_pipe[1] >= 0 || out_pipe[0] >= 0) {
+            const int timeout_ms = static_cast<int>(std::min<long long>(bounded_rem, child_exited ? 100 : 50));
+            struct pollfd fds[2];
+            nfds_t nfds = 0;
+            int idx_in = -1, idx_out = -1;
+            if (in_pipe[1] >= 0) {
+                idx_in = static_cast<int>(nfds);
+                fds[nfds++] = {in_pipe[1], POLLOUT, 0};
+            }
+            if (out_pipe[0] >= 0) {
+                idx_out = static_cast<int>(nfds);
+                fds[nfds++] = {out_pipe[0], POLLIN, 0};
+            }
+            const int pr = ::poll(fds, nfds, timeout_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (idx_in >= 0 && (fds[idx_in].revents & (POLLOUT | POLLERR | POLLHUP))) {
+                const ssize_t nw = ::write(in_pipe[1], spec.stdin_data.data() + in_off,
+                                           spec.stdin_data.size() - in_off);
+                if (nw > 0) {
+                    in_off += static_cast<std::size_t>(nw);
+                    if (in_off >= spec.stdin_data.size()) {
+                        ::close(in_pipe[1]);
+                        in_pipe[1] = -1;
+                    }
+                } else if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    ::close(in_pipe[1]);
+                    in_pipe[1] = -1;
+                }
+            }
+            if (idx_out >= 0 && (fds[idx_out].revents & (POLLIN | POLLHUP | POLLERR))) {
+                for (;;) {
+                    const ssize_t nr = ::read(out_pipe[0], buf, sizeof(buf));
+                    if (nr > 0) {
+                        const std::size_t nread = static_cast<std::size_t>(nr);
+                        total_read += nread;
+                        if (raw_out.size() < kMaxOutput + 65536u) {
+                            const std::size_t keep = std::min(nread, (kMaxOutput + 65536u) - raw_out.size());
+                            raw_out.append(buf, keep);
+                        }
+                        continue;
+                    }
+                    if (nr == 0) {
+                        ::close(out_pipe[0]);
+                        out_pipe[0] = -1;
+                        break;
+                    }
+                    if (errno == EINTR) continue;
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                     ::close(out_pipe[0]);
                     out_pipe[0] = -1;
                     break;
                 }
-                if (errno == EINTR) continue;
-                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                ::close(out_pipe[0]);
-                out_pipe[0] = -1;
-                break;
             }
+        } else {
+            // Both pipes are closed, but the child is still alive; wait bounded by deadline.
+            const int sleep_ms = static_cast<int>(std::min<long long>(bounded_rem, 25));
+            (void)::poll(nullptr, 0, sleep_ms);
         }
     }
 
@@ -942,11 +1288,12 @@ bool exec_run(const RunSpec& spec, Result& out, std::string& err, const LogSink&
         return false;
     }
 
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
-        if (errno == EINTR) continue;
-        err = std::string("nova-sprint wait failed: ") + std::strerror(errno);
-        return false;
+    if (!child_exited) {
+        while (::waitpid(pid, &status, 0) < 0) {
+            if (errno == EINTR) continue;
+            err = std::string("nova-sprint wait failed: ") + std::strerror(errno);
+            return false;
+        }
     }
 
     std::string rest, started_line;
@@ -954,10 +1301,11 @@ bool exec_run(const RunSpec& spec, Result& out, std::string& err, const LogSink&
     if (!started_line.empty() && started_log) started_log(started_line);
 
     out.output = std::move(rest);
+    out.total_output_bytes = (total_read >= started_line.size()) ? (total_read - started_line.size()) : out.output.size();
     if (WIFEXITED(status)) {
         out.code = WEXITSTATUS(status);
     } else if (WIFSIGNALED(status)) {
-        out.code = 128 + WTERMSIG(status);
+        out.code = 255;
     } else {
         out.code = 1;
     }
