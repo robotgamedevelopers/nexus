@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <map>
 #include <vector>
 
 #include "jobs/jobs.h"
@@ -143,6 +144,7 @@ struct CallerIdentity {
     AiOwner owner = AiOwner::patrick;
     std::string session_id;
     std::string workspace_org;
+    bool is_admin = false;
 };
 
 struct PushGuardConfig {
@@ -542,7 +544,9 @@ struct PlaySpec {
 struct PlayRunResult {
     std::string run_id;
     std::string spec_fingerprint;
-    std::string state;  // "completed", "failed", "cancelled"
+    std::string owner_principal;
+    AiOwner owner = AiOwner::patrick;
+    std::string state;  // "running", "completed", "failed", "cancelled", "interrupted"
     bool idempotent_replay = false;
     bool check_mode = false;
     int exit_code = -1;
@@ -575,6 +579,11 @@ struct PlaysConfig {
     WallSpec wall;
     PqSshPolicy ssh_policy;
     std::int64_t default_deadline_seconds = 600;
+    // security.md H12: authoritative server-owned host registry (name -> FleetHostRecord).
+    // When non-empty or require_registered_hosts is true, caller-supplied host domains/endpoints
+    // are ignored in favor of the registry entry and unknown hosts are refused fail-closed.
+    std::map<std::string, FleetHostRecord> host_registry = {};
+    bool require_registered_hosts = false;
 };
 
 class PlaysRunner {
@@ -584,7 +593,7 @@ public:
 
     [[nodiscard]] Status load();
     [[nodiscard]] Status run(const PlaySpec& spec, PlayRunResult& out);
-    [[nodiscard]] Status cancel(const std::string& run_id, PlayRunResult& out);
+    [[nodiscard]] Status cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out);
     [[nodiscard]] Status inspect(const std::string& run_id, PlayRunResult& out) const;
 
 private:
