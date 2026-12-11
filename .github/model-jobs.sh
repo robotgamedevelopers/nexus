@@ -34,7 +34,7 @@ $1 == "" || $1 ~ /^#/ { next }
   jobs[job] = 1
   if (want != "  ") { if (index(want, " " shard " ") == 0 && index(want, " " job " ") == 0) next }
   else if (prime != "true" && tier != "pr") next
-  if ((run skip) ~ /["\;]/) fail("shard " shard " has a quote, backslash or semicolon in its regexes")
+  if ((run skip) ~ /["\\;]/) fail("shard " shard " has a quote, backslash or semicolon in its regexes")
   if (!(job in rows)) { order[++n] = job; rows[job] = ""; nodes[job] = "false" }
   rows[job] = rows[job] (rows[job] == "" ? "" : ";") run " " skip
   if (node == "node") nodes[job] = "true"

@@ -6,9 +6,7 @@
 set -euo pipefail
 
 description=${DESCRIPTION:0:140}
-description=${description//\\/\\\\}
-description=${description//\"/\\\"}
-body="{\"state\":\"$STATE\",\"context\":\"tailscale-$OS\",\"description\":\"$description\",\"target_url\":\"$TARGET\"}"
+body=$(DESCRIPTION_CUT="$description" python3 -I -c 'import json, os; print(json.dumps({"state": os.environ["STATE"], "context": "tailscale-" + os.environ["OS"], "description": os.environ["DESCRIPTION_CUT"], "target_url": os.environ["TARGET"]}, separators=(",", ":")))')
 # GitHub answers 5xx now and then: three tries, each said, two seconds apart; any other answer is final.
 for attempt in 1 2 3; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \

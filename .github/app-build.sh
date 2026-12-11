@@ -16,8 +16,8 @@ toolchains="$PWD/core/cmake/toolchains"
 args=(-DCMAKE_BUILD_TYPE=Release)
 ext=so
 case "$target" in
-  linux-gcc) args+=(-G Ninja -DCMAKE_CXX_COMPILER=g++) ;;
-  linux-clang) args+=(-G Ninja -DCMAKE_CXX_COMPILER=clang++) ;;
+  linux-gcc) args+=(-G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++) ;;
+  linux-clang) args+=(-G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++) ;;
   freebsd)
     sysroot=$(bash .github/core-toolchains.sh "$caches" freebsd --have-only)
     args+=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$toolchains/freebsd-x86_64.cmake" "-DCMAKE_SYSROOT=$sysroot")

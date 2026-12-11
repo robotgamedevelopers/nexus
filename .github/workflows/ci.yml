@@ -80,6 +80,8 @@ jobs:
       # A build directory sees the shared checkout's sources with the times it last saw them (fleet-build).
       - name: Source times, as planted
         run: bash .github/source-times.sh --selftest
+      - name: Packaging and CI scripts, as planted
+        run: bash tests/ci/packaging-scripts-test.sh
       # The self-tests below need no nexus build, so they run here rather than in the linux job, whose 2 minutes go to
       # the build and the tier_pr tests (8 s of it, serially, in run 47249788595).
       # The ctest wrapper every CI ctest call goes through fails a skipped or disabled test and a selection of none:

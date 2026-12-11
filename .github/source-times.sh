@@ -27,7 +27,8 @@ old=200101010000
 current=$(mktemp)
 plan=$(mktemp)
 changed=$(mktemp)
-trap 'rm -f "$current" "$plan" "$changed"' EXIT
+same=""
+trap 'rm -f "$current" "$plan" "$changed" "$same"' EXIT
 git ls-files -s | LC_ALL=C sort > "$current"
 # git quotes a path with unusual bytes; such a path would be touched under the wrong name.
 if grep -q "$(printf '\t')\"" "$current"; then
