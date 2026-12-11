@@ -26,7 +26,7 @@ if(MSVC)
         set(app_bus_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
     endif()
 else()
-    set(app_bus_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+    set(app_bus_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-enum)
 endif()
 
 add_library(nexus_app_bus STATIC
