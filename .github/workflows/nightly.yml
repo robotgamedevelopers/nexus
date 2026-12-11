@@ -328,9 +328,9 @@ jobs:
           bash .github/ctest.sh --test-dir build -R '^server_lock_functional$' --output-on-failure
 
   # The Claude driver's token wall inside captain's WSL2 (claude-driver-wall-linux below runs it on the fleet's Ubuntu
-  # benches). Label wsl2-interop, as wsl2-terminal's below: dispatched on main only.
+  # benches).
   claude-driver-wall-wsl2:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
     strategy:
       fail-fast: false
       matrix:
@@ -338,7 +338,7 @@ jobs:
         # The unlimited runs each in a job of its own: on WSL2 under load one run took 52 s, two past the cap. The two
         # limited runs share one: each took seconds on macOS (2026-11-15); WSL2 under load is the one to watch.
         run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
-    runs-on: [self-hosted, Linux, X64, wsl2-interop]
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -438,17 +438,24 @@ jobs:
           # Serialize just this test on each Linux host, including across workflow runs.
           flock "$HOME/.cache/nexus-ci/claude-wall.lock" npm run test:functional
 
-  # The WSL2 terminal and link tests (wsl2-terminal and wsl2-link below), built with MSVC on a fleet Windows runner
-  # (captain's Windows side) as windows.yml's windows job builds them (.github/actions/windows-build, the runner's own build
-  # directory; no limit here).
+  # The WSL2 terminal and link tests (wsl2-terminal and wsl2-link below), built with MSVC on captain's Windows side as
+  # windows.yml's windows job builds them (.github/actions/windows-build; no limit here). wsl2-terminal and wsl2-link run
+  # what this builds as the Windows account that started WSL, so it is built where no other code reaches: on runner label
+  # wsl2-build, captain's administrator runner kept for this workflow (the fleet's windows_admin_runners: its directory
+  # sealed to SYSTEM and Administrators, and its job-started hook refuses every job but nightly.yml at refs/heads/main),
+  # from an emptied workspace, and with windows-build's fresh mode: no build directory, Prax checkout, download cache,
+  # rustup or cargo of D:\nexus-ci, which every pull request's runner there writes, and no ccache.
   windows-wsl2-test:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
-    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
+    runs-on: [self-hosted, Windows, X64, wsl2-build]
     timeout-minutes: 7200
     defaults:
       run:
         shell: pwsh
     steps:
+      # nothing a past job left in the workspace (a .git with hooks, a build tree) is read by this one
+      - name: An empty workspace
+        run: Get-ChildItem -Force -LiteralPath $env:GITHUB_WORKSPACE | Remove-Item -Recurse -Force
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -456,6 +463,7 @@ jobs:
         uses: ./.github/actions/windows-build
         with:
           tlc-uncapped: "ON"
+          fresh: "ON"
       - name: Keep the WSL2 terminal test for wsl2-terminal
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -472,11 +480,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # wsl2-terminal, wsl2-link and claude-driver-wall-wsl2 are the fleet's one named exception: they need Windows from
-  # WSL, so they run on label wsl2-interop, Linux runners in captain's management distro, whose interop is on. A job
-  # there runs as that distro's login, which starts Windows programs as the Windows account that started WSL (an
-  # administrator: wsl.exe -u root among them), so it is that account's equal. No other job names the label; these three
-  # run only when dispatched on main (their if), and the runners' GitHub runner group takes only
+  # wsl2-terminal and wsl2-link are the fleet's one named exception: they need Windows from WSL, so they run on label
+  # wsl2-interop, Linux runners in captain's management distro, whose interop is on. A job there runs as that distro's
+  # login, which starts Windows programs as the Windows account that started WSL (an administrator: wsl.exe -u root
+  # among them), so it is that account's equal. No other job names the label; these two run only when dispatched on main (their if), and the runners' GitHub runner group takes only
   # .github/workflows/nightly.yml at refs/heads/main, never a pull request's or a branch's code. Every other WSL2 job
   # runs on label wsl2, the CI distro, whose interop is off (the fleet's record; nova-fleet README "A WSL guest
   # distro").

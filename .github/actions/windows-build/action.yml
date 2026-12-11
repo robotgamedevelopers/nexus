@@ -7,6 +7,8 @@
 # and rustup itself live in D:\nexus-ci\rustup
 # and D:\nexus-ci\cargo, shared by the machine's runners: rustup-init, from rustup's own site and checked against the
 # sha256 published beside it, is fetched once when the machine has no rustup. Nothing is restored from GitHub's cache.
+# With fresh ON (nightly.yml's windows-wsl2-test, whose output runs as the Windows account) none of it is shared: all
+# of it lives under the job's RUNNER_TEMP, emptied first, Rust is installed there anew, and ccache is off.
 #
 # The build directory is configured on every run with every NEXUS_* option (the configure step), then built: MSBuild
 # rebuilds what is newer than its outputs. The runner's one checkout is shared by its build directories (build-x64,
@@ -31,6 +33,13 @@ inputs:
       NEXUS_TLC_UNCAPPED, ON or OFF: no time cap on the TLC model checks (CMakeLists.txt). The nightly gives ON
       (.github/nightly-no-limit-check.sh holds it to that); a pull request's build keeps the default.
     default: "OFF"
+  fresh:
+    description: >-
+      ON or OFF. ON keeps nothing of D:\nexus-ci, which every runner of the machine writes: the build directory, Prax's
+      checkout, its download cache, cargo's target directory, rustup and cargo all go under this job's RUNNER_TEMP (emptied
+      first, and by the runner after the job), Rust is installed there afresh, and ccache is off. For a build whose
+      output runs where pull requests' code must not reach (nightly.yml's windows-wsl2-test).
+    default: "OFF"
 outputs:
   build:
     value: ${{ steps.dirs.outputs.build }}
@@ -42,6 +51,7 @@ runs:
       shell: pwsh
       env:
         LTO: ${{ inputs.lto }}
+        FRESH: ${{ inputs.fresh }}
       run: |
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
@@ -50,7 +60,13 @@ runs:
         $pin = $praxMatch.Groups[2].Value
         $praxOwner = $praxMatch.Groups[1].Value
         if (-not $pin) { throw "no Prax pin found in CMakeLists.txt (the Prax archive URL)" }
+        if ($env:FRESH -notin @('ON', 'OFF')) { throw "windows-build: fresh is '$($env:FRESH)', not ON or OFF" }
         $root = 'D:\nexus-ci'
+        if ($env:FRESH -eq 'ON') {
+          $root = Join-Path $env:RUNNER_TEMP 'nexus-fresh'
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          "CCACHE_DISABLE=1" >> $env:GITHUB_ENV
+        }
         $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
         $caches = "$root\$runner"
         if ($env:LTO -notin @('ON', 'OFF')) { throw "windows-build: lto is '$($env:LTO)', not ON or OFF" }
@@ -66,7 +82,7 @@ runs:
         $env:CARGO_HOME = $cargoHome
         # The machine's runners share rustup and the toolchain: one installs at a time (a named mutex; two installs
         # at once break each other), and a toolchain left half installed is installed again.
-        $mutex = New-Object System.Threading.Mutex($false, 'Global\nexus-ci-rustup')
+        $mutex = New-Object System.Threading.Mutex($false, $(if ($env:FRESH -eq 'ON') { "Global\nexus-ci-rustup-$runner" } else { 'Global\nexus-ci-rustup' }))
         try { $null = $mutex.WaitOne() } catch [System.Threading.AbandonedMutexException] { Write-Output "the last holder of the Rust lock ended without releasing it; taking it" }
         try {
           $rustup = "$cargoHome\bin\rustup.exe"
