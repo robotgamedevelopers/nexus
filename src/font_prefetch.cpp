@@ -67,8 +67,9 @@ void setSamples(PrTextShaper* shaper, PrFontSet* fonts, bool overlay, std::strin
     PrKitTheme theme = windowTheme(fonts, overlay);
     PrKit* kit = prKitCreate(ui, &theme);
     Samples s{kit, text, roles, roleCount};
-    PrUiFrameDesc frame{.time = 0, .delta = 0, .extent = PrVec2{1200, 800}, .maxRounds = 1,
+    PrUiFrameDesc frame{.time = 0, .delta = 0, .extent = PrVec2{1200, 800},
         .display = prAppDisplayDefault(), .preferences = {}};
+    praxUiSetMaxRounds(ui, frame, 1);
     prUiFrame(ui, &frame, buildSamples, &s);
     prKitDestroy(kit);
     destroyUi(ui);

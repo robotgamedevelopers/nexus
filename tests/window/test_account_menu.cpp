@@ -161,8 +161,9 @@ struct Window {
     void frame() {
         time += 1.0 / 120;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
-        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Window& w = *static_cast<Window*>(context);
             const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{
@@ -610,21 +611,27 @@ void loginCardUsesTheOriginalLayout() {
 // Studio installs a native portal host on desktop. Overlay dialogs must remain in the main window so opening
 // /select cannot hand keyboard focus to a child window and trigger the overlay's focus-loss dismissal.
 void overlayKeepsDialogsInsideItsWindow() {
+#if !NEXUS_PRAX_IS_UPSTREAM
     const PrUiHost native{.window = [](void*, PrUiViewport) -> PrAppWindow* { return nullptr; }};
     Window normal;
     prUiSetHost(normal.ui, &native);
     normal.command("/select");
     normal.frame();
     CHECK(prUiViewports(normal.ui, nullptr, 0) == 1);
+#endif
 
     Window overlay;
     overlay.look.overlay = true;
+#if !NEXUS_PRAX_IS_UPSTREAM
     prUiSetHost(overlay.ui, &native);
+#endif
     overlay.command("/select");
     overlay.frame();
     CHECK(overlay.view.accounts.dialog == AccountMenuView::Dialog::Select);
     CHECK(overlay.view.accountMenu != kPrLayoutNodeNone);
+#if !NEXUS_PRAX_IS_UPSTREAM
     CHECK(prUiViewports(overlay.ui, nullptr, 0) == 0);
+#endif
     overlay.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
     overlay.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
     overlay.frame();
@@ -638,7 +645,9 @@ void overlayKeepsDialogsInsideItsWindow() {
     overlay.frame();
     overlay.enter();
     CHECK(overlay.switches() == std::vector<std::string>{"7:a3"});
+#if !NEXUS_PRAX_IS_UPSTREAM
     CHECK(prUiViewports(overlay.ui, nullptr, 0) == 0);
+#endif
 }
 
 // A mouse click belongs to the modal, even when a selectable transcript sits behind the account row.

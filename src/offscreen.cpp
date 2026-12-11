@@ -121,8 +121,9 @@ void OffscreenFrame::frame(const std::function<void(double, const PrAppDisplay&)
     const double time = 1000.0 + frames_++ / 60.0;
     view_.time = time;
     if (before) before(time, display_);
-    PrUiFrameDesc desc{.time = time, .delta = 1 / 60.0, .extent = extent_, .maxRounds = 4,
+    PrUiFrameDesc desc{.time = time, .delta = 1 / 60.0, .extent = extent_,
         .display = display_, .preferences = {}};
+    praxUiSetMaxRounds(ui_, desc, 4);
     // The look the server's policy asks for (message_card, ui_colors, the prompt's and the transcript's styles), taken
     // as the live window takes it each frame (FrameHost::frame): a shot that skipped it drew the defaults, a white
     // card on the dark window (Glenn, 2026-12-03: "Uh, the background should not be white man.").
@@ -148,8 +149,9 @@ bool OffscreenFrame::pixelsHdr(std::vector<uint8_t>& bytes, bool stripes) {
 void OffscreenFrame::frameAt(double time, double delta) {
     view_.time = time;
     if (view_.look != nullptr) beginWindowFrame(view_, kit_, fonts_);
-    PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent_, .maxRounds = 4,
+    PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent_,
         .display = display_, .preferences = {}};
+    praxUiSetMaxRounds(ui_, desc, 4);
     Build b{&view_, kit_};
     prUiFrame(ui_, &desc, buildOffscreen, &b);
 }
@@ -169,7 +171,7 @@ bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFo
     }
     prDrawListPopTransform(list);
     // The last frame committed the tree's scene to the compositor, whose frame records it in the target's pixels.
-    prLayoutCompositorPlay(prUiCompositor(ui_), 0, list);
+    praxLayoutCompositorPlay(prUiCompositor(ui_), 0, list);
 
     bool rendered = false;
     PrGpuDevice* device = device_;

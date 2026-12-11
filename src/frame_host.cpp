@@ -1,4 +1,5 @@
 #include "frame_host.h"
+#include "prax_compat.h"
 #include "style.h"
 #include "login_preparation.h"
 #include "setting_shown.h"
@@ -2038,7 +2039,9 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     // Studio defaults to separate desktop windows for dialogs. An overlay must keep them in its own window:
     // a native child takes the keyboard, which correctly triggers the overlay's hide-on-focus-loss rule.
     // Prax still owns modal focus, Escape, and input routing; the client lock covers the whole surface.
+#if !NEXUS_PRAX_IS_UPSTREAM
     if (view && view->look && view->look->overlay) prUiSetHost(kit->ui, nullptr);
+#endif
     // Another tab chosen: its prompt takes the focus, as a switch does (View::promptDismissed).
     if (view->promptDismissed && (model->tab_count() == 0 || model->tab(model->active()).id != tapTab_))
         view->promptDismissed = false;
