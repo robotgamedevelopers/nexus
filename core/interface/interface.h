@@ -139,6 +139,8 @@ bool is_rescue_chord(const Input& input, const RescueChord& rescue = RescueChord
 
 Status check_manifest(const Manifest& manifest, std::uint32_t core_major = kInterfaceMajor,
                       std::uint32_t core_minor = kInterfaceMinor);
+Status check_hello_reply(const Hello& sent_hello, const HelloReply& reply,
+                         std::uint32_t expected_major = kInterfaceMajor);
 Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur, std::uint64_t target_min, std::uint64_t target_cur);
 Status check_rollback_compat(const Manifest& candidate, const Manifest& rollback_target);
 Status encode_manifest(const Manifest& manifest, std::vector<std::uint8_t>& out);

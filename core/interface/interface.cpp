@@ -343,6 +343,17 @@ Status check_manifest(const Manifest& m, std::uint32_t core_major, std::uint32_t
     return check_state_epochs("manifest", m.min_readable_state_epoch, m.current_state_epoch);
 }
 
+Status check_hello_reply(const Hello& sent_hello, const HelloReply& reply, std::uint32_t expected_major) {
+    if (!reply.accepted) return refuse(Code::invalid, reply.reason.empty() ? "interface refused by core" : reply.reason);
+    if (reply.major == 0 || reply.major != expected_major) {
+        return refuse(Code::invalid, "hello_reply: core major " + std::to_string(reply.major) +
+                                         " disagrees with expected major " + std::to_string(expected_major));
+    }
+    // Core's minor may be >= the app's min_minor (and > the app's minor when core upgrades ahead of installed apps).
+    return check_version_pair("hello_reply", sent_hello.major, sent_hello.min_minor, sent_hello.minor,
+                              reply.major, reply.minor);
+}
+
 Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur, std::uint64_t target_min, std::uint64_t target_cur) {
     if (Status s = check_state_epochs("candidate", cand_min, cand_cur); !s.ok()) return s;
     if (Status s = check_state_epochs("rollback_target", target_min, target_cur); !s.ok()) return s;
@@ -493,8 +504,7 @@ Status Session::validate_recv(const Message& m) {
             has_peer_.store(true, std::memory_order_release);
         } else {
             if (m.kind != MessageKind::hello_reply || !hello_sent_.load(std::memory_order_acquire)) return fail(refuse(Code::invalid, std::string("interface recv: expected hello_reply, got ") + kind_name(m.kind)));
-            if (!m.hello_reply.accepted) return fail(refuse(Code::invalid, m.hello_reply.reason.empty() ? "interface refused by core" : m.hello_reply.reason));
-            if (Status s = check_version_pair("hello_reply", m.hello_reply.major, m.hello_reply.minor, m.hello_reply.minor, limits_.major, limits_.minor); !s.ok()) return fail(s);
+            if (Status s = check_hello_reply(peer_hello_, m.hello_reply, limits_.major); !s.ok()) return fail(s);
         }
         phase_.store(Phase::accepted, std::memory_order_release);
         hello_count_.fetch_add(1, std::memory_order_acq_rel);
