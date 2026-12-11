@@ -1270,14 +1270,12 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
     v2_fenced_ = true;
     l3_last_good_ = "v1";
     l3_probation_ = "none";
-    cutover_marker_ = CutoverMarker::RolledBack;
     if (from_health_fail) v2_shunned_ = true;
     else { a2_committed_ = false; v2_health_ = "none"; }
 
     Status svc_restore_st = Status::Ok();
     if (!opts.v2_root_dir.empty()) {
         (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", std::string(reason) + "\n");
-        (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "rolled_back\n");
 
         const std::string l3_dir = opts.v2_root_dir + "/core";
         nexus::core::record::CoreRecord rec;
@@ -1296,11 +1294,15 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         const std::string backup_dir = opts.v2_root_dir + "/service-backup";
         bool any_unit_restored = false;
         auto restore_if_changed = [&](const std::string& live_path, const std::string& bak_path) {
-            if (live_path.empty()) return;
+            if (live_path.empty() || !svc_restore_st.ok()) return;
             std::string bak, cur;
             if (nexus::core::platform::read_file(bak_path, 1024 * 1024, bak).ok()) {
                 if (!nexus::core::platform::read_file(live_path, 1024 * 1024, cur).ok() || cur != bak) {
-                    (void)write_durable_text(live_path, bak);
+                    Status ws = write_durable_text(live_path, bak);
+                    if (!ws.ok()) {
+                        svc_restore_st = ws;
+                        return;
+                    }
                     any_unit_restored = true;
                 }
             }
@@ -1308,8 +1310,17 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         restore_if_changed(opts.v1.server_service_unit_path, backup_dir + "/v1-server.unit");
         if (opts.v1.host == HostKind::MacOs)
             restore_if_changed(opts.v1.macos_client_plist_path, backup_dir + "/v1-client.plist");
-        if (any_unit_restored || force_unit_restore)
+        if (svc_restore_st.ok() && (any_unit_restored || force_unit_restore))
             svc_restore_st = ctrl.restore_v1(opts, service_actions);
+
+        // Only mark rolled_back AFTER service units and v1 controller restore succeed so a failed
+        // restore can be retried cleanly (t-v2-cutover-h4).
+        if (svc_restore_st.ok()) {
+            cutover_marker_ = CutoverMarker::RolledBack;
+            (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "rolled_back\n");
+        }
+    } else {
+        cutover_marker_ = CutoverMarker::RolledBack;
     }
 
     bool v1_engine_intact = (v1_baseline_hash_ == 0 || v1_disk_hash_ == v1_baseline_hash_);
@@ -1657,14 +1668,20 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
 }
 
 Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_view reason) {
-    // The way back only for a host that cut over (marker probation or committed); otherwise refuse and write nothing.
+    // Allow rollback from staged, probation, or committed (t-v2-cutover-h4); refuse absent/rolled_back without touching disk.
     std::string marker;
-    if (!nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker).ok() || (marker != "probation\n" && marker != "committed\n")) return Status::Refused("rollback refused: nothing to roll back, " + opts.v2_root_dir + "/cutover.marker does not say this host cut over (probation or committed); nothing was touched");
-    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
+    if (!nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker).ok() ||
+        (marker != "staged\n" && marker != "probation\n" && marker != "committed\n")) {
+        return Status::Refused("rollback refused: nothing to roll back, " + opts.v2_root_dir +
+                               "/cutover.marker does not say this host cut over (staged, probation, or committed); nothing was touched");
+    }
+    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) {
+        return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
+    }
     std::vector<std::string> actions;
     std::string banner;
     v1_bootable_ = opts.v1_bootable_on_rollback;
-    return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
+    return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, /*force_unit_restore=*/true, false,
                                      reason, actions, banner);
 }
 
