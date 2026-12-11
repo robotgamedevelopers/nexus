@@ -91,23 +91,23 @@ jobs:
     with:
       prime: true
 
-  # nexus 2's core (core/ on the v2 branch): its TLA+ checks (core/models: each model, its reversed witnesses, and the
-  # code's trace checks with their reversed trace witnesses), which no pull request runs (Glenn, 2026-12-04: "There is
-  # no need to run TLC in each PR. We run them nightly only."). A schedule fires only from the default branch, so this
-  # job lives here and checks out v2. NEXUS_TLC_UNCAPPED=ON takes the checks' ctest TIMEOUT off (core/models).
+  # Every nexus 2 TLA+ check on the v2 branch: each core, app, and game model, its reversed witnesses, and the code's
+  # trace checks with their reversed trace witnesses and planted-fault mutants (19 *_MODELS options, matching v2's
+  # v2-models job, with NEXUS_CORE_TRACE_SEEDS=40), which no pull request runs (Glenn, 2026-12-04: "There is no need
+  # to run TLC in each PR. We run them nightly only."). A schedule fires only from the default branch (main), so this
+  # job lives here and checks out v2. NEXUS_TLC_UNCAPPED=ON takes every ctest TIMEOUT off.
   core-models-v2:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' core-models-v2 '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     timeout-minutes: 7200
+    env:
+      CC: clang
+      CXX: clang++
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           ref: v2
-          # Core builds alone: core/ and the scripts are all it reads.
-          sparse-checkout: |
-            core
-            .github
       - name: Prepare the pinned TLC jar
         shell: bash
         run: |
@@ -121,19 +121,34 @@ jobs:
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
           echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
           echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
-      - name: Build core, its walks and its model checks
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: core-models-v2
+      - name: Configure and build v2 with every model, witness and trace check
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S core -B "$RUNNER_TEMP/core-models" -DCMAKE_BUILD_TYPE=Release -DNEXUS_CORE_MODELS=ON -DNEXUS_TLC_UNCAPPED=ON
-          cmake --build "$RUNNER_TEMP/core-models" --parallel "$(sh .github/job-cores.sh)"
-      - name: The models, their reversed witnesses and the code's trace checks
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          models=(NEXUS_CORE_MODELS NEXUS_APP_MODELS NEXUS_WALL_MODELS APP_DRIVERS_MODELS APP_UI_KIT_MODELS
+                  NEXUS_APP_BUS_MODELS APP_WINDOW_MODELS NEXUS_USERS_MODELS APP_SYNC_MODELS NEXUS_APP_JOBS_MODELS
+                  NEXUS_STARLARK_MODELS NEXUS_APP_EDGES_MODELS APP_MIGRATION_MODELS NEXUS_VAULT_MODELS APP_STORE_MODELS
+                  NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
+          # Every *_MODELS option in the tree is in the list above: one added without it fails here, by name.
+          for option in $(grep -rhoE 'option\([A-Z_]+_MODELS' --include=CMakeLists.txt core app game | sed 's/option(//' | sort -u); do
+            case " ${models[*]} " in *" $option "*) ;; *) echo "::error::$option is not turned on by core-models-v2"; exit 1 ;; esac
+          done
+          on=(); for option in "${models[@]}"; do on+=("-D$option=ON"); done
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
+            -DNEXUS_CORE_TRACE_SEEDS=40 -DNEXUS_STARLARK_CARGO_OFFLINE=ON "${on[@]}"
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+      - name: Every v2 model, witness and trace check
         shell: bash
         run: |
           set -euo pipefail
-          share=$(sh .github/job-cores.sh)
-          NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-models" -L '^model$' \
-            -j "$(( share > 2 ? share / 2 : 1 ))" --output-on-failure
+          NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
+            -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
 
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
