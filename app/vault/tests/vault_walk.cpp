@@ -28,8 +28,8 @@ std::string tla_set(const std::set<std::string>& items) {
     return out;
 }
 
-std::string tla_func(const std::string& a, const std::string& b) {
-    return "[admin |-> \"" + a + "\", alice |-> \"" + b + "\"]";
+std::string tla_func(const std::string& a, const std::string& b, const std::string& c = "none") {
+    return "[admin |-> \"" + a + "\", alice |-> \"" + b + "\", bob |-> \"" + c + "\"]";
 }
 
 } // namespace
@@ -83,13 +83,24 @@ int main(int argc, char** argv) {
                 "rawSecret |-> FALSE, pemKey |-> FALSE, execGranted |-> FALSE, regSeats |-> {}, stored |-> " +
                 tla_func("none", "none") + ", pending |-> " + tla_func("none", "none"));
 
+    auto observe_reg_seats = [&]() -> std::set<std::string> {
+        std::set<std::string> persisted;
+        VaultStore probe(work_root.string());
+        if (!probe.load().ok()) return persisted;
+        for (const auto& rec : probe.list_seats()) {
+            persisted.insert(rec.seat);
+        }
+        return persisted;
+    };
+
     auto observe_disk_val = [&](const std::string& seat) -> std::string {
-        if (reg_seats.count(seat) == 0) return "none";
-        // Inspect disk directly (disable fault hook read isn't hooked anyway; read without pending lookup)
+        // Inspect disk directly (read without pending lookup) using persisted seat registry.
         VaultStore probe(work_root.string());
         if (!probe.load().ok()) return "none";
+        auto it = pq_ids.find(seat);
+        if (it == pq_ids.end()) return "none";
         SecretBytes out;
-        if (probe.unwrap_secret("", seat, "TOKEN", pq_ids.at(seat), out).ok() &&
+        if (probe.unwrap_secret("", seat, "TOKEN", it->second, out).ok() &&
             out.view_utf8() == val_map.at("v1")) {
             return "v1";
         }
@@ -103,15 +114,19 @@ int main(int argc, char** argv) {
     auto emit_state = [&](const std::string& op_fields, const std::string& outcome, bool set_refusal,
                           bool refusal_fix, bool leak, bool raw_sec, bool pem_key) {
         if (set_refusal) last_refusal_fix = refusal_fix;
+        const std::set<std::string> persisted_seats = observe_reg_seats();
         const std::string s_admin = observe_disk_val("admin");
         const std::string s_alice = observe_disk_val("alice");
+        const std::string s_bob = observe_disk_val("bob");
         const std::string p_admin = observe_pending_val("admin");
         const std::string p_alice = observe_pending_val("alice");
+        const std::string p_bob = observe_pending_val("bob");
         push_record(op_fields + ", outcome |-> \"" + outcome + "\", refusalFix |-> " + walk::boolean(last_refusal_fix) +
                     ", leak |-> " + walk::boolean(leak) + ", diskOk |-> " + walk::boolean(disk_ok) +
                     ", rawSecret |-> " + walk::boolean(raw_sec) + ", pemKey |-> " + walk::boolean(pem_key) +
-                    ", execGranted |-> " + walk::boolean(last_exec_granted) + ", regSeats |-> " + tla_set(reg_seats) +
-                    ", stored |-> " + tla_func(s_admin, s_alice) + ", pending |-> " + tla_func(p_admin, p_alice));
+                    ", execGranted |-> " + walk::boolean(last_exec_granted) + ", regSeats |-> " +
+                    tla_set(persisted_seats) + ", stored |-> " + tla_func(s_admin, s_alice, s_bob) +
+                    ", pending |-> " + tla_func(p_admin, p_alice, p_bob));
     };
 
     walk::Random rnd(args.seed);
@@ -177,6 +192,10 @@ int main(int argc, char** argv) {
                     emit_state("op |-> \"accept\", seat |-> \"" + seat +
                                    "\", secret |-> \"TOKEN\", val |-> \"v1\", bits |-> 256",
                                outcome, true, false, false, false, false);
+                } else {
+                    emit_state("op |-> \"accept\", seat |-> \"" + seat +
+                                   "\", secret |-> \"TOKEN\", val |-> \"v1\", bits |-> 256",
+                               "refused_unexpected", true, false, false, false, false);
                 }
             }
         } else if (pick == 4 && (store.has_pending_for("admin", "TOKEN") || store.has_pending_for("alice", "TOKEN")) &&
@@ -194,9 +213,10 @@ int main(int argc, char** argv) {
             SecretBytes got;
             Status us = store.unwrap_secret(caller, target, "TOKEN", pq_ids.at(caller), got);
             if (us.ok()) {
+                const bool val_ok = (got.view_utf8() == val_map.at("v1"));
                 emit_state("op |-> \"unwrap\", caller |-> \"" + caller + "\", seat |-> \"" + target +
                                "\", secret |-> \"TOKEN\"",
-                           "ok", true, false, false, false, false);
+                           val_ok ? "ok" : "corrupt_secret", true, false, false, false, false);
             } else {
                 const bool has_diag =
                     !us.seat.empty() && !us.expected_recipient.empty() && !us.fix.empty();
