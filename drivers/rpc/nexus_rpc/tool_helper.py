@@ -38,12 +38,13 @@ def call(helper, arguments, *context, tool):
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
-    timeout = served.timeout(tool, arguments.get("action"))
+    action = arguments.get("action") if isinstance(arguments, dict) else None
+    timeout = served.timeout(tool, action)
     proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
     # The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting descriptor 2).
     print(log_line(helper, arguments, proc.returncode), file=sys.stderr, flush=True)
-    stderr = proc.stderr.decode()
+    stderr = proc.stderr.decode(errors="replace")
     if os.path.basename(str(helper)) == "nexus-sprint":  # nexus_secrets exec reports the line to the AI on purpose
         stderr = started_lines(helper, stderr)
-    result = stderr.strip() if proc.returncode else proc.stdout.decode()
+    result = stderr.strip() if proc.returncode else proc.stdout.decode(errors="replace")
     return {"isError": bool(proc.returncode), "content": [{"type": "text", "text": result}]}

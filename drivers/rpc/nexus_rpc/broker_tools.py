@@ -701,11 +701,12 @@ async def run(argv, cwd, timeout=600):
     except TimeoutError:
         timed_out = True
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
     return (None if timed_out else proc.returncode), bytes(output), truncated
 
 

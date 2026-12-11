@@ -202,7 +202,9 @@ class GitGrant:
         result = "refused"
         try:
             line = await reader.readuntil(b"\n")
-            repository = parse_repository(line.decode(errors="replace").strip()[:512])
+            if len(line) > 512:
+                raise ValueError("Repository name too long.")
+            repository = parse_repository(line.decode(errors="replace").strip())
             proc = await self._spawn(ssh_argv(self.alias, repository, service))
 
             async def inbound():

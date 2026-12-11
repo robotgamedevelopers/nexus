@@ -52,16 +52,26 @@ async def _run(command, body, progress):
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     proc.stdin.write(body)
     proc.stdin.close()
-    kept, cut = bytearray(), False
+    kept, cut, pending = bytearray(), False, bytearray()
     try:
         async with asyncio.timeout(TIMEOUT):
-            while line := await proc.stdout.readline():
-                kept.extend(line)
+            while chunk := await proc.stdout.read(32768):
+                kept.extend(chunk)
                 if len(kept) > KEEP:
                     del kept[:len(kept) - KEEP]
                     cut = True
                 if progress:
-                    await progress(line.decode(errors="replace").rstrip("\n"))
+                    pending.extend(chunk)
+                    while (nl := pending.find(b"\n")) >= 0:
+                        line = bytes(pending[:nl])
+                        del pending[:nl + 1]
+                        await progress(line.decode(errors="replace"))
+                    if len(pending) > KEEP:
+                        await progress(bytes(pending).decode(errors="replace"))
+                        pending.clear()
+            if progress and pending:
+                await progress(bytes(pending).decode(errors="replace"))
+                pending.clear()
             code = await proc.wait()
     finally:
         if proc.returncode is None:

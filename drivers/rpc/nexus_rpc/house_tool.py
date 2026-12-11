@@ -63,6 +63,8 @@ def _answer(text, failed=False):
 def _resolve(root, path):
     """(the real path, its path relative to the source) for `path`, or Refused: absolute, holding "..", leading
     outside the source by a link, or not there."""
+    if "\0" in path:
+        raise Refused("Refused: path contains a NUL byte.")
     if os.path.isabs(path) or path.startswith("\\"):
         raise Refused(f'Refused: "{path}" is an absolute path; give a path relative to the repository root.')
     if ".." in re.split(r"[/\\]", path):
