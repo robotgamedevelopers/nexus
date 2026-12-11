@@ -895,8 +895,10 @@ pub unsafe extern "C" fn nexus_sprint_reset_host(bundle: *const NexusSprintBundl
     if bundle.is_null() {
         return;
     }
-    let b = unsafe { &*bundle };
-    b.extra.reset();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let b = unsafe { &*bundle };
+        b.extra.reset();
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -908,16 +910,18 @@ pub unsafe extern "C" fn nexus_sprint_inject_conflict(
     if bundle.is_null() {
         return;
     }
-    if let Ok(k) = checked_slice(key_ptr, key_len, "conflict_key", 256)
-        && !k.is_empty()
-    {
-        let b = unsafe { &*bundle };
-        b.extra
-            .lock_inner()
-            .store
-            .injected_conflicts
-            .push_back(k.to_owned());
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Ok(k) = checked_slice(key_ptr, key_len, "conflict_key", 256)
+            && !k.is_empty()
+        {
+            let b = unsafe { &*bundle };
+            b.extra
+                .lock_inner()
+                .store
+                .injected_conflicts
+                .push_back(k.to_owned());
+        }
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -995,16 +999,19 @@ pub unsafe extern "C" fn nexus_sprint_set_bus_session(
     if bundle.is_null() {
         return 0;
     }
-    let Ok(seat) = checked_slice(seat_ptr, seat_len, "seat", 128) else { return 0; };
-    let Ok(sess) = checked_slice(sess_ptr, sess_len, "sess", 128) else { return 0; };
-    let b = unsafe { &*bundle };
-    let mut h = b.extra.lock_inner();
-    if sess.is_empty() {
-        h.bus.sessions.remove(seat);
-    } else {
-        h.bus.sessions.insert(seat.to_owned(), sess.to_owned());
-    }
-    1
+    catch_unwind(AssertUnwindSafe(|| -> i32 {
+        let Ok(seat) = checked_slice(seat_ptr, seat_len, "seat", 128) else { return 0; };
+        let Ok(sess) = checked_slice(sess_ptr, sess_len, "sess", 128) else { return 0; };
+        let b = unsafe { &*bundle };
+        let mut h = b.extra.lock_inner();
+        if sess.is_empty() {
+            h.bus.sessions.remove(seat);
+        } else {
+            h.bus.sessions.insert(seat.to_owned(), sess.to_owned());
+        }
+        1
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -1018,12 +1025,15 @@ pub unsafe extern "C" fn nexus_sprint_set_stream_base(
     if bundle.is_null() {
         return 0;
     }
-    let Ok(stream) = checked_slice(stream_ptr, stream_len, "stream", 128) else { return 0; };
-    let Ok(base) = checked_slice(base_ptr, base_len, "base", 128) else { return 0; };
-    let b = unsafe { &*bundle };
-    let mut h = b.extra.lock_inner();
-    h.edges.streams.entry(stream.to_owned()).or_default().base_sha = base.to_owned();
-    1
+    catch_unwind(AssertUnwindSafe(|| -> i32 {
+        let Ok(stream) = checked_slice(stream_ptr, stream_len, "stream", 128) else { return 0; };
+        let Ok(base) = checked_slice(base_ptr, base_len, "base", 128) else { return 0; };
+        let b = unsafe { &*bundle };
+        let mut h = b.extra.lock_inner();
+        h.edges.streams.entry(stream.to_owned()).or_default().base_sha = base.to_owned();
+        1
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -1148,6 +1158,85 @@ pub unsafe extern "C" fn nexus_sprint_eval_adhoc(
         Err(_) => {
             let msg = b"panic in nexus_sprint_eval_adhoc";
             unsafe { cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len()) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod ffi_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn ffi_sprint_mutators_catch_poisoned_mutex_and_null_bundle() {
+        unsafe {
+            nexus_sprint_reset_host(std::ptr::null());
+            nexus_sprint_inject_conflict(std::ptr::null(), std::ptr::null(), 0);
+            assert_eq!(
+                nexus_sprint_set_bus_session(std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), 0),
+                0
+            );
+            assert_eq!(
+                nexus_sprint_set_stream_base(std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), 0),
+                0
+            );
+
+            // Poison the inner mutex and verify FFI mutators catch unwind instead of aborting/UB.
+            let extra = HostExtra::default();
+            let extra_clone = extra.clone();
+            let _ = std::thread::spawn(move || {
+                let _guard = extra_clone.lock_inner();
+                panic!("intentional poison for FFI safety test");
+            })
+            .join();
+            let bundle = NexusSprintBundle {
+                modules: BTreeMap::new(),
+                extra,
+            };
+            nexus_sprint_reset_host(&bundle);
+            let k = b"k";
+            nexus_sprint_inject_conflict(&bundle, k.as_ptr() as *const c_char, k.len());
+            // Recovers cleanly from poisoned mutex without panicking across FFI.
+            assert_eq!(
+                nexus_sprint_set_bus_session(
+                    &bundle,
+                    k.as_ptr() as *const c_char,
+                    k.len(),
+                    k.as_ptr() as *const c_char,
+                    k.len(),
+                ),
+                1
+            );
+            assert_eq!(
+                nexus_sprint_set_stream_base(
+                    &bundle,
+                    k.as_ptr() as *const c_char,
+                    k.len(),
+                    k.as_ptr() as *const c_char,
+                    k.len(),
+                ),
+                1
+            );
+            // Rejects oversized slice lengths cleanly without UB.
+            assert_eq!(
+                nexus_sprint_set_bus_session(
+                    &bundle,
+                    k.as_ptr() as *const c_char,
+                    usize::MAX,
+                    k.as_ptr() as *const c_char,
+                    k.len(),
+                ),
+                0
+            );
+            assert_eq!(
+                nexus_sprint_set_stream_base(
+                    &bundle,
+                    k.as_ptr() as *const c_char,
+                    usize::MAX,
+                    k.as_ptr() as *const c_char,
+                    k.len(),
+                ),
+                0
+            );
         }
     }
 }

@@ -904,13 +904,15 @@ pub unsafe extern "C" fn nexus_views_resp_set(
     if resp.is_null() {
         return;
     }
-    let buf = unsafe { &mut *resp };
-    buf.ok = ok != 0;
-    buf.data.clear();
-    if !ptr.is_null() && len > 0 {
-        let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
-        buf.data.extend_from_slice(bytes);
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let buf = unsafe { &mut *resp };
+        buf.ok = ok != 0;
+        buf.data.clear();
+        if !ptr.is_null() && len > 0 && len <= isize::MAX as usize {
+            let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
+            buf.data.extend_from_slice(bytes);
+        }
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -955,6 +957,15 @@ pub unsafe extern "C" fn nexus_views_compile_bundle(
     callbacks: NexusViewsHostCallbacks,
 ) -> NexusViewsCompileResult {
     let res = catch_unwind(AssertUnwindSafe(|| -> NexusViewsCompileResult {
+        const MAX_FFI_MODULES: usize = 4096;
+        const MAX_FFI_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+        if module_count > MAX_FFI_MODULES
+            || module_count
+                .checked_mul(std::mem::size_of::<NexusViewsModuleInput>())
+                .is_none_or(|b| b > isize::MAX as usize)
+        {
+            return NexusViewsCompileResult::err("module_count exceeds FFI limit");
+        }
         if module_count > 0 && modules.is_null() {
             return NexusViewsCompileResult::err("null modules array");
         }
@@ -971,6 +982,8 @@ pub unsafe extern "C" fn nexus_views_compile_bundle(
             };
             let src = if m.source_len == 0 {
                 ""
+            } else if m.source_len > MAX_FFI_SOURCE_BYTES || m.source_len > isize::MAX as usize {
+                return NexusViewsCompileResult::err(format!("{name}:1:1: source_len exceeds FFI limit"));
             } else if m.source.is_null() {
                 return NexusViewsCompileResult::err(format!("{name}:1:1: null source buffer"));
             } else {
@@ -1029,4 +1042,51 @@ pub unsafe extern "C" fn nexus_views_bundle_call(
         bundle_call_impl(b, mod_name, func, args, limits, callbacks)
     }));
     res.unwrap_or_else(|_| NexusViewsCallResult::err("panic inside nexus_views_bundle_call", NexusViewsEvalStats::default()))
+
+}
+
+#[cfg(test)]
+mod ffi_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn ffi_views_rejects_huge_counts_and_lengths() {
+        unsafe {
+            let limits = NexusViewsEvalLimits {
+                max_steps: 100_000,
+                max_ticks: 100_000,
+                max_duration_ms: 1000,
+                max_heap_bytes: 16 * 1024 * 1024,
+                max_callstack_depth: 32,
+            };
+            let cbs = NexusViewsHostCallbacks {
+                host_ctx: std::ptr::null_mut(),
+                host_invoke: None,
+                test_reset: None,
+            };
+            let res = nexus_views_compile_bundle(std::ptr::null(), usize::MAX, limits, cbs);
+            assert!(res.bundle.is_null());
+            assert!(!res.error.ptr.is_null());
+            nexus_views_string_free(res.error.ptr);
+
+            let mod_name = CString::new("v.star").unwrap();
+            let input = NexusViewsModuleInput {
+                name: mod_name.as_ptr(),
+                source: mod_name.as_ptr(),
+                source_len: usize::MAX,
+            };
+            let res2 = nexus_views_compile_bundle(&input, 1, limits, cbs);
+            assert!(res2.bundle.is_null());
+            assert!(!res2.error.ptr.is_null());
+            nexus_views_string_free(res2.error.ptr);
+
+            let mut resp = NexusViewsRespBuf {
+                ok: false,
+                data: Vec::new(),
+            };
+            nexus_views_resp_set(&mut resp, mod_name.as_ptr(), usize::MAX, 1);
+            assert!(resp.ok);
+            assert!(resp.data.is_empty());
+        }
+    }
 }
