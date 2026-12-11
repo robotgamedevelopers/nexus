@@ -4,6 +4,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
+#include "app/broker/social_services.h"
 #include "app/broker/status_tools.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
@@ -2466,6 +2467,165 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+
+void test_nexus_mail_rfc_imap_smtp_and_threading() {
+    // 1. Pure RFC 5322 folded + case-insensitive header parsing
+    {
+        const std::vector<std::string> lines = {
+            "from: Alice Example <alice@example.org>\r\n",
+            "reply-to: \"Team List\"\r\n",
+            " <team@example.org>\r\n",
+            "SUBJECT: Weekly\r\n",
+            "\tStatus Update\r\n",
+            "Message-Id: <msg-2@example.org>\r\n",
+            "references: <msg-0@example.org>\r\n",
+            " <msg-1@example.org>\r\n",
+            "Date: Fri, 11 Dec 2026 18:00:00 +0000\r\n",
+        };
+        const MailHeaders h = parse_rfc5322_headers(lines);
+        CHECK(h.from == "Alice Example <alice@example.org>");
+        CHECK(h.reply_to == "\"Team List\" <team@example.org>");
+        CHECK(h.subject == "Weekly Status Update");
+        CHECK(h.message_id == "<msg-2@example.org>");
+        CHECK(h.references == "<msg-0@example.org> <msg-1@example.org>");
+        CHECK(h.date == "Fri, 11 Dec 2026 18:00:00 +0000");
+        CHECK(build_reply_references(h.references, h.message_id) ==
+              "<msg-0@example.org> <msg-1@example.org> <msg-2@example.org>");
+        // Already ending with orig_mid does not duplicate
+        CHECK(build_reply_references("<msg-1@example.org> <msg-2@example.org>", "<msg-2@example.org>") ==
+              "<msg-1@example.org> <msg-2@example.org>");
+    }
+
+    // 2. Pure RFC 3501 SEARCH UID parsing + limit cap + tagged error check + SMTP 4xx/5xx check
+    {
+        std::vector<std::string> uids;
+        CHECK(parse_imap_search_uids({"* SEARCH 10 20 30 40 50", "A003 OK SEARCH completed"}, 3, uids));
+        CHECK(uids.size() == 3 && uids[0] == "50" && uids[1] == "40" && uids[2] == "30");
+        CHECK(parse_imap_search_uids({"* SEARCH", "A003 OK SEARCH completed"}, 5, uids));
+        CHECK(uids.empty());
+        CHECK(!parse_imap_search_uids({"UID 101 Subject: Legacy"}, 5, uids));
+
+        std::string err;
+        CHECK(check_imap_tagged_responses({"* OK ready", "A001 OK LOGIN completed", "A002 OK EXAMINE"}, err));
+        CHECK(!check_imap_tagged_responses({"A001 NO authentication failed"}, err));
+        CHECK(err.find("A001 NO") != std::string::npos);
+        CHECK(!check_imap_tagged_responses({"A003 BAD unknown argument LIMIT"}, err));
+
+        CHECK(check_smtp_responses({"220 mail.example.org ESMTP", "250 OK", "354 End data with <CR><LF>.<CR><LF>", "250 Queued"}, err));
+        CHECK(!check_smtp_responses({"220 mail", "535 5.7.8 Authentication credentials invalid"}, err));
+        CHECK(err.find("535") != std::string::npos);
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "550 5.1.1 User unknown"}, err));
+        CHECK(!check_smtp_responses({"421 4.7.0 Try again later"}, err));
+    }
+
+    // 3. Deterministic end-to-end McpServer nexus_mail tests (zero sockets, zero real time)
+    class ScriptedMailTransport final : public PqTlsTransport {
+    public:
+        std::vector<std::vector<std::string>> imap_cmds;
+        std::vector<std::vector<std::string>> smtp_cmds;
+        std::vector<std::string> next_imap_search_resps;
+        std::vector<std::string> next_imap_fetch_resps;
+        std::vector<std::string> next_smtp_resps;
+
+        bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls, std::string&) override {
+            out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            return true;
+        }
+        HttpResponse http_request(const HttpRequest&) override { return {}; }
+        bool mail_session(const std::string& proto, const std::string&, std::uint16_t,
+                          const std::vector<std::string>& cmds, PqTlsSessionInfo& out_tls,
+                          std::vector<std::string>& out_resps, std::string&) override {
+            out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            if (proto == "IMAP") {
+                imap_cmds.push_back(cmds);
+                if (cmds.size() >= 3 && cmds[2].find("UID SEARCH") != std::string::npos) {
+                    out_resps = next_imap_search_resps;
+                } else {
+                    out_resps = next_imap_fetch_resps;
+                }
+            } else {
+                smtp_cmds.push_back(cmds);
+                out_resps = next_smtp_resps;
+            }
+            return true;
+        }
+    };
+
+    ScriptedMailTransport tls;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.tls_transport = &tls;
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-mail", false, {}, {}, ""};
+    bool is_err = false;
+
+    // 3a. RFC 3501 list: UID SEARCH ALL (no invalid LIMIT) -> caps to newest 2 -> UID FETCH 40,30
+    tls.next_imap_search_resps = {"* SEARCH 10 20 30 40", "A003 OK SEARCH completed"};
+    tls.next_imap_fetch_resps = {
+        "* 4 FETCH (UID 40 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {64}",
+        "From: bob@example.org",
+        "Subject: Newest mail-secret-pass",
+        "A003 OK FETCH completed",
+    };
+    const std::string list_out = extract_text(
+        call_tool_json(srv, emma, 1, "nexus_mail", R"({"action":"list","limit":2})"), is_err);
+    CHECK(!is_err);
+    CHECK(tls.imap_cmds.size() == 2);
+    CHECK(tls.imap_cmds[0][2] == "A003 UID SEARCH ALL");
+    CHECK(tls.imap_cmds[0][2].find("LIMIT") == std::string::npos);
+    CHECK(tls.imap_cmds[1][2].find("A003 UID FETCH 40,30 ") == 0);
+    CHECK(list_out.find("bob@example.org") != std::string::npos);
+    CHECK(list_out.find("mail-secret-pass") == std::string::npos);  // redacted!
+
+    // 3b. Empty mailbox * SEARCH -> single IMAP session, clean empty notice
+    tls.imap_cmds.clear();
+    tls.next_imap_search_resps = {"* SEARCH", "A003 OK SEARCH completed"};
+    const std::string empty_out = extract_text(
+        call_tool_json(srv, emma, 2, "nexus_mail", R"({"action":"list","folder":"Archive"})"), is_err);
+    CHECK(!is_err && tls.imap_cmds.size() == 1);
+    CHECK(empty_out.find("(no messages in Archive)") != std::string::npos);
+
+    // 3c. IMAP NO auth failure -> fails closed!
+    tls.next_imap_search_resps = {"A001 NO invalid credentials"};
+    const std::string auth_err = extract_text(
+        call_tool_json(srv, emma, 3, "nexus_mail", R"({"action":"list"})"), is_err);
+    CHECK(is_err && auth_err.find("A001 NO") != std::string::npos);
+
+    // 3d. SMTP 550 rejection -> fails closed, never claims Sent!
+    tls.next_smtp_resps = {"220 mail.example.org", "250 OK", "550 5.1.1 No such user"};
+    const std::string smtp_err = extract_text(
+        call_tool_json(srv, emma, 4, "nexus_mail",
+                       R"({"action":"send","to":["nobody@example.org"],"subject":"Hi","body":"Hello"})"),
+        is_err);
+    CHECK(is_err && smtp_err.find("550") != std::string::npos && smtp_err.find("Sent email") == std::string::npos);
+
+    // 3e. Reply with mixed-case folded headers + Reply-To precedence + References chain + MIME headers
+    tls.next_imap_fetch_resps = {
+        "from: Original <orig@example.org>",
+        "reply-to: Reply Target",
+        " <reply-target@example.org>",
+        "subject: Thread",
+        "\tTopic",
+        "message-id: <m2@example.org>",
+        "references: <m1@example.org>",
+        "A003 OK FETCH completed",
+    };
+    tls.next_smtp_resps = {"220 mail", "250 OK", "235 Auth ok", "250 OK", "250 OK", "354 Go", "250 Queued"};
+    const std::string reply_out = extract_text(
+        call_tool_json(srv, emma, 5, "nexus_mail", R"({"action":"reply","uid":"40","body":"Got it!"})"), is_err);
+    CHECK(!is_err);
+    CHECK(reply_out.find("reply-target@example.org") != std::string::npos);
+    CHECK(!tls.smtp_cmds.empty());
+    const auto& sc = tls.smtp_cmds.back();
+    CHECK(sc[3] == "RCPT TO:<reply-target@example.org>");
+    const std::string& r_mime = sc[5];
+    CHECK(r_mime.find("Subject: Re: Thread Topic\r\n") != std::string::npos);
+    CHECK(r_mime.find("MIME-Version: 1.0\r\n") != std::string::npos);
+    CHECK(r_mime.find("Content-Type: text/plain; charset=utf-8\r\n") != std::string::npos);
+    CHECK(r_mime.find("In-Reply-To: <m2@example.org>\r\n") != std::string::npos);
+    CHECK(r_mime.find("References: <m1@example.org> <m2@example.org>\r\n") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2649,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_nexus_mail_rfc_imap_smtp_and_threading();
     return check::finish("app_broker_test");
 }
