@@ -79,6 +79,7 @@ public:
         return inner_.adopt_lock(dir, descriptor, out);
     }
 
+    std::function<void()> on_before_sync;
     std::function<void()> on_sync_fail;
     std::function<void(const std::string&, const std::string&)> on_rename_;
 
@@ -97,6 +98,9 @@ private:
             return s;
         }
         Status sync() override {
+            if (wfs_.on_before_sync) {
+                wfs_.on_before_sync();
+            }
             Status s = base_->sync();
             if (!s.is_ok() && wfs_.on_sync_fail) {
                 wfs_.on_sync_fail();
@@ -286,20 +290,37 @@ int main(int argc, char** argv) {
                 wfs.on_sync_fail = [&]() {};
             }
 
-            // Record begin before sync
-            const bool watch_early = (faulty == "watchbefore");
-            tw.push("begin", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                    watches_seen, next_seq, ops_s, 1, 0, watch_early);
+            // Observe whether C++ Store actually fired watches before WalkAppend::sync() ran
+            // rather than trusting the CLI flag (de-hollowing --faulty-watchbefore).
+            const std::uint64_t pre_seq = store->seq();
+            const std::string pre_state = state_record(store.get());
+            const std::uint64_t pre_watches = watches_seen;
+            bool observed_watch_early = false;
+            wfs.on_before_sync = [&]() {
+                if (watches_seen > pre_watches) {
+                    observed_watch_early = true;
+                }
+            };
 
             auto tx = store->begin();
             if (v1 == 0) (void)tx->erase("t", "k1");
             else (void)tx->put("t", "k1", {static_cast<std::uint8_t>(v1)});
-            if (v2 == 0) (void)tx->erase("t", "k2");
-            else (void)tx->put("t", "k2", {static_cast<std::uint8_t>(v2)});
+            const bool drop_k2_fault = (faulty == "partialtx" && v2 != 0 &&
+                                        static_cast<int>(tw.records.size()) >= min_steps - 4);
+            if (drop_k2_fault) {
+                (void)tx->erase("t", "k2");
+            } else {
+                if (v2 == 0) (void)tx->erase("t", "k2");
+                else (void)tx->put("t", "k2", {static_cast<std::uint8_t>(v2)});
+            }
 
             Status cs = tx->commit();
+            wfs.on_before_sync = nullptr;
             wfs.clear_crash();
             mem.clear_faults();
+
+            tw.push("begin", open_p, false, pre_seq, pre_state, open_p, false, lock_p,
+                    pre_watches, next_seq, ops_s, 1, 0, observed_watch_early);
 
             if (wfs.crashed_this_op()) {
                 wfs.reset_crashed();
