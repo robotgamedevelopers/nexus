@@ -101,6 +101,47 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # nexus-nova (tools/nova): the C++17 helper. The binary is nexus-nova.
+    if(UNIX)
+        set(nexus_nova_warnings -Wall -Wextra -Wpedantic -Werror)
+        add_executable(nexus_nova_tool
+            tools/nova/main.cpp
+            tools/nova/json.cpp
+            tools/nova/path_util.cpp
+            tools/nova/capabilities.cpp
+            tools/nova/args.cpp
+            tools/nova/wall.cpp
+            tools/nova/roots.cpp
+            tools/nova/record.cpp
+            tools/nova/nova.cpp)
+        target_compile_options(nexus_nova_tool PRIVATE ${nexus_nova_warnings})
+        set_target_properties(nexus_nova_tool PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            OUTPUT_NAME nexus-nova
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        add_executable(nexus_nova_test
+            tools/nova/tests/nova_test.cpp
+            tools/nova/json.cpp
+            tools/nova/path_util.cpp
+            tools/nova/capabilities.cpp
+            tools/nova/args.cpp
+            tools/nova/wall.cpp
+            tools/nova/roots.cpp
+            tools/nova/record.cpp
+            tools/nova/nova.cpp)
+        target_include_directories(nexus_nova_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/nova")
+        target_compile_options(nexus_nova_test PRIVATE ${nexus_nova_warnings})
+        set_target_properties(nexus_nova_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME nova_test
+            COMMAND nexus_nova_test "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(nova_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -897,7 +938,25 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    # nexus-nova, folded to C++17. Same target name and output path the server finds beside itself.
+    add_executable(nexus_nova_tool
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/main.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/json.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/path_util.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/capabilities.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/args.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/wall.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/roots.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/record.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/nova.cpp)
+    target_compile_options(nexus_nova_tool PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_nova_tool PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_NAME nexus-nova
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    foreach(helper IN ITEMS tools sandbox secrets config sprint)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()

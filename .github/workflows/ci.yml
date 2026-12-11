@@ -191,8 +191,9 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-policy.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          # The nova-tools commands' helper (tools/nova): its unit tests, a fake runner for every command.
-          (cd tools/nova && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
+          # The nova-tools commands' helper (tools/nova): C++17 build and unit tests (a fake runner for every command).
+          (cd tools/nova && sh build.sh tool "$runtime/nexus-nova" && sh build.sh test "$runtime/nova_test")
+          "$runtime/nova_test" "$PWD"
           # The packaged sandbox (tools/sandbox): its unit tests, Linux's own among them; no wall is applied.
           (cd tools/sandbox && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           # nexus_secrets (tools/secrets): its unit tests, on a store and fake sops made in each test's own directory.
@@ -282,9 +283,14 @@ jobs:
       - name: The capability grants' unit tests
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/capabilities ./...
-      - name: The nova-tools runner's functional tests
+      - name: The nova-tools runner's C++ unit and runner tests
         if: ${{ !cancelled() }}
-        run: bash .github/go-tests.sh tools/nova -tags functional ./...
+        run: |
+          out=$(mktemp -d "$RUNNER_TEMP/nexus-nova-test.XXXXXX")
+          trap 'rm -rf "$out"' EXIT
+          sh tools/nova/build.sh tool "$out/nexus-nova"
+          sh tools/nova/build.sh test "$out/nova_test"
+          "$out/nova_test" "$PWD"
       - name: nexus_secrets on a real store
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/secrets -tags functional .

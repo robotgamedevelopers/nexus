@@ -66,7 +66,7 @@ set(apis "NSMetadataQuery|MDQueryCreate|PHPhotoLibrary|PHAsset|CNContactStore|AB
 set(folders "~/(Music|Movies|Pictures|Desktop|Documents|Downloads|Library/(Mail|Messages|Safari|Calendars|Photos|Mobile Documents))|HOME[})]*/(Music|Movies|Pictures|Desktop|Documents|Downloads)|Photos Library|AddressBook|Mobile Documents")
 # The files that name them to refuse them, or to say why (the rule's three ports, the instructions, this scan).
 set(exempt
-    "drivers/claude/src/roots.ts" "drivers/rpc/nexus_rpc/roots.py" "tools/nova/roots.go"
+    "drivers/claude/src/roots.ts" "drivers/rpc/nexus_rpc/roots.py" "tools/nova/roots.cpp"
     "drivers/rpc/nexus_rpc/file-access-rule.txt" "tests/wall/privacy_scan.cmake")
 file(GLOB_RECURSE sources
     "${ROOT}/src/*" "${ROOT}/drivers/claude/src/*" "${ROOT}/drivers/rpc/nexus_rpc/*" "${ROOT}/tools/*"
