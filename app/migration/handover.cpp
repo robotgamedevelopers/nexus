@@ -1391,7 +1391,9 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     emit("quiesce");
 
     auto abort_pre = [&](const V1World* w, Status st, std::string_view why = {}) -> HandoverReport {
-        (void)perform_rollback_internal(opts, w, false, false, false,
+        // Cutover H3 (t-v2-cutover-h3): v1 was stopped/quiesced before cutover, so any pre-activation
+        // abort MUST call ctrl.restore_v1() (force_unit_restore = true) before reporting RolledBackToV1.
+        (void)perform_rollback_internal(opts, w, false, /*force_unit_restore=*/true, false,
                                         why.empty() ? std::string_view(st.message) : why,
                                         rep.service_actions, rep.rescue_banner);
         emit("abort_pre");

@@ -970,6 +970,37 @@ void run_functional_rehearsal_for_host(HostKind host) {
         auto mid_fx = build_realistic_v1039_tree(root + "_concurrent_import", host);
         MidImportMutator mut(mid_fx.opts.v1.v1_client_dir + "/kept-drafts.txt");
         HandoverEngine mid_eng(&mut);
+        // t-v2-cutover-h3: pre-activation abort MUST restart v1 via restore_v1() before reporting
+        // RolledBackToV1, and MUST enter L9Rescue (never RolledBackToV1) if restore_v1() fails.
+        {
+            DryRunServiceController h3_ctrl;
+            HandoverOptions h3_opts = mid_fx.opts;
+            h3_opts.crash_at = CrashPoint::AfterSnapshot;
+            h3_opts.service_controller = &h3_ctrl;
+            h3_opts.allow_dry_run_controller = true;
+            HandoverEngine h3_eng;
+            const HandoverReport h3_rep = h3_eng.execute_cutover(
+                h3_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!h3_rep.status.ok());
+            CHECK(h3_rep.phase == HandoverPhase::RolledBackToV1);
+            CHECK(h3_ctrl.restore_calls() == 1);
+            CHECK(!h3_rep.service_actions.empty());
+
+            struct FailingRestoreCtrl final : ServiceController {
+                Status activate_v2(const HandoverOptions&, std::vector<std::string>&) override { return Status::Ok(); }
+                Status restore_v1(const HandoverOptions&, std::vector<std::string>&) override {
+                    return Status::IoError("v1 failed to restart");
+                }
+            } fail_restore_ctrl;
+            h3_opts.service_controller = &fail_restore_ctrl;
+            HandoverEngine h3_fail_eng;
+            const HandoverReport h3_fail_rep = h3_fail_eng.execute_cutover(
+                h3_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!h3_fail_rep.status.ok());
+            CHECK(h3_fail_rep.phase == HandoverPhase::L9Rescue);
+            CHECK(h3_fail_rep.service_owner == ServiceOwner::Rescue);
+        }
+
         const HandoverReport mid_rep = mid_eng.execute_cutover(
             mid_fx.opts, [](const std::string&, std::string&) { return true; });
         CHECK(!mid_rep.status.ok());
