@@ -231,6 +231,51 @@ int main() {
         CHECK(fd_caps.granted("operator", "reserve.set"));
         ::close(sfd);
     }
+
+    // 14. Regression: reserve-audit.jsonl opened via openat(dir_fd, O_NOFOLLOW, 0600):
+    //     refuses pre-existing 0644 or symlinked audit file; fresh file is created 0600 with audit record.
+    {
+        const std::string aud_dir = (dir / "audit_perm_dir").string();
+        std::filesystem::create_directories(aud_dir, ec);
+        CHECK(::chmod(aud_dir.c_str(), 0700) == 0);
+        const std::string aud_path = aud_dir + "/reserve-audit.jsonl";
+        {
+            std::ofstream f(aud_path);
+            f << "preexisting\n";
+        }
+        CHECK(::chmod(aud_path.c_str(), 0644) == 0);
+        CHECK(run_reserve_cli({"set", "--slots", "10", "--state-dir", aud_dir, "--principal", "operator"},
+                              "", clock, out, err, nullptr, true) != 0);
+
+        // Symlinked audit file must also be refused.
+        CHECK(::unlink(aud_path.c_str()) == 0);
+        const std::string outside_file = (dir / "outside_audit.jsonl").string();
+        {
+            std::ofstream f(outside_file);
+            f << "victim\n";
+        }
+        CHECK(::chmod(outside_file.c_str(), 0600) == 0);
+        CHECK(::symlink(outside_file.c_str(), aud_path.c_str()) == 0);
+        CHECK(run_reserve_cli({"set", "--slots", "10", "--state-dir", aud_dir, "--principal", "operator"},
+                              "", clock, out, err, nullptr, true) != 0);
+        {
+            std::ifstream vf(outside_file);
+            std::string vc((std::istreambuf_iterator<char>(vf)), std::istreambuf_iterator<char>());
+            CHECK(vc == "victim\n");
+        }
+
+        // Fresh audit file created 0600 and receives audit record.
+        CHECK(::unlink(aud_path.c_str()) == 0);
+        CHECK(run_reserve_cli({"set", "--slots", "10", "--state-dir", aud_dir, "--principal", "operator"},
+                              "", clock, out, err, nullptr, true) == 0);
+        struct stat ast{};
+        CHECK(::stat(aud_path.c_str(), &ast) == 0);
+        CHECK(S_ISREG(ast.st_mode));
+        CHECK((ast.st_mode & 0777) == 0600);
+        std::ifstream af(aud_path);
+        std::string ac((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>());
+        CHECK(ac.find("reserve_set") != std::string::npos);
+    }
 #endif
 
     std::filesystem::remove_all(dir, ec);

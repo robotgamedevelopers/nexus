@@ -293,8 +293,70 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
         jobs::AuditSink& inner_;
     };
 
-    A2ReserveStore rstore(*st);
+#if !defined(_WIN32)
+    class FdAuditSink final : public jobs::AuditSink {
+    public:
+        explicit FdAuditSink(int fd) : fd_(fd) {}
+        jobs::Status append(const jobs::AuditRecord& record) override {
+            if (!cache_.empty() && record.seq <= cache_.back().seq) {
+                return jobs::Status{jobs::Code::invalid, 0, "audit: non-monotonic sequence"};
+            }
+            auto sanitize = [](const std::string& in) {
+                std::string out;
+                out.reserve(in.size());
+                for (char c : in) out.push_back((c == '\t' || c == '\n' || c == '\r') ? ' ' : c);
+                return out;
+            };
+            const std::string line =
+                std::to_string(record.seq) + "\t" + std::to_string(record.timestamp) + "\t" +
+                jobs::audit_kind_name(record.kind) + "\t" + sanitize(record.actor) + "\t" +
+                sanitize(record.subject) + "\t" + sanitize(record.outcome) + "\t" +
+                sanitize(record.detail) + "\n";
+            std::size_t written = 0;
+            while (written < line.size()) {
+                const ssize_t n = ::write(fd_, line.data() + written, line.size() - written);
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    return jobs::Status{jobs::Code::os, errno, "audit: write failed"};
+                }
+                written += static_cast<std::size_t>(n);
+            }
+            (void)::fsync(fd_);
+            cache_.push_back(record);
+            return jobs::Status{};
+        }
+        std::vector<jobs::AuditRecord> all() const override { return cache_; }
+
+    private:
+        int fd_ = -1;
+        std::vector<jobs::AuditRecord> cache_;
+    };
+
+    ScopedFd fallback_audit_dir_fd;
+    int audit_dir_fd = verified_dir_fd.fd;
+    if (audit_dir_fd < 0) {
+        const int lock_fd = st->lock_descriptor();
+        fallback_audit_dir_fd.fd =
+            lock_fd >= 0 ? ::openat(lock_fd, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+        audit_dir_fd = fallback_audit_dir_fd.fd;
+    }
+    ScopedFd audit_fd(audit_dir_fd >= 0
+                          ? ::openat(audit_dir_fd, "reserve-audit.jsonl",
+                                     O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600)
+                          : -1);
+    struct stat audit_st{};
+    if (audit_fd.fd < 0 || ::fstat(audit_fd.fd, &audit_st) != 0 || !S_ISREG(audit_st.st_mode) ||
+        audit_st.st_uid != ::geteuid() || (audit_st.st_mode & 0077) != 0) {
+        out_stderr =
+            "nexus-engine reserve: refused (reserve-audit.jsonl must be a non-symlink regular file owned by effective uid with mode 0600)\n";
+        return 1;
+    }
+    FdAuditSink raw_audit_sink(audit_fd.fd);
+#else
     jobs::FileAuditSink raw_audit_sink(state_dir + "/reserve-audit.jsonl");
+#endif
+
+    A2ReserveStore rstore(*st);
     RedactingReserveAuditSink audit_sink(raw_audit_sink);
     jobs::AuditLog audit(clock, &audit_sink);
     std::unique_ptr<StateDirOwnerReserveCaps> owned_caps;
