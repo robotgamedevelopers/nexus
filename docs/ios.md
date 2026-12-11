@@ -80,9 +80,12 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   --dir <dir>`. The gate allows five `nexus-server` commands with specific argument forms for the mobile link.
   `new` starts the link, `history-page` and `archived-page` fetch history, `reply-image` fetches a reply image,
   and `vault-window` accepts the `names`, `show`, and `set` operations. The gate also checks the names and
-  values of any environment assignments sent with the command. For reply images, the gate checks the path syntax
-  and the server checks file type and whether the session may access the file. The mock's custom bootstrap command
-  requires a key without this forced command.
+  values of any environment assignments sent with the command. A reply-image path can include spaces and UTF-8,
+  including the narrow space in macOS screenshot names. It must be absolute and at most 4096 bytes. The gate
+  refuses shell metacharacters, control characters, empty components, and `.` or `..` components. It passes the path
+  as one argument to the login shell. The gate uses the system Perl (`/usr/bin/perl`) to validate paths with
+  spaces or UTF-8. The server checks file type and whether the session may access the file.
+  The mock's custom bootstrap command requires a key without this forced command.
 
 Until the server has sent a tab, the window shows the link's line: connecting, or why it failed.
 
