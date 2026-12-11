@@ -36,6 +36,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            core
             app/store
             app/common
             app/drivers
@@ -66,6 +67,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            core
             app/store
             app/common
             app/drivers
@@ -103,6 +105,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            core
             app/store
             app/common
             app/drivers
