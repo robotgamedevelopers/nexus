@@ -165,11 +165,6 @@ Status install(const std::string& root, const std::string& executable, std::stri
         if (!(s = durable_make_directory(root + "/cores")).ok() || !(s = durable_make_directory(build(root, id))).ok()) return s;
         if (!(s = durable_replace(exe_path, bytes.data(), bytes.size(), true)).ok()) return s;
     }
-    bool is_good = false;
-    Status ps;
-    if (probe_good(root, id, is_good).ok() && !is_good && probe_or(mark(root, id, "tried"), ps)) {
-        (void)remove_file(mark(root, id, "tried"));
-    }
     Reporter report{observer};
     if (report(Step::place, id)) return stopped(Step::place);
     if (!(s = write_text(root + "/current", id + "\n")).ok()) return s;
@@ -286,9 +281,37 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (!s.ok()) return s;
     const int starts = current_tried ? first_starts(root, current) : 0;
     if (starts >= kFirstStarts) {
+        // core.md M10: serialize refused-mark writes with mark_good() via judge.lock and re-check good
+        // so a build can never end up both good and refused.
+        Lock jlock;
+        Status js;
+        for (int tries = 0; tries < 50; ++tries) {
+            js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
+            if (js.code != Code::busy) break;
+            clock.sleep_ms(1);
+        }
+        if (js.code == Code::busy) {
+            std::fprintf(stderr, "nexus core boot: judge.lock busy for %s; booting good fallback without writing refused\n", current.c_str());
+            if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
+            return start_fallback("judge.lock busy for current " + current);
+        }
+        if (!js.ok()) return js;
+        bool current_good_now = false;
+        if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
+        if (current_good_now) {
+            jlock.release();
+            if (report(Step::start, current, "prepromote")) return stopped(Step::start);
+            if (!(s = promote(current)).ok()) {
+                std::fprintf(stderr, "nexus core boot: promote fallback failed (%s); booting good current\n", s.what.c_str());
+            }
+            if (report(Step::prepromote, current)) return stopped(Step::prepromote);
+            if (!(s = spawn(current)).ok()) return s;
+            return report(Step::spawn, current) ? stopped(Step::spawn) : finish(current);
+        }
         s = write_text(mark(root, current, "refused"),
                        "its first start was cut short " + std::to_string(starts) + " times: the launcher or the host died\n");
         if (!s.ok()) std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
+        jlock.release();
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback("current " + current + " was refused");
     }
@@ -337,6 +360,11 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
             if (js.code != Code::busy) break;
             clock.sleep_ms(1);
+        }
+        if (js.code == Code::busy) {
+            std::fprintf(stderr, "nexus core boot: judge.lock busy for %s; booting good fallback without writing refused\n", current.c_str());
+            if (report(Step::judge, current, "spawn")) return stopped(Step::judge);
+            return start_fallback("judge.lock busy for current " + current + " (" + why + ")");
         }
         if (!js.ok()) return js;
         bool current_good_now = false;
