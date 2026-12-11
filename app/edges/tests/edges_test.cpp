@@ -356,16 +356,24 @@ void pq_crypto_and_redactor() {
 
     // PQ hybrid policy downgrade & allowlist hardening tests (t-v2-sec-pq-software).
     CHECK(validate_pq_tls_policy(tls_pol, why));
+    // Default policy keeps hybrid X25519MLKEM768 and excludes pure MLKEM1024.
+    CHECK(tls_pol.allowed_kex.size() == 1 && tls_pol.allowed_kex[0] == "X25519MLKEM768");
+    CHECK(std::find(tls_pol.allowed_kex.begin(), tls_pol.allowed_kex.end(), "MLKEM1024") == tls_pol.allowed_kex.end());
+    CHECK(!validate_pq_tls_handshake({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, tls_pol, why));
     {
         PqTlsPolicy pq_hybrid_tls = tls_pol;
         pq_hybrid_tls.allowed_kex = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"};
         CHECK(validate_pq_tls_policy(pq_hybrid_tls, why));
         CHECK(validate_pq_tls_handshake({"TLSv1.3", "SecP384r1MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_hybrid_tls, why));
-        // Pure non-hybrid MLKEM1024 must be refused (hybrids only).
+        CHECK(!validate_pq_tls_handshake({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_hybrid_tls, why));
+        // Pure MLKEM1024 validates when explicitly opted into (standalone MLKEM768 remains refused).
         PqTlsPolicy pure_mlkem = pq_hybrid_tls;
         pure_mlkem.allowed_kex = {"MLKEM1024"};
-        CHECK(!validate_pq_tls_policy(pure_mlkem, why));
-        CHECK(!validate_pq_tls_handshake({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_hybrid_tls, why));
+        CHECK(validate_pq_tls_policy(pure_mlkem, why));
+        CHECK(validate_pq_tls_handshake({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pure_mlkem, why));
+        PqTlsPolicy pure_mlkem768 = pq_hybrid_tls;
+        pure_mlkem768.allowed_kex = {"MLKEM768"};
+        CHECK(!validate_pq_tls_policy(pure_mlkem768, why));
 
         PqTlsPolicy bad_ver = tls_pol;
         bad_ver.required_version = "TLSv1.2";
@@ -391,9 +399,15 @@ void pq_crypto_and_redactor() {
     }
     {
         PqSshPolicy pq_hybrid_ssh = ssh_pol;
-        pq_hybrid_ssh.kex_algorithms = "mlkem768x25519-sha256,mlkem1024nistp384-sha384";
+        pq_hybrid_ssh.kex_algorithms = "mlkem768x25519-sha256";
         pq_hybrid_ssh.macs.clear();  // AEAD-only
         CHECK(validate_pq_ssh_policy(pq_hybrid_ssh, why));
+
+        // OpenSSH 10.5 on the fleet rejects mlkem1024nistp384-sha384; refuse until supported.
+        PqSshPolicy unsupported_ssh = ssh_pol;
+        unsupported_ssh.kex_algorithms = "mlkem768x25519-sha256,mlkem1024nistp384-sha384";
+        CHECK(!validate_pq_ssh_policy(unsupported_ssh, why));
+        CHECK(ssh_pol.kex_algorithms.find("mlkem1024nistp384-sha384") == std::string::npos);
 
         PqSshPolicy ecdh_fallback = ssh_pol;
         ecdh_fallback.kex_algorithms = "mlkem768x25519-sha256,ecdh-sha2-nistp256";

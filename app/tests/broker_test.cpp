@@ -2175,7 +2175,10 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     {
         std::string pq_why;
         CHECK(verify_pq_tls({"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true}, pq_why));
-        CHECK(!verify_pq_tls({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+        CHECK(verify_pq_tls({"TLSv1.3", "MLKEM1024", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+        CHECK(!verify_pq_tls({"TLSv1.3", "MLKEM768", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+        CHECK(!verify_pq_tls({"TLSv1.3", "mlkem768x25519-sha256", "TLS_AES_256_GCM_SHA384", true}, pq_why));
+        CHECK(!verify_pq_tls({"TLSv1.3", "mlkem1024nistp384-sha384", "TLS_AES_256_GCM_SHA384", true}, pq_why));
         CHECK(!verify_pq_tls({"TLSv1.3", "sntrup761x25519", "TLS_AES_256_GCM_SHA384", true}, pq_why));
     }
 
