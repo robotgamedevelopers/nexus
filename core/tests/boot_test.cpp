@@ -246,13 +246,14 @@ int main() {
         write(root + "/cores/" + tid + "/" + exe, "CORRUPTED-core-binary-bytes");
         std::string tid2;
         CHECK_REFUSED(boot::install(root, "build-slice1-tamper", tid2), Code::invalid);
-        // Restore authentic bytes and test held judge.lock refusal in boot::launch:
+        // Restore authentic bytes and test held judge.lock without good fallback: falls through to start_fallback
+        // (Code::not_found when no good fallback exists) and does not write refused.
         write(root + "/cores/" + tid + "/" + exe, "authentic-core-binary-bytes");
         {
             platform::Lock jlock;
             CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + tid + "/judge.lock", jlock));
             platform::ExitStatus ended{};
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::not_found);
             CHECK(!fs::exists(root + "/cores/" + tid + "/refused"));
         }
 
@@ -263,12 +264,20 @@ int main() {
         CHECK(tail_out == "NEWEST_TAIL_16B!");
     }
 
-    // core.md M10 & L10:
-    // 1) starts >= kFirstStarts in boot::launch acquires judge.lock before writing `refused`, so it cannot race
-    //    with mark_good() and leave a build both good and refused.
-    // 2) boot::install does not clear `tried` while boot.lock is held (mid-first-start).
+    // core.md M10 & L10 (no-brick rule & CoreBoot.tla Install):
+    // 1) When judge.lock stays busy on starts >= kFirstStarts, boot::launch boots the good fallback without
+    //    writing `refused` (an orphan holding judge.lock can never brick core; retries next boot).
+    // 2) boot::install never clears `tried` (matching CoreBoot.tla's Install).
     {
-        std::printf("-- core.md M10/L10: judge.lock on cut-short refusal and tried preservation during boot.lock\n");
+        std::printf("-- core.md M10/L10: judge.lock busy boots fallback without refused; install preserves tried\n");
+#if !defined(_WIN32)
+        // Install a real runnable good fallback so boot::launch can boot it when judge.lock is busy on current.
+        write("build-m10-good-fb", "#!/bin/sh\nexit 0\n");
+        std::string fb_id;
+        CHECK_OK(boot::install(root, "build-m10-good-fb", fb_id));
+        CHECK_OK(boot::mark_good(root, fb_id));
+        write(root + "/fallback", fb_id + "\n");
+#endif
         write("build-m10", "core-m10-binary-bytes");
         std::string m10_id;
         CHECK_OK(boot::install(root, "build-m10", m10_id));
@@ -277,29 +286,24 @@ int main() {
             platform::Lock jlock;
             CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + m10_id + "/judge.lock", jlock));
             platform::ExitStatus ended{};
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+#if !defined(_WIN32)
+            CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended));
+            CHECK(!ended.signaled && ended.code == 0);
+#else
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::not_found);
+#endif
             CHECK(!fs::exists(root + "/cores/" + m10_id + "/refused"));
         }
 
-        // Switch current away so build-m10 can be reinstalled while boot.lock is held.
+        // CoreBoot.tla Install never clears `tried`.
         write("build-l10-other", "core-l10-other-binary-bytes");
         std::string other_id;
         CHECK_OK(boot::install(root, "build-l10-other", other_id));
         write(root + "/cores/" + m10_id + "/tried", "tried 2\n");
-        {
-            platform::Lock block;
-            CHECK_OK(platform::Lock::try_acquire(root + "/boot.lock", block));
-            std::string reinstall_id;
-            CHECK_OK(boot::install(root, "build-m10", reinstall_id));
-            CHECK(reinstall_id == m10_id);
-            CHECK(boot::first_starts(root, m10_id) == 2);
-        }
-        // Once boot.lock is released, reinstalling clears stale `tried`.
-        CHECK_OK(boot::install(root, "build-l10-other", other_id));
-        std::string reinstall_id2;
-        CHECK_OK(boot::install(root, "build-m10", reinstall_id2));
-        CHECK(reinstall_id2 == m10_id);
-        CHECK(boot::first_starts(root, m10_id) == 0);
+        std::string reinstall_id;
+        CHECK_OK(boot::install(root, "build-m10", reinstall_id));
+        CHECK(reinstall_id == m10_id);
+        CHECK(boot::first_starts(root, m10_id) == 2);
     }
     return check::finish("core_boot_test");
 }
