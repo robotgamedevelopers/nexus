@@ -65,7 +65,7 @@ def resolve_credentials(ask, config = {}):
     target = ask.get("target", "")
     req_ai = ask.get("requested_ai", "")
     req_key = ask.get("key_requested", "")
-    target_domain = ask.get("target_domain", "")
+    target_domain = ask.get("target_domain", "").strip().lower()
 
     if not _valid_ai(ai) or not owner:
         return _fail_msg("invalid server caller ai or owner")
@@ -83,7 +83,10 @@ def resolve_credentials(ask, config = {}):
     if op == "secrets.set":
         if is_child:
             return _fail_msg("R241: child subagents cannot open interactive vault secret prompt")
-        acct = ask.get("account", "").lower() if ask.get("account", "") else owner
+        req_acct = ask.get("account", "").lower()
+        if req_acct and req_acct != owner and not is_admin:
+            return _fail_msg("R241: cross-owner vault account override ('" + req_acct + "' != '" + owner + "') is forbidden")
+        acct = req_acct if req_acct else owner
         if not _valid_ai(acct):
             return _fail_msg("R241: invalid bound account '" + acct + "'")
         if not _valid_ai(target) or len(target) > 128:
@@ -114,12 +117,43 @@ def resolve_credentials(ask, config = {}):
         if req_key and req_key != expected:
             return _fail_msg("service " + op + " permits only " + expected + ", not " + req_key)
         allowed_map = config.get(op + "_accounts", {})
-        if allowed_map and ai not in allowed_map:
-            return _fail_msg("no " + op + " credential configured for AI '" + ai + "'")
+        if allowed_map:
+            if ai not in allowed_map:
+                return _fail_msg("no " + op + " credential configured for AI '" + ai + "'")
+            cfg_entry = allowed_map[ai]
+            effective_sec = expected
+            if type(cfg_entry) == "dict":
+                cfg_sec = cfg_entry.get("secret", "")
+                if cfg_sec and cfg_sec != expected:
+                    return _fail_msg("service " + op + " secret '" + cfg_sec + "' must match per-AI secret " + expected)
+                if cfg_sec:
+                    effective_sec = cfg_sec
+            elif type(cfg_entry) == "string" and cfg_entry and cfg_entry != expected:
+                return _fail_msg("service " + op + " secret '" + cfg_entry + "' must match per-AI secret " + expected)
+            for other_ai in allowed_map:
+                if other_ai != ai:
+                    other_entry = allowed_map[other_ai]
+                    other_sec = ""
+                    if type(other_entry) == "dict":
+                        other_sec = other_entry.get("secret", "")
+                    elif type(other_entry) == "string":
+                        other_sec = other_entry
+                    if other_sec and other_sec == effective_sec:
+                        return _fail_msg("service " + op + " secret '" + other_sec + "' must be unique per AI")
         return _ok_msg([expected], domain, secret = expected, service = op)
 
     if op == "github":
-        if target.startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
+        tl = target.strip().lower()
+        mas_target = (
+            target_domain == "mas-bandwidth" or
+            tl == "mas-bandwidth" or
+            tl.startswith("mas-bandwidth/") or
+            tl.endswith("/mas-bandwidth") or
+            tl.endswith(":mas-bandwidth") or
+            "/mas-bandwidth/" in tl or
+            ":mas-bandwidth/" in tl
+        )
+        if mas_target and (owner != "glenn" or domain != "mas-bandwidth"):
             return _fail_msg("repository '" + target + "' requires owner glenn in mas-bandwidth domain")
         return _ok_msg(["GH_CENTRAL_TOKEN"], domain, secret = "GH_CENTRAL_TOKEN", service = "github")
 
@@ -171,3 +205,30 @@ def test_credentials_policy():
         fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
     if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
         fail("R241 secrets.set must refuse child subagent and raw secret values")
+    # Cross-owner secrets.set override refused for non-admin
+    p_xown = resolve_credentials({"ai": "muse", "owner": "patrick", "account": "glenn", "is_admin": False, "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"})
+    if p_xown["outcome"] != "refused":
+        fail("R241 secrets.set must refuse cross-owner account override for non-admin")
+    # Case-insensitive & URL GitHub mas-bandwidth refusal
+    g_up = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "github", "target": "MAS-BANDWIDTH/nexus"})
+    g_url = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "github", "target": "https://github.com/mas-bandwidth/nexus"})
+    if g_up["outcome"] != "refused" or g_url["outcome"] != "refused":
+        fail("case/URL mas-bandwidth GitHub target must be refused outside mas-bandwidth domain")
+    # Duplicate per-AI service secret refused
+    d_dup = resolve_credentials(
+        {"ai": "emma", "owner": "glenn", "op": "discord"},
+        {"discord_accounts": {"emma": {"secret": "DISCORD_EMMA"}, "rowan": {"secret": "DISCORD_EMMA"}}},
+    )
+    if d_dup["outcome"] != "refused":
+        fail("duplicate per-AI Discord secret must be refused")
+    d_dup_implicit = resolve_credentials(
+        {"ai": "emma", "owner": "glenn", "op": "discord"},
+        {"discord_accounts": {"emma": {}, "rowan": {"secret": "DISCORD_EMMA"}}},
+    )
+    if d_dup_implicit["outcome"] != "refused":
+        fail("implicit duplicate per-AI Discord secret must be refused")
+    # Case-insensitive target_domain and bare org target for mas-bandwidth refused
+    g_td = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "github", "target": "nexus", "target_domain": "MAS-BANDWIDTH"})
+    g_org = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "github", "target": "orgs/mas-bandwidth"})
+    if g_td["outcome"] != "refused" or g_org["outcome"] != "refused":
+        fail("uppercase target_domain or org-level mas-bandwidth target must be refused outside mas-bandwidth domain")
