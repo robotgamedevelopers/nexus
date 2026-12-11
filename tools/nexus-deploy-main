@@ -49,7 +49,10 @@ nice -n 10 ninja -C build-release -j 6 > build-$SHA.log 2>&1 || { tail -30 build
 PASS=$(grep -oE '[0-9]+% tests passed[^\n]*' ctest-$SHA.log | tail -1)
 S=$WORK/nexus-main-$SHA-stage
 rm -rf "$S"; mkdir -p "$S"
-CUR=$(readlink "$DIR/builds/active/current"); CUR="$DIR/builds/active/$CUR"
+[ -L "$DIR/builds/active/current" ] || { echo "deploy: $DIR/builds/active/current is not a symlink"; exit 1; }
+CUR=$(readlink "$DIR/builds/active/current")
+[ -n "$CUR" ] && [ -d "$DIR/builds/active/$CUR/drivers" ] && [ -d "$DIR/builds/active/$CUR/bin" ] || { echo "deploy: invalid active build target: $CUR"; exit 1; }
+CUR="$DIR/builds/active/$CUR"
 # the drivers and the helpers not rebuilt below (nexus-claude-auth, nexus-policy) come from the current build; the
 # programs that are now the one program (nexus-server, nexus-signin-open, the old nexus-server.app) never do
 cp -Rp "$CUR/drivers" "$S/"; mkdir -p "$S/bin"; cp -Rp "$CUR/bin/." "$S/bin/"; chmod -R u+w "$S"
@@ -63,6 +66,7 @@ cmp -s src/server/nexus-claude-auth "$S/bin/nexus-claude-auth" || { echo "deploy
 # there and the lock is as the last deploy saw it; otherwise it is restored here with `npm ci`, never by a hand step: nexus's
 # own housekeeping removes a node_modules beside its lock in a managed root once it is quiet (docs/housekeeping.md), and
 # this checkout is one (2026-12-03: gone, and the build died on a raw "Cannot find module"). DRY_RUN=1 restores it too.
+[ -s "$WORK/nexus-deployed-sha" ] || { echo "deploy: missing or empty $WORK/nexus-deployed-sha"; exit 1; }
 LAST=$(cat "$WORK/nexus-deployed-sha")
 restore_claude_node_modules "$LAST" "$PWD/npm-ci-$SHA.log" || exit 1
 (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && node node_modules/typescript/bin/tsc -p tsconfig.json && cmake -DDRIVER=. -DFROM=../rpc/nexus_rpc -DTO=dist/src -P ../../tools/nexus-deploy-driver-files.cmake) > npm-build-$SHA.log 2>&1 || { tail -20 npm-build-$SHA.log; echo "deploy: claude driver build failed"; exit 1; }
@@ -145,5 +149,5 @@ python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexu
 # the window's policy bundle is this commit's too (the old copy kept), applied before the window restarts
 cp -p ~/.nexus/client/policy.bundle.json "$WORK/client-policy-bak-$SHA.json"; build-release/nexus-policy apply client policy/rules; echo "deploy: client policy applied from $SHA"
 osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; sleep 3; open -g ~/Applications/Nexus.app
-git rev-parse HEAD > "$WORK/nexus-deployed-sha"
+git rev-parse HEAD > "$WORK/nexus-deployed-sha.tmp.$$" && mv -f "$WORK/nexus-deployed-sha.tmp.$$" "$WORK/nexus-deployed-sha"
 echo "deploy: done $SHA $H"
