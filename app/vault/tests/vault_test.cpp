@@ -539,6 +539,33 @@ void test_compat_import_and_redactor() {
     std::map<std::string, SecretBytes> bad_entries;
     CHECK_REFUSED(compat::import_sops_classic(bad_sops, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
 
+    // Stripped SOPS mac or lastmodified MUST be refused loudly (security.md L9: no silent MAC bypass).
+    {
+        auto strip_line_containing = [](const std::string& src, std::string_view needle) {
+            std::string out;
+            std::size_t pos = 0;
+            while (pos < src.size()) {
+                std::size_t nl = src.find('\n', pos);
+                std::size_t end = (nl == std::string::npos) ? src.size() : (nl + 1);
+                std::string_view line(src.data() + pos, end - pos);
+                if (line.find(needle) == std::string_view::npos) {
+                    out.append(line.data(), line.size());
+                }
+                pos = end;
+            }
+            return out;
+        };
+        const std::string no_mac = strip_line_containing(sops_yaml, "    mac: ");
+        const std::string no_lm = strip_line_containing(sops_yaml, "    lastmodified: ");
+        const std::string no_both = strip_line_containing(no_mac, "    lastmodified: ");
+        CHECK_REFUSED(compat::import_sops_classic(no_mac, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+        CHECK(bad_entries.empty());
+        CHECK_REFUSED(compat::import_sops_classic(no_lm, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+        CHECK(bad_entries.empty());
+        CHECK_REFUSED(compat::import_sops_classic(no_both, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+        CHECK(bad_entries.empty());
+    }
+
     // Migrate both entries into PQ vault
     std::size_t imported = 0;
     CHECK_OK(compat::migrate_entries_to_pq_vault(store, "emma", id_emma, imp, &imported));
