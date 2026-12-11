@@ -112,8 +112,10 @@ public:
                       std::string_view new_pq_recipient, bool update_local_key = false,
                       const PqIdentity* new_identity = nullptr);
 
-    // Mints per-AI PQ hybrid (ML-DSA-65 + Ed25519) SSH & package-signing keypairs into the seat's encrypted
-    // vault (`ID_<NAME>`, plus `ID_<NAME>_MAS` iff owner == Owner::glenn). Refuses classical-only algorithms.
+    // Mints this seat's SSH key (`ID_<AI>`) and signing key (`SIGN_<AI>`) into the seat's existing
+    // encrypted vault. Names come from the seat record's AI, never a fixed list of people. A recorded
+    // owner of glenn also receives `ID_<AI>_MAS`. Refuses classical-only algorithms, an unregistered
+    // seat, and a missing seat vault (no empty vault is created here).
     Status mint_identity_keys(std::string_view seat, const PqIdentity& identity,
                               std::string_view algorithm = "ml-dsa-65+ed25519");
 
