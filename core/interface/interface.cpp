@@ -99,6 +99,7 @@ struct Decoder {
     }
 
     template <typename List, typename AddFn> void strs(std::vector<std::string>& dst, const List& src, AddFn) {
+        if (src.count < 0) { ok = false; return; }
         dst.reserve(static_cast<std::size_t>(src.count));
         for (std::int32_t i = 0; i < src.count; ++i) { std::string s; text(s, src[i].value); dst.push_back(std::move(s)); }
     }
@@ -161,13 +162,13 @@ struct WireScratch {
         if (bytes <= 0) return nullptr;
         const auto n = static_cast<std::size_t>(bytes);
         if (n == kSeg && !seg_busy) { if (!seg) seg = static_cast<std::uint8_t*>(std::calloc(1, kSeg)); if (!seg) return nullptr; seg_busy = true; seg_dirty = kSeg; return seg; }
-        if (n <= kSm) for (int i = 0; i < 4; ++i) if (!sm_busy[i]) { if (!sm[i]) sm[i] = static_cast<std::uint8_t*>(std::calloc(1, kSm)); if (!sm[i]) return nullptr; sm_busy[i] = true; sm_dirty[i] = n; return sm[i]; }
+        if (n <= kSm) for (std::size_t i = 0; i < 4; ++i) if (!sm_busy[i]) { if (!sm[i]) sm[i] = static_cast<std::uint8_t*>(std::calloc(1, kSm)); if (!sm[i]) return nullptr; sm_busy[i] = true; sm_dirty[i] = n; return sm[i]; }
         return std::calloc(1, n);
     }
     void release(void* p) {
         if (!p) return;
         if (seg && p == seg) { if (seg_dirty) std::memset(seg, 0, seg_dirty); seg_busy = false; return; }
-        for (int i = 0; i < 4; ++i) if (sm[i] && p == sm[i]) { if (sm_dirty[i]) std::memset(p, 0, sm_dirty[i]); sm_busy[i] = false; return; }
+        for (std::size_t i = 0; i < 4; ++i) if (sm[i] && p == sm[i]) { if (sm_dirty[i]) std::memset(p, 0, sm_dirty[i]); sm_busy[i] = false; return; }
         std::free(p);
     }
     template <typename B> void trim(const B& b) {
@@ -385,7 +386,7 @@ Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
     out = Manifest{}; if (data == nullptr || size == 0 || size > kMaxFrameBytes) return refuse(Code::invalid, "decode_manifest: bad size");
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     const std::int64_t need = wire::ManifestLoadMeasure(bytes, static_cast<std::int64_t>(size));
-    if (need <= 0) return refuse(Code::invalid, "decode_manifest: corrupt manifest");
+    if (need <= 0 || static_cast<std::uint64_t>(need) > kMaxFrameBytes * 4u) return refuse(Code::invalid, "decode_manifest: corrupt manifest");
     std::vector<std::uint8_t> region(static_cast<std::size_t>(need));
     wire::TableReport report;
     const wire::Manifest* m = wire::ManifestLoad(region.data(), need, bytes, static_cast<std::int64_t>(size), &report);

@@ -727,6 +727,12 @@ void unit_slice1_aurora_hardening() {
     Session s3(Role::application);
     s3 = std::move(s2);
     CHECK(s2.phase() == Phase::closed && !s2.has_peer());
+
+    // Manifest encode/decode bounds checks.
+    Manifest m_out;
+    std::vector<std::uint8_t> bad_manifest(16, 0xFF);
+    CHECK_REFUSED(decode_manifest(bad_manifest.data(), bad_manifest.size(), m_out), platform::Code::invalid);
+    CHECK_REFUSED(decode_manifest(bad_manifest.data(), kMaxFrameBytes + 1, m_out), platform::Code::invalid);
 }
 
 void func_slice1_aurora_hardening() {

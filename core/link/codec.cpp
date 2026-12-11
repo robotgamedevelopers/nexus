@@ -32,13 +32,13 @@ struct LinkScratch {
         if (bytes <= 0) return nullptr;
         const auto n = static_cast<std::size_t>(bytes);
         if (n == kSeg && !seg_busy) { if (!seg) seg = static_cast<std::uint8_t*>(std::calloc(1, kSeg)); if (!seg) return nullptr; seg_busy = true; seg_dirty = kSeg; return seg; }
-        if (n <= kSm) for (int i = 0; i < 4; ++i) if (!sm_busy[i]) { if (!sm[i]) sm[i] = static_cast<std::uint8_t*>(std::calloc(1, kSm)); if (!sm[i]) return nullptr; sm_busy[i] = true; sm_dirty[i] = n; return sm[i]; }
+        if (n <= kSm) for (std::size_t i = 0; i < 4; ++i) if (!sm_busy[i]) { if (!sm[i]) sm[i] = static_cast<std::uint8_t*>(std::calloc(1, kSm)); if (!sm[i]) return nullptr; sm_busy[i] = true; sm_dirty[i] = n; return sm[i]; }
         return std::calloc(1, n);
     }
     void release(void* p) {
         if (!p) return;
         if (seg && p == seg) { if (seg_dirty) std::memset(seg, 0, seg_dirty); seg_busy = false; return; }
-        for (int i = 0; i < 4; ++i) if (sm[i] && p == sm[i]) { if (sm_dirty[i]) std::memset(p, 0, sm_dirty[i]); sm_busy[i] = false; return; }
+        for (std::size_t i = 0; i < 4; ++i) if (sm[i] && p == sm[i]) { if (sm_dirty[i]) std::memset(p, 0, sm_dirty[i]); sm_busy[i] = false; return; }
         std::free(p);
     }
     template <typename B> void trim(const B& b) {
@@ -55,6 +55,7 @@ LinkScratch& link_scratch() { thread_local LinkScratch s; return s; }
 
 bool copy_bytes(corelink::TableWorker& w, corelink::TableRef& slot, const std::vector<std::uint8_t>& src) {
     if (src.empty()) return true;
+    if (src.size() > kMaxInstructionBytes) return false;
     std::uint8_t* p = corelink::TableBytesEmplace(w, slot, static_cast<int64_t>(src.size()));
     if (!p) return false;
     std::memcpy(p, src.data(), src.size());
@@ -69,8 +70,8 @@ Status encode_diff(const WireDiff& diff, std::vector<std::uint8_t>& out) {
     corelink::LinkDiff* root = b.GetRoot();
     auto fail = [&](Code c, const char* m) { sc.trim(b); return Status{c, 0, m}; };
     if (!root) return fail(Code::os, "alloc failed");
-    for (const auto& op : diff.opens) { auto* d = corelink::LinkDiffOpensAdd(b.main, root->opens); if (!d) return fail(Code::os, "alloc open"); d->id = op.id; if (!op.name.empty() && !corelink::TableStringEmplace(b.main, d->name, op.name.data(), static_cast<int64_t>(op.name.size()))) return fail(Code::os, "alloc name"); }
-    for (const auto& ch : diff.chunks) { auto* d = corelink::LinkDiffChunksAdd(b.main, root->chunks); if (!d || !copy_bytes(b.main, d->data, ch.data)) return fail(Code::os, "alloc chunk"); d->id = ch.id; d->offset = ch.offset; }
+    for (const auto& op : diff.opens) { if (op.name.size() > kMaxInstructionBytes) return fail(Code::protocol, "open name too large"); auto* d = corelink::LinkDiffOpensAdd(b.main, root->opens); if (!d) return fail(Code::os, "alloc open"); d->id = op.id; if (!op.name.empty() && !corelink::TableStringEmplace(b.main, d->name, op.name.data(), static_cast<int64_t>(op.name.size()))) return fail(Code::os, "alloc name"); }
+    for (const auto& ch : diff.chunks) { if (ch.data.size() > kMaxInstructionBytes) return fail(Code::protocol, "chunk too large"); auto* d = corelink::LinkDiffChunksAdd(b.main, root->chunks); if (!d || !copy_bytes(b.main, d->data, ch.data)) return fail(Code::os, "alloc chunk"); d->id = ch.id; d->offset = ch.offset; }
     for (const auto& cl : diff.closes) { auto* d = corelink::LinkDiffClosesAdd(b.main, root->closes); if (!d) return fail(Code::os, "alloc close"); d->id = cl.id; d->eof_offset = cl.eof_offset; }
     for (const auto& ack : diff.acks) { auto* d = corelink::LinkDiffAcksAdd(b.main, root->acks); if (!d) return fail(Code::os, "alloc ack"); d->id = ack.id; d->received = ack.received; d->window = ack.window; }
     std::int64_t n = corelink::LinkDiffMeasure(b);
@@ -222,8 +223,13 @@ std::size_t FragmentAssembly::retained_bytes() const noexcept {
 }
 Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::vector<std::uint8_t>& out_payload) {
     complete = false; out_payload.clear();
+    if (!frag.payload && frag.payload_len > 0) return Status{Code::invalid, 0, "null fragment payload"};
     if (frag.fragment_num >= kMaxFragmentsPerMessage || frag.payload_len > kMaxInstructionBytes) return Status{Code::protocol, 0, "fragment bounds exceeded"};
-    if (frag.fragment_num == 0 && frag.final) { out_payload.assign(frag.payload, frag.payload + frag.payload_len); complete = true; return Status{}; }
+    if (frag.fragment_num == 0 && frag.final) {
+        for (auto& s : slots_) if (s.active && s.id == frag.fragment_id) s.release();
+        if (frag.payload_len > 0) out_payload.assign(frag.payload, frag.payload + frag.payload_len);
+        complete = true; return Status{};
+    }
     ++clock_;
     auto it = std::find_if(slots_.begin(), slots_.end(), [&](const Slot& s) { return s.active && s.id == frag.fragment_id; });
     if (it == slots_.end()) {
