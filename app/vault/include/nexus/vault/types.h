@@ -98,8 +98,9 @@ const char* owner_name(Owner owner) noexcept;
 Owner parse_owner(std::string_view text) noexcept;
 
 enum class KeyScope {
-    primary, // ID_<NAME>
-    mas,     // ID_<NAME>_MAS (glenn-owned AIs only)
+    primary, // ID_<NAME> SSH
+    mas,     // ID_<NAME>_MAS SSH (recorded owner glenn only; not an AI-name list)
+    signing, // SIGN_<NAME> package signing
 };
 
 struct MintedKeyPublic {
