@@ -76,6 +76,46 @@ bool caught_up(nexus::app::store::Store& store, const sync_ns::WindowSync& win) 
 
 }  // namespace
 
+
+void test_m26_cursor_handover_forward_compat() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "m26", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine eng(*store);
+    CHECK(eng.register_session("emma", 1, true).is_ok());
+    CHECK(eng.set_turn_running(1, true).is_ok());
+
+    store_ns::Bytes ho;
+    CHECK(eng.save_handover(ho).is_ok());
+    CHECK(ho.size() >= 8u);
+
+    // Strip old CRC, append a hypothetical future v3 extension block, and recompute CRC32C.
+    store_ns::Bytes fwd(ho.begin(), ho.end() - 4);
+    store_ns::Writer ext_w;
+    ext_w.u32(0x43555233u);  // hypothetical future v3 tag
+    ext_w.str("future-field");
+    ext_w.u64(42u);
+    const store_ns::Bytes ext_bytes = ext_w.take();
+    fwd.insert(fwd.end(), ext_bytes.begin(), ext_bytes.end());
+    const std::uint32_t new_crc = store_ns::crc32c(store_ns::ByteSpan{fwd.data(), fwd.size()});
+    store_ns::Writer crc_w;
+    crc_w.u32(new_crc);
+    const store_ns::Bytes crc_bytes = crc_w.take();
+    fwd.insert(fwd.end(), crc_bytes.begin(), crc_bytes.end());
+
+    // Restoring a CRC-valid handover with unknown future extension succeeds and preserves state.
+    sync_ns::SessionCursorEngine restored(*store);
+    CHECK(restored.restore_handover(store_ns::ByteSpan{fwd.data(), fwd.size()}).is_ok());
+    CHECK(restored.activity_for(1) == sync_ns::Activity::Running);
+
+    // Bit-flipped CRC still fails closed.
+    store_ns::Bytes corrupt = fwd;
+    corrupt.back() ^= 0xFFu;
+    sync_ns::SessionCursorEngine bad(*store);
+    CHECK(bad.restore_handover(store_ns::ByteSpan{corrupt.data(), corrupt.size()}).code == sync_ns::Code::Failed);
+}
+
 int main(int argc, char** argv) {
     std::uint64_t seeds = 10000;
     for (int i = 1; i < argc; ++i) {
@@ -316,6 +356,7 @@ int main(int argc, char** argv) {
     }
 
     CHECK(passed_seeds == seeds);
+    test_m26_cursor_handover_forward_compat();
     std::printf("sync_dst_test: %llu seeds (%d checks) passed\n",
                 static_cast<unsigned long long>(passed_seeds), g_checks.load());
     return 0;

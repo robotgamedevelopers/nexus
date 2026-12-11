@@ -1061,6 +1061,8 @@ Status SessionCursorEngine::collect_ssh_job(const std::string& job_id) {
     std::lock_guard<std::mutex> g(mu_);
     for (auto& j : ledger_.ssh_jobs) {
         if (j.id == job_id) {
+            const bool prev_finished = j.finished;
+            const bool prev_collected = j.collected;
             j.finished = true;
             j.collected = true;
             auto st = store_.transact([&](store::Transaction& tx) {
@@ -1070,7 +1072,12 @@ Status SessionCursorEngine::collect_ssh_job(const std::string& job_id) {
                 if (it != sessions_.end()) return flush_session_unlocked(tx, it->second);
                 return store::Status::ok();
             });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+            if (!st.is_ok()) {
+                j.finished = prev_finished;
+                j.collected = prev_collected;
+                return Status::make(Code::Failed, st.message());
+            }
+            return Status::ok();
         }
     }
     return Status::make(Code::NotFound, "unknown job_id");
@@ -1192,25 +1199,30 @@ Status SessionCursorEngine::restore_handover(store::ByteSpan data) {
     }
     std::map<std::uint64_t, SessionAgentsRecord> next_agents;
     if (r.ok() && !r.done()) {
-        if (r.u32() != kCursorHandoverExtV2) return Status::make(Code::Failed, "corrupt cursor handover extension");
-        const std::uint32_t cb_cnt = r.u32();
-        if (!r.ok() || cb_cnt > 4096u) return Status::make(Code::Failed, "corrupt credits book count in handover");
-        for (std::uint32_t i = 0; i < cb_cnt && r.ok(); ++i) {
-            std::string acct = r.str();
-            const std::uint64_t until = r.u64();
-            if (acct.empty()) return Status::make(Code::Failed, "empty account in credits book handover");
-            next_ledger.credits_book[std::move(acct)] = until;
-        }
-        const std::uint32_t ag_cnt = r.u32();
-        if (!r.ok() || ag_cnt > 4096u) return Status::make(Code::Failed, "corrupt agents count in handover");
-        for (std::uint32_t i = 0; i < ag_cnt && r.ok(); ++i) {
-            SessionAgentsRecord rec;
-            auto bs = r.span_bytes();
-            if (!decode_session_agents_record(bs, rec)) return Status::make(Code::Failed, "corrupt agents in handover");
-            next_agents[rec.session_id] = std::move(rec);
+        // Forward-compatible extension decoding (fable-whole.md M26): the entire blob is already
+        // CRC32C-verified above, so unknown future extension tags or trailing v3+ extension bytes
+        // after a valid v2 block are safely ignored on rollback instead of failing fatally.
+        const std::uint32_t ext_tag = r.u32();
+        if (r.ok() && ext_tag == kCursorHandoverExtV2) {
+            const std::uint32_t cb_cnt = r.u32();
+            if (!r.ok() || cb_cnt > 4096u) return Status::make(Code::Failed, "corrupt credits book count in handover");
+            for (std::uint32_t i = 0; i < cb_cnt && r.ok(); ++i) {
+                std::string acct = r.str();
+                const std::uint64_t until = r.u64();
+                if (acct.empty()) return Status::make(Code::Failed, "empty account in credits book handover");
+                next_ledger.credits_book[std::move(acct)] = until;
+            }
+            const std::uint32_t ag_cnt = r.u32();
+            if (!r.ok() || ag_cnt > 4096u) return Status::make(Code::Failed, "corrupt agents count in handover");
+            for (std::uint32_t i = 0; i < ag_cnt && r.ok(); ++i) {
+                SessionAgentsRecord rec;
+                auto bs = r.span_bytes();
+                if (!decode_session_agents_record(bs, rec)) return Status::make(Code::Failed, "corrupt agents in handover");
+                next_agents[rec.session_id] = std::move(rec);
+            }
         }
     }
-    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt cursor handover");
+    if (!r.ok()) return Status::make(Code::Failed, "corrupt cursor handover");
 
     for (auto& [sid, in] : next_sessions) {
         (void)sid;
