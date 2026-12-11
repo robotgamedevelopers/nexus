@@ -335,32 +335,47 @@ struct UiAction {
     std::uint32_t diag_index = 0;
 };
 
+enum class ShiftMatch : std::uint8_t {
+    Ignore,        // Matches regardless of Shift (preserves v2 Command-Shift-K/W/F/H)
+    RequireFalse,  // Matches only when Shift is NOT held (e.g. Command+T new_terminal)
+    RequireTrue,   // Matches only when Shift IS held (e.g. Command+Shift+T undo_close_tab)
+};
+
 struct KeyBindingEntry {
     KeyCode key = KeyCode::None;
     bool primary_mod = false;  // Cmd on macOS, Ctrl/Alt on Linux/Windows
-    bool shift = false;
+    ShiftMatch shift = ShiftMatch::Ignore;
     bool locked = false;       // Locked bindings (hide_mode_keys, ui_keys.dismiss) refuse override
     UiActionKind kind = UiActionKind::None;
     const char* action_id = "";
 };
 
-// Single C++ key-binding table mirroring game/views/bindings.star (`ui_keys` + locked `hide_mode_keys`).
+// Single C++ key-binding table loaded from config.json (window_keys / ui_keys) with locked hide_mode & dismiss.
 class KeyBindingTable {
 public:
     static constexpr std::size_t kEntryCount = 7;
 
     KeyBindingTable() noexcept;
 
-    // Override a non-locked action's key chord. Returns false if action_id is unknown or locked.
-    bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept;
+    // Override a non-locked action's key chord. Returns false if action_id is unknown, locked,
+    // or if the target chord collides with any locked binding (e.g. Command+H or Escape).
+    bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, ShiftMatch shift) noexcept;
+    bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept {
+        return override_binding(action_id, key, primary_mod, shift ? ShiftMatch::RequireTrue : ShiftMatch::RequireFalse);
+    }
+
+    // Apply overrides from config.json text (supports window_keys chord->action and ui_keys action->chord).
+    // Locked entries and overrides colliding with locked keys are refused (returns false if any override was refused).
+    bool apply_config_json(std::string_view config_json) noexcept;
 
     // Resolve a shortcut key press through the single table.
     bool match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept;
 
-    // True when ev matches the locked dismiss_modal binding (Escape).
+    // True when ev matches the locked dismiss binding (Escape).
     bool matches_dismiss(const KeyEvent& ev) const noexcept;
 
 private:
+    bool collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept;
     KeyBindingEntry entries_[kEntryCount];
 };
 

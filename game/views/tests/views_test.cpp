@@ -816,7 +816,27 @@ void test_v2_one_bindings_single_key_table() {
     check_str(ws_help.ok, "workspace_binding_help_rows failed: " + ws_help.error);
     check(ws_help.result_json.find("\"action\":\"quick_switcher\"") != std::string::npos &&
               ws_help.result_json.find("\"action\":\"view.toggle_hide\"") != std::string::npos,
-          "workspace_binding_help_rows must expose ui_keys and hide_mode_keys from bindings.star");
+          "workspace_binding_help_rows must expose window_keys and hide_mode_keys from bindings.star");
+
+    // 7. Re-review checks: Alt+M in mac_mode -> picker.model, Command+Shift++ preserved,
+    //    locked groups win BEFORE active_group, and rebinding onto Command+H / Escape is refused.
+    CallOutcome alt_m = host.call("game/views/workspace.star", "dispatch_key",
+                                  R"(["Alt+M", "ai", true, false, {}, [], false, "session_menu_keys", {}])");
+    check_str(alt_m.ok, "Alt+M in mac_mode failed: " + alt_m.error);
+    check(alt_m.result_json.find("\"command\":\"picker.model\"") != std::string::npos,
+          "PC Alt+M in mac_mode must hit locked picker.model even with active_group open");
+
+    CallOutcome plus_norm = host.call("game/views/bindings.star", "normalize_key", R"(["Command+Shift++", true])");
+    check_str(plus_norm.ok, "normalize_key Command+Shift++ failed: " + plus_norm.error);
+    check_str(plus_norm.result_json == "\"Command+Shift++\"",
+              "normalize_key must preserve trailing '+' in Command+Shift++: " + plus_norm.result_json);
+
+    CallOutcome hijack_h = host.call(
+        "game/views/bindings.star", "resolve_binding",
+        R"(["window_keys", "Command+H", true, {"window_keys": {"Command+H": "quick_switcher", "Escape": "find"}}])");
+    check_str(hijack_h.ok, "hijack_h call failed: " + hijack_h.error);
+    check(hijack_h.result_json.find("\"handled\":false") != std::string::npos,
+          "rebinding unlocked window_keys onto locked Command+H must be refused");
 }
 
 int main(int argc, char** argv) {

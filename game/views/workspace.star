@@ -28,24 +28,7 @@ DEFAULT_WINDOW_COMMANDS = [
 
 _REPEATABLE_INTENTS = {"tab_prev": True, "tab_next": True}
 
-def _translate_chord(chord, mac_mode):
-    if type(chord) != "string" or not chord:
-        return ""
-    if not mac_mode:
-        return chord
-    # Positional PC -> macOS mapping when mac_mode is enabled.
-    parts = chord.split("+")
-    out = []
-    for i in range(len(parts) - 1):
-        m = parts[i]
-        if m == "Alt":
-            out.append("Command")
-        elif m == "Super":
-            out.append("Option")
-        else:
-            out.append(m)
-    out.append(parts[-1])
-    return "+".join(out)
+
 
 def format_tab_title(tab, tab_labels = {"sprint": "Dashboard"}):
     """Enforce R142: AI tabs display the AI name alone (never session count, state, or badges)."""
@@ -94,11 +77,18 @@ def build_command_palette(surfaces = [], filter_query = "", window_cmds = DEFAUL
     return sorted(filtered, key = lambda c: (c.get("category", "general"), c["title"], c["id"]))
 
 def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False, active_group = "", config_overrides = {}):
-    norm = _translate_chord(chord, mac_mode)
+    norm = normalize_key(chord, mac_mode)
     if not norm:
         return {"handled": False, "reason": "empty_chord"}
-    if norm == "Command+Backquote":
+    if norm == "Command+Backquote" or (not mac_mode and norm == "Ctrl+Backquote"):
         return {"handled": True, "command": "window.rescue", "intent": "window.rescue", "args": {}}
+    # Locked groups (hide_mode_keys, model_effort_keys) ALWAYS win before active_group or custom_bindings.
+    for locked_grp in ["hide_mode_keys", "model_effort_keys"]:
+        rb_locked = resolve_binding(locked_grp, chord, mac_mode, config_overrides, repeat)
+        if rb_locked["handled"]:
+            if repeat:
+                return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
+            return {"handled": True, "command": rb_locked["action"], "intent": rb_locked["action"], "args": {"group": locked_grp}}
     # Route active modal/menu/help/confirm/disconnected groups through the single canonical bindings table.
     if active_group:
         rb = resolve_binding(active_group, chord, mac_mode, config_overrides, repeat)
@@ -107,16 +97,9 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
             if act == "noop_repeat":
                 return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
             return {"handled": True, "command": act, "intent": act, "args": {"group": active_group}}
-    # Route locked hide_mode_keys and model_effort_keys through bindings.star before any custom_bindings.
-    for locked_grp in ["hide_mode_keys", "model_effort_keys"]:
-        rb_locked = resolve_binding(locked_grp, chord, mac_mode, config_overrides, repeat)
-        if rb_locked["handled"]:
-            if repeat:
-                return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
-            return {"handled": True, "command": rb_locked["action"], "intent": rb_locked["action"], "args": {"group": locked_grp}}
     if overlay_open:
         rb_ui = resolve_binding("ui_keys", chord, mac_mode, config_overrides, repeat)
-        if rb_ui["handled"] and rb_ui["action"] == "dismiss_modal":
+        if rb_ui["handled"] and rb_ui["action"] == "dismiss":
             return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
     # R165/R166: only tab_1..tab_10 and tab_prev/tab_next repeat while held.
     if norm in ["Command+ArrowUp", "Command+ArrowDown"]:
@@ -133,7 +116,7 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
             return {"handled": True, "command": "tab.select", "intent": "select_tab", "args": {"index": idx}}
 
     for cmd in build_command_palette(surfaces, ""):
-        if cmd.get("shortcut") == norm:
+        if normalize_key(cmd.get("shortcut", ""), mac_mode) == norm:
             is_rep = cmd.get("handler_intent") in _REPEATABLE_INTENTS
             if repeat and not is_rep:
                 return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}

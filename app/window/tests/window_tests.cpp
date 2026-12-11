@@ -1993,6 +1993,37 @@ int main() {
         ev_qs.mac_mode = true;
         const UiAction a_qs = sh.key_press(ev_qs, 2.0);
         CHECK(a_qs.kind == UiActionKind::ShortcutQuickSwitcher);
+
+        // Rebinding unlocked action onto locked Command+H or Escape must be refused.
+        CHECK(!sh.key_bindings().override_binding("quick_switcher", KeyCode::CharH, true, false));
+        CHECK(!sh.key_bindings().override_binding("quick_switcher", KeyCode::CharH, true, true));
+        CHECK(!sh.key_bindings().override_binding("find", KeyCode::Escape, false, false));
+
+        // Verify v2 exact Shift behaviour: Command-Shift-K, Command-Shift-W, Command-Shift-F, Command-Shift-H all match!
+        WindowShell sh2(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 600.0, false);
+        sh2.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+        auto make_cmd_shift = [](KeyCode kc) {
+            KeyEvent ev{};
+            ev.key = kc;
+            ev.super_or_cmd = true;
+            ev.shift = true;
+            ev.mac_mode = true;
+            return ev;
+        };
+        CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharK), 1.0).kind == UiActionKind::ShortcutQuickSwitcher);
+        CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharW), 2.0).kind == UiActionKind::ShortcutCloseTab);
+        CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharF), 3.0).kind == UiActionKind::ShortcutFind);
+        CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharH), 4.0).kind == UiActionKind::ShortcutToggleHideMode);
+
+        // Verify config.json window_keys + ui_keys loader applies unlocked bindings and refuses locked/colliding ones.
+        CHECK(!sh2.key_bindings().apply_config_json(
+            R"({"window_keys":{"Command+H":"quick_switcher","Command+K":"open_terminal"},"ui_keys":{"dismiss":"Command+K"}})"));
+        KeyEvent ev_k{};
+        ev_k.key = KeyCode::CharK;
+        ev_k.super_or_cmd = true;
+        ev_k.mac_mode = true;
+        CHECK(sh2.key_press(ev_k, 5.0).kind == UiActionKind::ShortcutNewTerminal);
+        CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharH), 6.0).kind == UiActionKind::ShortcutToggleHideMode);
     }
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;

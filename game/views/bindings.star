@@ -1,8 +1,9 @@
-"""Game Layer S3 (t-v2-one-bindings): Every key through one canonical bindings table (menu, help scroll, confirm, disconnected)."""
+"""Game Layer S3 (t-v2-one-bindings): Canonical key-binding table and single chord normaliser."""
 
-# Canonical key-binding groups dispatched by the single shortcut path and listed by /help.
-# Each entry maps normalized chord -> {"action": str, "desc": str, "listed": bool}.
+# Canonical key-binding groups shared with config.json (window_keys, ui_keys, model_effort_keys,
+# hide_mode_keys) and modal groups (session_menu_keys, help_scroll_keys, confirm_keys, disconnected_keys).
 BINDING_GROUP_ORDER = [
+    "window_keys",
     "ui_keys",
     "session_menu_keys",
     "help_scroll_keys",
@@ -13,13 +14,28 @@ BINDING_GROUP_ORDER = [
 ]
 
 DEFAULT_BINDING_GROUPS = {
-    "ui_keys": [
+    "window_keys": [
         {"key": "Command+K", "action": "quick_switcher", "desc": "Quick switcher", "listed": True},
         {"key": "Command+Shift+T", "action": "undo_close_tab", "desc": "Undo close tab", "listed": True},
-        {"key": "Command+T", "action": "new_terminal", "desc": "New terminal", "listed": True},
+        {"key": "Command+T", "action": "open_terminal", "desc": "New terminal", "listed": True},
         {"key": "Command+W", "action": "close_tab", "desc": "Close tab", "listed": True},
         {"key": "Command+F", "action": "find", "desc": "Find in view", "listed": True},
-        {"key": "Escape", "action": "dismiss_modal", "desc": "Dismiss modal", "listed": True, "locked": True},
+        {"key": "Command+=", "action": "zoom_in", "desc": "Zoom in", "listed": True},
+        {"key": "Command+Shift++", "action": "zoom_in", "desc": "Zoom in", "listed": False},
+        {"key": "Command+-", "action": "zoom_out", "desc": "Zoom out", "listed": True},
+    ],
+    "ui_keys": [
+        {"key": "Enter", "action": "submit", "desc": "Submit prompt", "listed": True, "locked": True},
+        {"key": "Command+Enter", "action": "queue", "desc": "Queue prompt", "listed": True, "locked": True},
+        {"key": "Command+Shift+Enter", "action": "force_send", "desc": "Force send", "listed": True},
+        {"key": "Command+V", "action": "paste", "desc": "Paste", "listed": True},
+        {"key": "Command+C", "action": "copy", "desc": "Copy", "listed": True},
+        {"key": "Command+X", "action": "cut", "desc": "Cut", "listed": True},
+        {"key": "Backspace", "action": "remove_attachment", "desc": "Remove attachment", "listed": False},
+        {"key": "Enter", "action": "confirm", "desc": "Confirm", "listed": True},
+        {"key": "Escape", "action": "dismiss", "desc": "Dismiss modal", "listed": True, "locked": True},
+        {"key": "ArrowUp", "action": "previous", "desc": "Previous item", "listed": False},
+        {"key": "ArrowDown", "action": "next", "desc": "Next item", "listed": False},
     ],
     "session_menu_keys": [
         {"key": "ArrowUp", "action": "menu.prev", "desc": "Previous item", "listed": True},
@@ -75,36 +91,72 @@ _KEY_ALIASES = {
     "pagedown": "PageDown",
     "home": "Home",
     "end": "End",
+    "backquote": "Backquote",
+    "`": "Backquote",
     "cmd": "Command",
     "command": "Command",
     "meta": "Command",
     "ctrl": "Ctrl",
     "control": "Ctrl",
     "alt": "Alt",
-    "option": "Alt",
+    "option": "Option",
+    "super": "Super",
     "shift": "Shift",
 }
 
-_MODIFIER_ORDER = ["Command", "Ctrl", "Alt", "Shift"]
+_MODIFIER_ORDER = ["Command", "Ctrl", "Option", "Shift"]
 
 # Locked groups cannot be overridden by config.json (ui-spec/01-customizing.md:246,303).
 LOCKED_BINDING_GROUPS = ["hide_mode_keys", "model_effort_keys"]
 
+def _split_chord(raw):
+    if raw == "+":
+        return ["+"]
+    if raw.endswith("++"):
+        prefix = raw[:-2]
+        parts = [p.strip() for p in prefix.split("+") if p.strip()]
+        parts.append("+")
+        return parts
+    return [p.strip() for p in raw.split("+") if p.strip()]
+
 def normalize_key(chord, mac_mode = True):
-    """Normalize a key chord string into canonical modifier+key form with stable modifier order."""
+    """Single canonical chord normaliser used by bindings.star and workspace.star.
+
+    Preserves '+' as a key (e.g. 'Command+Shift++'), normalises modifier order,
+    maps PC Alt->Command / Super->Option in mac_mode, and maps Command/Alt->Ctrl off-Mac
+    to match C++ KeyBindingTable.
+    """
+    if type(chord) != "string":
+        return ""
     raw = chord.strip()
     if not raw:
         return ""
-    parts = [p.strip() for p in raw.split("+") if p.strip()]
+    parts = _split_chord(raw)
+    if not parts:
+        return ""
     mods_seen = {}
     keys = []
-    for p in parts:
+    n = len(parts)
+    for idx in range(n):
+        p = parts[idx]
         low = p.lower()
+        is_last = (idx == n - 1)
         mapped = _KEY_ALIASES.get(low, p.upper() if len(p) == 1 else p)
-        if not mac_mode and mapped == "Command":
-            mapped = "Ctrl"
-        if mapped in _MODIFIER_ORDER:
-            mods_seen[mapped] = True
+        if not is_last:
+            if mac_mode:
+                if mapped == "Alt":
+                    mapped = "Command"
+                elif mapped == "Super":
+                    mapped = "Option"
+            else:
+                if mapped == "Command" or mapped == "Alt" or mapped == "Super":
+                    mapped = "Ctrl"
+                elif mapped == "Option":
+                    mapped = "Ctrl"
+            if mapped in _MODIFIER_ORDER:
+                mods_seen[mapped] = True
+            else:
+                keys.append(mapped)
         else:
             keys.append(mapped)
     ordered = [m for m in _MODIFIER_ORDER if m in mods_seen]
@@ -112,21 +164,55 @@ def normalize_key(chord, mac_mode = True):
         ordered.append(k)
     return "+".join(ordered)
 
-def _effective_group(group, config_overrides = {}):
+def _locked_chords(mac_mode):
+    locked = {}
+    for g in LOCKED_BINDING_GROUPS:
+        for entry in DEFAULT_BINDING_GROUPS.get(g, []):
+            locked[normalize_key(entry["key"], mac_mode)] = True
+    # Also lock Escape (ui_keys.dismiss) globally so no unlocked window_keys override can hijack Escape.
+    for entry in DEFAULT_BINDING_GROUPS.get("ui_keys", []):
+        if entry.get("locked", False):
+            locked[normalize_key(entry["key"], mac_mode)] = True
+    return locked
+
+def _coerce_override_entries(group, raw_override):
+    if type(raw_override) == "list":
+        return raw_override
+    if type(raw_override) == "dict":
+        out = []
+        if group == "ui_keys":
+            # config.json ui_keys maps action -> chord
+            for act, chord in raw_override.items():
+                out.append({"key": str(chord), "action": str(act), "desc": str(act), "listed": True})
+        else:
+            # config.json window_keys / model_effort_keys / hide_mode_keys map chord -> action
+            for chord, act in raw_override.items():
+                out.append({"key": str(chord), "action": str(act), "desc": str(act), "listed": True})
+        return out
+    return []
+
+def _effective_group(group, config_overrides = {}, mac_mode = True):
     base = DEFAULT_BINDING_GROUPS.get(group, [])
     if group in LOCKED_BINDING_GROUPS:
         return base
     if config_overrides and group in config_overrides:
-        # Preserve any locked entries (e.g. ui_keys.dismiss) from the base table.
+        override_entries = _coerce_override_entries(group, config_overrides[group])
         locked_actions = {}
         merged = []
         for entry in base:
             if entry.get("locked", False):
                 locked_actions[entry["action"]] = True
                 merged.append(entry)
-        for entry in config_overrides[group]:
-            if entry.get("action", "") not in locked_actions:
-                merged.append(entry)
+        locked_keys = _locked_chords(mac_mode)
+        for entry in override_entries:
+            act = entry.get("action", "")
+            if act in locked_actions:
+                continue
+            norm = normalize_key(entry.get("key", ""), mac_mode)
+            if not norm or norm in locked_keys:
+                # Refuse rebinding any unlocked entry onto a locked key (e.g. Command+H, Command+M, Escape).
+                continue
+            merged.append(entry)
         return merged
     return base
 
@@ -135,7 +221,7 @@ def resolve_binding(group, chord, mac_mode = True, config_overrides = {}, repeat
     target = normalize_key(chord, mac_mode)
     if not target:
         return {"handled": False, "group": group, "key": "", "action": ""}
-    entries = _effective_group(group, config_overrides)
+    entries = _effective_group(group, config_overrides, mac_mode)
     for entry in entries:
         if normalize_key(entry["key"], mac_mode) == target:
             action = entry["action"]
@@ -150,7 +236,7 @@ def list_binding_help_rows(group = "", mac_mode = True, config_overrides = {}):
     groups = [group] if group else BINDING_GROUP_ORDER
     rows = []
     for g in groups:
-        for entry in _effective_group(g, config_overrides):
+        for entry in _effective_group(g, config_overrides, mac_mode):
             if not entry.get("listed", True):
                 continue
             rows.append({
@@ -164,13 +250,28 @@ def list_binding_help_rows(group = "", mac_mode = True, config_overrides = {}):
 def test_bindings_table():
     if normalize_key("Shift+Ctrl+h") != "Ctrl+Shift+H":
         fail("modifier order must normalize to Ctrl+Shift+H")
-    if normalize_key("alt+cmd+shift+k", True) != "Command+Alt+Shift+K":
-        fail("modifier order must normalize to Command+Alt+Shift+K")
+    if normalize_key("Command+Shift++", True) != "Command+Shift++":
+        fail("trailing '+' key must be preserved in Command+Shift++")
+    if normalize_key("Alt+M", True) != "Command+M":
+        fail("PC Alt+M in mac_mode must normalize to Command+M")
+    if normalize_key("option+cmd+shift+k", True) != "Command+Option+Shift+K":
+        fail("modifier order must normalize to Command+Option+Shift+K")
     locked_override = {"hide_mode_keys": [{"key": "X", "action": "hijack", "desc": "bad", "listed": True}]}
     if resolve_binding("hide_mode_keys", "X", True, locked_override)["handled"]:
         fail("hide_mode_keys must stay locked against overrides")
     if resolve_binding("hide_mode_keys", "Command+H", True, locked_override)["action"] != "view.toggle_hide":
         fail("hide_mode_keys default Command+H must remain active")
+    # Rebinding an unlocked window_keys action onto locked Command+H or Escape must be refused.
+    hijack_cfg = {"window_keys": {"Command+H": "quick_switcher", "Escape": "find", "Command+J": "open_terminal"}}
+    if resolve_binding("window_keys", "Command+H", True, hijack_cfg)["handled"]:
+        fail("window_keys override onto locked Command+H must be refused")
+    if resolve_binding("window_keys", "Escape", True, hijack_cfg)["handled"]:
+        fail("window_keys override onto locked Escape must be refused")
+    if resolve_binding("window_keys", "Command+J", True, hijack_cfg)["action"] != "open_terminal":
+        fail("valid window_keys config.json map override must work")
+    # Alt+M in mac_mode hits model_effort_keys picker.model
+    if resolve_binding("model_effort_keys", "Alt+M", True)["action"] != "picker.model":
+        fail("PC Alt+M in mac_mode must hit picker.model")
     r_up = resolve_binding("session_menu_keys", "Up")
     if not r_up["handled"] or r_up["action"] != "menu.prev":
         fail("expected session_menu_keys Up -> menu.prev")

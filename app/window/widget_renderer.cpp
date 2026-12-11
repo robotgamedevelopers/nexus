@@ -656,35 +656,237 @@ UiAction WidgetRenderer::handle_pointer_click(float px, float py, const ClientLo
     return UiAction{UiActionKind::ActivateWidget, hit->widget_id, hit->action_id, 0};
 }
 
+namespace {
+
+bool shift_matches(ShiftMatch rule, bool shift_held) noexcept {
+    switch (rule) {
+        case ShiftMatch::Ignore: return true;
+        case ShiftMatch::RequireFalse: return !shift_held;
+        case ShiftMatch::RequireTrue: return shift_held;
+    }
+    return false;
+}
+
+bool shift_rules_overlap(ShiftMatch a, ShiftMatch b) noexcept {
+    if (a == ShiftMatch::Ignore || b == ShiftMatch::Ignore) return true;
+    return a == b;
+}
+
+bool ieq_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+bool parse_chord_spec(std::string_view chord, KeyCode& out_key, bool& out_primary, ShiftMatch& out_shift) noexcept {
+    out_key = KeyCode::None;
+    out_primary = false;
+    out_shift = ShiftMatch::Ignore;
+    bool saw_shift = false;
+    std::size_t pos = 0;
+    while (pos < chord.size()) {
+        std::size_t next = chord.find('+', pos);
+        std::string_view tok = (next == std::string_view::npos) ? chord.substr(pos) : chord.substr(pos, next - pos);
+        while (!tok.empty() && (tok.front() == ' ' || tok.front() == '	')) tok.remove_prefix(1);
+        while (!tok.empty() && (tok.back() == ' ' || tok.back() == '	')) tok.remove_suffix(1);
+        if (!tok.empty()) {
+            if (ieq_ascii(tok, "Command") || ieq_ascii(tok, "Cmd") || ieq_ascii(tok, "Ctrl") ||
+                ieq_ascii(tok, "Control") || ieq_ascii(tok, "Alt") || ieq_ascii(tok, "Meta")) {
+                out_primary = true;
+            } else if (ieq_ascii(tok, "Shift")) {
+                saw_shift = true;
+            } else if (ieq_ascii(tok, "K")) {
+                out_key = KeyCode::CharK;
+            } else if (ieq_ascii(tok, "T")) {
+                out_key = KeyCode::CharT;
+            } else if (ieq_ascii(tok, "W")) {
+                out_key = KeyCode::CharW;
+            } else if (ieq_ascii(tok, "F")) {
+                out_key = KeyCode::CharF;
+            } else if (ieq_ascii(tok, "H")) {
+                out_key = KeyCode::CharH;
+            } else if (ieq_ascii(tok, "Escape") || ieq_ascii(tok, "Esc")) {
+                out_key = KeyCode::Escape;
+            } else if (ieq_ascii(tok, "Enter") || ieq_ascii(tok, "Return")) {
+                out_key = KeyCode::Enter;
+            } else if (ieq_ascii(tok, "Space")) {
+                out_key = KeyCode::Space;
+            } else if (ieq_ascii(tok, "Tab")) {
+                out_key = KeyCode::Tab;
+            } else if (ieq_ascii(tok, "Backspace")) {
+                out_key = KeyCode::Backspace;
+            } else {
+                return false;
+            }
+        }
+        if (next == std::string_view::npos) break;
+        pos = next + 1;
+    }
+    if (out_key == KeyCode::None) return false;
+    out_shift = saw_shift ? ShiftMatch::RequireTrue : ShiftMatch::RequireFalse;
+    return true;
+}
+
+bool extract_json_object_body(std::string_view json, std::string_view key, std::string_view& out_body) noexcept {
+    std::string needle = "\"";
+    needle.append(key.data(), key.size());
+    needle.push_back('"');
+    const std::size_t kp = json.find(needle);
+    if (kp == std::string_view::npos) return false;
+    std::size_t colon = json.find(':', kp + needle.size());
+    if (colon == std::string_view::npos) return false;
+    std::size_t open = json.find('{', colon + 1);
+    if (open == std::string_view::npos) return false;
+    int depth = 0;
+    bool in_str = false;
+    for (std::size_t i = open; i < json.size(); ++i) {
+        const char c = json[i];
+        if (in_str) {
+            if (c == '\\' && i + 1 < json.size()) { ++i; continue; }
+            if (c == '"') in_str = false;
+            continue;
+        }
+        if (c == '"') { in_str = true; continue; }
+        if (c == '{') ++depth;
+        else if (c == '}') {
+            --depth;
+            if (depth == 0) {
+                out_body = json.substr(open + 1, i - open - 1);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool next_json_str_pair(std::string_view body, std::size_t& pos, std::string_view& k, std::string_view& v) noexcept {
+    auto read_str = [&](std::string_view& out) -> bool {
+        while (pos < body.size() && body[pos] != '"') ++pos;
+        if (pos >= body.size()) return false;
+        const std::size_t start = ++pos;
+        while (pos < body.size() && body[pos] != '"') {
+            if (body[pos] == '\\' && pos + 1 < body.size()) { pos += 2; continue; }
+            ++pos;
+        }
+        if (pos >= body.size()) return false;
+        out = body.substr(start, pos - start);
+        ++pos;
+        return true;
+    };
+    if (!read_str(k)) return false;
+    while (pos < body.size() && body[pos] != ':') ++pos;
+    if (pos >= body.size()) return false;
+    ++pos;
+    return read_str(v);
+}
+
+std::string_view canonical_window_action(std::string_view raw) noexcept {
+    if (raw == "open_terminal") return "new_terminal";
+    if (raw == "dismiss") return "dismiss_modal";
+    if (raw == "toggle_hide" || raw == "view.toggle_hide") return "hide_mode";
+    return raw;
+}
+
+}  // namespace
+
 KeyBindingTable::KeyBindingTable() noexcept
     : entries_{
-          KeyBindingEntry{KeyCode::CharK, true, false, false, UiActionKind::ShortcutQuickSwitcher, "quick_switcher"},
-          KeyBindingEntry{KeyCode::CharT, true, true, false, UiActionKind::ShortcutUndoCloseTab, "undo_close_tab"},
-          KeyBindingEntry{KeyCode::CharT, true, false, false, UiActionKind::ShortcutNewTerminal, "new_terminal"},
-          KeyBindingEntry{KeyCode::CharW, true, false, false, UiActionKind::ShortcutCloseTab, "close_tab"},
-          KeyBindingEntry{KeyCode::CharF, true, false, false, UiActionKind::ShortcutFind, "find"},
-          KeyBindingEntry{KeyCode::CharH, true, false, true, UiActionKind::ShortcutToggleHideMode, "hide_mode"},
-          KeyBindingEntry{KeyCode::Escape, false, false, true, UiActionKind::DismissModal, "dismiss_modal"},
+          KeyBindingEntry{KeyCode::CharK, true, ShiftMatch::Ignore, false, UiActionKind::ShortcutQuickSwitcher, "quick_switcher"},
+          KeyBindingEntry{KeyCode::CharT, true, ShiftMatch::RequireTrue, false, UiActionKind::ShortcutUndoCloseTab, "undo_close_tab"},
+          KeyBindingEntry{KeyCode::CharT, true, ShiftMatch::RequireFalse, false, UiActionKind::ShortcutNewTerminal, "new_terminal"},
+          KeyBindingEntry{KeyCode::CharW, true, ShiftMatch::Ignore, false, UiActionKind::ShortcutCloseTab, "close_tab"},
+          KeyBindingEntry{KeyCode::CharF, true, ShiftMatch::Ignore, false, UiActionKind::ShortcutFind, "find"},
+          KeyBindingEntry{KeyCode::CharH, true, ShiftMatch::Ignore, true, UiActionKind::ShortcutToggleHideMode, "hide_mode"},
+          KeyBindingEntry{KeyCode::Escape, false, ShiftMatch::Ignore, true, UiActionKind::DismissModal, "dismiss_modal"},
       } {}
 
-bool KeyBindingTable::override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept {
-    for (KeyBindingEntry& e : entries_) {
-        if (action_id == e.action_id) {
-            if (e.locked) return false;
-            e.key = key;
-            e.primary_mod = primary_mod;
-            e.shift = shift;
+bool KeyBindingTable::collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept {
+    for (const KeyBindingEntry& e : entries_) {
+        if (!e.locked) continue;
+        if (e.key == key && e.primary_mod == primary_mod && shift_rules_overlap(e.shift, shift)) {
             return true;
         }
     }
     return false;
 }
 
+bool KeyBindingTable::override_binding(std::string_view action_id, KeyCode key, bool primary_mod, ShiftMatch shift) noexcept {
+    const std::string_view canon = canonical_window_action(action_id);
+    if (collides_with_locked(key, primary_mod, shift)) {
+        return false;
+    }
+    KeyBindingEntry* target = nullptr;
+    for (KeyBindingEntry& e : entries_) {
+        if (canon == e.action_id) {
+            if (e.locked) return false;
+            target = &e;
+            break;
+        }
+    }
+    if (target == nullptr) return false;
+    // Clear any other unlocked entry that previously owned this exact chord so the override wins cleanly.
+    for (KeyBindingEntry& other : entries_) {
+        if (&other == target || other.locked) continue;
+        if (other.key == key && other.primary_mod == primary_mod && shift_rules_overlap(other.shift, shift)) {
+            other.key = KeyCode::None;
+        }
+    }
+    target->key = key;
+    target->primary_mod = primary_mod;
+    target->shift = shift;
+    return true;
+    return false;
+}
+
+bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
+    bool all_ok = true;
+    std::string_view body;
+    if (extract_json_object_body(config_json, "hide_mode_keys", body)) {
+        // hide_mode_keys is locked; any non-empty override is refused.
+        std::size_t pos = 0;
+        std::string_view k, v;
+        if (next_json_str_pair(body, pos, k, v)) all_ok = false;
+    }
+    if (extract_json_object_body(config_json, "window_keys", body)) {
+        std::size_t pos = 0;
+        std::string_view chord, act;
+        while (next_json_str_pair(body, pos, chord, act)) {
+            KeyCode kc = KeyCode::None;
+            bool prim = false;
+            ShiftMatch sm = ShiftMatch::Ignore;
+            if (!parse_chord_spec(chord, kc, prim, sm)) continue;
+            if (!override_binding(act, kc, prim, sm)) all_ok = false;
+        }
+    }
+    if (extract_json_object_body(config_json, "ui_keys", body)) {
+        std::size_t pos = 0;
+        std::string_view act, chord;
+        while (next_json_str_pair(body, pos, act, chord)) {
+            if (act == "dismiss" || act == "dismiss_modal") {
+                if (!ieq_ascii(chord, "Escape")) all_ok = false;
+                continue;
+            }
+            KeyCode kc = KeyCode::None;
+            bool prim = false;
+            ShiftMatch sm = ShiftMatch::Ignore;
+            if (!parse_chord_spec(chord, kc, prim, sm)) continue;
+            if (!override_binding(act, kc, prim, sm)) all_ok = false;
+        }
+    }
+    return all_ok;
+}
+
 bool KeyBindingTable::match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept {
     const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
     for (const KeyBindingEntry& e : entries_) {
         if (e.kind == UiActionKind::DismissModal) continue;
-        if (e.key == ev.key && e.primary_mod == cmd && e.shift == ev.shift) {
+        if (e.key == ev.key && e.primary_mod == cmd && shift_matches(e.shift, ev.shift)) {
             out = UiAction{e.kind, kInvalidNode, e.action_id, 0};
             return true;
         }
