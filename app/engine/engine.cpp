@@ -44,16 +44,92 @@ public:
 
 class EngineBusWakeSink final : public bus::WakeSink {
 public:
+    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
+        : drivers_(drivers), clock_(clock) {}
+
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
         bus::WakeDeliveryOutcome out;
-        out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-        out.vendor_turn_id = "turn-" + std::to_string(req.session_id) + "-" + std::to_string(req.expected_attempt);
-        out.detail = "delivered";
+        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
+        if (sid.empty()) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+            out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
+            return out;
+        }
+        const drivers::SessionSnapshot* snap = drivers_.session(sid);
+        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+            out.detail = "driver session offline: " + sid;
+            return out;
+        }
+        if (snap->open_turn != 0) {
+            if (req.is_turn_open_steer) {
+                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
+                if (st.is_ok()) {
+                    out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
+                    out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
+                    out.detail = "steered open driver turn " + sid;
+                    return out;
+                }
+                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+                out.detail = st.message();
+                return out;
+            }
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "driver turn already open: " + sid;
+            return out;
+        }
+        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "driver session held for credits: " + sid;
+            return out;
+        }
+        std::uint64_t turn_id = 0;
+        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
+        if (st.is_ok() && turn_id != 0) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
+            out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
+            out.detail = "delivered to driver session " + sid;
+            return out;
+        }
+        if (st.code() == drivers::Status::Code::Conflict || turn_id == 0) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = st.message().empty() ? "driver busy" : st.message();
+            return out;
+        }
+        out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+        out.detail = st.message();
         return out;
     }
-    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
-        return ReconcileProbe::ConfirmedAccepted;
+
+    ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t, const std::string&) override {
+        const std::string sid = std::to_string(session_id);
+        const drivers::SessionSnapshot* snap = drivers_.session(sid);
+        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+        return ReconcileProbe::StillPending;
     }
+
+private:
+    std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
+        if (session_id != 0) {
+            const std::string exact = std::to_string(session_id);
+            if (drivers_.session(exact) != nullptr) return exact;
+        }
+        const std::string target_low = bus::ascii_lower(recipient_ai);
+        std::string fallback;
+        for (const auto& id : drivers_.session_ids()) {
+            const drivers::SessionSnapshot* snap = drivers_.session(id);
+            if (snap == nullptr) continue;
+            if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
+            if (snap->driver_alive && !snap->driver_down) return id;
+            if (fallback.empty()) fallback = id;
+        }
+        return fallback;
+    }
+
+    drivers::DriverSessionManager& drivers_;
+    bus::Clock& clock_;
 };
 
 store::Bytes str_to_bytes(std::string_view sv) {
@@ -781,6 +857,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
+    jobs_audit_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     for (const auto& bad : bad_seat_reasons) {
         (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
                                   "vault.seat.unusable", "refused", bad.second);
@@ -809,10 +886,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
+    edges_redactor_ = std::make_unique<edges::Redactor>();
+    edges_redactor_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     edges::GitPolicy git_pol;
-    git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
+    git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol, edges_redactor_.get());
     edges::PlaysConfig plays_cfg;
-    plays_runner_ = std::make_unique<edges::PlaysRunner>(*job_mgr_, *git_engine_, *jobs_clock_, *jobs_audit_, plays_cfg);
+    plays_runner_ = std::make_unique<edges::PlaysRunner>(*job_mgr_, *git_engine_, *jobs_clock_, *jobs_audit_, plays_cfg,
+                                                         nullptr, edges_redactor_.get());
     (void)plays_runner_->load();
 
     // A8: Native Drivers Session Manager (persisted in A2 Store)
@@ -871,8 +951,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         bus_clock_ = owned_clock_.get();
     }
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
-    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
-    bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
+    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
+    bus::BusOptions bus_opts;
+    bus_opts.auto_dispatch = true;
+    bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
@@ -914,6 +996,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
+    starlark_caps_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     starlark_caps_->set_custom_dispatcher(
         [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
             return dispatch_starlark_capability(cap, args, out, handled);
@@ -1026,6 +1109,11 @@ void UnifiedServerEngine::close() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    if (bus_) {
+        bus_->set_redactor(nullptr);
+    }
+    bus_.reset();
+    bus_wake_sink_.reset();
     if (drivers_) {
         drivers_->set_wall_wrapper(nullptr);
         drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
@@ -1043,6 +1131,18 @@ void UnifiedServerEngine::close() {
     if (bus_) {
         bus_->set_redactor(nullptr);
     }
+    if (starlark_caps_) {
+        starlark_caps_->set_scrubber(nullptr);
+    }
+    if (jobs_audit_) {
+        jobs_audit_->set_scrubber(nullptr);
+    }
+    if (edges_redactor_) {
+        edges_redactor_->set_scrubber(nullptr);
+    }
+    plays_runner_.reset();
+    git_engine_.reset();
+    edges_redactor_.reset();
     if (vault_) {
         vault_->set_secret_observer(nullptr);
     }
@@ -1050,6 +1150,7 @@ void UnifiedServerEngine::close() {
         shared_redactor_->clear();
         shared_redactor_.reset();
     }
+    stop_sync_channel();
     if (store_) {
         (void)store_->close();
     }
@@ -1057,17 +1158,68 @@ void UnifiedServerEngine::close() {
 }
 
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport) {
+    stop_sync_channel();
+    active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport);
+    server_sync_->set_active_connection(active_sync_conn_id_);
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
+        active_sync_conn_id_ = 0;
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
     return Status{};
 }
 
+void UnifiedServerEngine::stop_sync_channel() {
+    if (server_sync_) {
+        if (active_sync_conn_id_ != 0) {
+            server_sync_->unbind_connection(active_sync_conn_id_);
+            active_sync_conn_id_ = 0;
+        }
+        server_sync_->stop();
+    }
+}
+
+std::size_t UnifiedServerEngine::tick_bus() {
+    if (!bus_) return 0;
+    if (drivers_) {
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        for (const auto& sid_str : drivers_->session_ids()) {
+            const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
+            if (snap == nullptr) continue;
+            std::uint64_t bus_sid = 0;
+            try {
+                std::size_t pos = 0;
+                bus_sid = std::stoull(sid_str, &pos);
+                if (pos != sid_str.size()) bus_sid = 0;
+            } catch (...) {
+                bus_sid = 0;
+            }
+            if (bus_sid == 0) continue;
+            bus::DriverSessionState dstate;
+            dstate.driver_running = snap->driver_alive && !snap->driver_down;
+            dstate.turn_open = snap->open_turn != 0;
+            dstate.active_children = snap->child_count;
+            dstate.last_turn_at_ms = now_ms;
+            dstate.restarted_since_last_turn = false;
+            dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
+            bus_->on_driver_state(bus_sid, dstate);
+            if (!dstate.driver_running) {
+                (void)bus_->on_driver_exit(bus_sid);
+            }
+        }
+    }
+    std::size_t progressed = bus_->tick();
+    progressed += bus_->dispatch_all();
+    return progressed;
+}
+
 void UnifiedServerEngine::pump_sync() {
     if (server_sync_) {
         (void)server_sync_->tick();
+    }
+    if (bus_) {
+        (void)tick_bus();
     }
 }
 
@@ -1709,7 +1861,9 @@ UnifiedWindowEngine::~UnifiedWindowEngine() = default;
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (open_) return Status{};
     if (sync_transport != nullptr) {
-        win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport);
+        sync::WindowOptions wopts;
+        wopts.client_id = cfg_.sync_client_id;
+        win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
         if (const auto st = win_sync_->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
@@ -2241,7 +2395,11 @@ namespace {
 // Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {
 public:
-    explicit SspSyncBridge(core::link::Session& session) : session_(session) {}
+    explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
+        : session_(session), conn_id_(conn_id) {}
+
+    std::uint64_t connection_id() const override { return conn_id_; }
+    void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
 
     void bind_existing_channels() {
         for (core::link::ChannelId cid : session_.channels()) {
@@ -2278,6 +2436,7 @@ public:
 
 private:
     core::link::Session& session_;
+    std::uint64_t conn_id_ = 1;
     std::map<std::string, core::link::ChannelId> ids_;
 };
 
@@ -2448,9 +2607,15 @@ int run_ssp_server_loop(
             if (engine.start_sync_channel(sync_bridge).ok()) {
                 sync_started = true;
             }
+        } else if (!session.connected() && sync_started) {
+            engine.stop_sync_channel();
+            sync_started = false;
+            sync_bridge.set_connection_id(sync_bridge.connection_id() + 1);
         }
         if (sync_started) {
             engine.pump_sync();
+        } else {
+            (void)engine.tick_bus();
         }
 
         bool shutdown_requested = false;

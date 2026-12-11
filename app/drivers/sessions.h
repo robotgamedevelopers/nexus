@@ -186,6 +186,7 @@ public:
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
+    const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
     const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
@@ -284,6 +285,7 @@ private:
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
+    Status persist_record(const std::string& session_id, Bytes record);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
@@ -294,6 +296,14 @@ private:
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
+                          std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
+    bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
+    static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
+    static constexpr std::string_view kSessionRecordTooLarge =
+        "session record with this turn would exceed the store's max value bytes";
+    static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;

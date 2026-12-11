@@ -1,7 +1,12 @@
 # nexus 2: core, application, scripting
 
-Status: design, on branch `v2` (from main at bb73e4f9, 2026-12-04). No code yet. Everything marked **proposed** goes
-beyond Glenn's words and is his to overrule. The core's internal layer list is settled with Glenn, 2026-12-04.
+Status: active implementation on branch `v2` (branched from `main` at `bb73e4f9`, 2026-12-04). Today `v2` builds the
+kernel (`core/` L1–L9), engine libraries (`app/` A1–A13), and scripting layer (`game/` S1–S9) with unit tests, TLA+
+models, and a mock-backed 31-layer E2E harness (`v2_full_stack_e2e_test`); config-driven roster/owner identity (L2),
+live window-to-server sync, real Claude/Codex CLI turns, and live Starlark reload (L3), a real interactive `Nexus.app`
+window (L4), fresh-Mac install/setup (L5), and cold-start acceptance (L6) are still in progress (see
+[docs/ROADMAP.md](../ROADMAP.md)). Everything marked **proposed** goes beyond Glenn's words and is his to overrule.
+The core's internal layer list is settled with Glenn, 2026-12-04.
 
 ## The brief, in Glenn's words (2026-12-04, in order)
 
