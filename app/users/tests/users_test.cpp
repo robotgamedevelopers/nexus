@@ -11,6 +11,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -607,7 +608,16 @@ int main() {
         ::chmod((troot + "/sub").c_str(), 0755);
         const auto cur_u = static_cast<std::uint32_t>(::getuid());
         const auto cur_g = static_cast<std::uint32_t>(::getgid());
+        auto open_fd_count = []() {
+            int n = 0;
+            for (int fd = 3; fd < 256; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++n;
+            }
+            return n;
+        };
+        const int fds_before = open_fd_count();
         CHECK(real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u).ok);
+        CHECK(open_fd_count() == fds_before);
         struct stat sub_st {};
         CHECK(::lstat((troot + "/sub").c_str(), &sub_st) == 0 && (sub_st.st_mode & 077) == 0);
 
@@ -615,6 +625,7 @@ int main() {
         CHECK(::symlink("/etc", (troot + "/sub/escape").c_str()) == 0);
         const Status sym_st = real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u);
         CHECK(!sym_st.ok && sym_st.code == "symlink_refused");
+        CHECK(open_fd_count() == fds_before);
 
         // path_reachable_by: troot is 0700 owned by cur_u -> unreachable by nonexistent/other user "nobody_nonexistent_xyz"!
         CHECK(!real_fs->path_reachable_by(troot + "/sub", "nobody_nonexistent_xyz", {}));

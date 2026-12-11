@@ -120,7 +120,7 @@ public:
             if (depth > 64) {
                 return {false, "tree_too_deep", "directory tree exceeds maximum depth 64: " + rel_ctx};
             }
-            const int dup_fd = ::dup(dirfd);
+            const int dup_fd = ::fcntl(dirfd, F_DUPFD_CLOEXEC, 0);
             if (dup_fd < 0) {
                 return {false, "dup_failed", "dup dirfd failed at " + rel_ctx + ": " + std::strerror(errno)};
             }

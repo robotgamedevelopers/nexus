@@ -20,6 +20,7 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
@@ -5347,6 +5348,60 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+#if !defined(_WIN32)
+void test_posix_spawn_pipes_have_cloexec() {
+    std::printf("  [drivers] test_posix_spawn_pipes_have_cloexec\n");
+    auto collect_open_fds = []() {
+        std::vector<int> fds;
+        for (int fd = 3; fd < 256; ++fd) {
+            if (::fcntl(fd, F_GETFD) >= 0) fds.push_back(fd);
+        }
+        return fds;
+    };
+
+    const std::vector<int> before = collect_open_fds();
+    auto host = make_posix_process_host();
+    CHECK(host != nullptr);
+
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    CHECK(proc != nullptr);
+
+    const std::vector<int> during = collect_open_fds();
+    std::vector<int> new_fds;
+    for (int fd : during) {
+        if (!std::binary_search(before.begin(), before.end(), fd)) new_fds.push_back(fd);
+    }
+    CHECK(new_fds.size() >= 2);
+    std::string probe_cmd = "for fd in";
+    for (int fd : new_fds) {
+        const int fl = ::fcntl(fd, F_GETFD);
+        CHECK(fl >= 0 && (fl & FD_CLOEXEC) != 0);
+        probe_cmd += " " + std::to_string(fd);
+    }
+    probe_cmd += "; do if ( eval \": <&$fd\" ) 2>/dev/null; then exit 42; fi; done; exit 0";
+
+    const pid_t cpid = ::fork();
+    CHECK(cpid >= 0);
+    if (cpid == 0) {
+        char sh[] = "/bin/sh";
+        char dash_c[] = "-c";
+        char* av[] = {sh, dash_c, const_cast<char*>(probe_cmd.c_str()), nullptr};
+        ::execv("/bin/sh", av);
+        ::_exit(127);
+    }
+    int st = 0;
+    while (::waitpid(cpid, &st, 0) < 0 && errno == EINTR) {}
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    CHECK(proc->close_stdin().is_ok());
+    proc.reset();
+    CHECK(collect_open_fds() == before);
+}
+#endif
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5416,6 +5471,7 @@ int main(int argc, char** argv) {
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
+        test_posix_spawn_pipes_have_cloexec();
 #endif
     }
 

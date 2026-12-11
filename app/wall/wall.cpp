@@ -182,18 +182,26 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     const char* cwd_cstr = res.plan.resolved_cwd.empty() ? nullptr : res.plan.resolved_cwd.c_str();
     const char* bin_cstr = exec_binary.c_str();
 
+    auto make_cloexec_pipe = [](int fds[2]) -> bool {
+#if defined(__linux__) || defined(__FreeBSD__)
+        return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+        if (::pipe(fds) != 0) return false;
+        set_cloexec(fds[0]);
+        set_cloexec(fds[1]);
+        return true;
+#endif
+    };
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
     int fail_pipe[2] = {-1, -1};
-    if (::pipe(fail_pipe) != 0) {
+    if (!make_cloexec_pipe(fail_pipe)) {
         res.plan.refusals.push_back({"os_pipe", "pipe failed"});
         return res;
     }
-    set_cloexec(fail_pipe[0]);
-    set_cloexec(fail_pipe[1]);
 
     if (capture_output) {
-        if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0) {
+        if (!make_cloexec_pipe(out_pipe) || !make_cloexec_pipe(err_pipe)) {
             if (out_pipe[0] >= 0) {
                 ::close(out_pipe[0]);
                 ::close(out_pipe[1]);
@@ -203,8 +211,6 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             res.plan.refusals.push_back({"os_pipe", "stdout/stderr pipe failed"});
             return res;
         }
-        set_cloexec(out_pipe[0]);
-        set_cloexec(err_pipe[0]);
     }
 
     std::vector<int> keep_fds = res.plan.dial_fds;
@@ -237,10 +243,12 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
         (void)::sigaction(SIGPIPE, &sa_pipe, nullptr);
         ::close(fail_pipe[0]);
         if (capture_output) {
-            ::close(out_pipe[0]);
-            ::close(err_pipe[0]);
-            ::dup2(out_pipe[1], STDOUT_FILENO);
-            ::dup2(err_pipe[1], STDERR_FILENO);
+            if (out_pipe[0] > 2) ::close(out_pipe[0]);
+            if (err_pipe[0] > 2) ::close(err_pipe[0]);
+            if (out_pipe[1] == STDOUT_FILENO) (void)::fcntl(STDOUT_FILENO, F_SETFD, 0);
+            else ::dup2(out_pipe[1], STDOUT_FILENO);
+            if (err_pipe[1] == STDERR_FILENO) (void)::fcntl(STDERR_FILENO, F_SETFD, 0);
+            else ::dup2(err_pipe[1], STDERR_FILENO);
             if (out_pipe[1] > 2) ::close(out_pipe[1]);
             if (err_pipe[1] > 2) ::close(err_pipe[1]);
         }
