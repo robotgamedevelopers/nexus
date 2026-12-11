@@ -1,7 +1,9 @@
 #include "ui_reconciler.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace nexus::ui_kit {
@@ -83,32 +85,6 @@ void skip_ws(std::string_view s, size_t& pos) noexcept {
     }
 }
 
-bool read_json_key_view(std::string_view s, size_t& pos, std::string_view& out_key) noexcept {
-    skip_ws(s, pos);
-    if (pos >= s.size() || s[pos] != '"') {
-        return false;
-    }
-    ++pos;
-    const size_t start = pos;
-    while (pos < s.size()) {
-        const char c = s[pos];
-        if (c == '\\') {
-            if (pos + 1 >= s.size()) {
-                return false;
-            }
-            pos += 2;
-            continue;
-        }
-        if (c == '"') {
-            out_key = s.substr(start, pos - start);
-            ++pos;
-            return true;
-        }
-        ++pos;
-    }
-    return false;
-}
-
 bool parse_hex4(std::string_view s, size_t pos, uint32_t& out) noexcept {
     if (pos + 4 > s.size()) return false;
     uint32_t v = 0;
@@ -123,6 +99,107 @@ bool parse_hex4(std::string_view s, size_t pos, uint32_t& out) noexcept {
     }
     out = v;
     return true;
+}
+
+bool consume_utf8_char(std::string_view s, size_t& pos) noexcept {
+    if (pos >= s.size()) return false;
+    const unsigned char c = static_cast<unsigned char>(s[pos]);
+    if (c < 0x80u) {
+        ++pos;
+        return true;
+    }
+    size_t len = 0;
+    uint32_t cp = 0;
+    uint32_t min_cp = 0;
+    if ((c & 0xE0u) == 0xC0u) {
+        len = 2;
+        cp = c & 0x1Fu;
+        min_cp = 0x80u;
+    } else if ((c & 0xF0u) == 0xE0u) {
+        len = 3;
+        cp = c & 0x0Fu;
+        min_cp = 0x800u;
+    } else if ((c & 0xF8u) == 0xF0u) {
+        len = 4;
+        cp = c & 0x07u;
+        min_cp = 0x10000u;
+    } else {
+        return false;
+    }
+    if (pos + len > s.size()) return false;
+    for (size_t k = 1; k < len; ++k) {
+        const unsigned char b = static_cast<unsigned char>(s[pos + k]);
+        if ((b & 0xC0u) != 0x80u) return false;
+        cp = (cp << 6) | (b & 0x3Fu);
+    }
+    if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        return false;
+    }
+    pos += len;
+    return true;
+}
+
+bool read_json_key_view(std::string_view s, size_t& pos, std::string_view& out_key) noexcept {
+    skip_ws(s, pos);
+    if (pos >= s.size() || s[pos] != '"') {
+        return false;
+    }
+    ++pos;
+    const size_t start = pos;
+    while (pos < s.size()) {
+        const unsigned char uc = static_cast<unsigned char>(s[pos]);
+        if (uc < 0x20u) {
+            return false;
+        }
+        if (uc == '"') {
+            out_key = s.substr(start, pos - start);
+            ++pos;
+            return true;
+        }
+        if (uc == '\\') {
+            if (pos + 1 >= s.size()) {
+                return false;
+            }
+            const char esc = s[pos + 1];
+            pos += 2;
+            switch (esc) {
+            case '"':
+            case '\\':
+            case '/':
+            case 'b':
+            case 'f':
+            case 'n':
+            case 'r':
+            case 't':
+                break;
+            case 'u': {
+                uint32_t u1 = 0;
+                if (!parse_hex4(s, pos, u1)) return false;
+                pos += 4;
+                if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
+                    if (pos + 6 > s.size() || s[pos] != '\\' || s[pos + 1] != 'u') return false;
+                    uint32_t u2 = 0;
+                    if (!parse_hex4(s, pos + 2, u2) || u2 < 0xDC00u || u2 > 0xDFFFu) return false;
+                    pos += 6;
+                } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+                    return false;
+                }
+                break;
+            }
+            default:
+                return false;
+            }
+            continue;
+        }
+        if (uc >= 0x80u) {
+            if (!consume_utf8_char(s, pos)) {
+                return false;
+            }
+            continue;
+        }
+        ++pos;
+    }
+    return false;
 }
 
 void append_utf8_cp(std::string& out, uint32_t cp) {
@@ -150,8 +227,14 @@ bool decode_json_string_content(std::string_view raw, std::string& out) {
         const unsigned char uc = static_cast<unsigned char>(raw[i]);
         if (uc < 0x20u) return false;
         if (uc != '\\') {
-            out.push_back(static_cast<char>(uc));
-            ++i;
+            if (uc < 0x80u) {
+                out.push_back(static_cast<char>(uc));
+                ++i;
+            } else {
+                const size_t seq_start = i;
+                if (!consume_utf8_char(raw, i)) return false;
+                out.append(raw.data() + seq_start, i - seq_start);
+            }
             continue;
         }
         if (i + 1 >= raw.size()) return false;
@@ -190,7 +273,66 @@ bool decode_json_string_content(std::string_view raw, std::string& out) {
     return true;
 }
 
-bool read_json_value_slice(std::string_view s, size_t& pos, std::string_view& out_slice) noexcept {
+bool is_digit_ascii(char ch) noexcept {
+    return ch >= '0' && ch <= '9';
+}
+
+bool is_valid_json_scalar(std::string_view slice) {
+    if (slice == "true" || slice == "false" || slice == "null") {
+        return true;
+    }
+    if (slice.empty()) {
+        return false;
+    }
+    size_t i = 0;
+    if (slice[i] == '-') {
+        ++i;
+    }
+    if (i >= slice.size() || !is_digit_ascii(slice[i])) {
+        return false;
+    }
+    if (slice[i] == '0') {
+        ++i;
+        if (i < slice.size() && is_digit_ascii(slice[i])) {
+            return false;
+        }
+    } else {
+        while (i < slice.size() && is_digit_ascii(slice[i])) {
+            ++i;
+        }
+    }
+    if (i < slice.size() && slice[i] == '.') {
+        ++i;
+        if (i >= slice.size() || !is_digit_ascii(slice[i])) {
+            return false;
+        }
+        while (i < slice.size() && is_digit_ascii(slice[i])) {
+            ++i;
+        }
+    }
+    if (i < slice.size() && (slice[i] == 'e' || slice[i] == 'E')) {
+        ++i;
+        if (i < slice.size() && (slice[i] == '+' || slice[i] == '-')) {
+            ++i;
+        }
+        if (i >= slice.size() || !is_digit_ascii(slice[i])) {
+            return false;
+        }
+        while (i < slice.size() && is_digit_ascii(slice[i])) {
+            ++i;
+        }
+    }
+    if (i != slice.size()) {
+        return false;
+    }
+    const std::string copy(slice);
+    errno = 0;
+    char* endp = nullptr;
+    const double d = std::strtod(copy.c_str(), &endp);
+    return endp == copy.c_str() + copy.size() && std::isfinite(d);
+}
+
+bool read_json_value_slice(std::string_view s, size_t& pos, std::string_view& out_slice) {
     skip_ws(s, pos);
     if (pos >= s.size()) {
         return false;
@@ -206,27 +348,30 @@ bool read_json_value_slice(std::string_view s, size_t& pos, std::string_view& ou
         return true;
     }
     if (c == '{' || c == '[') {
-        int depth = 0;
-        bool in_str = false;
+        constexpr size_t kMaxSliceDepth = 64;
+        char close_stack[kMaxSliceDepth]{};
+        size_t depth = 0;
         while (pos < s.size()) {
             const char ch = s[pos++];
-            if (in_str) {
-                if (ch == '\\' && pos < s.size()) {
-                    ++pos;
-                } else if (ch == '"') {
-                    in_str = false;
+            if (ch == '"') {
+                --pos;
+                std::string_view dummy;
+                if (!read_json_key_view(s, pos, dummy)) {
+                    return false;
                 }
-            } else {
-                if (ch == '"') {
-                    in_str = true;
-                } else if (ch == '{' || ch == '[') {
-                    ++depth;
-                } else if (ch == '}' || ch == ']') {
-                    --depth;
-                    if (depth == 0) {
-                        out_slice = s.substr(start, pos - start);
-                        return true;
-                    }
+            } else if (ch == '{' || ch == '[') {
+                if (depth >= kMaxSliceDepth) {
+                    return false;
+                }
+                close_stack[depth++] = (ch == '{') ? '}' : ']';
+            } else if (ch == '}' || ch == ']') {
+                if (depth == 0 || close_stack[depth - 1] != ch) {
+                    return false;
+                }
+                --depth;
+                if (depth == 0) {
+                    out_slice = s.substr(start, pos - start);
+                    return true;
                 }
             }
         }
@@ -240,7 +385,7 @@ bool read_json_value_slice(std::string_view s, size_t& pos, std::string_view& ou
         ++pos;
     }
     out_slice = s.substr(start, pos - start);
-    return !out_slice.empty();
+    return is_valid_json_scalar(out_slice);
 }
 
 } // namespace

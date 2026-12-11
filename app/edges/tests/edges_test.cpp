@@ -2380,6 +2380,58 @@ int main(int argc, char** argv) {
 
         // Adversarial glob completes in O(N*M) without exponential hang
         CHECK(!path_matches_allowed_patterns(std::string(48, 'a'), {"*a*a*a*a*a*a*a*a*a*a*a*a*b"}));
+
+        // Hand-rolled JSON parser hardening (RFC 8259 strings, surrogates, UTF-8, depth, numbers):
+        {
+            UntrustedEdgeEnvelope env2;
+            CHECK_OK(parse_untrusted_edge_envelope(
+                R"({"channel":"discord","id":"m2","sender":"alice","subject":"\u003cok\u003e","body":"\b\f\uD83D\uDE80"})",
+                pq_tls, pol, red, env2));
+            CHECK(env2.subject == "<ok>");
+            CHECK(env2.body == "\b\f\xF0\x9F\x9A\x80");
+
+            // Valid finite large exponent 1e100 accepted without UB; overflow 1e400 rejected.
+            UntrustedEdgeEnvelope env_huge;
+            CHECK_OK(parse_untrusted_edge_envelope(
+                R"({"channel":"discord","id":"m3","sender":"alice","body":"ok","extra":1e100})",
+                pq_tls, pol, red, env_huge));
+            CHECK_REFUSED(parse_untrusted_edge_envelope(
+                R"({"channel":"discord","id":"m4","sender":"alice","body":"bad","extra":1e400})",
+                pq_tls, pol, red, env_huge), Code::invalid);
+
+            // RFC 8259 invalid numbers and non-JSON whitespace (\v) rejected.
+            CHECK_REFUSED(parse_untrusted_edge_envelope(
+                R"({"channel":"discord","id":"m5","sender":"alice","body":"bad","n":01})",
+                pq_tls, pol, red, env_huge), Code::invalid);
+            CHECK_REFUSED(parse_untrusted_edge_envelope(
+                R"({"channel":"discord","id":"m6","sender":"alice","body":"bad","n":1.})",
+                pq_tls, pol, red, env_huge), Code::invalid);
+            CHECK_REFUSED(parse_untrusted_edge_envelope(
+                "{\v\"channel\":\"discord\",\"id\":\"m7\",\"sender\":\"alice\",\"body\":\"bad\"}",
+                pq_tls, pol, red, env_huge), Code::invalid);
+
+            // Lone high/low surrogates, truncated escapes, unknown escapes, control bytes, truncated UTF-8 rejected.
+            const char* bad_bodies[] = {
+                R"({"channel":"discord","id":"b1","sender":"alice","body":"\uD800a"})",
+                R"({"channel":"discord","id":"b2","sender":"alice","body":"\uD800\u0041"})",
+                R"({"channel":"discord","id":"b3","sender":"alice","body":"\uDC00"})",
+                R"({"channel":"discord","id":"b4","sender":"alice","body":"\u12"})",
+                R"({"channel":"discord","id":"b5","sender":"alice","body":"\q"})",
+                "{\"channel\":\"discord\",\"id\":\"b6\",\"sender\":\"alice\",\"body\":\"\",\"x\":\"a\\",
+                "{\"channel\":\"discord\",\"id\":\"b7\",\"sender\":\"alice\",\"body\":\"a\x01b\"}",
+                "{\"channel\":\"discord\",\"id\":\"b8\",\"sender\":\"alice\",\"body\":\"a\xC3\"}",
+                "{\"channel\":\"discord\",\"id\":\"b9\",\"sender\":\"alice\",\"body\":\"a\xE2\x82\"}",
+            };
+            for (const char* bad : bad_bodies) {
+                CHECK_REFUSED(parse_untrusted_edge_envelope(bad, pq_tls, pol, red, env_huge), Code::invalid);
+            }
+
+            // 10,000+ nested arrays fail cleanly at depth limit without stack overflow.
+            const std::string deep =
+                std::string(R"({"channel":"discord","id":"d1","sender":"alice","body":"ok","x":)") +
+                std::string(10000, '[') + "1" + std::string(10000, ']') + "}";
+            CHECK_REFUSED(parse_untrusted_edge_envelope(deep, pq_tls, pol, red, env_huge), Code::invalid);
+        }
     }
     return check::finish("app_edges_test");
 }
