@@ -3224,7 +3224,7 @@ def deep_repr():
         limiter: Arc<EvalLimiter>,
     }
 
-    extern "C" fn deadline_test_host_invoke(
+    unsafe extern "C" fn deadline_test_host_invoke(
         ctx: *mut c_void,
         _cap: *const c_char,
         _cap_len: usize,
@@ -3239,12 +3239,22 @@ def deep_repr():
         }
         let resp = unsafe { &mut *resp };
         resp.ok = true;
-        resp.data = b"{"ok":true}".to_vec();
+        resp.data = br#"{"ok":true}"#.to_vec();
+    }
+
+    fn test_eval_limits() -> ResolvedLimits {
+        ResolvedLimits::from_ffi(&NexusA13EvalLimits {
+            max_steps: 10_000,
+            max_ticks: 10_000,
+            max_duration_ms: 5_000,
+            max_heap_bytes: 16 * 1024 * 1024,
+            max_callstack_depth: 64,
+        })
     }
 
     #[test]
     fn host_call_refused_before_invoke_when_deadline_expired() {
-        let limiter = Arc::new(EvalLimiter::new(ResolvedLimits::from_raw(None)));
+        let limiter = Arc::new(EvalLimiter::new(test_eval_limits()));
         limiter.abort_kind.store(ABORT_DEADLINE, Ordering::Relaxed);
         let state = DeadlineTestHostState {
             calls: AtomicU64::new(0),
@@ -3252,9 +3262,10 @@ def deep_repr():
             limiter: Arc::clone(&limiter),
         };
         let ctx = EvalContext {
-            callbacks: NexusA13Callbacks {
+            callbacks: NexusA13HostCallbacks {
                 host_ctx: (&state as *const DeadlineTestHostState) as *mut c_void,
                 host_invoke: Some(deadline_test_host_invoke),
+                test_reset: None,
             },
             in_toplevel_load: false,
             is_test_mode: false,
@@ -3271,16 +3282,17 @@ def deep_repr():
 
     #[test]
     fn host_call_aborts_immediately_when_deadline_expires_during_call() {
-        let limiter = Arc::new(EvalLimiter::new(ResolvedLimits::from_raw(None)));
+        let limiter = Arc::new(EvalLimiter::new(test_eval_limits()));
         let state = DeadlineTestHostState {
             calls: AtomicU64::new(0),
             expire_during_call: true,
             limiter: Arc::clone(&limiter),
         };
         let ctx = EvalContext {
-            callbacks: NexusA13Callbacks {
+            callbacks: NexusA13HostCallbacks {
                 host_ctx: (&state as *const DeadlineTestHostState) as *mut c_void,
                 host_invoke: Some(deadline_test_host_invoke),
+                test_reset: None,
             },
             in_toplevel_load: false,
             is_test_mode: false,
