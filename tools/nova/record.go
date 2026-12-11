@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"nexus.local/capabilities"
 )
@@ -59,7 +60,15 @@ func withRegistry(server, ai, self, fleet string, args, env []string) (string, [
 		argv = append(argv, "--sops", sops)
 	}
 	argv = append(append(argv, "--", "/bin/sh", "-c", reg.PasswordScript(), "sh", fleet), args...)
-	env = append(append([]string(nil), env...), "NOVA_PG_DSN="+reg.DSN, "NOVA_ACTOR="+ai)
+	// One NOVA_PG_DSN and one NOVA_ACTOR, both the binding's: a duplicate is read first-wins by some readers (Go's
+	// os.Getenv, glibc's getenv), so an inherited one would be the address or the actor the record used.
+	var kept []string
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); name != "NOVA_PG_DSN" && name != "NOVA_ACTOR" {
+			kept = append(kept, kv)
+		}
+	}
+	env = append(kept, "NOVA_PG_DSN="+reg.DSN, "NOVA_ACTOR="+ai)
 	return secrets, argv, env, nil
 }
 
