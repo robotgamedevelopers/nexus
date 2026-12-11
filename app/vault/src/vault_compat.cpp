@@ -270,9 +270,11 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
     }
 
     // Parse top-level ENC[AES256_GCM,...] fields and optional lastmodified / mac verification.
+    // Stream decrypted values directly into Sha512State (avoiding growing std::string copies) and
+    // guarantee earlier decrypted values in entries_out + Sha512State are wiped on every early return.
     std::string lastmodified;
     std::string mac_spec;
-    std::string mac_input;
+    crypto::Sha512State mac_hash;
     bool in_sops = false;
 
     std::istringstream iss{std::string(sops_doc)};
@@ -317,21 +319,13 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
                 return Status::fail(ErrorCode::tampered_or_corrupt,
                                     "SOPS AES-256-GCM decryption failed for key " + std::string(key));
             }
-            mac_input.append(reinterpret_cast<const char*>(pt.data()), pt.size());
+            mac_hash.update(pt.data(), pt.size());
             if (is_valid_secret_name(key)) entries_out.emplace(std::string(key), std::move(pt));
         }
     }
 
-    auto wipe_mac_input = [&]() {
-        if (!mac_input.empty()) {
-            wipe_memory(mac_input.data(), mac_input.size());
-            mac_input.clear();
-        }
-    };
-
     // Refuse SOPS files with stripped mac or lastmodified fields (security.md L9: never silently bypass MAC).
     if (mac_spec.empty() || lastmodified.empty()) {
-        wipe_mac_input();
         entries_out.clear();
         return Status::fail(ErrorCode::tampered_or_corrupt,
                             "SOPS file missing required mac or lastmodified field");
@@ -342,19 +336,17 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
         std::array<std::uint8_t, 16> tag{};
         std::string type;
         if (!parse_sops_enc_field(mac_spec, ct, iv, tag, type)) {
-            wipe_mac_input();
             entries_out.clear();
             return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt SOPS mac field");
         }
         SecretBytes mac_pt;
         if (!crypto::aes256_gcm_open(data_key.data(), iv.data(), iv.size(), lastmodified.data(), lastmodified.size(),
                                      ct.data(), ct.size(), tag.data(), mac_pt)) {
-            wipe_mac_input();
             entries_out.clear();
             return Status::fail(ErrorCode::tampered_or_corrupt, "SOPS mac AES-256-GCM check failed");
         }
         // SOPS computes SHA-512 over concatenated plaintext values encoded in uppercase hex
-        auto digest = crypto::sha512(mac_input.data(), mac_input.size());
+        auto digest = mac_hash.finish();
         std::string upper_hex = crypto::hex_encode(digest.data(), digest.size());
         for (char& ch : upper_hex) {
             if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
@@ -363,7 +355,6 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
                             crypto::ct_equal(mac_pt.data(), upper_hex.data(), upper_hex.size());
         wipe_memory(upper_hex.data(), upper_hex.size());
         wipe_memory(digest.data(), digest.size());
-        wipe_mac_input();
         if (!mac_ok) {
             entries_out.clear();
             return Status::fail(ErrorCode::tampered_or_corrupt, "SOPS MAC digest mismatch (file modified)");

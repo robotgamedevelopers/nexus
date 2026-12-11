@@ -117,6 +117,7 @@ struct SeatRecord {
     bool is_admin = false;
     bool is_server = false;
     bool has_vault_file = false;
+    std::uint64_t min_generation = 0; // persistent M8 monotonic rollback pin
     std::string pq_recipient; // nxpq1... or validated age1pq1...
     std::vector<MintedKeyPublic> minted_keys;
 };

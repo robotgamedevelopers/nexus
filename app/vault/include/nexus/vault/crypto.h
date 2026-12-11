@@ -43,6 +43,27 @@ std::array<std::uint8_t, 64> sha3_512(const void* data, std::size_t len);
 void shake128(const void* in, std::size_t in_len, std::uint8_t* out, std::size_t out_len);
 void shake256(const void* in, std::size_t in_len, std::uint8_t* out, std::size_t out_len);
 
+class Sha512State {
+public:
+    Sha512State() noexcept;
+    ~Sha512State();
+    Sha512State(const Sha512State&) = delete;
+    Sha512State& operator=(const Sha512State&) = delete;
+
+    void update(const void* data, std::size_t len);
+    std::array<std::uint8_t, 64> finish();
+
+private:
+    void wipe() noexcept;
+
+    std::array<std::uint64_t, 8> h_{};
+    std::array<std::uint8_t, 128> buf_{};
+    std::size_t used_ = 0;
+    std::uint64_t total_lo_ = 0;
+    std::uint64_t total_hi_ = 0;
+    bool finished_ = false;
+};
+
 class ShakeState {
 public:
     explicit ShakeState(std::size_t rate_bytes, std::uint8_t domain_pad);
