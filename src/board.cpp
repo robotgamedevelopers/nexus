@@ -972,10 +972,19 @@ void PraxBoard::windowOpened(void* context, PrHtmlPage* page) {
 
 // The window's thread opens it (frame). Prax asks only on the person's recent interaction with the page, which the ask
 // uses up (html_page.h openWindow); a web address alone (url_opener.h webLink) is taken.
+#if NEXUS_PRAX_IS_UPSTREAM
+PrHtmlPage* PraxBoard::openWindow(void* context, PrHtmlPage*, const PrHtmlWindowOpening* opening) {
+    const PrStringView url = prHtmlWindowOpeningUrl(opening);
+    const std::string_view address(url.data != nullptr ? url.data : "", url.size);
+    if (webLink(address)) static_cast<PraxBoard*>(context)->opens_.emplace_back(address);
+    return nullptr;
+}
+#else
 void PraxBoard::openWindow(void* context, PrHtmlPage*, PrStringView url) {
     const std::string_view address(url.data != nullptr ? url.data : "", url.size);
     if (webLink(address)) static_cast<PraxBoard*>(context)->opens_.emplace_back(address);
 }
+#endif
 
 // A click the page has not canceled, on a link (the nearest a or area with an href on its path, which its activation
 // follows) that would leave the board: canceled, and the link opens in the browser. Only a click the person made (a

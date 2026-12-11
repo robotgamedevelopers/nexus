@@ -215,7 +215,11 @@ private:
 
     static void loaded(void* context, PrHtmlPage* page, PrStatus status);
     static void windowOpened(void* context, PrHtmlPage* page);
+#if NEXUS_PRAX_IS_UPSTREAM
+    static PrHtmlPage* openWindow(void* context, PrHtmlPage* page, const PrHtmlWindowOpening* opening);
+#else
     static void openWindow(void* context, PrHtmlPage* page, PrStringView url);
+#endif
     static void linkClicked(void* context, PrDomEvent* event);
 #if NEXUS_PRAX_IS_UPSTREAM
     static void realmOpened(void* context, PrJsRealm* realm, PrHtmlPage* page, void* hostContext);
