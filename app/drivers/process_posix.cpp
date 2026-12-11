@@ -2,6 +2,7 @@
 #include "process.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 
@@ -46,8 +47,13 @@ public:
     ~PosixHandle() override {
         if (in_fd_ >= 0) ::close(in_fd_);
         if (out_fd_ >= 0) ::close(out_fd_);
+        // drivers.md M8: always kill the process group even if the root child was already reaped,
+        // so lingering grandchildren are never orphaned.
+        if (pid_ > 0 && !pgrp_killed_) {
+            (void)::kill(-pid_, SIGKILL);
+            pgrp_killed_ = true;
+        }
         if (pid_ > 0 && !reaped_) {
-            ::kill(-pid_, SIGKILL);
             int st = 0;
             (void)::waitpid(pid_, &st, 0);
             reaped_ = true;
@@ -60,6 +66,10 @@ public:
         if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
         std::string framed(line);
         framed.push_back('\n');
+        // drivers.md M9 / fable-whole.md H12: enforce a bounded deadline on driver stdin writes so
+        // a stalled CLI never freezes the server thread indefinitely.
+        constexpr std::int64_t kWriteDeadlineMs = 5000;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kWriteDeadlineMs);
         std::size_t off = 0;
         while (off < framed.size()) {
             const ssize_t n = ::write(in_fd_, framed.data() + off, framed.size() - off);
@@ -72,8 +82,14 @@ public:
                     return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
                 }
                 if (err == EAGAIN || err == EWOULDBLOCK) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= deadline) {
+                        return Status::failed("write to driver stdin timed out (stalled driver)");
+                    }
+                    const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+                    const int wait_ms = static_cast<int>(std::clamp<std::int64_t>(rem_ms, 1, 100));
                     struct pollfd pfd{in_fd_, POLLOUT, 0};
-                    (void)::poll(&pfd, 1, 100);
+                    (void)::poll(&pfd, 1, wait_ms);
                     if (pfd.revents & (POLLERR | POLLHUP)) {
                         ::close(in_fd_);
                         in_fd_ = -1;
@@ -152,9 +168,12 @@ public:
     }
 
     Status terminate(bool force) override {
-        if (pid_ > 0 && !reaped_) {
+        // drivers.md M8: signal the process group even after the root child is reaped so
+        // grandchildren in the same pgrp are still terminated.
+        if (pid_ > 0 && !pgrp_killed_) {
             const int sig = force ? SIGKILL : SIGTERM;
             (void)::kill(-pid_, sig);
+            if (force) pgrp_killed_ = true;
         }
         return Status::ok();
     }
@@ -185,6 +204,7 @@ private:
     int in_fd_ = -1;
     int out_fd_ = -1;
     bool reaped_ = false;
+    bool pgrp_killed_ = false;
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
     proto::LineReader reader_;
