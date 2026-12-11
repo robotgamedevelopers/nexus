@@ -441,6 +441,49 @@ class PersonalPolicy(unittest.TestCase):
                         self.assertNotIn(flag, flags)
                     self.assertIn("no git grant for review's home: ", said)
                     self.assertIn(why, said)
+        # Extra routes (git_extra_routes): one more --git-host per host where the AI has its own alias and a list,
+        # beside the home's route, which is unchanged; wherever the home is, github.com too.
+        def hosts_of(flags):
+            return [json.loads(flags[i + 1]) for i, flag in enumerate(flags) if flag == "--git-host"]
+        extra_route = {"alias": "git-mas-review", "host": mas, "host_key": mas, "port": 22, "user": "git",
+                       "repositories": ["mas-bandwidth/ideas", "robotgamedevelopers/*"]}
+        listed[mas]["repos"] = {"review": ["mas-bandwidth/ideas", "robotgamedevelopers/*"], "other": ["x/*"]}
+        configure(listed)
+        startup["repository"] = f"git@{mas}:mas-bandwidth/review.git"
+        for harness in ("codex", "grok", "muse", "antigravity", "claude"):
+            with self.subTest(harness=harness, home="second host"):
+                flags, said = launch(harness)
+                self.assertEqual(hosts_of(flags), [route, extra_route])
+                self.assertNotIn("no extra git route", said)
+                self.assertNotIn("git-mas-other", " ".join(flags))
+        startup["repository"] = "https://github.com/example/review"
+        for harness in ("codex", "claude"):
+            with self.subTest(harness=harness, home="github.com"):
+                flags, _ = launch(harness)
+                self.assertEqual(hosts_of(flags), [extra_route])
+                # github.com's grant is what it was, flag for flag, with the extra route after it.
+                self.assertEqual([f for f in flags if f != "--git-host" and f != json.dumps(
+                    extra_route, sort_keys=True, separators=(",", ":"))], github[harness])
+        self.assertNotIn("--git-host", launch("claude", "--no-sandbox")[0])
+        # A list for the AI and no alias of its own there: no extra route, never another AI's alias, and the log says.
+        listed[mas]["aliases"] = {"other": "git-mas-other"}
+        configure(listed)
+        flags, said = launch("codex")
+        self.assertEqual(hosts_of(flags), [])
+        self.assertNotIn("git-mas-other", " ".join(flags))
+        self.assertIn("no extra git route for review: review has no ssh alias of its own for " + mas, said)
+        # A repos that does not read refuses the whole list: no route at all, the home's on that host included.
+        listed[mas]["aliases"] = {"review": "git-mas-review"}
+        for bad in ({"review": ["*/*"]}, {"review": "robotgamedevelopers/*"}, {"review": ["o/../r"]}, []):
+            listed[mas]["repos"] = bad
+            configure(listed)
+            for remote in (f"git@{mas}:mas-bandwidth/review.git", "https://github.com/example/review"):
+                startup["repository"] = remote
+                with self.subTest(repos=bad, remote=remote):
+                    flags, said = launch("codex")
+                    self.assertEqual(hosts_of(flags), [])
+                    self.assertIn("no extra git route for review: config.json: git_hosts." + mas, said)
+        del listed[mas]["repos"]
         configure(None)
         startup["repository"] = "https://github.com/example/review"
         self.assertEqual(launch("codex")[0], github["codex"])
@@ -912,6 +955,8 @@ class GitHosts(unittest.TestCase):
                 self.assertIsNone(hosts)
                 self.assertIn("config.json: git_hosts", why)
                 self.assertEqual(self.policy.git_route(config, "rowan", mas), (None, why))
+                # And no extra route either: a list that does not read gives none, never a broader one.
+                self.assertEqual(self.policy.git_extra_routes(config, "rowan"), ([], [why]))
                 # github.com still answers as built in, and is never this route's to give.
                 where, _ = self.policy.git_remote(config, "https://github.com/o/r")
                 self.assertEqual(where["target"], {"host": "github.com", "address": "github.com", "user": "git",
@@ -938,6 +983,44 @@ class GitHosts(unittest.TestCase):
         route, why = self.policy.git_route(self.config, "rowan", "git@git.example.net:mas-bandwidth/rowan.git")
         self.assertIsNone(route)
         self.assertIn("is not a git host this server reaches", why)
+
+    def test_extra_routes_are_the_cases_and_each_the_ais_own_alias(self):
+        for case in self.cases["extra_routes"]:
+            with self.subTest(ai=case["ai"]):
+                routes, refusals = self.policy.git_extra_routes(self.config, case["ai"])
+                self.assertEqual(routes, case["routes"])
+                self.assertEqual(len(refusals), len(case["refused"]))
+                for said, expected in zip(refusals, case["refused"]):
+                    self.assertIn(expected, said)
+                # An AI's routes carry its own alias and no other AI's, whatever the list holds.
+                for route in routes:
+                    self.assertEqual(route["alias"], self.config["git_hosts"][route["host"]]["aliases"][case["ai"]])
+        # The home route is git_route's alone, unchanged by repos: the same object as before there were extra routes.
+        mas = "git-mas.tailbd3740.ts.net"
+        self.assertEqual(self.policy.git_route(self.config, "rowan", f"git@{mas}:mas-bandwidth/rowan.git")[0],
+                         {"host": mas, "user": "git", "port": 22, "host_key": mas, "alias": "git-mas-rowan",
+                          "repository": "mas-bandwidth/rowan"})
+        # No list at all: no routes, nothing said.
+        self.assertEqual(self.policy.git_extra_routes({}, "rowan"), ([], []))
+
+    def test_repo_patterns_match_exactly_and_owner_star_only_within_the_owner(self):
+        matches = self.policy.git_repo_matches
+        self.assertTrue(matches("robotgamedevelopers/*", "robotgamedevelopers/nexus"))
+        self.assertTrue(matches("mas-bandwidth/ideas", "mas-bandwidth/ideas"))
+        for pattern, repository in (("robotgamedevelopers/*", "robotgamedevelopers-evil/nexus"),
+                                    ("robotgamedevelopers/*", "Robotgamedevelopers/nexus"),
+                                    ("robotgamedevelopers/*", "robotgamedeveloper/nexus"),
+                                    ("robotgamedevelopers/*", "other/robotgamedevelopers"),
+                                    ("robotgamedevelopers/*", "robotgamedevelopers/a/b"),
+                                    ("mas-bandwidth/ideas", "mas-bandwidth/Ideas"),
+                                    ("mas-bandwidth/ideas", "mas-bandwidth/ideas-x"),
+                                    ("mas-bandwidth/ideas", "mas-bandwidth/idea")):
+            self.assertFalse(matches(pattern, repository), (pattern, repository))
+        for good in ("o/r", "o/*", "Owner_1/r.e-p_o", "o/r.gitx"):
+            self.assertTrue(self.policy.is_git_repo_pattern(good), good)
+        for bad in ("*/*", "*", "o/*x", "o/x*", "o", "o/", "/r", "o/r.git", "o/..", "o/.", "o/a..b", "../r", "o/%2e",
+                    "o%2fr", "o/a/b", "o/r ", "-o/r", "o/\u0131", "", None, 7, ["o/r"], "o/" + "r" * 600):
+            self.assertFalse(self.policy.is_git_repo_pattern(bad), bad)
 
 
 

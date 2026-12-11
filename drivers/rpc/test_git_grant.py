@@ -17,11 +17,16 @@ from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
 from nexus_rpc.git_grant import (CODEX_SOCKET_ROOT_MAX, GITHUB_URLS, SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant, GitRoute,
                                  codex_socket_root, socket_root, git_env, git_error, parse_alias, parse_repository, parse_route,
-                                 split_request, ssh_argv)
+                                 parse_routes, split_request, ssh_argv)
 
 MAS = "git-mas.tailbd3740.ts.net"
 MAS_ROUTE = json.dumps({"host": MAS, "user": "git", "port": 22, "host_key": MAS, "alias": "git-mas-rowan",
                         "repository": "mas-bandwidth/rowan"})
+MAS_EXTRA = json.dumps({"host": MAS, "user": "git", "port": 22, "host_key": MAS, "alias": "git-mas-rowan",
+                        "repositories": ["mas-bandwidth/ideas", "robotgamedevelopers/*"]})
+# The shared cases of git hosts and their routes (tests/policy/git_host_cases.json), answered by the launcher, the
+# server rules and both drivers.
+CASES = json.loads((Path(__file__).resolve().parent.parent.parent / "tests/policy/git_host_cases.json").read_text())
 
 
 FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
@@ -393,6 +398,69 @@ class Grant(unittest.TestCase):
             self.assertIn((base, url), pairs)
 
 
+class ExtraRoutes(unittest.TestCase):
+    """Extra routes beside the home (--git-host with repositories, given once each): read whole or refused whole, and
+    each connection's repository decided against every route before any ssh, as the shared cases say; the Claude
+    driver answers the same cases (drivers/claude/test/unit/git-grant.test.ts)."""
+
+    def test_the_shared_requests_are_reached_or_refused_as_the_cases_say(self):
+        routes = parse_routes(CASES["route_requests"]["routes"])
+        reached = refused = 0
+        for case in CASES["route_requests"]["asks"]:
+            with self.subTest(asked=case["asked"]):
+                if "refused" in case:
+                    refused += 1
+                    with self.assertRaises(ValueError) as caught:
+                        split_request(case["asked"], routes)
+                    self.assertIn(case["refused"], str(caught.exception))
+                else:
+                    reached += 1
+                    route, repository = split_request(case["asked"], routes)
+                    self.assertEqual((route.host, repository), (case["host"], case["repository"]))
+                    # The ssh is the route's host, on its alias, for exactly the repository decided.
+                    argv = ssh_argv("github-rowan", repository, "git-upload-pack", route)
+                    self.assertEqual(argv[-1], f"git-upload-pack '{case['repository']}.git'")
+                    self.assertIn("-oHostname=" + case["host"], argv)
+        self.assertGreaterEqual(reached, 8)
+        self.assertGreaterEqual(refused, 30)
+
+    def test_a_set_of_routes_that_does_not_read_is_refused_whole(self):
+        for texts in CASES["bad_routes"]:
+            with self.subTest(routes=texts), self.assertRaises(ValueError):
+                parse_routes(json.loads(texts))
+        # The home's route alone reads exactly as it did.
+        (home,) = parse_routes([MAS_ROUTE])
+        self.assertEqual((home.repository, home.repositories), ("mas-bandwidth/rowan", None))
+        self.assertEqual(parse_routes([]), ())
+        self.assertEqual(parse_routes(None), ())
+
+    def test_the_home_route_alone_is_unchanged_by_extra_routes(self):
+        # Without an extra route, a sibling of the home on its host is refused as it always was.
+        home = parse_routes([MAS_ROUTE])
+        with self.assertRaisesRegex(ValueError, "Not this AI's home on that git host."):
+            split_request(f"@{MAS}/mas-bandwidth/ideas", home)
+        both = parse_routes([MAS_ROUTE, MAS_EXTRA])
+        self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/ideas", both)[1], "mas-bandwidth/ideas")
+        self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/rowan", both)[1], "mas-bandwidth/rowan")
+        # github.com's bare names are github.com's, routes or none.
+        self.assertEqual(split_request("o/r.git", both), (None, "o/r"))
+
+    def test_two_routes_to_one_host_rewrite_its_urls_once(self):
+        directory = Path("/private/var/tmp/nexus-git-x")
+        one = git_env(directory, route=parse_routes([MAS_ROUTE]))
+        both = git_env(directory, route=parse_routes([MAS_ROUTE, MAS_EXTRA]))
+        self.assertEqual(one, both)
+        alt = json.dumps({"host": "git.alt.example", "user": "forge", "port": 2222, "host_key": "git-alt",
+                          "alias": "alt-rowan", "repositories": ["team/*"]})
+        three = git_env(directory, route=parse_routes([MAS_ROUTE, MAS_EXTRA, alt]))
+        self.assertEqual(int(three["GIT_CONFIG_COUNT"]), int(one["GIT_CONFIG_COUNT"]) + 8)
+        self.assertIn("ssh://forge@git.alt.example:2222/", three.values())
+
+    def test_the_driver_takes_git_host_once_per_route(self):
+        from nexus_rpc import driver
+        self.assertIn("parse_routes(args.git_host)", Path(driver.__file__).read_text())
+
+
 class GrantClose(unittest.TestCase):
     """The grant's close at a turn's end is bounded: a connection whose ssh to github.com never ends (a stalled network)
     holds Server.wait_closed for ever from Python 3.12, so a driver whose input ended never exited (docs/driver-protocol.md
@@ -467,7 +535,8 @@ class GrantRefusal(unittest.TestCase):
 
     def serve(self, asked, spawn=None, route=MAS_ROUTE):
         async def run():
-            grant = GitGrant("github-rowan", ai="t", spawn=spawn, route=parse_route(route) if route else None)
+            routes = parse_routes(route if isinstance(route, list) else [route]) if route else None
+            grant = GitGrant("github-rowan", ai="t", spawn=spawn, route=routes)
             reader = asyncio.StreamReader()
             reader.feed_data(asked + b"\n")
             reader.feed_eof()
@@ -489,6 +558,13 @@ class GrantRefusal(unittest.TestCase):
                            (b"@git.example.net/o/r", "Unknown git host."), (b"o/../r", "Invalid GitHub repository."),
                            (b"\xff", "Invalid GitHub repository.")):
             writer = self.serve(asked, spawn)
+            self.assertEqual(writer.data, self.packet("ERR nexus: refused: " + why), asked)
+            self.assertTrue(writer.closed)
+        other = "Not a repository this AI's routes reach on that git host."
+        for asked, why in ((f"@{MAS}/mas-bandwidth/other".encode(), other),
+                           (f"@{MAS}/robotgamedevelopers-evil/nexus".encode(), other),
+                           (f"@{MAS}/robotgamedevelopers/%2e%2e".encode(), "Invalid GitHub repository.")):
+            writer = self.serve(asked, spawn, route=[MAS_ROUTE, MAS_EXTRA])
             self.assertEqual(writer.data, self.packet("ERR nexus: refused: " + why), asked)
             self.assertTrue(writer.closed)
 
@@ -1241,6 +1317,68 @@ class GrantFunctional(unittest.TestCase):
         self.assertEqual(head, subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout)
         self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
+
+    @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
+    def test_push_through_extra_routes_reaches_exactly_the_listed_repositories(self):
+        # The home's route and an extra route on the same host: a local bare repository per repository stands in for
+        # the host. The AI's own git pushes its home, a listed repository and one of the listed owner's, each to its
+        # own; a repository no route lists, another owner and a look-alike owner are refused before any ssh.
+        root = Path(tempfile.mkdtemp(dir="/private/tmp" if sys.platform == "darwin" else None))
+        self.addCleanup(shutil.rmtree, root)
+        names = ("mas-bandwidth/rowan", "mas-bandwidth/ideas", "robotgamedevelopers/nexus")
+        bares = {}
+        for name in names:
+            bares[name] = root / (name.replace("/", "_") + ".git")
+            subprocess.run(["git", "init", "-q", "--bare", str(bares[name])], check=True)
+        work = root / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        (work / "a").write_text("a\n")
+        git = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "a"], check=True)
+        subprocess.run([*git, "commit", "-qm", "a"], check=True)
+        seen = []
+
+        async def spawn(argv):
+            seen.append(argv)
+            service, repository = argv[-1].split()
+            name = repository.strip("'").removesuffix(".git")
+            return await asyncio.create_subprocess_exec(service, str(bares[name]), stdin=asyncio.subprocess.PIPE,
+                                                        stdout=asyncio.subprocess.PIPE)
+
+        async def run():
+            routes = parse_routes([MAS_ROUTE, MAS_EXTRA])
+            refusals = []
+            with mock.patch("sys.stderr", io.StringIO()):
+                async with GitGrant("github-rowan", ai="t", spawn=spawn, base=str(root), route=routes) as grant:
+                    env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_SSH_COMMAND": "/usr/bin/false",
+                           "GIT_TERMINAL_PROMPT": "0"}
+                    for url in (f"git@{MAS}:mas-bandwidth/rowan.git", f"git@{MAS}:mas-bandwidth/ideas.git",
+                                f"ssh://git@{MAS}/robotgamedevelopers/nexus"):
+                        proc = await asyncio.create_subprocess_exec(*git, "push", "-q", url, "main", env=env,
+                                                                    stderr=asyncio.subprocess.PIPE)
+                        _, err = await asyncio.wait_for(proc.communicate(), 30)
+                        self.assertEqual(proc.returncode, 0, err)
+                    for url in (f"git@{MAS}:mas-bandwidth/other.git", f"git@{MAS}:robotgamedevelopers-evil/nexus.git",
+                                f"git@{MAS}:Robotgamedevelopers/nexus.git", f"git@{MAS}:team/tool.kit.git"):
+                        proc = await asyncio.create_subprocess_exec(*git, "push", "-q", url, "main", env=env,
+                                                                    stderr=asyncio.subprocess.PIPE)
+                        _, err = await asyncio.wait_for(proc.communicate(), 30)
+                        self.assertNotEqual(proc.returncode, 0, url)
+                        refusals.append(err)
+            return refusals
+
+        refusals = asyncio.run(run())
+        for err in refusals:
+            self.assertIn(b"remote error: nexus: refused: Not a repository this AI's routes reach on that git host.", err)
+        head = subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout
+        for name in names:
+            self.assertEqual(subprocess.run(["git", "-C", str(bares[name]), "rev-parse", "main"], capture_output=True,
+                                            text=True).stdout, head, name)
+        self.assertEqual([argv[-1] for argv in seen], ["git-receive-pack 'mas-bandwidth/rowan.git'",
+                                                      "git-receive-pack 'mas-bandwidth/ideas.git'",
+                                                      "git-receive-pack 'robotgamedevelopers/nexus.git'"])
+        for argv in seen:
+            self.assertEqual(argv[6:11], [f"-oHostname={MAS}", f"-oHostKeyAlias={MAS}", "-p", "22", "git@git-mas-rowan"])
 
     @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
     def test_push_and_fetch_to_a_second_git_host_through_the_grant(self):
