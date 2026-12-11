@@ -578,11 +578,16 @@ void run_production_core_executable_boot() {
     CHECK_OK(platform::Process::spawn(sp, proc));
     life_child.reset();
 
-    // Wait up to 5s for `core run` to boot all 9 layers and write `cores/<id>/good`, then close lifeline for clean exit.
+    // Wait up to 30s for `core run` to boot all 9 layers and finish writing `cores/<id>/good`
+    // (macOS CI cold-start + codesign verification can exceed 5s; also guard against observing
+    // an empty/partial file before the full "good\n" marker is flushed).
     std::string good_text;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (platform::read_file(root + "/cores/" + placed_id + "/good", 32, good_text).ok()) break;
+        if (platform::read_file(root + "/cores/" + placed_id + "/good", 32, good_text).ok() &&
+            good_text == "good\n") {
+            break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(good_text == "good\n");
