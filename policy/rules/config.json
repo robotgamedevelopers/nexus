@@ -574,7 +574,6 @@
     "enable_sign_out": "Enable the sign_out operation in the client prompt policy to use /logout.",
     "combined_message_limit": "The combined message exceeds 32 KB. Shorten the current line before adding it.",
     "account_switch_pending": "{ai} has no accounts on this server, or a switch is on its way.",
-    "secret_reveal": "Hold to reveal",
     "account_title": "Account",
     "sign_in_title": "Sign in",
     "sign_out_title": "Log out",
