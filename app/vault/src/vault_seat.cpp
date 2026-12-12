@@ -253,11 +253,20 @@ Status VaultStore::recover_intents() {
             const std::string staged_key = key_file_path(seat) + ".staged";
 
             SecretBytes nv2_bytes, key_bytes;
-            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
-                                nv2_bytes.size() >= 40 &&
+            // A staged file that is there but cannot be read (EACCES, EIO, EMFILE, another owner, not a regular
+            // file) is no reason to roll back: once the live seat file is replaced, the staged key is the only copy of
+            // the key that opens it. Only a missing file (cleaned up after the operation completed) or one read
+            // whole and found corrupt rolls back; any other read failure fails the load closed and keeps every file.
+            const Status nv2_read = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false);
+            if (!nv2_read.ok() && nv2_read.code != ErrorCode::missing_key) return nv2_read;
+            const bool nv2_ok = nv2_read.ok() && nv2_bytes.size() >= 40 &&
                                 std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
-            const bool key_ok = !(op == "rekey" && has_key) ||
-                                (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
+            bool key_ok = true;
+            if (op == "rekey" && has_key) {
+                const Status key_read = fs::secure_read_file(staged_key, 16384, key_bytes, false);
+                if (!key_read.ok() && key_read.code != ErrorCode::missing_key) return key_read;
+                key_ok = key_read.ok() && !key_bytes.empty();
+            }
             auto clear_intent_files = [&]() {
                 for (const std::string& path : {staged_nv2, staged_key, ip.string()}) fs_std::remove(path, ec);
             };
