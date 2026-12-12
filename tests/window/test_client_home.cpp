@@ -44,6 +44,25 @@ void home() {
 }
 
 void config() {
+    const auto defaults = clientConfigFrom("", "/c").terminal;
+    CHECK(defaults.directory.empty() && defaults.prewarm && !defaults.scrollback && !defaults.wslPlainXterm);
+    const auto configured = clientConfigFrom("terminal-directory /work/a b\nterminal-scrollback 20000\n"
+        "terminal-prewarm off\nterminal-wsl-term xterm\n", "/c");
+    CHECK(configured.problems.empty());
+    CHECK(configured.terminal.directory == "/work/a b" && configured.terminal.scrollback == 20000);
+    CHECK(!configured.terminal.prewarm && configured.terminal.wslPlainXterm);
+    const auto invalid = clientConfigFrom("terminal-directory ../src\nterminal-prewarm maybe\n"
+        "terminal-wsl-term xterm --exec something\nterminal-scrollback 20x\nserver studio\n", "/c");
+    CHECK(invalid.problems.size() == 4 && invalid.serverHost == "studio");
+    CHECK(invalid.terminal.directory.empty() && invalid.terminal.prewarm);
+    CHECK(!invalid.terminal.wslPlainXterm && !invalid.terminal.scrollback);
+    for (const std::string n : {"0", "-1", "1000001", "4294967296"}) {
+        const auto bad = clientConfigFrom("terminal-scrollback " + n, "/c");
+        CHECK(!bad.terminal.scrollback && bad.problems.size() == 1);
+    }
+    CHECK(clientConfigFrom("terminal-scrollback 1000000", "/c").terminal.scrollback == 1000000);
+    CHECK(clientConfigFrom("terminal-directory /work\tbad", "/c").terminal.directory.empty());
+    CHECK(clientConfigFrom("terminal-program /bin/sh", "/c").problems.size() == 1);
     // Both keys, with a comment and a blank line.
     ClientConfig c = clientConfigFrom("# mine\n\nnova-config /opt/nova/bin/nova-config\nserver studio\n",
         "/h/.nexus/client/config");

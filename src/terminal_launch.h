@@ -73,7 +73,7 @@ bool isLinuxPath(std::string_view dir);
 // `mark`, when given, marks a Wsl2 shell (the empty program) so that its foreground process can be read inside WSL2
 // (wsl_foreground.h): env sets NEXUS_TERMINAL=<mark> beside TERM. Not used on Posix or for a named program.
 TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir,
-    const std::string& mark = {});
+    const std::string& mark = {}, bool plainXterm = false);
 
 // The command that probes WSL2 before a shell starts in `dir` (above).
 Command wsl2Probe(const std::string& dir);

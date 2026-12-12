@@ -1,6 +1,8 @@
 #include "client_home.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -214,6 +216,37 @@ ClientConfig clientConfigFrom(std::string_view text, const std::string& path) {
     if (const auto entry = c.values.find("server-command"); entry != c.values.end())
         out.serverCommand = entry->second;
     out.problems = c.errors;
+    auto& terminal = out.terminal;
+    if (const auto entry = c.values.find("terminal-directory"); entry != c.values.end()) {
+        const auto& dir = entry->second;
+        if (dir.starts_with('/') && std::none_of(dir.begin(), dir.end(), [](unsigned char ch) {
+                return ch < 32 || ch == 127;
+            }))
+            terminal.directory = dir;
+        else
+            out.problems.push_back(path + ": terminal-directory needs an absolute path starting with / (inside WSL2 "
+                "on Windows), without control characters. Using home.");
+    }
+    if (const auto entry = c.values.find("terminal-scrollback"); entry != c.values.end()) {
+        const auto& s = entry->second;
+        uint32_t lines = 0;
+        const auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), lines);
+        if (error == std::errc{} && end == s.data() + s.size() && lines > 0 && lines <= TerminalConfig::maxScrollback)
+            terminal.scrollback = lines;
+        else
+            out.problems.push_back(path + ": terminal-scrollback needs a line count from 1 to " +
+                std::to_string(TerminalConfig::maxScrollback) + ". Using the default.");
+    }
+    if (const auto entry = c.values.find("terminal-prewarm"); entry != c.values.end()) {
+        if (entry->second == "off") terminal.prewarm = false;
+        else if (entry->second != "on")
+            out.problems.push_back(path + ": terminal-prewarm takes on or off. Using on.");
+    }
+    if (const auto entry = c.values.find("terminal-wsl-term"); entry != c.values.end()) {
+        if (entry->second == "xterm") terminal.wslPlainXterm = true;
+        else if (entry->second != "xterm-256color")
+            out.problems.push_back(path + ": terminal-wsl-term takes xterm or xterm-256color. Using xterm-256color.");
+    }
     out.problems.insert(out.problems.end(), c.warnings.begin(), c.warnings.end());
     return out;
 }

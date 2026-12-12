@@ -49,6 +49,7 @@
 #include "pr/terminal.h"
 
 #include "remote.h"
+#include "terminal_config.h"
 #include "terminal_watch.h"
 #include "view.h"
 
@@ -67,6 +68,8 @@ public:
     std::string program;
     std::string directory;
     bool keepShellReady = false;
+    uint32_t scrollback = kPrTerminalScrollbackDefault;
+    bool wslPlainXterm = false;
     // The fleet's machines, which name a terminal's tab while its shell runs ssh to one of them (remote.h).
     std::vector<Machine> machines;
 
@@ -133,6 +136,8 @@ private:
         std::string program;
         std::string dir;
         float scale;
+        uint32_t scrollback = kPrTerminalScrollbackDefault;
+        bool wslPlainXterm = false;
         PrVec2 extent{};
         float ratio = 1;
         PrKitPalette palette{};
