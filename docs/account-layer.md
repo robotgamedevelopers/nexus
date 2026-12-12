@@ -95,12 +95,13 @@ How to read the tier of a check:
 | | |
 |---|---|
 | Code | `src/sync/hub.cpp` drives the switch through `signInAction`, `switchTo`, `switchSignedIn`, `dropSwitches`, `signInEnrolled`, `signInEnrolledAs` and `signOutAction`. The server wires `signOutWith` in `src/server/server.cpp` to retire the driver and forget the login. |
-| Model | `models/LoginSwitch.tla` |
+| Model | `models/LoginSwitch.tla` and `models/LoginSwitchTrace.tla` |
 | Invariants | `SwitchLandsSignedIn`, `WaitsWhereItIs`, `DriverOnSignedIn`, `LoginIsItsAccounts` (no liveness; `CHECK_DEADLOCK FALSE`) |
 | Reversed witnesses | `WSwitchBeforeSignIn` (`SwitchLandsSignedIn`), `WSignInAsMisfiled` (`LoginIsItsAccounts`), `WLogoutKeepsDriver` (`DriverOnSignedIn`) |
 | Trace check | The three `tlc_login_switch_trace_seed_*` walks compare the registry's learned addresses and the synthetic login store with the model after every step. The holder's cancel and runner exit form one decline. Learning another account's address must fail and remove the login. A helper that filed under the actual account instead triggers `SignInAs`. The `window` shard runs these and rejects `move_first`, `keep_driver` and `keep_refused` (see `tests/model/CMakeLists.txt` and `tests/model/login_switch_walk.cpp`). |
+| Turn binding | Every seed switches during a turn and at idle. Hub notifications feed `Supervisor::setAccount` and `accountSwitched`. The walk observes the supervisor's retirement decision through `CloseInput`, supplies a synthetic exit and reads the replacement's account from its launch arguments. `FirstTurnUsesSelection` checks the receiving driver at every decoded send. An existing turn can finish on the previous login. Dropping the mid-turn account update must violate that invariant in `tlc_login_switch_trace_faulty_stale_turn_rejected`. |
 | Tests | `signin_unit_hub_switch` (per PR); `claude_auth_verified` (`test_a_login_for_another_account_is_kept_under_that_account`); `link_e2e_account_switch`, `link_e2e_verified_claude` (nightly) |
-| Not modelled or not bound | The walk plays the helper's filing (a map of login files); `nexus-claude-auth` `file_login` itself is tested, not bound. No faulty trace plants a misfiled login. The refusals of a sign-out (another conversation on the login or a sign-in open, `Hub::signOutAction`; work in flight, `Drivers::retireForSignOut`, `drivers.cpp:1028-1030`) are not in the model |
+| Not modelled or not bound | Synthetic processes answer hello and done and exit on input close. The walk supplies the responder and sign-out callbacks, so the production `Drivers` wiring, process lifetime, real login files, provider billing and busy sign-out refusals remain outside this check. The helper's `file_login` has separate tests. No faulty trace plants a misfiled login. |
 
 ### 8. Accounts, selection and rotation in the hub
 

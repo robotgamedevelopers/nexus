@@ -12,12 +12,10 @@
 (* The seams, where the walk plays a part: the sign-in's process (the hub's *)
 (* start hook; it prints a made-up login, Hub::signInPrinted, or exits     *)
 (* with none, Hub::signInExited); the login files (the hub's SecretKeeper, *)
-(* a map); and the drivers: each session's driver is the walk's, started   *)
-(* on its account's login when the hub has it signed in, ended (Retire)    *)
-(* once the hub has told the driver layer of the session's new account     *)
-(* (Responder::configured), and ended by the sign-out hook before the      *)
-(* login goes, as nexus-server wires it (server.cpp signOutWith:           *)
-(* Drivers::retireForSignOut, then the login's file removed).              *)
+(* a set). The hub's configured and accountSwitched callbacks drive real  *)
+(* supervisors. Start records the account from argv. CloseInput causes a  *)
+(* synthetic exit. A turn starts on the actual Send, ends on Done, and   *)
+(* can span any number of switches. No vendor process runs.                *)
 (*                                                                         *)
 (* Each record names the step and the code's state after it: each         *)
 (* session's account, the accounts signed in, each account's sign-in       *)
@@ -28,7 +26,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, LoginSwitchTraceData
 
-VARIABLES on, by, signedIn, flow, pending, driver, login, learned, i
+VARIABLES on, by, signedIn, flow, pending, driver, login, learned, active, i
 
 Q == INSTANCE LoginSwitch WITH Accounts <- TraceAccounts, Sessions <- TraceSessions, None <- "none"
 
@@ -45,28 +43,33 @@ Action(r) ==
       [] r.op \in {"fail", "decline"} -> Q!SignInFail(r.a)
       [] r.op = "as"     -> Q!SignInAs(r.a, r.c)
       [] r.op = "start"  -> Q!Start(r.s)
-      [] r.op = "retire" -> Q!Retire(r.s)
+      [] r.op = "retire" -> ~active[r.s] /\ Q!Retire(r.s)
+      [] r.op = "turn"   -> ~active[r.s] /\ driver[r.s] # "none" /\ UNCHANGED Q!vars
+      [] r.op = "done"   -> active[r.s] /\ UNCHANGED Q!vars
       [] r.op = "logout" -> Q!Logout(r.s, r.a)
       [] OTHER           -> FALSE
 
 Step(r) ==
     /\ learned' = IF r.op = "learn" THEN learned \cup {r.a} ELSE learned
+    /\ active' = IF r.op \in {"turn", "done"} THEN [active EXCEPT ![r.s] = (r.op = "turn")] ELSE active
     /\ Action(r)
 
 \* The state after the step is the code's in record r.
 Is(r) ==
-    /\ learned' = r.learned /\ signedIn' = r.files
+    /\ active' = r.active /\ learned' = r.learned /\ signedIn' = r.files
     /\ on' = r.on /\ signedIn' = r.signedIn /\ flow' = r.flow /\ pending' = r.pending /\ driver' = r.driver
 
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
-        /\ learned = r.learned /\ signedIn = r.files
+        /\ active = r.active /\ learned = r.learned /\ signedIn = r.files
         /\ on = r.on /\ signedIn = r.signedIn /\ flow = r.flow /\ pending = r.pending /\ driver = r.driver
 
-traceVars == <<on, by, signedIn, flow, pending, driver, login, learned, i>>
+traceVars == <<on, by, signedIn, flow, pending, driver, login, learned, active, i>>
 
 \* The code's start: each session's account and the accounts signed in are the walk's first state.
-TraceInit == Q!Init /\ learned = {} /\ on = TraceOn /\ signedIn = TraceSignedIn /\ i = 1
+TraceInit ==
+    /\ Q!Init /\ learned = {} /\ active = [s \in TraceSessions |-> FALSE]
+    /\ on = TraceOn /\ signedIn = TraceSignedIn /\ i = 1
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Is(Trace[i]) /\ i' = i + 1
 
@@ -74,6 +77,11 @@ TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Is(Trace[i]) /\ i' = i + 1
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
 
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
+
+\* A switch may leave the current turn on the old login. At the next Send
+\* (and every Send), the driver actually receiving it must use the selection.
+FirstTurnUsesSelection ==
+    i > 1 => LET r == Trace[i - 1] IN r.op = "turn" => driver[r.s] = on[r.s]
 
 TypeOK == Q!TypeOK
 SwitchLandsSignedIn == Q!SwitchLandsSignedIn

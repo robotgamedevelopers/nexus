@@ -134,7 +134,7 @@ if(NEXUS_SERVER_PARTS)
 
     # A conversation's login switch (src/sync/hub.cpp), for LoginSwitchTrace.tla.
     add_executable(login_switch_walk login_switch_walk.cpp)
-    target_link_libraries(login_switch_walk PRIVATE nexus_sync)
+    target_link_libraries(login_switch_walk PRIVATE nexus_supervisor)
     target_compile_options(login_switch_walk PRIVATE ${warnings})
     add_dependencies(model_checks login_switch_walk)
 
@@ -1424,6 +1424,10 @@ foreach(fault move-first keep-driver keep-refused)
     tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+
+# The mid-turn configuration never reaches the supervisor. The old driver receives the next send.
+tlc_test(tlc_login_switch_trace_faulty_stale_turn_rejected LoginSwitchTrace LoginSwitchTrace.cfg invariant
+         PROPERTY FirstTurnUsesSelection SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY stale-turn)
 
 # The push of friend status (models/FriendPush.tla): changes held for each AI and given at the start of a turn, never
 # inside one, coalesced over a window, a new AI at once; never a pip, never to the AI it is about, filtered by kind.
