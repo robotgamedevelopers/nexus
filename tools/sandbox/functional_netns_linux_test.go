@@ -107,6 +107,17 @@ func TestNetAllowRelay(t *testing.T) {
 		assert.Equal(t, "0000000000000000", f[1], "no capability inside: "+l)
 	}
 
+	// It makes no namespace of its own (the profile a restricted Ubuntu needs would give it every
+	// capability in one), and threads still start with clone3 refused.
+	if _, err := os.Stat("/usr/bin/python3"); err == nil {
+		code, _, stderr = run(srv.addr, "/usr/bin/python3", "-c", "import os; os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)")
+		assert.NotEqual(t, 0, code)
+		assert.Contains(t, stderr, "PermissionError", "unshare is refused")
+		code, out, stderr = run(srv.addr, "/usr/bin/python3", "-c", "import threading; t = threading.Thread(target=print, args=('thread',)); t.start(); t.join()")
+		assert.Equal(t, 0, code, stderr)
+		assert.Equal(t, "thread\n", out)
+	}
+
 	// Its namespace's interfaces are lo alone.
 	code, out, stderr = run(srv.addr, "/bin/sh", "-c", "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '")
 	require.Equal(t, 0, code, stderr)
