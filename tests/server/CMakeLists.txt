@@ -503,6 +503,12 @@ tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WOR
 tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
+# Slow is never red (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower."): a
+# deadline that passes ends the driver as slow, never crashed and no failed start (Supervisor.tla SlowEnd,
+# SlowAddsNoRed), and a turn's slow error owes a recovery, never red (SlowErred, SlowErrorNotRed); their reversed
+# witnesses are the code before, which read both as failures.
+tlc_test(tlc_supervisor_witness_slow_red WSupSlowRed WSupSlowRed.cfg action PROPERTY SlowAddsNoRed)
+tlc_test(tlc_supervisor_witness_slow_error_red WSupSlowErrorRed WSupSlowErrorRed.cfg action PROPERTY SlowErrorNotRed)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
