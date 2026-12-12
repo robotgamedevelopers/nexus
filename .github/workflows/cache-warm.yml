@@ -8,8 +8,8 @@
 # github-runners adds it, nova-tools #6546), so every runner's directory is warmed and no pull request pays a cold
 # build. Slots that named no runner were placed by GitHub, which promises nothing: idle runners took several slots each
 # and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
-# 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records
-# (amd-1, amd-2 and amd-3, 2 each; vision, 8). A runner added to or taken from nexus is added to or taken from this list
+# 0 s) and on #816's runner (cut at 2 minutes). The recovery job targets the 16 nexus-pr Linux runners
+# (two each on amd-1, amd-2, amd-3 and intel, eight on hetzner2). A runner added to or taken from nexus is added to or taken from this list
 # in the same change, or its job queues with no runner to take it. Each job checks that it ran on the runner it names.
 # macOS (the macbook, 3) and Windows (captain, 2) still take slots by label. The Tailscale shim's key directory is per
 # machine (tailscale.yml, prime).
@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "warm this job alone (linux, linux-window, android, core, macos, watch, ios, windows, windows-rust, tailscale); empty for all"
+        description: "warm this job alone (linux, linux-window, android, core, recovery, macos, watch, ios, windows, windows-rust, tailscale); empty for all"
         required: false
         default: ""
 
@@ -193,6 +193,70 @@ jobs:
           bash .github/core-toolchains.sh "$caches" arm64
           bash .github/core-toolchains.sh "$caches" freebsd
           bash .github/android-ndk.sh "$caches"
+
+  # gh workflow run cache-warm.yml --ref v2 -f only=recovery
+  # One checkout per named runner. Build each lane in sequence so its own
+  # fleet-build directory and source times match the next pull request.
+  recovery:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v2' && (inputs.only == '' || inputs.only == 'recovery')
+    name: recovery (${{ matrix.runner }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64, "${{ matrix.runner }}"]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # Match main's nexus-pr Linux inventory. The vision runners serve nexus-build.
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1, intel-2,
+                 hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4, hetzner2-5, hetzner2-6, hetzner2-7, hetzner2-8]
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The runner this entry names
+        env:
+          WANTED: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANTED" ]; then
+            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
+            exit 1
+          fi
+      - name: Use the fleet JDK and pinned TLC
+        shell: bash
+        run: bash .github/recovery-tools.sh
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-broker
+          rust: "false"
+      - run: bash .github/recovery-models.sh broker --build-only
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-bus
+          rust: "false"
+      - run: bash .github/recovery-models.sh bus --build-only
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-drivers
+          rust: "false"
+      - run: bash .github/recovery-models.sh drivers --build-only
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-jobs
+          rust: "false"
+      - run: bash .github/recovery-models.sh jobs --build-only
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-store
+          rust: "false"
+      - run: bash .github/recovery-models.sh store --build-only
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-sync
+          rust: "false"
+      - run: bash .github/recovery-models.sh sync --build-only
 
   macos:
     if: inputs.only == '' || inputs.only == 'macos'
