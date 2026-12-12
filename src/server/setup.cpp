@@ -343,8 +343,8 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::vector<std::string>> steps;
     std::vector<std::string> install;
     if (!uv.empty()) {
-        if (!haveVenv) steps.push_back({uv, "venv", "--python", "3.12", venv});
-        install = {uv, "pip", "install", "--python", venvPython};
+        if (!haveVenv) steps.push_back({uv, "venv", "--no-config", "--python", "3.12", venv});
+        install = {uv, "pip", "install", "--no-config", "--python", venvPython};
     } else {
         if (!haveVenv) steps.push_back({python3, "-m", "venv", venv});
         install = {venvPython, "-m", "pip", "install", "--quiet"};
