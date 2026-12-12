@@ -30,6 +30,24 @@ target_compile_options(audio_session_test PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME voice_audio_session_unit COMMAND audio_session_test)
 set_tests_properties(voice_audio_session_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# SpeechInbox lifetime safety (src/voice/speech.h) and Apple/iOS/Android mobile bridge source-parity invariants.
+find_package(Threads REQUIRED)
+add_executable(speech_inbox_test test_speech_inbox.cpp)
+target_include_directories(speech_inbox_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(speech_inbox_test PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+target_link_libraries(speech_inbox_test PRIVATE Threads::Threads)
+target_compile_options(speech_inbox_test PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME speech_inbox_unit COMMAND speech_inbox_test)
+set_tests_properties(speech_inbox_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+# Strict iOS launch-argument parsing (src/ios_launch.h) and main_ios.cpp lifecycle/parser source-parity checks.
+add_executable(ios_launch_test test_ios_launch.cpp)
+target_include_directories(ios_launch_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(ios_launch_test PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+target_compile_options(ios_launch_test PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME ios_launch_unit COMMAND ios_launch_test)
+set_tests_properties(ios_launch_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 if(NEXUS_SERVER_PARTS)
     # The walk whose traces VoiceTurnTrace.tla checks.
     add_executable(voice_walk voice_walk.cpp)

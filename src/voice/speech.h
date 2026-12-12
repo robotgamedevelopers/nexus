@@ -29,23 +29,49 @@ struct SpeechEvent {
     std::string text{};
 };
 
-// Events from any thread to the host's: post() from the OS's callbacks, drain() once a frame.
+// Events from any thread to the host's: post() from the OS's callbacks, drain() once a frame. OS callbacks that may
+// outlive the inbox hold weak() and call postTo() so a late completion block never dereferences a destroyed inbox.
 class SpeechInbox {
 public:
-    void post(SpeechEvent event) {
-        std::lock_guard lock(mutex_);
-        events_.push_back(std::move(event));
+    struct Queue {
+        std::mutex mutex;
+        std::vector<SpeechEvent> events;
+        bool open = true;
+    };
+
+    SpeechInbox() = default;
+    SpeechInbox(const SpeechInbox&) = delete;
+    SpeechInbox& operator=(const SpeechInbox&) = delete;
+
+    ~SpeechInbox() {
+        std::lock_guard lock(queue_->mutex);
+        queue_->open = false;
+        queue_->events.clear();
     }
+
+    std::weak_ptr<Queue> weak() const { return queue_; }
+
+    void post(SpeechEvent event) {
+        std::lock_guard lock(queue_->mutex);
+        if (queue_->open) queue_->events.push_back(std::move(event));
+    }
+
+    static void postTo(const std::weak_ptr<Queue>& target, SpeechEvent event) {
+        if (auto q = target.lock()) {
+            std::lock_guard lock(q->mutex);
+            if (q->open) q->events.push_back(std::move(event));
+        }
+    }
+
     std::vector<SpeechEvent> drain() {
-        std::lock_guard lock(mutex_);
+        std::lock_guard lock(queue_->mutex);
         std::vector<SpeechEvent> out;
-        out.swap(events_);
+        out.swap(queue_->events);
         return out;
     }
 
 private:
-    std::mutex mutex_;
-    std::vector<SpeechEvent> events_;
+    std::shared_ptr<Queue> queue_ = std::make_shared<Queue>();
 };
 
 class Speech {

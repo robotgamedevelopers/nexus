@@ -47,8 +47,11 @@ public:
         // The device-owner policy: Face ID or Touch ID, and the passcode when biometry fails or is not set up. It fails
         // only on a device with no passcode.
         if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&why]) {
-            post({LockNotice::Kind::Answer, attempt, lockAnswerForLAError(long(why.code)), LockReason::None,
-                  why.localizedDescription ? why.localizedDescription.UTF8String : "no way to authenticate"});
+            const char* desc =
+                (why != nil && why.localizedDescription != nil) ? why.localizedDescription.UTF8String : nullptr;
+            post({LockNotice::Kind::Answer, attempt,
+                  lockAnswerForLAError(why != nil ? long(why.code) : kLocalAuthErrorNotInteractive),
+                  LockReason::None, desc != nullptr ? desc : "no way to authenticate"});
             return;
         }
         {
@@ -62,8 +65,11 @@ public:
             if (success) {
                 post({LockNotice::Kind::Answer, attempt, LockAnswer::Granted, LockReason::None, {}});
             } else {
-                post({LockNotice::Kind::Answer, attempt, lockAnswerForLAError(long(error.code)), LockReason::None,
-                      error.localizedDescription ? error.localizedDescription.UTF8String : ""});
+                const char* desc =
+                    (error != nil && error.localizedDescription != nil) ? error.localizedDescription.UTF8String : nullptr;
+                post({LockNotice::Kind::Answer, attempt,
+                      lockAnswerForLAError(error != nil ? long(error.code) : kLocalAuthErrorAuthenticationFailed),
+                      LockReason::None, desc != nullptr ? desc : ""});
             }
         }];
     }
