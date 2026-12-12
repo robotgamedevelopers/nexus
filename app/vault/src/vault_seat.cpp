@@ -57,6 +57,8 @@ std::string VaultStore::registry_path() const { return root_dir_ + "/registry.nv
 
 std::string VaultStore::registry_lock_path() const { return root_dir_ + "/registry.lock"; }
 
+std::string VaultStore::staging_lock_path() const { return root_dir_ + "/staging.lock"; }
+
 std::string VaultStore::intent_file_path(std::string_view seat) const {
     return root_dir_ + "/intents/" + std::string(seat) + ".intent";
 }
@@ -205,90 +207,186 @@ Status VaultStore::save_registry() {
     return save_registry_unlocked();
 }
 
+namespace {
+
+// A failure after the commit point of a rekey or mint: the new seat file is live but may not be durable. The intent and
+// the staged files are kept, and the next load() (or the next write to the seat) finishes the operation.
+Status committed_not_durable(Status err, std::string_view op, std::string_view seat) {
+    err.message = std::string(op) + " of seat '" + std::string(seat) +
+                  "' is committed but not yet durable: " + err.message;
+    err.seat = std::string(seat);
+    err.fix = "the intent and staged files are kept; reload the vault to finish the " + std::string(op) +
+              " (do not delete " + std::string("intents/") + std::string(seat) + ".intent or the .staged files)";
+    return err;
+}
+
+} // namespace
+
+Status VaultStore::settle_pending_intent(std::string_view seat) {
+    // A write must never read the seat, seal over it or clean up staged files while an earlier rekey or mint of it is
+    // pending (a failure after its commit point, or another process that crashed mid-way): finish that one first.
+    // Only this seat's intent and staged files are touched: the caller holds this seat's lock and no other.
+    if (Status rs = recover_seat_intent(seat); !rs.ok()) return rs;
+    std::error_code ec;
+    const std::string ip = intent_file_path(seat);
+    if (std::filesystem::exists(ip, ec) || ec) {
+        return Status::fail(ErrorCode::io_error, "pending intent could not be cleared: " + ip, std::string(seat));
+    }
+    return Status::success();
+}
+
+Status VaultStore::recover_seat_intent(std::string_view seat_name) {
+    // Rolls one seat's pending intent forward (both staged files there and whole) or back (one missing or corrupt).
+    // The caller holds the seat's lock. Deletes only this seat's staged files and intent.
+    namespace fs_std = std::filesystem;
+    std::error_code ec;
+    const std::string intent_seat(seat_name);
+    const fs_std::path ip(intent_file_path(seat_name));
+    const bool pending = fs_std::exists(ip, ec);
+    if (ec) {
+        return Status::fail(ErrorCode::io_error, "cannot check for a pending intent at " + ip.string() + ": " +
+                                                     ec.message(),
+                            intent_seat, {}, {}, "restore read and search permission on " + root_dir_ + "/intents",
+                            ec.value());
+    }
+    if (!pending) return Status::success();
+    std::string raw;
+    Status rs = fs::secure_read_public_file(ip.string(), 65536, raw);
+    if (!rs.ok()) return rs;
+
+    std::string op, seat, new_rec;
+    bool has_key = false;
+    std::vector<MintedKeyPublic> minted;
+    std::istringstream iss(raw);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("OP=", 0) == 0) op = line.substr(3);
+        else if (line.rfind("SEAT=", 0) == 0) seat = line.substr(5);
+        else if (line.rfind("NEW_REC=", 0) == 0) new_rec = line.substr(8);
+        else if (line.rfind("HAS_KEY=", 0) == 0) has_key = (line.substr(8) == "1");
+        else if (line.rfind("K\t", 0) == 0) {
+            std::vector<std::string> f;
+            std::size_t start = 0;
+            while (start <= line.size()) {
+                const std::size_t tab = line.find('\t', start);
+                if (tab == std::string::npos) { f.push_back(line.substr(start)); break; }
+                f.push_back(line.substr(start, tab - start));
+                start = tab + 1;
+            }
+            if (f.size() == 7) {
+                minted.push_back(MintedKeyPublic{
+                    f[2], f[4], f[6], f[5], (f[3] == "mas") ? KeyScope::mas : KeyScope::primary});
+            }
+        }
+    }
+    if (seat != intent_seat) {
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "intent " + ip.string() + " names seat '" + seat + "', not '" + intent_seat + "'",
+                            intent_seat, {}, {}, "inspect and remove " + ip.string() + " by hand");
+    }
+    auto sit = seats_.find(seat);
+    if (sit == seats_.end()) {
+        fs_std::remove(ip, ec);
+        return Status::success();
+    }
+    const std::string staged_nv2 = seat_file_path(seat) + ".staged";
+    const std::string staged_key = key_file_path(seat) + ".staged";
+
+    SecretBytes nv2_bytes, key_bytes;
+    // A staged file that is there but cannot be read (EACCES, EIO, EMFILE, another owner, not a regular
+    // file) is no reason to roll back: once the live seat file is replaced, the staged key is the only copy of
+    // the key that opens it. Only a missing file (cleaned up after the operation completed) or one read
+    // whole and found corrupt rolls back; any other read failure fails the load closed and keeps every file.
+    const Status nv2_read = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false);
+    if (!nv2_read.ok() && nv2_read.code != ErrorCode::missing_key) return nv2_read;
+    const bool nv2_ok = nv2_read.ok() && nv2_bytes.size() >= 40 &&
+                        std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
+    bool key_ok = true;
+    if (op == "rekey" && has_key) {
+        const Status key_read = fs::secure_read_file(staged_key, 16384, key_bytes, false);
+        if (!key_read.ok() && key_read.code != ErrorCode::missing_key) return key_read;
+        key_ok = key_read.ok() && !key_bytes.empty();
+    }
+    auto clear_intent_files = [&]() {
+        for (const std::string& path : {staged_nv2, staged_key, ip.string()}) fs_std::remove(path, ec);
+    };
+    if (!nv2_ok || !key_ok) {
+        clear_intent_files();
+        record_audit({"recover_intent_rollback", sit->second.ai_name, seat, owner_name(sit->second.owner),
+                      {op}, "rolled_back", "staged payload missing or corrupt"});
+        return Status::success();
+    }
+    if (Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size()); !sws.ok()) return sws;
+    sit->second.has_vault_file = true;
+    if (op == "rekey" && !new_rec.empty()) sit->second.pq_recipient = new_rec;
+    else if (op == "mint") sit->second.minted_keys = std::move(minted);
+    if (Status rws = save_registry(); !rws.ok()) return rws;
+    if (op == "rekey" && has_key) {
+        if (Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size()); !kws.ok()) return kws;
+    }
+    clear_intent_files();
+    return Status::success();
+}
+
 Status VaultStore::recover_intents() {
     namespace fs_std = std::filesystem;
     std::error_code ec;
-    const fs_std::path intent_dir(root_dir_ + "/intents");
+    // An intents/ directory that cannot be listed (EACCES, EMFILE, EIO) fails the load before anything is deleted:
+    // read as empty, the orphan sweep below would delete a staged key that is the only copy of the key the live seat
+    // file is sealed to. The same holds for seats/ and keys/: the sweep deletes only from a complete listing.
+    std::vector<std::string> intent_paths;
+    if (Status lst = fs::list_dir(root_dir_ + "/intents", intent_paths); !lst.ok()) return lst;
+    for (const std::string& intent_path : intent_paths) {
+        const fs_std::path ip(intent_path);
+        if (ip.extension() != ".intent") continue;
+        const std::string seat = ip.stem().string();
+        if (!is_valid_seat_name(seat)) {
+            return Status::fail(ErrorCode::tampered_or_corrupt, "unexpected file in the vault's intents: " + intent_path,
+                                {}, {}, {}, "inspect and remove " + intent_path + " by hand");
+        }
+        // Each intent is settled under its seat's lock. A seat locked by another store (process) is mid-operation:
+        // that store finishes or rolls back its own intent, or the next load does.
+        fs::SlotLock seat_lock;
+        if (Status ls = fs::SlotLock::acquire(lock_path(seat), seat_lock); !ls.ok()) {
+            if (ls.code == ErrorCode::lock_busy) continue;
+            return ls;
+        }
+        if (Status rs = recover_seat_intent(seat); !rs.ok()) return rs;
+    }
 
-    if (fs_std::is_directory(intent_dir, ec)) {
-        for (const auto& entry : fs_std::directory_iterator(intent_dir, ec)) {
-            const fs_std::path ip = entry.path();
-            if (ip.extension() != ".intent") continue;
-            std::string raw;
-            Status rs = fs::secure_read_public_file(ip.string(), 65536, raw);
-            if (!rs.ok()) return rs;
-
-            std::string op, seat, new_rec;
-            bool has_key = false;
-            std::vector<MintedKeyPublic> minted;
-            std::istringstream iss(raw);
-            std::string line;
-            while (std::getline(iss, line)) {
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (line.rfind("OP=", 0) == 0) op = line.substr(3);
-                else if (line.rfind("SEAT=", 0) == 0) seat = line.substr(5);
-                else if (line.rfind("NEW_REC=", 0) == 0) new_rec = line.substr(8);
-                else if (line.rfind("HAS_KEY=", 0) == 0) has_key = (line.substr(8) == "1");
-                else if (line.rfind("K\t", 0) == 0) {
-                    std::vector<std::string> f;
-                    std::size_t start = 0;
-                    while (start <= line.size()) {
-                        const std::size_t tab = line.find('\t', start);
-                        if (tab == std::string::npos) { f.push_back(line.substr(start)); break; }
-                        f.push_back(line.substr(start, tab - start));
-                        start = tab + 1;
-                    }
-                    if (f.size() == 7) {
-                        minted.push_back(MintedKeyPublic{
-                            f[2], f[4], f[6], f[5], (f[3] == "mas") ? KeyScope::mas : KeyScope::primary});
-                    }
+    // Roll back orphan .staged files left by a crash before an intent was durable. Under the vault-wide staging lock,
+    // which rekey and mint hold from staging until their intent is durable, a staged file with no intent is never an
+    // in-flight operation's. If another store holds the lock, the sweep waits for a later load.
+    fs::SlotLock staging;
+    if (Status ls = fs::SlotLock::acquire(staging_lock_path(), staging); !ls.ok()) {
+        if (ls.code == ErrorCode::lock_busy) return Status::success();
+        return ls;
+    }
+    std::vector<std::string> sweep;
+    for (const auto& [sub, suffix] : {std::pair<const char*, const char*>{"/seats", ".nv2.staged"},
+                                      std::pair<const char*, const char*>{"/keys", ".nxkey.staged"}}) {
+        std::vector<std::string> entries;
+        if (Status lst = fs::list_dir(root_dir_ + sub, entries); !lst.ok()) return lst;
+        const std::string sfx(suffix);
+        for (std::string& e : entries) {
+            if (fs_std::path(e).extension() != ".staged") continue;
+            const std::string name = fs_std::path(e).filename().string();
+            if (name.size() > sfx.size() && name.compare(name.size() - sfx.size(), sfx.size(), sfx) == 0) {
+                // A seat whose intent is still there (its store holds its lock and is finishing) keeps its files.
+                const std::string seat = name.substr(0, name.size() - sfx.size());
+                const bool has_intent = fs_std::exists(intent_file_path(seat), ec);
+                if (ec) {
+                    return Status::fail(ErrorCode::io_error, "cannot check for a pending intent of seat '" + seat +
+                                                                 "': " + ec.message(),
+                                        seat, {}, {}, {}, ec.value());
                 }
+                if (has_intent) continue;
             }
-            auto sit = seats_.find(seat);
-            if (sit == seats_.end()) {
-                fs_std::remove(ip, ec);
-                continue;
-            }
-            const std::string staged_nv2 = seat_file_path(seat) + ".staged";
-            const std::string staged_key = key_file_path(seat) + ".staged";
-
-            SecretBytes nv2_bytes, key_bytes;
-            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
-                                nv2_bytes.size() >= 40 &&
-                                std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
-            const bool key_ok = !(op == "rekey" && has_key) ||
-                                (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
-            auto clear_intent_files = [&]() {
-                for (const std::string& path : {staged_nv2, staged_key, ip.string()}) fs_std::remove(path, ec);
-            };
-            if (!nv2_ok || !key_ok) {
-                clear_intent_files();
-                record_audit({"recover_intent_rollback", sit->second.ai_name, seat, owner_name(sit->second.owner),
-                              {op}, "rolled_back", "staged payload missing or corrupt"});
-                continue;
-            }
-            if (Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size()); !sws.ok()) return sws;
-            sit->second.has_vault_file = true;
-            if (op == "rekey" && !new_rec.empty()) sit->second.pq_recipient = new_rec;
-            else if (op == "mint") sit->second.minted_keys = std::move(minted);
-            if (Status rws = save_registry(); !rws.ok()) return rws;
-            if (op == "rekey" && has_key) {
-                if (Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size()); !kws.ok()) return kws;
-            }
-            clear_intent_files();
+            sweep.push_back(std::move(e));
         }
     }
-
-    // Roll back any uncommitted orphan .staged files left by a crash prior to commit-intent durability.
-    for (const char* sub : {"/seats", "/keys"}) {
-        const fs_std::path dir(root_dir_ + sub);
-        if (!fs_std::is_directory(dir, ec)) continue;
-        for (const auto& entry : fs_std::directory_iterator(dir, ec)) {
-            if (entry.path().extension() == ".staged") {
-                fs_std::remove(entry.path(), ec);
-            }
-        }
-    }
+    for (const std::string& e : sweep) fs_std::remove(e, ec);
     return Status::success();
 }
 
@@ -585,17 +683,16 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
 
+    // Finish a pending rekey or mint before reading the payload, and check the identity against the registry it
+    // leaves: sealing a payload read before a rekey's roll-forward to the recipient read before it would overwrite
+    // the rekeyed seat file with one the (now replaced) local key no longer opens.
+    if (Status ps = settle_pending_intent(seat); !ps.ok()) return ps;
+    vs = verify_seat_identity({}, seat, identity, &rec);
+    if (!vs.ok()) return vs;
+
     VaultPayload payload;
     Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!load_s.ok()) return load_s;
-
-    std::error_code iec;
-    if (std::filesystem::exists(intent_file_path(seat), iec)) {
-        if (Status rs_int = recover_intents(); !rs_int.ok()) return rs_int;
-        if (std::filesystem::exists(intent_file_path(seat), iec)) {
-            return Status::fail(ErrorCode::io_error, "pending intent could not be cleared", std::string(seat));
-        }
-    }
     if (is_key_seed) {
         payload.key_seeds[std::string(name)] = value;
     } else {
@@ -796,6 +893,13 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
+    // A pending rekey of this seat is finished first: cleaning up its staged files below would delete the only copy of
+    // a key its committed seat file is sealed to.
+    if (Status ps = settle_pending_intent(seat); !ps.ok()) return ps;
+    rec = find_seat(seat);
+    if (!rec) {
+        return Status::fail(ErrorCode::unknown_seat, "unknown seat for rekey: " + std::string(seat), std::string(seat));
+    }
 
     VaultPayload payload;
     SecretBytes raw_blob;
@@ -838,6 +942,11 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
         std::filesystem::remove(staged_key, ec);
     };
 
+    // The vault-wide staging lock is held from staging until the intent is durable, so load()'s orphan sweep in
+    // another store never takes these staged files for a crash's leftovers.
+    fs::SlotLock staging_lock;
+    if (Status sl = fs::SlotLock::acquire(staging_lock_path(), staging_lock); !sl.ok()) return sl;
+
     // 1. Stage new vault and (optional) new key beside live files without touching old key, old vault, or registry.
     Status st_nv2 = fs::durable_replace(staged_nv2, new_blob.data(), new_blob.size());
     if (!st_nv2.ok()) { cleanup_staged(); return st_nv2; }
@@ -862,10 +971,18 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     if (Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size()); !iws.ok()) {
         return abort_rekey(iws, false);
     }
+    staging_lock.release();
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
-    if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
-        return abort_rekey(sws, true);
+    //    Once the new seat file is renamed into place the rekey is committed: a later failure (the directory fsync)
+    //    keeps the intent and the staged key, which are then the only way back to a key that opens the live file,
+    //    and the next load() rolls forward. Only a failure before the rename rolls back.
+    bool seat_renamed = false;
+    if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size(), &seat_renamed);
+        !sws.ok()) {
+        if (!seat_renamed) return abort_rekey(sws, true);
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        return committed_not_durable(sws, "rekey", seat);
     }
     auto it = seats_.find(seat);
     const std::string prev_rec = it->second.pq_recipient;
@@ -910,6 +1027,9 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
+    if (Status ps = settle_pending_intent(seat); !ps.ok()) return ps;
+    vs = verify_seat_identity({}, seat, identity, &rec);
+    if (!vs.ok()) return vs;
 
     VaultPayload payload;
     Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
@@ -964,6 +1084,8 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     if (!ids.ok()) return ids;
     const std::string staged_nv2 = seat_file_path(seat) + ".staged";
     std::error_code ec;
+    fs::SlotLock staging_lock;  // held from staging until the intent is durable, as in rekey_seat
+    if (Status sl = fs::SlotLock::acquire(staging_lock_path(), staging_lock); !sl.ok()) return sl;
     auto abort_mint = [&](const Status& err, bool drop_intent) {
         if (drop_intent) std::filesystem::remove(intent_file_path(seat), ec);
         std::filesystem::remove(staged_nv2, ec);
@@ -984,8 +1106,12 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     if (Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size()); !iws.ok()) {
         return abort_mint(iws, false);
     }
-    if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size()); !sws.ok()) {
-        return abort_mint(sws, true);
+    staging_lock.release();
+    bool seat_renamed = false;
+    if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size(), &seat_renamed); !sws.ok()) {
+        // After the rename the minted seeds are live: keep the intent so the next load() records their keys.
+        if (!seat_renamed) return abort_mint(sws, true);
+        return committed_not_durable(sws, "mint", seat);
     }
     if (secret_observer_) {
         for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);

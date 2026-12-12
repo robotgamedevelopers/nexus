@@ -39,6 +39,16 @@ vault_tlc(vault_tlc_unredacted AppVault witnesses/WAppVaultUnredacted.cfg invari
 vault_tlc(vault_tlc_nonadmin_exec AppVault witnesses/WAppVaultNonAdminExec.cfg invariant PROPERTY ExecAdminOnly)
 vault_tlc(vault_tlc_unbacked_seat AppVault witnesses/WAppVaultUnbackedSeat.cfg invariant PROPERTY RegisteredSeatHasKey)
 
+vault_tlc(vault_tlc_rekey AppVaultRekey AppVaultRekey.cfg pass)
+vault_tlc(vault_tlc_rekey_abort_after_rename AppVaultRekey witnesses/WAppVaultRekeyAbortAfterRename.cfg invariant
+          PROPERTY KeyNeverLost)
+vault_tlc(vault_tlc_rekey_unlisted_sweep AppVaultRekey witnesses/WAppVaultRekeyUnlistedSweep.cfg invariant
+          PROPERTY KeyNeverLost)
+vault_tlc(vault_tlc_rekey_stale_recipient AppVaultRekey witnesses/WAppVaultRekeyStaleRecipient.cfg invariant
+          PROPERTY KeyNeverLost)
+vault_tlc(vault_tlc_rekey_global_sweep AppVaultRekey witnesses/WAppVaultRekeyGlobalSweep.cfg invariant
+          PROPERTY KeyNeverLost)
+
 foreach(seed 1 2 3)
     vault_tlc(vault_tlc_trace_${seed} AppVaultTrace AppVaultTrace.cfg pass
               WALK vault_walk DATA AppVaultTraceData SEED ${seed} STEPS 300)
