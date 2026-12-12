@@ -19,6 +19,7 @@ namespace nexus::server::supervision {
 inline const char* const kSuperviseDir = "supervise";
 inline const char* const kStateFile = "state";
 inline const char* const kStateTmpPrefix = ".state-";
+inline const char* const kReasonTmpPrefix = ".reason-";
 inline const char* const kStoppedFile = "stopped";
 inline const char* const kStoppedTmpPrefix = ".stopped-";
 inline const char* const kPickedFile = "picked";
@@ -48,6 +49,11 @@ std::string formatState(const SuperviseState& st);
 bool readState(const std::string& text, SuperviseState* out, std::string* why);
 
 store::Status writeStateFile(store::Fs& fs, const std::string& superviseDir, const SuperviseState& st);
+
+// Optional diagnostic only. Version 1 state remains readable by a previous build.
+store::Status writeHaltReason(store::Fs& fs, const std::string& dir, const std::string& build,
+                              const std::string& message);
+std::string readHaltReason(store::Fs& fs, const std::string& dir, const std::string& build);
 
 store::Status writeStoppedMarker(store::Fs& fs, const std::string& superviseDir);
 store::Status clearStoppedMarker(store::Fs& fs, const std::string& superviseDir);

@@ -17,6 +17,7 @@ using store::Status;
 namespace {
 
 constexpr const char* kStateHeader = "nexus-supervise 1";
+constexpr const char* kReasonFile = "halt-reason";
 
 std::string uniqueSuffix() {
     static std::atomic<std::uint64_t> counter{0};
@@ -262,7 +263,24 @@ bool readState(const std::string& text, SuperviseState* out, std::string* why) {
 }
 
 Status writeStateFile(store::Fs& fs, const std::string& superviseDir, const SuperviseState& st) {
+    // Discard the last diagnostic when possible, even for another halt on the same build.
+    if (st.halted) (void)removeSynced(fs, superviseDir, kReasonFile);
     return writeAtomicFile(fs, superviseDir, kStateTmpPrefix, kStateFile, formatState(st));
+}
+
+Status writeHaltReason(store::Fs& fs, const std::string& dir, const std::string& build,
+                       const std::string& message) {
+    return writeAtomicFile(fs, dir, kReasonTmpPrefix, kReasonFile, build + "\n" + message + "\n");
+}
+
+std::string readHaltReason(store::Fs& fs, const std::string& dir, const std::string& build) {
+    store::Bytes raw;
+    if (!fs.read(dir + "/" + kReasonFile, 0, 16384, raw).is_ok() || raw.empty()) return {};
+    const auto text = fromBytes(raw);
+    const auto header = build + "\n";
+    if (!text.starts_with(header) || text.back() != '\n' ||
+        text.find_first_of("\r\n", header.size()) != text.size() - 1) return {};
+    return text.substr(header.size(), text.size() - header.size() - 1);
 }
 
 Status writeStoppedMarker(store::Fs& fs, const std::string& superviseDir) {

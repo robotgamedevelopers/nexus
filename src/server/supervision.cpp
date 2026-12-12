@@ -1054,6 +1054,7 @@ struct SupervisorLoop::Run {
         std::vector<std::string> leftovers;
         for (const std::string& n : entries) {
             if (n.rfind(kStateTmpPrefix, 0) == 0 || n.rfind(kStoppedTmpPrefix, 0) == 0 ||
+                n.rfind(kReasonTmpPrefix, 0) == 0 ||
                 n.rfind(kPickedTmpPrefix, 0) == 0) {
                 leftovers.push_back(n);
             }
@@ -1181,14 +1182,32 @@ struct SupervisorLoop::Run {
         bool refusedOutcome = false;
         Status outcome = Status::ok();
 
+        std::string rolledBackFrom;
         auto haltStore = [&](const std::string& why) {
             haltedOutcome = true;
             markHalted(true);
-            r.err.push_back("store recovery failed on build " + sbuild + ": " + why +
-                            ". Check the disk and restart with nexus-server supervise --start");
+            const auto dir = store::dir_of(sup.superviseDir_);
+            std::string quoted = "'";
+            for (char c : dir) {
+                if (c == '\'') quoted += "'\\''";
+                else quoted += c;
+            }
+            quoted += "'";
+            std::string reason = "store recovery failed on build " + sbuild;
+            if (!rolledBackFrom.empty()) reason += " after rolling back from " + rolledBackFrom;
+            reason += ": " + why + ". After fixing the disk, retry the current build with nexus-server supervise --start --dir " + quoted;
+            if (!rolledBackFrom.empty()) {
+                reason += " or restore the original with nexus-server handover " + rolledBackFrom + " --dir " + quoted;
+            }
+            r.err.push_back(reason);
             const Status saved = persistDisk(sbuild, scrashes, sshunned, true, false);
             // Even when the disk is full, halt this invocation with the no-restart status.
-            if (!saved.is_ok()) r.err.push_back("could not record the halt: " + saved.message());
+            if (!saved.is_ok()) {
+                r.err.push_back("could not record the halt: " + saved.message());
+            } else {
+                const Status explanation = writeHaltReason(sup.fs_, sup.superviseDir_, sbuild, reason);
+                if (!explanation.is_ok()) r.err.push_back("could not save the halt reason: " + explanation.message());
+            }
         };
 
         auto failWithBuilds = [&](const builds::Result& br) {
@@ -1413,7 +1432,10 @@ struct SupervisorLoop::Run {
                     newShun.erase(cur);
                 }
                 const std::uint32_t newCrashes = (sbuild == cur && !pickedCur) ? scrashes : 0;
-                if (sbuild != cur || pickedCur) storeRetries = 0;
+                if (sbuild != cur || pickedCur) {
+                    storeRetries = 0;
+                    rolledBackFrom.clear();
+                }
                 sbuild = cur;
                 scrashes = newCrashes;
                 sshunned = newShun;
@@ -1477,7 +1499,11 @@ struct SupervisorLoop::Run {
                     }
                     next = Step::Unlock;
                 } else {
-                    s = persistDisk(cur, newCrashes, newShun, false, false);
+                    // On a full disk even replacing state with identical bytes can fail.
+                    // Reuse only the exact record read after handover reconciliation.
+                    const SuperviseState wanted{cur, newCrashes, false, false, {}, newShun};
+                    s = storeRetries > 0 && diskNow == wanted ? Status::ok()
+                                                             : persistDisk(cur, newCrashes, newShun, false, false);
                     if (!s.is_ok()) {
                         if (storeRetries > 0) haltStore(s.message());
                         else outcome = s;
@@ -1612,6 +1638,8 @@ struct SupervisorLoop::Run {
                         (scrashes > 0 || storeRetries > 0) &&
                         now() - servingSince >= sup.options_.stable_ms) {
                         storeRetries = 0;
+                        rolledBackFrom.clear();
+                        if (scrashes == 0) continue;  // only the local retry count changed
                         scrashes = 0;
                         s = persistDisk(sbuild, 0, sshunned, false, false);
                         if (!s.is_ok()) {
@@ -1846,6 +1874,7 @@ struct SupervisorLoop::Run {
                                 sup.options_.log_retry("exit 74 retry limit reached on " + curNow +
                                                       ", trying previous build " + prevNow + " once");
                             }
+                            rolledBackFrom = curNow;
                             sbuild = prevNow;
                             scrashes = 0;
                             s = persistDisk(sbuild, scrashes, sshunned, false, false);
@@ -2032,6 +2061,10 @@ int SupervisorLoop::status(Result& r) {
     } else {
         r.out.push_back("server stopped");
     }
+    if (supState == "halted") {
+        const auto reason = readHaltReason(fs_, superviseDir_, disk.build);
+        if (!reason.empty()) r.out.push_back(reason);
+    }
     r.exit = kExitOk;
     return r.exit;
 }
@@ -2053,7 +2086,7 @@ std::string help(const std::string& verb) {
         return "nexus-server supervise: keep the current placed build serving, restarting and rolling back\n"
                "  supervise [--start] [--launchd]\n"
                "                        run the supervisor loop under DIR/supervise (--start clears stopped/halted)\n"
-               "  supervise status      print DIR/supervise/state, current/previous, and the running server\n"
+               "  supervise status      print DIR/supervise/state, current/previous, and the running server (alias --status)\n"
                "  supervise unit [--kind systemd|launchd] [--home HOME] [--path PATH]\n"
                "                        print the deterministic systemd user unit or launchd LaunchAgent plist\n"
                "  supervise unit-path [--kind systemd|launchd] [--home HOME]\n"
@@ -2067,7 +2100,7 @@ std::string help(const std::string& verb) {
                "  DIR/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir DIR (launchd), or\n"
                "  DIR/current/bin/nexus server supervise --dir DIR (systemd), without invoking systemctl or launchctl.\n";
     }
-    if (verb == "status") {
+    if (verb == "status" || verb == "--status") {
         return "nexus-server supervise status [--dir DIR]\n"
                "  Reads DIR/supervise/state, DIR/builds/active and DIR/server.sock without changing anything.\n";
     }
@@ -2166,7 +2199,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
 
     bool statusOnly = false;
     Options runOpts = options;
-    if (args.size() == 1 && args[0] == "status") {
+    if (args.size() == 1 && (args[0] == "status" || args[0] == "--status")) {
         statusOnly = true;
     } else {
         for (const std::string& arg : args) {

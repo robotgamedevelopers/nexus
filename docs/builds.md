@@ -888,6 +888,7 @@ Under `<server dir>/`:
 supervise/
   gate                    writers' gate (store/fs.h)
   state                   durable supervision record (written under supervise/'s flock)
+  halt-reason             optional store diagnostic for a halted build
   stopped                 atomic intentional-stop marker (created by stop / Reap(0))
   picked                  atomic explicit-handover target marker (<hash>\n)
   .state-*                interrupted state/marker writes, removed by the next holder after syncing supervise/
@@ -951,8 +952,16 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
    on an eligible previous build under the usual rollback checks. Its server must actually open the store and
    serve. If rollback is unavailable or refused, or the previous build fails before the 60 s stability window,
    supervision halts with a reason. A failed store alone never shuns a build. Retry counts are local to the
-   supervisor and reset on a stable run or a new pick. A full disk may prevent a log or halt marker from being
-   written. A supervisor that adopted a server through its socket cannot observe that process's exit code.
+   supervisor and reset on a stable run or a new pick. A supervisor that adopted a server through its socket
+   cannot observe that process's exit code.
+
+   On a full disk, a retry reuses an identical durable supervision record. If the active build changed and
+   the required record cannot be saved, the supervisor exits 78 before starting the new target. A successful
+   rollback may already have changed the active pointer. A full disk can prevent even the log or halt marker
+   from being saved, so another invocation may try again. When storage allows, `nexus-server supervise --status`
+   (also `supervise status`) shows the saved halt reason. After a rollback it names both builds. Once the disk
+   is repaired, use `nexus-server supervise --start --dir DIR` to retry the active build or
+   `nexus-server handover ORIGINAL_HASH --dir DIR` to request the original build.
 4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 74, 75`) `2` times
    (`kDefaultMaxCrashesBeforeRollback`) after starting and an unshunned `previous` build exists in `builds/active`, the
    supervisor acquires `handover/`'s exclusive lock, checks whether `previous` can read `<server dir>/store` and

@@ -58,6 +58,7 @@ Properties:
 | `NeverRollsBackToShunned` | action | `rollback` never switches `cur` to a build already in `rbHistory` |
 | `StopStaysStopped` | action | reaping `ExitStop` (`0`) marks `stopped`, and while `disk.stopped` holds no child spawns |
 | `DrainRestartsCurrent` | action | reaping `ExitDrain` (`75`) never marks the service `stopped` |
+| `FullDiskRecovery` | action | reuse matching state on retry and halt this run if a required state write fails |
 | `StoreRetry` | action | exit 74 preserves the crash count, backs off three times and sends the next failure to rollback. A failed recovery halts |
 | `SupervisorSettles` | temporal | supervision always settles: serving a healthy tested build, `stopped`, or `halted` |
 | `NeverDrainsCurrent` | action | a supervisor never drains a child that serves `current`, as a swapped child does though it is not the build the supervisor spawned |
@@ -69,7 +70,7 @@ Properties:
 | config | what | when | result |
 |---|---|---|---|
 | `Supervision.cfg` | two supervisors, builds `{1, 2}`, `LateBroken = {2}`, lock race, supervisor death, handover, stop | per commit | pass: 1,914 distinct states, 13 s on 4 workers |
-| `SupervisionStore.cfg` | `StoreSpec` allows repeated I/O failures at open and during service. The liveness instances assume a working disk. | nightly | pass, 2,635 distinct states |
+| `SupervisionStore.cfg` | `StoreSpec` allows repeated I/O failures at open, during service and on supervision metadata writes. The liveness instances assume a working disk. | nightly | pass, 2,713 distinct states |
 | `SupervisionRollback.cfg` | `RollbackLive`: handover from healthy `1` to `LateBroken` `2` with supervisor death (`SettledHealthy`) | per commit | pass: 748 distinct states, 19 s on 4 workers |
 | `SupervisionDualFail.cfg` | both `{1, 2}` in `LateBroken`, supervisor death + handover (`NeverRollsBackToShunned`, `SupervisorSettles`) | per commit | pass: 2,936 distinct states, 11 s on 4 workers |
 | `SupervisionLarge.cfg` | builds `{1, 2, 3}`, `StartupBroken = {3}`, `LateBroken = {2}`, two handovers, two supervisor deaths, stop | nightly | pass: 17,856 distinct states, 23 s on 8 workers |
@@ -87,6 +88,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `SNoHandoverLock` | `rollback` switches `builds/active` without `handover/`'s `flock` | `HandoverSerialized` | 46 |
 | `SServeUntested` | untested build accepted as `current` | `CurrentTested` | 24 |
 | `SStopRestarts` | `ExitStop` (`0`) restarts instead of staying stopped | `StopStaysStopped` | 9 |
+| `SRewriteOnRetry` | rewriting an identical record on a full disk prevents retry | `FullDiskRecovery` | 101 |
 | `SStoreCrashes` | exit 74 counts as a build crash | `StoreRetry` | 38 |
 | `SDrainStops` | `ExitDrain` (`75`) stops supervision instead of starting `current` | `DrainRestartsCurrent` | 43 |
 | `SNoPostStartRollback` | post-start crashes keep restarting broken `current` instead of rolling back to `previous` | `SettledHealthy` | 58 |

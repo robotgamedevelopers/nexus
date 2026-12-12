@@ -88,7 +88,7 @@ ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
                 "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills",
-                "spawn_waits_spawned", "halt_stops_serving", "swap_not_adopted", "store_crashes"}
+                "spawn_waits_spawned", "halt_stops_serving", "swap_not_adopted", "store_crashes", "rewrite_on_retry"}
 ASSUME Swaps \subseteq Builds
 ASSUME Unreadable \subseteq Builds
 
@@ -631,7 +631,47 @@ StoreWriteFailure ==
     /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitStore]
     /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
 
-StoreSpec == Init /\ [][Next \/ StoreWriteFailure \/ (\E s \in SupActors : StoreOpenFailure(s))]_vars
+\* During a retry the journal and supervise/state may share a full disk.
+\* Check can use an identical durable record without allocating a new file.
+RetryRecordMatches(s) ==
+    disk = [build |-> cur, crashes |-> scrashes[s], shunned |-> sshunned[s],
+            halted |-> FALSE, stopped |-> FALSE]
+
+FullDiskCheck(s) ==
+    /\ pc[s] = "check" /\ retries[s] > 0 /\ hlock = None /\ child = DownChild
+    /\ cur = sbuild[s] /\ explicitPick # cur /\ cur \in Tested \ Unreadable
+    /\ ~disk.stopped /\ ~disk.halted
+    /\ IF RetryRecordMatches(s) /\ Bug # "rewrite_on_retry"
+       THEN /\ pc' = [pc EXCEPT ![s] = "spawn"] /\ UNCHANGED halted
+       ELSE /\ pc' = [pc EXCEPT ![s] = "unlock"] /\ halted' = TRUE
+    /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, child, stopped, rbHistory, Counts>>
+
+\* A switch changed the active pointer, but neither the required new state
+\* nor a halt marker can be written. End this run without spawning the target.
+FullDiskRollback(s) ==
+    /\ pc[s] = "rollback" /\ retries[s] > StoreRetries /\ hlock = s
+    /\ sbuild[s] = cur /\ explicitPick # cur /\ prev \in Tested \ sshunned[s]
+    /\ pc' = [pc EXCEPT ![s] = "rb_unlock"] /\ halted' = TRUE
+    /\ cur' = prev /\ prev' = cur
+    /\ sbuild' = [sbuild EXCEPT ![s] = prev] /\ scrashes' = [scrashes EXCEPT ![s] = 0]
+    /\ UNCHANGED <<retries, sshunned, supLock, hlock, hTarget, explicitPick, disk, child, stopped, rbHistory, Counts>>
+
+\* If the previous build also fails, a failed halt marker cannot turn this
+\* supervisor's halt into another attempt.
+FullDiskHalt(s) ==
+    /\ pc[s] = "reap" /\ retries[s] > StoreRetries
+    /\ child.state = "exited" /\ child.code \notin {ExitStop, ExitDrain}
+    /\ pc' = [pc EXCEPT ![s] = "unlock"] /\ halted' = TRUE /\ child' = DownChild
+    /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, rbHistory, Counts>>
+
+StoreSpec == Init /\ [][Next \/ StoreWriteFailure \/ (\E s \in SupActors :
+    StoreOpenFailure(s) \/ FullDiskCheck(s) \/ FullDiskRollback(s) \/ FullDiskHalt(s))]_vars
+
+FullDiskRecovery ==
+    [][\A s \in SupActors :
+        /\ (FullDiskCheck(s) /\ RetryRecordMatches(s)) => (pc'[s] = "spawn" /\ ~halted')
+        /\ (FullDiskRollback(s) \/ FullDiskHalt(s) \/ (FullDiskCheck(s) /\ ~RetryRecordMatches(s))) =>
+            (halted' /\ pc'[s] \in {"rb_unlock", "unlock"} /\ UNCHANGED disk)]_vars
 
 StoreRetry ==
     [][\A s \in SupActors :
