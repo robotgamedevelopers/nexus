@@ -4,8 +4,8 @@
 # stand-in's words (cmake/stand_in_markers.cmake, the one list, which `builds place` checks too), and on a binary it
 # cannot read. (Run on the list's file, it fails: the test
 # nexus_no_test_authenticator_detects, which shows that the check can fail.)
-if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}")
-    message(FATAL_ERROR "no_test_authenticator: no binary to check (BINARY=${BINARY})")
+if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}" OR IS_DIRECTORY "${BINARY}")
+    message(FATAL_ERROR "no_test_authenticator:FAIL not a readable binary (BINARY=${BINARY})")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/stand_in_markers.cmake")
 list(JOIN NEXUS_STAND_IN_MARKERS "|" nexus_stand_in_regex)

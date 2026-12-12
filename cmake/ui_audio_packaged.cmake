@@ -10,8 +10,8 @@
 # It fails, loudly, on a binary without them (an app whose window never set View::playChirp: iOS and iPadOS until
 # 2026-12-03, and Android's libnexus.so, which linked no voice, until the same day; or a Linux build over Prax's silent
 # default), and on a binary it cannot read. Run on a file without the words, it fails: the test build_unit_ui_audio_packaged_detects shows that the check can fail.
-if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}")
-    message(FATAL_ERROR "ui_audio_packaged: no binary to check (BINARY=${BINARY})")
+if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}" OR IS_DIRECTORY "${BINARY}")
+    message(FATAL_ERROR "ui_audio_packaged:MISSING not a readable binary (BINARY=${BINARY})")
 endif()
 file(STRINGS "${BINARY}" voice REGEX "nexus: ui audio: the output \\(")
 file(STRINGS "${BINARY}" output
