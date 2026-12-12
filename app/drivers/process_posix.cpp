@@ -4,21 +4,60 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace nexus::app::drivers {
 
 #if !defined(_WIN32)
 namespace {
+
+// Close fds [low, high] in a forked child (async-signal-safe): close_range where the kernel has it, else one by one
+// up to open_max.
+void close_fd_span(int low, int high, int open_max) {
+    if (low > high) return;
+#if defined(__linux__) && defined(SYS_close_range)
+    if (::syscall(SYS_close_range, static_cast<unsigned>(low), static_cast<unsigned>(high), 0u) == 0) return;
+#endif
+    const int last = high < open_max - 1 ? high : open_max - 1;
+    for (int fd = low; fd <= last; ++fd) (void)::close(fd);
+}
+
+// The most fds this process may have open, for the child's close-all (computed before fork).
+int child_open_max() {
+    struct rlimit lim{};
+    int open_max = (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY &&
+                    lim.rlim_cur < static_cast<rlim_t>(1) << 30)
+                       ? static_cast<int>(lim.rlim_cur)
+                       : 65536;
+    return open_max < 4096 ? 4096 : open_max;
+}
+
+// A pipe whose two ends are close-on-exec from the start (pipe2 where there is one), so a driver another thread
+// forks at the same moment never keeps an end of it.
+int cloexec_pipe(int fds[2]) {
+#if defined(__linux__)
+    return ::pipe2(fds, O_CLOEXEC);
+#else
+    if (::pipe(fds) != 0) return -1;
+    (void)::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+#endif
+}
 
 Status ignore_sigpipe_once() {
     static std::once_flag flag;
@@ -237,10 +276,22 @@ public:
         for (auto& s : argv_strs) argv.push_back(s.data());
         argv.push_back(nullptr);
 
+        // The child keeps stdin, stdout, stderr and the fds named in preserve_fds, and closes every other: the
+        // engine is multi-threaded, so an fd another thread has just opened without close-on-exec (a socketpair()
+        // or pipe() before its fcntl on macOS, a std::ofstream) would otherwise pass to the driver, and a walled
+        // driver reads an inherited fd whatever its wall says (macOS sandbox-exec closes nothing).
+        std::vector<int> keep_fds;
+        for (int pfd : preserve_fds) {
+            if (pfd >= 3) keep_fds.push_back(pfd);
+        }
+        std::sort(keep_fds.begin(), keep_fds.end());
+        keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
+        const int open_max = child_open_max();
+
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};
-        if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
-        if (::pipe(out_pipe) != 0) {
+        if (cloexec_pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
+        if (cloexec_pipe(out_pipe) != 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             return Status::failed("stdout pipe failed");
         }
@@ -253,19 +304,25 @@ public:
         if (pid == 0) {
             (void)::signal(SIGPIPE, SIG_DFL);
             (void)::setpgid(0, 0);
-            ::dup2(in_pipe[0], STDIN_FILENO);
-            ::dup2(out_pipe[1], STDOUT_FILENO);
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            if (::dup2(in_pipe[0], STDIN_FILENO) < 0 || ::dup2(out_pipe[1], STDOUT_FILENO) < 0) ::_exit(126);
+            // dup2 onto the same number keeps close-on-exec: clear it on the two the child is given.
+            (void)::fcntl(STDIN_FILENO, F_SETFD, 0);
+            (void)::fcntl(STDOUT_FILENO, F_SETFD, 0);
+            if (in_pipe[0] > STDOUT_FILENO) ::close(in_pipe[0]);
+            if (in_pipe[1] > STDOUT_FILENO) ::close(in_pipe[1]);
+            if (out_pipe[0] > STDOUT_FILENO) ::close(out_pipe[0]);
+            if (out_pipe[1] > STDOUT_FILENO) ::close(out_pipe[1]);
             if (!spec.cwd.empty()) {
                 if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
             }
-            for (int pfd : preserve_fds) {
-                if (pfd >= 3) {
-                    const int flags = ::fcntl(pfd, F_GETFD);
-                    if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
-                }
+            int low = 3;
+            for (int pfd : keep_fds) {
+                close_fd_span(low, pfd - 1, open_max);
+                low = pfd + 1;
+                const int flags = ::fcntl(pfd, F_GETFD);
+                if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
             }
+            close_fd_span(low, 0x7fffffff, open_max);
             // Strictly execve with the explicit scrubbed environment; never fall back to execvp/PATH.
             ::execve(argv[0], argv.data(), envp.data());
             ::_exit(127);
@@ -274,8 +331,6 @@ public:
         ::close(out_pipe[1]);
         (void)::fcntl(in_pipe[1], F_SETFL, ::fcntl(in_pipe[1], F_GETFL) | O_NONBLOCK);
         (void)::fcntl(out_pipe[0], F_SETFL, ::fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
-        (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
-        (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
         out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0]);
         return Status::ok();
     }

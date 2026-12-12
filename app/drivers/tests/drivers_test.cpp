@@ -1321,8 +1321,8 @@ void test_posix_spawn_closes_unpreserved_fds() {
     CHECK(host != nullptr);
     HarnessLaunchSpec spec;
     spec.argv = {"/bin/sh", "-c",
-                 "if cat <&9 2>/dev/null; then :; else echo FD9_CLOSED; fi; "
-                 "if cat <&8 2>/dev/null; then :; else echo FD8_CLOSED; fi"};
+                 "if { cat <&9; } 2>/dev/null; then :; else echo FD9_CLOSED; fi; "
+                 "if { cat <&8; } 2>/dev/null; then :; else echo FD8_CLOSED; fi"};
     spec.env = {{"PATH", "/usr/bin:/bin"}};
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {8}, proc).is_ok());
