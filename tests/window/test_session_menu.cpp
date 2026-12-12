@@ -296,6 +296,7 @@ struct Window {
     PrAppEvent pointer(PrAppEventKind kind, PrVec2 at, int clicks = 1) const {
         PrAppEvent e{};
         e.kind = kind;
+        if (view.touchScreen) e.pointer.type = PrAppPointerType_Touch;
         e.pointer.position = at;
         e.pointer.primary = true;
         e.pointer.clicks = clicks;
@@ -575,6 +576,29 @@ void theTabIsTheAINameAlone() {
 // One click on the selected tab opens the menu under it: newest first by creation, the shown one marked, and it stays
 // open, still, after the lift. Plants: open on the lift only when on a row (the old press-and-hold menu); sort the rows
 // ascending.
+void tapSelectsASession() {
+    for (bool phone : {false, true}) {
+        Window w({{1, "first"}, {4, "fourth"}}, phone ? PrVec2{390, 844} : PrVec2{1024, 768},
+                 phone ? "phone" : "tablet");
+        w.view.touchScreen = true;
+        w.view.phoneMenu = false;
+        w.frames(3);
+        const auto anchor = phone ? w.view.phoneTitle : w.tabNode("rowan");
+        CHECK(anchor != kPrLayoutNodeNone);
+        if (anchor == kPrLayoutNodeNone) continue;
+        w.click(anchor);
+        const auto& menu = w.view.sessionMenu;
+        CHECK(w.menuShows() && menu.rowNodes.size() == 5);
+        if (menu.rowNodes.size() != 5) continue;
+        CHECK(menu.rows[3].id == 4 && menu.rows[4].id == 1 && menu.rows[4].shown);
+        CHECK(w.transcriptHas("first"));
+        w.click(w.centre(menu.rowNodes[3]), 2);  // a fast tap on a row still selects it
+        w.frames(2);
+        CHECK(!w.menuShows() && !w.view.accounts.gesture.open());
+        CHECK(w.transcriptHas("fourth") && !w.transcriptHas("first"));
+    }
+}
+
 void clickOnTheSelectedTabOpensTheMenu() {
     Window w({{1, "first"}, {4, "fourth"}, {6, "sixth"}});
     const PrRect tab = w.bounds(w.tabNode("rowan"));
@@ -3263,6 +3287,7 @@ int main(int argc, char** argv) {
     noSidebarAtAnySize();
     oneSessionNoMenuNoName();
     theTabIsTheAINameAlone();
+    tapSelectsASession();
     clickOnTheSelectedTabOpensTheMenu();
     eachLightIsItsCursorsColour();
     clickOnARowShowsIt();

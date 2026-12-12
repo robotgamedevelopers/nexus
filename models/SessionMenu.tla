@@ -85,6 +85,8 @@ ASSUME WrapRows \in BOOLEAN /\ FollowsTabStep \in BOOLEAN
 
 \* The rows the configurations check, top to bottom (a .cfg cannot write a sequence: Order <- ThreeRows).
 ThreeRows == <<"r1", "r2", "r3">>
+TouchRows == <<"hide_mode", "picker:model", "picker:effort", "r1", "r2">>
+TouchKeys == {"hide_mode", "picker:model", "picker:effort"}
 
 Rows == {Order[i] : i \in 1..Len(Order)}
 \* The tabs in the strip's order: two AIs' and a terminal's between them. Command-Left/Right wrap round the ends (the
@@ -141,7 +143,7 @@ Did(op, at) == last' = [op |-> op, at |-> at, from |-> phase, decided |-> decide
 \* lasts while the menu stays open; Escape on the open menu goes back to the tab it first opened on; a menu that comes
 \* up remembers the tab as home and drops from it.
 FollowWith(back) ==
-    /\ shownOf' = IF chosen' # None THEN [shownOf EXCEPT ![ai] = chosen'] ELSE shownOf
+    /\ shownOf' = IF chosen' # None /\ chosen' \notin TouchKeys THEN [shownOf EXCEPT ![ai] = chosen'] ELSE shownOf
     /\ keyed' = (keyed /\ phase' = "open")
     /\ ai' = IF back /\ last'.op = "esc" /\ phase = "open" THEN home ELSE ai
     /\ home' = IF phase \notin Shows THEN ai ELSE home
@@ -317,6 +319,13 @@ NextWithCommand(P, M, L, K, C) == NextWithAll(P, M, L, K, C, TabStep, Follow)
 NextWith(P, M, L, K) == NextWithCommand(P, M, L, K, Command)
 Next == NextWith(Press, Move, Lift, Key)
 Spec == Init /\ [][Next]_vars
+
+\* The touch-opened menu uses the same gesture. The three extra rows run
+\* bindings in the window, which must leave every AI's session in place.
+TouchInit == Init /\ shownOf \in [AIs -> (Rows \ TouchKeys)]
+TouchNext == (Press \/ Move \/ Lift \/ Cancel \/ Key) /\ Follow
+TouchSpec == TouchInit /\ [][TouchNext]_vars
+TouchesKeepSessions == chosen \in TouchKeys => shownOf = last.shown
 
 TypeOK ==
     /\ phase \in Phases
