@@ -387,6 +387,21 @@ std::string noticeText(Host& host, const std::string& path, const std::string& k
     return std::string(text.data, text.size);
 }
 
+std::string resumePrompt(Host& host, const std::string& path, ResumeReason reason) {
+    const char* context = reason == ResumeReason::Interrupted
+        ? R"({"reason":"interrupted"})" : R"({"reason":"switched"})";
+    std::string why;
+    const auto answer = host.decide(path, "resume_prompt", context, why);
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!why.empty() || !prJsonParse(doc.get(), pr(answer), nullptr) || prJsonKind(doc.get(), 0) != PrJsonKind_String)
+        return {};
+    const auto value = prJsonString(doc.get(), 0);
+    if (!value.data || !value.size || value.size > 1024) return {};
+    std::string text(value.data, value.size);
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos || text.find('\0') != std::string::npos) return {};
+    return text;
+}
+
 int longTurnSeconds(Host& host, const std::string& path) {
     std::string why;
     const auto answer = host.decide(path, "long_turn_seconds", "{}", why);

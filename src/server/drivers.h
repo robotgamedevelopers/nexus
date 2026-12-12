@@ -163,7 +163,7 @@ public:
         // buildHold), so the server's positional initialiser of the fields above keeps its order.
         int maxRecoveries = kMaxRecoveries;
         Millis recoveryWindow = kRecoveryWindow;
-        std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
+        std::vector<Millis> recoveryBackoff = policy::ServerLimits{}.recoveryBackoffMs;
         int maxFailedStarts = kMaxFailedStarts;  // consecutive failed starts before none starts (policy server_limits)
         int buildHold = -1;             // the server's hold on its build (builds::BuildHold::fd): each driver the
                                         // PosixHost starts inherits it as descriptor 3, so the build whose helpers

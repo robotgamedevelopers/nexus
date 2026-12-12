@@ -57,6 +57,11 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
 std::string noticeText(Host& host, const std::string& path, const std::string& kind,
     const std::map<std::string, std::string>& fields);
 
+// A server-generated continuation, never a person's input. Empty selects the built-in wording
+// when the policy predates this event, fails or gives no usable text.
+enum class ResumeReason { Interrupted, Switched };
+std::string resumePrompt(Host& host, const std::string& path, ResumeReason reason);
+
 // How long a turn runs before its end wants the person (sync/attention.h): the server policy's
 // decide("long_turn_seconds"), config.json attention.long_turn_seconds. 0 turns it off; a policy that fails or answers
 // anything but a whole number from 0 to one day reads kDefaultLongTurnSeconds.
