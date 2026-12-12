@@ -20,7 +20,7 @@ void windowConsumers(const std::string& packaged) {
     const auto draw = [&](int hour, bool find) {
         const auto ui = std::string(R"({"tabs":[{"kind":"ai","label":"test","group":"","type":""},)"
             R"({"kind":"sprint","label":"default","group":"","type":""}],"ai_selection":true,)"
-            R"("draft":"","current":"a","signed_in_accounts":["a","b"],"clock":{)"
+            R"("accounts":[{"name":"a"},{"name":"b"}],"draft":"","current":"a","signed_in_accounts":["a","b"],"clock":{)"
             R"("year":2026,"month":2,"day":3,"weekday":2,"minute":1,"second":0,"hour":)") +
             std::to_string(hour) + (find ? R"(},"find_open":true})" : "}}");
         window.update(host, "ai", "", true, false, 0, 2, "", {}, false, {}, ui);
@@ -45,7 +45,7 @@ void windowConsumers(const std::string& packaged) {
             if (s.key == key && s.modifiers == mods && s.command == command && s.type == value) return true;
         return false;
     };
-    CHECK(bound("Command+Shift+U", Command::AccountPicker, "open"));
+    CHECK(bound("Command+Shift+U", Command::AccountAction, "focus:a"));
     CHECK(bound("Command+Shift+D", Command::AccountAction, "switch:b"));
     CHECK(bound("Command+Shift+Y", Command::AccountAction, "picker:effort"));
     CHECK(bound("Command+Shift+B", Command::OutputSelection, "quote"));
@@ -71,7 +71,7 @@ void windowConsumers(const std::string& packaged) {
     const auto invalid = bundleWith(packaged, R"("ui_style":{"scanner_decay_seconds":4})", "invalid-trail.bundle.json");
     CHECK(host.adopt(invalid, why) != 0 && why.empty());
     update(host, window, 1);
-    CHECK(!window.refused.empty() && window.surface.ui.scanner_decay_seconds == 0);
+    CHECK(has(window.refused, "ui_style.scanner_decay_seconds") && window.surface.ui.scanner_decay_seconds == 0);
 }
 
 // Send one non-default field at a time through the actual surface reader. In

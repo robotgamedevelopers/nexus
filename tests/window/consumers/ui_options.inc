@@ -105,15 +105,22 @@ void noticeOptionConsumers() {
     CHECK(!colorMatches(fillOf(h, h.view.transcript), c.background));
 }
 
+// Context changes (typing, selecting and changing tabs) re-evaluate the policy.
+// Use a real profile layer so those updates keep the test's custom values.
+void applyOptionLayer(Harness& h, const char* layer) {
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    CHECK(host->adoptLayer("./input-test.bundle.json", layer, why) != 0 && why.empty());
+    h.view.application = host;
+    h.frame(); h.frame();
+}
+
 void headerOptionConsumers() {
     Harness h(aisNamed(3), true, true);
     h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
-    auto& c = h.view.windowApp.surface.colors;
-    c.clock_ink = 0x00ff00;
-    c.connecting_ink = 0x0000ff;
-    h.frame(); h.frame();
+    applyOptionLayer(h, R"({"version":1,"settings":{"ui_colors":{"clock_ink":"#00ff00","connecting_ink":"#0000ff"}}})");
     const auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
-    CHECK(clock && colorMatches(prColorFromColor16(inkOf(h, prLayoutNodeParent(h.tree, clock))), c.clock_ink));
+    CHECK(clock && colorMatches(prColorFromColor16(inkOf(h, prLayoutNodeParent(h.tree, clock))), 0x00ff00));
     h.board.page = false;
     h.view.connecting = true;
     h.frame(); h.frame();
@@ -151,10 +158,7 @@ void findOptionConsumers() {
 
 void remappedPromptOptions() {
     Harness h;
-    auto& keys = h.view.windowApp.surface.keys;
-    keys.submit = "Command+Enter";
-    keys.queue = "Enter";
-    keys.paste = "Command+Y";
+    applyOptionLayer(h, R"({"version":1,"settings":{"ui_keys":{"submit":"Command+Enter","queue":"Enter","paste":"Command+Y"}}})");
     int pasted = 0;
     h.view.paste = [&] { ++pasted; };
     h.frame(); h.frame();
@@ -172,11 +176,7 @@ void remappedPromptOptions() {
 
 void disabledImageOptions() {
     ImageFixture f;
-    auto& flags = f.h.view.windowApp.surface.flags;
-    flags.image_copy = false;
-    flags.image_quote = false;
-    flags.image_copy_rich = false;
-    f.h.frame(); f.h.frame();
+    applyOptionLayer(f.h, R"({"version":1,"settings":{"ui_flags":{"image_copy":false,"image_quote":false,"image_copy_rich":false}}})");
     const auto image = f.image();
     CHECK(image);
     if (!image) return;

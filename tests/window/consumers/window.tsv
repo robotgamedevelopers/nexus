@@ -1,4 +1,4 @@
-account_picker_shortcuts	policy/rules/client/window.star	config.get("account_picker_shortcuts"	tests/window/consumers/window.inc#windowConsumers
+account_picker_shortcuts	policy/rules/client/accounts.star	config.get("account_picker_shortcuts"	tests/window/consumers/window.inc#windowConsumers
 account_switch_keys	policy/rules/client/window.star	config.get("account_switch_keys"	tests/window/consumers/window.inc#windowConsumers
 centered_account_menu	src/frame_host.cpp	view->windowApp.centeredAccounts	tests/window/consumers/window.inc#windowConsumers
 clock.am	policy/rules/client/window.star	settings.get("am"	tests/window/consumers/window.inc#windowConsumers

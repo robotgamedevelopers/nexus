@@ -1,14 +1,30 @@
 // Custom words must reach the painted labels and the failure the person sees.
 void uiTextConsumers() {
+    constexpr char profile[] = R"({"version":1,"settings":{"ui_text":{
+        "bus_label": "From {sender}",
+        "find_count": "{current}/{total}",
+        "find_count_loading": "Reading {current}/{total}",
+        "find_none": "Absent",
+        "find_previous": "<",
+        "find_next": ">",
+        "account_title": "Accounts here",
+        "connect_choose_account": "Connect first",
+        "account_switch_pending": "Switch pending",
+        "no_linked_accounts": "Nothing linked",
+        "no_signed_in_account": "Nothing signed in",
+        "sign_in_another": "Add login",
+        "secrets_usage": "Bad vault command",
+        "secrets_needs_account": "Choose first",
+        "stop_needs_ai": "Cannot stop",
+        "close_needs_ai": "Cannot close",
+        "quit_unsupported": "Cannot quit",
+        "restart_unsupported": "Cannot restart",
+        "connect_sign_out": "No link",
+        "open_ai_account": "Pick an AI"
+    }}})";
     {
         Harness h;
-        auto& words = h.view.windowApp.surface.words;
-        words.bus_label = "From {sender}";
-        words.find_count = "{current}/{total}";
-        words.find_count_loading = "Reading {current}/{total}";
-        words.find_none = "Absent";
-        words.find_previous = "<";
-        words.find_next = ">";
+        applyOptionLayer(h, profile);
         h.model.append(0, {EntryKind::Bus, "sage\nOrchard"});
         h.frame(); h.frame();
         CHECK(h.hasText(prLayoutTreeRoot(h.tree), "From sage"));
@@ -27,12 +43,7 @@ void uiTextConsumers() {
     }
     for (const bool select : {false, true}) {
         Harness h;
-        auto& words = h.view.windowApp.surface.words;
-        words.account_title = "Accounts here";
-        words.connect_choose_account = "Connect first";
-        words.account_switch_pending = "Switch pending";
-        words.no_linked_accounts = "Nothing linked";
-        words.no_signed_in_account = "Nothing signed in";
+        applyOptionLayer(h, profile);
         h.frame();
         using Dialog = AccountMenuView::Dialog;
         const auto dialog = select ? Dialog::Select : Dialog::Account;
@@ -48,7 +59,7 @@ void uiTextConsumers() {
     }
     {
         Harness h;
-        h.view.windowApp.surface.words.sign_in_another = "Add login";
+        applyOptionLayer(h, profile);
         h.frame();
         h.view.accountMenuRows = [] { return std::vector<AccountMenuRow>{{"", "", false, true}}; };
         CHECK(openAccountDialog(h.view, AccountMenuView::Dialog::Account));
@@ -57,14 +68,7 @@ void uiTextConsumers() {
     }
     {
         Harness h;
-        auto& words = h.view.windowApp.surface.words;
-        words.secrets_usage = "Bad vault command";
-        words.secrets_needs_account = "Choose first";
-        words.stop_needs_ai = "Cannot stop";
-        words.close_needs_ai = "Cannot close";
-        words.quit_unsupported = "Cannot quit";
-        words.restart_unsupported = "Cannot restart";
-        words.connect_sign_out = "No link";
+        applyOptionLayer(h, profile);
         h.view.stop = {};
         h.view.quit = {};
         h.frame();
@@ -72,6 +76,7 @@ void uiTextConsumers() {
             h.model.set_draft(0, command);
             h.view.prompted = ~std::size_t(0);
             h.frame(); h.enter(); h.frame();
+            if (h.view.problem != expected) std::fprintf(stderr, "%s: expected %s, got %s\n", command, expected, h.view.problem.c_str());
             CHECK(h.view.problem == expected);
         };
         problem("/secrets set", "Bad vault command");
@@ -84,7 +89,7 @@ void uiTextConsumers() {
     }
     {
         Harness h = withSprint();
-        h.view.windowApp.surface.words.open_ai_account = "Pick an AI";
+        applyOptionLayer(h, profile);
         h.frame();
         CHECK(!openAccountDialog(h.view, AccountMenuView::Dialog::Account) && h.view.problem == "Pick an AI");
     }

@@ -469,12 +469,11 @@ void theCurrentAccountIsMarked() {
 void keyRowsDoWhatTheirKeysDo() {
     for (const bool known : {false, true}) {
         Window w;
-        auto& words = w.view.windowApp.surface.words;
-        words.hide_mode_item = "Quiet";
-        words.model_item = "Using {model}";
-        words.model_item_unknown = "No model";
-        words.effort_item = "Trying {effort}";
-        words.effort_item_unknown = "No effort";
+        std::string why;
+        CHECK(w.view.application->adoptLayer("./account-words-test.bundle.json", R"({"version":1,"settings":{"ui_text":{
+            "hide_mode_item":"Quiet","model_item":"Using {model}","model_item_unknown":"No model",
+            "effort_item":"Trying {effort}","effort_item_unknown":"No effort"
+        }}})", why) != 0 && why.empty());
         w.view.sessionCapabilities = [known](std::string& model, std::string& effort, std::string&) {
             if (known) { model = "example"; effort = "medium"; }
         };

@@ -13,7 +13,7 @@ NON_UI = set("""account_default auto_accounts process_wall housekeeping attentio
     credits server_limits harness_updates merge take_queue driver_messages""".split())
 RECORDS = set("""ui_style ui_colors ui_text ui_keys ui_flags ui_fonts ui_scroll
     prompt_style tab_style transcript_style transcript_style.compaction
-    transcript_style.hide_mode message_card account_menu sounds overlay_hotkey
+    transcript_style.hide_mode transcript_style.find message_card account_menu sounds overlay_hotkey
     clock quote_style close_session""".split())
 
 

@@ -86,6 +86,8 @@ void presentationConsumers() {
     pulse.view.connecting = true;
     pulse.display.headroom = pulse.display.potentialHeadroom = 4;
     auto& timing = pulse.view.windowApp.surface.prompt;
+    // A generated curve takes precedence over the native hold and fall settings.
+    timing.caretCurve.clear();
     timing.caretSeconds = 4;
     timing.caretHold = 0.5f;
     timing.caretFallRatio = 2;

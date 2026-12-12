@@ -102,7 +102,11 @@ void transcriptStyleConsumers() {
                     }
                 }
             }
-            return leaf ? h.bounds(leaf).left : 0.f;
+            if (!leaf || h.view.workNodes.empty()) return 0.f;
+            const auto group = h.view.workNodes.front();
+            const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, group));
+            const auto box = prLayoutBoxStyleRecord(h.tree, record.groups[PrLayoutGroup_Box]);
+            return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[PrRectSide_Left].bits));
         };
         const float x = tools(true, false, 12, 4);
         const float scale = h.look.ui.scale(h.look.textSteps);
@@ -218,7 +222,13 @@ void transcriptStyleConsumers() {
             draw(h, [&](TranscriptStyle& s) { s.listGap = gap; });
             const auto leaf = h.findText(h.window(), "Second item");
             CHECK(leaf);
-            return leaf ? h.bounds(leaf).left : 0.f;
+            if (!leaf) return 0.f;
+            // The bullet's fixed column sets the distance to the text.
+            const auto text = prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, leaf));
+            const auto marker = prLayoutNodeFirstChild(h.tree, prLayoutNodeParent(h.tree, text));
+            const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, marker));
+            const auto box = prLayoutBoxStyleRecord(h.tree, record.groups[PrLayoutGroup_Box]);
+            return prLayoutUnitToPx(prLayoutWordPxValue(box.width.bits));
         };
         const auto narrow = inset(0.25f);
         CHECK(inset(1.5f) > narrow);
