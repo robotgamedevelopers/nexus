@@ -17,9 +17,6 @@
 #include "relay.h"
 #include "screen.h"
 #include "voice_turn.h"
-#include "voice/voice_turn.h"
-
-static_assert(nexus::watch::VoiceTurn::kMaxListenMs == nexus::voice::VoiceTurn::kMaxListenSeconds * 1000);
 
 using namespace nexus::watch;
 
@@ -208,7 +205,7 @@ void turn() {
     hold.reply("Emma", "Ready.", false);
     CHECK(!hold.tick(55122) && hold.phase() == Phase::Listening);
     CHECK(hold.tick(55123) && hold.phase() == Phase::Transcribing);
-    CHECK(hasNotice(hold, "55-second limit") && hold.notices() == 1);
+    CHECK(hasNotice(hold, "55-second limit. Sending what you said.") && hold.notices() == 1);
     CHECK(!hold.tick(55124) && !hold.release(55125) && hold.notices() == 1);
     CHECK(hold.utterance() == 1 && hold.heard() == 1);
     CHECK(!hold.tick(70122) && hold.tick(70123) && hold.phase() == Phase::Speaking);
@@ -798,10 +795,25 @@ void capi() {
     CHECK(nw_take(late, upBytes.data(), upBytes.size()) == 1);
     nw_unlock(late);
     CHECK(nw_press(late, 1000, 1) == 1);
+    const auto takeMessage = [&]() -> std::optional<std::string> {
+        char* message = nullptr;
+        if (!nw_next_say(late, &kind, &message))
+            return std::nullopt;
+        std::string value = message ? message : "";
+        nw_free(message);
+        return value;
+    };
+    CHECK(takeMessage() && kind == NW_CUE);
     CHECK(!nw_release_due(late, 55999) && nw_release_due(late, 56000));
-    CHECK(nw_release(late, 56000, "audio", 5, "m4a") == 1 && nw_phase(late) == NW_TRANSCRIBING);
-    CHECK(!nw_release_due(late, 56001) && !nw_release(late, 56001, nullptr, 0, "m4a"));
-    CHECK(nw_tick(late, 56001) == 0 && nw_outbox(late) == 0);
+    // A host that ticks first must still be able to deliver the recording on the next beat.
+    CHECK(!nw_tick(late, 56000) && !nw_tick(late, 56250));
+    CHECK(nw_phase(late) == NW_LISTENING && nw_release_due(late, 56250));
+    CHECK(!takeMessage());
+    CHECK(nw_release(late, 56250, "audio", 5, "m4a") == 1 && nw_phase(late) == NW_TRANSCRIBING);
+    CHECK(!nw_release_due(late, 56251) && !nw_release(late, 56251, nullptr, 0, "m4a"));
+    CHECK(nw_tick(late, 56251) == 0 && nw_outbox(late) == 0);
+    CHECK(takeMessage() == "Recording stopped at the 55-second limit. Sending what you said." && kind == NW_NOTICE);
+    CHECK(!takeMessage());
     char* expired = nullptr;
     const std::size_t size = nw_frame(late, &expired);
     WatchFrame sent;

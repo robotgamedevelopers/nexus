@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <utility>
 
+#include "voice/voice_turn.h"
+
+static_assert(nexus::watch::VoiceTurn::kMaxListenMs == nexus::voice::VoiceTurn::kMaxListenSeconds * 1000);
+
 namespace nexus::watch {
 
 #ifdef NEXUS_WATCH_FAULTS
@@ -110,7 +114,8 @@ bool VoiceTurn::release(Ms now) {
         return true;
     }
     if (releaseDue(now))
-        notice("Recording stopped at the " + std::to_string(kMaxListenMs / 1000) + "-second limit.");
+        notice("Recording stopped at the " + std::to_string(kMaxListenMs / 1000) +
+               "-second limit. Sending what you said.");
     heard_ = ++utterance_;
     deadline_ = now + kTranscribeMs;
     phase_ = Phase::Transcribing;

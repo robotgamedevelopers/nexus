@@ -108,6 +108,9 @@ int nw_dismiss(nw_client* c) {
 }
 
 int nw_tick(nw_client* c, uint64_t now_ms) {
+    // Only the host has the audio. Keep the recording pending until it supplies the bytes via nw_release.
+    if (c->turn.releaseDue(now_ms))
+        return 0;
     c->now = now_ms;
     return c->turn.tick(now_ms) ? 1 : 0;
 }

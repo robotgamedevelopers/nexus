@@ -1,6 +1,6 @@
 # The watch core's tests (docs/watch.md), with two labels:
-#   unit    watch_core_test, one test per group: logic only, no clock, sockets or files. Standalone only (cmake -S
-#           watch: ci.yml's watch job, per pull request), so nexus's own build does not compile it.
+#   unit    watch_core_test, one test per group: logic only, no clock, sockets or files. The manual watch.yml
+#           workflow builds it standalone (cmake -S watch). The main nexus build leaves it out.
 #   model   TLC on watch/models: VoiceTurn.tla, Relay.tla and AccountSwitch.tla on small instances, every reversed
 #           witness rejected, and the code's walks (voice_walk, relay_walk) checked against them over several seeds,
 #           with each walk's planted fault rejected. Needs java and TLA2TOOLS_JAR (the pinned tla2tools.jar,
@@ -9,7 +9,6 @@
 if(NEXUS_WATCH_STANDALONE)
     add_executable(watch_core_test core_test.cpp)
     target_link_libraries(watch_core_test PRIVATE nexus_watch_core)
-    target_include_directories(watch_core_test PRIVATE ${NEXUS_WATCH_SRC})
     target_compile_options(watch_core_test PRIVATE ${NEXUS_WARNINGS})
     foreach(group match turn frames watchlink phone capi screen accounts twoprompts)
         add_test(NAME watch_unit_${group} COMMAND watch_core_test ${group})
