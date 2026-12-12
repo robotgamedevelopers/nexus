@@ -78,8 +78,15 @@ bool swapTargetFrom(const store::Status& s, const builds::Manifest& m, const std
     }
     // SWAP-11: restoreAll can commit (and compact) before driver adoption refuses the swap. The old image
     // returns by exec, without a builds back disk check. Require the same formats rule on that return trip.
-    if (std::string refusal = builds::formatsRefusal(running, runningBuild, m.formats, hash); !refusal.empty()) {
-        *why = "cannot guarantee --swap-back after restore, so drain instead: " + refusal;
+    for (const auto& name : builds::kCheckedFormats) {
+        const auto* target = builds::findFormat(m.formats, name);
+        if (!target) continue;
+        const auto* reader = builds::findFormat(running, name);
+        if (reader && reader->writes >= target->reader) continue;
+        const std::string from = runningBuild.empty() ? "the running build" : "the running build " + runningBuild;
+        *why = "cannot --swap-back: target build " + hash + " can write " + name + " requiring reader " +
+            std::to_string(target->reader) + ", but " + from +
+            (reader ? " reads only through " + std::to_string(reader->writes) : " states no such format");
         return false;
     }
     *binary = serverDir + "/builds/" + hash + "/bin/nexus-server";

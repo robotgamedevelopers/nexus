@@ -599,7 +599,9 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   AI tabs on its first open. Replaying its session records alone leaves their format intact. But the target can
   still refuse after restoring accounts or ensuring the primary session. Those steps can commit a record and
   trigger a snapshot before the new server starts serving. At the request and again before exec, the running
-  server therefore checks the formats rule in both directions for records, snapshots and config. A higher target
+  server therefore checks the formats rule in both directions for journal records, snapshots and versioned config.
+  This covers only declared reader floors. Unversioned config repository moves, the house store, the harness
+  updates book and the secret-file sweep are outside that check. A higher target
   writer is fine if its minimum reader still fits the running build. Otherwise the server drains before the target
   can replay the store. This extra check applies to in-place swaps only (`swap_unit_target`, `store_unit_formats`).
 - **What the swap point keeps.** The record carries the drivers, the services, the store's lock and the directory, and

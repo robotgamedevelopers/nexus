@@ -286,12 +286,17 @@ void testTarget() {
         std::string path;
         CHECK(swapTargetAsked(serverDir, good, compatible, &path, &why));
         CHECK(swapTargetStill(serverDir, good, compatible, path, &why));
-        path.clear();
-        CHECK(!swapTargetAsked(serverDir, good, breaking, &path, &why));
-        CHECK(path.empty() && contains(why, "swap-back") && contains(why, name));
-        CHECK(!swapTargetStill(serverDir, good, breaking, serverDir + "/builds/" + breaking + "/bin/nexus-server",
-                               &why));
-        CHECK(contains(why, "swap-back") && contains(why, name));
+        for (const auto& from : {good, std::string()}) {
+            const std::string reader = from.empty() ? "the running build" : "the running build " + from;
+            const std::string expected = "cannot --swap-back: target build " + breaking + " can write " + name +
+                " requiring reader " + next + ", but " + reader + " reads only through " + std::to_string(f->writes);
+            path.clear();
+            CHECK(!swapTargetAsked(serverDir, from, breaking, &path, &why));
+            CHECK(path.empty() && why == expected);
+            CHECK(!swapTargetStill(serverDir, from, breaking, serverDir + "/builds/" + breaking + "/bin/nexus-server",
+                                   &why));
+            CHECK(why == expected);
+        }
     }
     const std::string absent(good.size(), 'a');
     CHECK(!swapTarget(serverDir, "", absent, &binary, &why));

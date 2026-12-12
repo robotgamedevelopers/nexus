@@ -458,19 +458,23 @@
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"
    :rows (
      ("sw-hash-off-loop" "SWAP-9: `swap <hash>` checks the whole build by its hashes on the server's one loop thread, twice (when asked, and again at the swap point), so a large build stalls the windows, drivers and requests it serves for as long as the hash takes; hash off the loop and take the answer at the next pass")
-     ("sw-back-after-write" "SWAP-11: the build taking --swap-back can read what the target writes before serving")
+     ("sw-back-after-write" "SWAP-11: check the reader floors of journal records, snapshots and versioned config on --swap-back")
+     ("sw-format-bump" "Keep live takeover possible on a busy server when the target raises a reader floor")
      ("sw-exit-environment" "SWAP-19: a full disk or a failed store ends the server with exit 1, which the supervisor counts as the build crashing, so a good build is rolled back and shunned for a fault of the machine; a distinct exit for a failed store, not counted as a crash, with Supervision.tla's Reap taking it")
      )
    :columns (("done" "done"))
    :cells (
      ("sw-hash-off-loop" "done" "t-sw-hash-off-loop")
      ("sw-back-after-write" "done" "t-sw-back-after-write")
+     ("sw-format-bump" "done" "t-sw-format-bump")
      ("sw-exit-environment" "done" "t-sw-exit-environment")
      ))
   (:id "t-sw-hash-off-loop" :type :task :title "SWAP-9: hash a swap's target off the server's loop" :state :todo)
-  (:id "t-sw-back-after-write" :type :task :title "SWAP-11: keep the store readable on --swap-back" :state :done
-   :note "Replay preserves the format of an already migrated session store. Restore can still commit and compact before the last refusal. Check reader floors both ways before exec."
+  (:id "t-sw-back-after-write" :type :task :title "SWAP-11: check journal records, snapshots and versioned config on --swap-back" :state :done
+   :note "Replay preserves the format of an already migrated session store. Restore can still commit and compact before the last refusal. The two-way check covers the declared reader floors only. Unversioned config repository moves, the house store, the harness updates book and the secret-file sweep are outside this check."
    :evidence ("src/server/swap.cpp swapTargetFrom, tests/server/swap_test.cpp swap_unit_target" "tests/store/store_test.cpp store_unit_formats and store_unit_migrate" "docs/builds.md The swap"))
+  (:id "t-sw-format-bump" :type :task :title "Allow a format bump during live takeover without stranding the old reader" :state :todo
+   :note "When the minimum reader equals the new version and exceeds the running build's writer, SWAP-11 forces a drain. A continuously busy server may never reach a quiet point, indefinitely deferring takeover. Investigate moving every refusal check ahead of the first incompatible write. Model and test the return trip before relaxing the guard. Whenever --swap-back remains possible, the previous build must still read the records, snapshots and versioned config on disk.")
   (:id "t-sw-exit-environment" :type :task :title "SWAP-19: a failed store's exit, not counted as the build crashing" :state :todo)
   ; Glenn, 2026-12-08, asked whether nexus runs before he logs in (it does not: the server and the window are launch
   ; agents of his login session): "Can we do this? It would be good and then I could set my machine so if it reboots,
