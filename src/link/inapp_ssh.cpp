@@ -1,5 +1,7 @@
 #include "link/inapp_ssh.h"
 
+#include "link/device_file.h"
+
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -58,24 +60,6 @@ bool readFile(const std::string& path, std::string* out) {
     std::ostringstream s;
     s << in.rdbuf();
     *out = s.str();
-    return true;
-}
-
-// Writes `text` to `path` with `mode`, replacing it whole (a temporary file, then rename).
-bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why) {
-    const std::string temporary = path + ".new";
-    const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
-    if (fd < 0) {
-        *why = "cannot write " + temporary + ": " + std::strerror(errno);
-        return false;
-    }
-    const bool written = write(fd, text.data(), text.size()) == ssize_t(text.size());
-    close(fd);
-    if (!written || rename(temporary.c_str(), path.c_str()) != 0) {
-        *why = "cannot write " + path + ": " + std::strerror(errno);
-        unlink(temporary.c_str());
-        return false;
-    }
     return true;
 }
 
