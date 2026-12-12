@@ -57,8 +57,7 @@
 #include "pr/gpu_select.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
-#include "pr/studio_app.h"
-#include "pr/studio_window.h"
+#include "studio_host/studio_host.h"
 #include "pr/text_font.h"
 #include "pr/time.h"
 #include "pr/ui.h"
@@ -271,7 +270,7 @@ struct App {
     FrameTrace frameTrace;
     Look look;
     PrFontSet* fonts = nullptr;
-    PrStudioWindow* window = nullptr;
+    NexusStudioWindow* window = nullptr;
     std::unique_ptr<UrlOpener> urls;
     FrameHost host;
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
@@ -347,39 +346,39 @@ App& appOf(void* context) {
     return *static_cast<App*>(context);
 }
 
-// The app's own events (PrStudioAppDesc::event): the local clock's timer.
-void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
+// The app's own events (NexusStudioAppDesc::event): the local clock's timer.
+void appEvent(void* context, NexusStudioApp*, const PrAppEvent* e) {
     App& a = appOf(context);
     if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
-        if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
     }
 }
 
-bool open(void* context, PrStudioWindow* window) {
+bool open(void* context, NexusStudioWindow* window) {
     App& a = appOf(context);
     updateLocalCalendar(a.view.calendar);
-    prAppTimerSet(prStudioWindowApp(window), 5, 1, 1);
+    prAppTimerSet(nexusStudioWindowApp(window), 5, 1, 1);
     a.window = window;
-    a.wakeApp = prStudioWindowApp(window);
-    systemUiWindow(prStudioWindowApp(window));
+    a.wakeApp = nexusStudioWindowApp(window);
+    systemUiWindow(nexusStudioWindowApp(window));
     PrKitTheme theme = windowTheme(a.fonts, false);
-    prKitSetTheme(prStudioWindowKit(window), &theme);
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    prKitSetTheme(nexusStudioWindowKit(window), &theme);
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(nexusStudioWindowApp(window)));
     a.view.openLink = a.urls->handle();
     a.host.signIn.openUrl = a.urls->handle();
     a.host.signIn.shown();
-    a.host.ui = prStudioWindowUi(window);
+    a.host.ui = nexusStudioWindowUi(window);
     a.view.copy = [&a](const std::string& text) {
-        return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
+        return a.window && prAppDataWriteText(nexusStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
     };
     // The sprint tab's page, the board at the address the server sends (board.h offer): this build looks none up.
     if (a.linked) {
         PraxBoard::Desc board;
-        board.kit = prStudioWindowKit(window);
+        board.kit = nexusStudioWindowKit(window);
         board.fonts = a.fonts;
-        board.app = prStudioWindowApp(window);
-        board.window = prStudioWindowAppWindow(window);
+        board.app = nexusStudioWindowApp(window);
+        board.window = nexusStudioWindowAppWindow(window);
         if (!a.home.empty()) board.storageDirectory = a.home + "/dashboard-storage";
         board.initialExtent = {1000, 780};
         board.open = a.urls->handle();
@@ -388,14 +387,14 @@ bool open(void* context, PrStudioWindow* window) {
         a.host.board = a.board.get();
     }
     PrAppDisplayInfo info{};
-    a.hitch.setRefreshRate(prAppDisplays(prStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
+    a.hitch.setRefreshRate(prAppDisplays(nexusStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
     std::fprintf(stderr, "nexus: the window opened (display %.0fx%.0f at %.0f Hz, ratio %.2f, headroom %.2f)\n",
         double(info.extent.x), double(info.extent.y), double(info.refreshRate), double(info.display.pixelRatio),
         double(praxDisplayHeadroom(info.display)));
     return true;
 }
 
-void closeWindow(void* context, PrStudioWindow*, PrStatus) {
+void closeWindow(void* context, NexusStudioWindow*, PrStatus) {
     App& a = appOf(context);
     systemUiWindow(nullptr);
     a.frameTrace.flush();
@@ -413,7 +412,7 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
 
 // When the window stops drawing (no device, no swap chain), with why, and when it draws again: said in the log, as
 // nothing else would say it.
-void drawStatus(void*, PrStudioWindow*, PrStatus status) {
+void drawStatus(void*, NexusStudioWindow*, PrStatus status) {
     if (status == PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window draws\n");
     else
@@ -421,11 +420,11 @@ void drawStatus(void*, PrStudioWindow*, PrStatus status) {
 }
 
 // The kit's own palette, so that Studio keeps the window's theme (main.cpp palette says why).
-void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
-    *out = prStudioWindowKit(window)->theme.palette;
+void palette(void*, NexusStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
+    *out = nexusStudioWindowKit(window)->theme.palette;
 }
 
-void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
+void beginFrame(void* context, NexusStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
     if (!a.framed) {
         a.framed = true;
@@ -453,10 +452,10 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
-    a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+    a.host.beginFrame(nexusStudioWindowKit(window), a.fonts, f->time, f->display);
 }
 
-bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
+bool event(void* context, NexusStudioWindow*, const PrAppEvent* e) {
     auto& a = appOf(context);
     if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)
         a.view.lastInput = e->time;
@@ -465,16 +464,16 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
 
 // The window in the part of the viewport the system's bars and the on-screen keyboard leave (keyboard_room.h), as on
 // iOS (main_ios.cpp build).
-void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
+void build(void* context, NexusStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
-    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
+    a.host.buildAbove(nexusStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
 }
 
-bool laidOut(void* context, PrStudioWindow*) {
+bool laidOut(void* context, NexusStudioWindow*) {
     return windowWantsFrame(appOf(context).view);
 }
 
-void trace(void* context, const PrStudioWindowFrameTimes* t) {
+void trace(void* context, const NexusStudioWindowFrameTimes* t) {
     App& a = appOf(context);
     if (a.view.windowApp.surface.flags.performance_recording)
         a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
@@ -653,7 +652,7 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
     prFontSetSetSystem(a.fonts, system);
     prFontSetSetDefaultFamily(a.fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
 
-    PrStudioWindowDesc window{
+    NexusStudioWindowDesc window{
         .title = "nexus",
         .extent = {1000, 780},
         .role = PrAppWindowRole(PrAppWindowRole_Normal),
@@ -672,9 +671,9 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
     };
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Single;
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
-        .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
-    const PrStatus status = prStudioAppRun(&desc);
+    NexusStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
+        .lastWindow = NexusStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
+    const PrStatus status = nexusStudioAppRun(&desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();

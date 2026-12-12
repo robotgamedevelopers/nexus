@@ -184,7 +184,7 @@ function(nexus_ios_targets)
     # The window's sounds, as the desktop's (src/ui_sounds.h): the voice over an AudioQueue (src/ui_audio_queue.cpp), and
     # the audio session set to mix with other apps (platform_ios.mm mixSoundsWithOthers, AVFoundation).
     add_executable(nexus_ios MACOSX_BUNDLE src/main_ios.cpp src/platform_ios.mm src/lock_ios.mm
-        src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_queue.cpp)
+        src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_queue.cpp src/studio_host/studio_host.cpp)
     set_source_files_properties(src/platform_ios.mm src/lock_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_options(nexus_ios PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link nexus_ios_lock nexus_ios_voice nexus_ios_speech

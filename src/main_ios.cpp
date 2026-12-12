@@ -65,8 +65,7 @@
 #include "pr/hash.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
-#include "pr/studio_app.h"
-#include "pr/studio_window.h"
+#include "studio_host/studio_host.h"
 #include "pr/text_font.h"
 #include "pr/time.h"
 #include "pr/ui.h"
@@ -116,7 +115,7 @@ struct App {
     FrameTrace frameTrace;
     Look look;
     PrFontSet* fonts = nullptr;
-    PrStudioWindow* window = nullptr;
+    NexusStudioWindow* window = nullptr;
     std::unique_ptr<UrlOpener> urls;
     FrameHost host;
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
@@ -268,12 +267,12 @@ IosLifecycle iosLifecycle(PrAppLifecycle lifecycle) {
 
 // The window opened: the lock asks the system through it, and covers it for the app switcher; a timer each second
 // counts the idle time; and the app's state now is the lock's first (an app launched active asks at once).
-void startLock(App& a, PrStudioWindow* window) {
-    PrApp* app = prStudioWindowApp(window);
+void startLock(App& a, NexusStudioWindow* window) {
+    PrApp* app = nexusStudioWindowApp(window);
     IosLockSystem system;
     system.request = [&a](std::uint64_t attempt) {
         PrSurface surface{};
-        if (a.window) praxAppWindowSurface(prStudioWindowAppWindow(a.window), &surface);
+        if (a.window) praxAppWindowSurface(nexusStudioWindowAppWindow(a.window), &surface);
         a.authenticator->request(attempt, surface, [inbox = a.lockInbox](LockNotice notice) {
             inbox->mail.post(std::move(notice));
             if (PrApp* app = inbox->app.load()) prAppWake(app);
@@ -282,7 +281,7 @@ void startLock(App& a, PrStudioWindow* window) {
     system.cancel = [&a] { a.authenticator->cancel(); };
     system.cover = [&a](bool on) {
         PrSurface surface{};
-        if (a.window && praxAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok)
+        if (a.window && praxAppWindowSurface(nexusStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok)
             iosCoverWindow(surface, on);
     };
     a.iosLock = std::make_unique<IosLock>(*a.lock, std::move(system));
@@ -297,7 +296,7 @@ void startLock(App& a, PrStudioWindow* window) {
 // unlocked, when nothing more is drawn anyway).
 void stopLock(App& a) {
     if (!a.iosLock) return;
-    prAppTimerCancel(prStudioWindowApp(a.window), kLockTimer);
+    prAppTimerCancel(nexusStudioWindowApp(a.window), kLockTimer);
     a.lockInbox->app = nullptr;
     a.authenticator->cancel();
     a.view.unlock = nullptr;
@@ -328,16 +327,16 @@ void keepNow(App& a) {
     if (a.writer) a.writer->flush();
 }
 
-// The app's own events (PrStudioAppDesc::event): the local clock's timer, the app's lifecycle, the screen lock, and the
+// The app's own events (NexusStudioAppDesc::event): the local clock's timer, the app's lifecycle, the screen lock, and the
 // lock's idle timer.
-void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
+void appEvent(void* context, NexusStudioApp*, const PrAppEvent* e) {
     App& a = appOf(context);
     if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
-        if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
         return;
     }
     if (!a.iosLock || !a.window) return;
-    PrApp* app = prStudioWindowApp(a.window);
+    PrApp* app = nexusStudioWindowApp(a.window);
     switch (e->kind) {
     case PrAppEventKind_LifecycleChanged:
         a.iosLock->lifecycle(iosLifecycle(prAppLifecycle(app)));
@@ -355,31 +354,31 @@ void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
     }
     // The lock screen is drawn in the frame this asks for: on going inactive, before the system's snapshot.
     syncLockScreen(a);
-    prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+    prAppWindowRequestFrame(nexusStudioWindowAppWindow(a.window));
 }
 
-bool open(void* context, PrStudioWindow* window) {
+bool open(void* context, NexusStudioWindow* window) {
     App& a = appOf(context);
     updateLocalCalendar(a.view.calendar);
-    prAppTimerSet(prStudioWindowApp(window), 5, 1, 1);
+    prAppTimerSet(nexusStudioWindowApp(window), 5, 1, 1);
     a.window = window;
-    a.wakeApp = prStudioWindowApp(window);
+    a.wakeApp = nexusStudioWindowApp(window);
     startLock(a, window);
     PrKitTheme theme = windowTheme(a.fonts, false);
-    prKitSetTheme(prStudioWindowKit(window), &theme);
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    prKitSetTheme(nexusStudioWindowKit(window), &theme);
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(nexusStudioWindowApp(window)));
     // A page's link that arrives while nexus is locked is not opened (ios_lock.h openWhileUnlocked).
     const auto logLine = [](const std::string& line) { std::fprintf(stderr, "nexus: %s\n", line.c_str()); };
     a.view.openLink = openWhileUnlocked(*a.lock, a.urls->handle(), logLine);
     a.host.signIn.openUrl = a.urls->handle();
     if (a.iosLock->drawsContent()) a.host.signIn.shown();   // locked, a sign-in waits for the unlock
-    a.host.ui = prStudioWindowUi(window);
+    a.host.ui = nexusStudioWindowUi(window);
     // Attention (frame_host.h): the person sees this window while the app is active and unlocked (touchAttending); a
     // session that needs them, unseen, posts a notification, and a tap on it shows that AI's tab. The first post asks
     // the person's permission, once.
     a.host.attending = [&a] {
         return a.window != nullptr && a.iosLock != nullptr &&
-            touchAttending(prAppLifecycle(prStudioWindowApp(a.window)) == PrAppLifecycle_Active, a.iosLock->drawsContent());
+            touchAttending(prAppLifecycle(nexusStudioWindowApp(a.window)) == PrAppLifecycle_Active, a.iosLock->drawsContent());
     };
     notificationsStart([&a] {
         if (PrApp* app = a.wakeApp.load()) prAppWake(app);
@@ -387,16 +386,16 @@ bool open(void* context, PrStudioWindow* window) {
     a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body, n.sound, n.whenActive); };
     a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
     a.view.copy = [&a](const std::string& text) {
-        return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
+        return a.window && prAppDataWriteText(nexusStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
     };
     // The sprint tab's page, the board at the address the server sends (board.h offer): this build looks none up.
     if (a.linked) {
         PraxBoard::Desc board;
-        board.kit = prStudioWindowKit(window);
+        board.kit = nexusStudioWindowKit(window);
         board.fonts = a.fonts;
-        board.app = prStudioWindowApp(window);
-        board.window = prStudioWindowAppWindow(window);
+        board.app = nexusStudioWindowApp(window);
+        board.window = nexusStudioWindowAppWindow(window);
         if (!a.home.empty()) board.storageDirectory = a.home + "/dashboard-storage";
         board.initialExtent = {1000, 780};
         board.open = openWhileUnlocked(*a.lock, a.urls->handle(), logLine);
@@ -404,18 +403,18 @@ bool open(void* context, PrStudioWindow* window) {
         a.board->setTouchPans(true);
         a.view.board = a.board.get();
         a.host.board = a.board.get();
-        a.terminals = std::make_unique<RemoteTerminals>(prStudioWindowApp(window), a.fonts, windowToken());
+        a.terminals = std::make_unique<RemoteTerminals>(nexusStudioWindowApp(window), a.fonts, windowToken());
         a.terminals->setLink(a.link.get());
-        a.terminals->setKit(prStudioWindowKit(window));
+        a.terminals->setKit(nexusStudioWindowKit(window));
         a.view.terminals = a.terminals.get();
         a.view.newTerminalButton = true;
     }
     PrAppDisplayInfo info{};
-    a.hitch.setRefreshRate(prAppDisplays(prStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
+    a.hitch.setRefreshRate(prAppDisplays(nexusStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
     return true;
 }
 
-void closeWindow(void* context, PrStudioWindow*, PrStatus) {
+void closeWindow(void* context, NexusStudioWindow*, PrStatus) {
     App& a = appOf(context);
     keepNow(a);
     a.frameTrace.flush();
@@ -435,14 +434,14 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
 }
 
 // The kit's own palette, so that Studio keeps the window's theme (main.cpp palette says why).
-void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
-    *out = prStudioWindowKit(window)->theme.palette;
+void palette(void*, NexusStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
+    *out = nexusStudioWindowKit(window)->theme.palette;
 }
 
 // How much of the viewport's foot the on-screen keyboard covers: the viewport is the frame less its safe area
-// (studio_window.h PrStudioWindowBuildFn), and the keyboard's rect is in the frame's coordinates, empty when it is
+// (studio_window.h NexusStudioWindowBuildFn), and the keyboard's rect is in the frame's coordinates, empty when it is
 // hidden.
-void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
+void beginFrame(void* context, NexusStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
     updateLocalCalendar(a.view.calendar);
     a.hitch.begin();
@@ -463,7 +462,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     syncLockScreen(a);
     // A tap on a notification (platform.h) opened the app: that AI's tab, shown.
     for (const std::uint64_t session : takeNotificationClicks()) a.host.showSession(session);
-    a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+    a.host.beginFrame(nexusStudioWindowKit(window), a.fonts, f->time, f->display);
     // Nothing of nexus is heard while it is locked, as nothing of it is seen (docs/ios.md, The lock): as the lock
     // comes on, the voice stops listening and speaking, and its turn waits until the unlock.
     if (a.voice) {
@@ -474,7 +473,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     }
 }
 
-bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
+bool event(void* context, NexusStudioWindow*, const PrAppEvent* e) {
     auto& a = appOf(context);
     // The person's input reaches nexus only while it is unlocked (ClientLock::input, which also restarts the idle
     // time). Locked, only the lock screen takes it (FrameHost::event with View::lockScreen): nothing is queued for
@@ -494,28 +493,28 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
 // to the keyboard's top. Without a keyboard it is the viewport less its safe area: `extent` is the whole frame's, and a
 // box that tall ran past the screen's foot by the safe area's top and bottom. It is built in the same box with the
 // keyboard and without it (FrameHost::buildAbove).
-void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
+void build(void* context, NexusStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
     a.view.menuShown = false;
-    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
+    a.host.buildAbove(nexusStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
 }
 
 // The frame is laid out, and Prax will raise or lower the keyboard by what it edits once it is drawn. A frame that starts
 // editing text lets the view go as the first responder first, so the keyboard rises with its keys (keyboard_start.h).
-bool laidOut(void* context, PrStudioWindow* window) {
+bool laidOut(void* context, NexusStudioWindow* window) {
     App& a = appOf(context);
     // A finger's drag pans (Prax's touch pans: Scroll events with UIKit's coast, which the transcript and the
     // Dashboard scroll by; scroll_glide.h pan), unless the phone's list of AIs shows, which a finger scrolls itself.
-    prUiSetTouchPans(prStudioWindowUi(window), a.view.touchPans());
-    if (a.textInput.frameEnds(prUiOutput(prStudioWindowUi(window)).hasTextInput) == KeyboardStart::Present) {
+    prUiSetTouchPans(nexusStudioWindowUi(window), a.view.touchPans());
+    if (a.textInput.frameEnds(prUiOutput(nexusStudioWindowUi(window)).hasTextInput) == KeyboardStart::Present) {
         PrSurface surface{};
-        if (praxAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
+        if (praxAppWindowSurface(nexusStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
             releaseFirstResponder(surface);
     }
     return windowWantsFrame(a.view);
 }
 
-void trace(void* context, const PrStudioWindowFrameTimes* t) {
+void trace(void* context, const NexusStudioWindowFrameTimes* t) {
     App& a = appOf(context);
     if (a.view.windowApp.surface.flags.performance_recording)
         a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
@@ -848,7 +847,7 @@ int main(int argc, char** argv) {
     prFontSetSetSystem(a.fonts, system);
     prFontSetSetDefaultFamily(a.fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
 
-    PrStudioWindowDesc window{
+    NexusStudioWindowDesc window{
         .title = "nexus",
         .extent = {1000, 780},
         .role = PrAppWindowRole(PrAppWindowRole_Normal),
@@ -866,9 +865,9 @@ int main(int argc, char** argv) {
     };
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Single;
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
-        .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
-    const PrStatus status = prStudioAppRun(&desc);
+    NexusStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
+        .lastWindow = NexusStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
+    const PrStatus status = nexusStudioAppRun(&desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();
