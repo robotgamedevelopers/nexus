@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from ai_identity import OTHERS_VARIABLE, WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, resolve, write_grants
+from ai_identity import OTHERS_VARIABLE, OWN_WRITERS_VARIABLE, WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, resolve, write_grants
 import nova_steer
 
 import starlark
@@ -735,9 +735,12 @@ def cli():
                     os.environ[WRITERS_VARIABLE] = json.dumps(sorted(writers))
                     # And the part that is not this AI's own, which a directory it writes is none of and holds none of.
                     os.environ[OTHERS_VARIABLE] = json.dumps(sorted(writers.others))
+                    # Its own line's directories less any another AI's registry row names, for the driver's "is".
+                    os.environ[OWN_WRITERS_VARIABLE] = json.dumps(sorted(writers.own_line))
                 else:
                     os.environ.pop(WRITERS_VARIABLE, None)
                     os.environ.pop(OTHERS_VARIABLE, None)
+                    os.environ.pop(OWN_WRITERS_VARIABLE, None)
             instructions, identity = resolve(config, args.ai, args.harness, writers=writers, cwd=cwd_given,
                                              check_dirs=walled_driver)
             if args.command == "identity":

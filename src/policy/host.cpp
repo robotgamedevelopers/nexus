@@ -845,6 +845,10 @@ std::string normalWriter(const std::string& w) {
 }
 } // namespace
 
+std::string comparablePath(const std::string& path) {
+    return foldCase(normalWriter(path));
+}
+
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
     const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own,
     const std::vector<std::string>& ownWrites) {
@@ -910,7 +914,8 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
 
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
-    std::vector<RefusedDir>* refused, const std::vector<std::string>& ownWrites) {
+    std::vector<RefusedDir>* refused, const std::vector<std::string>& ownWrites,
+    const std::vector<std::string>* ownDirs) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
     // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
     // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
@@ -936,9 +941,11 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     // An AI's configured directories (ais.json writable_dirs and readable_dirs) are named by the server and resolved by
     // every layer under it, so each must be its own real path, off the floor and inside no other AI's writes
     // (configuredDirRefusal): else a link put in its place would be what is granted.
-    // Its own: its directory and its temporary ones, which a directory it writes may be or hold.
+    // Its own: its directory and its temporary ones, which a directory it writes may be or hold; the server names
+    // only those no other AI or source names (Drivers::wallEnv).
     std::vector<std::string> own = temp;
     own.push_back(cwd);
+    if (ownDirs != nullptr) own = *ownDirs;
     auto configured = [&](const std::vector<std::string>& roots, const std::string& d, bool forWrite) {
         const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite, own, ownWrites);
         if (why.empty()) return true;

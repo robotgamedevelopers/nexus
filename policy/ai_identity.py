@@ -155,6 +155,9 @@ OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
 # The part of the server's list that is the driver's own (what its own drivers-file line gives it to write), a JSON
 # array from the server (src/policy/host.h kAIOwnWritersVariable).
 OWN_WRITERS_VARIABLE = "NEXUS_AI_OWN_WRITERS"
+# The driver's own directory and temporary one, only where no other AI names them (src/policy/host.h
+# kAIOwnDirsVariable): a JSON array from the server.
+OWN_DIRS_VARIABLE = "NEXUS_AI_OWN_DIRS"
 
 
 def _json_paths(value):
@@ -215,9 +218,11 @@ def write_grants(config, environ=None, name=None, cwd=None):
     ais.json, its instances', the temporary directories, the nova-reserve ledger, the drivers file's lines' write
     directories), and each registry row's home checkout and writable_dirs. With no list from the server (a launcher run
     by hand), `complete` is False and no configured directory is granted: nothing stands in for the server's part.
-    Each as given and as it resolves. `others` leaves out what is the AI `name`'s own: its registry row's home and
-    writable_dirs, its directory `cwd`, its temporary directory (TMPDIR) and what its own drivers-file line gives it
-    to write (OWN_WRITERS_VARIABLE, from the server): those stay among the others, and a directory it writes may be
+    Each as given and as it resolves. `others` leaves out what is the AI `name`'s own, compared normalized and folded,
+    only where no other AI or source names the same directory: the server's NEXUS_AI_OWN_DIRS (its directory and
+    temporary one) and its registry home; its own registry writable_dirs are never another's unless another row names
+    them. What its own drivers-file line gives it to write (OWN_WRITERS_VARIABLE, from the server, less any another
+    registry row names) stays among the others, and a directory it writes may be
     one (`own_line`: it writes them already) but never hold one, since the other AIs on its line open them by name
     (models/ConfiguredDirs.tla, LineRule "is"). Every writer,
     its own included, still counts for "strictly inside": another AI on its line, or on its registry row's
@@ -228,10 +233,17 @@ def write_grants(config, environ=None, name=None, cwd=None):
         if isinstance(path, str) and os.path.isabs(path) and path != "/":
             return {os.path.normpath(path), os.path.realpath(path), real_path(path)}
         return set()
-    mine = forms(cwd) | forms(environ.get("TMPDIR"))
-    own_line = set()
+    def keys(paths):
+        """Each path as compared: normalized and folded (case on macOS, Unicode NFC)."""
+        return {_fold(os.path.normpath(p)) for p in paths}
+    # What the server names as this driver's own (NEXUS_AI_OWN_DIRS: its directory and temporary one, only where no
+    # other AI names them) and its own line's directories (NEXUS_AI_OWN_WRITERS).
+    own_dirs, own_line = set(), set()
+    for p in _json_paths(environ.get(OWN_DIRS_VARIABLE)) or ():
+        own_dirs |= forms(p)
     for p in _json_paths(environ.get(OWN_WRITERS_VARIABLE)) or ():
         own_line |= forms(p)
+    other_rows, my_home = set(), set()
     for item in registry_items(config, "list"):
         fields = item.get("fields") if isinstance(item, dict) else None
         startup = fields.get("startup") if isinstance(fields, dict) else None
@@ -242,14 +254,25 @@ def write_grants(config, environ=None, name=None, cwd=None):
             row |= forms(d)
         out |= row
         if name is not None and fields.get("name") == name:
-            mine |= forms(startup.get("home"))
+            my_home = forms(startup.get("home"))
         else:
-            others.update(row)
+            other_rows |= row
     server = server_writers(environ)
+    server_others = set()
     for p in server or ():
         f = forms(p)
         out |= f
-        others.update(f - mine)
+        if not keys(f) & keys(own_dirs):
+            server_others |= f
+    # Its own, which a directory it writes may be or hold, only where no other AI or source names the same directory
+    # (models/ConfiguredDirs.tla, OwnDirRule "unique"): the server's own directories, and its registry home unless
+    # another row or the server's others name it too.
+    mine = set(own_dirs)
+    if not keys(my_home) & keys(other_rows | server_others):
+        mine |= my_home
+    others = {o for o in other_rows | server_others if _fold(os.path.normpath(o)) not in keys(mine)}
+    # Its own line's directories, less any another AI's registry row names: those it may be, never hold.
+    own_line = {o for o in own_line if _fold(os.path.normpath(o)) not in keys(other_rows)}
     out.discard("/")
     out.others = frozenset(others - {"/"})
     out.own_line = frozenset(own_line)

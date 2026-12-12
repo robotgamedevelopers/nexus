@@ -79,7 +79,21 @@ struct ResolvedDriver {
     std::vector<std::string> command;
     std::string cwd;
     std::string problem;
+    std::string harness{};  // the key of the line it runs on (resolveDriver's harness; the primary's own for it)
+    bool primary = false;   // on a primary-driver line
 };
+
+// The drivers-file line a driver starts on, as resolveDriver chose it: its harness, and whether a primary-driver line.
+struct LineOf {
+    std::string harness;
+    bool primary = false;
+};
+
+// The --write-dir directories (`--write-dir /x` or `--write-dir=/x`) the drivers file's lines give their AIs to
+// write: `own`, the line `line` names (none when there is none), and `others`, every other line's. Chosen by the line's
+// key, never by its words: a line's start argv has {ai}, {harness}, --account and the rest substituted or added.
+void lineWriteDirs(const DriverTable& table, const LineOf& line, std::vector<std::string>* own,
+                   std::vector<std::string>* others);
 
 //
 // An AI with no `ai` line runs on `accountHarness` when given (the provider of the account its session runs on, or of

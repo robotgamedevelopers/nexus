@@ -51,6 +51,13 @@ nexus::policy::ProcessWall limitedWith(const nexus::policy::ProcessWall& wall, c
     return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused);
 }
 
+// The same, with its own directories (`ownDirs`) as the server names them: only those no other AI names.
+nexus::policy::ProcessWall limitedWithOwnDirs(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
+    const std::string& home, const std::vector<std::string>& writers, const std::vector<std::string>& ownDirs,
+    std::vector<nexus::policy::RefusedDir>* refused) {
+    return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused, {}, &ownDirs);
+}
+
 // The same, the driver's own line giving it `ownWrites` to write.
 nexus::policy::ProcessWall limitedWithOwn(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
     const std::string& home, const std::vector<std::string>& writers, const std::vector<std::string>& ownWrites,
@@ -228,6 +235,23 @@ void configuredDirs() {
         refused.clear();
         limitedWith(wall, {"driver", "--cwd", emma, "--read-dir", d + "/a"}, home, {d + "/", d + "/./"}, &refused);
         check(refused.size() == 1, "a writer named with a trailing slash is the same writer", text(refused));
+    }
+    // Its own directory is its own (a directory it writes may hold it) only where no other AI names it: an instance
+    // directory two AIs share is another's too, and a directory written that holds it is refused.
+    {
+        const std::string mine = work + "/own-m/me";
+        fs::create_directories(mine);
+        std::vector<nexus::policy::RefusedDir> refused;
+        limitedWithOwnDirs(wall, {"driver", "--cwd", mine, "--write-dir", work + "/own-m"}, home, {mine, other},
+            {mine}, &refused);
+        check(refused.empty(), "a directory written may hold the AI's own directory, which no other AI names",
+            text(refused));
+        limitedWithOwnDirs(wall, {"driver", "--cwd", mine, "--write-dir", work + "/own-m"}, home, {mine, other}, {},
+            &refused);
+        check(refused.size() == 1 && refused[0].why.find("holds " + mine) != std::string::npos,
+            "a directory written that holds the AI's directory another AI names too is refused", text(refused));
+        check(nexus::policy::comparablePath(work + "/own-m/./me/") == nexus::policy::comparablePath(mine),
+            "writers are compared normalized", nexus::policy::comparablePath(work + "/own-m/./me/"));
     }
     // The single-token form a driver's parser takes as well: --write-dir=/x is read, refused and dropped the same.
     {

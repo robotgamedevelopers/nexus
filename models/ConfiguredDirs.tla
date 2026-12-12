@@ -32,9 +32,14 @@
 \* where no other line or source names the same one; never for "holds", since the other AIs on its line open them by
 \* name, and this AI, writing a directory that holds one, could swap it under them. LineRule is "is" in the wall.
 \* Reversed witnesses: "drop" (7af8746c6: the own line's directories left out of the writers altogether,
-\* witnesses/WConfiguredDirsOwnLineDropped.cfg), "byvalue" (the exemption matched by value across every line,
-\* witnesses/WConfiguredDirsOwnLineByValue.cfg), "isholds" (e35845520: the exemption for "holds" as well,
-\* witnesses/WConfiguredDirsOwnLineHolds.cfg).
+\* witnesses/WConfiguredDirsOwnLineDropped.cfg), "byvalue" ("is" matched by value, without the condition that no other
+\* line or source names the directory, witnesses/WConfiguredDirsOwnLineByValue.cfg, caught by WritesNoOthers),
+\* "isholds" (e35845520: the exemption for "holds" as well, witnesses/WConfiguredDirsOwnLineHolds.cfg).
+\*
+\* The AI's own directory and temporary one (OwnDirs) are its own for "is or holds" only where no other AI or source
+\* names them (OwnDirRule "unique"): a directory two AIs share is the other's too. OwnDirRule "byvalue" takes them by
+\* value (3f571e1cb), and witnesses/WConfiguredDirsOwnDirByValue.cfg is caught: a directory written that holds a shared
+\* one is granted, and the other AI's open of it is swapped.
 EXTENDS FiniteSets
 
 CONSTANTS
@@ -44,7 +49,7 @@ CONSTANTS
     Configured,     \* the directories ais.json or the registry names for an AI, each by its name
     WriteDirs,      \* those of them it writes
     Cwds,           \* each AI's own directory, granted by its name
-    ServerWriters,  \* the directories an AI's tools write, as the server knows them: each AI's ais.json directory, temp
+    ServerWriters,  \* the directories other AIs' tools write, as the server knows them: their ais.json directories, temp
     RegistryWriters,\* the same, as the registry knows them: each AI's home checkout and writable_dirs
     Floor,          \* policy/wall_floor.txt: ~/.ssh, ~/.nexus, ~/.aws, the other logins and credential stores
     Rule,           \* "full" (the wall), "real", "name" or "inside" (reversed witnesses)
@@ -53,6 +58,8 @@ CONSTANTS
     LineWrites,     \* each line's --write-dir directories: every AI on the line writes and opens them
     OwnLine,        \* the line the AI checked here runs on
     LineRule,       \* "is" (the wall), "drop", "byvalue" or "isholds" (reversed witnesses)
+    OwnDirs,        \* the AI's own directory and temporary one, as the server knows them (another AI may name one too)
+    OwnDirRule,     \* "unique" (the wall: its own only where no other AI or source names it) or "byvalue" (a witness)
     SwapTo          \* where a link put in a directory's place may point
 
 AllLineWrites == UNION {LineWrites[l] : l \in Lines}
@@ -74,7 +81,10 @@ Under(p, r) == r \in Up(p)
 InFloor(p) == \E f \in Floor : Under(p, f) \/ Under(f, p)
 
 \* Every directory an AI's tools write, whichever layer knows of it, and the directories written that the wall granted.
-Writers == ServerWriters \cup RegistryWriters \cup AllLineWrites \cup {g[2] : g \in {x \in granted : x[1] \in WriteDirs}}
+Writers == ServerWriters \cup OwnDirs \cup RegistryWriters \cup AllLineWrites \cup {g[2] : g \in {x \in granted : x[1] \in WriteDirs}}
+
+\* Its own directories that no other AI or source names: its own for "is or holds".
+OwnDirsUnique == OwnDirs \ (ServerWriters \cup RegistryWriters \cup AllLineWrites)
 
 \* The lines' directories as the check knows them: 7af8746c6 dropped every value its own line names.
 LineList == IF LineRule = "drop" THEN AllLineWrites \ LineWrites[OwnLine] ELSE AllLineWrites
@@ -83,15 +93,19 @@ LineList == IF LineRule = "drop" THEN AllLineWrites \ LineWrites[OwnLine] ELSE A
 OwnExempt == LineWrites[OwnLine] \ (ServerWriters \cup RegistryWriters \cup UNION {LineWrites[l] : l \in Lines \ {OwnLine}})
 
 \* Whether, writing n, the writer w is exempt from the "is or holds" check.
-Exempt(w, n) == CASE LineRule = "is" -> w = n /\ w \in OwnExempt
-                  [] LineRule = "isholds" -> w \in OwnExempt
-                  [] LineRule = "byvalue" -> w \in LineWrites[OwnLine]
-                  [] LineRule = "drop" -> FALSE
+\* Its own directory and temporary one exempt for "is or holds" (where no other AI names them); its own line's for "is".
+\* "byvalue" drops the condition that no other line or source names the directory: the exemption matched by value.
+Exempt(w, n) ==
+    \/ (IF OwnDirRule = "unique" THEN w \in OwnDirsUnique ELSE w \in OwnDirs)
+    \/ CASE LineRule = "is" -> w = n /\ w \in OwnExempt
+         [] LineRule = "isholds" -> w \in OwnExempt
+         [] LineRule = "byvalue" -> w = n /\ w \in LineWrites[OwnLine]
+         [] LineRule = "drop" -> FALSE
 
 \* What the check that decides compares a configured directory with.
-Checked == CASE CheckedBy = "both" -> ServerWriters \cup RegistryWriters
+Checked == CASE CheckedBy = "both" -> ServerWriters \cup OwnDirs \cup RegistryWriters
              [] CheckedBy = "registry" -> RegistryWriters
-             [] CheckedBy = "server" -> ServerWriters
+             [] CheckedBy = "server" -> ServerWriters \cup OwnDirs
 
 \* Whoever writes a directory's parent can rename the directory and put a link to any path in its place.
 Swappable(n) == \E w \in Writers : Under(Parent(n), w)
@@ -147,4 +161,14 @@ TypeOK ==
 
 \* A granted path's real path is its name, it lies outside the floor, and it is inside the wall's roots.
 GrantedIsItsName == \A g \in granted : g[2] = g[1] /\ ~InFloor(g[2]) /\ \E r \in Roots : Under(g[2], r)
+
+\* What another AI writes: every other AI's directory, every registry directory, every line's directory (its own line's
+\* the other AIs on that line write too), and its own directories another AI or source names as well.
+OthersWrite == ServerWriters \cup RegistryWriters \cup AllLineWrites \cup (OwnDirs \ OwnDirsUnique)
+
+\* A directory granted to write is no directory another AI writes, and holds none, but one of its own line's that no
+\* other line or source names, which it writes already.
+WritesNoOthers ==
+    \A g \in granted : g[1] \in WriteDirs =>
+        \A w \in OthersWrite : Under(w, g[2]) => (w = g[2] /\ w \in OwnExempt)
 =============================================================================

@@ -61,6 +61,8 @@ class ConfiguredDirectories(unittest.TestCase):
         (self.colon / "sub").mkdir(parents=True)
         self.patch_env("NEXUS_AI_WRITERS", json.dumps([str(self.emma), str(self.checkout), str(self.root / "tmp"),
                                                        str(self.admin), str(self.colon)]))
+        # What the server names as this AI's own (its directory, the checkout), no other AI naming it.
+        self.patch_env("NEXUS_AI_OWN_DIRS", json.dumps([str(self.checkout)]))
         self.registry = self.root / "registry"
         self.config = {"nova_config": [str(self.registry)]}
 
@@ -203,6 +205,29 @@ class ConfiguredDirectories(unittest.TestCase):
         # Named by another line, the same /D is another's.
         self.patch_env("NEXUS_AI_OWN_WRITERS", "[]")
         self.refused("writable_dirs", d, re.escape(f"is {d}"))
+
+    def test_its_own_directories_are_its_own_only_where_no_other_ai_names_them(self):
+        # Its own directory, which another AI names too (a shared instance directory): the server does not name it
+        # among its own, and a directory written that holds it is refused. Its registry home, which another AI's row
+        # names as its writable_dirs, is not its own either; and its own line's directory another row names is not.
+        shared = self.root / "work" / "shared-parent"
+        (shared / "me").mkdir(parents=True)
+        writers = json.loads(os.environ["NEXUS_AI_WRITERS"]) + [str(shared / "me")]
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps(writers))
+        self.patch_env("NEXUS_AI_OWN_DIRS", "[]")
+        self.refused("writable_dirs", shared, re.escape(f"holds {shared / 'me'}"))
+        # Its own, named by no other: held, granted.
+        self.patch_env("NEXUS_AI_OWN_DIRS", json.dumps([str(shared / "me")]))
+        self.assertEqual(self.resolve("writable_dirs", [str(shared)]), [str(shared)])
+        # Its registry home, the checkout, named by the other AI's row too: not its own; writing it is refused.
+        self.patch_env("NEXUS_AI_OWN_DIRS", "[]")
+        self.refused("writable_dirs", self.checkout, re.escape(f"is {self.checkout}"), str(self.checkout))
+        # Its own line's /D, which another AI's row names as its writable_dirs: another's, not its own.
+        d = self.root / "work" / "line-d2"
+        d.mkdir()
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps(writers + [str(d)]))
+        self.patch_env("NEXUS_AI_OWN_WRITERS", json.dumps([str(d)]))
+        self.refused("writable_dirs", d, re.escape(f"is {d}"), str(d))
 
     @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
     def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):

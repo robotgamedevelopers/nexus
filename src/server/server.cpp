@@ -1967,7 +1967,7 @@ void Server::healthScan(Millis now) {
         // it, and the same configured directories refused, so a check and a start agree.
         std::vector<std::string> argv = health::probeArgv(*s, t.deep);
         std::vector<std::string> env;
-        if (drivers_) env = drivers_->startEnv(argv);
+        if (drivers_) env = drivers_->startEnv(argv, Drivers::StartOf{s->name, LineOf{s->harness, false}});
         probes_->start(t, argv, now, env);
     }
 }

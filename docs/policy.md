@@ -522,7 +522,11 @@ slot in the host's one ledger, counted with every other build on the machine, an
   AI's own; the server's list holds as well the directories every drivers-file line gives its AIs to write, the
   driver's own line's included (another AI on that line writes them too, so a directory inside one is refused), and
   `NEXUS_AI_OWN_WRITERS` names the ones that are the driver's own (its own line's, which no other source names), which
-  a directory it writes may be (it writes them already) but never hold: the other AIs on its line open them by name. A driver handed no list grants no configured directory, and neither does a launcher run by hand, with no
+  a directory it writes may be (it writes them already) but never hold: the other AIs on its line open them by name.
+  The line is the one the driver starts on, chosen by its key as the server resolved it (`lineWriteDirs`), never by
+  its words. `NEXUS_AI_OWN_DIRS` names its own directory and temporary one where no other AI or source names them
+  (compared normalized and folded), which a directory it writes may be or hold; a directory two AIs share is neither's
+  own. A walled AI with no temporary directory of its own gets a `TMPDIR` nothing can be written in, never the server's. A driver handed no list grants no configured directory, and neither does a launcher run by hand, with no
   list from the server: a partial list is never taken for the whole. The admin (`--no-sandbox`) is given no configured
   directory, so none is checked for it, and nothing here keeps it from starting. Every layer reads both forms a
   driver's parser takes (`--write-dir /x` and `--write-dir=/x`), compares paths in Unicode's NFC, and grants the very
