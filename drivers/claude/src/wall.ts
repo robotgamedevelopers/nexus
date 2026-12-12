@@ -1122,6 +1122,17 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         // snapshot, CLAUDE_CONFIG_DIR); a limited AI reads only the parts its shell uses (limitOf).
         limit.allowRead.push(...bothForms(account.configDir));
     }
+    // A configured directory is granted only as its own real path: the server checked its name, and a link put in its
+    // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, ~/Documents,
+    // another AI's directory). Refused, never resolved to what it names.
+    for (const dir of [...writeDirs, ...readDirs]) {
+        const named = dir.replace(/\/+$/, '') || '/';
+        const real = realpathSync(named);
+        if (real !== named) {
+            throw new Error(`Configured directory ${dir} is not its own real path (it resolves to ${real}): name the `
+                + 'directory itself, with no link in it, in ais.json');
+        }
+    }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
     // An AI not limited keeps its file tools' reach into its own Claude state (its memory under projects/), as before
     // reads were an allow-list: a working directory for Claude's permissions only, not the sandbox's writes; the deny
