@@ -19,6 +19,9 @@ using namespace nexus;
 using namespace nexus::sync;
 using server::DurableStore;
 
+// The recipient's own inbox stream (bus:<name>), as BusInbox gives every message today: its receipt is (lane, id).
+const nexus::sync::BusLane kInboxLane{"00000000000000000000000000000000", true};
+
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #c); std::exit(1); } } while (0)
 
 class Driver final : public Responder {
@@ -104,7 +107,7 @@ void once() {
     CHECK(r.hub->receiveHouse("ada", "house-edge-re-00000000", server::house::kSender, "Another.", "Another.", &why));
     CHECK(r.entries() == 2);
     // A bus message of the same text under a bus ID is not taken for it, nor the house's ID for a bus ID.
-    CHECK(r.hub->receiveBus("ada", "5-1", "nexus", "It is fixed.", "It is fixed.", &why));
+    CHECK(r.hub->receiveBus("ada", kInboxLane, "5-1", "nexus", "It is fixed.", "It is fixed.", &why));
     CHECK(r.entries() == 3);
 }
 
@@ -116,9 +119,9 @@ void refused() {
     std::string why;
     const auto k = server::house::kSender;
     // The house's ID on the bus path (what Server::housePass did): the ID is named, never the recipient.
-    CHECK(!r.hub->receiveBus("ada", tellId(), k, "x", "x", &why));
+    CHECK(!r.hub->receiveBus("ada", kInboxLane, tellId(), k, "x", "x", &why));
     CHECK(says(why, "message ID") && !says(why, "recipient"));
-    CHECK(!r.hub->receiveBus("Not A Name", "5-1", k, "x", "x", &why));
+    CHECK(!r.hub->receiveBus("Not A Name", kInboxLane, "5-1", k, "x", "x", &why));
     CHECK(says(why, "recipient") && !says(why, "ID"));
     // The house path: a malformed ID, a malformed recipient, an AI this server does not hold.
     CHECK(!r.hub->receiveHouse("ada", "house:edge", k, "x", "x", &why));

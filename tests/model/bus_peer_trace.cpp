@@ -38,6 +38,9 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
     constexpr auto header = "nexus-bus-roster-v1\n";
     constexpr auto reader = "ada\tcodex\t127.0.0.1:6379\n";
     constexpr auto address = "127.0.0.1:6379";
+    // ada's own inbox stream, as BusInbox reads it: a message is (lane, id) (sync::BusLane).
+    const std::string stream = server::busInboxStream("ada", false);
+    const auto lane = server::busLane(address, "ada", stream);
     const auto idOf = [](int number) { return std::to_string(number) + "-0"; };
     // The server's directory, where filtered envelopes are retained (bus-filtered/).
     const char* tmpRoot = std::getenv("TMPDIR"); // a runner's own short job temp; /tmp is unwritable in its sandbox
@@ -55,7 +58,7 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
     } dir{pattern, ::open(pattern, O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (dir.fd < 0) throw std::runtime_error("cannot open the server directory");
     const auto hasReceipt = [&](const std::string& id) {
-        return hub.hasBusReceipt("ada", id) || server::filteredBusRetained(dir.fd, address, "ada", id);
+        return hub.hasBusReceipt("ada", lane, id) || server::filteredBusRetained(dir.fd, address, "ada", stream, id);
     };
     const auto known = [&] {
         const auto owner = grants.knownSenders().find("ada");
@@ -81,7 +84,7 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
             << "\", known |-> " << (known() ? "TRUE" : "FALSE") << ", receipts |-> ";
         writeSet([&](int n) { return hasReceipt(idOf(n)); });
         out << ", filtered |-> ";
-        writeSet([&](int n) { return server::filteredBusRetained(dir.fd, address, "ada", idOf(n)); });
+        writeSet([&](int n) { return server::filteredBusRetained(dir.fd, address, "ada", stream, idOf(n)); });
         out << ", stored |-> ";
         writeSet([&](int n) {
             for (auto id : store.ids())
@@ -120,14 +123,14 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
             case server::BusPeer::Other: {
                 // BusInbox's path: the envelope retained and synced, and nothing written to the store.
                 const server::BusMessage message{id, "peer", "", "subject", "body"};
-                if (!server::retainFilteredBus(dir.fd, address, "ada", message, why)) throw std::runtime_error(why);
-                if (hub.hasIgnoredBusReceipt("ada", id, address))
+                if (!server::retainFilteredBus(dir.fd, address, "ada", stream, message, why)) throw std::runtime_error(why);
+                if (hub.hasIgnoredBusReceipt("ada", lane, id, address))
                     throw std::runtime_error("a filtered message wrote a receipt to the store");
                 decision = "other";
                 break;
             }
             case server::BusPeer::AI:
-                if (!hub.receiveBus("ada", id, "peer", id, id, &why)) throw std::runtime_error(why);
+                if (!hub.receiveBus("ada", lane, id, "peer", id, id, &why)) throw std::runtime_error(why);
                 decision = "ai";
                 break;
             }

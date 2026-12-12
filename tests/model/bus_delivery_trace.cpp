@@ -1,5 +1,6 @@
 // Record the real Hub's bus admissions on a batched DurableStore. The disk projection
 // reopens a copy of MemFs after dropping every unsynced write.
+#include "server/bus_attachment.h"
 #include "server/durable.h"
 #include "server/pass.h"
 
@@ -19,6 +20,11 @@ using server::DurableStore;
 
 constexpr auto messageId = "1000-0";
 constexpr const char* inboxes[] = {"ada", "bo"};
+
+// Each inbox's own stream on the bus's Redis, as BusInbox reads it: its receipt is (lane, id) (sync::BusLane).
+BusLane laneOf(const std::string& inbox) {
+    return server::busLane("127.0.0.1:6379", inbox, server::busInboxStream(inbox, false));
+}
 
 class Driver final : public Responder {
 public:
@@ -42,7 +48,7 @@ std::string projection(const DurableStore& store) {
                     [](const EntryRef& entry) { return entry->kind == EntryKind::Bus; });
         }
         if (result.size() > 2) result += ", ";
-        const auto receipt = store.applied(std::string("nexus:bus:in:") + name + ":" + messageId);
+        const auto receipt = store.applied(busReceiptKey(name, laneOf(name), messageId));
         result += "<<" + std::to_string(receipt) + ", " + std::to_string(visible) + ">>";
     }
     return result + ">>";
@@ -118,7 +124,8 @@ void writeTrace(std::ostream& out, server::PassOrder::Fault fault) {
                 record("clear", "ada");
             }
             for (const auto& inbox : admit) {
-                if (!hub->receiveBus(inbox, messageId, "sender", "hello", "hello", &why)) throw std::runtime_error(why);
+                if (!hub->receiveBus(inbox, laneOf(inbox), messageId, "sender", "hello", "hello", &why))
+                    throw std::runtime_error(why);
                 awaiting.push_back(inbox);
                 record("receive", inbox);
             }

@@ -1109,7 +1109,10 @@ For each new delivery, the server checks the sender named in the bus envelope ag
 any harness or machine, including AIs who have no nexus inbox. An unavailable or incomplete
 roster leaves the delivery pending. Mail from other senders (but the sprint's: see "Mail from the sprint" below),
 and from any sender whose name holds `/`, goes into the server’s private
-`bus-filtered/` directory under an identity derived from the bus endpoint, recipient and message ID.
+`bus-filtered/` directory under an identity derived from the bus endpoint (one name for each Redis, however it is
+dialled), recipient, stream and message ID: a message bus ID is unique only within its stream, so a message is
+(Redis, stream, ID), and its store receipt is keyed the same way (since 2026-12-12; a receipt or envelope from before,
+keyed without the stream, still counts on the recipient's own inbox stream, so nothing is given twice).
 The server preserves the full envelope before acknowledging it. The retained envelope is the delivery's receipt:
 a replay of it stays filtered even if its sender has since become an AI, and nothing about it is written to the
 server's store (a server before 2026-11-30 wrote one store record per filtered message, which a server still

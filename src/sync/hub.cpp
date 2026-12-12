@@ -424,7 +424,8 @@ bool onDefaultInstance(const std::string& instance, const accounts::AI* owner) {
     return instance.empty() || (owner && !owner->instances.empty() && instance == owner->instances.front().name);
 }
 
-std::string busReceiptKey(const std::string& recipient, const std::string& id) {
+// A message bus stream ID: two numbers joined by a dash, neither with a leading zero.
+bool busStreamId(const std::string& id) {
     const std::string_view streamId(id);
     const auto dash = streamId.find('-');
     const auto number = [](std::string_view digits) {
@@ -434,9 +435,13 @@ std::string busReceiptKey(const std::string& recipient, const std::string& id) {
         const auto parsed = std::from_chars(digits.data(), end, value);
         return parsed.ec == std::errc{} && parsed.ptr == end;
     };
-    if (!accounts::isName(recipient) || dash == std::string_view::npos ||
-            !number(streamId.substr(0, dash)) || !number(streamId.substr(dash + 1))) return {};
-    // Window IDs cannot contain ':'. Replays may arrive out of order, so every message ID has its own receipt.
+    return dash != std::string_view::npos && number(streamId.substr(0, dash)) && number(streamId.substr(dash + 1));
+}
+
+// The receipt a server from before 2026-12-12 wrote, keyed by (recipient, id) alone: read on a legacy lane (BusLane),
+// never written now.
+std::string legacyBusReceiptKey(const std::string& recipient, const std::string& id) {
+    if (!accounts::isName(recipient) || !busStreamId(id)) return {};
     return "nexus:bus:in:" + recipient + ":" + id;
 }
 
@@ -450,14 +455,27 @@ std::string houseReceiptKey(const std::string& recipient, const std::string& id)
     return "nexus:house:in:" + recipient + ":" + id;
 }
 
-// What is wrong with a recipient and an ID that busReceiptKey or houseReceiptKey refused: the one and not the other.
-std::string receiptProblem(const std::string& recipient, bool house) {
+bool laneToken(const std::string& token) {
+    return token.size() == 32 && token.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+// What is wrong with a recipient, a lane and an ID that busReceiptKey or houseReceiptKey refused: the one and not the
+// others.
+std::string receiptProblem(const std::string& recipient, bool house, const BusLane* lane = nullptr) {
     if (!accounts::isName(recipient)) return "The message bus recipient is invalid.";
+    if (lane && !laneToken(lane->token)) return "The message bus stream is invalid.";
     return house ? "The message ID is invalid (nexus's own messages take lowercase letters, digits and dashes)."
                  : "The message ID is invalid (a message bus ID is two numbers joined by a dash).";
 }
 
 } // namespace
+
+std::string busReceiptKey(const std::string& recipient, const BusLane& lane, const std::string& id) {
+    if (!accounts::isName(recipient) || !laneToken(lane.token) || !busStreamId(id)) return {};
+    // Window IDs cannot contain ':', nor can the token. Replays may arrive out of order, so every message has its own
+    // receipt; "in2", so that no key of this form is ever read as one from before (legacyBusReceiptKey).
+    return "nexus:bus:in2:" + recipient + ":" + lane.token + ":" + id;
+}
 
 // An action that changes no session: the client's counter moves in a step of its own, so it is never taken again.
 bool Hub::count(const Action& action, std::string* why, const std::string& client) {
@@ -853,8 +871,10 @@ Sessions Hub::archivedPage(const std::string& ai, SessionId before) const {
     return Sessions(std::move(rows));
 }
 
-bool Hub::hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const {
-    auto key = busReceiptKey(recipient, id);
+bool Hub::hasIgnoredBusReceipt(const std::string& recipient, const BusLane& lane, const std::string& id,
+                               const std::string& source) const {
+    if (!lane.legacy) return false;
+    const auto key = legacyBusReceiptKey(recipient, id);
     return !key.empty() && !source.empty() && store_.applied(key + ":filtered:" + source);
 }
 
@@ -927,9 +947,11 @@ std::optional<AccountChoice> Hub::primaryChoice() const {
                          signsIn(account->name) && refused_.contains(account->name), shownEmail(*account)};
 }
 
-bool Hub::hasBusReceipt(const std::string& recipient, const std::string& id) const {
-    const auto key = busReceiptKey(recipient, id);
-    return !key.empty() && store_.applied(key) != 0;
+bool Hub::hasBusReceipt(const std::string& recipient, const BusLane& lane, const std::string& id) const {
+    const auto key = busReceiptKey(recipient, lane, id);
+    if (key.empty()) return false;
+    if (store_.applied(key) != 0) return true;
+    return lane.legacy && store_.applied(legacyBusReceiptKey(recipient, id)) != 0;
 }
 
 bool Hub::busRelayNoted(SessionId from, const std::string& nonce) const {
@@ -940,12 +962,17 @@ bool Hub::noteBusRelay(SessionId from, const std::string& nonce, std::string* wh
     return storeCommit(0, {}, "nexus:relay:" + std::to_string(from) + ":" + nonce, 1, why);
 }
 
-bool Hub::receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
+bool Hub::receiveBus(const std::string& recipient, const BusLane& lane, const std::string& id, const std::string& sender,
                      const std::string& displayBody, const std::string& promptBody, std::string* why) {
-    const auto key = busReceiptKey(recipient, id);
+    const auto key = busReceiptKey(recipient, lane, id);
     if (key.empty()) {
-        if (why) *why = receiptProblem(recipient, false);
+        if (why) *why = receiptProblem(recipient, false, &lane);
         return false;
+    }
+    // Admitted before 2026-12-12, under its (recipient, id) receipt: already given, as a receipt of its own would say.
+    if (lane.legacy && store_.applied(legacyBusReceiptKey(recipient, id))) {
+        if (why) why->clear();
+        return true;
     }
     return deliverBus(recipient, key, sender, displayBody, promptBody, why);
 }

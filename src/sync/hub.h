@@ -425,6 +425,22 @@ struct BusRelayAsk {
     std::string ai, to, subject, body, replyTo;
 };
 
+// The stream a bus message was read from, as its receipt names it: a message bus id is unique only within its stream,
+// so a message is (Redis, stream, id), never (recipient, id) (models/BusDelivery.tla; the bus's sender-bound lanes
+// will give one recipient a stream per sender, and two senders may mint the same id in the same millisecond).
+// token: 32 lowercase hex digits naming the Redis's canonical address and the stream (server/bus_attachment.h
+// busLane), so the receipt key stays colon-free and of fixed length. legacy: the stream is the recipient's own single
+// inbox stream (bus:<name> or bus:nexus/<name>), whose ids are unique per recipient, so a receipt written under
+// (recipient, id) alone, before 2026-12-12, still counts for it and nothing from before is delivered again.
+struct BusLane {
+    std::string token;
+    bool legacy = false;
+};
+
+// The store receipt of bus message `id` to `recipient` on `lane`: "nexus:bus:in2:<recipient>:<token>:<id>"; empty
+// when the recipient, the token or the id (a stream id, "<number>-<number>") is invalid.
+std::string busReceiptKey(const std::string& recipient, const BusLane& lane, const std::string& id);
+
 // An AI as a window's AddAI adds it (Hub::placeNewAIs): limited, no accounts yet, and one instance on `machine` in
 // `home`/NexusWorkspaces/<name>; no instance when either is not given or not valid.
 accounts::AI addedAI(const std::string& name, const std::string& machine, const std::string& home);
@@ -526,7 +542,9 @@ public:
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
-    bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
+    // Once is per (lane, id): the same id on another stream is another message. On a legacy lane a receipt from before
+    // 2026-12-12 (recipient, id) counts as this one's, so it is not admitted again.
+    bool receiveBus(const std::string& recipient, const BusLane& lane, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
     // The same for a message nexus itself sends (server/house.h): its ID is a name of lowercase letters, digits and
     // dashes ("house-edge-re-26391371"), not a bus stream ID, so it keeps its own receipt ("nexus:house:in:..."), and is
@@ -757,9 +775,12 @@ public:
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
     // A filtered (non-AI) delivery handled by a server from before 2026-11-30, which wrote its receipt to the store; a
     // filtered delivery's receipt is now its retained envelope (server/bus_attachment.h), and nothing writes this.
-    bool hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const;
-    // Includes receipts admitted in the current batch. The bus acknowledgement still waits for its flush.
-    bool hasBusReceipt(const std::string& recipient, const std::string& id) const;
+    // Only on a legacy lane: those receipts were keyed by (recipient, id).
+    bool hasIgnoredBusReceipt(const std::string& recipient, const BusLane& lane, const std::string& id,
+                              const std::string& source) const;
+    // Includes receipts admitted in the current batch. The bus acknowledgement still waits for its flush. On a legacy
+    // lane a receipt from before 2026-12-12, keyed by (recipient, id), counts too.
+    bool hasBusReceipt(const std::string& recipient, const BusLane& lane, const std::string& id) const;
     // A send to an AI outside Nexus (BusRelayAsk), by its session and nonce: noted in the store before it is sent on
     // the message bus, so that the nonce is never sent again, by this server or one after it (server/bus_relay.h;
     // models/BusRelay.tla NeverTwice). noteBusRelay is false, with why, when the store did not take it.

@@ -558,6 +558,9 @@ tlc_test(tlc_bus_delivery_spec BusDelivery BusDelivery.cfg pass)
 tlc_test(tlc_bus_delivery_early_reply BusDelivery witnesses/WBusEarlyReply.cfg invariant PROPERTY AckOnlyDurable)
 tlc_test(tlc_bus_delivery_cleared_bubble BusDelivery witnesses/WBusDedupFromBubble.cfg invariant PROPERTY AdmittedOnce)
 tlc_test(tlc_bus_delivery_global_receipt BusDelivery witnesses/WBusGlobalReceipt.cfg invariant PROPERTY AckOnlyDurable)
+# A receipt keyed by (recipient, id), as before 2026-12-12: a second stream's message with the same id is acknowledged
+# and never admitted (sync::BusLane).
+tlc_test(tlc_bus_delivery_recipient_receipt BusDelivery witnesses/WBusRecipientReceipt.cfg invariant PROPERTY AckOnlyDurable)
 tlc_test(tlc_bus_delivery_trace BusDeliveryTrace BusDeliveryTrace.cfg pass BUSDELIVERYTRACE)
 # A pass that acknowledges before its flush (PassOrder::Fault::ReleaseBeforeFlush): AckOnlyDurable rejects its trace.
 tlc_test(tlc_bus_delivery_trace_faulty_release_rejected BusDeliveryTrace BusDeliveryTrace.cfg invariant

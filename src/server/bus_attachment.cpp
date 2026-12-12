@@ -3,9 +3,11 @@
 #include "server/bus_listener.h"
 #include "server/sha256.h"
 #include "store/codec.h"
+#include "sync/bus_peer.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -147,8 +149,11 @@ bool putBody(int dir, const char* name, const Source& body, bool privateMail, st
 } // namespace
 
 namespace {
-bool prepare(const std::string& workspace, const std::string& recipient, const std::string& messageId,
-             const Source& body, BusBody& result, std::string& why) {
+bool inboxStream(const std::string& recipient, const std::string& stream);
+
+bool prepare(const std::string& workspace, const std::string& address, const std::string& recipient,
+             const std::string& stream, const std::string& messageId, const Source& body, BusBody& result,
+             std::string& why) {
     result = {};
     why.clear();
     if (!body.file && body.size() <= kBusInlineBytes) {
@@ -173,10 +178,17 @@ bool prepare(const std::string& workspace, const std::string& recipient, const s
         ::close(root.fd);
         root.fd = next;
     }
-    // Hash the receipt identity, never the message or its subject, into a single safe path component.
-    const auto folder = "bus-" + sha256Hex(recipient + '\0' + messageId);
+    // Hash the receipt identity, never the message or its subject, into a single safe path component: (Redis, recipient,
+    // stream, id), as the receipt (sync::BusLane), so the same id on another stream is never given this one's body.
+    auto folder = "bus-" + sha256Hex(address + '\0' + recipient + '\0' + stream + '\0' + messageId);
     const Fd incoming(childDirectory(root.fd, "incoming"));
     if (incoming.fd < 0) return problem("open the incoming directory", why);
+    // A body staged before 2026-12-12 under (recipient, id), on the recipient's own inbox stream: its replay keeps it.
+    if (inboxStream(recipient, stream)) {
+        const auto legacy = "bus-" + sha256Hex(recipient + '\0' + messageId);
+        struct stat st {};
+        if (::fstatat(incoming.fd, legacy.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) folder = legacy;
+    }
     const Fd dest(childDirectory(incoming.fd, folder.c_str()));
     if (dest.fd < 0) return problem("open the attachment folder", why);
     if (!putBody(dest.fd, kName, body, false, why)) return false;
@@ -188,14 +200,16 @@ bool prepare(const std::string& workspace, const std::string& recipient, const s
 }
 } // namespace
 
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const BusMessage& message,
-                    BusBody& result, std::string& why) {
-    return prepare(workspace, recipient, message.id, Source{message.body, message.bodyFile.get()}, result, why);
+bool prepareBusBody(const std::string& workspace, const std::string& address, const std::string& recipient,
+                    const std::string& stream, const BusMessage& message, BusBody& result, std::string& why) {
+    return prepare(workspace, address, recipient, stream, message.id, Source{message.body, message.bodyFile.get()},
+                   result, why);
 }
 
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
-                    const std::string& body, BusBody& result, std::string& why) {
-    return prepare(workspace, recipient, messageId, Source{body}, result, why);
+bool prepareBusBody(const std::string& workspace, const std::string& address, const std::string& recipient,
+                    const std::string& stream, const std::string& messageId, const std::string& body, BusBody& result,
+                    std::string& why) {
+    return prepare(workspace, address, recipient, stream, messageId, Source{body}, result, why);
 }
 
 bool loadBusBody(const BusMessage& message, std::string& body, std::string& why, std::size_t maxBytes) {
@@ -231,26 +245,92 @@ bool loadBusBody(const BusMessage& message, std::string& body, std::string& why,
     return true;
 }
 
+std::string canonicalBusAddress(std::string_view address, const std::vector<std::string>& self) {
+    if (address.starts_with("redis://")) address.remove_prefix(8);
+    if (const auto at = address.rfind('@'); at != address.npos) address.remove_prefix(at + 1);
+    std::string_view host = address, port;
+    if (address.starts_with('[')) {
+        const auto close = address.find(']');
+        host = address.substr(0, close == address.npos ? address.npos : close + 1);
+        if (close != address.npos && close + 1 < address.size() && address[close + 1] == ':')
+            port = address.substr(close + 2);
+    } else if (const auto colon = address.rfind(':');
+               colon != address.npos && address.find(':') == colon) {
+        host = address.substr(0, colon);
+        port = address.substr(colon + 1);
+    }
+    std::string name(host);
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto bare = name.size() > 1 && name.front() == '[' && name.back() == ']' ? name.substr(1, name.size() - 2) : name;
+    const auto dottedLoopback = [](std::string_view h) {
+        if (!h.starts_with("127.")) return false;
+        int parts = 0;
+        for (std::string_view rest = h; !rest.empty();) {
+            const auto dot = rest.find('.');
+            const auto part = rest.substr(0, dot);
+            if (part.empty() || part.size() > 3 || part.find_first_not_of("0123456789") != part.npos) return false;
+            ++parts;
+            rest = dot == rest.npos ? std::string_view{} : rest.substr(dot + 1);
+        }
+        return parts == 4;
+    };
+    const bool mine = std::any_of(self.begin(), self.end(), [&](const std::string& own) {
+        std::string lower(own);
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return !lower.empty() && (lower == bare || lower == name);
+    });
+    if (bare == "localhost" || bare == "::1" || dottedLoopback(bare) || mine) name = "127.0.0.1";
+    std::string digits(port);
+    const auto first = digits.find_first_not_of('0');
+    digits = first == digits.npos ? std::string() : digits.substr(first);
+    if (digits.empty()) digits = "6379";
+    return name + ":" + digits;
+}
+
+std::string busInboxStream(const std::string& recipient, bool prefixed) {
+    return "bus:" + sync::outsideBusName(recipient, prefixed);
+}
+
 namespace {
-std::string retainedKey(const std::string& address, const std::string& recipient, const std::string& id) {
+bool inboxStream(const std::string& recipient, const std::string& stream) {
+    return stream == busInboxStream(recipient, false) || stream == busInboxStream(recipient, true);
+}
+
+// The retained envelope's directory: (address, recipient, stream, id) since 2026-12-12; (address, recipient, id) for
+// one retained before, read on the recipient's own inbox stream only.
+std::string retainedKey(const std::string& address, const std::string& recipient, const std::string& stream,
+                        const std::string& id) {
+    return sha256Hex(address + '\0' + recipient + '\0' + stream + '\0' + id);
+}
+std::string legacyRetainedKey(const std::string& address, const std::string& recipient, const std::string& id) {
     return sha256Hex(address + '\0' + recipient + '\0' + id);
 }
 } // namespace
 
+sync::BusLane busLane(const std::string& address, const std::string& recipient, const std::string& stream) {
+    return {sha256Hex(address + '\0' + stream).substr(0, 32), inboxStream(recipient, stream)};
+}
+
 bool filteredBusRetained(int serverDirFd, const std::string& address, const std::string& recipient,
-                         const std::string& id) {
-    const std::string path = "bus-filtered/" + retainedKey(address, recipient, id) + "/envelope.bin";
-    struct stat st {};
-    return ::fstatat(serverDirFd, path.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode);
+                         const std::string& stream, const std::string& id) {
+    const auto retained = [&](const std::string& key) {
+        const std::string path = "bus-filtered/" + key + "/envelope.bin";
+        struct stat st {};
+        return ::fstatat(serverDirFd, path.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode);
+    };
+    return retained(retainedKey(address, recipient, stream, id)) ||
+           (inboxStream(recipient, stream) && retained(legacyRetainedKey(address, recipient, id)));
 }
 
 bool retainFilteredBus(int serverDirFd, const std::string& address, const std::string& recipient,
-                       const BusMessage& message, std::string& why) {
+                       const std::string& stream, const BusMessage& message, std::string& why) {
     why.clear();
     const Fd mail(childDirectory(serverDirFd, "bus-filtered"));
     if (mail.fd < 0) return problem("open the private retained mail directory", why);
     if (!privateNode(mail.fd, true, why)) return false;
-    const auto key = retainedKey(address, recipient, message.id);
+    const auto key = retainedKey(address, recipient, stream, message.id);
     const Fd dest(childDirectory(mail.fd, key.c_str()));
     if (dest.fd < 0) return problem("open the retained message directory", why);
     if (!privateNode(dest.fd, true, why)) return false;
