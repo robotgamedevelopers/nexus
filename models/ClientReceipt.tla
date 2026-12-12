@@ -6,7 +6,11 @@ CONSTANT Fault
 VARIABLES stage, fileSafe, nameSafe, confirmed
 vars == <<stage, fileSafe, nameSafe, confirmed>>
 
-Init == /\ stage = "tmp" /\ ~fileSafe /\ ~nameSafe /\ ~confirmed
+Init ==
+    /\ stage = "tmp"
+    /\ fileSafe = FALSE
+    /\ nameSafe = FALSE
+    /\ confirmed = FALSE
 
 Write ==
     /\ stage = "tmp"
