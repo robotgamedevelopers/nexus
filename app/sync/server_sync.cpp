@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <limits>
 #include <optional>
 
 namespace nexus::app::sync {
 namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
+constexpr std::size_t kMaxWireFrameBytes = kMaxFrameBytes + 12u;
 
 std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
     return client_id + "#" + std::to_string(epoch);
@@ -665,8 +667,13 @@ Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame
         if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
         ++sends_deferred_;
     }
-    if (opts_.max_outbox_bytes != 0 && outbox_bytes_ + frame.size() > opts_.max_outbox_bytes) {
-        return drop_link_unlocked(outbox_bytes_ + frame.size());
+    if (opts_.max_outbox_bytes != 0 &&
+        (frame.size() > opts_.max_outbox_bytes || outbox_bytes_ > opts_.max_outbox_bytes - frame.size())) {
+        const std::size_t would_hold =
+            (frame.size() > std::numeric_limits<std::size_t>::max() - outbox_bytes_)
+                ? std::numeric_limits<std::size_t>::max()
+                : outbox_bytes_ + frame.size();
+        return drop_link_unlocked(would_hold);
     }
     outbox_bytes_ += frame.size();
     q.push_back(std::move(frame));
@@ -805,7 +812,9 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         // has no watermark, so its commands are judged at once, as wire 1 did.)
         const std::size_t sz = body.size();
         const bool room = client.parked.size() < opts_.max_parked_cmds_per_client &&
-                          (client.parked.empty() || client.parked_bytes + sz <= opts_.max_parked_bytes_per_client);
+                          (client.parked.empty() ||
+                           (sz <= opts_.max_parked_bytes_per_client &&
+                            client.parked_bytes <= opts_.max_parked_bytes_per_client - sz));
         if (!room && stalled != nullptr) {
             *stalled = true;
             return Status::ok();
@@ -946,17 +955,18 @@ Status ServerSync::pump_channel(const std::string& ch) {
         if (!hs.is_ok()) return hs;
     }
     for (int iter = 0; iter < 64; ++iter) {
-        // Frames left unread behind a stall stay in fb; never read past one frame's worth.
-        if (fb.size() + sizeof(scratch) > kMaxFrameBytes + 64u) break;
+        // Frames left unread behind a stall stay in fb; read up to one max-size wire frame.
+        if (fb.size() >= kMaxWireFrameBytes) break;
+        const std::size_t want = std::min(sizeof(scratch), kMaxWireFrameBytes - fb.size());
         std::size_t got = 0;
-        Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
+        Status rs = transport_.receive(ch, scratch, want, got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
-        fb.insert(fb.end(), scratch, scratch + got);
-        if (fb.size() > kMaxFrameBytes + 64u) {
+        if (got > want) {
             fb.clear();
             return Status::make(Code::Failed, "rx frame buffer exceeded limit");
         }
+        fb.insert(fb.end(), scratch, scratch + got);
     }
 
     for (;;) {
