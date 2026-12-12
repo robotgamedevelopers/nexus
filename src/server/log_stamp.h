@@ -11,10 +11,10 @@
 //     is written, from the clock given;
 //   - its descriptors 2 (and 1, when the same file) become a pipe to a relay, `nexus-server log-relay` (relayMain), a
 //     process of its own session that stamps each line as it writes it to the file and ends when the last process
-//     holding the pipe ends. Everything the server starts inherits the pipe, so a driver's or a helper's line is
+//     holding the pipe ends. Drivers and helpers inherit the pipe, so each line is
 //     stamped when it reaches the file, and one written while the server stops, swaps or crashes is still written.
 // A process whose standard error is anything else (a terminal, a pipe a test reads, a relay already) is left as it is.
-// An image swapped to inherits the relay as its standard error, so its lines are stamped by the relay.
+// A swapped image keeps using the inherited relay, even if it predates rotation.
 
 #pragma once
 
@@ -75,13 +75,14 @@ struct Installed {
 // Stamps this process's server.log as the top of this file says, when its standard error is a regular file.
 // `relayCommand` is the start of the command line that runs this program in server mode (home.h serverCommand), to
 // which `log-relay` is added. Call it first, while the process has one thread.
-Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock);
+Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock,
+                           const std::string& logPath = {}, bool rotate = true);
 
 // Copies `in` to `out` until `in` ends, stamping each line from `clock`: the relay's whole work. 0 at the end of
 // `in`; 1 when `in` cannot be read. A write that fails is dropped and the copying goes on, so a writer never blocks.
-int relay(int in, int out, const WallClock& clock);
+int relay(int in, int out, const WallClock& clock, const std::string& path = {}, bool rotate = true);
 
 // `nexus-server log-relay`: relay(0, 1, systemWallMs), ignoring the signals a service manager sends its group.
-int relayMain();
+int relayMain(const std::string& path = {}, bool rotate = true);
 
 } // namespace nexus::server::logstamp

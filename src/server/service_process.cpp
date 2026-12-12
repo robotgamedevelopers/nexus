@@ -1,4 +1,5 @@
 #include "server/service_process.h"
+#include "server/bounded_log.h"
 
 #include "launch_mode.h"
 
@@ -177,7 +178,7 @@ int logFile(const std::string& log) {
     const int fd = open(log.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;
     struct stat st{};
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) return fd;
+    if (fstat(fd, &st) == 0 && logstamp::sameLog(st, log)) return fd;
     close(fd);
     errno = EINVAL;
     return -1;
@@ -284,6 +285,29 @@ bool childEnded(pid_t pid) {
     return rc == 0 && info.si_pid == pid;
 }
 
+// A service can leave descendants in a different session. Its output pipe must
+// outlive the group guard, but its logger must never own the control socket or lease.
+void serviceLog(int reader, const std::string& path) {
+    signal(SIGTERM, SIG_IGN);
+    signal(SIGINT, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
+    (void)setsid();
+    (void)chdir("/");
+    bool reported = false;
+    char buf[64 * 1024];
+    for (;;) {
+        const auto n = read(reader, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        if (logstamp::appendLog(path, {buf, static_cast<std::size_t>(n)})) {
+            reported = false;
+        } else if (!reported) {
+            std::fprintf(stderr, "nexus-server: could not append to service log %s\n", path.c_str());
+            reported = true;
+        }
+    }
+}
+
 bool finishGroup(pid_t pid, bool ordinaryExit, int& status) {
     const auto start = Clock::now();
     if (!ordinaryExit) {
@@ -362,6 +386,24 @@ int runServiceChild(int argc, char** argv) {
         if (!readDue(dir.value, name, previousPeriod, due)) { report(name, "read scheduled claim", errno); return 1; }
         if (previousPeriod == period && due > claim) return deferred;
     }
+    int stream[2];
+    if (pipe(stream) != 0) { report(name, "make service output pipe", errno); return 1; }
+    Fd reader(stream[0]), writer(stream[1]);
+    pid_t logger = fork();
+    if (logger < 0) { report(name, "fork service logger", errno); return 1; }
+    if (logger == 0) {
+        close(STDIN_FILENO);
+        close(STDOUT_FILENO);
+        lock.reset();
+        dir.reset();
+        input.reset();
+        log.reset();
+        writer.reset();
+        serviceLog(reader.value, argv[7]);
+        _exit(0);
+    }
+    reader.reset();
+    log.reset();
     int gate[2], execError[2];
     if (pipe(gate) != 0 || pipe(execError) != 0 || fcntl(execError[1], F_SETFD, FD_CLOEXEC) != 0) {
         report(name, "make service launch pipe", errno); return 1;
@@ -374,14 +416,16 @@ int runServiceChild(int argc, char** argv) {
         if (read(gate[0], &go, 1) != 1 || go != 'G') _exit(1);
         close(gate[0]);
         signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGPIPE, SIG_DFL);
-        if (dup2(log.value, STDOUT_FILENO) >= 0 && dup2(log.value, STDERR_FILENO) >= 0 &&
+        if (dup2(writer.value, STDOUT_FILENO) >= 0 && dup2(writer.value, STDERR_FILENO) >= 0 &&
                 dup2(input.value, STDIN_FILENO) >= 0) {
+            writer.reset();
             execve(command.c_str(), argv + 8, childEnv.data());
         }
         const int error = errno;
         (void)!write(execError[1], &error, sizeof error);
         _exit(127);
     }
+    writer.reset();
     close(gate[0]); close(execError[1]);
     // The child is blocked before exec. The guard alone sets its group: on Darwin two concurrent setpgid calls
     // can return EPERM even when both request this same group. A guard that dies closes the gate without a launch.
@@ -405,7 +449,10 @@ int runServiceChild(int argc, char** argv) {
     close(execError[0]);
     bool leaderDone = false;
     if (launched && write(STDIN_FILENO, "R", 1) == 1) {
-        while (!(leaderDone = childEnded(child)) && !ownerGone(50)) {}
+        while (!(leaderDone = childEnded(child)) && !ownerGone(50)) {
+            int loggerStatus = 0;
+            if (logger > 0 && reaped(logger, loggerStatus)) logger = -1;
+        }
     }
     if (!finishGroup(child, leaderDone, status)) {
         std::fprintf(stderr, "nexus-server: service %s: group %ld still present after shutdown. Keeping its lease marker\n",

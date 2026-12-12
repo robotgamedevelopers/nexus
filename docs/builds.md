@@ -976,3 +976,18 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 
 Exit statuses of `nexus-server supervise`: `0` stopped cleanly; `1` failed; `2` usage; `3` refused (no current build or
 untested); `4` lock busy; `78` halted after exhausting rollback and restart bounds.
+
+## Server and managed service logs
+
+Nexus rotates `server.log` and each managed service log at 16 MiB. It keeps one
+previous generation at the same path with a `.1` suffix. If the previous generation
+cannot be replaced, each writer warns once and keeps appending past the limit until
+rotation succeeds. Redirecting standard error to a terminal or another file leaves
+that destination under your control.
+
+A server started with a rotation-aware relay and the relay both check the active log
+before appending. A supervisor follows renames without rotating the file itself. A
+server that swaps in place inherits its original relay. If that relay predates rotation,
+rotation waits for a fresh server start. A service has its own logger, which drains
+stdout and stderr until the last writer closes them, even if a descendant has left the
+service process group and its guard has exited.
