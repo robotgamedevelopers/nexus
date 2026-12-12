@@ -22,10 +22,7 @@
 
 namespace nexus::store {
 
-namespace {
-
-Status os_error(const char* what, const std::string& path) {
-    int e = errno;
+Status posix_error(const char* what, const std::string& path, int e) {
     std::string msg = std::string(what) + " " + path + ": " + std::strerror(e);
     if (e == ENOENT) {
         return Status::not_found(msg);
@@ -34,10 +31,19 @@ Status os_error(const char* what, const std::string& path) {
         return Status::io_error(msg + " (free space on that disk, then restart the server)");
     }
     if (e == EACCES || e == EPERM || e == EROFS) {
-        return Status::io_error(msg + " (the user running nexus-server must be able to read there, and the server to "
-                              "write there too; `nexus-server store check` only reads)");
+        msg += " (the user running nexus-server must be able to read there, and the server to "
+               "write there too; `nexus-server store check` only reads)";
     }
-    return Status::io_error(msg + " (check the disk; the server reopens the store from what is durable when restarted)");
+    // Bad names, descriptors, arguments or permissions may be a regression in this build.
+    if (e == EROFS || e == EIO)
+        return Status::io_error(msg + " (check the disk; restart the server once it takes writes)");
+    return Status::failed(msg);
+}
+
+namespace {
+
+Status os_error(const char* what, const std::string& path) {
+    return posix_error(what, path, errno);
 }
 
 class Fd {

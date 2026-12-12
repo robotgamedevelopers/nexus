@@ -518,7 +518,7 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
     if (options.inherited_lock >= 0) {
         st = fs.adopt_lock(dir, options.inherited_lock, s->lock_);
         if (!st.is_ok()) {
-            return Status::failed("store " + dir + ": its lock was not taken back from the exec: " + st.message());
+            return st.failure_with("store " + dir + ": its lock was not taken back from the exec: " + st.message());
         }
     } else if (!options.test_unlocked) {
         st = fs.lock(dir, LockMode::Exclusive, s->lock_);
@@ -527,8 +527,7 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
                                 "itself): " + st.message());
         }
         if (!st.is_ok()) {
-            const auto failure = st.is_io_error() ? Status::io_error : Status::failed;
-            return failure("store " + dir + ": its lock cannot be taken: " + st.message());
+            return st.failure_with("store " + dir + ": its lock cannot be taken: " + st.message());
         }
     }
     Journal::Recovery rec;
@@ -548,9 +547,8 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
     // reading the older one again.
     if (s->legacy_read_) {
         if (!(st = s->journal_.compact(s->encode_snapshot())).is_ok()) {
-            return Status::io_error("store " + dir + ": its AI tabs were read as sessions, but writing them in the "
-                                  "sessions format failed (" + st.message() + "); the store is as it was, so run "
-                                  "nexus-server again once the disk takes writes");
+            return st.failure_with("store " + dir + ": its AI tabs were read as sessions, but writing them in the "
+                                   "sessions format failed (" + st.message() + ")");
         }
         s->legacy_.clear();
     }
@@ -801,12 +799,16 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
     return std::string();
 }
 
+Status Store::previous_failure() const {
+    const std::string detail = cause_.message().empty() ? std::string() : " (" + cause_.message() + ")";
+    return cause_.failure_with("store " + dir_ + ": an earlier write or sync failed" + detail +
+                               ", so what is on disk is unknown; restart the server to reopen the store from what is durable");
+}
+
 Status Store::commit(std::uint64_t session, std::span<const Change> changes, const std::string& client,
                      std::uint64_t num) {
-    if (failed_ || journal_.failed()) {
-        return Status::failed("store " + dir_ + ": an earlier write or sync failed" +
-                              (cause_.empty() ? std::string() : " (" + cause_ + ")") + ", so what is on disk is "
-                              "unknown; restart the server to reopen the store from what is durable");
+    if (failed() || journal_.failed()) {
+        return previous_failure();
     }
     if (changes.empty() && client.empty()) {
         return Status::refused("store " + dir_ + ": a step with no change and no client changes nothing");
@@ -828,8 +830,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
         s = journal_.sync();
     }
     if (!s.is_ok()) {
-        failed_ = true;
-        cause_ = s.message();
+        cause_ = s;
         return s;
     }
     apply(session, changes, client, num);
@@ -843,10 +844,8 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
 
 Status Store::flush() {
     batching_ = false;
-    if (failed_ || journal_.failed()) {
-        return Status::failed("store " + dir_ + ": an earlier write or sync failed" +
-                              (cause_.empty() ? std::string() : " (" + cause_ + ")") + ", so what is on disk is "
-                              "unknown; restart the server to reopen the store from what is durable");
+    if (failed() || journal_.failed()) {
+        return previous_failure();
     }
     // The directory still named (one fstat per batch), then SyncFile("log") once, for every record the batch appended (a
     // no-op when it appended none).
@@ -855,8 +854,7 @@ Status Store::flush() {
         s = journal_.sync();
     }
     if (!s.is_ok()) {
-        failed_ = true;
-        cause_ = s.message();
+        cause_ = s;
         return s;
     }
     // The batch is durable whatever compaction does: a failure here only stops later steps.
@@ -876,8 +874,7 @@ void Store::compact_if_due() {
         compact_at_ = journal_.log_bytes() + options_.compact_bytes;
         note_ = s.message();
     } else if (!s.is_ok()) {
-        failed_ = true;
-        cause_ = "compacting the log: " + s.message();
+        cause_ = s.failure_with("compacting the log: " + s.message());
     } else {
         compact_at_ = 0;
     }

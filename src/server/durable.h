@@ -26,6 +26,7 @@ public:
     bool open(store::Fs& fs, const std::string& dir, std::string* why, const store::StoreOptions& options = {});
     bool busy() const { return busy_; }
     bool openIoError() const { return openIoError_; }
+    bool writeIoError() const { return store_ && store_->io_error(); }
     // The descriptor the store's lock is held on (store::Store::lock_descriptor), for a swap's record: -1 when none.
     int lockDescriptor() const { return store_ ? store_->lock_descriptor() : -1; }
 

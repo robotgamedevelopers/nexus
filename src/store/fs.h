@@ -150,6 +150,8 @@ struct PosixOptions {
     bool test_no_gate = false;
 };
 std::unique_ptr<Fs> make_posix_fs(PosixOptions options = {});
+// Classify the captured errno independently of the syscall, including in deterministic tests.
+Status posix_error(const char* what, const std::string& path, int error);
 
 // The store lock's two checks of where a lock lives, for any directory locked with flock on its own descriptor (the
 // store's, and the builds directory's: server/builds.h). POSIX, beside PosixFs.

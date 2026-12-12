@@ -15,6 +15,7 @@
 #include "fixtures/main_store.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -283,6 +284,7 @@ void test_journal() {
             CHECK_OK(o.j->append(span_of(rec_text(2))));
             io.fail_sync_at(2);     // the batch's write, then its flush
             Status s = o.j->sync();
+            CHECK(s.is_io_error());
             CHECK(s.code() == Status::Code::Failed &&
                   s.message().find("injected I/O error on sync") != std::string::npos);
             CHECK(o.j->failed() && io.data("j/log").size() == durable_len);
@@ -315,6 +317,7 @@ void test_journal() {
             io.fail_sync_at(2);
             io.fail_next_truncate();
             Status s = o.j->sync();
+            CHECK(s.is_io_error());
             CHECK(s.code() == Status::Code::Failed &&
                   s.message().find("injected I/O error on sync") != std::string::npos &&
                   s.message().find("injected I/O error on truncate") != std::string::npos &&
@@ -764,6 +767,38 @@ std::string digest(const Store& s, const std::vector<std::string>& clients) {
 }
 
 void test_store() {
+    for (int e : {ENOSPC, EDQUOT, EIO, EROFS})
+        CHECK(posix_error("write", "store/log", e).is_io_error());
+    for (int e : {EEXIST, EISDIR, ENOTDIR, EINVAL, EBADF, EXDEV, ENOTEMPTY, EACCES, EPERM}) {
+        const Status failure = posix_error("write", "store/log", e);
+        CHECK(failure.code() == Status::Code::Failed && !failure.is_io_error());
+    }
+    CHECK(posix_error("stat", "store/log", ENOENT).code() == Status::Code::NotFound);
+
+    // A stopped store can reflect a bad record from this build or a genuine sync outage.
+    {
+        MemFs disk;
+        StoreOptions limited;
+        limited.test_max_payload = 1;
+        Opened o = open_store(disk, limited);
+        CHECK_OK(o.st);
+        CHECK(o.s->commit(1, made("ada")).code() == Status::Code::Refused);
+        CHECK(o.s->failed() && !o.s->io_error());
+        CHECK(!o.s->flush().is_io_error());
+    }
+    for (bool batch : {false, true}) {
+        MemFs disk;
+        Opened o = open_store(disk);
+        CHECK_OK(o.st);
+        if (batch) o.s->begin_batch();
+        disk.fail_sync_at(2);
+        Status commit = o.s->commit(1, made("ada"));
+        CHECK(batch ? commit.is_ok() : commit.is_io_error());
+        CHECK(o.s->flush().is_io_error());
+        CHECK(o.s->failed() && o.s->io_error());
+        CHECK(o.s->commit(1, made("ada")).is_io_error());
+    }
+
     // A sync failure while reopening an existing log must reach the server as an
     // I/O error. A reader holding the same lock has a separate start contract.
     {
@@ -891,6 +926,19 @@ void test_store() {
     Status later = f.s->commit(1, made("ada", send), "w1", 1);
     CHECK(later.code() == Status::Code::Failed && later.message().find("restart the server") != std::string::npos);
     CHECK(later.message().find("injected crash before sync") != std::string::npos);    // the cause, said again
+
+    // A failed snapshot flush stops later writes, even though this commit was durable.
+    {
+        MemFs disk;
+        StoreOptions compact;
+        compact.compact_bytes = 1;
+        Opened o = open_store(disk, compact);
+        CHECK_OK(o.st);
+        disk.fail_sync_at(5);  // log write and sync, snapshot create, append and sync
+        CHECK_OK(o.s->commit(1, made("ada")));
+        CHECK(o.s->failed() && o.s->io_error());
+        CHECK(o.s->flush().is_io_error());
+    }
 
     // a compaction that fails: the step it followed is durable (Ok), and every later step is refused naming what the
     // compaction hit, which no one was told of at the step
@@ -1217,6 +1265,18 @@ void test_migrate() {
                                          legacy_record("ada", {"three"}, {}, "", 0)});
     StoreOptions options;
     options.legacy_harness = "claude";
+    {
+        // A migrated snapshot too large for this build is a format refusal, not a disk outage.
+        StoreOptions limited = options;
+        limited.test_max_payload = 1;
+        const Status refusal = open_store(fs, limited).st;
+        CHECK(refusal.code() == Status::Code::Failed && !refusal.is_io_error());
+        CHECK(refusal.message().find("snapshot") != std::string::npos);
+        MemFs disk(fs);
+        disk.fail_sync_at(4);  // open sync, then snapshot create, append and sync
+        const Status outage = open_store(disk, options).st;
+        CHECK(outage.is_io_error() && outage.message().find("AI tabs") != std::string::npos);
+    }
     std::string after;
     {
         Opened o = open_store(fs, options);

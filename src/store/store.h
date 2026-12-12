@@ -268,7 +268,8 @@ public:
     // Every client whose name starts with `prefix`, and its counter, in name order (sync/ledger.h keeps an AI's
     // declarations and presence as such names).
     std::vector<std::pair<std::string, std::uint64_t>> applied_from(const std::string& prefix) const;
-    bool failed() const { return failed_; }
+    bool failed() const { return !cause_.is_ok(); }
+    bool io_error() const { return cause_.is_io_error(); }
     // What the store has to say that is no failure: a compaction refused (its snapshot past what its format holds), so
     // the log is kept and grows. Taken once; empty when there is nothing new.
     std::string take_note() { return std::exchange(note_, std::string()); }
@@ -285,21 +286,17 @@ private:
     std::uint64_t legacy_session(const std::string& tab, bool make);
     Bytes encode_snapshot() const;
     void compact_if_due();
+    Status previous_failure() const;
 
     std::string dir_;
     StoreOptions options_;
     std::unique_ptr<FileLock> lock_;    // before journal_, so released after the journal's log is closed
     // Ok while the held directory has a name (FileLock::alive); once it has none the store has failed.
     Status held_alive() {
-        Status s = lock_ ? lock_->alive() : Status::ok();
-        if (!s.is_ok()) {
-            failed_ = true;
-        }
-        return s;
+        return lock_ ? lock_->alive() : Status::ok();
     }
     Journal journal_;
-    bool failed_ = false;
-    std::string cause_;     // what failed first: said with every later refusal, as a compaction's failure is said nowhere else
+    Status cause_;  // Keep the first failure, including a compaction error after an acknowledged write.
     std::uint64_t compact_at_ = 0;  // after a compaction refused: the log's size at which the next is tried
     std::string note_;      // a compaction refused, not yet said (take_note)
     bool batching_ = false;
