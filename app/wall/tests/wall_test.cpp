@@ -463,6 +463,27 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         RefusalStatus bad_pg = wire_push_guard(pg_dir, env2, rds2, notice, true);
         CHECK(!bad_pg.ok && bad_pg.code == "push_guard_tamper");
         ::chmod(pg_dir.c_str(), 0700);
+        // Trailing-slash and trailing-dot symlink bypasses MUST be refused.
+        const std::string pg_sym = base + "/push_guard_sym";
+        CHECK(::symlink(pg_dir.c_str(), pg_sym.c_str()) == 0);
+        for (const std::string& p : {pg_sym, pg_sym + "/", pg_sym + "/."}) {
+            std::vector<std::string> env_s;
+            std::vector<std::string> rds_s;
+            RefusalStatus sym_pg = wire_push_guard(p, env_s, rds_s, notice, true);
+            CHECK(!sym_pg.ok && sym_pg.code == "push_guard_invalid");
+        }
+        // Real dir with trailing slash still succeeds.
+        {
+            std::vector<std::string> env_ok;
+            std::vector<std::string> rds_ok;
+            RefusalStatus slash_pg = wire_push_guard(pg_dir + "/", env_ok, rds_ok, notice, true);
+            CHECK(slash_pg.ok);
+        }
+        const std::string standin_sym = base + "/standin_sym";
+        CHECK(::symlink((base + "/p_standins").c_str(), standin_sym.c_str()) == 0);
+        CHECK(!write_ssh_stand_ins(standin_sym + "/").ok);
+        ::unlink(standin_sym.c_str());
+        ::unlink(pg_sym.c_str());
 #endif
     }
 

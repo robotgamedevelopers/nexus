@@ -132,8 +132,27 @@ int open_beneath(int root_fd, const std::string& rel, const std::vector<std::str
     return walk_open_beneath(root_fd, parts, flags, mode);
 }
 
+inline std::string strip_trailing_dir_slashes(std::string_view p) {
+    while (p.size() > 1) {
+        if (p.back() == '/') {
+            p.remove_suffix(1);
+        } else if (p.size() >= 2 && p.substr(p.size() - 2) == "/.") {
+            p.remove_suffix(2);
+            if (p.empty()) return "/";
+        } else {
+            break;
+        }
+    }
+    return std::string(p);
+}
+
 int open_root(const std::string& root) {
-    return ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const std::string clean = strip_trailing_dir_slashes(root);
+    if (clean.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return ::open(clean.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
 #else  // _WIN32

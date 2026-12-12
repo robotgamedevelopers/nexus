@@ -842,7 +842,16 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
     static constexpr std::size_t kMaxTranscriptScan = 32768;
     std::string raw;
 #if !defined(_WIN32)
-    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    std::string_view bv(brain_dir);
+    while (bv.size() > 1) {
+        if (bv.back() == '/') bv.remove_suffix(1);
+        else if (bv.size() >= 2 && bv.substr(bv.size() - 2) == "/.") {
+            bv.remove_suffix(2);
+            if (bv.empty()) bv = "/";
+        } else break;
+    }
+    const std::string clean_brain(bv);
+    int fd = ::open(clean_brain.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (fd < 0) return std::nullopt;
     const auto check_dir = [](int dfd) -> bool {
         struct stat st{};

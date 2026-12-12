@@ -38,6 +38,20 @@ std::string parent_dir(const std::string& path) {
 }
 
 #if !defined(_WIN32)
+inline std::string strip_trailing_dir_slashes(std::string_view p) {
+    while (p.size() > 1) {
+        if (p.back() == '/') {
+            p.remove_suffix(1);
+        } else if (p.size() >= 2 && p.substr(p.size() - 2) == "/.") {
+            p.remove_suffix(2);
+            if (p.empty()) return "/";
+        } else {
+            break;
+        }
+    }
+    return std::string(p);
+}
+
 int sync_fd(int fd) {
 #if defined(__APPLE__)
     if (::fcntl(fd, F_FULLFSYNC) == 0) return 0;
@@ -121,11 +135,12 @@ Status ensure_private_dir(const std::string& path) {
     }
     return Status::success();
 #else
+    const std::string norm = strip_trailing_dir_slashes(path);
     // Create missing parent directories safely without rejecting system ancestors like /tmp or /var -> /private/var.
     std::string cur;
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        cur.push_back(path[i]);
-        if (path[i] == '/' || i + 1 == path.size()) {
+    for (std::size_t i = 0; i < norm.size(); ++i) {
+        cur.push_back(norm[i]);
+        if (norm[i] == '/' || i + 1 == norm.size()) {
             if (cur == "/") continue;
             struct stat st{};
             if (::stat(cur.c_str(), &st) == 0) {
@@ -143,17 +158,32 @@ Status ensure_private_dir(const std::string& path) {
         }
     }
     struct stat final_st{};
-    if (::lstat(path.c_str(), &final_st) != 0 || S_ISLNK(final_st.st_mode) || !S_ISDIR(final_st.st_mode)) {
+    if (::lstat(norm.c_str(), &final_st) != 0 || S_ISLNK(final_st.st_mode) || !S_ISDIR(final_st.st_mode)) {
         return Status::fail(ErrorCode::io_error, "refusing symlink or non-directory vault path: " + path, {}, {}, {},
                             "replace symlink with a private 0700 directory", errno);
     }
+    const int dfd = ::open(norm.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) {
+        return Status::fail(ErrorCode::io_error, "refusing symlink or non-directory vault path: " + path, {}, {}, {},
+                            "replace symlink with a private 0700 directory", errno);
+    }
+    if (::fstat(dfd, &final_st) != 0 || !S_ISDIR(final_st.st_mode)) {
+        const int e = errno;
+        ::close(dfd);
+        return Status::fail(ErrorCode::io_error, "refusing non-directory vault path: " + path, {}, {}, {},
+                            "replace path with a private 0700 directory", e);
+    }
     if (final_st.st_uid != ::geteuid()) {
+        ::close(dfd);
         return Status::fail(ErrorCode::io_error, "vault directory is owned by another user: " + path);
     }
-    if ((final_st.st_mode & 0077) != 0 && ::chmod(path.c_str(), 0700) != 0) {
+    if ((final_st.st_mode & 0077) != 0 && ::fchmod(dfd, 0700) != 0) {
+        const int e = errno;
+        ::close(dfd);
         return Status::fail(ErrorCode::io_error, "chmod 0700 failed for " + path, {}, {}, {},
-                            "restrict directory permissions to 0700", errno);
+                            "restrict directory permissions to 0700", e);
     }
+    ::close(dfd);
     return Status::success();
 #endif
 }
