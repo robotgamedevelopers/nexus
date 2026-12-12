@@ -373,6 +373,13 @@ bool mlkem768_decaps(const std::uint8_t* dk, std::size_t dk_len,
     const std::uint8_t* ek = dk + 1152;
     const std::uint8_t* h_ek = dk + 1152 + kMlKem768EkBytes;
     const std::uint8_t* z = dk + 1152 + kMlKem768EkBytes + 32;
+    // FIPS 203 section 7.3 decapsulation input check: the dk's stored H(ek) must be the hash of its embedded ek. A dk
+    // that fails it is corrupt (or spliced from two keys), and decapsulating with it re-encrypts under the wrong key.
+    const auto h_check = sha3_256(ek, kMlKem768EkBytes);
+    if (!ct_equal(h_check.data(), h_ek, 32)) {
+        ss_out.clear();
+        return false;
+    }
 
     PolyVec s_hat{};
     for (int i = 0; i < kK; ++i) byte_decode(dk + i * 384, 12, s_hat[i]);

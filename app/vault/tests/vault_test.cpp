@@ -186,6 +186,22 @@ void test_crypto_kats() {
         CHECK(!crypto::ct_equal(ss1.data(), ss_bad1.data(), 32));
         CHECK(crypto::ct_equal(ss_bad1.data(), ss_bad2.data(), 32));
 
+        // FIPS 203 7.3 decapsulation key check: a dk whose stored H(ek) does not hash its embedded ek is refused
+        // (OpenSSL 3.5 refuses to import such a dk); the good dk still decapsulates.
+        {
+            std::vector<std::uint8_t> ct_ok;
+            SecretBytes ss_e, ss_d;
+            CHECK(crypto::mlkem768_encaps(ek.data(), ek.size(), ct_ok, ss_e));
+            std::vector<std::uint8_t> dk_bad(dk.data(), dk.data() + dk.size());
+            dk_bad[1152 + crypto::kMlKem768EkBytes] ^= 0x01;  // corrupt the stored H(ek)
+            CHECK(!crypto::mlkem768_decaps(dk_bad.data(), dk_bad.size(), ct_ok.data(), ct_ok.size(), ss_d));
+            std::vector<std::uint8_t> dk_splice(dk.data(), dk.data() + dk.size());
+            dk_splice[1152 + 7] ^= 0x01;  // change the embedded ek, keep the old H(ek)
+            CHECK(!crypto::mlkem768_decaps(dk_splice.data(), dk_splice.size(), ct_ok.data(), ct_ok.size(), ss_d));
+            CHECK(crypto::mlkem768_decaps(dk.data(), dk.size(), ct_ok.data(), ct_ok.size(), ss_d));
+            CHECK(ss_d.size() == 32 && crypto::ct_equal(ss_e.data(), ss_d.data(), 32));
+        }
+
         // Invalid encapsulation key with coefficient >= q = 3329 MUST be rejected
         std::vector<std::uint8_t> bad_ek = ek;
         bad_ek[0] = 0xFF;
