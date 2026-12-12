@@ -81,8 +81,10 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   other command: a server command reaches only a server whose key is not behind the gate.
 
 Until the server has sent a tab, the window shows a short connection status. A failure names the step that failed.
-Only a key exchange failure shows “Post-quantum key exchange failed.” A timeout or disconnect has its own message.
-The command, host and raw error output stay out of the caption. Version mismatches still get an update card.
+Only a key exchange failure shows “The key exchange failed.” A timeout or disconnect has its own message.
+A key exchange error alone cannot tell us whether the server supports the offered algorithm. The diagnostic log
+records the local failure description, command status and handshake error number when available. Neither the
+caption nor that log entry includes the command, host or raw error output. Version mismatches still get an update card.
 
 ## On a device
 

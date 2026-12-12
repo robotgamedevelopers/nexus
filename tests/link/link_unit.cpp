@@ -306,6 +306,14 @@ void mobile_bootstrap_reports_the_step() {
     CHECK(failure(r) == "The server did not start.");
     r.failureLine = "The server handshake failed.";
     CHECK(failure(r) == r.failureLine);
+    r.failureCode = -42;
+    r.err = "private command " + std::string(kKey);
+    r.out = "NEXUS CONNECT 123 " + std::string(kKey) + "X";
+    CHECK(bootstrapDiagnostic(r) ==
+          "bootstrap exited with status 255: The server handshake failed. (handshake error -42)");
+    r.failureLine.clear();
+    r.failureCode.reset();
+    CHECK(bootstrapDiagnostic(r) == "bootstrap exited with status 255: invalid CONNECT line");
     CHECK(failure(result(End::Exited, 127, "", noise)) == "The server command was not found.");
     CHECK(failure(result(End::TimedOut, 0, "", noise)) == "The server took too long to answer.");
     CHECK(failure(result(End::Exited, 0, "NEXUS CONNECT 123 " + std::string(kKey) + "X", noise)) ==

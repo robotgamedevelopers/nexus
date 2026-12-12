@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 
@@ -231,6 +232,15 @@ bool sshHostUsable(std::string_view host, std::string* why) {
     return true;
 }
 
+std::string bootstrapDiagnostic(const CommandResult& r) {
+    // Only local captions and numeric status. Even stderr may quote a command, address or key.
+    std::string text = "bootstrap " + ended(r);
+    if (!r.failureLine.empty()) text += ": " + r.failureLine;
+    else text += r.out.find("NEXUS CONNECT") == std::string::npos ? ": no CONNECT line" : ": invalid CONNECT line";
+    if (r.failureCode) text += " (handshake error " + std::to_string(*r.failureCode) + ")";
+    return text;
+}
+
 bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why, bool brief) {
     if (!b.local && !sshHostUsable(b.host, why)) {
         if (brief) *why = "Check the server address.";
@@ -254,6 +264,7 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
     // The desktop diagnostic includes the command, host and last output line. A phone needs the
     // failing step instead. Only the protocol's update instruction passes through unchanged.
     if (brief && sync::refusalIn(err).empty()) {
+        std::fprintf(stderr, "nexus: %s\n", bootstrapDiagnostic(r).c_str());
         if (!r.failureLine.empty()) *why = r.failureLine;
         else if (r.end == CommandResult::End::TimedOut) *why = "The server took too long to answer.";
         else if (malformed) *why = "The server sent an invalid reply.";

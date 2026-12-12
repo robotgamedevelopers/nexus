@@ -283,7 +283,9 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     if (!offerMethods(session, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
     if (libssh2_session_handshake(session, fd) != 0) {
         const int code = libssh2_session_last_errno(session);
-        return finish(failed(255, handshakeFailure(where, code, sshError(session)), handshakeLine(code)));
+        auto failure = failed(255, handshakeFailure(where, code, sshError(session)), handshakeLine(code));
+        failure.failureCode = code;
+        return finish(std::move(failure));
     }
 
     // The host key, trusted on first use.
@@ -384,7 +386,7 @@ const char kInAppSshHostKeys[] =
     "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256";
 
 const char* handshakeLine(int code) {
-    if (code == LIBSSH2_ERROR_KEX_FAILURE) return "Post-quantum key exchange failed.";
+    if (code == LIBSSH2_ERROR_KEX_FAILURE) return "The key exchange failed.";
     if (code == LIBSSH2_ERROR_TIMEOUT) return "The server took too long to answer.";
     if (code == LIBSSH2_ERROR_SOCKET_DISCONNECT) return "The server closed the connection.";
     return "The server handshake failed.";
@@ -392,8 +394,7 @@ const char* handshakeLine(int code) {
 
 std::string handshakeFailure(const std::string& where, int code, const std::string& message) {
     if (code == LIBSSH2_ERROR_KEX_FAILURE)
-        return "ssh to " + where + ": the handshake failed: the server does not allow " + kInAppSshKex +
-            " (OpenSSH 9.9 or later does)";
+        return "ssh to " + where + ": the handshake failed: key exchange failed (offered " + kInAppSshKex + ")";
     return "ssh to " + where + ": the handshake failed: " + message;
 }
 
