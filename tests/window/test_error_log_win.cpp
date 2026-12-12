@@ -4,6 +4,7 @@
 
 // platform.h first: it reaches Prax's pr/surface.h, whose members named near and far windows.h defines away.
 #include "platform.h"
+#include "client_log_cases.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -74,6 +75,7 @@ int main() {
     const std::string after = readWhileHeld(path, opened);
     CHECK(opened && after.find("after the refusal\r\n") != std::string::npos);
 
+    CHECK(clientLogCases(path));
     if (failures == 0) std::printf("error_log_win: all passed\n");
     return failures == 0 ? 0 : 1;
 }

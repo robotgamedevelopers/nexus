@@ -269,18 +269,29 @@ std::string startErrorLog(const std::string& home) {
     }
 
     const std::string path = home + "/nexus.log";
+    if (!appendStderrTo(path)) return {};
+    std::clearerr(stderr);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    return path;
+}
+
+bool inheritedClientLog(const std::string& path) {
+    struct stat current{}, log{};
+    return fstat(STDERR_FILENO, &current) == 0 && S_ISREG(current.st_mode) && lstat(path.c_str(), &log) == 0 &&
+           current.st_dev == log.st_dev && current.st_ino == log.st_ino;
+}
+
+bool appendStderrTo(const std::string& path) {
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
     if (fd < 0 || dup2(fd, STDERR_FILENO) < 0) {
         const int error = errno;
         if (fd >= 0) close(fd);
         syslog(LOG_ERR, "nexus: cannot append to the client log (%s). Check ~/.nexus/client/nexus.log and its permissions.",
                std::strerror(error));
-        return {};
+        return false;
     }
     if (fd != STDERR_FILENO) close(fd);
-    std::clearerr(stderr);
-    std::setvbuf(stderr, nullptr, _IONBF, 0);
-    return path;
+    return true;
 }
 
 void showLaunchError(const std::string&) {}

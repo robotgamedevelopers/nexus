@@ -95,6 +95,7 @@ std::string startErrorLog(const std::string& home) {
     if (!appendStderrTo(path)) {
         return {};
     }
+    setvbuf(stderr, nullptr, _IONBF, 0);
     gErrorLog = path;
     return gErrorLog;
 }
@@ -112,15 +113,12 @@ bool appendStderrTo(const std::string& path) {
         CloseHandle(log);
         return false;
     }
-    // A GUI program's stderr has no descriptor: give the stream one (NUL), then point that descriptor at the log.
+    // Only a GUI launch needs the placeholder. During rotation keep the stream open for other writers.
     FILE* file = nullptr;
-    const bool ok = _wfreopen_s(&file, L"NUL", L"w", stderr) == 0 && file != nullptr && _dup2(fd, _fileno(stderr)) == 0;
+    const bool ready = _fileno(stderr) >= 0 || (_wfreopen_s(&file, L"NUL", L"w", stderr) == 0 && file != nullptr);
+    const bool ok = ready && _dup2(fd, _fileno(stderr)) == 0;
     _close(fd);
-    if (!ok) {
-        return false;
-    }
-    setvbuf(stderr, nullptr, _IONBF, 0);
-    return true;
+    return ok;
 }
 
 void showLaunchError(const std::string& text) {
