@@ -1331,6 +1331,9 @@ void FrameHost::setAccount(sync::SessionId session, const std::string& target, c
     action.account = previous;
     action.text = target;
     const auto number = link->send(std::move(action));
+    // A new switch in this tab supersedes the previous pick, including direct card and picker switches.
+    // startSessionLogin installs its own watch after setAccount returns.
+    if (pickedLogin_ && pickedLogin_->session == session) pickedLogin_.reset();
     // A named account shows as the session's from this press (accountCaption, the /account card's mark); a relative
     // command ("+next") or the automatic mode names none ahead of the server.
     const bool named = !target.empty() && target.front() != '+' && target != sync::kAutoAccountTarget;

@@ -1592,6 +1592,38 @@ void stopEmptiesTheQueuedBubblesAtOnce() {
     CHECK(s.played.empty());
 }
 
+// GuardSpec in WindowLogin.tla. Drop !accountSelections_.contains(id) in settleLogin and the
+// enrollment of b sends a second switch before the direct switch to c is answered.
+void directSwitchDuringLogin() {
+    Window w("chat");
+    const auto publish = [&](bool needs, bool offered, std::uint64_t next) {
+        auto chat = std::make_shared<sync::SessionView>();
+        chat->id = 37;
+        chat->info = {"chat", "claude", "a", "", ""};
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({chat});
+        w.link.state.sessions.setAIs({{"chat", {{"a", "", false}, {"b", "", needs}, {"c", "", false}}}});
+        if (offered)
+            w.link.state.sessions.setOffers({sync::SignInOffer{.id = 1, .account = "b", .provider = "claude",
+                                                                .opener = w.host.signIn.opener.token()}});
+        w.link.state.sessions.setNextAction(next);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    publish(true, false, 1);
+    w.view.selectAccount("b");
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    const auto next = w.link.sent.size() + 1;
+    publish(true, true, next);
+    w.view.accountAction("select:c");
+    CHECK(w.link.sent.size() == next && w.link.sent.back().kind == sync::ActionKind::SetAccount &&
+          w.link.sent.back().text == "c" && w.link.sent.back().account.empty());
+    CHECK(w.host.loginTrace(37).account == "b" && w.host.loginTrace(37).selection == next);
+    publish(false, false, next);
+    CHECK(w.host.loginTrace(37).account.empty() && w.host.loginTrace(37).selection == next);
+    CHECK(w.link.sent.size() == next);
+}
+
 // The account caption follows the press, not the server (Glenn, 2026-12-02: every visual change driven by input happens
 // on the input event): a switch, by the account menu or by /account <account>, shows the new account at once, in the
 // caption and as the /account card's current row; the server's refusal puts the old one back the moment it answers, and
@@ -1629,6 +1661,20 @@ void accountSwitchShowsOnThePress() {
     CHECK(w.view.accountCaption() == "Account · Second");
     publish("second");                                          // applied: it stays
     CHECK(w.view.accountCaption() == "Account · Second" && currentRow() == "second");
+    // Both direct selection paths supersede the old watch before the next server snapshot.
+    CHECK(w.host.loginTrace(41).picked == "second");
+    w.view.accountAction("select:first");
+    CHECK(w.host.loginTrace(41).picked.empty() && w.link.sent.back().text == "first");
+    publish("first");
+    w.view.selectAccount("second");
+    publish("second");
+    CHECK(w.host.loginTrace(41).picked == "second");
+    w.view.windowApp.centeredAccounts = false;
+    w.view.windowApp.signInOnSelect = false;
+    w.view.pickerCommand("open");
+    w.view.chooseAccount("first");
+    CHECK(w.host.loginTrace(41).picked.empty() && w.link.sent.back().text == "first");
+    publish("second");    // refused
     // A relative command names no account ahead of the server: the caption keeps the server's until it answers.
     w.view.accountCommand("next");
     CHECK(w.view.accountCaption() == "Account · Second");
@@ -1793,6 +1839,7 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
 
 int main() {
     signInSentencesAreThePolicys();
+    directSwitchDuringLogin();
     accountSwitchShowsOnThePress();
     modelShowsOnThePress();
     signInShowsOnThePress();

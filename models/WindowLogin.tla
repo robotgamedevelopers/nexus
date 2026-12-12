@@ -64,6 +64,8 @@
 (*                account menu and card hidden; SelectionSettles must fail *)
 (*   "double"     an old login kept across a new switch, then settled      *)
 (*                during it; OneSwitchInFlight must fail                  *)
+(*   "unguarded"  only drop the settle guard in GuardSpec. A direct card  *)
+(*                switch already overlaps the old sign-in there.          *)
 (*   "blind"      a menu pick that does not check the account is signed    *)
 (*                in; SwitchOnTruth must fail                              *)
 (*   "keep"       a lost link that keeps the pending sign-in;              *)
@@ -138,7 +140,7 @@ Settle ==
     ELSE LET x == login.x IN
          IF ~need'[x] THEN
              /\ login' = NoLogin /\ claim' = Claims1 /\ UNCHANGED owned
-             /\ IF login.from = acct' /\ x # acct' /\ (Sel1 = 0 \/ Fault = "double") /\ sent < MaxAct
+             /\ IF login.from = acct' /\ x # acct' /\ (Sel1 = 0 \/ Fault \in {"double", "unguarded"}) /\ sent < MaxAct
                 THEN /\ sent' = sent + 1 /\ sel' = sent + 1
                      /\ out' = [k |-> "set", x |-> x, prev |-> acct', f |-> 0, n |-> sent + 1]
                 ELSE /\ sel' = Sel1 /\ out' = NoOut /\ UNCHANGED sent
@@ -289,7 +291,26 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* What TLC tells states apart by: every variable but op, the step's name for the trace, which no property reads.
+\* A three-account race outside the two-account walk. A direct "select:" on the card calls setAccount
+\* without a previous-account condition and without startSessionLogin's replacement of the pending login.
+\* Stop as soon as b signs in, before the server applies the switch to c. Only the settle guard keeps
+\* b from sending a second switch. See directSwitchDuringLogin in tests/window/test_frame_host.cpp.
+Direct(x) ==
+    /\ link = "up" /\ sel = 0 /\ x # acct /\ ~need[x]
+    /\ Send("set", x, "", 0) /\ sel' = sent + 1 /\ picked' = "" /\ op' = "direct"
+    /\ UNCHANGED <<server, applied, link, login, claim, owned>>
+
+GuardInit == Init /\ acct = "a" /\ need = [x \in Accts |-> x = "b"]
+GuardNext ==
+    \/ op = "init" /\ Start("b", TRUE)
+    \/ op = "select" /\ Apply
+    \/ op = "apply" /\ Direct("c")
+    \/ op = "direct" /\ SignedIn("b")
+    \/ op = "signedin" /\ UNCHANGED vars
+GuardSpec == GuardInit /\ [][GuardNext]_vars
+GuardSettled == op = "signedin" => login = NoLogin /\ sel = 2 /\ sent = 2 /\ out = NoOut
+
+\* What TLC tells states apart by: every variable but op, the step's name. GuardSpec needs op and does not use View.
 View == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, picked, out>>
 
 ----------------------------------------------------------------------------
