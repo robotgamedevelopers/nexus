@@ -7145,11 +7145,63 @@ struct Builder {
     }
 
     // `composing`: an input method was composing in the prompt before this round's events (read in build).
+    // The five keys missing from the software keyboard. No second queue or command parser: send and force
+    // join the captured chords, clear runs Command-Delete, and stop drops local work and calls /stop immediately.
+    enum class PromptTap { None, Send, Force, Newline, Clear, Stop };
+
+    PromptTap promptKeys(PrLayoutNode footer, bool composing) {
+        if (!view.touchScreen || view.device.hardwareKeyboard || (view.idiom != "phone" && view.idiom != "pad"))
+            return PromptTap::None;
+        const auto& tab = model.tab(model.active());
+        const auto& words = look.words;
+        const bool inactive = promptInactive();
+        const auto row = prKitBox(kit, footer, {.key = prHashString(sv("prompt-keys"), tab.id)},
+            {.direction = PrKitDirection_Row, .align = PrKitAlign_Center,
+             .place = {.width = prKitPercent(look.prompt.width), .flex = PrKitFlex_Fixed}});
+        view.promptKeys = row;
+        PromptTap tapped = PromptTap::None;
+        auto key = [&](PromptTap tap, const std::string& text) {
+            const bool disabled = inactive || (composing && tap != PromptTap::Stop);
+            const auto button = prKitButton(kit, row, {.key = prHashString(sv("prompt-key"), uint64_t(tap)),
+                .text = sv(text), .disabled = disabled},
+                {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+            prKitPlace(kit, button, {.height = prKitPx(kMinRowHeight), .flex = PrKitFlex_Fill});
+            if (!disabled && prUiClicked(ui, button, 0)) tapped = tap;
+        };
+        key(PromptTap::Send, words.touch_send);
+        key(PromptTap::Force, words.touch_force);
+        key(PromptTap::Newline, words.touch_newline);
+        key(PromptTap::Clear, words.touch_clear);
+        key(PromptTap::Stop, words.touch_stop);
+        if (tapped == PromptTap::Clear || tapped == PromptTap::Stop) {
+            shortcut({.command = WindowCommand::ClearComposer});
+            if (tapped == PromptTap::Stop) shortcut({.command = WindowCommand::Stop});
+        }
+        if (tapped == PromptTap::Newline && view.prompt && view.prompted == tab.id) {
+            view.promptDismissed = false;
+            if (!promptRoom(view, ui)) {
+                promptCut(view, 1, 0, false);
+                return tapped;
+            }
+            // Edit the displayed selection, so an annotated quote is treated as the same unit as on Shift-Enter.
+            const auto at = prUiTextEditSelection(ui, view.prompt);
+            const auto& before = promptShownOf(view, tab.draft);
+            const auto from = std::min<std::size_t>(std::min(at.anchor, at.caret), before.text.size());
+            std::string text = before.text;
+            text.replace(from, std::max(at.anchor, at.caret) - from, "\n");
+            auto change = editPrompt(tab.draft, before, text, from + 1);
+            model.set_draft(model.active(), std::move(change.draft));
+            view.promptShownCaret = uint32_t(promptShownOf(view, tab.draft).toShown(change.caret));
+        }
+        return tapped;
+    }
+
     void prompt(PrLayoutNode footer, bool composing) {
         const auto active = model.active();
         // The prompt's rounded box, holding the plus and the text area: the kit has no rounded text area and no slot
         // for an icon inside one (frameless). Enter sends and Command-Enter queues, captured on the box, so the area
         // never sees them; every other Enter (Shift-Enter among them) goes to the area, which breaks the line (pr/ui.h).
+        const auto tap = promptKeys(footer, composing);
         attachmentStrip(footer, model.tab(active).id);
         // The prompt's dictation says only what went wrong (a refused microphone, a recognizer that stopped), above it.
         if (view.voice && view.voice->trouble && !view.phoneMenu && view.windowApp.surface.voiceMic) {
@@ -7172,8 +7224,8 @@ struct Builder {
         // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
         // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
         bool send = !inactive && uiKey(box, view.windowApp.surface.keys.submit);
-        bool queue = !inactive && uiKey(box, view.windowApp.surface.keys.queue);
-        const bool forceSend = !inactive && uiKey(box, view.windowApp.surface.keys.force_send);
+        bool queue = !inactive && (uiKey(box, view.windowApp.surface.keys.queue) || tap == PromptTap::Send);
+        const bool forceSend = !inactive && (uiKey(box, view.windowApp.surface.keys.force_send) || tap == PromptTap::Force);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!inactive && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
@@ -8177,6 +8229,7 @@ struct Builder {
         // Alt and Prax's terminal claims every Alt chord for its shell (terminal.cpp claimKeys), which keeps Alt as
         // Meta for every other key. Inside the overlay nexus takes its keys (AGENTS.md).
         asking = view.secrets ? view.secrets->showing() : nullptr;
+        view.promptKeys = kPrLayoutNodeNone;
         updateApplication();
         // The clear_session modal's yes (answerModal): /clear, as typed, on the tab it was asked on while it is in front.
         if (const auto asked = std::exchange(view.clearAsked, std::nullopt);
