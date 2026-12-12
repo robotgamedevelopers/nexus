@@ -163,12 +163,13 @@ public:
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
-private:
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
         std::string& out_json,
         bool& handled);
+
+private:
 
     EngineConfig cfg_;
     bool open_ = false;
