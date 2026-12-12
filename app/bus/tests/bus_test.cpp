@@ -457,6 +457,40 @@ void test_board_cas_and_concurrency() {
     check(bus.board("emma", true).find("[taken by ") != std::string::npos, "taken note visible in board all");
 }
 
+// board all is bounded: at most kBoardAllShown notes, open or taken, then how many more (Glenn, 2026-12-12: no cap
+// on open notes per author, so the answer must not grow without one).
+void test_board_all_capped() {
+    std::printf("-- board_all_capped\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "add emma, rowan");
+    std::string first, last;
+    for (int i = 1; i <= 260; ++i) {
+        const BoardPostReceipt rc = bus.board_post(BoardPostRequest{"emma", {}, "cap note " + std::to_string(i), {}});
+        if (i == 1) first = rc.id;
+        if (i == 260) last = rc.id;
+    }
+    check(bus.board_take("rowan", last).status.ok, "take the newest");
+    check(kBoardAllShown == 200, "board all shows 200");
+    const std::string all = bus.board("rowan", true);
+    std::size_t lines = 0;
+    for (char c : all) lines += c == '\n';
+    check(all.find("cap note 260") != std::string::npos && all.find("[taken by rowan") != std::string::npos,
+          "board all shows the newest, taken");
+    check(all.find("cap note 61") != std::string::npos,
+          "board all reaches the 200th newest");
+    check(all.find("cap note 60") == std::string::npos && all.find(first + "\t") == std::string::npos,
+          "board all stops at 200");
+    check(all.find("60 more notes not shown; board all lists 200") != std::string::npos, "board all counts the rest");
+    check(lines < 220, "board all stays bounded");
+    check(bus.board("rowan", false).find("239 more open notes not shown") != std::string::npos,
+          "the plain board still shows 20 open");
+}
+
 // No cap on open board notes per author: one AI's 51st and 200th notes post (Glenn, 2026-12-12, "There should be no
 // limit to board size"). Pending wakes keep kMaxOpenWakesPerAuthor.
 void test_board_no_cap_per_author() {
@@ -970,6 +1004,7 @@ int main() {
     test_scheduled_and_repeating();
     test_board_cas_and_concurrency();
     test_board_no_cap_per_author();
+    test_board_all_capped();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();

@@ -443,13 +443,14 @@ std::vector<BoardNote> list_visible_board_notes(const BusState& state, std::stri
 std::string format_board_text(const BusState& state, std::string_view ai_name, bool include_taken) {
     const std::string low = ascii_lower(ai_name);
     std::vector<const BoardNote*> shared, for_you, priv, posted_other;
-    std::size_t total_open = 0;
+    std::size_t total_open = 0, total_seen = 0;
 
     for (auto it = state.board.rbegin(); it != state.board.rend(); ++it) {
         const BoardNote& n = *it;
         if (!board_can_see(n, ai_name)) continue;
         if (!n.taken_by.empty() && !include_taken) continue;
         if (n.taken_by.empty()) ++total_open;
+        ++total_seen;
         if (n.to_ai.empty()) shared.push_back(&n);
         else if (ascii_lower(n.to_ai) == low && ascii_lower(n.author_ai) == low) priv.push_back(&n);
         else if (ascii_lower(n.to_ai) == low) for_you.push_back(&n);
@@ -462,7 +463,7 @@ std::string format_board_text(const BusState& state, std::string_view ai_name, b
         if (vec.empty()) return;
         std::string sec;
         for (const auto* n : vec) {
-            if (!include_taken && shown >= kBoardShown) break;
+            if (shown >= (include_taken ? kBoardAllShown : kBoardShown)) break;
             sec += "\n  " + n->id + "\t" + utc_time(n->posted_at_ms) + "\t" + n->author_ai;
             if (!n->to_ai.empty()) sec += " -> " + n->to_ai;
             if (!n->taken_by.empty()) sec += "\t[taken by " + n->taken_by + " at " + utc_time(n->taken_at_ms) + "]";
@@ -483,6 +484,10 @@ std::string format_board_text(const BusState& state, std::string_view ai_name, b
     if (out.empty()) return "Board is empty.";
     if (!include_taken && total_open > shown) {
         out += "\n(" + std::to_string(total_open - shown) + " more open notes not shown)";
+    }
+    if (include_taken && total_seen > shown) {
+        out += "\n(" + std::to_string(total_seen - shown) + " more notes not shown; board all lists " +
+               std::to_string(kBoardAllShown) + ", board read <id> reads any note by its id)";
     }
     return out;
 }
