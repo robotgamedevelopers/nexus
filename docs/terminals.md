@@ -18,7 +18,7 @@ desktop windows" below).
 | The modes | `src/server/terminal_screen.h` | The input modes a program sets (cursor keys, keypad, mouse and focus reports, bracketed paste), read from the program's output, so that a window's keys follow them. And each screen row as printable text with SGR runs. |
 | The state | `src/sync/terminal_state.h` | `TerminalView`, a terminal as the state carries it; `terminalFate`, what a window's tab makes of the state; the paint of a view onto a window's own screen (`sync/terminal_paint.h`). |
 | The wire | `schema/Nexus.schema` | `SessionsDiff.terminals_served`, `terminal_epoch`, `terminals`; the action kinds `TerminalCreate`, `TerminalInput`, `TerminalResize`, `TerminalClose`, `TerminalScroll`; `Action.terminal`, `columns`, `rows` (`docs/formats.md`). |
-| The iOS tab | `src/remote_terminals.h` | A terminal tab whose shell is the server's: Prax's terminal view with no program behind it, painted from the state, its keys sent as input. |
+| The iOS tab | `src/remote_terminals.h` | A terminal tab whose shell is the server's: Prax's terminal view with no program behind it, painted from the state, its keys and requested mouse reports sent as input. |
 | The model | `models/ServerTerminals.tla` | The lifecycle, its invariants and liveness, reversed witnesses, and a trace check of the real code (below). |
 
 ## The shell
@@ -49,6 +49,19 @@ rows of the requested screen, using the same printable text and SGR filter as li
 drives two readers over Prax at capacities three and four. A shared anchor changes the other reader's page
 and fails `TraceMatches`. A separate witness build of the same decoder omits the one-based offset correction.
 The model tests run with the other `tlc_terminals_` cases.
+
+## Mouse input
+
+When a program enables mouse tracking, the window sends clicks and wheel events over the terminal grid. Mode 1002
+adds drags, and 1003 adds motion without a button held. Prax encodes the reports in cells, using SGR when mode 1006
+is set. They travel as ordinary `TerminalInput`. No new wire field is needed.
+
+Hold Shift while pressing to select text locally. A drag sent to the program stays with that terminal through release,
+even outside the grid. A cancelled drag or a switch to another tab releases the button at its last position. Only
+one pointer owns a drag at a time. With tracking off the view keeps its normal selection and scrolling.
+
+`terminal_frames_unit` checks the frame host through a fake link. The `tlc_terminals_pointer_` tests check
+`models/TerminalPointer.tla` against the capture code, including an unmatched release and a missing Shift override.
 
 ## Lifecycle
 
@@ -164,13 +177,11 @@ machine, as before. To move them to server terminals:
    or one older than terminals, keeps starting local shells.
 2. The tab's label: the server's terminal has the title its program set; the desktop's label also names the machine an
    ssh in the tab reaches (`remote.h`), which the server would read off its own foreground process and send.
-3. The pointer: mouse reports to the program (`server-terminal-pointer`).
-4. The local niceties the desktop's terminal has from Prax (shell integration's prompt marks, images, notifications)
+3. The local niceties the desktop's terminal has from Prax (shell integration's prompt marks, images, notifications)
    would come from the server's emulator, or stay local-only.
 
 Windows' WSL2 terminal and a window with no server keep the local terminal in every case.
 
 ## What a window does not get yet
 
-- Mouse reports to the program: the pointer selects and scrolls in the window's copy.
 - Images and notifications from the program.
