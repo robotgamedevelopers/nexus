@@ -2465,6 +2465,72 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 #endif
 }
 
+// Audit r2 identity B, broker side: the ssh key names come from the seat slug (the rule app/common/seat_key.h holds
+// for app/edges too), so no seat name reaches another seat's key. Pure: no time, sockets or network.
+void test_ssh_key_names_bound_to_seat_slug() {
+    std::string why;
+    std::vector<std::string> keys;
+
+    // The normal path: a slug seat gets ID_<TAG>, and ID_<TAG>_MAS only as glenn's seat in mas-bandwidth.
+    CallerContext rowan_mas_ws{"rowan", "glenn", "mas-bandwidth", false, "s-r1", false, {}, {}, ""};
+    CHECK(resolve_ssh_keys(rowan_mas_ws, keys, why));
+    CHECK(keys == (std::vector<std::string>{"ID_ROWAN", "ID_ROWAN_MAS"}));
+    CallerContext rowan_robot{"rowan", "glenn", "robotgamedevelopers", false, "s-r2", false, {}, {}, ""};
+    CHECK(resolve_ssh_keys(rowan_robot, keys, why));
+    CHECK(keys == (std::vector<std::string>{"ID_ROWAN"}));
+    CallerContext patrick_ai{"patrick_ai", "patrick", "robotgamedevelopers", false, "s-p", false, {}, {}, ""};
+    CHECK(resolve_ssh_keys(patrick_ai, keys, why));
+    CHECK(keys == (std::vector<std::string>{"ID_PATRICK_AI"}));
+
+    // Seats named like rowan's mas key, in case and separator variants: refused, never ID_ROWAN_MAS.
+    for (const char* name : {"rowan_mas", "rowan-mas", "ROWAN_MAS", "Rowan_Mas", "rowan.mas", "Rowan.mas"}) {
+        for (const char* owner : {"glenn", "patrick"}) {
+            for (const char* org : {"mas-bandwidth", "robotgamedevelopers"}) {
+                CallerContext c{name, owner, org, false, "s-x", false, {}, {}, ""};
+                keys = {"stale"};
+                why.clear();
+                CHECK(!resolve_ssh_keys(c, keys, why));
+                CHECK(keys.empty());
+                CHECK(!why.empty());
+            }
+        }
+    }
+
+    // Case and punctuation variants of rowan: refused, never ID_ROWAN.
+    for (const char* name : {"Rowan", "ROWAN", "rowan.", "rOwAn"}) {
+        CallerContext c{name, "glenn", "mas-bandwidth", false, "s-y", false, {}, {}, ""};
+        keys = {"stale"};
+        CHECK(!resolve_ssh_keys(c, keys, why));
+        CHECK(keys.empty());
+    }
+    // "rowan-" is a seat slug of its own by the rule: it keeps its own tag, never rowan's.
+    CallerContext rowan_dash{"rowan-", "glenn", "mas-bandwidth", false, "s-y", false, {}, {}, ""};
+    if (resolve_ssh_keys(rowan_dash, keys, why)) {
+        for (const auto& k : keys) CHECK(k != "ID_ROWAN" && k != "ID_ROWAN_MAS");
+    }
+
+    // Distinct seats by the rule keep distinct key names ('-' and '_' are not folded together).
+    CallerContext dash{"patrick-ai", "patrick", "robotgamedevelopers", false, "s-d", false, {}, {}, ""};
+    std::vector<std::string> kd;
+    CHECK(resolve_ssh_keys(dash, kd, why));
+    CHECK(kd.size() == 1 && kd[0] != "ID_PATRICK_AI");
+
+    // Whatever seat names pass, no two of them share a key name.
+    const char* seats[] = {"rowan", "rowan_mas", "rowan-mas", "ROWAN_MAS", "Rowan", "rowan.", "patrick-ai",
+                           "patrick_ai", "PATRICK_AI", "emma", "Emma", "emma.x", "emma_x", "emma-x"};
+    std::vector<std::pair<std::string, std::string>> seen;
+    for (const char* s : seats) {
+        for (const char* org : {"mas-bandwidth", "robotgamedevelopers"}) {
+            CallerContext c{s, "glenn", org, false, "s-z", false, {}, {}, ""};
+            std::vector<std::string> k;
+            if (!resolve_ssh_keys(c, k, why)) continue;
+            for (const auto& name : k) {
+                for (const auto& prior : seen) CHECK(prior.first != name || prior.second == s);
+                seen.emplace_back(name, s);
+            }
+        }
+    }
+}
 
 }  // namespace
 
@@ -2472,6 +2538,7 @@ int main() {
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
+    test_ssh_key_names_bound_to_seat_slug();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();

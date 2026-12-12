@@ -712,11 +712,13 @@ void ssh_key_names_bound_to_seat_slug(const std::string& git_bin, const std::str
         CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_ROWAN");
     }
 
-    // A seat whose slug ends in the domain suffix would name rowan's mas key on a robot repo: refused.
-    CallerIdentity rowan_mas{"rowan_mas", "", AiOwner::patrick, "s2", "robotgamedevelopers"};
-    dec = DomainDecision{};
-    CHECK_REFUSED(git.authorize_domain(rowan_mas, robot_repo, {}, dec), Code::invalid);
-    CHECK(dec.key_names.empty() && dec.identity_key_path.empty());
+    // A seat whose slug ends in the domain suffix would name (or look like) rowan's mas key on a robot repo: refused.
+    for (const char* mas_like : {"rowan_mas", "rowan-mas"}) {
+        CallerIdentity rowan_mas{mas_like, "", AiOwner::patrick, "s2", "robotgamedevelopers"};
+        dec = DomainDecision{};
+        CHECK_REFUSED(git.authorize_domain(rowan_mas, robot_repo, {}, dec), Code::invalid);
+        CHECK(dec.key_names.empty() && dec.identity_key_path.empty());
+    }
 
     // A principal that is not a seat slug (upper case, path, empty, leading digit, too long): refused.
     for (const std::string& bad : {std::string("Rowan"), std::string("ROWAN"), std::string("a/b"),

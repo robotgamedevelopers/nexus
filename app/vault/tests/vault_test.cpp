@@ -378,6 +378,24 @@ void test_seats_durability_minting_broker_and_exec() {
     CHECK(sel_alice.owner == Owner::patrick);
     CHECK(sel_alice.key_names == (std::vector<std::string>{"ID_ALICE"}));
 
+    // Audit r2 identity B: key names come from the AI's seat slug by the one rule the broker and edges share
+    // (common/seat_key.h). Names that would fold onto rowan's keys get no keys; '-' and '_' stay distinct.
+    const std::pair<const char*, const char*> bad_seats[] = {
+        {"slug-a", "rowan_mas"}, {"slug-b", "rowan-mas"}, {"slug-c", "ROWAN_MAS"}, {"slug-d", "Rowan"}};
+    for (const auto& [seat, bad] : bad_seats) {
+        PqIdentity id_bad;
+        CHECK_OK(reloaded.create_seat_identity(seat, bad, Owner::glenn, id_bad, false, false));
+        CHECK_REFUSED(reloaded.mint_identity_keys(seat, id_bad), ErrorCode::invalid_argument);
+        SshKeySelection sel_bad;
+        if (reloaded.select_ssh_keys(seat, sel_bad).ok()) CHECK(sel_bad.key_names.empty());
+    }
+    PqIdentity id_dash;
+    CHECK_OK(reloaded.create_seat_identity("pat-dash", "patrick-ai", Owner::patrick, id_dash, false, false));
+    CHECK_OK(reloaded.mint_identity_keys("pat-dash", id_dash));
+    SshKeySelection sel_dash;
+    CHECK_OK(reloaded.select_ssh_keys("pat-dash", sel_dash));
+    CHECK(sel_dash.key_names == (std::vector<std::string>{"ID_PATRICK-AI"}));
+
     // Public key exposure check (contains PQ algorithm + SHA256 fingerprint, zero private key bytes)
     auto pubs = reloaded.public_keys("emma");
     CHECK(pubs.size() == 2);
