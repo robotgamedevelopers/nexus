@@ -19,7 +19,7 @@ namespace {
 bool has_dotdot_segment(const std::string& p) {
     std::size_t i = 0;
     while (i <= p.size()) {
-        std::size_t slash = p.find('/', i);
+        std::size_t slash = p.find_first_of("/\\", i);
         if (slash == std::string::npos) slash = p.size();
         if (p.substr(i, slash - i) == "..") return true;
         if (slash == p.size()) break;
@@ -36,10 +36,33 @@ bool has_control_or_newline(const std::string& p) {
     return false;
 }
 
+bool has_ssh_option_whitespace_or_quote(const std::string& p) {
+    for (char ch : p) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c == ' ' || c == '\t' || c == '"' || c == '\'') return true;
+    }
+    return false;
+}
+
 bool is_null_known_hosts(const std::string& p) {
-    std::string lo = p;
-    for (char& c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return lo == "/dev/null" || lo == "none" || lo == "nul";
+    std::string norm;
+    norm.reserve(p.size());
+    std::size_t i = 0;
+    const bool rooted = !p.empty() && p[0] == '/';
+    while (i <= p.size()) {
+        std::size_t slash = p.find('/', i);
+        if (slash == std::string::npos) slash = p.size();
+        const std::string seg = p.substr(i, slash - i);
+        if (!seg.empty() && seg != ".") {
+            if (!norm.empty() || rooted) norm.push_back('/');
+            for (char ch : seg) {
+                norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            }
+        }
+        if (slash == p.size()) break;
+        i = slash + 1;
+    }
+    return norm == "/dev/null" || norm == "none" || norm == "nul";
 }
 
 bool contains_exact(const std::vector<std::string>& list, const std::string& value) {
@@ -254,13 +277,16 @@ Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identi
     if (!policy.user_known_hosts_file.empty()) {
         if (!is_absolute_executable_path(policy.user_known_hosts_file) ||
             has_dotdot_segment(policy.user_known_hosts_file) ||
+            has_ssh_option_whitespace_or_quote(policy.user_known_hosts_file) ||
             is_null_known_hosts(policy.user_known_hosts_file)) {
             return Status{Code::invalid, 0, "pq-ssh: UserKnownHostsFile must be a clean absolute path (not /dev/null)"};
         }
         out_opts.push_back("UserKnownHostsFile=" + policy.user_known_hosts_file);
     }
     if (!identity_file.empty()) {
-        if (!is_absolute_executable_path(identity_file) || has_dotdot_segment(identity_file)) {
+        if (!is_absolute_executable_path(identity_file) ||
+            has_dotdot_segment(identity_file) ||
+            has_ssh_option_whitespace_or_quote(identity_file)) {
             return Status{Code::invalid, 0, "pq-ssh: identity file must be a clean absolute path"};
         }
         out_opts.push_back("IdentityFile=" + identity_file);

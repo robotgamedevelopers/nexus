@@ -2352,6 +2352,15 @@ void pq_ssh_options_and_path_injection_hardening() {
     CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
     pol.user_known_hosts_file = "/tmp/../etc/known_hosts";
     CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    // Normalized /dev/null aliases, backslash .., and multi-file whitespace/quote injection in UserKnownHostsFile.
+    pol.user_known_hosts_file = "///dev/./null";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "/etc/ssh/known_hosts /dev/null";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "/tmp/a\\..\\b";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "/etc/ssh/\"known_hosts\"";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
 
     // Valid clean absolute known_hosts succeeds.
     pol.user_known_hosts_file = "/etc/ssh/known_hosts";
@@ -2360,6 +2369,8 @@ void pq_ssh_options_and_path_injection_hardening() {
     // 2. identity_file rejects newline/control-char injection and .. traversal.
     CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key\nProxyCommand=sh", opts), Code::invalid);
     CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/../etc/shadow", opts), Code::invalid);
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key /tmp/other", opts), Code::invalid);
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id\\..\\key", opts), Code::invalid);
 
     // 3. is_absolute_executable_path rejects control characters (\n, \r).
     CHECK(!is_absolute_executable_path("/usr/bin/ssh\n-oProxyCommand=sh"));
