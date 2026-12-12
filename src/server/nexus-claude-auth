@@ -388,7 +388,7 @@ def keep_under(account, tries, email, grant):
 
 def included_windows(data):
     def percent(value):
-        if type(value) in (int, float) and 0 <= value <= 100:
+        if type(value) in (int, float) and 0 <= value <= 2**31 - 1:
             return math.ceil(value)
         return -1
 

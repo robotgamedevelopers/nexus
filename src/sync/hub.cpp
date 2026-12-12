@@ -413,7 +413,7 @@ std::string quotaWindowText(unsigned minutes, const std::string& model, unsigned
     const std::string span = minutes % 1440 == 0 ? std::to_string(minutes / 1440) + "d"
         : minutes % 60 == 0 ? std::to_string(minutes / 60) + "h" : std::to_string(minutes) + "m";
     return span + (model.empty() ? "" : " " + model) + " " +
-        std::to_string(100 - std::min(percent, 100u)) + "% left";
+        (percent > 100 ? std::to_string(percent) + "% used" : std::to_string(100 - percent) + "% left");
 }
 
 bool isSet(ActionKind kind) {
@@ -3799,7 +3799,7 @@ void Hub::setVerifiedQuota(const std::string& account, int weekly, int fable, in
     if (credits) creditsAvailable_.insert(account);
     else creditsAvailable_.erase(account);
     auto window = [&](unsigned minutes, const std::string& model, int value) {
-        if (value >= 0 && value <= 100) reportQuota(account, minutes, static_cast<unsigned>(value), model);
+        if (value >= 0) reportQuota(account, minutes, static_cast<unsigned>(value), model);
         else if (auto it = quota_.find(account); it != quota_.end()) it->second.erase({minutes, model});
     };
     window(10080, "", weekly);
@@ -3999,12 +3999,10 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
     if (reading && lookable(account)) {
         const bool codex = row->provider == "codex";
         const bool agy = row->provider == "antigravity";
-        setVerifiedQuota(account, reading->weekly, reading->fable, reading->shortWindow,
-                         (codex || agy) && reading->beyond);
-        for (const auto& bucket : reading->buckets) {
-            if (bucket.usedPercent <= 100) reportQuota(account, bucket.minutes, bucket.usedPercent, bucket.model);
-        }
-        const auto read = [](int value) { return value >= 0 && value <= 100; };
+        setVerifiedQuota(account, reading->weekly, reading->fable, reading->shortWindow, reading->beyond);
+        for (const auto& bucket : reading->buckets)
+            reportQuota(account, bucket.minutes, bucket.usedPercent, bucket.model);
+        const auto read = [](int value) { return value >= 0; };
         const bool anyBucket = !reading->buckets.empty();
         const bool allBucketsOut = anyBucket && std::all_of(reading->buckets.begin(), reading->buckets.end(),
             [](const QuotaBucket& b) { return b.usedPercent >= 100; });
@@ -4012,7 +4010,12 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
         const bool used = (read(reading->weekly) && reading->weekly >= 100) ||
             (read(reading->shortWindow) && reading->shortWindow >= 100) ||
             (agy && !read(reading->weekly) && !read(reading->shortWindow) && allBucketsOut);
-        if (used && reading->beyond) verdict = (codex || agy) ? CreditVerdict::Available : CreditVerdict::Unknown;
+        // Spending past the allowance says nothing about how much extra usage remains.
+        const bool over = reading->weekly > 100 || reading->shortWindow > 100 ||
+            std::any_of(reading->buckets.begin(), reading->buckets.end(),
+                        [](const QuotaBucket& b) { return b.usedPercent > 100; });
+        if (used && (reading->beyond || over))
+            verdict = reading->beyond && (codex || agy) ? CreditVerdict::Available : CreditVerdict::Unknown;
         else if (used) verdict = CreditVerdict::Out;
         else if (any) verdict = CreditVerdict::Available;
         if (verdict == CreditVerdict::Out) resetAt = reading->resetAt;
@@ -5430,7 +5433,12 @@ std::string Hub::creditsAccountText(const std::string& account) const {
 }
 
 bool Hub::accountHasFallbackCredits(const std::string& account, const std::string& harness) const {
-    return harness == "antigravity" || (!account.empty() && creditsAvailable_.contains(account));
+    if (harness == "antigravity" || creditsAvailable_.contains(account)) return true;
+    // A driver may report extra usage before a lookup confirms it. Derive this from current samples
+    // so a later reading for the same window can replace it.
+    const auto quota = quota_.find(account);
+    return quota != quota_.end() && std::any_of(quota->second.begin(), quota->second.end(),
+        [](const auto& window) { return window.first.first != 0 && window.second.percent > 100; });
 }
 
 std::string Hub::zeroQuotaWindow(const std::string& account, const std::string& harness,
