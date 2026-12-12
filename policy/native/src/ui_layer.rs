@@ -252,7 +252,13 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
     };
     if verb == "apply" || last_apply.is_some() {
         let candidate = match last_apply {
-            Some(n) => json!({"version": LAYER_VERSION, "settings": history[n]["before"]}),
+            Some(n) => {
+                ensure!(
+                    history[n].get("after") == Some(settings),
+                    "the client settings changed since the last apply. Undo would overwrite those changes"
+                );
+                json!({"version": LAYER_VERSION, "settings": history[n]["before"]})
+            }
             None => request["config"].clone(),
         };
         let next = replacement(&candidate)?;
@@ -396,6 +402,12 @@ mod tests {
         assert_eq!(result.settings, next);
         let undo = request("undo", "", None);
         let history = [result.entry];
+        let mut edited = next.clone();
+        edited["overlay_opacity"] = json!(0.7);
+        assert!(plan(&edited, &history, &undo).unwrap_err().to_string().contains("changed since"));
+        let mut incomplete = history.clone();
+        incomplete[0].as_object_mut().unwrap().remove("after");
+        assert!(plan(&next, &incomplete, &undo).is_err());
         let back = plan(&next, &history, &undo).unwrap();
         assert_eq!(back.settings, old);
         assert_eq!(back.entry["undoes"], 0);
