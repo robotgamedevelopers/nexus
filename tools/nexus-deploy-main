@@ -106,10 +106,40 @@ printf 'nexus-test-evidence 1\ntree %s\nresult pass\nrun %s main: Studio Release
 if [ "$DRY_RUN" = 1 ]; then
   echo "deploy: dry run: placed $H; nothing installed, the policy runtime and the client left as they are"
   echo "deploy: dry run: would update the policy runtime in $DIR/policy-runtime from $SHA"
+  echo "deploy: dry run: would install tools/nexus-ios-gate in ~/.local/bin"
   echo "deploy: dry run: would run: python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app"
   echo "deploy: dry run: would run: $N server install $H --dir $DIR ${INSTALL_FLAGS:-}"
   exit 0
 fi
+# BEGIN install_ios_gate (tests/build/deploy_ios_gate_check.cmake runs exactly this block)
+# Runs BEFORE the server install, so a gate failure leaves the old server and the old gate as they were.
+# install_ios_gate <gate script> <bin dir>: the phone keys in authorized_keys run <bin dir>/nexus-ios-gate (docs/ios.md), so a
+# gate fix reaches them only when this puts it there. The new file is written beside the old one, chmod 0755, and renamed
+# over it (atomic: a phone never meets a half-written gate); the old one is kept as nexus-ios-gate.prev when it differs.
+# It refuses (changing nothing) when the target or its .prev is a symlink or anything but a regular file or absent: it never
+# writes through a link. Any step failing is one named `deploy:` line and a failing return.
+install_ios_gate() {
+  local from=$1 dir=$2 to="$2/nexus-ios-gate" tmp t
+  [ -f "$from" ] || { echo "deploy: nexus-ios-gate: $from is missing"; return 1; }
+  [ -d "$dir" ] || [ ! -e "$dir" ] || { echo "deploy: nexus-ios-gate: $dir is not a directory"; return 1; }
+  mkdir -p "$dir" || { echo "deploy: nexus-ios-gate: cannot make $dir"; return 1; }
+  for t in "$to" "$to.prev"; do
+    if [ -L "$t" ] || { [ -e "$t" ] && [ ! -f "$t" ]; }; then
+      echo "deploy: nexus-ios-gate: $t is a symlink or not a regular file; refusing, nothing changed"; return 1
+    fi
+  done
+  tmp=$(mktemp "$dir/.nexus-ios-gate.XXXXXX") || { echo "deploy: nexus-ios-gate: cannot write in $dir"; return 1; }
+  if ! cp "$from" "$tmp" || ! chmod 0755 "$tmp"; then
+    rm -f "$tmp"; echo "deploy: nexus-ios-gate: copy to $tmp failed; the installed gate is unchanged"; return 1
+  fi
+  if [ -f "$to" ] && ! cmp -s "$to" "$tmp"; then
+    cp -p "$to" "$to.prev" || { rm -f "$tmp"; echo "deploy: nexus-ios-gate: backup to $to.prev failed; the installed gate is unchanged"; return 1; }
+  fi
+  mv -f "$tmp" "$to" || { rm -f "$tmp"; echo "deploy: nexus-ios-gate: rename over $to failed"; return 1; }
+  echo "deploy: nexus-ios-gate installed in $dir"
+}
+# END install_ios_gate
+install_ios_gate tools/nexus-ios-gate ~/.local/bin || exit 1
 # install swaps the running server for this build without ending a turn or an agent (docs/builds.md "Install"); it
 # rolls back and exits nonzero if the new build does not serve; it never writes or changes the launch agent
 # INTERRUPT=1 (Glenn's live yes only): `install <hash> --interrupt` (#334) never swaps: it drains with the handover's
