@@ -1291,6 +1291,47 @@ void test_claude_steer_emits_stream_json() {
 }
 
 #if !defined(_WIN32)
+void test_build_process_env_strips_runtime_and_cross_seat_vars() {
+    std::map<std::string, std::string> base = {
+        {"PATH", "/usr/bin:/bin"},
+        {"LD_PRELOAD", "/tmp/evil.so"},
+        {"LD_LIBRARY_PATH", "/tmp/evil"},
+        {"DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib"},
+        {"NODE_OPTIONS", "--require=/tmp/evil.js"},
+        {"PYTHONSTARTUP", "/tmp/evil.py"},
+        {"PYTHONPATH", "/tmp/evil-py"},
+        {"BASH_ENV", "/tmp/evil.sh"},
+        {"ENV", "/tmp/evil.sh"},
+        {"ZDOTDIR", "/tmp/evil-zsh"},
+        {"GIT_SSH_COMMAND", "ssh -i /tmp/k"},
+        {"GIT_EXEC_PATH", "/tmp/evil-git"},
+        {"GIT_CONFIG", "/tmp/evil-gitconfig"},
+        {"GIT_CONFIG_COUNT", "1"},
+        {"GIT_CONFIG_KEY_0", "core.fsmonitor"},
+        {"GIT_CONFIG_VALUE_0", "/tmp/evil.sh"},
+        {"BASH_FUNC_ls%%", "() { /tmp/evil.sh; }"},
+        {"PERL5DB", "BEGIN { system('/tmp/evil.sh') }"},
+        {"XDG_RUNTIME_DIR", "/run/user/1000"},
+        {"DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"},
+        {"TEMP", "/tmp/shared-parent"},
+        {"TMP", "/tmp/shared-parent"},
+    };
+    const auto env = build_process_env(Harness::Claude, "/tmp/seat-emma", base, /*admin=*/false);
+    for (const char* k : {
+             "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS",
+             "PYTHONSTARTUP", "PYTHONPATH", "BASH_ENV", "ENV", "ZDOTDIR",
+             "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG", "GIT_CONFIG_COUNT",
+             "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "BASH_FUNC_ls%%", "PERL5DB",
+             "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) {
+        CHECK(env.find(k) == env.end());
+    }
+    CHECK(env.at("TMPDIR") == "/tmp/seat-emma/tmp");
+    CHECK(env.at("TEMP") == "/tmp/seat-emma/tmp");
+    CHECK(env.at("TMP") == "/tmp/seat-emma/tmp");
+    CHECK(env.at("HOME") == "/tmp/seat-emma");
+    std::printf("  [PASS] build_process_env strips runtime/loader/shell/session vars and isolates TMP/TEMP\n");
+}
+
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
     // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
@@ -1322,6 +1363,13 @@ void test_posix_spawn_no_execvp_env_leak() {
             {"SSH_AUTH_SOCK", "/tmp/spec-agent.sock"},
             {"LD_LIBRARY_PATH", "/tmp/fictional-ld"},
             {"DYLD_INSERT_LIBRARIES", "/tmp/fictional-dyld"},
+            {"NODE_OPTIONS", "--require=/tmp/evil.js"},
+            {"PYTHONSTARTUP", "/tmp/evil.py"},
+            {"PYTHONPATH", "/tmp/evil-py"},
+            {"BASH_ENV", "/tmp/evil.sh"},
+            {"ZDOTDIR", "/tmp/evil-zsh"},
+            {"XDG_RUNTIME_DIR", "/run/user/1000"},
+            {"GIT_SSH_COMMAND", "/tmp/evil-ssh"},
         };
         std::unique_ptr<ProcessHandle> proc;
         CHECK(host->spawn(abs, {}, proc).is_ok());
@@ -1342,7 +1390,14 @@ void test_posix_spawn_no_execvp_env_leak() {
                 l.rfind("ANTHROPIC_API_KEY=", 0) == 0 ||
                 l.rfind("SSH_AUTH_SOCK=", 0) == 0 ||
                 l.rfind("LD_LIBRARY_PATH=", 0) == 0 ||
-                l.rfind("DYLD_INSERT_LIBRARIES=", 0) == 0) {
+                l.rfind("DYLD_INSERT_LIBRARIES=", 0) == 0 ||
+                l.rfind("NODE_OPTIONS=", 0) == 0 ||
+                l.rfind("PYTHONSTARTUP=", 0) == 0 ||
+                l.rfind("PYTHONPATH=", 0) == 0 ||
+                l.rfind("BASH_ENV=", 0) == 0 ||
+                l.rfind("ZDOTDIR=", 0) == 0 ||
+                l.rfind("XDG_RUNTIME_DIR=", 0) == 0 ||
+                l.rfind("GIT_SSH_COMMAND=", 0) == 0) {
                 saw_leak = true;
             }
         }
@@ -5415,6 +5470,7 @@ int main(int argc, char** argv) {
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
+        test_build_process_env_strips_runtime_and_cross_seat_vars();
         test_posix_spawn_no_execvp_env_leak();
 #endif
     }

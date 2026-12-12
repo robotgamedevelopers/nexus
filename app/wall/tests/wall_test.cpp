@@ -1383,5 +1383,95 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // Cross-seat env isolation: dangerous loader/runtime/shell/git/session vars and HOME/TMPDIR overrides refused.
+    {
+        const fs::path eroot = fs::temp_directory_path() / "nexus_wall_env_isolation_test";
+        std::error_code ec;
+        fs::remove_all(eroot, ec);
+        fs::create_directories(eroot / "home");
+        fs::create_directories(eroot / "tmp");
+
+        HostCapabilities lin;
+        lin.os = TargetOS::linux_os;
+        lin.arch = CpuArch::x86_64;
+        lin.landlock_available = true;
+        lin.landlock_abi = 6;
+        lin.seccomp_available = true;
+
+        auto make_base = [&]() {
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.admin_unwalled = false;
+            sp.seat_name = "emma";
+            sp.login_home = eroot.string();
+            sp.ai_home = (eroot / "home").string();
+            sp.tmp_dir = (eroot / "tmp").string();
+            sp.cwd = sp.ai_home;
+            sp.preflight_command = false;
+            sp.argv = {"/bin/sh", "-c", "true"};
+            return sp;
+        };
+
+        for (const char* bad_var : {
+                 "LD_LIBRARY_PATH", "LD_AUDIT", "Ld_Preload", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+                 "NODE_OPTIONS", "Node_Options", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
+                 "BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS",
+                 "GIT_EXTERNAL_DIFF", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
+                 "GIT_CONFIG_VALUE_0", "BASH_FUNC_ls%%", "PERL5DB",
+                 "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) {
+            WallPolicySpec sp_pass = make_base();
+            sp_pass.pass_env = {bad_var};
+            const WallPlan pl_pass = build_plan(sp_pass, lin);
+            CHECK(!pl_pass.ok());
+
+            WallPolicySpec sp_expl = make_base();
+            sp_expl.explicit_env = {std::string(bad_var) + "=/tmp/evil"};
+            const WallPlan pl_expl = build_plan(sp_expl, lin);
+            CHECK(!pl_expl.ok());
+        }
+
+        // Ambient caller_env carrying dangerous vars must be silently stripped, never leaked into plan.env.
+        {
+            WallPolicySpec sp = make_base();
+            sp.caller_env = {
+                "PATH=/usr/bin:/bin",
+                "NODE_OPTIONS=--require=/tmp/evil.js",
+                "PYTHONSTARTUP=/tmp/evil.py",
+                "BASH_ENV=/tmp/evil.sh",
+                "XDG_RUNTIME_DIR=/run/user/1000",
+                "LD_LIBRARY_PATH=/tmp/evil",
+            };
+            const WallPlan pl = build_plan(sp, lin);
+            CHECK(pl.ok());
+            bool has_tmpdir = false, has_temp = false, has_tmp = false;
+            for (const std::string& kv : pl.env) {
+                CHECK(kv.rfind("NODE_OPTIONS=", 0) != 0);
+                CHECK(kv.rfind("PYTHONSTARTUP=", 0) != 0);
+                CHECK(kv.rfind("BASH_ENV=", 0) != 0);
+                CHECK(kv.rfind("XDG_RUNTIME_DIR=", 0) != 0);
+                CHECK(kv.rfind("LD_LIBRARY_PATH=", 0) != 0);
+                if (kv.rfind("TMPDIR=", 0) == 0) has_tmpdir = true;
+                if (kv.rfind("TEMP=", 0) == 0) has_temp = true;
+                if (kv.rfind("TMP=", 0) == 0) has_tmp = true;
+            }
+            CHECK(has_tmpdir && has_temp && has_tmp);
+        }
+
+        // explicit_env cannot override walled seat HOME, TMPDIR, TEMP, or TMP.
+        for (const char* seat_var : {"HOME", "home", "TMPDIR", "tmpdir", "TEMP", "Temp", "TMP", "tmp"}) {
+            WallPolicySpec sp = make_base();
+            sp.explicit_env = {std::string(seat_var) + "=/tmp/sibling-seat"};
+            const WallPlan pl = build_plan(sp, lin);
+            CHECK(!pl.ok());
+            bool saw_override = false;
+            for (const auto& r : pl.refusals) {
+                if (r.code == "seat_env_override_refused") saw_override = true;
+            }
+            CHECK(saw_override);
+        }
+
+        fs::remove_all(eroot, ec);
+    }
+
     return wall_check::finish("app_wall_test");
 }

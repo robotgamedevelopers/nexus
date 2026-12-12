@@ -356,12 +356,51 @@ std::map<std::string, std::string> strip_credential_vars(const std::map<std::str
     return out;
 }
 
+bool is_dangerous_runtime_env_var(std::string_view name) {
+    auto ci_eq = [](std::string_view a, std::string_view b) -> bool {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    auto ci_pfx = [&](std::string_view pfx) -> bool {
+        return name.size() >= pfx.size() && ci_eq(name.substr(0, pfx.size()), pfx);
+    };
+    if (ci_pfx("LD_") || ci_pfx("DYLD_") || ci_pfx("GIT_CONFIG_KEY_") || ci_pfx("GIT_CONFIG_VALUE_") || ci_pfx("BASH_FUNC_")) return true;
+    static constexpr std::string_view kBlocked[] = {
+        "GCONV_PATH", "LOCPATH", "HOSTALIASES", "RESOLV_HOST_CONF", "GETCONF_DIR", "MALLOC_TRACE",
+        "NODE_OPTIONS", "NODE_PATH",
+        "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE",
+        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+        "BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "CDPATH", "FPATH", "PS4", "IFS",
+        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+        "GIT_CREDENTIALS", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    };
+    for (std::string_view b : kBlocked) {
+        if (ci_eq(name, b)) return true;
+    }
+    return false;
+}
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin, std::optional<int> claude_token_fd) {
     std::map<std::string, std::string> env = scrub_api_key_vars(base_env);
     if (!admin) {
         env = strip_credential_vars(env);
+        for (auto it = env.begin(); it != env.end();) {
+            if (is_dangerous_runtime_env_var(it->first)) {
+                it = env.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     const std::string home(account_home);
     if (!home.empty()) {
@@ -408,6 +447,8 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
 
     if (!tmp_dir.empty()) {
         env["TMPDIR"] = tmp_dir;
+        env["TEMP"] = tmp_dir;
+        env["TMP"] = tmp_dir;
         env["TMPPREFIX"] = tmp_dir + "/zsh";
         env["PYTHONPYCACHEPREFIX"] = tmp_dir + "/pycache";
         if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = tmp_dir + "/go-build";
