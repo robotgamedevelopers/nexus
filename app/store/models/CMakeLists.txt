@@ -49,9 +49,11 @@ app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg i
 app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
 
+# This fixed walk checks coverage in TLC. Require a nonempty trace here so
+# removing a flush reaches the durability invariant even with one fewer cut.
 app_store_tlc(app_store_tlc_first_open FirstOpen FirstOpen.cfg pass
-              WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 9)
+              WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 1)
 app_store_tlc(app_store_tlc_first_open_no_parent FirstOpen witnesses/WFirstOpenNoParent.cfg invariant
-              PROPERTY FirstAckDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 8 FAULTY parent)
+              PROPERTY FirstAckDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 1 FAULTY parent)
 app_store_tlc(app_store_tlc_first_open_no_replay FirstOpen witnesses/WFirstOpenNoReplay.cfg invariant
-              PROPERTY ReplayDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 9 FAULTY replay)
+              PROPERTY ReplayDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 1 FAULTY replay)

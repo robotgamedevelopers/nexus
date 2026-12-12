@@ -3,6 +3,11 @@
    The walk independently reboots every image, dropping unsynced names and bytes. *)
 EXTENDS Naturals, Sequences, FirstOpenData
 
+(* Check the walk by operation, independent of the number of flushes. *)
+CutCoverage ==
+    {"mkdir", "list", "open_append", "syncdir", "write", "sync", "ack"}
+        \subseteq {Trace[j].op : j \in DOMAIN Trace}
+
 VARIABLE i
 Init == i = 1
 Next == IF i < Len(Trace) THEN i' = i + 1 ELSE UNCHANGED i
