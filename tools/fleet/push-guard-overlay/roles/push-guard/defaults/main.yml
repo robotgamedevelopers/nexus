@@ -1,0 +1,27 @@
+---
+# push-guard.yml's defaults (cmd/nova-fleet/README.md, "push-guard").
+
+# The guarded people's commit addresses, one list entry each; required, from a vars file (-e @<file>).
+nova_push_guard_people: []
+# The AI markers: a message line holding one of these, compared without case, marks a commit; required.
+nova_push_guard_markers: []
+# The machines left unhooked, by inventory name: one whose login is a person's own.
+nova_push_guard_skip: []
+
+nova_push_guard_dir: "{{ nova_home }}/.config/nova-fleet"
+nova_push_guard_rules: "{{ nova_push_guard_dir }}/commit-guard"
+nova_push_guard_hooks: "{{ nova_push_guard_dir }}/git-hooks"
+# The gates: checks the operator chose for named repositories, run by this login's hooks in place of the repository's
+# own (no hook here ever runs a repository's .git/hooks, which whoever writes the repository can change). Each is
+#   {hook: <a name of nova_push_guard_hook_names>, root: <the repository's top-level directory on the machine>,
+#    src: <the check's file on the controller>, sha256: <its sha256, lower-case hex>}
+# and is copied read only to git-hooks/gates/<sha256>, run only in the repository at root (git rev-parse
+# --show-toplevel, links resolved), and only while its copy hashes to sha256: a src that does not fails the run before
+# anything is written, and a copy changed after is refused by the hook. One gate for a hook name in a repository.
+nova_push_guard_gates: []
+# The hook names a gate may run under: the client hooks and pre-receive, update, post-receive, post-update; a name with
+# no gate has no hook in git-hooks (one an earlier run put there is removed). Never pre-push (the guard's own),
+# push-to-checkout or proc-receive, whose mere presence changes what git does.
+nova_push_guard_hook_names: [applypatch-msg, pre-applypatch, post-applypatch, pre-commit, pre-merge-commit,
+  prepare-commit-msg, commit-msg, post-commit, pre-rebase, post-checkout, post-merge, post-rewrite, pre-auto-gc,
+  sendemail-validate, post-index-change, reference-transaction, pre-receive, update, post-receive, post-update]

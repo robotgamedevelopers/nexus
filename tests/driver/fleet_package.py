@@ -148,13 +148,16 @@ def verify(stage):
         git(repo, "config", "user.name", "Fixture")
         git(repo, "config", "user.email", "owner@example.invalid")
         own = repo / ".git/hooks/pre-push"
+        # The repository's own hooks never run from the guard's (docs/security.md, "The push guard").
         own.write_text('#!/bin/sh\ncat > .git/fixture-forwarded\n')
         own.chmod(0o755)
+        (repo / ".git/hooks/pre-commit").write_text('#!/bin/sh\ntouch .git/fixture-forwarded\n')
+        (repo / ".git/hooks/pre-commit").chmod(0o755)
         git(repo, "commit", "--allow-empty", "-m", "plain fixture")
         git(repo, "push", str(remote), "main")
-        assert "refs/heads/main" in (repo / ".git/fixture-forwarded").read_text()
+        assert not (repo / ".git/fixture-forwarded").exists()
+        assert sorted(p.name for p in hooks.iterdir()) == ["gates", "gates.tsv", "pre-push"]
         before = git(remote, "rev-parse", "refs/heads/main").stdout
-        (repo / ".git/fixture-forwarded").unlink()
         git(repo, "commit", "--allow-empty", "-m", "AI-MARKER")
         rejected = git(repo, "push", str(remote), "main", ok=False)
         assert "nexus refused commit" in rejected.stderr
