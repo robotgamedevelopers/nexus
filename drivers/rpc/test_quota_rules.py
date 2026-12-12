@@ -19,12 +19,56 @@ class QuotaRules(unittest.TestCase):
         table = json.loads(Path(quota_rules.__file__).with_name("quota.json").read_text(encoding="utf-8"))
         del table["maxResetDays"]
         samples = {"bad JSON": "{", "missing cap": json.dumps(table)}
-        for value in (0, True, "32"):
+        for value in (0, True, "32", 366):
             samples[repr(value)] = json.dumps(dict(table, maxResetDays=value))
         for name, source in samples.items():
             with self.subTest(name), patch.object(Path, "read_text", return_value=source):
                 with self.assertRaisesRegex(RuntimeError, r"Invalid quota\.json.*maxResetDays.*rebuild"):
                     runpy.run_path(quota_rules.__file__)
+
+    def test_reset_cap_accepts_exactly_a_year(self):
+        table = json.loads(Path(quota_rules.__file__).with_name("quota.json").read_text(encoding="utf-8"))
+        with patch.object(Path, "read_text", return_value=json.dumps(dict(table, maxResetDays=365))):
+            self.assertEqual(runpy.run_path(quota_rules.__file__)["LATEST_RESET_SECONDS"], 525600 * 60)
+
+    def test_missing_or_malformed_rpc_rules_fail_at_import(self):
+        source = Path(quota_rules.__file__).with_name("quota.json").read_text(encoding="utf-8")
+        bad = {
+            "disallowedPlans": "free",
+            "codex.personalPlans": "plus",
+            "codex.plans": [False],
+            "codex.failurePrefixes": "limit",
+            "codex.windows": [],
+            "codex.quotaCode": "  ",
+            "codex.weekMinutes": 525601,
+            "codex.sessionMinutes": 0,
+            "grok.plans": {},
+            "grok.failurePrefixes": [""],
+            "grok.quotaCodes": "usage_limit_reached",
+            "grok.periods": [],
+            "grok.periods.0.minDays": True,
+            "grok.periods.0.maxDays": 1,  # below minDays
+            "grok.periods.0.minutes": 1.5,
+            "muse.weekMinutes": True,
+            "muse.quotaCode": [],
+            "antigravity.plans": [],
+            "antigravity.failurePrefixes": [None],
+            "antigravity.wholeNotices": "notice",
+        }
+        for key, value in bad.items():
+            for missing in (True, False):
+                table = json.loads(source)
+                row = table["harnesses"] if "." in key else table
+                *parents, field = key.split(".")
+                for part in parents:
+                    row = row[int(part)] if isinstance(row, list) else row[part]
+                if missing:
+                    del row[field]
+                else:
+                    row[field] = value
+                with self.subTest(key=key, missing=missing), patch.object(Path, "read_text", return_value=json.dumps(table)):
+                    with self.assertRaisesRegex(RuntimeError, r"Invalid quota\.json.*rebuild"):
+                        runpy.run_path(quota_rules.__file__)
 
     def test_plan_classes_are_disjoint_and_normalized(self):
         self.assertEqual(set(RULES), {"claude", "codex", "grok", "muse", "antigravity"})
