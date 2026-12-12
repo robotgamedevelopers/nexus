@@ -54,6 +54,16 @@ int main() {
     CHECK(shipped.signInDeadlineMs == nexus::sync::kSignInDeadlineMs);
     CHECK(shipped.maxRecoveries == 3 && shipped.recoveryWindowMs == 10 * 60'000 && shipped.probeMs == 20'000);
 
+    // mn-5: compare with the strings and retry schedule shipped before the policy owned the wording.
+    // A missing event returns an empty answer, so neither comparison can pass through the fallback.
+    using nexus::policy::ResumeReason;
+    CHECK(nexus::policy::resumePrompt(server, {}, ResumeReason::Interrupted) ==
+          "The session was interrupted. Please continue");
+    CHECK(nexus::policy::resumePrompt(server, {}, ResumeReason::Switched) ==
+          "Switched to another account. Please continue");
+    CHECK(shipped.maxFailedStarts == 3);
+    CHECK(shipped.recoveryBackoffMs == std::vector<std::uint64_t>({5000, 30000, 120000}));
+
     // Refusals, each naming its key; nothing clamped.
     CHECK(refused("{\"probe_ms\": 999}", "probe_ms"));
     CHECK(refused("{\"probe_ms\": 600001}", "refused, not clamped"));

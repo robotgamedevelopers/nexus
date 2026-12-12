@@ -538,6 +538,22 @@ allow-list wall is what holds (a walk is denied at `/Users`, `/Volumes`, `/Libra
 asked). `tests/wall/privacy_scan.cmake` (ctest `privacy_unit_scan`) fails when the macOS client declares a privacy
 usage description, a target links a privacy framework, or nexus's own sources name a privacy API or a guarded folder.
 
+## Resume prompts
+
+When the server owes a continuation, it asks the server policy for `resume_prompt` with a `reason`.
+The shipped decision reads `resume_prompts` in `config.json`.
+
+| Reason | Shipped prompt |
+|---|---|
+| `interrupted` | The session was interrupted. Please continue |
+| `switched` | Switched to another account. Please continue |
+
+Older bundles and missing, blank, non-text, NUL-containing or over-1024-byte answers use the original sentence.
+A custom sentence carries a short reason heading, `[nexus: interrupted] ` or `[nexus: account switched] `.
+These prefixes and the two shipped sentences identify queued server prompts even after a restart changes the policy.
+A waiting prompt keeps its words. The supervisor alone decides when to continue. Its recovery count, window,
+backoff and failed-start threshold come from `server_limits` below.
+
 ## Server timers and limits
 
 Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data". The server
