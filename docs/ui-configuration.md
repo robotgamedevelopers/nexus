@@ -813,9 +813,20 @@ fence, and `copy_message_keys` (shipped Command+Shift+C) copies the selected mes
 another tab shows. It searches what the window holds, which is the whole transcript: the link fetches every entry older
 than the server's tail in pages until it has them all (`link/client_port.h` `requestHistory`), so no server-side search
 is needed; while that fetch is still running the count says so (`find_count_loading`) and grows as history arrives.
-ASCII letters match either case. A new query starts on the newest match; next is newer, previous older, both wrap. The
+The defaults in `transcript_style.find` are `{"case":"fold","start":"newest","wrap":true}`.
+Use `"exact"` to match case instead of folding ASCII, `"oldest"` to start on the oldest available match,
+and `false` to stop at either end. Next moves newer and previous moves older. The
 current match keeps its place when entries arrive at either end (`models/FindCursor.tla`). Hidden notices and tool
 lines are not searched.
+
+`transcript_style.hide_mode.always_show` exempts kinds from hide mode's kinds and notice fragments.
+It defaults to `["ai","person"]` and may also include `tool`, `bus` and `notice`. Person and AI prose and marked
+answers stay exempt even with an empty list. Peer folding and the general transcript filters still apply.
+
+`transcript_style.attachment_reference` formats the window's attachment label. Its default is
+`[{name} ({bytes} bytes) #{id}]`. Use each token exactly once in a single bracketed line of up to 256 bytes.
+The AI still gets the uploaded path on its own line, followed by the original typed text.
+
 | `show_details` | `"Details"` |
 | `hide_details` | `"Hide details"` |
 | `notification_question_title` | `"{ai} has a question"` |

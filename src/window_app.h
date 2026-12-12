@@ -13,6 +13,7 @@
 #include "policy/host.h"
 #include "scanner_glow.h"
 #include "style.h"
+#include "transcript_find.h"
 #include "ui_audio_cue.h"
 #include "ui_settings.h"
 #include "pr/app_input.h"
@@ -221,6 +222,10 @@ struct MessageCardStyle {
 };
 
 struct TranscriptStyle {
+    FindOptions find;
+    std::string attachmentReference = "[{name} ({bytes} bytes) #{id}]";
+    std::string attachmentMarker(std::string_view name, std::size_t bytes, std::uint64_t id) const;
+    std::vector<EntryKind> alwaysShow{EntryKind::AI, EntryKind::Person};
     unsigned fill = 0x252525;
     unsigned ink = 0xf3f3f3;
     unsigned personInk = ink;
@@ -279,6 +284,8 @@ struct TranscriptStyle {
     bool hideModeFoldsPeerTalk = false;
     bool hideModeHides(EntryKind kind, std::string_view text, bool answer) const {
         if (answer || kind == EntryKind::AI || kind == EntryKind::Person) return false;
+        for (const EntryKind k : alwaysShow)
+            if (k == kind) return false;
         for (const EntryKind k : hideModeKinds)
             if (k == kind) return true;
         if (kind == EntryKind::Notice)

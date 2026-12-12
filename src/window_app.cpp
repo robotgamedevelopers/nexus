@@ -477,7 +477,8 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     }
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
-        if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
+        if (key != "find" && key != "attachment_reference" &&
+                key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" && key != "heading_gap_lines" && key != "lead_gap_lines" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
@@ -546,6 +547,47 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     }
     // hide_mode: {"kinds": ["tool", "bus", "notice"], "notice_fragments": [...]} (docs/policy.md "Hide mode"). The AI's
     // prose and the person's messages are never hidden, so "ai" and "person" are no kinds it takes.
+    const auto find = prJsonMember(d, obj, {"find", 4});
+    if (find != kPrJsonMissing) {
+        const auto invalid = [&] {
+            why = "transcript_style.find takes case (fold or exact), start (oldest or newest) and boolean wrap";
+            return false;
+        };
+        if (prJsonKind(d, find) != PrJsonKind_Object || !readFlag(d, find, {"wrap", 4}, style.find.wrap)) return invalid();
+        for (auto i = prJsonFirst(d, find); i != kPrJsonMissing; i = prJsonAfter(d, find, i)) {
+            const auto key = stringAt(d, i);
+            if (key != "case" && key != "start" && key != "wrap") return invalid();
+        }
+        const auto match = prJsonMember(d, find, {"case", 4});
+        if (match != kPrJsonMissing) {
+            const auto choice = stringAt(d, match);
+            if (choice != "fold" && choice != "exact") return invalid();
+            style.find.caseSensitive = choice == "exact";
+        }
+        const auto start = prJsonMember(d, find, {"start", 5});
+        if (start != kPrJsonMissing) {
+            const auto choice = stringAt(d, start);
+            if (choice != "newest" && choice != "oldest") return invalid();
+            style.find.oldestFirst = choice == "oldest";
+        }
+    }
+    const auto reference = prJsonMember(d, obj, {"attachment_reference", 20});
+    if (reference != kPrJsonMissing) {
+        const auto pattern = stringAt(d, reference);
+        auto remaining = std::string(pattern);
+        bool valid = pattern.size() <= 256 && pattern.starts_with("[") && pattern.ends_with("]");
+        for (const std::string_view token : {"{name}", "{bytes}", "{id}"}) {
+            auto at = remaining.find(token);
+            if (at == remaining.npos) valid = false;
+            else remaining.replace(at, token.size(), " ");
+        }
+        if (!valid || remaining.find_first_of("{}") != remaining.npos ||
+            std::any_of(remaining.begin(), remaining.end(), [](unsigned char c) { return c < 32 || c == 127; })) {
+            why = "transcript_style.attachment_reference must be a bracketed line of up to 256 bytes with {name}, {bytes} and {id} once each";
+            return false;
+        }
+        style.attachmentReference = pattern;
+    }
     const auto hideMode = prJsonMember(d, obj, {"hide_mode", 9});
     if (hideMode != kPrJsonMissing) {
         const auto invalid = [&] {
@@ -557,7 +599,25 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         if (prJsonKind(d, hideMode) != PrJsonKind_Object) return invalid();
         for (auto i = prJsonFirst(d, hideMode); i != kPrJsonMissing; i = prJsonAfter(d, hideMode, i)) {
             const auto key = stringAt(d, i);
-            if (key != "kinds" && key != "notice_fragments" && key != "peer_talk") return invalid();
+            if (key != "always_show" && key != "kinds" && key != "notice_fragments" && key != "peer_talk") return invalid();
+        }
+        const auto always = prJsonMember(d, hideMode, {"always_show", 11});
+        if (always != kPrJsonMissing) {
+            const auto badList = [&] {
+                why = "transcript_style.hide_mode.always_show takes an array of ai, person, tool, bus or notice";
+                return false;
+            };
+            if (prJsonKind(d, always) != PrJsonKind_Array || prJsonCount(d, always) > 5) return badList();
+            style.alwaysShow.clear();
+            for (unsigned i = 0; i < prJsonCount(d, always); ++i) {
+                const auto name = stringAt(d, prJsonElement(d, always, i));
+                if (name == "ai") style.alwaysShow.push_back(EntryKind::AI);
+                else if (name == "person") style.alwaysShow.push_back(EntryKind::Person);
+                else if (name == "tool") style.alwaysShow.push_back(EntryKind::Tool);
+                else if (name == "bus") style.alwaysShow.push_back(EntryKind::Bus);
+                else if (name == "notice") style.alwaysShow.push_back(EntryKind::Notice);
+                else return badList();
+            }
         }
         const auto peerTalk = prJsonMember(d, hideMode, {"peer_talk", 9});
         if (peerTalk != kPrJsonMissing) {
@@ -1385,6 +1445,28 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
 std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle& style, EntryKind speaker, const ChatMarkdown& parsed) {
     if (speaker != EntryKind::Person || !style.personHeadingsAsPrompt) return std::nullopt;
     return chatAsPrompt(parsed);
+}
+
+// Substitute only in the template. A filename can itself contain braces.
+std::string TranscriptStyle::attachmentMarker(std::string_view name, std::size_t bytes, std::uint64_t id) const {
+    std::string result;
+    std::string_view rest = attachmentReference;
+    while (!rest.empty()) {
+        if (rest.starts_with("{name}")) {
+            result += name == "pasted.txt" ? "Pasted" : name;
+            rest.remove_prefix(6);
+        } else if (rest.starts_with("{bytes}")) {
+            result += std::to_string(bytes);
+            rest.remove_prefix(7);
+        } else if (rest.starts_with("{id}")) {
+            result += std::to_string(id);
+            rest.remove_prefix(4);
+        } else {
+            result += rest.front();
+            rest.remove_prefix(1);
+        }
+    }
+    return result;
 }
 
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why) {
