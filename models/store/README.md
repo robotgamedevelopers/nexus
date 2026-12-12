@@ -31,6 +31,8 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `KeepAside`, `SyncDir` | `Journal::open`, before the cut when whole records lie past it (damage inside the log, or a batch torn in its middle): the cut bytes written to a side file `log.cut.<n>` and synced (`Fs::write_new`), then the directory synced, before the log is cut |
 | `Rot(u)` | a disk fault: one durable unit of the log damaged (a bad sector, a badly restored file; `MemFs::corrupt`), bounded by `MaxRots` |
 
+Record numbers are bounded by `MaxSeq` (2^64 - 1 in the code, a u64) and never wrap: `AppendRec` and `CreateSnapTmp` are taken only below it, `RefuseAtMax` is `Journal::append` and `Journal::compact` refusing at it with nothing changed, and `Recover` refuses a snapshot standing for it (`Journal::open`). `NextNum` is the u64's increment, wrapping to 0 past `MaxSeq`, which only the broken variant `wrapseq` takes.
+
 `Bug` selects a broken variant for the reversed witnesses; `"none"` is the code.
 
 ### Properties
@@ -45,6 +47,8 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `CutExact` | after the cut the log is the run of whole records and nothing after it |
 | `NoWholeRecordDestroyed` | no cut removes a whole record that was not first kept in a side file |
 | `RefusesOnlyWithCause` | open refuses only a disk where something would be lost: never one whose log is damaged only inside records its whole snapshot holds (`CoveredLog`) |
+| `NoWrap` | the last record number is within 0 .. `MaxSeq`, every record in any file is numbered 1 .. `MaxSeq`, and no snapshot stands for `MaxSeq` |
+| `SeqNeverDecreases` (action) | while the journal runs, its last record number never goes down |
 
 ### Instances
 
@@ -53,6 +57,7 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `Journal.cfg` | header 2 units, records of 3, snapshot of 2, up to 4 writes, 3 crashes, 2 compactions | 369,740 distinct states, depth 29, 45 s on four workers (space) |
 | `JournalLens.cfg` | records of 3 or 4 units, 3 writes, 3 crashes, 1 compaction | 221,513 distinct states, depth 21, 24 s on four workers (space) |
 | `JournalRot.cfg` | one damaged durable unit of the log anywhere (`MaxRots` 1), 3 writes, 2 crashes, 1 compaction; every property but `NoAckedLost` and `NotBroken` (damage loses records from the store, and can leave a disk the code refuses, loudly) | 60,100 distinct states, 5 s on four workers (space); it reaches two acknowledged records, the damage, a crash and the side file |
+| `JournalMax.cfg` | `MaxSeq` 2, reached within 4 writes, 2 crashes, 2 compactions; every property, `NoWrap` and `SeqNeverDecreases` | 31,253 distinct states, depth 27, 2 s on two workers (hetzner1) |
 | `JournalLarge.cfg` (nightly) | records of 3 or 4 units, 4 writes, 3 crashes, 2 compactions | 2,358,570 distinct states, depth 27, 54 s on eight workers |
 
 Capacity four (four records or snapshots written) is where a torn tail after a compaction, a crash inside the next compaction and a second recovery all fit in one behaviour.
@@ -78,6 +83,9 @@ Each config in `witnesses/` sets `Bug` to one broken variant on a small instance
 | `JNoAside` | open cuts whole records past a damaged one without keeping them | `NoWholeRecordDestroyed` | two appends, a crash that damages record 1 and keeps record 2 whole, recover cuts at 0 and the truncate takes record 2 (store_unit_journal on main: every case of the torn-tail sweep with record 4 whole past a damaged record 3, and the fixture with acknowledged records on both sides of the damage) |
 | `JCutFails` | not a fault in the code: the cut after a failed flush fails too (`CutFails = TRUE`, no bug) | `NoAckedLost` | append, the flush fails, the cut fails (TruncFail), Exit, recover reads the record from the page cache, the sync writes it damaged, ack, crash, recover cuts it: the loss the journal's message guards against by asking for a restart of the machine first |
 | `JRefuseCovered` | open refuses a log damaged only inside records its snapshot holds, as a log that ends before the snapshot | `RefusesOnlyWithCause` | three appends, sync, damage to a record, a snapshot of all three written, synced and named, crash before log.new replaces the log, recover refuses though the snapshot holds every record (store_unit_journal on main: the same disk, refused) |
+| `JWrapSeq` | append at the highest record number wraps it to 0 (main before the bound: record 0 after 2^64 - 1) | `NoWrap` | append record 1 (`MaxSeq` 1), append again: record 0 |
+| `JWrapSeqOrder` | the same wrap, as an order | `SeqNeverDecreases` | append record 1, append again: the last number goes from 1 to 0 |
+| `JCompactAtMax` | compaction at the highest number writes a snapshot standing for it | `NotBroken` | append record 1 (`MaxSeq` 1), sync, a snapshot of 1 written, synced, renamed, crash, recover refuses the snapshot (main: the fuzzer's snapshot of 2^64 - 1) |
 
 ## The binding: code traces checked against the spec
 

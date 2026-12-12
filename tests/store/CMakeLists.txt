@@ -134,6 +134,8 @@ store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
 store_tlc_test(tlc_journal_large  Journal JournalLarge.cfg pass WORKERS 8 NIGHTLY)
+# Record numbers at their highest (MaxSeq 2): append and compaction refused there, a snapshot of it refused at open.
+store_tlc_test(tlc_journal_max    Journal JournalMax.cfg  pass)
 
 # Reversed witnesses: each broken variant must be rejected by the invariant named.
 store_tlc_test(tlc_journal_witness_accept_torn    Journal witnesses/JAcceptTorn.cfg       invariant PROPERTY NoTornAccepted)
@@ -157,6 +159,12 @@ store_tlc_test(tlc_journal_witness_no_aside       Journal witnesses/JNoAside.cfg
 store_tlc_test(tlc_journal_witness_cut_fails      Journal witnesses/JCutFails.cfg         invariant PROPERTY NoAckedLost)
 store_tlc_test(tlc_journal_witness_refuse_covered Journal witnesses/JRefuseCovered.cfg    invariant
                PROPERTY RefusesOnlyWithCause)
+# Record numbers that wrap past the highest (main before the bound: record 0 after 2^64 - 1), and a compaction at the
+# highest number that writes a snapshot open refuses.
+store_tlc_test(tlc_journal_witness_wrap_seq       Journal witnesses/JWrapSeq.cfg          invariant PROPERTY NoWrap)
+store_tlc_test(tlc_journal_witness_wrap_seq_order Journal witnesses/JWrapSeqOrder.cfg     action
+               PROPERTY SeqNeverDecreases)
+store_tlc_test(tlc_journal_witness_compact_at_max Journal witnesses/JCompactAtMax.cfg     invariant PROPERTY NotBroken)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
 foreach(seed 1 2 3 4 5)

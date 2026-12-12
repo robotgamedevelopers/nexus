@@ -48,7 +48,7 @@ Unbounded == 1000000
 \* fits under either, and Unbounded stands for it.
 J == INSTANCE Journal WITH Hdr <- 16, SnapHdr <- 24, RecLens <- TraceRecLens, SnapLens <- TraceSnapLens,
                            SnapCap <- Unbounded,
-                           MaxRots <- Unbounded, CutFails <- TRUE,
+                           MaxRots <- Unbounded, CutFails <- TRUE, MaxSeq <- Unbounded,
                            MaxWrites <- Unbounded, MaxCrashes <- Unbounded, MaxCompacts <- Unbounded, Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -124,5 +124,6 @@ NoAckedLost == J!NoAckedLost
 CutExact == J!CutExact
 NoWholeRecordDestroyed == J!NoWholeRecordDestroyed
 RefusesOnlyWithCause == J!RefusesOnlyWithCause
+NoWrap == J!NoWrap
 
 =============================================================================
