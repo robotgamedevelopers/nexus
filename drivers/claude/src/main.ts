@@ -31,7 +31,7 @@ import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, ty
 import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
-import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
+import { guardedGitEnv, hardenedGitEnv, isExecutableFile, kDriverDir, pinnedGit, rootHooks, wallOptions, spawnWithToken } from './wall.js';
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
@@ -87,6 +87,13 @@ if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
     }
 }
 
+// The git the guard runs (wall.ts kGitGuardDir), pinned once at the start from fixed places, never from PATH. None
+// found: the guard refuses every git, saying so.
+const realGit = pinnedGit(process.platform, isExecutableFile);
+if (realGit === undefined && !checking) {
+    process.stderr.write('nexus-claude-driver: no git found in the places nexus pins it from (wall.ts kGitPlaces): git is refused to the AI and its harness\n');
+}
+
 let grant: ReturnType<typeof gitGrant> | undefined;
 const configuredRoutes = env['NEXUS_WORK_ROUTES'];
 delete env['NEXUS_WORK_ROUTES'];
@@ -131,6 +138,8 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     }
     // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
     if (wall) childEnv = hardenedGitEnv(childEnv);
+    // And every git the harness runs, outside the sandbox or in it, goes through the guard (wall.ts kGitGuardDir).
+    if (wall) childEnv = guardedGitEnv(childEnv, realGit);
     // A walled AI's temporary files and caches go to its own temporary directory, which the wall writes: no tool
     // reaches for a cache outside the allow-list (env.ts cacheEnv).
     if (wall) childEnv = cacheEnv(childEnv, aiTmp());

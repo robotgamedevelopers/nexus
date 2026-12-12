@@ -683,7 +683,7 @@ std::string stageSource(const Ports& ports, const std::string& source, const std
     const Run list = ports.run({"git", "-C", source, "-c", "core.quotepath=off", "ls-files"}, source, true);
     const Run head = ports.run({"git", "-C", source, "rev-parse", "HEAD"}, source, true);
     if (list.code != 0 || head.code != 0 || head.out.size() < 40) return "git ls-files or rev-parse in " + source + " failed (not a git checkout?)";
-    const Run status = ports.run({"git", "-C", source, "status", "--porcelain", "--untracked-files=no"}, source, true);
+    const Run status = ports.run({"git", "-C", source, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"}, source, true);
     std::error_code ec;
     std::istringstream lines(list.out);
     for (std::string path; std::getline(lines, path);) {

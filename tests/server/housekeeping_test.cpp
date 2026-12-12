@@ -3,7 +3,7 @@
 // trigger; the run's command line; and the real Fs on files inside this test's working directory (an open file is in
 // use, a read-only tree is erased, a keep mark holds). Time is an argument: no clock, no sockets, no network.
 //
-//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy (all when none)
+//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy submodule (all when none)
 
 #include "server/housekeeping.h"
 #include "server/housekeeping_posix.h"
@@ -12,6 +12,7 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -445,6 +446,72 @@ void posix() {
     fs::remove_all(base, ec);
 }
 
+// git, with git's global and system config off, in `cwd`: its exit status. The test's own, outside housekeeping's.
+int gitIn(const std::string& cwd, const std::string& args) {
+    const std::string cmd = "cd '" + cwd + "' && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c user.name=t "
+        "-c user.email=t@t -c init.defaultBranch=main -c protocol.file.allow=always " + args + " >/dev/null 2>&1";
+    const int rc = std::system(cmd.c_str());
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : 128;
+}
+
+// The submodule canary: an AI's clone whose .gitmodules says `ignore = none` for a submodule whose git directory sits
+// behind a gitfile in a folder of another name, with a clean filter (for every file, by the submodule's own
+// .gitattributes) that makes a marker. git status in the clone, unguarded, runs it as whoever runs git. Housekeeping's
+// status never does (--ignore-submodules=dirty on its command line), and a submodule moved to another commit still
+// makes the clone unclean. The red control, plain git status, runs last on the same clone, so it is shown armed.
+void submodule() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::current_path() / "submodule-canary";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "root/ada");
+    const std::string root = (base / "root").string(), dir = (base / "root/ada").string();
+    const std::string src = dir + "/subsrc", repo = dir + "/clone", hidden = dir + "/innocuous-dir",
+        marker = (base / "FILTER-RAN").string();
+    auto write = [](const std::string& p, const std::string& text) { std::ofstream(p) << text; };
+    auto dirtySub = [&] {
+        write(repo + "/sub/s", "changed " + std::to_string(std::rand()) + "\n");
+        const timespec later[2] = {{kNow + kDay, 0}, {kNow + kDay, 0}};
+        ::utimensat(AT_FDCWD, (repo + "/sub/s").c_str(), later, 0);
+    };
+    fs::create_directories(src);
+    fs::create_directories(repo);
+    write(src + "/s", "s\n");
+    check(gitIn(src, "init -q") == 0 && gitIn(src, "add s") == 0 && gitIn(src, "commit -qm s") == 0, "the submodule's source");
+    write(repo + "/a", "a\n");
+    check(gitIn(repo, "init -q") == 0 && gitIn(repo, "add a") == 0 && gitIn(repo, "commit -qm a") == 0, "the clone");
+    check(gitIn(repo, "clone -q ../subsrc sub") == 0 && gitIn(repo, "add sub") == 0, "the submodule");
+    fs::rename(repo + "/sub/.git", hidden, ec);
+    check(!ec, "the submodule's git directory moved behind a gitfile", ec.message());
+    write(repo + "/sub/.git", "gitdir: " + hidden + "\n");
+    std::ofstream(hidden + "/config", std::ios::app) << "[filter \"x\"]\n\tclean = touch " << marker << "; cat\n";
+    write(repo + "/sub/.gitattributes", "* filter=x\n");
+    write(repo + "/.gitmodules", "[submodule \"sub\"]\n\tpath = sub\n\turl = ../subsrc\n\tignore = none\n");
+    check(gitIn(repo, "add .gitmodules") == 0 && gitIn(repo, "commit -qm m") == 0, "the .gitmodules commit");
+    dirtySub();
+    check(!fs::exists(marker), "the filter has not run while the canary was made");
+
+    const auto real = makePosixFs({});
+    const Facts dirty = real->facts(repo, false, true);
+    check(dirty.git, "the canary is a clone");
+    check(!fs::exists(marker), "housekeeping's git status ran the submodule's filter");
+    // A submodule at another commit than the clone records: not clean (committed in it with its filter off).
+    check(gitIn(repo + "/sub", "-c filter.x.clean=cat checkout -q -- s") == 0, "the submodule's change undone");
+    write(repo + "/sub/n", "n\n");
+    check(gitIn(repo + "/sub", "-c filter.x.clean=cat add n") == 0 &&
+          gitIn(repo + "/sub", "-c filter.x.clean=cat commit -qm n") == 0, "a commit in the submodule");
+    fs::remove(marker, ec);
+    dirtySub();
+    const Facts moved = real->facts(repo, false, true);
+    check(!moved.clean, "a submodule moved to another commit makes the clone unclean");
+    check(!fs::exists(marker), "housekeeping's git status ran the submodule's filter (moved)");
+    // The red control: plain git status, on the same clone, runs the filter.
+    check(gitIn(repo, "status --porcelain") == 0, "plain git status");
+    check(fs::exists(marker), "plain git status ran the submodule's filter (the canary is armed)");
+    fs::remove_all(base, ec);
+    check(!ec, "remove the submodule canary", ec.message());
+}
+
 // The packaged server rules' answer (policy/rules/server/housekeeping.star), read into settings.
 void policy() {
     nexus::policy::Host host("server");
@@ -486,7 +553,8 @@ void policy() {
 int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
     const std::pair<const char*, void (*)()> groups[] = {{"rules", rules}, {"never", never}, {"recheck", recheck},
-        {"dry", dry}, {"schedule", schedule}, {"args", args}, {"floor", rootFloors}, {"posix", posix}, {"policy", policy}};
+        {"dry", dry}, {"schedule", schedule}, {"args", args}, {"floor", rootFloors}, {"posix", posix}, {"policy", policy},
+        {"submodule", submodule}};
     bool ran = false;
     for (const auto& [name, fn] : groups) {
         if (!only.empty() && only != name) continue;

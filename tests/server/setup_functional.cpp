@@ -249,7 +249,14 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             const auto said = [&](const char* w) { return std::find(argv.begin(), argv.end(), w) != argv.end(); };
             if (said("ls-files")) return Run{0, "CMakeLists.txt\ndrivers/claude/package.json\ndrivers/claude/bin/bus\n"};
             if (said("rev-parse")) return Run{0, std::string(40, 'a') + "\n"};
-            if (said("status")) return Run{0, ""};
+            if (said("status")) {
+                // No git inside a submodule of the source (housekeeping_test's submodule canary shows why).
+                if (!said("--ignore-submodules=all")) {
+                    std::fprintf(stderr, "FAIL setup's git status runs without --ignore-submodules=all\n");
+                    std::exit(1);
+                }
+                return Run{0, ""};
+            }
         }
         if (argv[0] == f.root + "/fake/uv") {
             ++f.uv;

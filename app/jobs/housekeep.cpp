@@ -543,7 +543,11 @@ public:
         if (with_git && f.is_git) {
             const std::string& gd = resolved.empty() ? path : resolved;
             std::string st_out, stash_out, rev_out;
-            const bool ok1 = run_git(gd, {"status", "--porcelain", "--untracked-files=normal"}, st_out);
+            // --ignore-submodules=dirty on the command line, where nothing in the AI's clone overrides it: no git runs
+            // inside a submodule (whose config, behind a gitfile anywhere, could name a filter to run), and a
+            // submodule moved to another commit still shows, so the clone is not clean.
+            const bool ok1 = run_git(gd, {"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"},
+                                     st_out);
             const bool ok2 = run_git(gd, {"stash", "list"}, stash_out);
             const bool ok3 = run_git(gd, {"rev-list", "-n", "1", "HEAD", "--branches", "--not", "--remotes"}, rev_out);
             f.clean_git = ok1 && st_out.empty() && ok2 && stash_out.empty();

@@ -24,7 +24,7 @@ restore_claude_node_modules() {
   local why=""
   if [ ! -f drivers/claude/node_modules/typescript/bin/tsc ]; then
     why="drivers/claude/node_modules is missing"
-  elif ! git diff --quiet "$1" HEAD -- drivers/claude/package-lock.json; then
+  elif ! git diff --quiet --ignore-submodules=all "$1" HEAD -- drivers/claude/package-lock.json; then
     why="drivers/claude/package-lock.json changed since $1"
   fi
   [ -n "$why" ] || return 0
