@@ -25,11 +25,11 @@ int main(int argc, char** argv) {
         faults.skip_recovery_seal = argc == 5 && std::string(argv[4]) == "--faulty-skipseal";
         if (!DriverSessionManager::open(*store, host, "srv", "/srv", mgr, faults).is_ok()) return 1;
         if (step == 0) {
-            mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
-                                     std::vector<int>&) { return Status::ok(); });
+            // The shipped library permits Mock only for a designated admin in this in-memory fixture.
+            mgr->set_admin_authority([](const std::string& ai) { return ai == "recovery-test"; });
             SessionConfig cfg;
             cfg.session_id = "s";
-            cfg.ai_name = "emma";
+            cfg.ai_name = "recovery-test";
             cfg.harness = Harness::Mock;
             cfg.binary = "/bin/mock";
             if (!mgr->create_or_update_session(cfg).is_ok()) return 1;

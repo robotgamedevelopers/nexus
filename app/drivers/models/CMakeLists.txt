@@ -67,7 +67,7 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDrive
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY concurrentsteer)
 
 add_executable(app_drivers_recovery_walk ../tests/recovery_walk.cpp)
-target_link_libraries(app_drivers_recovery_walk PRIVATE nexus_app_drivers_mock_on)
+target_link_libraries(app_drivers_recovery_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_recovery_walk PRIVATE ${app_drivers_warnings})
 app_drivers_tlc(app_drivers_tlc_recovery DriverRecovery DriverRecovery.cfg pass NODEADLOCK
                 WALK app_drivers_recovery_walk DATA DriverRecoveryData SEED 1 STEPS 3)
