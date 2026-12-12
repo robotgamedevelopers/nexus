@@ -243,8 +243,12 @@ Status UdpSocket::send(const Endpoint& to, const std::uint8_t* data, std::size_t
     if (!to.valid() || !fill_sockaddr(to.host, to.port, ss, len, v6) || v6 != ipv6_) return Status{Code::invalid, 0, "bad endpoint"};
     for (int tries = 0; tries < 16; ++tries) {
 #if defined(_WIN32)
+        if (size > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return Status{Code::invalid, 0, "sendto size overflow"};
         int n = ::sendto(as_sock(fd_), reinterpret_cast<const char*>(data), static_cast<int>(size), 0, reinterpret_cast<const sockaddr*>(&ss), len);
-        if (n != SOCKET_ERROR) return Status{};
+        if (n != SOCKET_ERROR) {
+            if (static_cast<std::size_t>(n) != size) return Status{Code::os, 0, "short sendto"};
+            return Status{};
+        }
         int e = ::WSAGetLastError();
         if (e == WSAEINTR) continue;
         if (e == WSAEWOULDBLOCK || e == WSAENOBUFS || e == WSAENETDOWN || e == WSAENETUNREACH || e == WSAENETRESET ||
@@ -253,7 +257,10 @@ Status UdpSocket::send(const Endpoint& to, const std::uint8_t* data, std::size_t
         return sock_error("sendto");
 #else
         ssize_t n = ::sendto(as_sock(fd_), data, size, 0, reinterpret_cast<const sockaddr*>(&ss), len);
-        if (n >= 0) return Status{};
+        if (n >= 0) {
+            if (static_cast<std::size_t>(n) != size) return Status{Code::os, 0, "short sendto"};
+            return Status{};
+        }
         int e = errno;
         if (e == EINTR) continue;
         if (e == EAGAIN || e == EWOULDBLOCK || e == ENOBUFS || e == ENETDOWN || e == ENETUNREACH || e == ENETRESET ||
@@ -367,7 +374,8 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
                           std::int64_t timeout_ms, std::size_t max_bytes, std::string& out_output, int& out_exit_code) {
     out_output.clear(); out_exit_code = -1;
     std::int64_t start = clock.now_ms();
-    char buf[4096];
+    char buf[4096] = {};
+    struct BufWipe { char* p; std::size_t n; ~BufWipe() { secure_zero(p, n); } } buf_wipe{buf, sizeof(buf)};
     bool child_ended = false;
     platform::ExitStatus ended_st;
     auto fail_limit = [&]() {

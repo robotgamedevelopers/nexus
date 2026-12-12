@@ -172,6 +172,7 @@ void Session::prune_retired() {
 
 Status Session::open_channel(const std::string& name, ChannelId& out_id) {
     out_id = 0;
+    if (!fatal_.ok()) return fatal_;
     if (name.empty() || name.size() > kMaxChannelNameBytes) return Status{Code::invalid, 0, "invalid channel name"};
     if (next_channel_num_ >= 0x7FFFFFFFu) return Status{Code::nonce_exhausted, 0, "channel id space used up"};  // #1082 H-05
     bool idle = !has_pending_tx();
@@ -187,6 +188,7 @@ Status Session::open_channel(const std::string& name, ChannelId& out_id) {
 }
 
 Status Session::write_channel(ChannelId id, const void* data, std::size_t size) {
+    if (!fatal_.ok()) return fatal_;
     auto it = channels_.find(id);
     if (it == channels_.end()) return Status{Code::not_found, 0, "no such channel"};
     Channel& ch = it->second;
@@ -239,6 +241,7 @@ Status Session::read_channel_string(ChannelId id, std::size_t max_bytes, std::st
 }
 
 Status Session::close_channel(ChannelId id) {
+    if (!fatal_.ok()) return fatal_;
     auto it = channels_.find(id);
     if (it == channels_.end()) return Status{Code::not_found, 0, "no such channel"};
     Channel& ch = it->second;
