@@ -10,6 +10,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -1211,6 +1212,58 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+
+void test_os_symlink_store_dir_refused() {
+#if !defined(_WIN32)
+    const std::string base = "/tmp/nexus_store_sym_test_" + std::to_string(static_cast<unsigned long long>(::getpid()));
+    const std::string real_dir = base + "_real";
+    const std::string sym_dir = base + "_sym";
+    std::error_code ec;
+    std::filesystem::remove_all(real_dir, ec);
+    std::filesystem::remove(sym_dir, ec);
+    std::filesystem::create_directories(real_dir, ec);
+    CHECK(::symlink(real_dir.c_str(), sym_dir.c_str()) == 0);
+
+    auto fs = make_os_fs();
+    for (const std::string& candidate : {sym_dir, sym_dir + "/"}) {
+        for (bool create : {false, true}) {
+            std::unique_ptr<Store> s;
+            OpenOptions opts;
+            opts.create_if_missing = create;
+            Status st = Store::open(*fs, candidate, opts, s);
+            CHECK(!st.is_ok());
+            CHECK(s == nullptr);
+        }
+    }
+
+    // Real directory with trailing slash still opens cleanly.
+    {
+        std::unique_ptr<Store> s;
+        OpenOptions opts;
+        opts.create_if_missing = true;
+        CHECK(Store::open(*fs, real_dir + "/", opts, s).is_ok());
+        CHECK(s->close().is_ok());
+    }
+
+    // PosixFs::read_whole refuses files exceeding kMaxStoreFileBytes (256 MiB) before allocating.
+    {
+        const std::string big_file = real_dir + "/oversized.bin";
+        const int fd = ::open(big_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        CHECK(fd >= 0);
+        CHECK(::ftruncate(fd, static_cast<off_t>((256LL * 1024LL * 1024LL) + 1LL)) == 0);
+        ::close(fd);
+        Bytes buf;
+        Status rs = fs->read_whole(big_file, buf);
+        CHECK(!rs.is_ok());
+        CHECK(buf.empty());
+    }
+
+    std::filesystem::remove(sym_dir, ec);
+    std::filesystem::remove_all(real_dir, ec);
+#endif
+    std::printf("  [PASS] test_os_symlink_store_dir_refused\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1243,6 +1296,7 @@ int main(int argc, char** argv) {
         std::printf("Running app_store functional tests:\n");
         test_os_real_flock_and_persistence();
         test_concurrent_threads_single_store();
+        test_os_symlink_store_dir_refused();
     }
 
     CHECK(g_checks.load() > 0);

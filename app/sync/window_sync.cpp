@@ -461,8 +461,22 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
     std::uint32_t crc = r.u32();
     std::uint64_t offset = r.u64();
     store::Bytes data = r.bytes();
-    if (!r.ok() || !r.done() || blob_id.empty() || total_size > kMaxFrameBytes) {
+    constexpr std::size_t kMaxBlobIdBytes = 256u;
+    constexpr std::size_t kMaxStagingBlobs = 32u;
+    constexpr std::size_t kMaxTotalStagingBytes = 2u * kMaxFrameBytes;
+    if (!r.ok() || !r.done() || blob_id.empty() || blob_id.size() > kMaxBlobIdBytes || total_size > kMaxFrameBytes) {
         return Status::make(Code::Failed, "malformed BlobChunk");
+    }
+    if (staging_blobs_.find(blob_id) == staging_blobs_.end() && staging_blobs_.size() >= kMaxStagingBlobs) {
+        return Status::make(Code::Busy, "too many concurrent staging blobs");
+    }
+    std::size_t cur_staging_bytes = 0;
+    for (const auto& [k, v] : staging_blobs_) {
+        if (k == blob_id && offset == 0) continue;
+        cur_staging_bytes += v.bytes.size();
+    }
+    if (data.size() > kMaxTotalStagingBytes || cur_staging_bytes > kMaxTotalStagingBytes - data.size()) {
+        return Status::make(Code::Busy, "staging blob byte cap exceeded");
     }
 
     auto& sb = staging_blobs_[blob_id];
@@ -494,7 +508,7 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
     store::Reader r(body);
     const std::uint32_t raw_code = r.u32();
     std::string msg = r.str();
-    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::GapCompacted)) {
+    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::AckEvicted)) {
         return Status::make(Code::Failed, "malformed SyncError");
     }
     Code code = static_cast<Code>(raw_code);

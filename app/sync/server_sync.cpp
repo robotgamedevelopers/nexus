@@ -9,6 +9,8 @@ namespace nexus::app::sync {
 namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
+constexpr std::size_t kMaxClientIdBytes = 256u;
+constexpr std::size_t kMaxClients = 256u;
 
 std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
     return client_id + "#" + std::to_string(epoch);
@@ -587,7 +589,12 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     bool force_resync = r.u8() != 0;
     std::uint64_t client_epoch = 0;
     if (r.ok() && !r.done()) client_epoch = r.u64();
-    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
+    if (!r.ok() || !r.done() || client_id.empty() || client_id.size() > kMaxClientIdBytes) {
+        return Status::make(Code::Refused, "malformed WindowHello");
+    }
+    if (clients_.find(client_id) == clients_.end() && clients_.size() >= kMaxClients) {
+        return Status::make(Code::Busy, "too many sync clients");
+    }
 
     Status bs = check_and_bind_connection_unlocked(client_id);
     if (!bs.is_ok()) return bs;
@@ -721,7 +728,7 @@ Status ServerSync::handle_watermark(store::ByteSpan body) {
     std::string client_id = r.str();
     std::uint64_t client_epoch = r.u64();
     std::uint64_t watermark = r.u64();
-    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed CommandWatermark");
+    if (!r.ok() || !r.done() || client_id.empty() || client_id.size() > kMaxClientIdBytes) return Status::make(Code::Refused, "malformed CommandWatermark");
     Status bs = check_and_bind_connection_unlocked(client_id);
     if (!bs.is_ok()) return bs;
     auto it = clients_.find(client_id);
@@ -737,7 +744,12 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     store::Reader r(body);
     std::string client_id = r.str();
     std::uint64_t applied_seq = r.u64();
-    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed ResyncRequest");
+    if (!r.ok() || !r.done() || client_id.empty() || client_id.size() > kMaxClientIdBytes) {
+        return Status::make(Code::Refused, "malformed ResyncRequest");
+    }
+    if (clients_.find(client_id) == clients_.end() && clients_.size() >= kMaxClients) {
+        return Status::make(Code::Busy, "too many sync clients");
+    }
     Status bs = check_and_bind_connection_unlocked(client_id);
     if (!bs.is_ok()) return bs;
     ClientSession& client = clients_[client_id];
@@ -757,8 +769,11 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
     cmd.payload = r.bytes();
     std::uint64_t client_epoch = 0;
     if (r.ok() && !r.done()) client_epoch = r.u64();
-    if (!r.ok() || !r.done() || cmd.client_id.empty() || cmd.cmd_seq == 0) {
+    if (!r.ok() || !r.done() || cmd.client_id.empty() || cmd.client_id.size() > kMaxClientIdBytes || cmd.cmd_seq == 0) {
         return Status::make(Code::Refused, "malformed SyncCommand");
+    }
+    if (clients_.find(cmd.client_id) == clients_.end() && clients_.size() >= kMaxClients) {
+        return Status::make(Code::Busy, "too many sync clients");
     }
 
     Status bs = check_and_bind_connection_unlocked(cmd.client_id);
