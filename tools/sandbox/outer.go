@@ -47,26 +47,59 @@ func outerWallOf(env []string) *outerWall {
 	return o
 }
 
-// outerRoots is each absolute entry, as given and as it resolves.
+// outerRoots is each absolute entry that is its own real path: no component of it a link. A root the caller named
+// that a link replaced since (whoever writes its parent can rename it) holds nothing, never the place the link names
+// (~/.ssh, ~/Documents, another AI's directory); the caller names the resolved form of a root that is a link by design
+// (macOS's /tmp, /private/tmp) beside it.
 func outerRoots(list string) []string {
 	var out []string
 	for _, p := range strings.Split(list, ":") {
-		if !filepath.IsAbs(p) {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			continue
 		}
-		out = append(out, filepath.Clean(p))
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			out = append(out, r)
+		if r, err := filepath.EvalSymlinks(p); err == nil && r == p {
+			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// holds says whether the resolved path is inside one of roots. A root that is /, the home directory or above it
-// holds nothing.
-func (o *outerWall) holds(resolved string, roots []string) bool {
+// outerFloor is the places under HOME the outer wall never grants and no root of it holds, whatever the caller named
+// (Nexus's src/policy/host.cpp wallFloor and drivers/claude/src/wall.ts kCredentialStores): the ssh keys, Nexus's own
+// state, nova-bus's settings, the macOS keychains and the person's other credential files.
+var outerFloor = []string{".ssh", ".nexus", ".config/nova-bus", "Library/Keychains", ".config/gh", ".git-credentials",
+	".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets"}
+
+// outerFloorRead is the one part of the floor a read may still reach: the Nexus server's builds.
+const outerFloorRead = ".nexus/server/builds"
+
+func pathUnder(p, r string) bool {
+	return p == r || r == "/" || strings.HasPrefix(p, r+"/")
+}
+
+// onFloor says whether p is, is inside or holds one of outerFloor under HOME (as given and resolved).
+func (o *outerWall) onFloor(p string, forRead bool) bool {
+	for _, h := range o.homes {
+		for _, s := range outerFloor {
+			if forRead && s == ".nexus" && pathUnder(p, h+"/"+outerFloorRead) {
+				continue
+			}
+			if pathUnder(p, h+"/"+s) || pathUnder(h+"/"+s, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// holds says whether the resolved path is inside one of roots and off the floor (onFloor). A root that is /, the
+// home directory or above it, or on the floor, holds nothing.
+func (o *outerWall) holds(resolved string, roots []string, forRead bool) bool {
+	if o.onFloor(resolved, forRead) {
+		return false
+	}
 	for _, r := range roots {
-		if r == "/" || o.floor(r) {
+		if r == "/" || o.floor(r) || o.onFloor(r, forRead) {
 			continue
 		}
 		if resolved == r || strings.HasPrefix(resolved, r+"/") {

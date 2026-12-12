@@ -102,20 +102,20 @@ func plainRoot(root string) bool {
 // floorRoot says whether a wall root may hold nothing: the file system's root, the home directory or above it, or a
 // root that is, holds or is inside one of the floor's places. The server never names one (src/policy/host.cpp
 // wallFloor), and a root that resolves to one is not a plain root (plainRoot).
-func floorRoot(root string, homes []string) bool {
+func floorRoot(root string, homes []string, forRead bool) bool {
 	for _, home := range homes {
 		if home == root || strings.HasPrefix(home, root+"/") {
 			return true
 		}
 	}
-	return root == "/" || inFloor(root, homes, false)
+	return root == "/" || inFloor(root, homes, forRead)
 }
 
 // within says whether path, as the file system resolves it, is inside one of roots: each a plain root (plainRoot), not
 // on the floor (floorRoot).
-func within(path string, roots []string, homes []string) bool {
+func within(path string, roots []string, homes []string, forRead bool) bool {
 	for _, r := range roots {
-		if floorRoot(r, homes) || !plainRoot(r) {
+		if floorRoot(r, homes, forRead) || !plainRoot(r) {
 			continue
 		}
 		if under(path, r) {
@@ -228,7 +228,7 @@ func wallHolds(reads, writes []string, env []string) error {
 				return fmt.Errorf("%s %s is, holds or is inside ~/.ssh, ~/.nexus, ~/.config/nova-bus or a credential "+
 					"store, which no grant reaches", flag, g)
 			}
-			if !within(real, roots, homes) {
+			if !within(real, roots, homes, flag == "read") {
 				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"): give a "+
 					"%s inside one of %s (a root that is a link, or has one in its path, holds nothing)", flag, g, flag,
 					strings.Join(roots, " "))
