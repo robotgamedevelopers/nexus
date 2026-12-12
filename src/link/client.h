@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "link/bootstrap.h"
+#include "link/client_call.h"
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/sessions.h"
@@ -52,6 +53,8 @@ public:
         // afresh), handed over on the link's thread as the state arrives, never waiting on a frame or a poll: a hidden
         // window draws no frames and polls nothing, and still takes the server's UI (models/UiBundle.tla Settles).
         std::function<void(const sync::UiBundleRef&)> uiBundleArrived;
+        // Starts work on the window's private settings. Empty on platforms without a handler.
+        ClientCalls::Start clientCall = {};
     };
 
     struct Snapshot {

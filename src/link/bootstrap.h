@@ -81,6 +81,8 @@ struct Bootstrap {
     // nexus-link-relay's --local, for the window on Windows whose server is the one in WSL2, beside the relay. The host
     // is then only a name for messages.
     bool local = false;
+    // Set only by a window with a local client-config handler.
+    bool clientCalls = false;
 };
 
 // The variable that tells nexus-server new to ask only a running server.

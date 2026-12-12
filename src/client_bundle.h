@@ -54,6 +54,10 @@ public:
     // The frame: the newest bundle the server sent. Only the newest waiting is taken.
     void offer(sync::UiBundleRef bundle);
 
+    // Run on a worker, serialized with bundle changes so validation and publication
+    // see the same bundle throughout the edit.
+    std::string clientCall(const std::string& request);
+
 private:
     void run();
 

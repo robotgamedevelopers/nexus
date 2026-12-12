@@ -81,6 +81,7 @@
 #include <map>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -2138,6 +2139,9 @@ int nexusClientMain(int argc, char** argv) {
         // (no frames: before its first show after a launch or a restart) takes it too.
         if (!home.empty()) {
             const auto bundles = std::make_shared<ServerBundles>(home);
+            options.clientCall = [bundles](const std::string& request) {
+                return std::async(std::launch::async, [bundles, request] { return bundles->clientCall(request); });
+            };
             options.uiBundleStamp = [bundles] { return bundles->connecting(); };
             options.uiBundleArrived = [bundles](const sync::UiBundleRef& bundle) { bundles->offer(bundle); };
         }
