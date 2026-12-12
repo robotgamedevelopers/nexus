@@ -385,6 +385,7 @@ std::vector<ProcRow> userProcesses() {
 
 class PosixHost : public Drivers::Host {
 public:
+    explicit PosixHost(int holdFd = -1) : hold(holdFd) {}
     int hold = -1;  // Options::buildHold
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
         return spawnDriver(argv, {}, in, out, why, hold);
@@ -419,18 +420,13 @@ public:
     void killOne(pid_t pid, int sig) override { ::kill(pid, sig); }
 };
 
-PosixHost& posixHost() {
-    static PosixHost host;
-    return host;
-}
-
 } // namespace
 
 Drivers::Drivers(const sync::SessionStore& store, Options options)
-    : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()),
-      relay_(options_.home, options_.busRun, options_.busSpawn) {
-    if (options_.host == nullptr) posixHost().hold = options_.buildHold;
-}
+    : store_(store), options_(std::move(options)),
+      ownedHost_(options_.host != nullptr ? nullptr : std::make_unique<PosixHost>(options_.buildHold)),
+      host_(options_.host != nullptr ? options_.host : ownedHost_.get()),
+      relay_(options_.home, options_.busRun, options_.busSpawn) {}
 
 void Drivers::log(sync::SessionId id, const std::string& what) const {
     if (options_.logged) options_.logged("session " + std::to_string(id) + ": " + what);
