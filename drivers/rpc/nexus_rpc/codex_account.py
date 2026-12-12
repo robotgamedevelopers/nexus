@@ -29,7 +29,7 @@ APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_regist
 # each tool's own deadline (tools.json, the helper's, or the AI's timeoutSeconds) always answers first. Codex's default
 # is 60 s.
 TOOL_TIMEOUT_SECONDS = served.FOREVER
-# A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
+# Non-admin Codex uses its native macOS sandbox for model commands. The app-server process itself runs directly.
 NEEDS_SANDBOX = True
 _AUTH = (
     "-c",

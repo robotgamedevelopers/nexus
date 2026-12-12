@@ -25,3 +25,7 @@ drivers/rpc test_linux_wall_vendors.Walled.test_grok_conversation_starts_in_the_
 drivers/rpc test_linux_wall_vendors.Walled.test_antigravity_login_prints_its_google_page_inside_the_wall
 drivers/rpc test_linux_wall_vendors.Walled.test_antigravity_conversation_starts_in_the_wall_and_needs_a_sign_in
 drivers/rpc test_linux_wall_vendors.DriverCheck.test_the_check_asks_for_the_sign_in
+
+# Manual qualification on a dedicated Mac with NEXUS_TEST_CODEX_SEATBELT_NESTING=1.
+# This checks a proposed outer profile, outside the current launch contract.
+drivers/rpc test_codex_account.Accounts.test_native_seatbelt_nesting

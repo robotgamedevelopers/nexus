@@ -451,7 +451,8 @@ slot in the host's one ledger, counted with every other build on the machine, an
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
   (the whole disk). A limited AI keeps `:minimal` and its own directory. Both read the system perl runtime
   (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
-  scripts need to start.
+  scripts need to start. The driver launches the Codex app server directly. Its named profile restricts model
+  commands. Whole-process isolation remains pending macOS compatibility testing.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
   get a limited AI's reads and writes, widened to its own wall's directories, never all of the home directory; with
   no wall named it is walled all the same, to its own directory and the temporary ones. On macOS its sandbox's reads
@@ -496,7 +497,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   reachable in the wall. Where Linux says less than macOS: Landlock filters TCP by port, not host, so port 443 (and
   for Antigravity the ephemeral range) is reachable on any host, where macOS allows the ephemeral ports on localhost
   only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
-  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
+  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. On macOS its
+  non-admin conversation process also starts in a Seatbelt allow-list (`muse_account.chat_command`), with private
+  account state and scratch and a read-only room. Nexus grants outbound TCP to port 443, access to the
+  system resolver socket, and access to the session's project-tool socket when project tools are served.
+  The profile imports Apple's `system.sb`, which also grants platform services, including file and local IPC
+  exceptions. The profile denies operations that match no rule.
+  On macOS the project shell needs read access to the literal root directory to launch. The
+  directory policy tests check denial below it, including /Users, /Volumes, /Library and the
+  data volume's Users directory. Only the project shell test also requires denial of /System.
+  Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
