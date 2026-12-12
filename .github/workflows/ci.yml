@@ -41,7 +41,7 @@ permissions:
 
 env:
   # Even on a narrow PR keep the app, native packaging, frame and Mac login item checks.
-  NEXUS_MAC_PR: '^(window_|frame_trace_|sprint_board$|setup_functional_macwindow$|build_unit_(app_identity(_detects)?|macos_local_signing|update_client)$|driver_bus_listener_idle$)'
+  NEXUS_MAC_PR: '^(window_|frame_trace_|sprint_board$|setup_functional_macwindow$|build_unit_(app_identity(_detects)?|macos_local_signing|update_client|ui_audio_packaged(_detects)?)$|(menu_rows|phone_layout|phone_policy|voice_window)_unit$|driver_bus_listener_idle$)'
   # Apple changes, ambiguous diffs and runs outside pull requests keep the full split.
   # The tier_pr tests that start the real server (the link, setup, the supervision swap, the Claude login's renewal and the
   # bus hook): the macos-link job runs them (-R), the macos job runs every other tier_pr test (-E). One definition, so the
@@ -77,7 +77,7 @@ jobs:
           persist-credentials: false
           # The PR merge ref carries both parents. Take their history for the merge base, including on forks.
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-      - name: Check full Mac selection on Apple paths and shared guards
+      - name: Check that only documentation and model changes can narrow Mac coverage
         run: python3 -I .github/mac-full.py --self-test
       - name: Choose the Mac tier and the independent Tailscale shim check
         id: shim
