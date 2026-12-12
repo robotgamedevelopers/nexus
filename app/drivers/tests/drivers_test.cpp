@@ -386,6 +386,28 @@ void test_antigravity_settings_and_worker_eager_fix() {
     CHECK(build_launch_spec(mac_opts, mspec).is_ok());
     CHECK(mspec.argv.front() == "/usr/bin/sandbox-exec");
     CHECK(has_arg(mspec.argv, "--cli_dir_name=."));
+    // macOS Antigravity profile must explicitly deny localhost SSH (22) and Redis (6379) AFTER localhost:* allow
+    // (SBPL last-match-wins) both with and without project tools.
+    auto extract_sbpl = [](const std::vector<std::string>& argv) -> std::string {
+        for (std::size_t i = 0; i + 1 < argv.size(); ++i) {
+            if (argv[i] == "-p") return argv[i + 1];
+        }
+        return {};
+    };
+    for (bool proj : {true, false}) {
+        HarnessLaunchOptions mopts = mac_opts;
+        mopts.include_project_tools = proj;
+        HarnessLaunchSpec spec_out;
+        CHECK(build_launch_spec(mopts, spec_out).is_ok());
+        const std::string prof = extract_sbpl(spec_out.argv);
+        CHECK(!prof.empty());
+        const std::size_t allow_pos = prof.find("(remote tcp \"localhost:*\")");
+        const std::size_t deny_pos =
+            prof.find("(deny network-outbound (remote tcp \"localhost:22\") (remote tcp \"localhost:6379\"))");
+        CHECK(allow_pos != std::string::npos);
+        CHECK(deny_pos != std::string::npos);
+        CHECK(deny_pos > allow_pos);
+    }
 
     std::printf("  PASS test_antigravity_settings_and_worker_eager_fix\n");
 }

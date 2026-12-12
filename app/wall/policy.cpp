@@ -865,7 +865,8 @@ void assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
     }
 }
 
-// allow_udp (egress ports, v1's --net-tcp): inet UDP datagram sockets too, for the resolver; TCP stays Landlock's.
+// allow_udp (opt-in via WallPolicySpec::allow_dns_udp): inet UDP datagram sockets too, for a UDP resolver;
+// defaults to false so NetSecMode::tcp_only blocks SOCK_DGRAM and fails closed against arbitrary UDP egress.
 void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool no_ssh, LinuxWallPlan& dst) {
     const ArchNums a = arch_nums_for(arch);
     NetSecMode mode = NetSecMode::open;
@@ -1400,6 +1401,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     }
     if (!spec.net_egress_tcp.empty() && !spec.net_deny) {
         plan.refusals.push_back({"bad_net", "net_egress_tcp requires net_deny"});
+    }
+    if (spec.allow_dns_udp && (!spec.net_deny || spec.net_egress_tcp.empty())) {
+        plan.refusals.push_back({"bad_net", "allow_dns_udp requires net_deny and net_egress_tcp"});
     }
     for (std::uint16_t port : spec.net_egress_tcp) {
         if (port == 0) {
@@ -1947,7 +1951,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
         }
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
-                      !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
+                      spec.allow_dns_udp && !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
     }
 
     // 12. Format WALL audit summary line.

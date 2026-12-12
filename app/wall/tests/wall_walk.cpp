@@ -438,7 +438,10 @@ int main(int argc, char** argv) {
 
         // A walled seat with net_deny may be a driver: wrap_driver's provider egress, TCP 443 to any host.
         const bool provider = chosen != "admin" && spec.net_deny && (rec.faulty_driverdark || (!forced && rng.below(2) == 0));
-        if (provider) spec.net_egress_tcp = {443};
+        if (provider) {
+            spec.net_egress_tcp = {443};
+            spec.allow_dns_udp = true;
+        }
 
         if (!forced && rng.below(5) == 0) {
             rec.pending_walks_root = true;
