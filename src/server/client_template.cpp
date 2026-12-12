@@ -106,7 +106,12 @@ bool setTemplate(store::Fs& fs, const std::string& dir, const std::string& confi
         const auto tmp = dir + fileName + ".tmp-" + nonce;
         const store::Bytes bytes(candidate.begin(), candidate.end());
         auto status = fs.write_new(tmp, bytes);
-        if (status.is_ok()) status = fs.rename(tmp, dir + fileName);
+        if (!status.is_ok()) {
+            // The create may have failed because this name was taken.
+            why = status.message();
+            return false;
+        }
+        status = fs.rename(tmp, dir + fileName);
         if (!status.is_ok()) {
             (void)fs.remove(tmp);
             why = status.message();

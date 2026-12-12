@@ -116,6 +116,38 @@ over it. The separate change log powers undo. If that final append fails the rec
 was applied without an undo record. The client refuses edits that would take the log past 2 MiB. Archive the
 log before continuing in that case. Archiving starts a fresh undo history.
 
+## Client preference templates
+
+A template shares selected window preferences with other machines on their next connection. A direct
+macOS or Linux window advertises `client-template`. The server takes a snapshot of its published
+`client-template.json` in the server directory when that link opens. A later publication leaves open
+windows alone. An older peer, a mobile app or a Windows relay that lacks this capability keeps its
+current preferences. The live UI policy bundle below has a separate delivery schedule.
+
+The server keeps one published document. It collects no per-machine settings or acknowledgements.
+Publishing uses the separate promotion operation. Ordinary preference changes stay local. An update
+has a 32-digit lowercase hexadecimal origin, a positive revision and the revision of the last change
+to each field. An unchanged publication keeps its revision. Reverting a change advances the affected
+field's revision again, so a window that missed several versions still takes that change. Removed
+fields retain just their path and revision. The version 1 document including this history fits in
+64 KiB. A larger publication is refused. Keys must be nonempty without literal dots, at most eight
+components deep. Arrays and empty objects are each one field.
+
+On the first connection to a template origin, the window takes the fields present and leaves every
+other local override alone. Later connections apply only fields changed since this window's receipt,
+including removals. For example, a change to `transcript_style.scanner_motion` leaves this machine's
+`overlay_opacity` and other style overrides alone. A change to the same field takes precedence over
+a local edit to that field. A conflicting object shape, a local edit during validation or a refusal by
+the window's validator leaves the receipt unchanged. The client log gives the reason. Retry on the
+next connection after correcting the conflicting setting or publishing a compatible template.
+
+The client applies the merged document through the same local edit and history path as any other
+change. After success it records the revision under `client-template-<origin>.revision` beside its
+preferences. If the receipt write fails after the preferences changed, the next connection can replay
+the update. Replaying against identical settings creates no duplicate history entry. A local edit to
+a touched field before that retry may be replaced. A successful local undo keeps the receipt, so the
+same template revision will not undo the person's decision.
+
 ## The UI comes from the server
 
 Every window linked to a server runs that server's UI rules (Glenn, 2026-12-11: "we need to update the UI too when

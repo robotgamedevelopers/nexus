@@ -14,7 +14,8 @@
 namespace nexus {
 namespace {
 
-// Serialize a receipt from promotion and one from the bundle worker in this window.
+// The desktop already holds claimClientHome. Serialize a receipt from promotion
+// and one from the bundle worker in this window.
 // The config writer separately compares the exported settings under its edit lock.
 std::mutex receipts;
 

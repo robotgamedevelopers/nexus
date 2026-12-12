@@ -112,12 +112,19 @@ std::string ServerBundles::connecting() {
         pending_.reset();
         template_.reset();
     }
+    wake_.notify_all();
     const std::string stamp = localBundleStamp(home_);
     decision_.connected(stamp);
     return stamp;
 }
 
 std::string ServerBundles::clientCall(const std::string& request) {
+    // This runs on a separate worker. A connect-time update already queued must run
+    // before a later edit, even if the scheduler starts this worker first.
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        wake_.wait(lock, [this] { return stop_ || !template_; });
+    }
     std::lock_guard<std::mutex> work(work_);
     return clientConfigCall(home_, request);
 }
@@ -157,6 +164,8 @@ void ServerBundles::run() {
             else offered = std::move(template_);
         }
         if (!bundle) {
+            // The call worker will wait for work_ until validation and publication finish.
+            wake_.notify_all();
             std::string why;
             if (offered && !takeClientTemplate(home_, *offered, why))
                 std::fprintf(stderr, "nexus: client template pending until reconnect: %s\n", why.c_str());

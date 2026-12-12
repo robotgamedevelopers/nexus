@@ -305,13 +305,6 @@ void ClientLink::run() {
         const bool live = session && session->stateNum() > 0 && !redial.lost(now);
         if (live) {
             lostLogged = false;
-            // Poll even on an unchanged state. Replies share the numbered send queue with
-            // foreground actions, so those actions keep their assigned positions on redial.
-            if (options_.clientCall) {
-                const auto& state = session->state();
-                if (auto reply = calls.step(state.clientCallId(), state.clientCall(), options_.clientCall))
-                    send(std::move(*reply));
-            }
         }
         // Connected once this session's server is heard and not lost; until then the phase says the link is on its way
         // (or why the latest attempt failed), and the sessions stay the last ones the window had.
@@ -356,6 +349,16 @@ void ClientLink::run() {
             lastReconnects = s.reconnects;
             lastPhase = s.phase;
             publish(s);
+        }
+        // Queue the first state's template before servicing any preference call from that state.
+        if (live) {
+            // Poll even on an unchanged state. Replies share the numbered send queue with
+            // foreground actions, so those actions keep their assigned positions on redial.
+            if (options_.clientCall) {
+                const auto& state = session->state();
+                if (auto reply = calls.step(state.clientCallId(), state.clientCall(), options_.clientCall))
+                    send(std::move(*reply));
+            }
         }
     }
     // A session the server ended has nobody to acknowledge a shutdown.
