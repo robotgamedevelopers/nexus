@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <set>
 
 namespace nexus::app::users {
@@ -228,6 +229,7 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
     }
 
     std::set<std::string> seen_ai;
+    std::map<std::string, std::string> seen_ai_folded;
     std::set<std::string> seen_slugs;
     struct OwnedDirs {
         std::string owner;
@@ -246,6 +248,18 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
         if (!seen_ai.insert(s.ai_name).second) {
             out.refusals.push_back({"duplicate_ai", "duplicate AI seat name '" + s.ai_name + "'"});
             continue;
+        }
+        // A name that folds onto another seat's by case (Rowan beside rowan) is that seat wherever a name is matched
+        // without case: a home on a case-insensitive volume, a key tag, an OS user. Refused (audit r2, identity).
+        {
+            std::string folded = s.ai_name;
+            for (char& c : folded) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const auto [it, fresh] = seen_ai_folded.emplace(folded, s.ai_name);
+            if (!fresh) {
+                out.refusals.push_back({"case_folded_ai", "AI seat name '" + s.ai_name + "' is seat '" + it->second +
+                                                              "' but for case; rename one"});
+                continue;
+            }
         }
         std::string why;
         if (!is_valid_owner_login(s.owner_user, &why)) {

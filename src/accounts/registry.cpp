@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <memory>
 
 #include "pr/json.h"
@@ -404,12 +405,24 @@ std::vector<std::string> problems(const Registry& r) {
         }
     }
     std::set<std::string> ais;
+    // An AI's name folded by case: Rowan and rowan would be one seat wherever a name is matched without case (a home
+    // directory on a case-insensitive volume, a key tag, an OS user), so a second name that folds onto another is
+    // refused (audit r2, identity).
+    std::map<std::string, std::string> folded;
+    const auto fold = [](std::string_view s) {
+        std::string o(s);
+        for (char& c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return o;
+    };
     for (const AI& f : r.ais) {
         if (!isName(f.name)) {
             out.push_back("ais.json: the AI \"" + f.name + "\" is not a name (" + kNameRule + "); rename it");
         }
         if (!ais.insert(f.name).second) {
             out.push_back("ais.json: the AI \"" + f.name + "\" is there twice; keep one");
+        } else if (const auto [it, fresh] = folded.emplace(fold(f.name), f.name); !fresh) {
+            out.push_back("ais.json: the AI \"" + f.name + "\" is the AI \"" + it->second +
+                          "\" but for case, and names are one seat whatever their case; rename one");
         }
         std::set<std::string> links;
         for (const std::string& a : f.accounts) {

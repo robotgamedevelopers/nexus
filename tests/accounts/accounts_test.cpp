@@ -189,6 +189,16 @@ void consistency() {
     r = sample();
     r.ais.push_back({"bo", {}, ""});
     CHECK(has(accounts::problems(r), "the AI \"bo\" is there twice"));
+    // A name that folds onto another AI's by case is the same seat: refused, whichever comes first.
+    r = sample();
+    r.ais.push_back({"Bo", {}, ""});
+    CHECK(has(accounts::problems(r), "the AI \"Bo\" is the AI \"bo\" but for case"));
+    r = sample();
+    r.ais.insert(r.ais.begin(), accounts::AI{"BO", {}, ""});
+    CHECK(has(accounts::problems(r), "the AI \"bo\" is the AI \"BO\" but for case"));
+    r = sample();
+    r.ais.push_back({"bo2", {}, ""});
+    CHECK(!has(accounts::problems(r), "but for case"));
 }
 
 // An AI's instances: the AI on a machine, in a directory. Read, written in the one layout, checked, and told
