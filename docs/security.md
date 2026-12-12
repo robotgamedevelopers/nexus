@@ -74,6 +74,22 @@ and returns the exit code and output when the command finishes in time, or a job
 stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
 machine; one whose exit was never returned stays.
 
+A job's output file is capped (`drivers/rpc/nexus_rpc/job_out_cap.py`, run by the machine's own python3): past 1 GiB
+(`JOB_OUT_CAP`; `NEXUS_JOB_OUT_CAP` in the driver's environment, in bytes) `~/.nexus-jobs/<job>/out` stops growing
+linearly and keeps its start, a line `[nexus: N bytes elided]` and a rolling tail of the last 64 MiB (`JOB_OUT_TAIL`;
+`NEXUS_JOB_OUT_TAIL`). The command is never blocked or ended by the cap: every byte it writes is read and kept or
+counted, a full disk included. `~/.nexus-jobs/<job>/elided` records the bytes elided (its first line), the bytes written
+in all and any write that failed; the answer that brings the exit home says how many were elided, and the server log's
+line for it ends `elided N`. A machine with no runnable `/usr/bin/python3` writes the output as before, uncapped
+(2026-12-12: three jobs on amd-2 each read their own output back, one out file reached 162 GB, and the disk filled).
+
+Every job has `NEXUS_JOB_DIR` in its environment, its own `~/.nexus-jobs/<job>`. A job that looks at other jobs (a
+loop over `~/.nexus-jobs/*`, a grep of their `command` files, a `tail` of their `out`) must skip `$NEXUS_JOB_DIR`:
+its own command matches whatever it searches for, and a `tail` of its own `out` reads back what it is writing, without
+end. Those were the three jobs above, e.g. `for d in ~/.nexus-jobs/*/; do [ ! -f "${d}exit" ] && grep -q "BUILD"
+"${d}command" && tail -n 20 "${d}out"; done`, whose own command holds "BUILD" and has no exit yet. Write it as
+`for d in ~/.nexus-jobs/*/; do [ "${d%/}" = "$NEXUS_JOB_DIR" ] && continue; ...`.
+
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
 
