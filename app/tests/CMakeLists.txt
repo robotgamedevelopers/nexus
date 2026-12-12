@@ -202,3 +202,9 @@ app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
 app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+app_check_test(app_broker_host_refuse_dial_fd_overflow "usage: nexus_broker_host"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-dial --dial-fd 4294967299)
+app_check_test(app_broker_host_refuse_dial_fd_stdio "usage: nexus_broker_host"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-dial --dial-fd 0)
+app_check_test(app_broker_host_refuse_dial_fd_neg "usage: nexus_broker_host"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-dial --dial-fd -1)

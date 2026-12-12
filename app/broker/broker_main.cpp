@@ -2,7 +2,10 @@
 #include "app/broker/mcp_server.h"
 #include "core/platform/platform.h"
 
+#include <cctype>
+#include <cerrno>
 #include <cstdlib>
+#include <limits>
 #include <iostream>
 #include <string>
 
@@ -74,10 +77,20 @@ int main(int argc, char** argv) {
         else if (arg == "--stdio") use_stdio = true;
         else if (arg == "--dial-fd") {
             std::string raw;
-            if (!need(raw)) return usage();
+            if (!need(raw) || raw.empty()) return usage();
+            for (const char ch : raw) {
+                if (!std::isdigit(static_cast<unsigned char>(ch))) return usage();
+            }
+            errno = 0;
             char* end = nullptr;
-            dial_raw = static_cast<nexus::core::platform::native_handle>(std::strtoll(raw.c_str(), &end, 10));
-            if (end == raw.c_str() || *end != '\0') return usage();
+            const long long parsed = std::strtoll(raw.c_str(), &end, 10);
+            if (errno == ERANGE || end == raw.c_str() || *end != '\0') return usage();
+#if !defined(_WIN32)
+            if (parsed < 3 || parsed > static_cast<long long>(std::numeric_limits<int>::max())) return usage();
+#else
+            if (parsed <= 0) return usage();
+#endif
+            dial_raw = static_cast<nexus::core::platform::native_handle>(parsed);
             has_dial = true;
         } else {
             return usage();
