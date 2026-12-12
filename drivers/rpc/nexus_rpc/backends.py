@@ -234,7 +234,7 @@ def quota_notice(harness, said, at):
 def verification_notice(harness, said):
     """Whether `said`, a whole reply as Antigravity gave it, is its notice that the account must be verified
     (VERIFY_NOTICE_HEADS): its warning sign, then one of those heads, and no more than VERIFY_NOTICE_LIMIT."""
-    if harness != "antigravity" or not isinstance(said, str) or len(said) > VERIFY_NOTICE_LIMIT:
+    if harness not in VERIFY_NOTICES or not isinstance(said, str) or len(said) > VERIFY_NOTICE_LIMIT:
         return False
     stripped = said.strip()
     if not stripped.startswith("\u26a0"):
@@ -2025,6 +2025,25 @@ def serve_project_methods(rpc, turn, sid):
         rpc.project_session = sid
 
 
+def grok_agents(sid, turn, efforts, default_efforts):
+    return GrokAgents(sid)
+
+
+def antigravity_agents(sid, turn, efforts, default_efforts):
+    offered_models = list(acp_values((acp_option(turn.configs, "model") or {}).get("options", [])))
+    home = getattr(turn, "account_home", None)
+    brain_dir = (Path(home) / ".gemini/antigravity-cli/brain") if home else None
+    return AntigravityAgents(
+        sid,
+        model=getattr(turn, "effective_model", turn.model or ""),
+        effort=getattr(turn, "effective_effort", turn.effort or ""),
+        offered=offered_models,
+        efforts=efforts,
+        default_efforts=default_efforts,
+        brain_dir=brain_dir,
+    )
+
+
 async def acp(rpc, turn):
     profile = HARNESSES[turn.harness].acp
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
@@ -2123,21 +2142,7 @@ async def acp(rpc, turn):
             known = False
     await acp_select(rpc, turn, sid, configs, known)
     turn.sid, turn.caps = sid, caps
-    if not profile.track_parent_steps:
-        turn.agents = GrokAgents(sid)
-    else:
-        offered_models = list(acp_values((acp_option(turn.configs, "model") or {}).get("options", [])))
-        home = getattr(turn, "account_home", None)
-        brain_dir = (Path(home) / ".gemini/antigravity-cli/brain") if home else None
-        turn.agents = AntigravityAgents(
-            sid,
-            model=getattr(turn, "effective_model", turn.model or ""),
-            effort=getattr(turn, "effective_effort", turn.effort or ""),
-            offered=offered_models,
-            efforts=efforts,
-            default_efforts=default_efforts,
-            brain_dir=brain_dir,
-        )
+    turn.agents = profile.agents(sid, turn, efforts, default_efforts)
     note = reload_note(turn, loaded=not opened)
     if note:
         turn.prompt = note + "\n\n" + turn.prompt
@@ -2864,6 +2869,7 @@ def own_work(method, params):
 @dataclass(frozen=True, kw_only=True)
 class Acp:
     """How an ACP session carries instructions, model information, steering, and usage."""
+    agents: Callable
     append_system_prompt: bool = False
     discover_efforts: bool = False
     effort_label: str = "This ACP session"
@@ -2916,7 +2922,7 @@ HARNESSES = MappingProxyType({
     "antigravity": Harness(
         name="Antigravity", start=acp, prompt=acp_prompt, reset=antigravity_reset_query, idle=None,
         queues=True, parks=True, reload_notice=True, project_tools=True, worker_context=True,
-        acp=Acp(append_system_prompt=True, discover_efforts=True, effort_label="Antigravity",
+        acp=Acp(agents=antigravity_agents, append_system_prompt=True, discover_efforts=True, effort_label="Antigravity",
                 executor_notices=True, track_parent_steps=True, silent_completion=True),
     ),
     "grok": Harness(
@@ -2924,7 +2930,7 @@ HARNESSES = MappingProxyType({
         project_tools=True, search_tools=True, private_room=True, audit_version=True,
         classify_prompt_refusal=True, agent_env=("GROK_AGENT", "nexus-conversation"),
         no_memory_env=("GROK_MEMORY", "0"),
-        acp=Acp(model_updates=True, billing_method="_x.ai/billing", usage_metadata=True,
+        acp=Acp(agents=grok_agents, model_updates=True, billing_method="_x.ai/billing", usage_metadata=True,
                 interject="_x.ai/interject", goal_notification=grok_goal),
     ),
     "muse": Harness(
@@ -2938,3 +2944,4 @@ PROMPTS = {key: row.prompt for key, row in HARNESSES.items()}
 IDLE = {key: row.idle for key, row in HARNESSES.items() if row.idle is not None}
 RESET_QUERIES = {key: row.reset for key, row in HARNESSES.items()}
 NATIVE_SHELL = frozenset(key for key, row in HARNESSES.items() if row.native_shell)
+VERIFY_NOTICES = frozenset(key for key, row in HARNESSES.items() if row.acp and row.acp.executor_notices)

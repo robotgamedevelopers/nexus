@@ -1567,8 +1567,9 @@
    :note "2026-11-30, origin/main fd007082: supervisor.h:93 and 113-114, and the back-off in supervisor.cpp. The text and the limits move to policy; the supervisor keeps the mechanism.")
   (:id "t-mn-6" :type :task :title "The gh allowlist as data" :state :todo
    :note "2026-11-30, origin/main fd007082: broker_tools.py:62-130. Coordinate with the broker work that moves ssh and GitHub into the server (t-fn-ssh-gh-mcp, t-fn-l2); one allowlist, as data, owned by the server.")
-  (:id "t-mn-7" :type :task :title "Per-harness branches become a per-AI table" :state :todo
-   :note "2026-11-30, origin/main fd007082: driver.py:33, 43, 49 and 504-596; backends.py:694-860. Each branch on the harness name becomes a row in a per-AI table.")
+  (:id "t-mn-7" :type :task :title "Per-harness branches become a per-AI table" :state :done
+   :note "2026-11-30, origin/main fd007082: driver.py:33, 43, 49 and 504-596; backends.py:694-860. Each branch on the harness name becomes a row in a per-AI table."
+   :evidence ("drivers/rpc/nexus_rpc/backends.py HARNESSES: immutable launch and ACP protocol rows selected by the AI's configured harness" "drivers/rpc/nexus_rpc/driver.py: dispatch, host and tool choices from those rows" "drivers/rpc/test_harness_table.py: existing choices and captured in-memory ACP calls on new and resumed sessions, prompts and steering"))
   (:id "t-mn-8" :type :task :title "Sign-in per provider as data" :state :todo
    :note "2026-11-30, origin/main fd007082: enroll.py:43-56 and refresh_catalog.py:67-69. How each provider signs in is a row of data.")
   (:id "t-mn-9" :type :task :title "Check fixes and deadlines as data" :state :todo
