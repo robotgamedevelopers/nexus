@@ -206,6 +206,14 @@ int main() {
     override_beats_app_root(base);
     engine_start_is_refused(base, "", "no durable state dir");
     engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=relative-state", "NEXUS_ENGINE_STATE_DIR must be an absolute path");
+    // A writable work directory must not supply a link as the AI home.
+    const std::string state = base + "/linked-home";
+    fs::create_directories(state + "/work");
+    fs::create_directories(state + "/other");
+    fs::create_directory_symlink(state + "/other", state + "/work/emma");
+    engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=" + state, "/work/emma: something that is not a directory");
+    SD_CHECK(fs::is_symlink(state + "/work/emma") && fs::is_empty(state + "/other"));
+    SD_CHECK(!fs::exists(state + "/store"));
     fs::remove_all(base);
     return 0;
 }

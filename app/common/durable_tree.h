@@ -12,6 +12,8 @@
 
 namespace nexus::app::common {
 
+// Only for operator-provided paths. Use durable_make_directory for a leaf
+// below a job-writable directory so that a link there is refused.
 // Publish each component before creating the next. On retry the deepest
 // existing directory can be the mkdir interrupted before its parent flush.
 // Re-publish it too, without walking the entire host path up to the root.

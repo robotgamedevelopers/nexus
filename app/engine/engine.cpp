@@ -759,10 +759,14 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
     if (auto st = common::durable_state_tree(cfg_.state_dir); !st.ok()) return st;
-    for (const char* sub : {"/vault", "/work", "/work/emma", "/tmp"}) {
+    for (const char* sub : {"/vault", "/work", "/tmp"}) {
         auto st = common::durable_state_tree(cfg_.state_dir + sub);
         if (!st.ok()) return st;
     }
+
+    // The operator can redirect work itself. Jobs can write inside it,
+    // so the AI home must be a real directory when the engine opens.
+    if (auto st = core::platform::durable_make_directory(cfg_.state_dir + "/work/emma"); !st.ok()) return st;
 
     // A2: Durable Transactional Store
     fs_ = store::make_os_fs();
