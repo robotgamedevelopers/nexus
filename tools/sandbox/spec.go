@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,12 +44,12 @@ type wall struct {
 	denySockets   []string // --deny-sockets, as given (cleaned) and as it resolves: no unix socket reachable there
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
-	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
-	netPorts      []uint16 // --net-allow, loopback only
-	execs         []string // --exec as resolved, and the ELF interpreter each names: the only files that run
-	netTCP        []uint16 // --net-tcp: TCP connects to these ports only, any host; no TCP bind
-	netEphemeral  bool     // --net-tcp ephemeral: bind and listen on an ephemeral port, connect to that range
-	ephemeralLow  uint16   // the host's ephemeral range, set by planLinux for --net-tcp ephemeral
+	noUnix        bool           // no unix socket even inside a --write: the caller named an outer wall (outer.go)
+	netAllow      []loopbackPort // --net-allow: loopback host:port pairs (netallow.go)
+	execs         []string       // --exec as resolved, and the ELF interpreter each names: the only files that run
+	netTCP        []uint16       // --net-tcp: TCP connects to these ports only, any host; no TCP bind
+	netEphemeral  bool           // --net-tcp ephemeral: bind and listen on an ephemeral port, connect to that range
+	ephemeralLow  uint16         // the host's ephemeral range, set by planLinux for --net-tcp ephemeral
 	ephemeralHigh uint16
 	dialFd        int      // --dial-fd: the caller's unix stream socket, the command's descriptor 3; 0 none
 	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
@@ -93,17 +92,12 @@ func build(s spec, goos string) (*wall, []refusal) {
 		bad = append(bad, refuse("bad_net", "--net-allow reopens a port under --net-deny and means nothing without it"))
 	}
 	for _, hp := range s.netAllow {
-		host, port, err := net.SplitHostPort(hp)
-		ip := net.ParseIP(host)
-		n, perr := strconv.ParseUint(port, 10, 16)
-		switch {
-		case err != nil || perr != nil || n == 0:
-			bad = append(bad, refuse("bad_net", "--net-allow wants host:port and got %s", hp))
-		case !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()):
-			bad = append(bad, refuse("bad_net", "--net-allow %s is not loopback; the kernel filters by port only, so a remote host cannot be named honestly", hp))
-		default:
-			w.netPorts = append(w.netPorts, uint16(n))
+		lp, err := parseNetAllow(hp)
+		if err != nil {
+			bad = append(bad, refuse("bad_net", "%v", err))
+			continue
 		}
+		w.netAllow = addLoopback(w.netAllow, lp)
 	}
 	for _, raw := range s.denies {
 		c := filepath.Clean(raw)

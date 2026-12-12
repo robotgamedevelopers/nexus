@@ -172,7 +172,7 @@ func TestFilterOptsOf(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, filterOpts{}, filterOptsOf(&wall{}))
 	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{netDeny: true}))
-	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netPorts: []uint16{8080}}))
+	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netAllow: []loopbackPort{{loopV4, 8080}}}))
 }
 
 func TestAssembleRefusesABadJump(t *testing.T) {

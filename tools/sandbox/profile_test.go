@@ -53,10 +53,10 @@ func TestDarwinNetDeny(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, text, "mDNSResponder", "the resolver goes with the network")
 	assert.NotContains(t, text, "(remote ip)")
-	w.netPorts = []uint16{11434}
+	w.netAllow = []loopbackPort{{loopBoth, 11434}}
 	text, _, err = darwinProfile(w)
 	require.NoError(t, err)
-	assert.Contains(t, lines(text), `(allow network-outbound (remote ip "localhost:11434"))`)
+	assert.Contains(t, lines(text), `(allow network-outbound (remote tcp "localhost:11434"))`)
 }
 
 func TestDarwinGPUAndLinks(t *testing.T) {

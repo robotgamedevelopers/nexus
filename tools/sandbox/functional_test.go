@@ -360,9 +360,6 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)
 	assert.Equal(t, 1, code, "socket(AF_INET, SOCK_DGRAM) is refused: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
-	if runtime.GOOS != "linux" {
-		return // macOS --net-allow opens UDP to localhost on the port too (README)
-	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", addr)...)
 	assert.Equal(t, 1, code, "--net-allow reopens TCP only, even on the datagram's own port: "+stderr)
 	assert.False(t, got(500*time.Millisecond))

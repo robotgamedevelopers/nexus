@@ -932,7 +932,7 @@
           "items": {
             "type": "string"
           },
-          "description": "with netDeny: a loopback host:port to reopen; on Linux that port opens on every address"
+          "description": "with netDeny: one loopback pair to reopen, TCP connect only: localhost:port, 127.0.0.1:port or [::1]:port (no wildcard, range or port 0). macOS reaches that port on that loopback address and on the machine's own addresses of that family (sandbox-exec's localhost), never a remote host; on Linux the port opens on every address, both families, remote too, as Landlock checks only the port"
         },
         "gpu": {
           "type": "boolean"

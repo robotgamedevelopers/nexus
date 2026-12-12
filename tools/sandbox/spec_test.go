@@ -64,7 +64,7 @@ func TestBuild(t *testing.T) {
 	require.Empty(t, bad)
 	assert.Equal(t, []string{a}, w.reads)
 	assert.Equal(t, []string{b}, w.writes)
-	assert.Equal(t, []uint16{8080, 9}, w.netPorts)
+	assert.Equal(t, []loopbackPort{{loopV4, 8080}, {loopBoth, 9}}, w.netAllow)
 	assert.True(t, filepath.IsAbs(w.command))
 	assert.Equal(t, []string{"/bin/sh", "-c", "true"}, w.argv, "argv is verbatim; only w.command is resolved")
 

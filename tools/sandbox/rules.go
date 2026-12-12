@@ -96,7 +96,7 @@ type ruleset struct {
 func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	rs := &ruleset{fs: handledFS(abi)}
 	if abi >= 4 && w.netDeny {
-		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, w.netPorts
+		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, linuxConnectPorts(w.netAllow)
 	}
 	// --net-tcp: TCP connects to its ports on any host, and no TCP bind; UDP is not Landlock's, and stays open.
 	if abi >= 4 && (len(w.netTCP) > 0 || w.netEphemeral) {
