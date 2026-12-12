@@ -153,11 +153,13 @@ private:
     std::string registry_path() const;
     std::string lock_path(std::string_view seat) const;
     std::string registry_lock_path() const;
+    std::string staging_lock_path() const;
     std::string intent_file_path(std::string_view seat) const;
     Status save_registry();
     Status save_registry_unlocked();
     Status recover_intents();
     Status settle_pending_intent(std::string_view seat);
+    Status recover_seat_intent(std::string_view seat);
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     void record_audit(AuditEvent ev);

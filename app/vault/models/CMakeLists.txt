@@ -46,6 +46,8 @@ vault_tlc(vault_tlc_rekey_unlisted_sweep AppVaultRekey witnesses/WAppVaultRekeyU
           PROPERTY KeyNeverLost)
 vault_tlc(vault_tlc_rekey_stale_recipient AppVaultRekey witnesses/WAppVaultRekeyStaleRecipient.cfg invariant
           PROPERTY KeyNeverLost)
+vault_tlc(vault_tlc_rekey_global_sweep AppVaultRekey witnesses/WAppVaultRekeyGlobalSweep.cfg invariant
+          PROPERTY KeyNeverLost)
 
 foreach(seed 1 2 3)
     vault_tlc(vault_tlc_trace_${seed} AppVaultTrace AppVaultTrace.cfg pass
