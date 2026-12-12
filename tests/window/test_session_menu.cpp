@@ -73,6 +73,7 @@
 #include "pr/ui.h"
 
 #include "frame_host.h"
+#include "frame_test_fonts.h"
 #include "joined_shape.h"
 #include "offscreen.h"
 #include "ui_compositor.h"
@@ -118,9 +119,7 @@ struct FakeTerminals final : Terminals {
 };
 
 struct Window {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrFontSet* fonts = nexus_test::sharedFonts().fonts;
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
@@ -152,9 +151,8 @@ struct Window {
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
         : extent(size), open(std::move(sessions)) {
-        prFontSetSetSystem(fonts, system);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
-        PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
+        view.windowShaper = nexus_test::sharedFonts().shaper;
+        PrLayoutTreeDesc desc{.shaper = view.windowShaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
         ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
@@ -188,9 +186,6 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        prFontSystemDestroy(system);
     }
 
     void publish() {

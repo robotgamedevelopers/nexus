@@ -24,6 +24,7 @@
 #include "pr/ui.h"
 
 #include "frame_host.h"
+#include "frame_test_fonts.h"
 #include "ui_compositor.h"
 #include "model.h"
 #include "test_link_port.h"
@@ -69,9 +70,7 @@ struct FakeServerChoice final : ServerChoice {
 };
 
 struct Window {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrFontSet* fonts = nexus_test::sharedFonts().fonts;
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
@@ -89,9 +88,8 @@ struct Window {
     bool limit = false;     // publish an out-of-Fable limit offer
 
     explicit Window(PrVec2 size) : extent(size) {
-        prFontSetSetSystem(fonts, system);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
-        PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
+        view.windowShaper = nexus_test::sharedFonts().shaper;
+        PrLayoutTreeDesc desc{.shaper = view.windowShaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
         ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
@@ -128,9 +126,6 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        prFontSystemDestroy(system);
     }
 
     // rowan's session on `current`, with a transcript far longer than the window; a dashboard.
