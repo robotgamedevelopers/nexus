@@ -237,13 +237,30 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
         return false;
     const Command c = bootstrapCommand(b);
     const CommandResult r = run(c, b.timeoutSeconds);
+    // The one CONNECT line, never the first of several: the command runs through the login shell, so whatever a login
+    // file prints comes before nexus-server new's own line, which it prints once; two leave no way to tell which is
+    // the server's, and the first may be a forger's port and key (audit r2, identity).
     std::istringstream lines(r.out);
     std::string line;
+    std::size_t found = 0;
+    Connect connect;
     while (std::getline(lines, line)) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
-        if (parseConnect(line, out))
-            return true;
+        if (Connect parsed; parseConnect(line, &parsed) && found++ == 0)
+            connect = std::move(parsed);
+    }
+    if (found == 1) {
+        *out = std::move(connect);
+        return true;
+    }
+    if (found > 1) {
+        *out = Connect{};
+        // Neither line is quoted: each holds a key.
+        *why = "the server did not start: " + c.shown + " printed more than one CONNECT line, so which is the "
+            "server's cannot be told; a login file of " + (b.local ? std::string("this machine's") : b.host + "'s") +
+            " shell may print one: refused";
+        return false;
     }
     // Standard output is quoted only when nothing in it looks like a CONNECT line, which could hold a key.
     const bool malformed = r.out.find("NEXUS CONNECT") != std::string::npos;
