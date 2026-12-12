@@ -682,6 +682,26 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
     return finish();
 }
 
+std::string desktopEntryText(const std::string& tmpl, const std::string& program) {
+    // Exec= takes a double-quoted program when it has a space or a reserved character (\ and the quote, $ and ` escaped).
+    std::string exec = program;
+    if (program.find_first_of(" \t\"'\\><~|&;$*?#()`") != std::string::npos) {
+        exec = "\"";
+        for (char c : program) {
+            if (c == '"' || c == '`' || c == '$' || c == '\\') exec += '\\';
+            exec += c;
+        }
+        exec += "\"";
+    }
+    std::string out;
+    std::istringstream in(tmpl);
+    for (std::string line; std::getline(in, line);) {
+        if (line == kDesktopMark) continue;
+        out += (line.rfind("Exec=", 0) == 0 ? "Exec=" + exec : line) + "\n";
+    }
+    return out + kDesktopMark + "\n";
+}
+
 std::string windowUnit(const std::string& program, const std::string& home, const std::string& path) {
     std::string out;
     out += "[Unit]\n";
@@ -784,6 +804,63 @@ bool confirmServing(Ports& ports, ServerSeen* last) {
         *last = ports.status();
     }
     return last->serving && !last->draining;
+}
+
+// The Linux window's desktop entry and icons, under XDG_DATA_HOME (default ~/.local/share): the entry is the repo's
+// linux/nexus.desktop with Exec= at the linked program and the setup mark; the icons are the hicolor tree's (docs/icon/
+// linux). Idempotent. A nexus.desktop that is not marked is the person's own and is left, with its icons.
+void installDesktopEntry(const Ports& ports, Step& s, const std::string& source, const std::string& home,
+                         const std::string& program) {
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const std::string data = xdg && xdg[0] == '/' ? std::string(xdg) : home + "/.local/share";
+    std::string tmpl;
+    if (!readFile(source + "/linux/nexus.desktop", &tmpl)) {
+        s.note("desktop entry: " + source + "/linux/nexus.desktop is not there, so GNOME shows a generic icon");
+        return;
+    }
+    const std::string entryFile = data + "/applications/nexus.desktop", text = desktopEntryText(tmpl, program);
+    std::string had, why;
+    const bool there = readFile(entryFile, &had);
+    if (there && had.find(kDesktopMark) == std::string::npos) {
+        s.note(entryFile + " is there and is not setup's: left as it is (and the icons with it)");
+        return;
+    }
+    bool changed = false;
+    if (!there || had != text) {
+        if (s.o.dryRun) s.did((there ? "update " : "write ") + std::string("the desktop entry ") + entryFile);
+        else if (!writeFile(entryFile, text, 0644, &why)) { s.note("desktop entry: " + why); return; }
+        else s.did(std::string(there ? "updated" : "wrote") + " the desktop entry " + entryFile);
+        changed = true;
+    }
+    std::error_code ec;
+    const fs::path tree = fs::path(source) / "docs/icon/linux/hicolor";
+    std::vector<fs::path> icons;
+    for (fs::recursive_directory_iterator it(tree, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path().filename().string().rfind("nexus.", 0) == 0 &&
+            it->path().parent_path().filename() == "apps")
+            icons.push_back(it->path());
+    std::sort(icons.begin(), icons.end());
+    int placed = 0;
+    for (const fs::path& from : icons) {
+        const std::string to = data + "/icons/hicolor/" + fs::relative(from, tree, ec).string();
+        std::string want, have;
+        if (!readFile(from.string(), &want)) continue;
+        if (readFile(to, &have) && have == want) continue;
+        if (!s.o.dryRun && !writeFile(to, want, 0644, &why)) { s.note("desktop icon: " + why); continue; }
+        ++placed;
+    }
+    if (placed) {
+        s.did((s.o.dryRun ? "install " : "installed ") + std::to_string(placed) + " icon files under " + data +
+              "/icons/hicolor");
+        changed = true;
+    }
+    // The caches, where the tools are: a desktop that lacks them reads the files anyway, a little later.
+    if (changed && !s.o.dryRun) {
+        if (const std::string t = ports.which("update-desktop-database"); !t.empty())
+            ports.run({t, data + "/applications"}, "/", true);
+        if (const std::string t = ports.which("gtk-update-icon-cache"); !t.empty())
+            ports.run({t, "-f", "-t", data + "/icons/hicolor"}, "/", true);
+    }
 }
 
 int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
@@ -1249,6 +1326,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 s.note(link + " is there and is not setup's link: left as it is");
             }
         }
+        // The desktop entry and icon the window needs for GNOME's launcher and dock (cmake --install is the only other
+        // thing that places them, and no doc runs it): the same linux/nexus.desktop, pointed at the link above.
+        if (!ctx.macos && !ctx.wsl && ctx.window) installDesktopEntry(ports, s, source, home, bin + "/nexus");
         std::string receiver, had;
         readFile(source + "/tools/nexus-receive", &receiver);
         if (!receiver.empty() && (!readFile(bin + "/nexus-receive", &had) || had != receiver)) {

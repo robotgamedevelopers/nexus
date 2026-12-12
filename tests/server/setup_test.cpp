@@ -762,9 +762,23 @@ void writeFails() {
     fs::remove_all(dir);
 }
 
+// The desktop entry setup writes: Exec= at the linked program, the setup mark last, the rest of the repo's file as it is.
+void desktopentry() {
+    const std::string tmpl = "[Desktop Entry]\nType=Application\nName=nexus\nExec=nexus\nIcon=nexus\n";
+    CHECK(desktopEntryText(tmpl, "/h/.local/bin/nexus") ==
+          "[Desktop Entry]\nType=Application\nName=nexus\nExec=/h/.local/bin/nexus\nIcon=nexus\nX-Nexus-Setup=1\n");
+    // Without a final newline the same; a home with a space is quoted, as the spec asks.
+    CHECK(desktopEntryText("[Desktop Entry]\nExec=nexus", "/h/.local/bin/nexus") ==
+          "[Desktop Entry]\nExec=/h/.local/bin/nexus\nX-Nexus-Setup=1\n");
+    CHECK(has(desktopEntryText(tmpl, "/Users/a b/.local/bin/nexus"), "Exec=\"/Users/a b/.local/bin/nexus\"\n"));
+    // Running it again over its own text changes nothing.
+    CHECK(desktopEntryText(desktopEntryText(tmpl, "/x/nexus"), "/x/nexus") == desktopEntryText(tmpl, "/x/nexus"));
+}
+
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
-    if (group == "record") record();
+    if (group == "desktopentry") desktopentry();
+    else if (group == "record") record();
     else if (group == "drivers") drivers();
     else if (group == "ctest") ctest();
     else if (group == "claude") claude();
