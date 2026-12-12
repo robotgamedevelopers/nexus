@@ -31,7 +31,7 @@ import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, ty
 import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
-import { guardedGitEnv, hardenedGitEnv, isExecutableFile, kDriverDir, pinnedGit, rootHooks, wallOptions, spawnWithToken } from './wall.js';
+import { gitGuardPath, guardedGitEnv, hardenedGitEnv, isExecutableFile, kDriverDir, pinnedGit, rootHooks, wallOptions, spawnWithToken } from './wall.js';
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
@@ -139,7 +139,12 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
     if (wall) childEnv = hardenedGitEnv(childEnv);
     // And every git the harness runs, outside the sandbox or in it, goes through the guard (wall.ts kGitGuardDir).
-    if (wall) childEnv = guardedGitEnv(childEnv, realGit);
+    // git itself runs with a PATH of what the AI cannot write (gitGuardPath): no planted git-<command> or helper.
+    if (wall) {
+        const fsWall = wall.sandbox.filesystem;
+        childEnv = guardedGitEnv(childEnv, realGit, gitGuardPath(childEnv['PATH'] ?? '/usr/bin:/bin',
+            [...(fsWall?.allowWrite ?? []), aiTmp()], fsWall?.denyWrite ?? []));
+    }
     // A walled AI's temporary files and caches go to its own temporary directory, which the wall writes: no tool
     // reaches for a cache outside the allow-list (env.ts cacheEnv).
     if (wall) childEnv = cacheEnv(childEnv, aiTmp());

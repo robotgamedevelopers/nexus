@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { guardedGitEnv, kGitGuardDir, kGitPlaces, pinnedGit } from '../../src/wall.js';
+import { gitGuardPath, guardedGitEnv, kGitGuardDir, kGitPlaces, pinnedGit } from '../../src/wall.js';
 
 const same = (p: string): string => p;
 
@@ -34,11 +34,22 @@ void test('the pinned git is the first fixed place that holds one, never PATH an
 
 void test('the guard goes first on PATH, with the pinned git named for it and nothing else changed', () => {
     const env = { PATH: '/a:/b', GIT_CONFIG_COUNT: '1', NEXUS_REAL_GIT: '/somewhere/else/git' };
-    assert.deepEqual(guardedGitEnv(env, '/usr/bin/git'),
-        { PATH: `${kGitGuardDir}:/a:/b`, GIT_CONFIG_COUNT: '1', NEXUS_REAL_GIT: '/usr/bin/git' });
+    const sys = `${kGitGuardDir}:/usr/bin:/bin`;
+    assert.deepEqual(guardedGitEnv(env, '/usr/bin/git', '/g'),
+        { PATH: `${kGitGuardDir}:/a:/b`, GIT_CONFIG_COUNT: '1', NEXUS_REAL_GIT: '/usr/bin/git', NEXUS_GIT_PATH: '/g' });
     // None pinned: none named, whatever the environment said, so the guard refuses rather than run another.
-    assert.deepEqual(guardedGitEnv(env, undefined), { PATH: `${kGitGuardDir}:/a:/b`, GIT_CONFIG_COUNT: '1' });
-    assert.deepEqual(guardedGitEnv({ PATH: '/a' }, 'git'), { PATH: `${kGitGuardDir}:/a` });
+    assert.deepEqual(guardedGitEnv(env, undefined), { PATH: `${kGitGuardDir}:/a:/b`, GIT_CONFIG_COUNT: '1', NEXUS_GIT_PATH: sys });
+    assert.deepEqual(guardedGitEnv({ PATH: '/a' }, 'git'), { PATH: `${kGitGuardDir}:/a`, NEXUS_GIT_PATH: sys });
     assert.equal(guardedGitEnv({}, '/bin/git')['PATH'], `${kGitGuardDir}:/usr/bin:/bin`);
     assert.ok(kGitGuardDir.endsWith('/bin/git-guard'));
+});
+
+void test('git\'s PATH keeps only folders the AI cannot write: no empty or relative entry, nothing in what it writes', () => {
+    const real = (p: string): string => p.replace(/^\/tmp(\/|$)/, '/private/tmp$1');
+    const path = ['/usr/bin', '', '.', 'bin', '/work/ai/bin', '/tmp/x/bin', '/home/p/.local/bin', '/home/p/proj/bin',
+        '/opt/homebrew/bin', '/usr/bin', '/private/tmp/y'].join(':');
+    // The AI writes its directory, the temporary ones and (not limited) HOME, where the wall denies its PATH folders.
+    const got = gitGuardPath(path, ['/work/ai', '/private/tmp', '/home/p'], ['/home/p/.local/bin'], real);
+    assert.equal(got, [kGitGuardDir, '/usr/bin', '/home/p/.local/bin', '/opt/homebrew/bin'].join(':'));
+    assert.equal(gitGuardPath('', [], [], real), kGitGuardDir);
 });
