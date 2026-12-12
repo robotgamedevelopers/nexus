@@ -1,0 +1,9 @@
+[
+    {"percent": 0, "reported": 0},
+    {"percent": 12.5, "reported": 13},
+    {"percent": 42.4, "reported": 42},
+    {"percent": 100, "reported": 100},
+    {"percent": 112.5, "reported": 113},
+    {"percent": -1, "reported": null},
+    {"percent": 2147483648, "reported": null}
+]

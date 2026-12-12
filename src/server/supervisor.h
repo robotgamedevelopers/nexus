@@ -60,6 +60,7 @@
 #include "driver/protocol.h"
 #include "server/credits.h"
 #include "server/driver_jobs.h"
+#include "server/turn_cost.h"
 #include "model.h"
 #include "sync/hub.h"
 
@@ -688,6 +689,7 @@ public:
         bool turnAnswered = false;
         std::uint64_t lastWokeResetAt = 0;
         Millis lastNow = 0;
+        std::optional<double> priorTurnCostUsd = std::nullopt;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
@@ -927,6 +929,7 @@ private:
     // still out of credits" after a /model to Opus, on an account that had credits). Reset at each driver's start.
     std::map<std::pair<unsigned, std::string>, unsigned> driverQuota_;
     sync::SessionUsage sessionUsage_{};
+    TurnCost turnCost_;
     bool sawSessionUsageTokens_ = false;
     std::string driverEffort_;
     bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)

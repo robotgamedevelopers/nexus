@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -189,6 +190,14 @@ void testCodec() {
     CHECK(why.empty());
     CHECK(back == r);
     CHECK(encodeSwapRecord(back) == text);   // one spelling
+    CHECK(text.find("turn-cost-bits") == std::string::npos); // unknown on older handoffs
+    for (double prior : {0.0, 0.1234567890123456}) {
+        SwapRecord measured = r;
+        measured.sessions.front().sup.priorTurnCostUsd = prior;
+        SwapRecord restored;
+        CHECK(decodeSwapRecord(encodeSwapRecord(measured), &restored, &why));
+        CHECK(restored == measured);
+    }
     // A v1 handoff had no command metadata; every prompt remains literal.
     std::string legacy = "nexus-swap 1\n";
     for (std::size_t at = text.find('\n') + 1; at < text.size();) {
@@ -268,6 +277,11 @@ std::string replaced(std::string text, const std::string& from, const std::strin
 
 void testRefusals() {
     const std::string good = encodeSwapRecord(fullRecord());
+    for (double invalid : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        SwapRecord measured = fullRecord();
+        measured.sessions.front().sup.priorTurnCostUsd = invalid;
+        refused(encodeSwapRecord(measured), "turn-cost-bits", __LINE__);
+    }
     refused("", "not a swap record", __LINE__);
     refused("hello\n", "not a swap record", __LINE__);
     refused(replaced(good, "nexus-swap 2\n", "nexus-swap 3\n"), "version 3", __LINE__);

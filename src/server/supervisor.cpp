@@ -236,7 +236,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
-        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_};
+        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_, turnCost_.prior()};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -318,6 +318,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.turnAnswered_ = s.turnAnswered;
     sup.lastWokeResetAt_ = s.lastWokeResetAt;
     sup.lastNow_ = s.lastNow;
+    sup.turnCost_.restore(s.priorTurnCostUsd);
     return sup;
 }
 
@@ -1340,6 +1341,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
     } else if (const Session* s = std::get_if<Session>(&message)) {
         if (state_.session != s->id || state_.sessionDir != driverCwd_ || state_.sessionAccount != driverAccount_) {
+            if (!state_.session.empty() && state_.session != s->id) turnCost_.start(true);
             state_.session = s->id;
             state_.sessionAccount = driverAccount_;
             state_.sessionDir = driverCwd_;     // the harness keeps it by directory: resumed only there
@@ -1353,6 +1355,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
               sentence(lastCause_)
             : config_.name + "'s driver reports: " + sentence(lastCause_) + " " + sentence(lastFix_);
         const bool current = !e->turn || (*e->turn == open && open != 0);
+        if (current && e->code == ErrorCode::SessionNotFound) turnCost_.start(true);
         // A usage limit while the driver's own reading shows Fable alone used up is Fable's limit: a model limit,
         // which holds that model and never the account (OutOfCredits.tla ModelLimit; Glenn, 2026-12-02).
         const bool fableOnly = e->code == ErrorCode::UsageLimit && fableOnlyLimit(driverQuota_, driverModel_);
@@ -1539,6 +1542,13 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         flush();
         if (done->outcome == Outcome::Stopped) {
             effect(Effect::What::Stopped, "Stopped.", open);
+        }
+        // A failed turn can repeat the last known total even when it got no reading. Break the chain there.
+        const auto cost = turnCost_.finish(done->outcome == Outcome::Error ? std::nullopt : done->sessionCostUsd);
+        if (cost) {
+            char dollars[48];
+            std::snprintf(dollars, sizeof dollars, "%.8g", *cost);
+            out_.notes.push_back("turn " + std::to_string(done->turn) + " estimated cost $" + dollars);
         }
         if (done->sessionCostUsd) {
             out_.sessionCostUsd = done->sessionCostUsd;
@@ -2276,6 +2286,7 @@ void Supervisor::startDriver(Millis now) {
     lastFix_.clear();
     driverAccount_ = config_.account;
     driverQuota_.clear();
+    turnCost_.start(!state_.session.empty());
     driverEmail_ = expectedEmail(config_.command);
     driverCwd_ = config_.cwd;
     driverAdmin_ = config_.admin && !config_.limited;

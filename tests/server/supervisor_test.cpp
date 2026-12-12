@@ -5353,6 +5353,43 @@ const Group kGroups[] = {
         CHECK(out.effects.size() == 1 && out.effects[0].what == Effect::What::Reply &&
               out.effects[0].continues);
     }},
+    {"turn_cost", [] {
+        sync::DriverState known;
+        known.session = "prior";
+        known.sessionAccount = "";
+        Supervisor s = make(known);
+        (void)s.prompt("resume", kStart);
+        (void)s.message(Hello{1, "h"}, kStart + 1);
+        auto finish = [&](std::uint64_t turn, std::optional<double> total, Outcome outcome = Outcome::Ok) {
+            if (turn > 1) (void)s.prompt("next", kStart + 2 * turn);
+            return s.message(Done{turn, outcome, total, std::nullopt}, kStart + 2 * turn + 1).notes;
+        };
+        CHECK(finish(1, 2.0).empty());
+        CHECK(finish(2, 2.25) == std::vector<std::string>{"turn 2 estimated cost $0.25"});
+        CHECK(finish(3, std::nullopt).empty());
+        CHECK(finish(4, 4.0).empty());
+        CHECK(finish(5, 1.0).empty());
+        CHECK(finish(6, 1.0) == std::vector<std::string>{"turn 6 estimated cost $0"});
+        CHECK(finish(7, 1.0, Outcome::Error).empty());
+        CHECK(finish(8, 1.5).empty());
+
+        // A replacement may report its id after the first total, or never name it at all.
+        for (bool reportsId : {false, true}) {
+            Supervisor changed = working();
+            (void)changed.message(Session{"first"}, kStart + 2);
+            (void)changed.message(Done{1, Outcome::Ok, 0.10, std::nullopt}, kStart + 3);
+            (void)changed.prompt("next", kStart + 4);
+            if (reportsId) {
+                (void)changed.message(Session{"second"}, kStart + 5);
+            } else {
+                (void)changed.message(Error{"lost", "none", std::nullopt, ErrorCode::SessionNotFound}, kStart + 5);
+            }
+            CHECK(changed.message(Done{2, Outcome::Ok, 0.30, std::nullopt}, kStart + 6).notes.empty());
+            (void)changed.prompt("next", kStart + 7);
+            CHECK(changed.message(Done{3, Outcome::Ok, 0.40, std::nullopt}, kStart + 8).notes ==
+                  std::vector<std::string>{"turn 3 estimated cost $0.1"});
+        }
+    }},
     {"session_usage", [] {
         Supervisor s = working("hi");
         driver::SessionUsage su;
@@ -5375,7 +5412,8 @@ const Group kGroups[] = {
         d1.turn = 1;
         d1.usage = driver::Usage{999, 999, 0, 0};
         d1.sessionCostUsd = 0.05;
-        (void)s.message(d1, kStart + 30);
+        // The mid-turn sample is not the starting balance, and the running total is not each turn's cost.
+        CHECK(s.message(d1, kStart + 30).notes == std::vector<std::string>{"turn 1 estimated cost $0.05"});
         CHECK(s.sessionUsage().inputTokens == 1200);
         CHECK(s.sessionUsage().costUsd && *s.sessionUsage().costUsd == 0.05);
         // On a subsequent turn without SessionUsage, Done::usage accumulates cleanly.
@@ -5383,7 +5421,8 @@ const Group kGroups[] = {
         driver::Done d2;
         d2.turn = 2;
         d2.usage = driver::Usage{100, 25, 10, 0};
-        (void)s.message(d2, kStart + 50);
+        d2.sessionCostUsd = 0.125;
+        CHECK(s.message(d2, kStart + 50).notes == std::vector<std::string>{"turn 2 estimated cost $0.075"});
         CHECK(s.sessionUsage().inputTokens == 1300 && s.sessionUsage().outputTokens == 325 &&
               s.sessionUsage().cacheReadTokens == 510);
         // Non-compact reset clears sessionUsage; compact preserves it.

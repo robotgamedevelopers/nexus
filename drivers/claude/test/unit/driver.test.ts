@@ -2119,6 +2119,8 @@ void test('nexus_health status meter tracks real Claude fixture shapes, sub-agen
         modelUsage: { 'claude-opus-5-5': { inputTokens: 20, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
     } as unknown as SDKMessage);
     await settle();
+    const billed = replacedHost.take().filter((m) => m.kind === 'done');
+    assert.deepEqual(billed.map((m) => m.session_cost_usd), [0.1, 0.1 + 0.05]);
     const replacedHealth = replacedHost.harness.start.health;
     assert.ok(replacedHealth);
     assert.ok((await replacedHealth()).endsWith('\nMeter: context window 1M; tokens 120 in, 60 out; cost $0.15.'));

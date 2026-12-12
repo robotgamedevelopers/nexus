@@ -58,6 +58,39 @@ def quota_of(case):
 
 
 class UsageCardCases(unittest.TestCase):
+    def test_cloud_code_rounds_after_converting_a_bounded_fraction(self):
+        def post(path, body):
+            if path.endswith("loadCodeAssist"):
+                return {}
+            return {"buckets": [{"modelId": name, "remainingFraction": fraction}
+                                for name, fraction in (("half", 0.875), ("low", -0.1), ("high", 1.1))]}
+
+        reply = antigravity_account.fetch_cloud_code_quota("fake", post=post)
+        self.assertEqual({row["model"]: row["used_percent"] for row in reply["buckets"]},
+                         {"half": 13, "low": 100, "high": 0})
+
+    def test_muse_does_not_bill_a_partial_final_total(self):
+        turn = driver.Turn(SimpleNamespace(harness="muse", model=None, effort=None, cwd=".", reset_asked=False),
+                           "prompt", 1)
+        backends.muse_usage(turn, {"cumulative": {"cost": {"usd": 0.25, "partial": False}}})
+        self.assertEqual(turn.session_cost, 0.25)
+        backends.muse_usage(turn, {"cumulative": {"cost": {"usd": 0.75, "partial": True}}})
+        self.assertIsNone(turn.session_cost)
+        self.assertNotIn("cost_usd", turn.current_meter().snapshot())
+
+    def test_wire_quota_matches_claude_for_every_rpc_driver(self):
+        cases = json.loads((ROOT / "tests/driver/quota_reporting_cases.json").read_text())
+        for harness in HARNESSES - {"claude"}:
+            turn = driver.Turn(SimpleNamespace(harness=harness, model=None, effort=None, cwd=".", reset_asked=False),
+                               "prompt", 1)
+            for case in cases:
+                with self.subTest(harness=harness, case=case), patch.object(driver, "emit") as emit:
+                    turn.quota(300, case["percent"])
+                    if case["reported"] is None:
+                        emit.assert_not_called()
+                    else:
+                        emit.assert_called_once_with("quota", minutes=300, used_percent=case["reported"])
+
     def test_every_harness_has_a_case(self):
         self.assertEqual({case["harness"] for case in CASES}, HARNESSES)
         for case in CASES:

@@ -1169,8 +1169,8 @@ class Turn:
     def quota(self, minutes, percent, model=""):
         if (type(minutes) is int and 1 <= minutes <= 525600
                 and type(percent) in (int, float) and not isinstance(percent, bool)
-                and math.isfinite(percent) and 0 <= percent <= 2147483647):
-            emit("quota", minutes=minutes, used_percent=round(percent), **({"model": model} if model else {}))
+                and 0 <= percent <= 2147483647):
+            emit("quota", minutes=minutes, used_percent=math.floor(percent + 0.5), **({"model": model} if model else {}))
             self.current_meter().record_quota(minutes, percent, model)
 
     def emit_meter(self):

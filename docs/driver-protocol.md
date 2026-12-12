@@ -395,6 +395,13 @@ cache reads and writes), and as the session's cost its cumulative `cost.usd` whe
 prompt result's `usage`, Grok its prompt result's `_meta.usage` (a turn Grok began itself, its `turn_completed`
 usage), and either the cost of an ACP `usage_update` in USD when one carries it.
 
+The server derives each turn's estimated USD cost once, for all drivers, from adjacent completed
+session totals. A fresh session starts at zero. The first total after a resume, a change of session,
+an error or a missing total establishes a baseline only. A falling total also starts a new baseline.
+Live meter updates never change it. The server log records the turn number and estimated cost when
+known. A harness without USD prices still reports its turn's token counts. No prices are inferred
+from tokens or quota percentages. See `models/TurnCost.tla`.
+
 An error's `code` is one of these; an absent code, or one this version does not define, reads as `other`:
 
 | code | meaning |
@@ -733,7 +740,11 @@ included subscription window. Minutes (1–525600) and percent used (0–2147483
 the sample with the account assigned to that driver. Older servers skip this event. It never triggers rotation.
 Claude reports its rate-limit windows; Codex its `account/rateLimits/updated` windows; Muse its `usage/changed`
 window and weekly; Grok the `config.creditUsagePercent` of the `_x.ai/billing` answer its session start reads, the
-window's minutes from its `currentPeriod` start and end. Antigravity's ACP reports no window, so its driver sends none.
+window's minutes from its `currentPeriod` start and end. Antigravity's ACP reports no window, so its driver reports the
+account and model buckets from its Cloud Code quota lookup when available. The drivers round live
+percentages to the nearest integer, with half points rounded up, including overages. Cloud Code
+supplies a remaining fraction rather than an overage percentage. Its reader bounds the fraction to
+[0, 1] before converting it to percent used, so a remaining fraction of 0.875 reports 13% used.
 
 ## Compaction
 
