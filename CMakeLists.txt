@@ -668,7 +668,8 @@ target_compile_options(nexus_hitch PRIVATE ${NEXUS_WARNINGS})
 # The images a reply names (src/image_check.h, src/reply_images.h): what their bytes are, and the window's record of
 # each one it asked the server for, shown or refused. No OS, no time, no Prax, so the model job builds its trace alone.
 add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp src/image_clip.cpp)
-target_include_directories(nexus_reply_images PUBLIC src)
+# image_copy.h uses the account menu geometry, including the generated fallbacks.
+target_include_directories(nexus_reply_images PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_reply_images PRIVATE ${NEXUS_WARNINGS})
 
 # The UI voice's session (src/ui_audio_session.h): when its worker opens, feeds and lets go of the output, a refusal
@@ -680,7 +681,7 @@ target_compile_options(nexus_ui_audio_session PRIVATE ${NEXUS_WARNINGS})
 # A UI sound cue and its synthesis (src/ui_audio_cue.h): what the voice renders for each `sounds` entry, and its level.
 # No OS, no time, no Prax, so the unit tests render and measure a cue exactly as the window plays it.
 add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
-target_include_directories(nexus_ui_audio_cue PUBLIC src)
+target_include_directories(nexus_ui_audio_cue PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
 # Which conversations are quiet (src/sound_choices.h): the person's /quiet and /loud, per conversation of a server, for

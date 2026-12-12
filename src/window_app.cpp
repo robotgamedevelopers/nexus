@@ -1135,7 +1135,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             !readColor(doc, box, {"caret_ink", 9}, prompt.caretInk) ||
             !readPoints(doc, box, {"caret_offset_y", 14}, prompt.caretOffsetY, -16, 16) ||
             !readPoints(doc, box, {"caret_gap", 9}, prompt.caretGap, 0, 32) ||
-            !readPoints(doc, box, {"caret_height", 12}, prompt.caretHeight, 1, style::kBodySize) ||
+            // Keep the accepted maximum independent of the shipped body size.
+            !readPoints(doc, box, {"caret_height", 12}, prompt.caretHeight, 1, 28) ||
             !readPoints(doc, box, {"caret_radius", 12}, prompt.caretRadius, 0, 32) ||
             !readCurve(doc, box, {"caret_curve", 11}, prompt.caretCurve) ||
             !readMotion(doc, box, {"caret_motion", 12}, prompt.caretMotion) ||
@@ -1236,7 +1237,7 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     if (!prJsonParse(d, {answer.data(), answer.size()}, nullptr))
         return false;
     const auto name = prJsonMember(d, 0, {"account_auto_label", 18});
-    autoLabel = name == kPrJsonMissing ? "auto" : stringAt(d, name);
+    autoLabel = name == kPrJsonMissing ? ui_default::surface::account_auto_label : stringAt(d, name);
     if (!groupName(autoLabel)) {
         why = "account_auto_label must be a nonempty display name of up to 64 bytes";
         return false;
@@ -1269,7 +1270,8 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         }
         surface.terminalUndoCloseKept = static_cast<std::size_t>(n);
     }
-    centered = signInOnSelect = false;
+    centered = ui_default::surface::centered_account_menu;
+    signInOnSelect = false;
     if (!readFlag(d, 0, {"centered_account_menu", 21}, centered) ||
         !readFlag(d, 0, {"sign_in_on_select", 17}, signInOnSelect)) {
         why = "centered_account_menu and sign_in_on_select must be booleans";

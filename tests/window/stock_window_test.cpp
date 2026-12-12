@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "help_sheet.h"
+#include "joined_shape.h"
 #include "policy/host.h"
 #include "window_app.h"
 
@@ -30,9 +32,57 @@ std::string joined(const std::vector<std::string>& titles) {
     return out;
 }
 
+// A profile that omits a member must still get the old native value. In particular,
+// an older bundle did not ask for today's compact strip, prompt or scanner timing.
+// Keep the calculations here so a one-ulp change in geometry is visible too.
+void checkFallbacks() {
+    using namespace nexus;
+    AccountSurface previous;
+    CHECK(readSurfaceFrom(R"({"tab_style":{"tab_height":44},"prompt_style":{"width":90}})", previous));
+    CHECK(previous.tabs.tabHeight == 44 && previous.prompt.width == 90);
+    CHECK(readSurfaceFrom(R"({"tab_style":{"fill":"#123456"}})", previous));
+    CHECK(previous.tabs.fill == 0x123456 && previous.tabs.tabHeight == 45.5f && previous.prompt.width == 82);
+    TranscriptStyle older;
+    std::string why;
+    CHECK(readTranscriptStyleJson(R"({"compaction":{"running":"Waiting"}})", older, why));
+    CHECK(older.compaction.running == "Waiting" && older.compaction.fill == 0x1479b0);
+    CHECK(older.scannerGap == 0.15f * 28 && older.glyphSeconds == 0.4f);
+
+    const AccountSurface surface;
+    const auto& tabs = surface.tabs;
+    CHECK(tabs.fill == 0x1b1b1b && tabs.height == 3.1f * 28 - 6 && tabs.tabHeight == 1.75f * 26);
+    CHECK(surface.prompt.width == 82 && surface.prompt.height == 2.9f * 28);
+    CHECK(surface.prompt.caretSeconds == 1.5f && surface.prompt.caretMotion == Motion::Ease);
+    CHECK(surface.accountMenu.mark == "✓" && surface.accountMenu.rowHeight == 44);
+    CHECK(JoinStyle{}.anchorRadius == 8 && JoinStyle{}.joinRadius == 10);
+    CHECK(surface.hideWhenAppsOpen == std::vector<std::string>{"com.blacktree.Quicksilver"});
+    CHECK(surface.copyChirp.startHz == 1600 && surface.copyChirp.endHz == 480 &&
+          surface.copyChirp.durationMs == 32 && surface.copyChirp.gain == 0.04f);
+    CHECK(surface.selectChirp.gain == 0 && surface.selectChirp.startHz == 440);
+    const auto& names = surface.clockNames;
+    CHECK(names.weekdays.front() == "Sun" && names.weekdays.back() == "Sat");
+    CHECK(names.months.front() == "Jan" && names.months.back() == "Dec" && names.pm == "PM");
+
+    const TranscriptStyle transcript;
+    CHECK(transcript.ink == 0xf3f3f3 && transcript.personInk == transcript.ink);
+    CHECK(transcript.captionPaddingX == 1.07f * 28 / 2 && transcript.captionPaddingY == 0.3f * 28);
+    CHECK(transcript.goalMaxWidthFraction == 1.f / 3 && transcript.replyWidth == 100.f / 1.5f);
+    CHECK(transcript.scannerMotion == Motion::Ease && transcript.scannerEase == 1.f / 30);
+    CHECK((transcript.scannerCurve == MotionCurve{{0, 0}, {0.5, 1}, {1, 0}}));
+    CHECK((transcript.hideModeKinds == std::vector<EntryKind>{EntryKind::Tool, EntryKind::Bus}));
+    CHECK(transcript.hiddenNoticeFragments.empty() && transcript.hidesTool("Agent: check"));
+    CHECK(transcript.compaction.ink == 0xffffff && transcript.compaction.running == "Compacting…");
+    CHECK(MessageCardStyle{}.fill == 0xffffff && MessageCardStyle{}.ink == 0);
+    CHECK(ModalSpec{}.acceptCue == "confirm" && ModalSpec{}.titleCentred);
+    const HelpSheet sheet;
+    CHECK(sheet.layout.titleSize == 36 && sheet.layout.maxColumns == 4 && sheet.dim == 0.5f);
+    CHECK((sheet.colors.background == PrColor{0.047f, 0.059f, 0.075f, 1}));
+}
+
 } // namespace
 
 int main() {
+    checkFallbacks();
     nexus::policy::Host host("client");
     nexus::WindowApplication window;
     const std::string ui = R"({"tabs":[)"

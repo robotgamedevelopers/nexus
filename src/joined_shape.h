@@ -27,9 +27,9 @@
 namespace nexus {
 
 struct JoinStyle {
-    float anchorRadius = 8;     // the anchor's outer corners (a tab's selected_radius)
-    float panelRadius = 10;     // the panel's outer corners (account_menu radius)
-    float joinRadius = 10;      // the fillet where an edge of one meets an edge of the other (account_menu join_radius)
+    float anchorRadius = ui_default::tab_style::selected_radius;     // the anchor's outer corners (a tab's selected_radius)
+    float panelRadius = ui_default::account_menu::radius;     // the panel's outer corners (account_menu radius)
+    float joinRadius = ui_default::account_menu::join_radius;      // the fillet where an edge of one meets an edge of the other (account_menu join_radius)
     float minStep = 1;          // edges closer than this are one straight edge
 };
 

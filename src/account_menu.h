@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include "nexus_ui_fallbacks.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -117,21 +119,25 @@ struct MenuBox {
 
 // The menu's look and measures, from the client policy's account_menu (policy/rules/config.json, docs/policy.md).
 struct AccountMenuStyle {
-    float rowHeight = 44;           // points: a finger's row; never less than kMinRowHeight
-    float gap = 4;                  // points between the bottom of the tab's highlight and the menu's top
-    float paddingX = 14;            // points either side of a row's text
-    float radius = 10;              // the menu's corners
-    float maxWidthEm = 22;          // the widest the menu grows, in the tab label's em
-    float tabMoveThreshold = 12;    // points sideways from the press past which the press is the tab's move
-    float dialogTextEm = 16;        // the widest a row's text is in the signed-in accounts dialog and the /account
-                                    // card, in their text's em
-    unsigned fill = 0x2a2a2a, ink = 0xffffff, hoverFill = 0x86c5ff, markInk = 0x86c5ff;
-    float hoverOpacity = 0.5f;
+    float rowHeight = ui_default::account_menu::row_height;    // points, never less than kMinRowHeight
+    float gap = ui_default::account_menu::gap;                 // from the tab's highlight to the menu's top
+    float paddingX = ui_default::account_menu::padding_x;      // either side of a row's text
+    float radius = ui_default::account_menu::radius;           // the menu's corners
+    float maxWidthEm = ui_default::account_menu::max_width_em; // in the tab label's em
+    // Points sideways from the press past which the press is the tab's move.
+    float tabMoveThreshold = ui_default::account_menu::tab_move_threshold;
+    // Widest row in the signed-in accounts dialog and /account card, in their text's em.
+    float dialogTextEm = ui_default::account_menu::dialog_text_em;
+    unsigned fill = ui_default::account_menu::fill;
+    unsigned ink = ui_default::account_menu::ink;
+    unsigned hoverFill = ui_default::account_menu::hover_fill;
+    unsigned markInk = ui_default::account_menu::mark_ink;
+    float hoverOpacity = ui_default::account_menu::hover_opacity;
     // The menu and the tab it drops from are one shape (joined_shape.h; window.star _JOIN_DEFAULTS): on, and the concave
     // fillet where the tab's edge meets the menu's, in points.
-    bool join = true;
-    float joinRadius = 10;
-    std::string mark = "\xE2\x9C\x93";   // shown before the current account
+    bool join = ui_default::account_menu::join;
+    float joinRadius = ui_default::account_menu::join_radius;
+    std::string mark = ui_default::account_menu::mark;   // shown before the current account
     bool operator==(const AccountMenuStyle&) const = default;
 };
 

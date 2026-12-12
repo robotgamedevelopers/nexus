@@ -1,0 +1,292 @@
+prompt_style fill 3158064
+prompt_style border 3815994
+prompt_style ink 15987699
+prompt_style selection 4020864
+prompt_style width 82
+prompt_style radius 20.1599998474121
+prompt_style paddingX 22.3999996185303
+prompt_style height 81.2000045776367
+prompt_style gap 20.1599998474121
+prompt_style maxLines 8
+prompt_style caretInk 16744479
+prompt_style textPeak 1
+prompt_style caretPeak 3
+prompt_style caretAspect 0.6180340051651
+prompt_style caretGap 0
+prompt_style caretOffsetY 0
+prompt_style caretHeight 28
+prompt_style caretRadius 3.35999989509583
+prompt_style caretSeconds 1.5
+prompt_style caretHold 0.100000001490116
+prompt_style caretFallRatio 0.5
+prompt_style bold 0
+message_card fill 16777215
+message_card ink 0
+message_card emailInk 4685754
+message_card textSize 34
+message_card radius 20
+message_card backdropOpacity 0.5
+message_card sideExtension 0
+message_card verticalExtension 10
+message_card selectorWidthEm 16
+message_card askWidthEm 40
+message_card rowHeight 1.45000004768372
+message_card rowGap 0.150000005960464
+message_card headingGap 0.800000011920929
+message_card visibleRows 10
+message_card emailWeight 700
+message_card unselectedWeight 400
+message_card selectedRadius 8
+message_card selectedOpacity 0.5
+message_card selectedFill 8832511
+message_card selectedInk 16777215
+transcript_style fill 2434341
+transcript_style ink 15987699
+transcript_style personInk 15987699
+transcript_style busInk 8832511
+transcript_style codeFill 3158064
+transcript_style codePadding 6
+transcript_style codeRadius 7
+transcript_style codeSizeOffset 2
+transcript_style codeBackground 1
+transcript_style switchEmailInk 8832511
+transcript_style noticeInk 16777215
+transcript_style statusInk 14211288
+transcript_style radius 25.1999988555908
+transcript_style pendingOutlineWidth 3
+transcript_style sentOutlineWidth 0
+transcript_style pendingDashSeconds 2
+transcript_style pendingTextPulse 0.100000001490116
+transcript_style pendingTextSeconds 2.79999995231628
+transcript_style modalOutlineWidth 3
+transcript_style modalPulseSlowdown 5
+transcript_style disconnectedOutlineStill 1
+transcript_style idleAnimations 1
+transcript_style batteryAnimationIdleSeconds 0
+transcript_style goalOutlineWidth 4
+transcript_style goalPadding 8
+transcript_style goalMaxWidthFraction 0.333333343267441
+transcript_style goalMaxHeightFraction 0.333333343267441
+transcript_style goalInk 16777215
+transcript_style captionPaddingX 14.9800004959106
+transcript_style captionPaddingY 8.40000057220459
+transcript_style toolGap 8.40000057220459
+transcript_style toolChevron 0
+transcript_style toolChevronSize 16
+transcript_style toolChevronGap 8
+transcript_style toolChevronInk 14211288
+transcript_style workLines 3
+transcript_style sentOutlineInk 16777215
+transcript_style showNotices 1
+transcript_style hideModeFoldsPeerTalk 0
+transcript_style showTools 1
+transcript_style personBold 0
+transcript_style personHeadingsAsPrompt 1
+transcript_style glyphPeak 1
+transcript_style glyphSeconds 0.400000005960464
+transcript_style glyphStagger 0.0549999997019768
+transcript_style personFlashPeak 1
+transcript_style personFlashSeconds 0.449999988079071
+transcript_style replyWidth 66.6666641235352
+transcript_style replyMeasure 160
+transcript_style highlightEnergy 2.5
+transcript_style highlightSeconds 4
+transcript_style flashSeconds 0.219999998807907
+transcript_style scannerPause 0.100000001490116
+transcript_style scannerEase 0.0333333350718021
+transcript_style scannerFade 0.170000001788139
+transcript_style scannerGap 4.20000028610229
+transcript_style scannerSeconds 1.5
+transcript_style scannerPeak 3
+transcript_style scannerPulseFloor 0.119999997317791
+transcript_style scannerNudgePeak 1
+transcript_style scannerNudgeSeconds 0.300000011920929
+transcript_style scannerNudgeDarkSeconds 0.0549999997019768
+transcript_style scannerCountHold 0.25
+transcript_style listItemGapLines 0.25
+transcript_style headingGapLines 0.300000011920929
+transcript_style leadGapLines 0.5
+transcript_style listGap 0.400000005960464
+transcript_style markdown 1
+transcript_style conversationPanel 1
+compaction fill 1341872
+compaction outline 6075631
+compaction ink 16777215
+compaction running Compacting…
+compaction done Compacted
+compaction merging Merging
+compaction closedAll Closed all
+tab_style fill 1776411
+tab_style divider 6842472
+tab_style selectedFill 8832511
+tab_style selectedInk 16777215
+tab_style ink 10066329
+tab_style opacity 1
+tab_style selectedOpacity 0.5
+tab_style selectedRadius 8
+tab_style weight 400
+tab_style selectedWeight 700
+tab_style height 80.7999954223633
+tab_style tabHeight 45.5
+tab_style gap 8
+tab_style leading 22.3999996185303
+tab_style reserveWidth 1
+modal ownCue 0
+modal cancelCue 1
+modal openCue 0
+modal acceptCue confirm
+modal titleCentred 1
+modal titleLarge 1
+surface showTabs 1
+surface reorderTabs 1
+surface promptCommand 0
+surface draftCommandsOnly 0
+surface focusPrompt 1
+surface voiceMic 0
+account_menu rowHeight 44
+account_menu gap 4
+account_menu paddingX 14
+account_menu radius 10
+account_menu maxWidthEm 22
+account_menu tabMoveThreshold 12
+account_menu dialogTextEm 16
+account_menu fill 2763306
+account_menu ink 16777215
+account_menu hoverFill 8832511
+account_menu markInk 8832511
+account_menu hoverOpacity 0.5
+account_menu join 1
+account_menu joinRadius 10
+account_menu mark ✓
+tone startHz 440
+tone endHz 440
+tone durationMs 50
+tone gain 0
+tone synth 0
+tone notes 1
+tone attackMs 0
+tone decayMs 0
+tone sweepMs 0
+tone gapMs 0
+tone noise 0
+help_layout referenceWidth 1728
+help_layout referenceHeight 1117
+help_layout minScale 0.800000011920929
+help_layout maxScale 1.5
+help_layout titleSize 36
+help_layout introSize 22
+help_layout sectionSize 27
+help_layout headingSize 20
+help_layout keySize 20
+help_layout textSize 20
+help_layout titleWeight 700
+help_layout sectionWeight 700
+help_layout headingWeight 700
+help_layout keyWeight 600
+help_layout textWeight 400
+help_layout lineHeight 1.39999997615814
+help_layout rowGap 0.449999988079071
+help_layout headingGap 0.550000011920929
+help_layout groupGap 1.60000002384186
+help_layout sectionGap 0.899999976158142
+help_layout introGap 2.20000004768372
+help_layout margin 2
+help_layout columnGap 2.59999990463257
+help_layout keyGap 1.10000002384186
+help_layout maxColumns 4
+help_layout pillPaddingX 0.419999986886978
+help_layout pillPaddingY 0.0799999982118607
+help_layout pillRadius 0.319999992847443
+help_layout pillGap 0.349999994039536
+help_layout bannerMaxHeight 0.200000002980232
+help_layout bannerMinHeight 5
+help_layout bannerWordLeft 0.0309999994933605
+help_layout bannerWordRight 0.370000004768372
+help_layout bannerKeep 0.100000001490116
+help_layout bannerFadeLeft 0.025000000372529
+help_layout bannerFadeRight 0.159999996423721
+help_layout bannerFadeTop 0.140000000596046
+help_layout bannerFadeBottom 0.379999995231628
+help_layout bannerGap 0.5
+help_sheet banner 0
+help_sheet dim 0.5
+window autoAccountLabel auto
+window centeredAccounts 0
+window overlayOpacity 1
+join anchorRadius 8
+join panelRadius 10
+join joinRadius 10
+surface.copyChirp startHz 1600
+surface.copyChirp endHz 480
+surface.copyChirp durationMs 32
+surface.copyChirp gain 0.0399999991059303
+surface.clockNames am AM
+surface.clockNames pm PM
+weekday "Sun"
+weekday "Mon"
+weekday "Tue"
+weekday "Wed"
+weekday "Thu"
+weekday "Fri"
+weekday "Sat"
+month "Jan"
+month "Feb"
+month "Mar"
+month "Apr"
+month "May"
+month "Jun"
+month "Jul"
+month "Aug"
+month "Sep"
+month "Oct"
+month "Nov"
+month "Dec"
+hideWhenAppsOpen "com.blacktree.Quicksilver"
+hiddenToolPrefixes "Agent:"
+hiddenToolPrefixes "SendMessage:"
+hiddenToolPrefixes "mcp__nexus__nexus_bus_send:"
+hiddenToolPrefixes "nexus_bus_send:"
+hideModeKinds 3
+hideModeKinds 5
+scannerCurve 0 0
+scannerCurve 0.5 1
+scannerCurve 1 0
+scannerMotion 0
+caretMotion 0
+help_colors background 0.0469999983906746 0.0590000003576279 0.0750000029802322 1
+help_colors title 0.949999988079071 0.949999988079071 0.949999988079071 1
+help_colors intro 0.75 0.75 0.759999990463257 1
+help_colors section 0.949999988079071 0.949999988079071 0.949999988079071 1
+help_colors heading 0.529999971389771 0.769999980926514 1 1
+help_colors key 0.980000019073486 0.980000019073486 0.980000019073486 1
+help_colors keyFill 0.189999997615814 0.189999997615814 0.200000002980232 1
+help_colors text 0.660000026226044 0.670000016689301 0.680000007152557 1
+help_colors rule 0.200000002980232 0.200000002980232 0.209999993443489 1
+kBodySize 28
+kTabSize 26
+kTerminalSize 21
+kU 28
+kLinePitch 39.7599983215332
+kStripHeight 80.7999954223633
+kBubblePadX 29.9600009918213
+kBubblePadY 21
+kBubbleRadius 25.1999988555908
+kPromptHeight 81.2000045776367
+kPromptRadius 20.1599998474121
+kPromptPadX 22.3999996185303
+kPromptGap 20.1599998474121
+kPromptMaxLines 8
+kToolSize 21.8400001525879
+kToolPitch 28.3919982910156
+kToolGap 8.40000057220459
+kCursorHeight 28
+kCursorRadius 3.35999989509583
+kTextScaleStep 0.100000001490116
+kTextScaleMin 0.5
+kTextScaleMax 2
+kTextStepsDown 5
+kTextStepsUp 10
+kDefaultTextSteps 0
+kPromptPercent 82
+kOverlayOpacity 1
+kOverlayStripFill 1

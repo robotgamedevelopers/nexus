@@ -1,3 +1,9 @@
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui_fallbacks")
+add_test(NAME window_unit_ui_fallbacks COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/ui_fallbacks.cmake)
+set_tests_properties(window_unit_ui_fallbacks PROPERTIES LABELS unit
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui_fallbacks")
+
 # The tests of the window's code. Those of its logic need NEXUS_WINDOW_LOGIC (CMakeLists.txt: it starts processes
 # through Prax's lib/process); the hitch detector's, the settings files' and the board scroller's build everywhere, native
 # Windows included; those that draw or set text need NEXUS_WINDOW.
@@ -45,6 +51,14 @@ if(NEXUS_WINDOW_LOGIC)
     # The window with no applied policy bundle is the shipped profile's (stock_window_test.cpp). Pure logic; it needs
     # the view (NEXUS_WINDOW).
     if(TARGET nexus_view)
+        # Compare the full native initializer dump against the desktop records from db87c4c8.
+        add_executable(nexus_ui_defaults_tests ui_defaults_test.cpp)
+        target_compile_options(nexus_ui_defaults_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_ui_defaults_tests PRIVATE nexus_view)
+        add_test(NAME window_unit_ui_defaults COMMAND nexus_ui_defaults_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/ui_defaults_db87c4c8.txt")
+        set_tests_properties(window_unit_ui_defaults PROPERTIES LABELS unit)
+
         add_executable(nexus_stock_window_tests stock_window_test.cpp)
         target_compile_options(nexus_stock_window_tests PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_stock_window_tests PRIVATE nexus_view)

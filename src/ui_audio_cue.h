@@ -16,6 +16,8 @@
 // 2026-12-04: "chick-oom", "oom is like a light low drum kick"; "chick-ah", "ah is up").
 #pragma once
 
+#include "nexus_ui_fallbacks.h"
+
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -23,11 +25,17 @@
 namespace nexus {
 
 struct Chirp {
-    float startHz = 440, endHz = 440, durationMs = 50, gain = 0;
-    bool synth = false;
-    float notes = 1;    // 1 to 4, a whole number
-    float attackMs = 0, decayMs = 0, sweepMs = 0, gapMs = 0;
-    bool noise = false;
+    float startHz = ui_default::tone::start_hz;
+    float endHz = ui_default::tone::end_hz;
+    float durationMs = ui_default::tone::duration_ms;
+    float gain = ui_default::tone::gain;
+    bool synth = ui_default::tone::synth;
+    float notes = ui_default::tone::notes;    // 1 to 4, a whole number
+    float attackMs = ui_default::tone::attack_ms;
+    float decayMs = ui_default::tone::decay_ms;
+    float sweepMs = ui_default::tone::sweep_ms;
+    float gapMs = ui_default::tone::gap_ms;
+    bool noise = ui_default::tone::noise;
     std::vector<Chirp> then{};  // at most kChirpMostParts - 1, none of them with a `then` of its own
 };
 

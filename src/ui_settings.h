@@ -1,5 +1,7 @@
 // Fork-owned UI defaults. CMake derives fallback values from the shipped profile.
 #pragma once
+
+#include "nexus_ui_fallbacks.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -60,9 +62,9 @@ struct UiScroll {
 // The names a date is written with (config.json clock: weekdays from Sunday, months from January, am and pm), as the
 // clock in the strip uses them (policy/rules/client/window.star _clock). These are its fallbacks.
 struct UiClockNames {
-    std::array<std::string, 7> weekdays{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-    std::array<std::string, 12> months{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    std::string am = "AM", pm = "PM";
+    std::array<std::string, 7> weekdays = ui_default::clock::weekdays();
+    std::array<std::string, 12> months = ui_default::clock::months();
+    std::string am = ui_default::clock::am, pm = ui_default::clock::pm;
     bool operator==(const UiClockNames&) const = default;
 };
 // One-pass substitution never interprets braces in account names or other inserted text.

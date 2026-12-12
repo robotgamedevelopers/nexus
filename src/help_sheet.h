@@ -10,6 +10,8 @@
 // Pure: no clock, no files; the text's widths come from the caller.
 #pragma once
 
+#include "nexus_ui_fallbacks.h"
+
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -46,32 +48,68 @@ struct HelpSection {
 // The look and layout numbers (window.star _HELP_LAYOUT; docs/ui-configuration.md "The help sheet"). Sizes are points
 // at the reference window; lengths are ems of the row text.
 struct HelpLayoutStyle {
-    float referenceWidth = 1728, referenceHeight = 1117, minScale = 0.8f, maxScale = 1.5f;
-    float titleSize = 36, introSize = 22, sectionSize = 27, headingSize = 20, keySize = 20, textSize = 20;
-    float titleWeight = 700, sectionWeight = 700, headingWeight = 700, keyWeight = 600, textWeight = 400;
-    float lineHeight = 1.4f, rowGap = 0.45f, headingGap = 0.55f, groupGap = 1.6f, sectionGap = 0.9f, introGap = 2.2f;
-    float margin = 2.0f, columnGap = 2.6f, keyGap = 1.1f, maxColumns = 4;
-    float pillPaddingX = 0.42f, pillPaddingY = 0.08f, pillRadius = 0.32f, pillGap = 0.35f;
+    float referenceWidth = ui_default::help_layout::reference_width;
+    float referenceHeight = ui_default::help_layout::reference_height;
+    float minScale = ui_default::help_layout::min_scale;
+    float maxScale = ui_default::help_layout::max_scale;
+    float titleSize = ui_default::help_layout::title_size;
+    float introSize = ui_default::help_layout::intro_size;
+    float sectionSize = ui_default::help_layout::section_size;
+    float headingSize = ui_default::help_layout::heading_size;
+    float keySize = ui_default::help_layout::key_size;
+    float textSize = ui_default::help_layout::text_size;
+    float titleWeight = ui_default::help_layout::title_weight;
+    float sectionWeight = ui_default::help_layout::section_weight;
+    float headingWeight = ui_default::help_layout::heading_weight;
+    float keyWeight = ui_default::help_layout::key_weight;
+    float textWeight = ui_default::help_layout::text_weight;
+    float lineHeight = ui_default::help_layout::line_height;
+    float rowGap = ui_default::help_layout::row_gap;
+    float headingGap = ui_default::help_layout::heading_gap;
+    float groupGap = ui_default::help_layout::group_gap;
+    float sectionGap = ui_default::help_layout::section_gap;
+    float introGap = ui_default::help_layout::intro_gap;
+    float margin = ui_default::help_layout::margin;
+    float columnGap = ui_default::help_layout::column_gap;
+    float keyGap = ui_default::help_layout::key_gap;
+    float maxColumns = ui_default::help_layout::max_columns;
+    float pillPaddingX = ui_default::help_layout::pill_padding_x;
+    float pillPaddingY = ui_default::help_layout::pill_padding_y;
+    float pillRadius = ui_default::help_layout::pill_radius;
+    float pillGap = ui_default::help_layout::pill_gap;
     // The banner (helpBanner): its height at most a share of the window's, and at least this many ems while there is
     // room; where its word starts and ends across the image, and how much of the image past the word a crop keeps (shares
     // of its width); its fades into the sheet at each edge (shares of the drawn image's width or height); its gap above
     // the intro (ems).
-    float bannerMaxHeight = 0.2f, bannerMinHeight = 5, bannerWordLeft = 0.031f, bannerWordRight = 0.37f;
-    float bannerKeep = 0.1f, bannerFadeLeft = 0.025f, bannerFadeRight = 0.16f, bannerFadeTop = 0.14f;
-    float bannerFadeBottom = 0.38f, bannerGap = 0.5f;
+    float bannerMaxHeight = ui_default::help_layout::banner_max_height;
+    float bannerMinHeight = ui_default::help_layout::banner_min_height;
+    float bannerWordLeft = ui_default::help_layout::banner_word_left;
+    float bannerWordRight = ui_default::help_layout::banner_word_right;
+    float bannerKeep = ui_default::help_layout::banner_keep;
+    float bannerFadeLeft = ui_default::help_layout::banner_fade_left;
+    float bannerFadeRight = ui_default::help_layout::banner_fade_right;
+    float bannerFadeTop = ui_default::help_layout::banner_fade_top;
+    float bannerFadeBottom = ui_default::help_layout::banner_fade_bottom;
+    float bannerGap = ui_default::help_layout::banner_gap;
     bool operator==(const HelpLayoutStyle&) const = default;
 };
 
 struct HelpColors {
-    PrColor background{0.047f, 0.059f, 0.075f, 1}, title{0.95f, 0.95f, 0.95f, 1}, intro{0.75f, 0.75f, 0.76f, 1},
-        section{0.95f, 0.95f, 0.95f, 1}, heading{0.53f, 0.77f, 1, 1}, key{0.98f, 0.98f, 0.98f, 1},
-        keyFill{0.19f, 0.19f, 0.2f, 1}, text{0.66f, 0.67f, 0.68f, 1}, rule{0.2f, 0.2f, 0.21f, 1};
+    PrColor background = ui_default::help_colors::background<PrColor>();
+    PrColor title = ui_default::help_colors::title<PrColor>();
+    PrColor intro = ui_default::help_colors::intro<PrColor>();
+    PrColor section = ui_default::help_colors::section<PrColor>();
+    PrColor heading = ui_default::help_colors::heading<PrColor>();
+    PrColor key = ui_default::help_colors::key<PrColor>();
+    PrColor keyFill = ui_default::help_colors::key_fill<PrColor>();
+    PrColor text = ui_default::help_colors::text<PrColor>();
+    PrColor rule = ui_default::help_colors::rule<PrColor>();
 };
 
 struct HelpSheet {
     std::string title, intro;
-    bool banner = false;                    // the Nexus banner in place of the title (help.banner)
-    float dim = 0.5f;                       // how dark the window goes behind the popup, the strip included (help.dim)
+    bool banner = ui_default::help_sheet::banner;                    // the Nexus banner in place of the title (help.banner)
+    float dim = ui_default::help_sheet::dim;                       // how dark the window goes behind the popup, the strip included (help.dim)
     std::vector<std::string> closeKeys;
     std::string closeText;
     std::string version;                    // the running version as the policy words it ("nexus v1.0.3";
