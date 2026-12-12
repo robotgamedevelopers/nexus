@@ -26,12 +26,16 @@
 (* set by whoever is in the foreground (RemoteTitles by ssh's remote side, *)
 (* the rest by the shell). Two assumptions about time, both of the code's  *)
 (* own premises:                                                           *)
-(*  - a session that set a title lasts until the tab names it (a round is  *)
-(*    asked at the title's frame and runs at once; ssh's remote side sets  *)
-(*    its first title a network round trip in): SshEnd's guard;           *)
+(*  - a session that set a title lasts until the tab names its remote (a  *)
+(*    round is asked at the title's frame and runs at once; ssh's remote   *)
+(*    side sets its first title a network round trip in), and the next    *)
+(*    session starts once the tab has seen it end (within a poll, 250 ms): *)
+(*    the guards of SshEnd and SshStart;                                   *)
 (*  - a title the remote side set reaches the label within the session's   *)
 (*    tail (kSessionTailSeconds, as TabLabel.tla's `late` assumes): no     *)
-(*    late frame while one is owed.                                        *)
+(*    late frame while one is owed (`owed`, a history variable: the       *)
+(*    program's title is the remote side's and has not waited for a round; *)
+(*    a title equal to the one taken waits for none, so it stays owed).    *)
 (***************************************************************************)
 EXTENDS TabLabel
 
@@ -45,6 +49,7 @@ VARIABLES
     fg,         \* the remote label of the terminal's foreground: NoRemote for the shell
     prog,       \* the title the program set, as the terminal holds it (prTerminalTitle)
     titled,     \* the session in the foreground has set a title
+    owed,       \* history: prog was set by the remote side, and the frame has not yet made it wait
     shared,     \* the remote of the foreground the poll thread last committed (watch_)
     phase,      \* the poll round: "idle", "begun" (snapshot taken), "read" (foreground read)
     covers,     \* the round in flight began after the waiting title's ask
@@ -57,15 +62,17 @@ VARIABLES
 
 labelVars == <<remote, before, after, masking, tail, last>>
 envVars == <<fg, prog, titled>>
+\* (owed is the environment's and the frame's both)
 pollVars == <<shared, phase, covers, polled, done>>
 frameVars == <<seen, taken, waiting, pending>>
-fvars == <<labelVars, envVars, pollVars, frameVars>>
+fvars == <<labelVars, envVars, owed, pollVars, frameVars>>
 
 FTypeOK ==
     /\ TypeOK
     /\ fg \in Remotes \cup {NoRemote}
     /\ prog \in Titles
     /\ titled \in BOOLEAN
+    /\ owed \in BOOLEAN
     /\ shared \in Remotes \cup {NoRemote}
     /\ phase \in {"idle", "begun", "read"}
     /\ covers \in BOOLEAN
@@ -78,28 +85,31 @@ FTypeOK ==
 
 FInit ==
     /\ Init
-    /\ fg = NoRemote /\ prog = "" /\ titled = FALSE
+    /\ fg = NoRemote /\ prog = "" /\ titled = FALSE /\ owed = FALSE
     /\ shared = NoRemote /\ phase = "idle" /\ covers = FALSE /\ polled = NoRemote /\ done = FALSE
     /\ seen = NoRemote /\ taken = "" /\ waiting = "" /\ pending = FALSE
 
 \* The environment.
 SshStart(r) ==
     /\ fg = NoRemote
+    /\ ~titled \/ remote = NoRemote          \* after a session that set a title, the next starts once the tab saw
+                                            \* it end
     /\ fg' = r
     /\ titled' = FALSE
-    /\ UNCHANGED <<prog, labelVars, pollVars, frameVars>>
+    /\ UNCHANGED <<prog, owed, labelVars, pollVars, frameVars>>
 
 SshEnd ==
     /\ fg # NoRemote
-    /\ ~titled \/ remote # NoRemote          \* a session that set a title lasts until the tab names it
+    /\ ~titled \/ remote = fg                \* a session that set a title lasts until the tab names its remote
     /\ fg' = NoRemote
-    /\ UNCHANGED <<prog, titled, labelVars, pollVars, frameVars>>
+    /\ UNCHANGED <<prog, titled, owed, labelVars, pollVars, frameVars>>
 
 SetTitle(t) ==
     /\ t # prog
     /\ IF fg = NoRemote THEN t \in LocalTitles ELSE t \in RemoteTitles
     /\ prog' = t
     /\ titled' = (titled \/ fg # NoRemote)
+    /\ owed' = (t \in RemoteTitles)
     /\ UNCHANGED <<fg, labelVars, pollVars, frameVars>>
 
 Env == (\E r \in Remotes : SshStart(r)) \/ SshEnd \/ (\E t \in Titles : SetTitle(t))
@@ -110,13 +120,13 @@ PollBegin ==
     /\ phase = "idle"
     /\ phase' = "begun"
     /\ covers' = (pending /\ ~done)
-    /\ UNCHANGED <<polled, shared, done, labelVars, envVars, frameVars>>
+    /\ UNCHANGED <<polled, shared, done, labelVars, envVars, owed, frameVars>>
 
 PollRead ==
     /\ phase = "begun"
     /\ phase' = "read"
     /\ polled' = fg
-    /\ UNCHANGED <<covers, shared, done, labelVars, envVars, frameVars>>
+    /\ UNCHANGED <<covers, shared, done, labelVars, envVars, owed, frameVars>>
 
 PollCommit ==
     /\ phase = "read"
@@ -125,12 +135,12 @@ PollCommit ==
     /\ done' = (done \/ covers)
     /\ covers' = FALSE
     /\ polled' = NoRemote
-    /\ UNCHANGED <<labelVars, envVars, frameVars>>
+    /\ UNCHANGED <<labelVars, envVars, owed, frameVars>>
 
 Poll == PollBegin \/ PollRead \/ PollCommit
 
 \* A title the remote side set that the label has not taken.
-Owed == (prog \in RemoteTitles /\ prog # taken) \/ (pending /\ waiting \in RemoteTitles)
+Owed == owed \/ (pending /\ waiting \in RemoteTitles)
 
 \* The frame thread (terminals.cpp take and observe): the committed foreground, then waitTitle, then TabLabel::observe
 \* with the title taken. A new ask (free: no title waits now) clears the round state of the last one.
@@ -146,6 +156,7 @@ Frame(late) ==
        /\ waiting' = IF ask THEN prog ELSE IF free THEN "" ELSE waiting
        /\ done' = IF free THEN FALSE ELSE done
        /\ covers' = IF free THEN FALSE ELSE covers
+       /\ owed' = (owed /\ ~ask)
        /\ Observe(shared, tk, late)
        /\ UNCHANGED <<envVars, shared, phase, polled>>
 

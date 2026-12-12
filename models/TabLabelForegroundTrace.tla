@@ -16,8 +16,8 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, TabLabelForegroundTraceData
 
-VARIABLES remote, before, after, masking, tail, last, fg, prog, titled, shared, phase, covers, polled, done, seen,
-          taken, waiting, pending, l
+VARIABLES remote, before, after, masking, tail, last, fg, prog, titled, owed, shared, phase, covers, polled, done,
+          seen, taken, waiting, pending, l
 
 F == INSTANCE TabLabelForeground WITH Titles <- TraceTitles, RemoteTitles <- TraceRemoteTitles,
                                       Remotes <- TraceRemotes
@@ -25,14 +25,14 @@ F == INSTANCE TabLabelForeground WITH Titles <- TraceTitles, RemoteTitles <- Tra
 Matches(k) ==
     LET s == Trace[k].state IN
     /\ remote = s.remote /\ before = s.before /\ after = s.after /\ masking = s.masking /\ tail = s.tail
-    /\ fg = s.fg /\ prog = s.prog /\ titled = s.titled
+    /\ fg = s.fg /\ prog = s.prog /\ titled = s.titled /\ owed = s.owed
     /\ shared = s.shared /\ phase = s.phase /\ covers = s.covers /\ polled = s.polled /\ done = s.done
     /\ seen = s.seen /\ taken = s.taken /\ waiting = s.waiting /\ pending = s.pending
 
 TraceMatches == Matches(l)
 
-traceVars == <<remote, before, after, masking, tail, last, fg, prog, titled, shared, phase, covers, polled, done, seen,
-               taken, waiting, pending, l>>
+traceVars == <<remote, before, after, masking, tail, last, fg, prog, titled, owed, shared, phase, covers, polled, done,
+               seen, taken, waiting, pending, l>>
 
 TraceInit == l = 1 /\ F!FInit
 

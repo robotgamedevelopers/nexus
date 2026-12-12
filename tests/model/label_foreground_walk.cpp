@@ -9,9 +9,9 @@
 // The walk is a pure function of its arguments: its random numbers come from the seed (splitmix64) and its clock is
 // made up, never the system's. Each step is one of the model's: ssh starts or ends, a title is set (the shell's while
 // the shell is in the foreground, the remote side's while ssh is), a poll round begins, reads the foreground or commits,
-// or a frame comes. The walk keeps the model's two assumptions about time: a session that set a title ends only once
-// the tab names it, and the clock does not move while a title the remote side set is owed to the label (so it reaches
-// the label within the session's tail).
+// or a frame comes. The walk keeps the model's assumptions about time: a session that set a title ends only once the
+// tab names its remote, and the next starts once the tab saw it end; and the clock does not move while a title the
+// remote side set is owed to the label (so it reaches the label within the session's tail).
 //
 // --faulty-ungated has each frame take the program's title at once, as terminals.cpp did before waitTitle: TLC must
 // reject its traces (TraceMatches), the negative check that shows the binding can fail.
@@ -75,6 +75,7 @@ struct Walk {
     std::string fg;             // the remote label of the foreground's arguments
     std::string prog;
     bool titled = false;
+    bool owedTitle = false;     // the model's history variable `owed`: prog is the remote side's, not yet waited
     // The poll thread's, under the lock (terminals.cpp watch_, watchAsked_, watchDone_), and its round in flight.
     ForegroundSeen shared;
     std::uint64_t watchAsked = 0, watchDone = 0;
@@ -92,9 +93,7 @@ struct Walk {
     double ended = -1;          // when the label last saw a session end
 
     double time() const { return 1000.0 + double(ms) / 1000.0; }
-    bool owed() const {
-        return (isRemoteTitle(prog) && prog != wait.taken) || (wait.round != 0 && isRemoteTitle(wait.waiting));
-    }
+    bool owed() const { return owedTitle || (wait.round != 0 && isRemoteTitle(wait.waiting)); }
     void begin() {
         snap = shared;
         covers = watchAsked;
@@ -121,6 +120,7 @@ struct Walk {
             wait = TitleWait{prog, {}, 0};
         } else if (waitTitle(wait, prog, done, asked)) {
             watchAsked = asked;
+            owedTitle = false;          // it waits
         }
         const bool late = ended >= 0 && !(time() < ended + kSessionTailSeconds);
         const bool named = !label.remote().empty();
@@ -138,7 +138,8 @@ struct Walk {
         o << "[remote |-> " << str(label.remote()) << ", before |-> " << str(label.before()) << ", after |-> "
           << str(label.after()) << ", masking |-> " << boolean(label.masking()) << ", tail |-> "
           << boolean(label.tail()) << ", fg |-> " << str(fg) << ", prog |-> " << str(prog) << ", titled |-> "
-          << boolean(titled) << ", shared |-> " << str(shared.remote) << ", phase |-> "
+          << boolean(titled) << ", owed |-> " << boolean(owedTitle) << ", shared |-> " << str(shared.remote)
+          << ", phase |-> "
           << (phase == Phase::Idle ? "\"idle\"" : phase == Phase::Begun ? "\"begun\"" : "\"read\"")
           << ", covers |-> " << boolean(covering) << ", polled |-> " << str(phase == Phase::Read ? polled : "")
           << ", done |-> " << boolean(roundDone) << ", seen |-> " << str(seen.remote) << ", taken |-> "
@@ -189,12 +190,12 @@ int main(int argc, char** argv) {
     int sessions = 0, waits = 0, remoteTaken = 0;
     for (long k = 0; k < steps; ++k) {
         const std::size_t roll = rng.below(20);
-        if (roll < 2 && w.fg.empty()) {
+        if (roll < 2 && w.fg.empty() && (!w.titled || w.label.remote().empty())) {
             w.group = w.nextGroup++;
             w.fg = kRemotes[rng.below(kRemotes.size())];
             w.titled = false;
             trace.push_back(record(w, "start", w.fg, false));
-        } else if (roll < 4 && !w.fg.empty() && (!w.titled || !w.label.remote().empty())) {
+        } else if (roll < 4 && !w.fg.empty() && (!w.titled || w.label.remote() == w.fg)) {
             w.group = kShell;
             w.fg.clear();
             ++sessions;
@@ -206,6 +207,7 @@ int main(int argc, char** argv) {
                 continue;
             w.prog = t;
             w.titled = w.titled || !w.fg.empty();
+            w.owedTitle = isRemoteTitle(t);
             trace.push_back(record(w, "title", t, false));
         } else if (roll < 13) {
             if (w.phase == Walk::Phase::Idle) {

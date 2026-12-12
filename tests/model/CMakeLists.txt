@@ -796,7 +796,7 @@ if(NEXUS_WINDOW_LOGIC)
 endif()
 # The foreground each title is observed with (src/terminal_watch.h waitTitle): TabLabelForeground.tla, the frame that
 # took a title at once rejected (the race window_terminal met on Linux, 2026-12-12), and the code's walks against it.
-tlc_test(tlc_label_foreground_spec TabLabelForeground TabLabelForeground.cfg pass)
+tlc_test(tlc_label_foreground_spec TabLabelForeground TabLabelForeground.cfg pass WORKERS 4 CAP 300)
 tlc_test(tlc_witness_label_ungated WLabelUngated WLabelUngated.cfg invariant PROPERTY BeforeIsLocal)
 if(NEXUS_WINDOW_LOGIC)
     foreach(seed 1 2 3)

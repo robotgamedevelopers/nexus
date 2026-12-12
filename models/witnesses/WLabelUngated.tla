@@ -14,6 +14,7 @@ BrokenFrame(late) ==
     /\ waiting' = ""
     /\ done' = FALSE
     /\ covers' = FALSE
+    /\ owed' = FALSE
     /\ Observe(shared, prog, late)
     /\ UNCHANGED <<envVars, shared, phase, polled>>
 
