@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { type spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
-import { servedLever } from '../../src/served.js';
+import { servedLever, servedWait } from '../../src/served.js';
 import { callNova, kNovaKeep, kNovaLinesQueued, novaArgv, runNovaOn, type NovaName, type NovaRun } from '../../src/nova.js';
 import { line, started } from './host.js';
 
@@ -143,6 +143,10 @@ void test('output with no line end streams in pieces, never held whole', async (
 // The AI's own timeoutSeconds (roadmap t-fh-own-timeout): the driver's, never the helper's.
 void test('timeoutSeconds is the driver\'s: the default or the AI\'s own reaches the runner and never the helper', async () => {
     for (const name of ['nexus_fleet', 'nexus_sandbox', 'nexus_go_cache_clean'] as const) {
+        const policy = servedLever('nexus_fleet');
+        assert.deepEqual(servedLever(name), policy);
+        assert.equal(servedWait(name, {}), policy.default + policy.margin);
+        assert.equal(servedWait(name, {timeoutSeconds: policy.default + 1}), policy.default + policy.margin + 1);
         const seen: number[] = [];
         const bodies: unknown[] = [];
         const run: NovaRun = (_argv, body, _line, timeoutMs) => { seen.push(timeoutMs); bodies.push(JSON.parse(body)); return Promise.resolve({code: 0, text: 'ok\n'}); };

@@ -847,13 +847,10 @@
     }
   },
   "nexus_fleet": {
-    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. The call is ended after timeoutSeconds (default 10800, 3 hours; any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
+    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
     "timeoutArg": {
       "default": 10800,
       "margin": 60
-    },
-    "timeoutSeconds": {
-      "*": 10860
     },
     "inputSchema": {
       "type": "object",
@@ -876,20 +873,14 @@
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long the call may run before it is ended (default 10800; no upper limit)"
+          "description": "How long the call may run before it is ended (default {default}; no upper limit)"
         }
       }
     }
   },
   "nexus_sandbox": {
-    "description": "Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. A run that names no read or write runs in your work directory, read only: uname, ls or a one-line python need nothing else. The result is nova-sandbox's exit (the command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output. The call is ended after timeoutSeconds (default 10800, 3 hours; any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
-    "timeoutArg": {
-      "default": 10800,
-      "margin": 60
-    },
-    "timeoutSeconds": {
-      "*": 10860
-    },
+    "description": "Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. A run that names no read or write runs in your work directory, read only: uname, ls or a one-line python need nothing else. The result is nova-sandbox's exit (the command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
+    "timeoutFrom": "nexus_fleet",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -954,20 +945,14 @@
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long the call may run before it is ended (default 10800; no upper limit)"
+          "description": "How long the call may run before it is ended (default {default}; no upper limit)"
         }
       }
     }
   },
   "nexus_go_cache_clean": {
-    "description": "Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD. The call is ended after timeoutSeconds (default 10800, 3 hours; any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
-    "timeoutArg": {
-      "default": 10800,
-      "margin": 60
-    },
-    "timeoutSeconds": {
-      "*": 10860
-    },
+    "description": "Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
+    "timeoutFrom": "nexus_fleet",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1003,7 +988,7 @@
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long the call may run before it is ended (default 10800; no upper limit)"
+          "description": "How long the call may run before it is ended (default {default}; no upper limit)"
         }
       }
     }

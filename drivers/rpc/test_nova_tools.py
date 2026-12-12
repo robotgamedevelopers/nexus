@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from nexus_rpc import nova_tool
+from nexus_rpc import nova_tool, served
 from nexus_rpc.backends import served_methods
 from nexus_rpc.project_tools import progress_to
 
@@ -131,7 +131,7 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         async def progress(line):
             seen.append(line)
         with mock.patch.object(nova_tool.asyncio, "create_subprocess_exec", mock.AsyncMock(return_value=Proc())) as spawn:
-            code, text = await nova_tool._run([HELPER, "mcp-call", "fleet"], b"{}", progress)
+            code, text = await nova_tool._run([HELPER, "mcp-call", "fleet"], b"{}", progress, served.lever("nexus_fleet")[0])
         self.assertEqual(spawn.call_args.args, (HELPER, "mcp-call", "fleet"))
         self.assertEqual(code, 1)
         self.assertEqual(len(seen), 5000)
