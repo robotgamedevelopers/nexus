@@ -356,16 +356,22 @@ func TestNetAllowRelayStaysBounded(t *testing.T) {
 	script := `
 import socket, sys, time
 host, port = sys.argv[1].rsplit(":", 1); port = int(port)
-start, failed = time.time(), 0
+import errno
+start, failed, why = time.time(), 0, {}
 for i in range(10000):
     if time.time() - start > 60:
         print("loop stopped at", i, "after 60 s;", failed, "connects failed", flush=True); break
     s = socket.socket(); s.settimeout(1)
+    t0 = time.time()
     try: s.connect((host, port))
-    except OSError: failed += 1
+    except OSError as x:
+        failed += 1
+        k = (errno.errorcode.get(x.errno, type(x).__name__) if x.errno else type(x).__name__)
+        why[k] = why.get(k, 0) + 1
+        if failed <= 3: print("connect", i, "failed after %.3f s:" % (time.time() - t0), k, flush=True)
     s.close()
 else:
-    print("loop done;", failed, "connects failed", flush=True)
+    print("loop done;", failed, "connects failed", why, flush=True)
 held = []
 for i in range(300):
     s = socket.socket(); s.settimeout(0.05)
@@ -415,7 +421,7 @@ sample:
 	}
 	t.Logf("relay parent every 2 s, fds/RSS KiB: %s", strings.Join(series, " "))
 	require.NoError(t, waitErr, errb.String())
-	assert.Contains(t, out.String(), "loop done; 0 connects failed", "every relayed connect succeeded, within 60 s")
+	assert.Contains(t, out.String(), "loop done; 0 connects failed", "every relayed connect succeeded, within 60 s: "+errb.String())
 	assert.Contains(t, out.String(), "held 300")
 	t.Logf("relay parent: fds %d at start, %d at most; RSS %d KiB at start, %d KiB at most", baseFds, maxFds, baseRSS, maxRSS)
 	assert.LessOrEqual(t, maxFds, 2*relayMaxConns+32, "descriptors stay under the cap: two per connection, and the process's own")

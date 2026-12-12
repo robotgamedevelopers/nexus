@@ -62,6 +62,7 @@ type relayHook struct {
 	listeners     []net.Listener
 	conns         map[net.Conn]struct{}
 	closed        bool
+	acceptErrs    int // passing accept errors retried (relayAccept), said once at the end
 	slots         chan struct{}
 	stop          chan struct{}
 	stderr        io.Writer
@@ -230,6 +231,9 @@ func (h *relayHook) serve(rl relayListener) {
 		}()
 	}
 	pause := func(d time.Duration) {
+		h.mu.Lock()
+		h.acceptErrs++
+		h.mu.Unlock()
 		select {
 		case <-time.After(d):
 		case <-h.stop:
@@ -277,6 +281,9 @@ func (h *relayHook) done() {
 		return
 	}
 	h.closed = true
+	if h.acceptErrs > 0 && h.stderr != nil {
+		fmt.Fprintf(h.stderr, "nova-sandbox: --net-allow relay: %d passing accept errors were retried\n", h.acceptErrs)
+	}
 	ls, cs := h.listeners, h.conns
 	h.listeners, h.conns = nil, map[net.Conn]struct{}{}
 	h.mu.Unlock()
