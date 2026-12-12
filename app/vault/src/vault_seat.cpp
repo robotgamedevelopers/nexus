@@ -205,14 +205,51 @@ Status VaultStore::save_registry() {
     return save_registry_unlocked();
 }
 
+namespace {
+
+// A failure after the commit point of a rekey or mint: the new seat file is live but may not be durable. The intent and
+// the staged files are kept, and the next load() (or the next write to the seat) finishes the operation.
+Status committed_not_durable(Status err, std::string_view op, std::string_view seat) {
+    err.message = std::string(op) + " of seat '" + std::string(seat) +
+                  "' is committed but not yet durable: " + err.message;
+    err.seat = std::string(seat);
+    err.fix = "the intent and staged files are kept; reload the vault to finish the " + std::string(op) +
+              " (do not delete " + std::string("intents/") + std::string(seat) + ".intent or the .staged files)";
+    return err;
+}
+
+} // namespace
+
+Status VaultStore::settle_pending_intent(std::string_view seat) {
+    // A write must never read the seat, seal over it or clean up staged files while an earlier rekey or mint of it is
+    // pending (a failure after its commit point, or another process that crashed mid-way): finish that one first.
+    std::error_code ec;
+    const std::string ip = intent_file_path(seat);
+    const bool pending = std::filesystem::exists(ip, ec);
+    if (ec) {
+        return Status::fail(ErrorCode::io_error, "cannot check for a pending intent at " + ip + ": " + ec.message(),
+                            std::string(seat), {}, {}, "restore read and search permission on " + root_dir_ + "/intents",
+                            ec.value());
+    }
+    if (!pending) return Status::success();
+    if (Status rs = recover_intents(); !rs.ok()) return rs;
+    if (std::filesystem::exists(ip, ec) || ec) {
+        return Status::fail(ErrorCode::io_error, "pending intent could not be cleared: " + ip, std::string(seat));
+    }
+    return Status::success();
+}
+
 Status VaultStore::recover_intents() {
     namespace fs_std = std::filesystem;
     std::error_code ec;
-    const fs_std::path intent_dir(root_dir_ + "/intents");
-
-    if (fs_std::is_directory(intent_dir, ec)) {
-        for (const auto& entry : fs_std::directory_iterator(intent_dir, ec)) {
-            const fs_std::path ip = entry.path();
+    // An intents/ directory that cannot be listed (EACCES, EMFILE, EIO) fails the load before anything is deleted:
+    // read as empty, the orphan sweep below would delete a staged key that is the only copy of the key the live seat
+    // file is sealed to. The same holds for seats/ and keys/: the sweep deletes only from a complete listing.
+    std::vector<std::string> intent_paths;
+    if (Status lst = fs::list_dir(root_dir_ + "/intents", intent_paths); !lst.ok()) return lst;
+    {
+        for (const std::string& intent_path : intent_paths) {
+            const fs_std::path ip(intent_path);
             if (ip.extension() != ".intent") continue;
             std::string raw;
             Status rs = fs::secure_read_public_file(ip.string(), 65536, raw);
@@ -289,15 +326,15 @@ Status VaultStore::recover_intents() {
     }
 
     // Roll back any uncommitted orphan .staged files left by a crash prior to commit-intent durability.
+    std::vector<std::string> sweep;
     for (const char* sub : {"/seats", "/keys"}) {
-        const fs_std::path dir(root_dir_ + sub);
-        if (!fs_std::is_directory(dir, ec)) continue;
-        for (const auto& entry : fs_std::directory_iterator(dir, ec)) {
-            if (entry.path().extension() == ".staged") {
-                fs_std::remove(entry.path(), ec);
-            }
+        std::vector<std::string> entries;
+        if (Status lst = fs::list_dir(root_dir_ + sub, entries); !lst.ok()) return lst;
+        for (std::string& e : entries) {
+            if (fs_std::path(e).extension() == ".staged") sweep.push_back(std::move(e));
         }
     }
+    for (const std::string& e : sweep) fs_std::remove(e, ec);
     return Status::success();
 }
 
@@ -594,17 +631,16 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
 
+    // Finish a pending rekey or mint before reading the payload, and check the identity against the registry it
+    // leaves: sealing a payload read before a rekey's roll-forward to the recipient read before it would overwrite
+    // the rekeyed seat file with one the (now replaced) local key no longer opens.
+    if (Status ps = settle_pending_intent(seat); !ps.ok()) return ps;
+    vs = verify_seat_identity({}, seat, identity, &rec);
+    if (!vs.ok()) return vs;
+
     VaultPayload payload;
     Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!load_s.ok()) return load_s;
-
-    std::error_code iec;
-    if (std::filesystem::exists(intent_file_path(seat), iec)) {
-        if (Status rs_int = recover_intents(); !rs_int.ok()) return rs_int;
-        if (std::filesystem::exists(intent_file_path(seat), iec)) {
-            return Status::fail(ErrorCode::io_error, "pending intent could not be cleared", std::string(seat));
-        }
-    }
     if (is_key_seed) {
         payload.key_seeds[std::string(name)] = value;
     } else {
@@ -805,6 +841,13 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
+    // A pending rekey of this seat is finished first: cleaning up its staged files below would delete the only copy of
+    // a key its committed seat file is sealed to.
+    if (Status ps = settle_pending_intent(seat); !ps.ok()) return ps;
+    rec = find_seat(seat);
+    if (!rec) {
+        return Status::fail(ErrorCode::unknown_seat, "unknown seat for rekey: " + std::string(seat), std::string(seat));
+    }
 
     VaultPayload payload;
     SecretBytes raw_blob;
@@ -873,8 +916,15 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     }
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
-    if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
-        return abort_rekey(sws, true);
+    //    Once the new seat file is renamed into place the rekey is committed: a later failure (the directory fsync)
+    //    keeps the intent and the staged key, which are then the only way back to a key that opens the live file,
+    //    and the next load() rolls forward. Only a failure before the rename rolls back.
+    bool seat_renamed = false;
+    if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size(), &seat_renamed);
+        !sws.ok()) {
+        if (!seat_renamed) return abort_rekey(sws, true);
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        return committed_not_durable(sws, "rekey", seat);
     }
     auto it = seats_.find(seat);
     const std::string prev_rec = it->second.pq_recipient;
@@ -919,6 +969,9 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
+    if (Status ps = settle_pending_intent(seat); !ps.ok()) return ps;
+    vs = verify_seat_identity({}, seat, identity, &rec);
+    if (!vs.ok()) return vs;
 
     VaultPayload payload;
     Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
@@ -993,8 +1046,11 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     if (Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size()); !iws.ok()) {
         return abort_mint(iws, false);
     }
-    if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size()); !sws.ok()) {
-        return abort_mint(sws, true);
+    bool seat_renamed = false;
+    if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size(), &seat_renamed); !sws.ok()) {
+        // After the rename the minted seeds are live: keep the intent so the next load() records their keys.
+        if (!seat_renamed) return abort_mint(sws, true);
+        return committed_not_durable(sws, "mint", seat);
     }
     if (secret_observer_) {
         for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);

@@ -157,6 +157,7 @@ private:
     Status save_registry();
     Status save_registry_unlocked();
     Status recover_intents();
+    Status settle_pending_intent(std::string_view seat);
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     void record_audit(AuditEvent ev);
