@@ -388,7 +388,7 @@ add_library(nexus_sync STATIC src/sync/formats.cpp src/sync/actions.cpp src/sync
     src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/tab_sessions.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
-    src/sync/ledger.cpp src/sync/terminal_state.cpp src/sync/merge.cpp src/sync/hub_merge.cpp)
+    src/sync/ledger.cpp src/sync/terminal_state.cpp src/sync/merge.cpp src/sync/hub_merge.cpp src/sync/ui_bundle.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_definitions(nexus_sync PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
@@ -576,6 +576,12 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_ui_call PUBLIC src)
     target_compile_options(nexus_ui_call PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ui_call PUBLIC nexus_driver prax::json)
+    # The server's client UI bundle (src/server/ui_bundle_source.h): the bundle applied on its machine, else the packaged
+    # client rules, read again when the file changes. Its files only; the packaged rules are handed in.
+    add_library(nexus_ui_bundle_source STATIC src/server/ui_bundle_source.cpp)
+    target_include_directories(nexus_ui_bundle_source PUBLIC src)
+    target_compile_options(nexus_ui_bundle_source PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ui_bundle_source PUBLIC nexus_sync)
     # nexus_discord (src/server/discord_call.h): server-brokered Discord Bot REST v10 calls per AI.
     add_library(nexus_discord_call STATIC src/server/discord_call.cpp)
     target_include_directories(nexus_discord_call PUBLIC src)
@@ -853,7 +859,7 @@ if(NEXUS_LINK)
         NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health nexus_ai_check
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_ui_bundle_source nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
@@ -933,7 +939,7 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}" NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health nexus_ai_check
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_ui_bundle_source nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})

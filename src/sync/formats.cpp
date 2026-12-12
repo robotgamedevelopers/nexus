@@ -144,6 +144,10 @@ std::string helloText(const Hello& hello) {
         nexuswire::TableStringEmplace(b.main, b.GetRoot()->capabilities, hello.capabilities.data(),
             static_cast<int64_t>(hello.capabilities.size()));
     }
+    if (!hello.uiBundle.empty()) {
+        nexuswire::TableStringEmplace(b.main, b.GetRoot()->ui_bundle, hello.uiBundle.data(),
+            static_cast<int64_t>(hello.uiBundle.size()));
+    }
     if (!b.Lock()) {
         return std::string();
     }
@@ -203,9 +207,11 @@ bool readHello(const std::string& text, Hello* out, std::string* why, int* unkno
     }
     const nexuswire::TableStringView ver = nexuswire::TableStringAt(h->version);
     const nexuswire::TableStringView caps = nexuswire::TableStringAt(h->capabilities);
-    *out = Hello{h->proto, h->min_peer, h->schema,
-                 ver.data == nullptr ? std::string() : std::string(ver.data, static_cast<std::size_t>(ver.length)),
-                 caps.data == nullptr ? std::string() : std::string(caps.data, static_cast<std::size_t>(caps.length))};
+    const nexuswire::TableStringView bundle = nexuswire::TableStringAt(h->ui_bundle);
+    const auto str = [](const nexuswire::TableStringView& v) {
+        return v.data == nullptr ? std::string() : std::string(v.data, static_cast<std::size_t>(v.length));
+    };
+    *out = Hello{h->proto, h->min_peer, h->schema, str(ver), str(caps), str(bundle)};
     return true;
 }
 

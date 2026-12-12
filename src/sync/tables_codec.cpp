@@ -276,6 +276,10 @@ std::string writeTables(const SessionsChange& change) {
             putText(b.main, y->text, text, scratch);
         }
     }
+    if (change.uiBundle) {
+        putText(b.main, d->ui_bundle_stamp, change.uiBundle->stamp, scratch);
+        putBytes(b.main, d->ui_bundle, change.uiBundle->bytes);
+    }
     return saved(b, [](const wire::SessionsDiffBuilder& x) { return wire::SessionsDiffMeasure(x); },
         [](const wire::SessionsDiffBuilder& x, std::uint8_t* out, int64_t n) { return wire::SessionsDiffSave(x, out, n); },
         "sessions diff");
@@ -452,6 +456,15 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             }
         }
         out.terminals.push_back(std::move(t));
+    }
+    // The client UI bundle, when the diff carries one: its bytes as sent, and the stamp they make, which must be the
+    // one sent (mosh authenticates the bytes, so a difference is the sender's bug, refused as any malformed diff).
+    if (const std::string stamp = textOf(d->ui_bundle_stamp); !stamp.empty()) {
+        out.uiBundle = makeUiBundle(bytesOf(d->ui_bundle).bytes());
+        if (out.uiBundle->stamp != stamp) {
+            throw BadDiff("sessions diff carries a client UI bundle whose bytes make stamp " + out.uiBundle->stamp +
+                ", not the " + stamp + " it names");
+        }
     }
     return out;
 }

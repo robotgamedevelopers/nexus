@@ -93,7 +93,11 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // through: an older window skips it and asks before it archives; an older server leaves it false.
 // Hello.version (the nexus build version that sent Hello, docs/formats.md "Agreeing on a format when the window
 // connects: the Hello") reads through: an older peer skips it, and a newer peer reads its absence as empty.
-constexpr std::uint64_t kSchemaBuild = 0x90696e6e3e7667b5ull;
+// Hello.ui_bundle and SessionsDiff.ui_bundle_stamp and ui_bundle (the client UI bundle from the server,
+// sync/ui_bundle.h) read through: an older server skips the window's stamp and sends no bundle, and an older window
+// states no "ui-bundle" capability, so its link carries none (and would skip both fields if it got them); each keeps
+// the window on its own file.
+constexpr std::uint64_t kSchemaBuild = 0x78739ca66cbf0969ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before
@@ -107,6 +111,8 @@ struct Hello {
     // What this end does that an older end of the same proto may not, words separated by single spaces (kCapMerge);
     // empty from an end before it. Read through (docs/formats.md, "Capabilities in the Hello").
     std::string capabilities = {};
+    // A window's: the stamp of its client policy bundle (sync/ui_bundle.h), stated with kCapUiBundle; empty, none.
+    std::string uiBundle = {};
     bool operator==(const Hello&) const = default;
 };
 
@@ -120,6 +126,10 @@ inline constexpr char kCapBlankSlate[] = "blank-slate";
 // a plain stop (Command-Escape, /stop) stops the whole AI, so an archive's own stop says kArchiveClose (sync/client.h
 // closeActions) to stop that session's turn alone. To a server known to lack it, the archive's stop is plain, as before.
 inline constexpr char kCapStopBlank[] = "stop-blank";
+// A window that takes the server's client UI bundle (sync/ui_bundle.h): its Hello says the stamp of its own
+// (Hello::uiBundle), and the server's state for its link carries the server's once they differ. A window that does
+// not say it gets none.
+inline constexpr char kCapUiBundle[] = "ui-bundle";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 

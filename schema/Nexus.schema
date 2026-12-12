@@ -30,6 +30,9 @@ table Hello
     // What this end does that an older one of the same proto may not, as words separated by single spaces ("merge":
     // /merge and /close all, docs/merge.md). Absent from ends before it: none.
     capabilities *string
+    // A window's: the stamp of its client policy bundle (sync/ui_bundle.h), with "ui-bundle" among its capabilities;
+    // empty, a window with no bundle file. Absent from a server's Hello and from ends before it.
+    ui_bundle *string
 }
 
 // ---- The sessions state, server to window (src/sync/sessions.h) ----
@@ -308,7 +311,11 @@ table TerminalChange
 // terminal_epoch names this run of the server (a terminal the window held under another epoch ended with the
 // server's restart), and every terminal in id order, unchanged or changed as a session is. They read through (rule 5
 // of docs/formats.md): a reader from before them skips the three, and a window sends a terminal action only to a
-// server that says it serves them.
+// server that says it serves them. Then the server's client UI bundle (sync/ui_bundle.h, docs/ui-configuration.md
+// "The UI comes from the server"), only in a diff where its stamp changed from the state diffed from, and only on the
+// link of a window whose Hello named the capability "ui-bundle": ui_bundle_stamp, its stamp, and ui_bundle, the
+// bundle's bytes. Absent (no change, a server from before it, or a window that does not take it) reads empty: the
+// reader keeps the one it held. They read through: a window from before them skips both and keeps its own file.
 table SessionsDiff
 {
     sessions      []SessionChange
@@ -323,6 +330,8 @@ table SessionsDiff
     terminals_served bool
     terminal_epoch   uint64
     terminals     []TerminalChange
+    ui_bundle_stamp *string
+    ui_bundle       *bytes
 }
 
 // ---- The actions, window to server (src/sync/actions.h) ----
