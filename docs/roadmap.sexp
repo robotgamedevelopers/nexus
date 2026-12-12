@@ -1569,8 +1569,9 @@
    :note "2026-11-30, origin/main fd007082: broker_tools.py:62-130. Coordinate with the broker work that moves ssh and GitHub into the server (t-fn-ssh-gh-mcp, t-fn-l2); one allowlist, as data, owned by the server.")
   (:id "t-mn-7" :type :task :title "Per-harness branches become a per-AI table" :state :todo
    :note "2026-11-30, origin/main fd007082: driver.py:33, 43, 49 and 504-596; backends.py:694-860. Each branch on the harness name becomes a row in a per-AI table.")
-  (:id "t-mn-8" :type :task :title "Sign-in per provider as data" :state :todo
-   :note "2026-11-30, origin/main fd007082: enroll.py:43-56 and refresh_catalog.py:67-69. How each provider signs in is a row of data.")
+  (:id "t-mn-8" :type :task :title "Sign-in per provider as data" :state :done
+   :note "2026-11-30, origin/main fd007082: enroll.py:43-56 and refresh_catalog.py:67-69. How each provider signs in is a row of data. drivers/rpc/nexus_rpc/signin.json selects the enrollment handoff and catalog route for each provider. Vendor prompt parsing and grant handling stay in the adapters."
+   :evidence ("drivers/rpc/test_signin_policy.py SignInPolicy: test_enrollment_handoffs, test_catalog_modes, test_catalog_argv_before_any_process_is_started, test_a_broken_table_never_selects_a_fallback, test_package_includes_the_table"))
   (:id "t-mn-9" :type :task :title "Check fixes and deadlines as data" :state :todo
    :note "2026-11-30, origin/main fd007082: driver.py:46-60. The fixes a check offers and its deadlines are data.")
   (:id "t-mn-10" :type :task :title "Server timers moved to policy" :state :todo
