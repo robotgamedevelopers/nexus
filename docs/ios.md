@@ -58,8 +58,8 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   unless `--ssh-port N` at launch names another (a test's own sshd, say).
 - **The device's key.** The app makes an ECDSA P-256 key on first use and keeps it in the Keychain, this device only
   (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synchronizable: `src/link/keychain_store.h`), so it is in
-  no iCloud Keychain, and no backup made after it is in the Keychain carries it to another device. A backup made
-  before the move still holds the old key file, and so the same key; an iCloud backup is not end-to-end encrypted
+  no iCloud Keychain, and no backup made after the old key file is removed carries it to another device. A backup
+  made before then still holds the old key file, and so the same key; an iCloud backup is not end-to-end encrypted
   unless Advanced Data Protection is on. Rotating the key (a new one, its line given to the servers, the old one
   removed) would close that, and is a possible later step. A Keychain item outlives the app: deleted and installed
   again, the app finds the same key, which the servers still trust. AfterFirstUnlock, not WhenUnlocked, because the

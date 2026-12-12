@@ -3,9 +3,9 @@
 //
 // The item is kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly and not synchronizable:
 // - ThisDeviceOnly: never in iCloud Keychain, and never restored onto another device from a backup (an encrypted
-//   backup carries it only for this same device; an unencrypted one not at all). That holds from the move on: a
-//   backup made before it still holds the old key file, and so the moved key (an iCloud backup is not end-to-end
-//   encrypted unless Advanced Data Protection is on). Rotating the key would close that; it is not done here.
+//   backup carries it only for this same device; an unencrypted one not at all). That holds once the old key file is
+//   removed: a backup made before then still holds the file, and so the moved key (an iCloud backup is not
+//   end-to-end encrypted unless Advanced Data Protection is on). Rotating the key would close that; it is not done here.
 // - Keychain items outlive the app: deleted and installed again, the app finds the same key, and the servers still
 //   trust it.
 // - AfterFirstUnlock, not WhenUnlocked: the link's thread dials again by itself (src/link/client.h, sync/redial.h),
