@@ -177,7 +177,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
 // built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply). Each uv
 // step has --no-config: no uv.toml or [tool.uv] (the person's, or one where it runs) can name another index for it; and
 // runs through `env -u` with uvEnvCleared(envNames) (the names in setup's environment), so no UV_ variable can either.
-// pip runs with --isolated, which ignores pip.conf and every PIP_ variable.
+// pip runs with --isolated, which ignores pip.conf and every PIP_ variable, through `env -u` with pipEnvCleared(envNames)
+// as well; and Python with -I, so no PYTHON* variable or user site reaches it.
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
                                                   bool haveVenv, const std::string& source,
@@ -190,6 +191,10 @@ inline constexpr const char* kEnvProgram = "/usr/bin/env";
 // other UV_ name in `envNames` (deny by default: a variable uv adds later is cleared too) but a few that change only
 // uv's cache, timeouts, output and certificate store.
 std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames);
+// The PIP_ variables a pip step runs without: a fixed list (PIP_TARGET, PIP_PREFIX, PIP_ROOT, PIP_USER, the index,
+// host, config and hash ones), then every other PIP_ name in `envNames`. --isolated ignores them already; clearing
+// them too holds whatever pip the venv has, and is what a test can see.
+std::vector<std::string> pipEnvCleared(const std::vector<std::string>& envNames);
 // A step as its failure line names it: the program and its first argument, past an `env -u ...` prefix.
 std::string stepLabel(const std::vector<std::string>& step);
 

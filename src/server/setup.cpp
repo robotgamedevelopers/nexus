@@ -330,6 +330,22 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     return out;
 }
 
+static std::vector<std::string> envCleared(const std::string& prefix, std::vector<std::string> out,
+                                           const std::vector<std::string>& kept,
+                                           const std::vector<std::string>& envNames) {
+    std::vector<std::string> more;
+    for (const std::string& name : envNames) {
+        if (name.rfind(prefix, 0) != 0) continue;
+        if (std::find(kept.begin(), kept.end(), name) != kept.end()) continue;
+        if (std::find(out.begin(), out.end(), name) != out.end()) continue;
+        if (std::find(more.begin(), more.end(), name) != more.end()) continue;
+        more.push_back(name);
+    }
+    std::sort(more.begin(), more.end());
+    out.insert(out.end(), more.begin(), more.end());
+    return out;
+}
+
 std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames) {
     // Always, present or not: each can add or swap an index, turn hash checking off, trust a host without TLS, hand
     // credentials to a keyring program, or point uv at a config file or another Python.
@@ -347,18 +363,21 @@ std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames) 
                                         "UV_REQUEST_TIMEOUT", "UV_HTTP_RETRIES", "UV_CONCURRENT_DOWNLOADS",
                                         "UV_CONCURRENT_BUILDS", "UV_CONCURRENT_INSTALLS", "UV_NO_PROGRESS",
                                         "UV_LINK_MODE"};
-    std::vector<std::string> out(std::begin(kAlways), std::end(kAlways));
-    std::vector<std::string> more;
-    for (const std::string& name : envNames) {
-        if (name.rfind("UV_", 0) != 0) continue;
-        if (std::find(std::begin(kKept), std::end(kKept), name) != std::end(kKept)) continue;
-        if (std::find(out.begin(), out.end(), name) != out.end()) continue;
-        if (std::find(more.begin(), more.end(), name) != more.end()) continue;
-        more.push_back(name);
-    }
-    std::sort(more.begin(), more.end());
-    out.insert(out.end(), more.begin(), more.end());
-    return out;
+    return envCleared("UV_", std::vector<std::string>(std::begin(kAlways), std::end(kAlways)),
+                      std::vector<std::string>(std::begin(kKept), std::end(kKept)), envNames);
+}
+
+std::vector<std::string> pipEnvCleared(const std::vector<std::string>& envNames) {
+    // pip runs with --isolated, which ignores every PIP_ variable; these go as well, so that no pip can be sent
+    // elsewhere by one: another index, a trusted host, a config file, or a target, prefix, root or user site outside
+    // the venv (PIP_TARGET installs there and exits 0). Every other PIP_ name present goes too.
+    static const char* const kAlways[] = {
+        "PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS",
+        "PIP_NO_INDEX", "PIP_TRUSTED_HOST", "PIP_CONFIG_FILE", "PIP_REQUIRE_HASHES", "PIP_ONLY_BINARY", "PIP_NO_BINARY",
+        "PIP_CONSTRAINT", "PIP_PRE", "PIP_KEYRING_PROVIDER", "PIP_CERT", "PIP_CLIENT_CERT", "PIP_PROXY",
+        "PIP_BREAK_SYSTEM_PACKAGES", "PIP_UPGRADE", "PIP_FORCE_REINSTALL", "PIP_NO_BUILD_ISOLATION", "PIP_SRC",
+        "PIP_EDITABLE"};
+    return envCleared("PIP_", std::vector<std::string>(std::begin(kAlways), std::end(kAlways)), {}, envNames);
 }
 
 std::string stepLabel(const std::vector<std::string>& step) {
@@ -387,8 +406,10 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
         install = clean;
         install.insert(install.end(), {uv, "pip", "install", "--no-config", "--python", venvPython});
     } else {
-        if (!haveVenv) steps.push_back({python3, "-m", "venv", venv});
-        install = {venvPython, "-m", "pip", "install", "--isolated", "--quiet"};
+        if (!haveVenv) steps.push_back({python3, "-I", "-m", "venv", venv});
+        install = {kEnvProgram};
+        for (const std::string& name : pipEnvCleared(envNames)) install.insert(install.end(), {"-u", name});
+        install.insert(install.end(), {venvPython, "-I", "-m", "pip", "install", "--isolated", "--quiet"});
     }
     std::vector<std::string> pinned = install;
     pinned.insert(pinned.end(), {"--require-hashes", "--only-binary", ":all:", "-r", lock});
