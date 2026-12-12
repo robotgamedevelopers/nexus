@@ -2308,6 +2308,7 @@ def antigravity_silent_completion(turn, exc):
     return result
 
 
+TOOLBOX_ERROR = re.compile(r"agent executor error:\s*building toolbox:\s*\S")
 REFUSED_TOOL = re.compile(r'building toolbox: tool "?([^"\s]+)"? advertises an invalid parameter schema')
 SERVED_PREFIX = "mcp_nexus_project_"
 
@@ -2327,7 +2328,7 @@ def executor_failure(said):
 def acp_update(turn):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
-    turn (executor_failure), at once when agy names the refused tool, else when the prompt ends (acp_prompt)."""
+    turn (executor_failure), at once for a toolbox failure with a cause, else when the prompt ends (acp_prompt)."""
     sid, agents = turn.sid, turn.agents
     held = []
 
@@ -2341,7 +2342,9 @@ def acp_update(turn):
         held.append(chunk)
         text = "".join(held)
         if text.startswith(EXECUTOR_ERROR):
-            if REFUSED_TOOL.search(text):
+            # The prompt may stay open on any toolbox failure, including failures before
+            # a schema is read. Wait through a split prefix so the error carries a cause.
+            if TOOLBOX_ERROR.match(text) or REFUSED_TOOL.search(text):
                 raise executor_failure(text)
         elif not EXECUTOR_ERROR.startswith(text) and not _may_be_antigravity_notice(text):
             release()
