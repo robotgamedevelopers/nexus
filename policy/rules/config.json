@@ -47,6 +47,10 @@
   },
   "attention": {"long_turn_seconds": 120},
   "credits": {"reuse_seconds": 300},
+  "resume_prompts": {
+    "interrupted": "The session was interrupted. Please continue",
+    "switched": "Switched to another account. Please continue"
+  },
   "server_limits": {
     "new_limit_ms": 30000,
     "probe_ms": 20000,

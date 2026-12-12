@@ -882,6 +882,10 @@ public:
     // the registry as they start.
     void keepWith(AccountsKeeper* keeper) { keeper_ = keeper; }
     const accounts::Registry* accounts() const { return accounts_ ? &*accounts_ : nullptr; }
+    std::string resumePrompt(policy::ResumeReason reason) const {
+        return policy::resumePrompt(application_, bundlePath_(), reason);
+    }
+
     // The server's timers and limits as the policy gives them now (policy/limits.h): its answer as JSON text, or empty
     // with why. The server reads them again each second, and at `config reload`.
     std::string serverLimitsJson(std::string& why) const {

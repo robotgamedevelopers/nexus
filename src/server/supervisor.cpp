@@ -188,7 +188,7 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     // put first just before the stop: one is enough (Supervisor.tla Resumed, OneResumeAtATime).
     const bool told = !state_.waiting.empty() && isServerPrompt(state_.waiting.front());
     if (interrupted && state_.continuationPrompt.empty() && !told) {
-        putFirst(kInterruptedPrompt);
+        putResumeFirst(policy::ResumeReason::Interrupted);
     }
     if (state_.working) {
         state_.working = false;     // in this step, with the prompt: never told twice for one stop
@@ -491,7 +491,7 @@ void Supervisor::stopWeaker(Millis now) {
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
-            putFirst(kInterruptedPrompt);
+            putResumeFirst(policy::ResumeReason::Interrupted);
         }
     }
 }
@@ -684,7 +684,7 @@ Output Supervisor::accountSwitched(Millis now) {
     lastNow_ = now;
     if (state_.openTurn == 0 && state_.continuationPrompt.empty() && state_.waiting.empty() && !down_ &&
             config_.present) {
-        putFirst(kSwitchedPrompt);
+        putResumeFirst(policy::ResumeReason::Switched);
     }
     advance(now);
     return finish();
@@ -885,7 +885,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         if (person && lastStopped_ && !stoppedNow()) {
             // The stopped turn may still be ending: the person's prompt goes first all the same.
             for (std::size_t i = state_.openTurn == 0 ? state_.waiting.size() : 0; i-- > 0;) {
-                if (state_.waiting[i] != kInterruptedPrompt) continue;
+                if (!isInterruptedPrompt(state_.waiting[i])) continue;
                 state_.waiting.erase(state_.waiting.begin() + static_cast<std::ptrdiff_t>(i));
                 std::erase(state_.waitingGoals, std::uint64_t(i));
                 for (auto& pos : state_.waitingGoals)
@@ -1028,7 +1028,7 @@ Output Supervisor::stop(Millis now) {
     if (phase_ == Phase::Working) {
         stopOpen(now);
     } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
-               state_.waiting.front() == kInterruptedPrompt) {
+               isInterruptedPrompt(state_.waiting.front())) {
         state_.waiting.erase(state_.waiting.begin());
         out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
@@ -1975,7 +1975,7 @@ Output Supervisor::tick(Millis now) {
             limitErrored_ = false;
         }
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
-            putFirst(kInterruptedPrompt);
+            putResumeFirst(policy::ResumeReason::Interrupted);
             tellInterrupted(limitWhy());
         }
         out_.durable = true;
@@ -2610,7 +2610,7 @@ void Supervisor::advance(Millis now) {
             limitErrored_ = false;
         }
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
-            putFirst(kInterruptedPrompt);
+            putResumeFirst(policy::ResumeReason::Interrupted);
             tellInterrupted(limitWhy());
         }
         out_.durable = true;
@@ -2677,7 +2677,7 @@ void Supervisor::recover(Millis now) {
     if (std::exchange(owedWork_, false)) {
         // Said only with the prompt this puts first: one the server's start put there already has its own words.
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
-            putFirst(kInterruptedPrompt);
+            putResumeFirst(policy::ResumeReason::Interrupted);
             tellInterrupted(why);
         }
         if (phase_ == Phase::Idle) {
@@ -2737,6 +2737,17 @@ void Supervisor::popWaiting() {
     state_.waiting.erase(state_.waiting.begin());
     std::erase(state_.waitingGoals, std::uint64_t(0));
     for (auto& pos : state_.waitingGoals) --pos;
+}
+
+void Supervisor::putResumeFirst(policy::ResumeReason reason) {
+    const bool interrupted = reason == policy::ResumeReason::Interrupted;
+    const char* stock = interrupted ? kInterruptedPrompt : kSwitchedPrompt;
+    const std::string text = config_.resumePrompt ? config_.resumePrompt(reason) : std::string();
+    if (text.empty() || text == stock) {
+        putFirst(stock);
+    } else {
+        putFirst(std::string(interrupted ? kInterruptedHeading : kSwitchedHeading) + text);
+    }
 }
 
 // A system prompt first among the waiting prompts, as the wake's is: the AI is sent it as the next turn and its turn

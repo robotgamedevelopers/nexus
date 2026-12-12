@@ -1032,6 +1032,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
         // Stay stopped (Hub::stopped): the person's stop of the AI, which only the person's prompt ends.
         c.stopped = [this, name = c.name] { return hub_->stopped(name); };
         c.returnSummary = [this, id](const std::vector<std::string>& waiting) { return hub_->returnSummary(id, &waiting); };
+        c.resumePrompt = [this](policy::ResumeReason reason) { return hub_->resumePrompt(reason); };
         c.interrupted = [this, id](const std::string& why) { hub_->interrupted(id, why); };
         c.readyFriendNotes = [this, id](std::uint64_t* at) { return hub_->takeNotesCheck(id, at); };
     }

@@ -17,6 +17,11 @@
 
 namespace nexus::policy {
 
+// The pre-policy defaults are also used by standalone supervisors and by older bundles.
+inline constexpr int kDefaultMaxFailedStarts = 3;
+inline constexpr int kDefaultMaxRecoveries = 3;
+inline constexpr std::uint64_t kDefaultRecoveryWindowMs = 600000;
+
 struct ServerLimits {
     // `nexus-server new`'s whole wait for a server to start and answer (server.cpp kNewLimitMs).
     std::uint64_t newLimitMs = 30000;
@@ -42,11 +47,11 @@ struct ServerLimits {
     std::uint64_t busReleaseWaitMs = 5000;
     // A broken session's recovery (server/supervisor.h): how many within a window, the window, and the wait before each
     // by the number already run in the window (the last repeats). 0 recoveries turns it off.
-    std::uint64_t maxRecoveries = 3;
-    std::uint64_t recoveryWindowMs = 600000;
+    std::uint64_t maxRecoveries = kDefaultMaxRecoveries;
+    std::uint64_t recoveryWindowMs = kDefaultRecoveryWindowMs;
     std::vector<std::uint64_t> recoveryBackoffMs{5000, 30000, 120000};
     // Failed driver starts in a row after which none starts until the person's next prompt (supervisor.h).
-    std::uint64_t maxFailedStarts = 3;
+    std::uint64_t maxFailedStarts = kDefaultMaxFailedStarts;
     // A driver's steps (supervisor.h Timing): from its start to its hello, from a stop to its turn's done, from closing
     // its input to SIGTERM, and from SIGTERM to SIGKILL; and the wait for the line after a hello that lacks "limit".
     std::uint64_t helloMs = 10000;

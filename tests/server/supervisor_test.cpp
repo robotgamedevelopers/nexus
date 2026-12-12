@@ -2313,7 +2313,49 @@ void testRestart() {
 // The durable state a step left, as the store holds it for the next server.
 sync::DriverState committed(const Supervisor& s) { return s.state(); }
 
+void testResumeWording() {
+    using policy::ResumeReason;
+    Config c = config();
+    int reads = 0;
+    c.resumePrompt = [&](ResumeReason reason) {
+        ++reads;
+        return std::string(reason == ResumeReason::Interrupted ? "Pick up the thread." : "Carry on.");
+    };
+    Output first;
+    sync::DriverState state;
+    state.working = true;
+    Supervisor after(c, state, kStart, &first);
+    const std::string resume = "[nexus: interrupted] Pick up the thread.";
+    CHECK(reads == 1 && first.effects.empty() && first.durable);
+    CHECK(after.state().waiting == std::vector<std::string>{resume});
+    // A changed policy does not turn a durable reminder back into an ordinary prompt, duplicate it or reword it.
+    c.resumePrompt = [&](ResumeReason) { ++reads; return std::string("New wording."); };
+    state = committed(after);
+    state.driverLive = false;    // a clean stop, so no notice of unconfirmed background work
+    state.working = true;
+    Supervisor again(c, state, kStart, &first);
+    CHECK(reads == 1 && again.state().waiting == std::vector<std::string>{resume});
+    CHECK(sends(again.message(Hello{1, "h"}, kStart + 1), 1, resume));
+    // The stock marker of an older store is recognised even under a custom policy.
+    state.waiting = {kInterruptedPrompt};
+    Supervisor old(c, state, kStart, &first);
+    CHECK(reads == 1 && sends(old.message(Hello{1, "h"}, kStart + 1), 1, kInterruptedPrompt));
+
+    Supervisor switched(c, {}, kStart, &first);
+    CHECK(reads == 1);
+    switched.accountSwitched(kStart);
+    CHECK(reads == 2 && sends(switched.message(Hello{1, "h"}, kStart + 1), 1,
+                              "[nexus: account switched] New wording."));
+    // A phrase chosen by a fork never becomes a server marker on its own.
+    CHECK(!isServerPrompt("New wording."));
+    c.resumePrompt = [](ResumeReason) { return std::string(); };
+    Supervisor legacy(c, {}, kStart, &first);
+    legacy.accountSwitched(kStart);
+    CHECK(sends(legacy.message(Hello{1, "h"}, kStart + 1), 1, "Switched to another account. Please continue"));
+}
+
 void testInterrupted() {
+    testResumeWording();
     const std::string resume = kInterruptedPrompt;
     CHECK(resume == "The session was interrupted. Please continue");
 

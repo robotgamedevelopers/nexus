@@ -58,6 +58,7 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "policy/limits.h"
 #include "server/credits.h"
 #include "server/driver_jobs.h"
 #include "model.h"
@@ -85,7 +86,7 @@ struct Timing {
 
 // Consecutive failed starts (the driver ended before it finished a turn) after which no driver is started for the
 // session until the person's next prompt. A judgement, not measured: three tries outlast a passing fault.
-constexpr int kMaxFailedStarts = 3;
+constexpr int kMaxFailedStarts = policy::kDefaultMaxFailedStarts;
 
 // What the server writes to an AI that was working when the server stopped (a stop, a crash or a kill), once that
 // server starts again, so the AI goes on by itself (Glenn, 2026-11-29: "write in \"The session was interrupted. Please
@@ -106,10 +107,19 @@ inline constexpr const char* kInterruptedPrompt = "The session was interrupted. 
 // Supervisor.tla Switched, SwitchContinues).
 inline constexpr const char* kSwitchedPrompt = "Switched to another account. Please continue";
 
+// The two stock sentences above are also the durable identities in older stores. A fork's
+// own words carry a stable reason heading. We recognise them after a policy reload or restart
+// without reserving the fork's arbitrary text as a command, and never reword a waiting prompt.
+inline constexpr std::string_view kInterruptedHeading = "[nexus: interrupted] ";
+inline constexpr std::string_view kSwitchedHeading = "[nexus: account switched] ";
+inline bool isInterruptedPrompt(const std::string& prompt) {
+    return prompt == kInterruptedPrompt || prompt.starts_with(kInterruptedHeading);
+}
+
 // Whether a waiting prompt is one of the server's own prompts to go on: one is enough, whichever wrote it
 // (Supervisor.tla FirstIsServers, OneResumeAtATime).
 inline bool isServerPrompt(const std::string& prompt) {
-    return prompt == kInterruptedPrompt || prompt == kSwitchedPrompt;
+    return isInterruptedPrompt(prompt) || prompt == kSwitchedPrompt || prompt.starts_with(kSwitchedHeading);
 }
 
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
@@ -131,11 +141,11 @@ constexpr std::size_t kReportBytes = 1024;
 // models/Supervisor.tla Recover, ForgetRecoveries, BrokenNeverBusy, RecoveryRuns. Judgements, not measured: three tries
 // outlast a passing fault, and the backoff gives a harness that is restarting (an update, a reboot of its service) two
 // minutes in all.
-constexpr int kMaxRecoveries = 3;
+constexpr int kMaxRecoveries = policy::kDefaultMaxRecoveries;
 // The most lines of ended work a session keeps for its AI's next send (Supervisor::noteEndedWork): a judgement, so a
 // driver that keeps failing to start cannot grow the store or the prompt without bound.
 constexpr std::size_t kMaxEndedWork = 16;
-constexpr Millis kRecoveryWindow = 10 * 60'000;
+constexpr Millis kRecoveryWindow = policy::kDefaultRecoveryWindowMs;
 
 // Which AI, how to start its driver, and the bounds.
 struct Config {
@@ -198,7 +208,7 @@ struct Config {
     // by the number already run in the window (the last repeats). 0 recoveries turns it off.
     int maxRecoveries = kMaxRecoveries;
     Millis recoveryWindow = kRecoveryWindow;
-    std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
+    std::vector<Millis> recoveryBackoff = policy::ServerLimits{}.recoveryBackoffMs;
     // The time now in milliseconds since 1970, for the reset time a harness gives with a usage limit (creditsHeld):
     // unset, no reset time is ever known to lie ahead, and nothing is held for one.
     std::function<std::uint64_t()> wallMs{};
@@ -206,6 +216,8 @@ struct Config {
     // from the start, with the reset time the harness gave before the restart, so that the hold holds from the start
     // (OutOfCredits.tla Held) and the window shows the bubble. Taken only for the session's own account.
     sync::Credits outAtStart{};
+    // Read on enqueue only. Empty or unset means the original wording.
+    std::function<std::string(policy::ResumeReason)> resumePrompt{};
 };
 
 // The model's phases: no driver; started, waiting for its hello; idle; a turn open; a stop written for the open turn,
@@ -820,6 +832,7 @@ private:
     void recover(Millis now);
     // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
+    void putResumeFirst(policy::ResumeReason reason);
     void putFirst(std::string prompt);
     // What ended the turn a recovery tells the AI to go on from (recover), as nexus recorded it.
     std::string recoveredWhy() const;
