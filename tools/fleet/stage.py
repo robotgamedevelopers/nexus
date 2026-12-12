@@ -40,7 +40,7 @@ def bind_nexus_helpers(plays):
                    '  vars:\n    nova_control_config: "{{ playbook_dir }}/../../../bin/nexus-config"\n  pre_tasks:\n')
 
     # The target calls the guard shipped in its Nexus installation. Keep the
-    # upstream role's hook chaining, ownership checks and installation rules.
+    # upstream role's ownership checks and installation rules.
     role = plays / "roles/push-guard"
     defaults = role / "defaults/main.yml"
     with defaults.open("a") as stream:
@@ -55,6 +55,32 @@ def bind_nexus_helpers(plays):
     replace_pinned(role / "templates/pre-push.j2",
                 "{{ (nova_bin_dir ~ '/nova-fleet') | quote }} commit-guard --rules {{ nova_push_guard_rules | quote }} --pre-push \"$@\"",
                 "{{ nexus_guard_binary | quote }} pre-push {{ nova_push_guard_rules | quote }}")
+
+    # No hook of the guard's runs a hook of the repository's own. The guard's hooks run as the host's login wherever
+    # git runs with core.hooksPath naming them (the admin AI's shell, the person's git in an AI's repository), and an
+    # AI writes its own .git/hooks, so the upstream role's chaining (pre-push, then the repository's pre-push; a stub
+    # under every other hook name running the repository's hook of that name) would run the AI's code as the host's
+    # login. The stubs a run of the upstream role left are removed; pre-push runs the guard alone.
+    # tools/fleet/test_push_guard_hooks.py holds it.
+    replace_pinned(role / "templates/pre-push.j2",
+                   "# a guarded person's address (nova-fleet help commit-guard), then run the repository's own pre-push hook with the same\n"
+                   "# lines on its stdin.\n",
+                   "# a guarded person's address (nova-fleet help commit-guard). Packaged by nexus: no hook of the repository's own\n"
+                   "# runs (tools/fleet/stage.py).\n")
+    replace_pinned(role / "templates/pre-push.j2",
+                   'own="$(git rev-parse --git-common-dir)/hooks/pre-push"\n[ -x "$own" ] || exit 0\n"$own" "$@" < "$updates"\n',
+                   "")
+    replace_pinned(tasks,
+                   "- name: each other hook runs the repository's own\n"
+                   "  ansible.builtin.copy:\n"
+                   "    src: chain\n"
+                   '    dest: "{{ nova_push_guard_hooks }}/{{ item }}"\n'
+                   '    mode: "0755"\n',
+                   "- name: no hook runs the repository's own (a chaining hook an earlier run put here is removed)\n"
+                   "  ansible.builtin.file:\n"
+                   '    path: "{{ nova_push_guard_hooks }}/{{ item }}"\n'
+                   "    state: absent\n")
+    (role / "files/chain").unlink()
 
 
 def check_uv(uv):

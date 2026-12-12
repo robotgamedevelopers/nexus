@@ -90,8 +90,13 @@ never reaches another owner, a look-alike or another case), and a list that does
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
-refuses a push that sends a commit an AI made under a guarded person's address, and each other hook runs the
-repository's own hook of that name. Nexus gives it to every AI by construction, whatever the harness: it is installed
+refuses a push that sends a commit an AI made under a guarded person's address. As nexus packages it
+(`tools/fleet/stage.py`), no hook of the guard's runs a hook of the repository's own: the upstream role chains to
+`.git/hooks` so a repository's hooks keep working, but those hooks would then run as the host's login wherever git runs
+with the guard's `core.hooksPath` (the admin AI's shell, the person's git in an AI's repository), and an AI writes its
+own `.git/hooks`. The packaged role puts `pre-push` alone in the directory and removes the chaining hooks an earlier
+run left; `tools/fleet/test_push_guard_hooks.py` holds it (CI's fleet-pin job). A `~/.nexus/server/push-guard` placed
+by hand should hold `pre-push` alone too. Nexus gives it to every AI by construction, whatever the harness: it is installed
 in one place, `~/.nexus/server/push-guard` (a directory of the server's user that no one else can change, or a link to
 one, holding `git-hooks/`), and the launcher every AI's driver line runs through (`nexus_policy ai-driver`) adds
 `core.hooksPath` naming its `git-hooks` to the driver's environment, after the git settings already there
