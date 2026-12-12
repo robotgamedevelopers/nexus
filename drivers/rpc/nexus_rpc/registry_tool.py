@@ -8,4 +8,6 @@ TOOL = served.tool(NAME)
 
 def call(context, arguments):
     helper, *binding = context
+    if not isinstance(arguments, dict):
+        return call_helper(helper, arguments, *binding, tool=NAME)
     return call_helper(helper, {**arguments, "action": "registry"}, *binding, tool=NAME)

@@ -26,8 +26,14 @@ TOOL = served.tool(COMMAND)
 
 
 def permission(params, session, tools):
-    call = params.get("toolCall", {})
-    args = call.get("args", {})
+    if not isinstance(params, dict):
+        return {"outcome": "cancelled"}
+    call = params.get("toolCall")
+    if not isinstance(call, dict):
+        call = {}
+    args = call.get("args")
+    if not isinstance(args, dict):
+        args = {}
     name = call.get("name")
     # ACP uses a dispatcher for a fresh session and can name the tool directly on resume.
     registered = name in {f"mcp_nexus_project_{tool}" for tool in tools}
@@ -50,9 +56,10 @@ def permission(params, session, tools):
     allowed = bool(session and params.get("sessionId") == session and registered)
     # Anything else is rejected, and only that call: "cancelled" cancels the prompt, and Grok then ends the whole
     # turn ("The ACP harness ended the turn before completion") over one call to a tool it was not served.
+    options = params.get("options")
     for kind in ("allow_once",) if allowed else ("reject_once",):
-        for option in params.get("options", []):
-            if option.get("kind") == kind and isinstance(option.get("optionId"), str):
+        for option in options if isinstance(options, list) else ():
+            if isinstance(option, dict) and option.get("kind") == kind and isinstance(option.get("optionId"), str):
                 return {"outcome": "selected", "optionId": option["optionId"]}
     return {"outcome": "cancelled"}
 
@@ -60,7 +67,11 @@ def permission(params, session, tools):
 def muse_choice(params, session, tools):
     """The choiceId a Muse `approval/request` gets: allow once for a tool this driver serves to this session (the
     session MCP server is named "nexus", so Muse names its tools mcp__nexus__<tool>), else the choice that rejects."""
-    choices = [c for c in params.get("availableChoices") or [] if isinstance(c, dict) and isinstance(c.get("choiceId"), str)]
+    if not isinstance(params, dict):
+        return None
+    raw_choices = params.get("availableChoices")
+    choices = [c for c in (raw_choices if isinstance(raw_choices, list) else ())
+               if isinstance(c, dict) and isinstance(c.get("choiceId"), str)]
     subject = params.get("subject")
     if (session and params.get("sessionId") == session and isinstance(subject, dict) and subject.get("kind") == "tool"
             and subject.get("toolName") == params.get("toolName")
@@ -389,7 +400,7 @@ def shell_command(wall, root, scratch, command, setup=None):
 
 
 async def shell(wall, root, scratch, command, setup=None, banner=None):
-    if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
+    if not isinstance(command, str) or "\0" in command or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
     # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
     # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
@@ -407,11 +418,12 @@ async def shell(wall, root, scratch, command, setup=None, banner=None):
                 output.feed(chunk)
             await proc.wait()
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            await proc.wait()
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
             "isError": proc.returncode != 0}
@@ -805,6 +817,11 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             reply = {"jsonrpc": "2.0", "id": msg["id"]}
             try:
                 method, params = msg.get("method"), msg.get("params", {})
+                if params is None:
+                    params = {}
+                elif not isinstance(params, dict):
+                    reply["error"] = {"code": -32602, "message": "Invalid params"}
+                    return reply
                 if method == "initialize":
                     result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                               "serverInfo": {"name": "nexus_project", "version": "1"}}
@@ -846,7 +863,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                   progress_to(send, params), fleet=nova_fleet)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
-                    result = await shell(wall, root, scratch, params["arguments"]["command"],
+                    args = params.get("arguments")
+                    command = args.get("command") if isinstance(args, dict) else None
+                    result = await shell(wall, root, scratch, command,
                                          conversation_setup(setup, home, None if admin else conversation), banner)
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
@@ -878,7 +897,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     if isinstance(name, str) and name.startswith("nexus_"):
                         result = await asyncio.to_thread(result_cap.cap, name, result, spill)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
-            except (KeyError, TypeError, OSError, ValueError, TimeoutError):
+            except (KeyError, TypeError, OSError, ValueError, TimeoutError, subprocess.TimeoutExpired):
                 reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
             return reply
 
