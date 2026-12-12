@@ -257,8 +257,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 NEXUS_SD_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
                 NEXUS_SD_APP_LIB="$<TARGET_FILE:application>")
             add_dependencies(engine_state_dir_test nexus_core nexus-engine application)
-            add_test(NAME engine_state_dir_test COMMAND engine_state_dir_test)
-            set_tests_properties(engine_state_dir_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+            # These spawn real children. Each case owns a per-process home, so CTest can run them
+            # independently. Only the two starts of the persistence case must share a home and run in order.
+            foreach(scenario IN ITEMS persistence override refusal)
+                add_test(NAME engine_state_dir_${scenario} COMMAND engine_state_dir_test --${scenario})
+                set_tests_properties(engine_state_dir_${scenario} PROPERTIES LABELS functional TIMEOUT 120)
+            endforeach()
         endif()
 
         add_test(NAME nexus_engine_self_check
@@ -289,7 +293,8 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
-        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
+        # Exercises actual child process deadlines and shutdown. Keep it on the unified engine leg.
+        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS functional TIMEOUT 30)
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
@@ -362,7 +367,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
         add_test(NAME app_engine_jobs_persist_test COMMAND app_engine_jobs_persist_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
-        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS unit TIMEOUT 60)
+        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS functional TIMEOUT 60)
 
         add_executable(app_engine_jobs_walk tests/engine_jobs_walk.cpp)
         target_link_libraries(app_engine_jobs_walk PRIVATE nexus_app_engine)
@@ -390,7 +395,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
         add_test(NAME app_engine_starlark_live_test COMMAND app_engine_starlark_live_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
-        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS functional TIMEOUT 90)
         if(NOT WIN32)
             add_executable(app_engine_no_debug_crash_test tests/engine_no_debug_crash_test.cpp)
             target_link_libraries(app_engine_no_debug_crash_test PRIVATE nexus_core_interface nexus_core_platform)

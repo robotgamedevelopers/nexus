@@ -16,8 +16,12 @@ if(NEXUS_STARLARK_TESTS)
     target_compile_options(nexus_a13_starlark_test PRIVATE ${a13_test_warnings})
     target_compile_definitions(nexus_a13_starlark_test PRIVATE
         NEXUS_S1_PRELUDE_DIR="${NEXUS_S1_PRELUDE_DIR}")
-    add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test)
-    set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120)
+    add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test --unit)
+    set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120 LABELS unit)
+    # The 100 ms release gate measures wall time. Keep other CPU-heavy CTests
+    # off the benchmark's cores without serializing the rest of the A13 suite.
+    add_test(NAME a13_starlark_reload_bench COMMAND nexus_a13_starlark_test --reload-bench)
+    set_tests_properties(a13_starlark_reload_bench PROPERTIES TIMEOUT 120 LABELS perf RUN_SERIAL TRUE)
 
     add_executable(nexus_a13_torture_fuzz starlark_torture_fuzz.cpp)
     target_link_libraries(nexus_a13_torture_fuzz PRIVATE nexus_app_starlark)
