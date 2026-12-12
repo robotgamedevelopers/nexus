@@ -327,6 +327,34 @@ void mobile_bootstrap_reports_the_step() {
     CHECK(sync::refusalIn(why) == upgrade);
 }
 
+// Two CONNECT lines are refused, never the first taken (audit r2, identity): the remote runs nexus-server new through
+// the login shell, so what a login file prints comes before the server's own line, and a forged one would win, sending
+// the window to a port and key of the forger's choosing. nexus-server new prints its one line once.
+void bootstrap_refuses_two_connect_lines() {
+    Bootstrap b;
+    b.host = "studio";
+    const std::string forged = "NEXUS CONNECT 60500 AAAAAAAAAAAAAAAAAAAAAA";
+    const std::string real = "NEXUS CONNECT 60001 " + std::string(kKey);
+    for (const std::string& out : {forged + "\n" + real + "\n", "motd\r\n" + real + "\r\n" + forged + "\r\n",
+                                   real + "\n" + real + "\n"}) {
+        auto run = [&](const Command&, int) { return result(CommandResult::End::Exited, 0, out, ""); };
+        Connect c;
+        std::string why;
+        CHECK(!bootstrap(b, run, &c, &why));
+        CHECK(c.port.empty() && c.key.empty());
+        CHECK(why.find("more than one CONNECT line") != std::string::npos);
+        CHECK(why.find(kKey) == std::string::npos && why.find("AAAAAAAAAAAAAAAAAAAAAA") == std::string::npos);
+    }
+    // A line that only mentions it, and does not parse, is not a second one.
+    auto run = [&](const Command&, int) {
+        return result(CommandResult::End::Exited, 0, "echo NEXUS CONNECT\n" + real + "\n", "");
+    };
+    Connect c;
+    std::string why;
+    CHECK(bootstrap(b, run, &c, &why));
+    CHECK(c.port == "60001" && c.key == kKey);
+}
+
 void bootstrap_failures_say_why_without_key() {
     Bootstrap b;
     b.host = "studio";
@@ -520,6 +548,7 @@ const Case kCases[] = {
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
     {"mobile_bootstrap_reports_the_step", mobile_bootstrap_reports_the_step},
+    {"bootstrap_refuses_two_connect_lines", bootstrap_refuses_two_connect_lines},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
     {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
