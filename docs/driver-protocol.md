@@ -751,8 +751,8 @@ The end with `"ok":true` is the one line that says the harness compacted. A late
 held for now) reads that line and needs no new one; this protocol defines no summary.
 
 Today the Claude driver writes them from Claude Code's `status` messages (`"compacting"`, then `null` with
-`compact_result`) and the rpc driver from Codex's `contextCompaction` item (`item/started`, `item/completed`). The other
-harnesses write none: docs/compaction.md, "Per harness", says why and what would settle each.
+`compact_result`) and the rpc driver from Codex's `contextCompaction` item, Muse's MSP `compaction` item and Grok's
+direct ACP auto-compaction events. Antigravity awaits wire evidence. See [Per harness](compaction.md#per-harness).
 
 ## The session's name
 

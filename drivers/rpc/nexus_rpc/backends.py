@@ -15,6 +15,7 @@ import logging
 from . import secret_tool
 from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, catalog_root, generation,
                       listed_catalog, read_cache, session_catalog, write_json)
+from .compaction import Compaction
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
 from . import image_fit
@@ -2329,6 +2330,7 @@ def acp_update(turn):
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
     turn (executor_failure), at once when agy names the refused tool, else when the prompt ends (acp_prompt)."""
     sid, agents = turn.sid, turn.agents
+    compaction = Compaction()
     held = []
 
     def said(chunk):
@@ -2408,9 +2410,10 @@ def acp_update(turn):
                 total = meta.get("totalTokens") if isinstance(meta, dict) else None
                 if type(total) is int and total > 0:
                     turn.current_meter().set_context(used=total)
-            elif (method == "_x.ai/session_notification" and isinstance(u, dict)
-                    and u.get("sessionUpdate") in ("response_completed", "turn_completed", "tool_call_delta_chunk")):
-                end_step()
+            elif method == "_x.ai/session_notification" and isinstance(u, dict):
+                compaction.grok(u, params.get("_meta"))
+                if u.get("sessionUpdate") in ("response_completed", "turn_completed", "tool_call_delta_chunk"):
+                    end_step()
                 if u.get("sessionUpdate") == "response_completed":
                     usage = u.get("usage")
                     if isinstance(usage, dict):
@@ -2698,6 +2701,7 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
         await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
                                                              "expectedTurnId": tid, "input": muse_input(said)})
     await muse_owed(rpc, turn, tid)
+    compaction = Compaction()
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -2710,6 +2714,7 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)
+        compaction.muse(method, params.get("item"), tid)
         if method == "item/completed":
             item = params["item"]
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":

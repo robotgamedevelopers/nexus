@@ -59,6 +59,8 @@ class Compaction(unittest.TestCase):
     def test_grok_refuses_replay_and_unrelated_updates(self):
         start, end = messages("grok")
         method, p = end
+        # A duplicate orphan completion from before this start cannot close it.
+        self.assertEqual(self.replay("grok", [end, start, end]), [START])
         for meta in ({}, {"eventId": ""}, {"eventId": "end", "isReplay": True}):
             self.assertEqual(self.replay("grok", [start, (method, dict(p, _meta=meta)), end]), [START, OK])
         for tokens in (-1, None, True):
@@ -69,3 +71,5 @@ class Compaction(unittest.TestCase):
             self.assertEqual(self.replay("grok", [start, failed, end]), [START, FAILED])
         self.assertEqual(self.replay("grok", [("session/update", start[1]), end]), [])
         self.assertEqual(self.replay("antigravity", [start, end]), [])
+        again = [(m, dict(p, _meta={"eventId": "second-" + p["_meta"]["eventId"]})) for m, p in (start, end)]
+        self.assertEqual(self.replay("grok", [start, end, again[0], end, again[1]]), [START, OK, START, OK])
