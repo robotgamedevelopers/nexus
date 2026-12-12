@@ -2240,6 +2240,39 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     bad_pgp.extra_vars.push_back({"gpg_key", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakebase64\n-----END PGP PRIVATE KEY BLOCK-----"});
     CHECK_REFUSED(runner.run(bad_pgp, res), Code::invalid);
 
+    // A host's identity key must lie under its own domain's key root. A patrick-owned caller labelling a host robot
+    // cannot hand it the mas key, and no key outside the roots (or climbing out with ..) is used.
+    {
+        PlaysConfig key_cfg = cfg;
+        key_cfg.key_roots = {{AccessDomain::robot, base + "/keys/robot"}, {AccessDomain::mas, base + "/keys/mas"}};
+        PlaysRunner key_runner(jobs, git, clock, audit, key_cfg);
+        PlaysConfig no_root_cfg = cfg;
+        PlaysRunner no_root_runner(jobs, git, clock, audit, no_root_cfg);
+        for (const std::string& bad_key :
+             {base + "/keys/mas/id_mas", base + "/keys/robot/../mas/id_mas", base + "/keys/robot",
+              std::string("/home/glenn/.ssh/id_ed25519")}) {
+            FleetHostRecord labelled = h_robot;
+            labelled.identity_key_path = bad_key;
+            PlaySpec key_spec = spec;
+            key_spec.run_id = "run-key-bad";
+            key_spec.caller = patrick;
+            key_spec.hosts = {labelled};
+            CHECK_REFUSED(key_runner.run(key_spec, res), Code::invalid);
+        }
+        FleetHostRecord robot_keyed = h_robot;
+        robot_keyed.identity_key_path = base + "/keys/robot/id_robot";
+        PlaySpec no_root_spec = spec;
+        no_root_spec.run_id = "run-key-noroot";
+        no_root_spec.hosts = {robot_keyed};
+        CHECK_REFUSED(no_root_runner.run(no_root_spec, res), Code::invalid);
+        PlaySpec good_key_spec = no_root_spec;
+        good_key_spec.run_id = "run-key-good";
+        good_key_spec.extra_vars.clear();
+        good_key_spec.limit_hosts.clear();
+        CHECK_OK(key_runner.run(good_key_spec, res));
+        CHECK(res.state == "completed");
+    }
+
     // Dirty uncommitted repo refused when require_clean_git=true.
     {
         std::ofstream dirty(repo + "/uncommitted.txt");

@@ -102,6 +102,15 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
     return oss.str();
 }
 
+// path is root itself or below it, with no ".." component anywhere (so it cannot climb back out of root).
+bool key_path_under(const std::string& path, const std::string& root) {
+    if (!is_absolute_executable_path(path) || !is_absolute_executable_path(root)) return false;
+    if ((path + "/").find("/../") != std::string::npos || (root + "/").find("/../") != std::string::npos) return false;
+    std::string base = root;
+    while (base.size() > 1 && base.back() == '/') base.pop_back();
+    return path.size() > base.size() && path.compare(0, base.size(), base) == 0 && path[base.size()] == '/';
+}
+
 std::string build_vars_json(const std::vector<std::pair<std::string, std::string>>& vars) {
     std::ostringstream oss;
     oss << "{";
@@ -174,6 +183,20 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
                           "refused", "non-glenn owner denied mas host");
             return Status{Code::invalid, 0, "plays: robot/patrick caller denied mas host '" + h.name + "'"};
+        }
+    }
+    for (const FleetHostRecord& h : spec.hosts) {
+        if (h.identity_key_path.empty()) continue;
+        bool under_own_root = false;
+        for (const auto& kr : cfg_.key_roots) {
+            if (kr.first == h.domain && key_path_under(h.identity_key_path, kr.second)) under_own_root = true;
+        }
+        if (!under_own_root) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:key:" + h.name,
+                                "refused", "identity key outside the " + std::string(access_domain_name(h.domain)) +
+                                               " key root");
+            return Status{Code::invalid, 0, "plays: host '" + h.name + "' identity_key_path is not under the " +
+                                                std::string(access_domain_name(h.domain)) + " key root"};
         }
     }
     for (const auto& kv : spec.extra_vars) {

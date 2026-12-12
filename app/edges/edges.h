@@ -575,6 +575,10 @@ struct PlaysConfig {
     WallSpec wall;
     PqSshPolicy ssh_policy;
     std::int64_t default_deadline_seconds = 600;
+    // Where each domain's fleet keys live. A host's identity_key_path must lie under the root of the host's own
+    // domain; a key path with no root configured for its domain is refused, so a host labelled robot cannot carry a
+    // mas key (or any key outside the roots) into the inventory.
+    std::vector<std::pair<AccessDomain, std::string>> key_roots;
 };
 
 class PlaysRunner {
