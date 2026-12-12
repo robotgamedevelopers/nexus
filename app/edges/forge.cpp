@@ -491,6 +491,12 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
             chk.conclusion = run.get_str("conclusion");
             if (chk.status != "completed") {
                 any_pending = true;
+            } else if (chk.conclusion == "cancelled" || chk.conclusion == "timed_out") {
+                // Ended with no verdict of its own: never red (a timeout is never a failure), never passed.
+                any_unverified = true;
+                if (out.not_verified_why.empty()) {
+                    out.not_verified_why = chk.conclusion == "cancelled" ? "cancelled" : "timed out";
+                }
             } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
                 any_failed = true;
             } else if (check_not_verified(chk.name)) {
@@ -567,6 +573,11 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
             (void)audit_.record(AuditKind::capability_refused, caller.principal,
                           "forge:pr#" + std::to_string(req.pr_number), "refused",
                           "ci=" + ci.overall_state);
+            if (ci.overall_state == "not_verified" && !ci.not_verified_why.empty()) {
+                return Status{Code::invalid, 0,
+                              "forge merge_pr: CI is not verified (" + ci.not_verified_why + ") at " +
+                                  req.expected_head_sha + ": run it again"};
+            }
             return Status{Code::invalid, 0,
                           ci.overall_state == "not_verified"
                               ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
