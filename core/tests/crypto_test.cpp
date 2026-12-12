@@ -955,9 +955,51 @@ void cnsa2_key_size_guards() {
     static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
 }
 
+// A small-order Ed25519 public key verifies forged signatures (A = identity, R = identity, S = 0 passes for every
+// message), so ed25519_verify refuses every small-order key, canonical or not, and trusted_keys refuses to pin one.
+void ed25519_small_order_keys_refused() {
+    phase("Ed25519 small-order public keys refused");
+    const char* small[] = {
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    };
+    std::vector<std::uint8_t> forged(64, 0);
+    forged[0] = 1;  // R = identity, S = 0
+    const std::string msg = "SYNTH-forged-message";
+    const auto* m = reinterpret_cast<const std::uint8_t*>(msg.data());
+    Bytes pq_pk;
+    {
+        Bytes pq_sk;
+        std::array<std::uint8_t, kMlDsa65SeedBytes> xi{};
+        CHECK_OK(mldsa65_keypair_from_seed(xi, pq_pk, pq_sk));
+    }
+    for (const char* h : small) {
+        const auto pk = from_hex(h);
+        CHECK(!ed25519_verify(m, msg.size(), forged.data(), forged.size(), pk.data(), pk.size()));
+        std::vector<TrustedKey> keys;
+        const std::string line = std::string("small ") + h + " " + bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
+        CHECK(!parse_trusted_keys(line, "synthetic", keys).ok());
+    }
+    // A real key still verifies its own signature.
+    std::array<std::uint8_t, kEd25519SeedBytes> seed{};
+    seed.fill(0x42u);
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> sk{};
+    ed25519_keypair_from_seed(seed, pk, sk);
+    const Bytes sig = ed25519_sign(m, msg.size(), sk);
+    CHECK(ed25519_verify(m, msg.size(), sig.data(), sig.size(), pk.data(), pk.size()));
+}
+
 }  // namespace
 
 int main() {
+    ed25519_small_order_keys_refused();
     bearssl_abi_and_primitives();
     fips197_aes128_and_aes256();
     rfc7253_and_openssl_vectors();

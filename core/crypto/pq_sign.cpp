@@ -127,6 +127,32 @@ bool ed_point_canonical_ok(const std::uint8_t p[32]) noexcept {
     return std::memcmp(p, kNegZero, 32) != 0 && std::memcmp(p, kNegM1, 32) != 0;
 }
 
+// A public key of small order (the identity, order 2, 4 or 8, canonical or not) verifies forged signatures: with
+// A = identity, R = identity and S = 0 pass [S]B = R + [k]A for every message. The list is libsodium's
+// (ed25519 has_small_order), compared with the sign bit cleared.
+bool ed_small_order(const std::uint8_t p[32]) noexcept {
+    static constexpr std::uint8_t kBlock[7][32] = {
+        {0x00},
+        {0x01},
+        {0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0,
+         0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05},
+        {0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f,
+         0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a},
+        {0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+        {0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+        {0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+    };
+    for (const auto& b : kBlock) {
+        bool eq = (p[31] & 0x7fu) == b[31];
+        for (int i = 0; i < 31 && eq; ++i) eq = p[i] == b[i];
+        if (eq) return true;
+    }
+    return false;
+}
+
 std::string_view trim_ws(std::string_view s) noexcept {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
@@ -222,7 +248,8 @@ bool ed25519_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uin
                     const std::uint8_t* pk, std::size_t pk_len) {
     if ((msg == nullptr && msg_len > 0) || sig == nullptr || pk == nullptr || sig_len != kEd25519SignatureBytes || pk_len != kEd25519PublicKeyBytes) return false;
     static constexpr std::uint8_t kEmpty = 0;
-    return ed_point_canonical_ok(pk) && ed_point_canonical_ok(sig) && ::crypto_ed25519_check(sig, pk, msg_len > 0 ? msg : &kEmpty, msg_len) == 0;
+    return ed_point_canonical_ok(pk) && !ed_small_order(pk) && ed_point_canonical_ok(sig) &&
+           ::crypto_ed25519_check(sig, pk, msg_len > 0 ? msg : &kEmpty, msg_len) == 0;
 }
 
 namespace internal {
@@ -284,7 +311,8 @@ platform::Status parse_trusted_keys(const std::string& text, const std::string& 
         const auto parts = split_ws(line);
         if (parts.size() != 3 || !valid_key_id(parts[0])) return {Code::invalid, 0, source + " line " + std::to_string(ln) + ": expected '<key_id> <ed25519_hex> <mldsa65_hex>'"};
         Bytes ed_pk, pq_pk;
-        if (!hex_to_bytes(parts[1], ed_pk) || ed_pk.size() != kEd25519PublicKeyBytes) return {Code::invalid, 0, source + " line " + std::to_string(ln) + ": bad Ed25519 public key"};
+        if (!hex_to_bytes(parts[1], ed_pk) || ed_pk.size() != kEd25519PublicKeyBytes || !ed_point_canonical_ok(ed_pk.data()) ||
+            ed_small_order(ed_pk.data())) return {Code::invalid, 0, source + " line " + std::to_string(ln) + ": bad Ed25519 public key"};
         if (!hex_to_bytes(parts[2], pq_pk) || pq_pk.size() != kMlDsa65PublicKeyBytes) return {Code::invalid, 0, source + " line " + std::to_string(ln) + ": bad ML-DSA-65 public key"};
         for (const auto& existing : parsed) if (existing.id == parts[0]) return {Code::invalid, 0, source + " line " + std::to_string(ln) + ": duplicate key_id '" + std::string(parts[0]) + "'"};
         TrustedKey tk; tk.id = std::string(parts[0]);
