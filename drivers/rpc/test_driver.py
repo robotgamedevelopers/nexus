@@ -29,6 +29,48 @@ HERE = Path(__file__).resolve().parent
 HARNESSES = ("codex", "antigravity", "grok", "muse")
 
 
+class DirectoryHandoff(unittest.TestCase):
+    def test_limited_turn_passes_both_lists_to_its_command_builder(self):
+        # Stop at the actual call boundary. No event loop, real profile, shell, socket or process.
+        class Captured(Exception):
+            pass
+
+        async def inline(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        def capture(builder):
+            def stop(*args, **kwargs):
+                raise Captured(builder, kwargs)
+            return stop
+
+        home = Path("/fixture/account")
+        provider = SimpleNamespace(chat_command=capture("codex"))
+        writes = ["/fixture/cache", "/fixture/build"]
+        reads = ["/fixture/docs", "/fixture/reference files"]
+        for harness in HARNESSES:
+            with self.subTest(harness=harness), contextlib.ExitStack() as stack:
+                args = SimpleNamespace(harness=harness, provider=provider, binary="/fixture/driver",
+                                       account="fixture", account_home=home, resume=None, instructions="",
+                                       cwd="/fixture/work", project_root="/fixture/work", limit="cwd",
+                                       keep_out=[], write_dir=list(writes), read_dir=list(reads))
+                turn = driver.Turn(args, "fixture", 1)
+                stack.enter_context(patch.multiple(driver, process_env=lambda *_: {}, home_for=lambda *_: home,
+                                                   enrolled=lambda *_: object(), broker_binding=lambda *_: None,
+                                                   work_temp_parent=lambda *_: None, emit=lambda *_a, **_k: None))
+                stack.enter_context(patch("nexus_rpc.git_grant.GitGrant", return_value=contextlib.nullcontext()))
+                stack.enter_context(patch("nexus_rpc.git_grant.codex_socket_root", return_value=home))
+                stack.enter_context(patch.object(tempfile, "TemporaryDirectory",
+                                                 return_value=contextlib.nullcontext("/fixture/tmp")))
+                stack.enter_context(patch.object(asyncio, "to_thread", inline))
+                stack.enter_context(patch("nexus_rpc.project_tools.project_tools", capture("project")))
+                with self.assertRaises(Captured) as caught:
+                    turn.run().send(None)
+                builder, options = caught.exception.args
+                self.assertEqual(builder, "codex" if harness == "codex" else "project")
+                self.assertEqual(options["write_dirs"], writes)
+                self.assertEqual(options["read_dirs"], reads)
+
+
 def run_fixture():
     """Exercise the production bridge; substitute only the native executable launch policy."""
     import importlib
