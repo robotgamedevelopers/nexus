@@ -2438,13 +2438,19 @@ pub unsafe extern "C" fn nexus_a13_resp_set(
     if resp.is_null() {
         return;
     }
-    let buf = &mut *resp;
-    buf.ok = ok != 0;
-    buf.data.clear();
-    if !ptr.is_null() && len > 0 {
-        let bytes = slice::from_raw_parts(ptr as *const u8, len);
-        buf.data.extend_from_slice(bytes);
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let buf = &mut *resp;
+        buf.data.clear();
+        if (ptr.is_null() && len > 0) || len > isize::MAX as usize {
+            buf.ok = false;
+            return;
+        }
+        buf.ok = ok != 0;
+        if !ptr.is_null() && len > 0 {
+            let bytes = slice::from_raw_parts(ptr as *const u8, len);
+            buf.data.extend_from_slice(bytes);
+        }
+    }));
 }
 
 #[no_mangle]
@@ -2457,7 +2463,9 @@ pub unsafe extern "C" fn nexus_a13_string_free(ptr: *mut c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn nexus_a13_bundle_free(bundle: *mut NexusA13Bundle) {
     if !bundle.is_null() {
-        drop(Box::from_raw(bundle));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            drop(Box::from_raw(bundle));
+        }));
     }
 }
 
@@ -2479,11 +2487,20 @@ pub unsafe extern "C" fn nexus_a13_compile_bundle(
     prev_pins_json: *const c_char,
 ) -> NexusA13CompileResult {
     let outcome = catch_unwind(AssertUnwindSafe(|| -> NexusA13CompileResult {
+        const MAX_FFI_MODULES: usize = 4096;
+        const MAX_FFI_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+        if module_count > MAX_FFI_MODULES
+            || module_count
+                .checked_mul(std::mem::size_of::<NexusA13ModuleInput>())
+                .is_none_or(|b| b > isize::MAX as usize)
+        {
+            return NexusA13CompileResult::err("module_count exceeds FFI limit".to_owned());
+        }
+        if module_count > 0 && modules.is_null() {
+            return NexusA13CompileResult::err("null modules pointer".to_owned());
+        }
         let mut parsed_modules: Vec<(&str, &str)> = Vec::with_capacity(module_count);
         if module_count > 0 {
-            if modules.is_null() {
-                return NexusA13CompileResult::err("null modules pointer".to_owned());
-            }
             let slice_mods = slice::from_raw_parts(modules, module_count);
             for (idx, m) in slice_mods.iter().enumerate() {
                 let name = match cstr_to_str(m.name, "module.name") {
@@ -2495,6 +2512,12 @@ pub unsafe extern "C" fn nexus_a13_compile_bundle(
                             ));
                     }
                 };
+                if m.source_len > MAX_FFI_SOURCE_BYTES || m.source_len > isize::MAX as usize {
+                    return NexusA13CompileResult::err(format!(
+                            "module '{}' source_len exceeds FFI limit",
+                            name
+                        ));
+                }
                 if m.source.is_null() && m.source_len > 0 {
                     return NexusA13CompileResult::err(format!(
                             "module '{}' has null source",
@@ -2701,7 +2724,10 @@ pub unsafe extern "C" fn nexus_a13_bundle_schemas_json(
     if bundle.is_null() {
         return NexusA13OwnedStr::empty();
     }
-    NexusA13OwnedStr::from_string((*bundle).schemas_json.clone())
+    catch_unwind(AssertUnwindSafe(|| {
+        NexusA13OwnedStr::from_string((*bundle).schemas_json.clone())
+    }))
+    .unwrap_or_else(|_| NexusA13OwnedStr::empty())
 }
 
 #[no_mangle]
@@ -2711,7 +2737,10 @@ pub unsafe extern "C" fn nexus_a13_bundle_pins_json(
     if bundle.is_null() {
         return NexusA13OwnedStr::empty();
     }
-    NexusA13OwnedStr::from_string((*bundle).pins_json.clone())
+    catch_unwind(AssertUnwindSafe(|| {
+        NexusA13OwnedStr::from_string((*bundle).pins_json.clone())
+    }))
+    .unwrap_or_else(|_| NexusA13OwnedStr::empty())
 }
 
 pub type NexusA13SliceResultFn = unsafe extern "C" fn(
@@ -2827,11 +2856,14 @@ pub unsafe extern "C" fn nexus_a13_bundle_frozen_heap_bytes(bundle: *const Nexus
     if bundle.is_null() {
         return 0;
     }
-    (*bundle)
-        .modules
-        .values()
-        .map(|m| m.frozen_heap().allocated_bytes())
-        .sum()
+    catch_unwind(AssertUnwindSafe(|| {
+        (*bundle)
+            .modules
+            .values()
+            .map(|m| m.frozen_heap().allocated_bytes())
+            .sum()
+    }))
+    .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -3198,5 +3230,68 @@ def deep_repr():
         }
         // Before the fix this drop joined the dead worker and panicked.
         drop(worker);
+    }
+
+    #[test]
+    fn ffi_compile_rejects_huge_module_count_and_source_len_before_alloc() {
+        unsafe {
+            let limits = NexusA13EvalLimits {
+                max_steps: 100_000,
+                max_ticks: 100_000,
+                max_duration_ms: 1000,
+                max_heap_bytes: 16 * 1024 * 1024,
+                max_callstack_depth: 32,
+            };
+            let cbs = NexusA13HostCallbacks {
+                host_ctx: std::ptr::null_mut(),
+                host_invoke: None,
+                test_reset: None,
+            };
+            let res = nexus_a13_compile_bundle(
+                std::ptr::null(),
+                usize::MAX,
+                limits,
+                cbs,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            assert!(res.bundle.is_null());
+            assert!(!res.error.ptr.is_null());
+            nexus_a13_string_free(res.error.ptr);
+
+            let mod_name = CString::new("a.star").unwrap();
+            let input = NexusA13ModuleInput {
+                name: mod_name.as_ptr(),
+                source: mod_name.as_ptr(),
+                source_len: usize::MAX,
+            };
+            let res2 = nexus_a13_compile_bundle(
+                &input,
+                1,
+                limits,
+                cbs,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            assert!(res2.bundle.is_null());
+            assert!(!res2.error.ptr.is_null());
+            nexus_a13_string_free(res2.error.ptr);
+
+            let mut resp = NexusA13RespBuf {
+                ok: false,
+                data: Vec::new(),
+            };
+            // Oversized len or null ptr with non-zero len MUST fail closed (ok = false, data empty).
+            nexus_a13_resp_set(&mut resp, mod_name.as_ptr(), usize::MAX, 1);
+            assert!(!resp.ok);
+            assert!(resp.data.is_empty());
+            nexus_a13_resp_set(&mut resp, std::ptr::null(), 1, 1);
+            assert!(!resp.ok);
+            assert!(resp.data.is_empty());
+            // Valid zero-length ok response stays ok.
+            nexus_a13_resp_set(&mut resp, std::ptr::null(), 0, 1);
+            assert!(resp.ok);
+            assert!(resp.data.is_empty());
+        }
     }
 }

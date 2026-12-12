@@ -631,7 +631,9 @@ pub unsafe extern "C" fn nexus_star_open_v1(
     match result {
         Ok(p) => Box::into_raw(Box::new(p)),
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             std::ptr::null_mut()
         }
     }
@@ -640,6 +642,7 @@ pub unsafe extern "C" fn nexus_star_open_v1(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_watch_v1(p: *mut Host, path: *const c_char) -> *mut c_char {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ensure!(!p.is_null(), "null policy host");
         (*p).watch(arg(path)?.to_owned())
     }))
     .unwrap_or_else(|_| Err(anyhow!("policy watcher panicked")));
@@ -651,7 +654,10 @@ pub unsafe extern "C" fn nexus_star_watch_v1(p: *mut Host, path: *const c_char) 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_refresh_v1(p: *mut Host) -> u64 {
-    unsafe { (*p).refresh() }
+    if p.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*p).refresh() })).unwrap_or(0)
 }
 
 // The new generation, or 0 with `err` saying why the bundle at `path` was not adopted (the program in use stays).
@@ -663,6 +669,7 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
     err: *mut *mut c_char,
 ) -> u64 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ensure!(!p.is_null(), "null policy host");
         let layer = if layer.is_null() { None } else { Some(arg(layer)?) };
         (*p).adopt(arg(path)?, layer)
     }))
@@ -670,7 +677,9 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
     match result {
         Ok(generation) => generation,
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             0
         }
     }
@@ -678,7 +687,10 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_reject_v1(p: *mut Host) -> bool {
-    unsafe { (*p).reject() }
+    if p.is_null() {
+        return false;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*p).reject() })).unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
@@ -690,13 +702,16 @@ pub unsafe extern "C" fn nexus_star_call_v1(
     err: *mut *mut c_char,
 ) -> *mut c_char {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ensure!(!p.is_null(), "null policy host");
         (*p).decide(arg(path)?, arg(event)?, serde_json::from_str(arg(json)?)?)
     }))
     .unwrap_or_else(|_| Err(anyhow!("policy evaluation panicked")));
     match result {
         Ok(s) => message(s),
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             std::ptr::null_mut()
         }
     }
@@ -812,7 +827,9 @@ pub unsafe extern "C" fn nexus_star_packaged_v1(side: *const c_char, err: *mut *
     match result {
         Ok(s) => message(s),
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             std::ptr::null_mut()
         }
     }
@@ -821,7 +838,9 @@ pub unsafe extern "C" fn nexus_star_packaged_v1(side: *const c_char, err: *mut *
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_close_v1(p: *mut Host) {
     if !p.is_null() {
-        drop(unsafe { Box::from_raw(p) });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(unsafe { Box::from_raw(p) });
+        }));
     }
 }
 #[unsafe(no_mangle)]
@@ -893,5 +912,34 @@ mod tests {
         assert!(reader.read(with_layer.clone(), compile(&mut calls)).unwrap().is_some());
         assert!(reader.read(with_layer, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn ffi_null_pointers_fail_closed_without_ub() {
+        unsafe {
+            assert!(nexus_star_open_v1(std::ptr::null(), std::ptr::null_mut()).is_null());
+            let bad = CString::new("invalid").unwrap();
+            assert!(nexus_star_open_v1(bad.as_ptr(), std::ptr::null_mut()).is_null());
+            assert!(nexus_star_packaged_v1(std::ptr::null(), std::ptr::null_mut()).is_null());
+            assert_eq!(nexus_star_refresh_v1(std::ptr::null_mut()), 0);
+            assert!(!nexus_star_reject_v1(std::ptr::null_mut()));
+            assert_eq!(
+                nexus_star_adopt_v1(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut()),
+                0
+            );
+            assert!(nexus_star_call_v1(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+            .is_null());
+            let w = nexus_star_watch_v1(std::ptr::null_mut(), std::ptr::null());
+            assert!(!w.is_null());
+            nexus_star_free_v1(w);
+            nexus_star_close_v1(std::ptr::null_mut());
+            nexus_star_free_v1(std::ptr::null_mut());
+        }
     }
 }
