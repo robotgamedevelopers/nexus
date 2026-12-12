@@ -140,7 +140,7 @@ into the run's settings, so a fork changes them as it changes any other policy (
 | `job_keep_hours` | 24 | How long a finished ssh job's folder stays |
 | `remove` | all `true` except `clones` | Per class: remove (`true`) or only list (`false`) |
 | `roots`, `keep` | `[]` | More roots; paths never touched |
-| `host_roots` | `[]` | Roots no AI writes, the only places nexus runs git to judge a clone (each also a root) |
+| `host_roots` | `[]` | Roots no AI writes, the only places nexus runs git to judge a clone (each also a root). **Refused at load for now**: a non-empty list turns housekeeping off, saying why, until the .git walk covers include.path, includeIf and commondir, signatures are never shown, and host roots are checked against the AI and temp dirs on resolved, case-folded paths |
 | `temp_prefixes` | the four above | Which temp directories are nexus's |
 
 ## The model

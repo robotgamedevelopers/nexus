@@ -547,7 +547,10 @@ bool parseArgs(const std::vector<std::string>& args, Settings* s, bool* dryRun, 
         };
         if (a == "--home") s->home = v;
         else if (a == "--root") s->roots.push_back(v);
-        else if (a == "--host-root") s->hostRoots.push_back(v);
+        else if (a == "--host-root") {
+            *why = std::string(kHostRootsRefused);
+            return false;
+        }
         else if (a == "--temp") s->temps.push_back(v);
         else if (a == "--temp-prefix") s->tempPrefixes.push_back(v);
         else if (a == "--jobs") s->jobsDir = v;

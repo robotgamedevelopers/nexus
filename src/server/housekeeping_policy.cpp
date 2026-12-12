@@ -110,6 +110,10 @@ bool fromPolicy(const std::string& answer, const std::string& home, Settings* ou
         !r.list(0, "keep", &s.keep) ||
         !r.list(0, "temp_prefixes", &s.tempPrefixes))
         return false;
+    if (!s.hostRoots.empty()) {
+        *why = std::string(kHostRootsRefused);
+        return false;
+    }
     s.lowFreePercent = static_cast<int>(percent);
     // A timer of 0 would run without end: the shortest is a minute.
     if (s.everySeconds < 60) s.everySeconds = 60;
