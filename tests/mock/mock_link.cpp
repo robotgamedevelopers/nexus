@@ -23,7 +23,7 @@ bool Client::connect(const std::string& serverCommand, const std::string& client
     b.next = 1;
     // What ssh would run on the server's machine, run here: the bootstrap's last argument is that line.
     const CommandRunner local = [](const Command& c, int timeoutSeconds) {
-        Command here{"/bin/sh", {"-c", c.arguments.back()}, c.arguments.back()};
+        Command here{"/bin/sh", {"-c", c.arguments.back()}, c.arguments.back(), c.input};   // the nonce with it
         return runCommand(here, timeoutSeconds);
     };
     link::Connect connect;

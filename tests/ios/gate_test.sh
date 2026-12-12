@@ -30,8 +30,8 @@ check() {   # NAME WANT(run|refuse) EXPECTED_OUTPUT LINE
     fi
 }
 
-check new run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server new --client window-0123456789abcdef --next 12" \
-    "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server new --client window-0123456789abcdef --next 12)"
+check new run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_CONNECT_NONCE=stdin nexus-server new --client window-0123456789abcdef --next 12" \
+    "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_CONNECT_NONCE=stdin nexus-server new --client window-0123456789abcdef --next 12)"
 check history run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server history-page 3 1 40" \
     "$(line env NEXUS_STATE_FORMAT=5 nexus-server history-page 3 1 40)"
 check bare run "-l -c exec nexus-server new" "$(line nexus-server new)"
