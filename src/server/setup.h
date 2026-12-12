@@ -185,6 +185,14 @@ bool fetchesHarness(const std::string& harness);
 // The command that fetches it, run with the drivers' Python: its path is the last line it prints.
 std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir);
 
+// The steps that make the drivers' Python environment `venv` (its interpreter `venvPython`) from the checkout `source`,
+// with uv when `uv` names it, else `python3`'s venv and pip; `haveVenv` when the interpreter is there already. What comes
+// from the network is source/policy/requirements.lock alone, each wheel by its sha256; nexus's own packages are then
+// built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply).
+std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
+                                                  const std::string& venv, const std::string& venvPython,
+                                                  bool haveVenv, const std::string& source);
+
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").
 std::string tabLine(const Options& o);

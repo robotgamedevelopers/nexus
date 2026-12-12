@@ -1094,7 +1094,8 @@ On the server, install the policy host once with Python 3.11 or newer. From the 
 ```sh
 runtime="$HOME/.nexus/server/policy-runtime"
 python3 -m venv "$runtime"
-"$runtime/bin/python" -I -m pip install ./policy
+"$runtime/bin/python" -I -m pip install --require-hashes --only-binary :all: -r policy/requirements.lock
+"$runtime/bin/python" -I -m pip install --no-build-isolation --no-deps ./policy
 profile="$PWD/policy/example"
 "$runtime/bin/python" -I -m nexus_policy check "$profile" reviewer --account work
 "$runtime/bin/python" -I -m nexus_policy check "$profile" reviewer --account work --resuming
