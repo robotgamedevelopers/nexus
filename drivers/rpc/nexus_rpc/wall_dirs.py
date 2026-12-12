@@ -16,6 +16,8 @@ WRITERS_VARIABLE = "NEXUS_AI_WRITERS"
 # The part of it that is not this AI's own (another AI's directory, home or writable_dirs; the temporary directories but
 # its own): the launcher hands it on beside, and a directory written is none of these and holds none.
 OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
+# What the driver's own drivers-file line gives it to write (the server's NEXUS_AI_OWN_WRITERS), among the others.
+OWN_VARIABLE = "NEXUS_AI_OWN_WRITERS"
 
 
 def fold(path):
@@ -108,9 +110,11 @@ def _refusal(item, home, environ, for_write):
         if others is None:
             return (f"is not granted to write: no list of the directories other AIs write was handed on "
                     f"({OTHERS_VARIABLE}), so none can be checked")
+        # Its own drivers-file line's directories (NEXUS_AI_OWN_WRITERS, from the server) it may be, never hold.
+        own_line = {fold(f) for w in (writers(environ, OWN_VARIABLE, empty_ok=True) or []) for f in _forms(w)}
         for w in others:
             for form in _forms(w):
-                if under(form, real):
+                if under(form, real) and not (fold(form) == fold(real) and fold(form) in own_line):
                     return (f"{'is' if fold(form) == fold(real) else 'holds'} {form}, a directory another AI writes, "
                             "which this AI could then rename and put a link in its place")
     return ""

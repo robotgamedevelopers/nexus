@@ -194,6 +194,12 @@ class ConfiguredDirectories(unittest.TestCase):
         for key in ("writable_dirs", "readable_dirs"):
             self.refused(key, d / "a", re.escape(f"inside {d}"))
         self.assertEqual(self.resolve("writable_dirs", [str(d)]), [str(d)])
+        # A directory written that holds its own line's directory is refused: the other AIs on the line open it by name.
+        q = self.root / "work" / "line-q"
+        (q / "f").mkdir(parents=True)
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps(writers + [str(q / "f")]))
+        self.patch_env("NEXUS_AI_OWN_WRITERS", json.dumps([str(d), str(q / "f")]))
+        self.refused("writable_dirs", q, re.escape(f"holds {q / 'f'}"))
         # Named by another line, the same /D is another's.
         self.patch_env("NEXUS_AI_OWN_WRITERS", "[]")
         self.refused("writable_dirs", d, re.escape(f"is {d}"))

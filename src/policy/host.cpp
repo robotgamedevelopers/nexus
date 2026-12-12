@@ -891,14 +891,18 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
                     "place; give a directory no AI writes the parent of";
     }
     // A directory written is never another AI's writer, nor holds one: its writer could rename that one and put a link
-    // in its place. `ownWrites` (what the driver's own line gives it to write) are its own, as its directory is.
-    for (const std::string& entry : forWrite ? writers : std::vector<std::string>{}) {
-        const std::string w = normalWriter(entry);
+    // in its place. `ownWrites` (what the driver's own line gives it to write) it may be, as it writes them already,
+    // but never hold: the other AIs on its line open them by name (models/ConfiguredDirs.tla, LineRule "is").
+    for (std::size_t i = 0; forWrite && i < all.size(); ++i) {
+        const bool lineOwn = i >= writers.size();
+        const std::string w = normalWriter(all[i]);
         if (w.empty()) continue;
-        for (const std::string& form : {w, canonicalOrPlain(w)})
-            if (under(form, path) && !isOwn(form))
-                return (foldCase(form) == foldCase(path) ? "is " : "holds ") + form + ", a directory another AI "
-                    "writes, which this AI could then rename and put a link in its place";
+        for (const std::string& form : {w, canonicalOrPlain(w)}) {
+            const bool same = foldCase(form) == foldCase(path);
+            if (under(form, path) && !isOwn(form) && !(lineOwn && same))
+                return (same ? "is " : "holds ") + form + ", a directory another AI writes, which this AI could then "
+                    "rename and put a link in its place";
+        }
     }
     return {};
 #endif

@@ -148,10 +148,16 @@ void test('a directory inside the AI\'s own line\'s write directory is refused',
     const home = join(scratch, 'w5-home'), d = join(scratch, 'w5', 'line-d');
     mkdirSync(join(d, 'a'), { recursive: true });
     mkdirSync(home, { recursive: true });
-    const env = { NEXUS_AI_WRITERS: JSON.stringify([`${d}/`]), NEXUS_AI_OTHER_WRITERS: '[]' };
+    const q = join(scratch, 'w5', 'line-q');
+    mkdirSync(join(q, 'f'), { recursive: true });
+    const own = JSON.stringify([d, join(q, 'f')]);
+    const env = { NEXUS_AI_WRITERS: JSON.stringify([`${d}/`, join(q, 'f')]), NEXUS_AI_OTHER_WRITERS: own,
+        NEXUS_AI_OWN_WRITERS: own };
     for (const forWrite of [false, true]) {
         assert.match(configuredDirRefusal(join(d, 'a'), home, env, realpathSync.native, process.platform, forWrite) ?? '',
             /inside /, String(forWrite));
     }
     assert.equal(configuredDirRefusal(d, home, env, realpathSync.native, process.platform, true), undefined);
+    // A directory holding its own line's /Q/f is refused: the other AIs on the line open it by name.
+    assert.match(configuredDirRefusal(q, home, env, realpathSync.native, process.platform, true) ?? '', /^holds /);
 });

@@ -218,6 +218,14 @@ void configuredDirs() {
         check(refused.size() == 1 && refused[0].why.find("is " + d) != std::string::npos,
             "another line's write directory is another's", text(refused));
         refused.clear();
+        // Its own line's directory it may be, never hold: the other AIs on the line open it by name, and this AI,
+        // writing its parent, could swap it under them.
+        fs::create_directories(work + "/line-q/f");
+        limitedWithOwn(wall, {"driver", "--cwd", emma, "--write-dir", work + "/line-q"}, home, {emma, other},
+            {work + "/line-q/f"}, &refused);
+        check(refused.size() == 1 && refused[0].why.find("holds " + work + "/line-q/f") != std::string::npos,
+            "a directory written that holds the AI's own line's directory is refused", text(refused));
+        refused.clear();
         limitedWith(wall, {"driver", "--cwd", emma, "--read-dir", d + "/a"}, home, {d + "/", d + "/./"}, &refused);
         check(refused.size() == 1, "a writer named with a trailing slash is the same writer", text(refused));
     }

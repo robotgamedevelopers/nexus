@@ -1561,6 +1561,11 @@ tlc_test(tlc_configured_dirs_witness_real_only MCConfiguredDirs witnesses/WConfi
 tlc_test(tlc_configured_dirs_witness_two_lists MCConfiguredDirs witnesses/WConfiguredDirsTwoLists.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_server_only MCConfiguredDirs witnesses/WConfiguredDirsServerOnly.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_holds MCConfiguredDirs witnesses/WConfiguredDirsHolds.cfg invariant PROPERTY GrantedIsItsName)
+# The drivers file's lines: the own line's directories dropped from the writers (7af8746c6), its exemption matched by
+# value across lines, or extended to "holds" (e35845520): each lets a swapped directory be granted.
+tlc_test(tlc_configured_dirs_witness_own_line_dropped MCConfiguredDirs witnesses/WConfiguredDirsOwnLineDropped.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_own_line_by_value MCConfiguredDirs witnesses/WConfiguredDirsOwnLineByValue.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_own_line_holds MCConfiguredDirs witnesses/WConfiguredDirsOwnLineHolds.cfg invariant PROPERTY GrantedIsItsName)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)

@@ -203,6 +203,8 @@ class Writers(set):
     `others`: the part that is not the AI's own (another AI's home, writable_dirs or directory, the temporary
     directories but its own), which a directory it writes must not be or hold."""
     others = frozenset()
+    # What its own drivers-file line gives it to write: among the others, which a directory it writes may be, never hold.
+    own_line = frozenset()
     # False when the server named no list (a launcher run by hand): then no configured directory is granted.
     complete = True
 
@@ -215,7 +217,9 @@ def write_grants(config, environ=None, name=None, cwd=None):
     by hand), `complete` is False and no configured directory is granted: nothing stands in for the server's part.
     Each as given and as it resolves. `others` leaves out what is the AI `name`'s own: its registry row's home and
     writable_dirs, its directory `cwd`, its temporary directory (TMPDIR) and what its own drivers-file line gives it
-    to write (OWN_WRITERS_VARIABLE, from the server), which a directory it writes may be or hold. Every writer,
+    to write (OWN_WRITERS_VARIABLE, from the server): those stay among the others, and a directory it writes may be
+    one (`own_line`: it writes them already) but never hold one, since the other AIs on its line open them by name
+    (models/ConfiguredDirs.tla, LineRule "is"). Every writer,
     its own included, still counts for "strictly inside": another AI on its line, or on its registry row's
     directories, could rename the directory inside it."""
     environ = os.environ if environ is None else environ
@@ -225,8 +229,9 @@ def write_grants(config, environ=None, name=None, cwd=None):
             return {os.path.normpath(path), os.path.realpath(path), real_path(path)}
         return set()
     mine = forms(cwd) | forms(environ.get("TMPDIR"))
+    own_line = set()
     for p in _json_paths(environ.get(OWN_WRITERS_VARIABLE)) or ():
-        mine |= forms(p)
+        own_line |= forms(p)
     for item in registry_items(config, "list"):
         fields = item.get("fields") if isinstance(item, dict) else None
         startup = fields.get("startup") if isinstance(fields, dict) else None
@@ -247,6 +252,7 @@ def write_grants(config, environ=None, name=None, cwd=None):
         others.update(f - mine)
     out.discard("/")
     out.others = frozenset(others - {"/"})
+    out.own_line = frozenset(own_line)
     out.complete = server is not None
     return out
 
@@ -306,8 +312,9 @@ def directory_refusal(path, grants, home=None, for_write=False):
                     "give a directory no AI writes the parent of")
     # A directory written is never another AI's writer, nor holds one: this AI could rename that one and put a link in
     # its place (the work root holding another AI's directory, a volume holding its registry home).
+    own_line = {_fold(o) for o in getattr(grants, "own_line", ())}
     for g in sorted(getattr(grants, "others", grants)) if for_write else ():
-        if _under(g, real):
+        if _under(g, real) and not (_fold(g) == _fold(real) and _fold(g) in own_line):
             return (f"{'is' if _fold(g) == _fold(real) else 'holds'} {g}, a directory another AI writes, which this AI "
                     "could then rename and put a link in its place")
     return ""

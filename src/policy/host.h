@@ -175,8 +175,8 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 //
 // Each configured directory (`--write-dir`, `--read-dir`) is granted only when configuredDirRefusal finds nothing,
 // checked against `home` and `writers` (every AI's directory and the temporary directories, each a place an AI's tools
-// write; `ownWrites` those the driver's own line gives it, its own for the is-or-holds check); each refused one goes to
-// `refused` with why, and the server does not start a driver with one (Drivers).
+// write; `ownWrites` those the driver's own line gives it, which a directory it writes may be, never hold); each
+// refused one goes to `refused` with why, and the server does not start a driver with one (Drivers).
 // A configured directory the wall refused: its flag (--read-dir or --write-dir), the directory as argv names it, why.
 struct RefusedDir {
     std::string flag, dir, why;
@@ -200,7 +200,8 @@ std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv
 // A directory written (`forWrite`) is besides never one of `writers` nor holds one, but for the AI's own (`own`: its
 // directory and its temporary ones): its writer could rename that one and put a link in its place.
 // `ownWrites`: what the driver's own line gives it to write (and no other source names), which a directory it writes
-// may be or hold; a directory inside one is refused all the same, since every AI on that line writes it. Each writer
+// may be (it writes them already) but never hold, and a directory inside one is refused all the same: every other AI
+// on that line writes and opens them (models/ConfiguredDirs.tla, LineRule "is"). Each writer
 // is compared normalized (its trailing slashes and `.`, `..` parts gone).
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
     const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own = {},

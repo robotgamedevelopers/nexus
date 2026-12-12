@@ -123,10 +123,17 @@ class ConfiguredDirsAtTheDriver(unittest.TestCase):
         # the AI's own): /D/a, inside it, is refused; /D the AI may write.
         d = self.root / "work" / "line-d"
         (d / "a").mkdir(parents=True)
-        with mock.patch.dict(os.environ, {"NEXUS_AI_WRITERS": json.dumps([str(self.cwd), str(d) + "/"]),
-                                          "NEXUS_AI_OTHER_WRITERS": "[]"}):
+        q = self.root / "work" / "line-q"
+        (q / "f").mkdir(parents=True)
+        own = json.dumps([str(d), str(q / "f")])
+        with mock.patch.dict(os.environ, {"NEXUS_AI_WRITERS": json.dumps([str(self.cwd), str(d) + "/", str(q / "f")]),
+                                          "NEXUS_AI_OTHER_WRITERS": own, "NEXUS_AI_OWN_WRITERS": own}):
             self.both(d / "a", "inside " + str(d))
+            # Its own line's /D it may write; a directory holding its own line's /Q/f, never (the other AIs on the
+            # line open it by name).
             self.assertEqual(extra_dirs([str(d)], for_write=True), [d])
+            with self.assertRaisesRegex(ValueError, "holds " + str(q / "f")):
+                extra_dirs([str(q)], for_write=True)
 
     @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
     def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):

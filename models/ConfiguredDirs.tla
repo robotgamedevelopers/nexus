@@ -24,6 +24,17 @@
 \* server's own list, so a driver started without the launcher (a drivers line that does not run nexus_policy) is held
 \* only that far, and witnesses/WConfiguredDirsServerOnly.cfg shows the gap: a directory inside a writer only the
 \* registry knows passes there.
+\*
+\* The drivers file's lines give directories to write too (--write-dir on a harness's line): every AI on a line writes
+\* them, and each such AI opens them by name. The AI checked here runs on OwnLine. A directory inside any line's
+\* directory is refused, its own line's included, since another AI on that line could rename it. Its own line's
+\* directories are its own for "is" alone (a directory it writes may be one of them, which it writes already), and only
+\* where no other line or source names the same one; never for "holds", since the other AIs on its line open them by
+\* name, and this AI, writing a directory that holds one, could swap it under them. LineRule is "is" in the wall.
+\* Reversed witnesses: "drop" (7af8746c6: the own line's directories left out of the writers altogether,
+\* witnesses/WConfiguredDirsOwnLineDropped.cfg), "byvalue" (the exemption matched by value across every line,
+\* witnesses/WConfiguredDirsOwnLineByValue.cfg), "isholds" (e35845520: the exemption for "holds" as well,
+\* witnesses/WConfiguredDirsOwnLineHolds.cfg).
 EXTENDS FiniteSets
 
 CONSTANTS
@@ -37,9 +48,16 @@ CONSTANTS
     RegistryWriters,\* the same, as the registry knows them: each AI's home checkout and writable_dirs
     Floor,          \* policy/wall_floor.txt: ~/.ssh, ~/.nexus, ~/.aws, the other logins and credential stores
     Rule,           \* "full" (the wall), "real", "name" or "inside" (reversed witnesses)
-    CheckedBy       \* "both" (the wall), "registry" or "server" (reversed witnesses)
+    CheckedBy,      \* "both" (the wall), "registry" or "server" (reversed witnesses)
+    Lines,          \* the drivers file's lines
+    LineWrites,     \* each line's --write-dir directories: every AI on the line writes and opens them
+    OwnLine,        \* the line the AI checked here runs on
+    LineRule,       \* "is" (the wall), "drop", "byvalue" or "isholds" (reversed witnesses)
+    SwapTo          \* where a link put in a directory's place may point
 
-Named == Configured \cup Cwds
+AllLineWrites == UNION {LineWrites[l] : l \in Lines}
+
+Named == Configured \cup Cwds \cup AllLineWrites
 
 VARIABLES
     link,           \* link[n]: where the name n resolves now; n itself while no link stands in its place
@@ -56,7 +74,19 @@ Under(p, r) == r \in Up(p)
 InFloor(p) == \E f \in Floor : Under(p, f) \/ Under(f, p)
 
 \* Every directory an AI's tools write, whichever layer knows of it, and the directories written that the wall granted.
-Writers == ServerWriters \cup RegistryWriters \cup {g[2] : g \in {x \in granted : x[1] \in WriteDirs}}
+Writers == ServerWriters \cup RegistryWriters \cup AllLineWrites \cup {g[2] : g \in {x \in granted : x[1] \in WriteDirs}}
+
+\* The lines' directories as the check knows them: 7af8746c6 dropped every value its own line names.
+LineList == IF LineRule = "drop" THEN AllLineWrites \ LineWrites[OwnLine] ELSE AllLineWrites
+
+\* Its own line's directories that no other line or source names: its own.
+OwnExempt == LineWrites[OwnLine] \ (ServerWriters \cup RegistryWriters \cup UNION {LineWrites[l] : l \in Lines \ {OwnLine}})
+
+\* Whether, writing n, the writer w is exempt from the "is or holds" check.
+Exempt(w, n) == CASE LineRule = "is" -> w = n /\ w \in OwnExempt
+                  [] LineRule = "isholds" -> w \in OwnExempt
+                  [] LineRule = "byvalue" -> w \in LineWrites[OwnLine]
+                  [] LineRule = "drop" -> FALSE
 
 \* What the check that decides compares a configured directory with.
 Checked == CASE CheckedBy = "both" -> ServerWriters \cup RegistryWriters
@@ -68,13 +98,14 @@ Swappable(n) == \E w \in Writers : Under(Parent(n), w)
 
 \* The check a layer makes of a name before it opens it. An AI's own directory: its own real path.
 Passes(n) ==
-    IF n \in Cwds THEN link[n] = n
+    IF n \in (Cwds \cup AllLineWrites) \ Configured THEN link[n] = n
     ELSE CASE Rule = "name" -> \E r \in Roots : Under(n, r)
            [] Rule = "real" -> link[n] = n /\ ~InFloor(n) /\ \E r \in Roots : Under(n, r)
            [] Rule \in {"inside", "full"} ->
                   /\ link[n] = n /\ ~InFloor(n) /\ \E r \in Roots : Under(n, r)
-                  /\ ~\E w \in Checked : w # n /\ Under(n, w)
-                  /\ (Rule = "full" /\ n \in WriteDirs) => ~\E w \in Checked : Under(w, n)
+                  /\ ~\E w \in Checked \cup LineList : w # n /\ Under(n, w)
+                  /\ (Rule = "full" /\ n \in WriteDirs) =>
+                        ~\E w \in Checked \cup LineList : Under(w, n) /\ ~Exempt(w, n)
 
 Init ==
     /\ link = [n \in Named |-> n]
@@ -90,6 +121,7 @@ Swap(n, p) ==
 \* A layer checks the name (the driver's start, a nexus_sandbox call)...
 Check(n) ==
     /\ n \notin checked
+    /\ ~\E g \in granted : g[1] = n   \* each name checked and opened once: the behaviours that matter, fewer states
     /\ Passes(n)
     /\ checked' = checked \cup {n}
     /\ UNCHANGED <<link, granted>>
@@ -102,14 +134,14 @@ Open(n) ==
     /\ UNCHANGED link
 
 Next ==
-    \/ \E n \in Named, p \in Paths : Swap(n, p)
+    \/ \E n \in Named, p \in SwapTo : Swap(n, p)
     \/ \E n \in Named : Check(n) \/ Open(n)
     \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-    /\ link \in [Named -> Paths]
+    /\ link \in [Named -> Paths \cup SwapTo]
     /\ checked \subseteq Named
     /\ granted \subseteq (Named \X Paths)
 
