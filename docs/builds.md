@@ -608,6 +608,11 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   point waits for it whole, and the last look before the exec compares each entry's kind, size and mode with the
   manifest without reading bytes. `ControlAnswered` (witness `WSwapPointInline`) and `ExecOnlyWhole` (witness
   `WSwapPointUnchecked`) in `models/SwapPoint.tla`; `swap_point_walk --faulty-inline` is rejected.
+  Each server reads one build at a time. When another request arrives during a read, only the newest request waits.
+  The loop discards the previous result before starting the replacement, even if both requests name the same build.
+  Clearing a swap drops the waiting request. Shutdown never waits for the reader, which owns its inputs and can
+  finish independently. `models/SwapRead.tla` checks the bound and shutdown with `swap_read_walk` and two reversed
+  witnesses. `swap_unit_check` also holds the real worker until the owner has been destroyed.
 - **A crash once exec'd.** A target that crashes after the exec ends the process as any crash does: the drivers' pipes
   close, they end, and their open turns are cut and shown as cut (sequence rule 9 of `docs/driver-protocol.md`). The
   handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is
