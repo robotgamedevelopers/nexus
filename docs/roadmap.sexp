@@ -1374,7 +1374,8 @@
   (:id "ios-ssh-edges" :type :work-set :children ("t-edge-1" "t-edge-3" "t-edge-4" "t-edge-18"))
   (:id "t-edge-1" :type :task :title "EDGE-1: the in-app ssh accepts a host key of a type it has not pinned yet for a host it already knows; pin per host, not per key type" :state :todo)
   (:id "t-edge-3" :type :task :title "EDGE-3: nexus-ios-gate admits any argument and any NEXUS_ variable; admit only the exact command shapes and the variables the link sends" :state :done
-   :note "tools/nexus-ios-gate checks the ordered bootstrap fields, client sequence and history tuple. tests/ios/gate_test.sh uses an echo-only shell to verify accepted and refused forms.")
+   :evidence ("tests/ios/gate_test.sh: ios_ssh_gate checks accepted and refused forms with an echo-only shell")
+   :note "tools/nexus-ios-gate checks the ordered bootstrap fields, client sequence and history tuple.")
   (:id "t-edge-4" :type :task :title "EDGE-4: the device's ssh key is a plain file that goes into backups; keep it in the Keychain, this device only" :state :todo)
   (:id "t-edge-18" :type :task :title "EDGE-18: the device's key file is written without O_NOFOLLOW, fchmod, a full-write loop or fsync; write it the way the journal writes" :state :todo)
   (:id "t-windows-per-pr" :type :task :title "windows.yml per pull request inside 2 minutes" :state :todo
