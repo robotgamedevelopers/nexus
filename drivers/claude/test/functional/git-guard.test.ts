@@ -245,3 +245,30 @@ void test('the guard runs git with a PATH of what the AI cannot write: no plante
     chmodSync(join(dir, 'git-st'), 0o755);
     assert.deepEqual(tryBoth(guard, guardedGitEnv(plain, realGit, `:.:ai-bin:${kGitGuardDir}:/usr/bin:/bin`)), []);
 });
+
+// A PATH folder the wall denies, inside a folder the AI writes (a virtualenv's bin in its checkout): the AI renames the
+// parent and puts a new folder at the same path, with a planted git-st in it. The PATH the driver computes for git
+// leaves such a folder out, so git never looks there; one denied from the writable folder's own child down stays.
+void test('a denied PATH folder whose parent the AI can rename is not on git\'s PATH: no git-st planted through it', { skip: kNoGit }, () => {
+    const dir = join(root, 'renamed-parent');
+    const venvBin = join(dir, 'proj/.venv/bin');
+    const kept = join(dir, 'held/bin');
+    mkdirSync(venvBin, { recursive: true });
+    mkdirSync(kept, { recursive: true });
+    const marker = join(dir, 'RAN-git-st');
+    const callerPath = `/usr/bin:/bin:${venvBin}:${kept}`;
+    // At the driver's start: the AI writes `dir`; the wall denies the virtualenv's bin and the whole of `held`.
+    const gitPath = gitGuardPath(callerPath, [dir], [venvBin, join(dir, 'held')]);
+    assert.equal(gitPath, `${kGitGuardDir}:/usr/bin:/bin:${kept}`);
+    // The AI, later: the parent renamed aside, a new .venv/bin at the old path, with git-st in it.
+    renameSync(join(dir, 'proj/.venv'), join(dir, 'proj/.venv-aside'));
+    mkdirSync(venvBin, { recursive: true });
+    writeFileSync(join(venvBin, 'git-st'), `#!/bin/sh\ntouch '${marker}'\n`);
+    chmodSync(join(venvBin, 'git-st'), 0o755);
+    const plain = { ...baseEnv, PATH: callerPath };
+    spawnSync(realGit ?? 'git', ['st'], { cwd: dir, env: plain });
+    assert.ok(existsSync(marker), 'plain git runs the git-st planted through the renamed parent (red)');
+    rmSync(marker, { force: true });
+    spawnSync(guard, ['st'], { cwd: dir, env: guardedGitEnv(plain, realGit, gitPath) });
+    assert.ok(!existsSync(marker), 'the guard ran the git-st planted through the renamed parent');
+});
