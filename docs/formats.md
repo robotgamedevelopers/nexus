@@ -321,12 +321,17 @@ server's state is.
   (`u32`), its sequence (`u64`), and CRC-32C of the preceding 16 trailer bytes (`u32`), all little-endian.
   The ordinary length and checksum cover the extension. It takes no record number. The reader floor stays
   at 3 (SWAP-11): a prior format-3 reader skips the trailing field and reaches the next record normally,
-  including after a swap back. A newer reader still accepts records with no trailer.
-- On a failed record, a valid trailer pointing back to the cut, or a matching header and trailer with only
-  one trailer byte changed, identifies damage even when no whole record follows. Open preserves the cut
+  including after a swap back. It reports unknown fields skipped on each open until compaction retires
+  those records. After reading the client counter, remove a valid footer for this sequence and payload
+  length from the end of the remaining bytes before parsing future record extensions. A newer reader
+  still accepts records with no trailer.
+- On a failed record, a valid trailer pointing back to the cut with the next sequence number, or a header
+  with that number and a matching trailer with only one byte changed, identifies damage even when no
+  whole record follows. Open preserves the cut
   bytes before truncation and reports the damage. No trailer ever authorizes replay. A short write can
   leave no trailer, as can damage to both copies of the length and sequence. Without surviving evidence
-  these remain indistinguishable. A complete batch end does not prove the writer finished its flush.
+  these remain indistinguishable. A legacy batch carries no end marker. Damage to its last record
+  can look like an ordinary short write. A complete batch end does not prove the writer finished its flush.
 - The store's directory may hold side files named `log.cut.<n>` (then `log.cut.<n>.1`, `.2`, ...). An open that finds
   whole records past the point where it must cut the log (damage inside it, not only a torn tail) first writes the cut
   bytes there as they were, in the log's record layout, synced and durably named, and says so; `<n>` is the last

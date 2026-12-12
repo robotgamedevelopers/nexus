@@ -30,14 +30,14 @@ Trailer trailer(std::uint32_t n, std::uint64_t seq) {
 // Does the first damaged record end a batch? A later short append may follow it. Its independent
 // trailer survives a damaged length or sequence. If the header agrees, tolerate one damaged byte
 // in the trailer itself too. Only use this evidence to keep bytes aside, never to replay them.
-bool damaged_end(std::span<const std::uint8_t> tail) {
+bool damaged_end(std::span<const std::uint8_t> tail, std::uint64_t next) {
     if (tail.size() <= Journal::kRecordHeader + Journal::kTrailer)
         return false;
     const auto payload = tail.subspan(Journal::kRecordHeader);
     const auto n = get_u32(tail.data());
-    if (n > Journal::kTrailer && n <= payload.size()) {
+    if (n > Journal::kTrailer && n <= payload.size() && get_u64(tail.data() + 8) == next) {
         const auto suffix = payload.first(n).last(Journal::kTrailer);
-        const Trailer expected = trailer(n, get_u64(tail.data() + 8));
+        const Trailer expected = trailer(n, next);
         unsigned different = 0;
         for (std::size_t i = 0; i < expected.size(); ++i)
             different += expected[i] != suffix[i];
@@ -49,7 +49,7 @@ bool damaged_end(std::span<const std::uint8_t> tail) {
     for (std::size_t end = Journal::kTrailer + 1; end <= limit; ++end) {
         const auto* candidate = payload.data() + end - Journal::kTrailer;
         if (get_u32(candidate) == kBatchEnd && get_u32(candidate + 4) == end &&
-            Journal::has_trailer(payload.first(end), get_u64(candidate + 8)))
+            Journal::has_trailer(payload.first(end), next))
             return true;
     }
     return false;
@@ -309,7 +309,8 @@ Status Journal::open(Recovery& out) {
             whole = covered_whole;
             upto = snap_seq;
         }
-        out.damaged_end = whole == 0 && damaged_end(std::span(log).subspan(cut));
+        out.damaged_end = whole == 0 && fault_ != Fault::IgnoreBatchEnd &&
+                          damaged_end(std::span(log).subspan(cut), last + 1);
         if (out.damaged_end || (whole > 0 && fault_ != Fault::NoKeepAside) || covered) {
             const std::string name = aside_name(names, last);
             const std::string at = dir_ + "/" + name;

@@ -34,6 +34,10 @@ ReaderFloor == /\ r.prior = Header + 3
                /\ r.size = Physical
                /\ Declared = Physical
 DamageKept == r.framed /\ r.kept = Physical /\ r.bad # 0 => Saved = Physical
+\* A complete but damaged legacy record has exactly the same recovery
+\* decision as a strict prefix. The reversed claim that all such damage
+\* leaves evidence must fail on the first damaged legacy write.
+LegacyDistinguishable == ~r.framed /\ r.bad # 0 => r.damaged \/ r.saved # 0
 TraceMatches == /\ r.replay = (IF Whole THEN 2 ELSE 1)
                 /\ r.cut = (IF Whole THEN 0 ELSE r.kept)
                 /\ r.damaged = Evidence

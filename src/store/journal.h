@@ -84,8 +84,10 @@ public:
     //   NoKeepAside open cuts whole records past a damaged one without keeping them aside (as it did before)
     //   RefuseCovered open refuses a log damaged inside records its snapshot holds, as one that ends before the
     //               snapshot (as it did before), though nothing is lost
+    //   IgnoreBatchEnd open cuts a damaged end as an ordinary torn tail, like a reader before trailers
     enum class Fault {
-        None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside, RefuseCovered
+        None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside, RefuseCovered,
+        IgnoreBatchEnd
     };
 
     // Told what open() found, before it truncates: the last record number (k), the snapshot's (s) and the bytes of

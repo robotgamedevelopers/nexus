@@ -53,7 +53,7 @@ ASSUME CutFails \in BOOLEAN
 
 Bugs == {"none", "accepttorn", "cuttoofar", "notruncate", "ackbeforesync", "renamebeforesync", "nodirsync",
          "compactnosync", "noskip", "truncoffbyone", "nosizecheck", "noopensync", "nofailcut",
-         "noaside", "refusecovered"}
+         "noaside", "refusecovered", "nobatchend"}
 ASSUME Bug \in Bugs
 
 Names == {"log", "snapshot", "snapshot.tmp", "log.new"}
@@ -180,6 +180,26 @@ SnapWhole(f) ==
 \* The offsets past the cut where a whole record numbered past k starts (the code's whole_after, which tries every
 \* offset: the damage may have hit a header). Any at all, and the cut is not only a torn tail.
 WholePast(f, cut, k) == {o \in (cut + 1)..Len(f) : Whole(f, o) /\ f[o][2] > k}
+
+\* The walk's 1..8 byte payloads make record lengths disjoint: 17..24 for ordinary
+\* records, 37..44 with a 20-byte batch end. At capacity 3 and 4 we scale the
+\* header to one unit, the payload to one and the two redundant footer units to two.
+\* Existing two-unit-header instances (length 3 or 4) have no trailer.
+Footer == IF Hdr = 16 THEN 20 ELSE 2
+BatchLens == {n \in RecLens : n > Hdr + Footer}
+Fields == IF Hdr = 16 THEN (1..4) \cup (9..16) ELSE 1..Hdr
+
+\* A complete independent footer for the next sequence k+1 survives header
+\* damage. With that sequence and length in the header too, the code also
+\* accepts one changed footer byte. Neither path authorizes replay.
+BatchWrites(f, cut, k) ==
+    UNION {LET suffix == (n - Footer + 1)..n
+               w == IF f[cut+n] = NoUnit THEN f[cut+n-1][5] ELSE f[cut+n][5]
+               matches(i) == f[cut+i] = <<1, k+1, i, n, w>>
+               bad == {i \in suffix : ~matches(i)}
+           IN IF w # 0 /\ (bad = {} \/ (Cardinality(bad) = 1 /\ \A i \in Fields : matches(i)))
+              THEN {w} ELSE {}
+           : n \in {m \in BatchLens : m + cut <= Len(f)}}
 
 \* The log a compaction was replacing when it stopped (its snapshot named, log.new not yet renamed over it), damaged
 \* inside records the snapshot holds: the run of records ends before the snapshot's number S, and past the cut every
@@ -355,6 +375,7 @@ SyncDir ==
     \* after KeepAside: the side file is durably named, and the whole records past the cut are kept
     /\ aside' = IF pc = "asidesync"
                 THEN aside \cup {data[LogI][o][5] : o \in WholePast(data[LogI], found.cut, found.k)}
+                           \cup BatchWrites(data[LogI], found.cut, found.k)
                 ELSE aside
     /\ UNCHANGED <<dnow, seq, dseq, ghosts, lost, rots, destroyed>>
 
@@ -460,12 +481,14 @@ Recover ==
                \* synced, cut or not (BROKEN noopensync: only when cut; BROKEN notruncate: the torn tail stays and
                \* the next record goes after it)
                /\ pc' = IF cut < Len(lf) /\ Bug # "notruncate"
-                        THEN IF (WholePast(lf, cut, k) # {} /\ Bug # "noaside") \/ cov THEN "aside" ELSE "trunc"
+                        THEN IF cov \/ (WholePast(lf, cut, k) # {} /\ Bug # "noaside")
+                                \/ (Bug # "nobatchend" /\ BatchWrites(lf, cut, k) # {})
+                             THEN "aside" ELSE "trunc"
                         ELSE IF Bug = "noopensync" THEN "up" ELSE "truncsync"
                /\ UNCHANGED broken
     /\ UNCHANGED <<data, dur, dnow, ddur, dpend, whist, acked, writes, crashes, compacts, lost, damage>>
 
-\* Open, before the cut, when whole records lie past it: the cut bytes written to a side file and synced (Fs::write_new:
+\* Open, before the cut, when whole records or a batch end survive: the cut bytes written to a side file and synced (Fs::write_new:
 \* create, write, sync), under a name outside the journal's own; then the directory synced (SyncDir in "asidesync"),
 \* which names it durably. A crash before that leaves the log uncut, and the next open does it again.
 KeepAside ==
@@ -537,6 +560,10 @@ CutExact == pc = "truncsync" => Len(data[LogI]) = found.cut
 \* No whole record is ever cut away unkept: every whole record past a cut is in a side file first. (Damage to durable
 \* records still loses them from the store, NoAckedLost; this is what keeps them on the disk.)
 NoWholeRecordDestroyed == ~destroyed
+
+\* The side file must have reached SyncDir before the cut, even when a damaged
+\* final record is all that would be discarded.
+BatchEndSaved == pc = "trunc" => BatchWrites(data[LogI], found.cut, found.k) \subseteq aside
 
 \* The code refuses to open only a disk where something would be lost: never one whose log is damaged only inside
 \* records its whole snapshot holds.

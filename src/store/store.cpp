@@ -993,8 +993,14 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
     if (!r.ok() || (!framed && !r.done())) {
         return unreadable(dir_, what);
     }
-    if (framed && !r.done() && !(r.remaining() == Journal::kTrailer && Journal::has_trailer(rec, seq))) {
-        ++skipped_;
+    if (framed && !r.done()) {
+        // Only bytes *after* the counter can be a trailer. Remove it before parsing any future
+        // record extensions, even if they occur between the counter and the batch end.
+        auto extensions = rec.last(r.remaining());
+        if (extensions.size() >= Journal::kTrailer && Journal::has_trailer(rec, seq))
+            extensions = extensions.first(extensions.size() - Journal::kTrailer);
+        if (!extensions.empty())
+            ++skipped_;
     }
     if (format == 1) {
         // An AI tab's record: its tab is a session, made (as the next) if no snapshot or record named it before.

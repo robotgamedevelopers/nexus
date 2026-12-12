@@ -1465,6 +1465,26 @@ void test_formats() {
         CHECK(!Journal::has_trailer(std::span(log).subspan(Journal::kRecordHeader,
               begin - Journal::kRecordHeader), 1));
         CHECK(Journal::has_trailer(std::span(log).subspan(begin + Journal::kRecordHeader), 2));
+        // A later batch end with a matching length is not evidence about the record at the cut.
+        // Give it a valid independent CRC but the wrong sequence in both copies. Also exercise the
+        // header-only fallback by damaging one trailer byte and the scan by damaging the length.
+        for (const std::size_t fault : {std::size_t(0), std::size_t(4), std::size_t(8)}) {
+            MemFs other = base;
+            Bytes wrong = log;
+            auto* end = wrong.data() + wrong.size() - Journal::kTrailer;
+            put_u64(wrong.data() + begin + 8, 9);
+            put_u64(end + 8, 9);
+            put_u32(end + 16, crc32c(std::span(end, 16)));
+            if (fault == 8)
+                end[0] ^= 1;
+            else
+                wrong[begin + fault] ^= 1;
+            CHECK_OK(other.truncate("store/log", 0));
+            CHECK_OK(other.append("store/log", wrong));
+            Opened o = open_store(other);
+            CHECK_OK(o.st);
+            CHECK(o.report.records == 1 && !o.report.damaged_end && o.report.aside.empty());
+        }
         StoreReaders readers;
         CHECK_OK(Store::inspect_readers(base, "store", readers));
         CHECK(readers.record_reader == 3 && readers.record_seq == 1);

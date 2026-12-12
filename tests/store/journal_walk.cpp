@@ -362,7 +362,7 @@ std::string fmt_step(const Step& st) {
 // The layout refinement of Journal's AppendRec and Recover. One write contains two records,
 // only the second sealed. Replay each possible prefix of that record, then each one-byte fault.
 // Also exercise the old opaque layout so a new reader cannot require the trailer.
-int layout_walk(const char* path) {
+int layout_walk(const char* path, Journal::Fault fault) {
     std::ofstream out(path);
     out << "---- MODULE JournalTraceData ----\nTrace == <<\n";
     bool first = true;
@@ -386,7 +386,7 @@ int layout_walk(const char* path) {
                 return 1;
             if (bad)
                 copy.corrupt("j/log", lens[0] + bad - 1);
-            Journal opened(copy, kDir);
+            Journal opened(copy, kDir, fault);
             if (!opened.open(r).is_ok())
                 return 1;
             if (!first) out << ",\n";
@@ -407,8 +407,11 @@ int layout_walk(const char* path) {
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--layout") == 0)
-        return layout_walk(argv[2]);
-    const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--cut-fails] [--fault accept-torn|cut-too-far|no-truncate|"
+        return layout_walk(argv[2], Journal::Fault::None);
+    if (argc == 5 && std::strcmp(argv[1], "--layout") == 0 && std::strcmp(argv[2], "--fault") == 0 &&
+        std::strcmp(argv[3], "ignore-batch-end") == 0)
+        return layout_walk(argv[4], Journal::Fault::IgnoreBatchEnd);
+    const char* usage = "usage: journal_walk <seed> <steps> [--framed] [--rot] [--cut-fails] [--fault accept-torn|cut-too-far|no-truncate|"
                         "no-sync|no-open-sync|no-fail-cut|no-keep-aside|refuse-covered] <out.tla>\n";
     if (argc < 4) {
         std::fprintf(stderr, "%s", usage);
@@ -418,7 +421,12 @@ int main(int argc, char** argv) {
     std::uint64_t count = std::strtoull(argv[2], nullptr, 10);
     Journal::Fault fault = Journal::Fault::None;
     bool rot = false, cut_fails = false;
+    Journal::Payload mode = Journal::Payload::Opaque;
     for (int a = 3; a < argc - 1; ++a) {
+        if (std::strcmp(argv[a], "--framed") == 0) {
+            mode = Journal::Payload::Framed;
+            continue;
+        }
         if (std::strcmp(argv[a], "--rot") == 0) {
             rot = true;
             continue;
@@ -514,7 +522,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (r < 50) {
-            j.append(payload(rng, 1, 8));
+            j.append(payload(rng, 1, 8), mode);
             if (armed && j.sync().is_ok())
                 ack(w, j);
         } else if (r < 70) {

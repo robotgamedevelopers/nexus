@@ -194,3 +194,17 @@ cut, the damage report and the durable side-file length. The ordinary journal wa
 exercise opaque payloads. `JNoTrailer` loses a damaged complete record (`DamageKept`).
 `JOutsideTrailer` puts the extension beyond the declared record, stranding the next append for an
 older reader (`ReaderFloor`).
+
+The separate `--layout --fault ignore-batch-end` run makes the C++ reader cut a complete
+damaged end without its side file. The unchanged layout model rejects that trace at
+`TraceMatches`. The legacy rows have no such evidence. `JLegacyAmbiguous` asks whether an
+old record with a bad checksum is always distinguishable from a torn write and fails at
+`LegacyDistinguishable`.
+
+The random walk also runs with `--framed`, with and without disk damage. In the byte-level
+binding, ordinary record lengths are 17–24 and a sealed last record is 37–44. The capacity
+3 and 4 configurations in `JournalBatch3.cfg` and `JournalBatch4.cfg` scale these to 2 and
+4 units. `Journal.tla` checks both ways of recognizing a batch end for sequence k+1. A
+surviving footer can identify it independently of the header. With a matching header, one
+footer unit may be damaged. `BatchEndSaved` requires the side file to have reached directory
+sync before truncation. `JLostBatchEnd` omits that decision and violates the invariant.
