@@ -106,10 +106,14 @@ until its own file is removed.
 - **The window takes it as it takes a local apply.** The bundle is checked by the window's own validator before
   anything is written (a client host compiles it with the person's layer beside it, then the window reads its answers
   for an AI's tab, a dashboard and a terminal), written whole as `policy.bundle.json` by a rename, and adopted live by
-  the policy reader at the next frame boundary, which writes the verdict. No restart. The client log says
+  the policy reader at the next frame or desktop policy tick, which writes the verdict. No restart. The client log says
   `took the server's UI bundle <stamp>`. The check and the write run on the link's own thread and the window's taker,
   never from a frame, so a window not yet shown since its launch (an overlay draws no frames while hidden) takes the
-  bundle too (`window_functional_client_bundle_hidden`). Its verdict is written at its next frame, when it shows.
+  bundle too (`window_functional_client_bundle_hidden`). A frame or the desktop policy timer checks the loaded
+  program, including a local edit, in the three standard `app.window` cases and the current window context. Even
+  before the first reveal it records one verdict for that generation and restores the previous program on refusal
+  (`live_policy_unit`, `models/UiBundleLive.tla`). This verdict covers those window answers. The hotkey and other
+  events have their own checks when read.
 - **A refused bundle changes nothing.** A bundle the window refuses (a newer server's setting an older window cannot
   take, one that does not compile) is never written: the window's file and its rules stay as they were, the verdict
   beside them names the refused stamp and why, and the client log says why. Nothing is drawn in the window. The same

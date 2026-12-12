@@ -19,7 +19,7 @@ public:
     Host(const Host&) = delete;
     Host& operator=(const Host&) = delete;
 
-    // The window starts its bundle reader before opening and adopts a ready program at frame boundaries.
+    // The window starts its bundle reader before opening and adopts a ready program at a frame or desktop policy tick.
     void watch(const std::string& path);
     uint64_t refresh();
     // Adopt the bundle at path now, with the person's customization layer beside it (ui-layer.json), as the watcher

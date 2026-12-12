@@ -1562,9 +1562,38 @@ policy::Host* stockClient() {
     return stock.host.get();
 }
 
+uint64_t WindowApplication::refreshPolicy(policy::Host& host, const std::function<void(uint64_t)>& describe) {
+    const auto generation = host.refresh();
+    // No frame is needed. Read exactly this program in the current tab's full context, just as a frame would.
+    // Passing the generation through avoids a second refresh that could replace the program before its verdict.
+    if (generation != checkedGeneration_) describe(generation);
+    return generation;
+}
+
+void WindowApplication::acceptPolicy(policy::Host& host) {
+    refused.clear();
+    if (const auto failed = host.verdict(true, {}); !failed.empty())
+        std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+}
+
+bool WindowApplication::refusePolicy(policy::Host& host, uint64_t generation, const std::string& why) {
+    if (const auto failed = host.verdict(false, why); !failed.empty())
+        std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+    lastContext_.clear();
+    if (!host.reject()) return false;
+    refusedWhy = why;
+    ++refusals;
+    refused = "The client policy edit was refused: " + why +
+        ". The last good settings stay; fix client/window.star or config.json and apply again.";
+    std::fprintf(stderr, "nexus: %s\n", refused.c_str());
+    // reject restores the program and its stamp but keeps the generation. Do not overwrite the refusal on reveal.
+    appliedGeneration_ = generation;
+    return true;
+}
+
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
     bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui,
-    const char* platform, const std::string* draft) {
+    const char* platform, const std::string* draft, std::optional<uint64_t> ready) {
     std::string escapedGroup;
     for (const char c : group) {
         if (c == '\\' || c == '"') escapedGroup += '\\';
@@ -1589,7 +1618,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     auto key = keyFor(draftCommandsOnly_);
     prepareStockClient();   // the fallback below, made off the frame from the first update on
     const bool sameContext = key == lastContext_ && account == signInAccount && offer == limitOffer;
-    const auto generation = host.refresh();
+    const auto generation = ready ? *ready : host.refresh();
     if (sameContext && generation == generation_) return;
     // The key the next update compares against, once the answer asked for here says whether it reads the draft.
     const auto keyFrom = [&](bool commandsOnly) {
@@ -1655,35 +1684,20 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         return why.empty() && readWindow(answer, tab, promptOpen, card, transcript, keys, parts, registrations, layout,
             mayClose, caption, autoLabel, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
     };
-    bool good = read();
-    if (good && generation != appliedGeneration_) {
-        refused.clear();
-        // Taken: said beside the bundle, for whoever applied it (Host::verdict).
-        if (const auto failed = host.verdict(true, {}); !failed.empty())
-            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
-    }
-    // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, what
-    // shows stays as it was, one line in the client log says why (which setting, and why), nothing is drawn in the
-    // person's window (Glenn, 2026-12-05: "please don't show me stuff like this"; "this goes to the AI who did the
-    // request only."), and the same reason goes back to whoever applied it: the AI whose nexus_ui call made the change,
-    // as that call's answer (ui_layer.cpp check, the same validator before anything is written), or whoever ran
-    // `nexus-policy apply client` (Host::verdict), to fix and apply again (the owner, 2026-12-04: "yes. if you can't
-    // update it, you fall back and try again."; docs/ui-configuration.md, "Changing the UI live"). An edit no one
-    // applied (a bundle a deploy left for an older window) is the log's alone.
-    if (!good && appliedGeneration_ && generation != *appliedGeneration_) {
-        if (const auto failed = host.verdict(false, why); !failed.empty())
-            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
-    }
-    if (!good && appliedGeneration_ && generation != *appliedGeneration_ && host.reject()) {
-        refusedWhy = why;
-        ++refusals;
-        refused = "The client policy edit was refused: " + why +
-            ". The last good settings stay; fix client/window.star or config.json and apply again.";
-        std::fprintf(stderr, "nexus: %s\n", refused.c_str());
-        generation_ = generation;
-        appliedGeneration_ = generation;
-        why.clear();
-        good = read();
+    // A new program gets one app.window verdict, whether the timer or a frame found it. Check the standard cases
+    // and this window's actual context before accepting it. A different context later can require the fallback,
+    // but cannot change that verdict. A refusal is recorded for the candidate's stamp before restoring its predecessor.
+    const bool check = generation != checkedGeneration_;
+    if (check) why = windowPolicyProblem(host);
+    bool good = why.empty() && read();
+    if (check) {
+        checkedGeneration_ = generation;
+        if (good) {
+            acceptPolicy(host);
+        } else if (refusePolicy(host, generation, why)) {
+            why.clear();
+            good = read();
+        }
     }
     if (good) {
         if (generation != appliedGeneration_ || groups != layout || types != registrations)
@@ -1707,7 +1721,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         keyFrom(surface.draftCommandsOnly);
     } else {
         std::fprintf(stderr, "nexus: window application: %s. Check client/window.star and apply again.\n", why.c_str());
-        if (sameContext)
+        if (sameContext && !check)
             return;
         keys.clear();
         parts.clear();
