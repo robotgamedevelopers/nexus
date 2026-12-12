@@ -304,12 +304,12 @@ def parse_admin_runners(text):
     return out, ""
 
 def _check_machine(row, all_machines, op):
-    if row["address"] and (not _is_host_addr(row["address"]) or _has_template_or_ctrl(row["address"])):
+    if type(row["address"]) != "string" or (row["address"] and (not _is_host_addr(row["address"]) or _has_template_or_ctrl(row["address"]))):
         return err("bad_machine", "machine " + row["name"] + ": invalid address '" + str(row["address"]) + "'", "provide plain host or IP")
     if not _is_user(row["user"]) or _has_template_or_ctrl(row["user"]):
         return err("bad_machine", "machine " + row["name"] + ": invalid user '" + str(row["user"]) + "'", "provide plain login name")
     for w in ["os", "arch"]:
-        if row[w] and not _is_plain_word(row[w]):
+        if type(row[w]) != "string" or (row[w] and not _is_plain_word(row[w])):
             return err("bad_machine", "machine " + row["name"] + ": " + w + " must be one plain word", "set --" + w)
     if row["cores"] != None and (type(row["cores"]) != "int" or row["cores"] < 1):
         return err("bad_cores", "machine " + row["name"] + ": cores must be a positive integer", "set --cores >= 1")
@@ -349,7 +349,9 @@ def _check_service(row, machines_by_name):
     if type(row["every"]) != "int" or row["every"] < 0:
         return err("bad_schedule", "service " + row["name"] + ": every must be a non-negative integer", "set --every >= 0")
     every = row["every"]
-    keepalive = bool(row["keepalive"])
+    if type(row["keepalive"]) != "bool":
+        return err("bad_schedule", "service " + row["name"] + ": keepalive must be a bool", "set --keepalive True or False")
+    keepalive = row["keepalive"]
     if every > 0 and keepalive:
         return err("bad_schedule", "service " + row["name"] + ": cannot set both --every and --keepalive", "pick one")
     if every == 0 and not keepalive:
@@ -368,15 +370,15 @@ def _check_service(row, machines_by_name):
 def _check_provider(row):
     if not _is_http_url(row["url"]):
         return err("bad_url", "provider " + row["name"] + ": url must be http/https", "set valid --url")
-    if row["models_url"] and not _is_http_url(row["models_url"]):
+    if type(row["models_url"]) != "string" or (row["models_url"] and not _is_http_url(row["models_url"])):
         return err("bad_url", "provider " + row["name"] + ": models_url must be http/https", "set valid --models_url")
-    if row["balance_url"] and not _is_http_url(row["balance_url"]):
+    if type(row["balance_url"]) != "string" or (row["balance_url"] and not _is_http_url(row["balance_url"])):
         return err("bad_url", "provider " + row["name"] + ": balance_url must be http/https", "set valid --balance_url")
     if type(row["api"]) != "string" or row["api"] not in APIS_VALID:
         return err("bad_api", "provider " + row["name"] + ": api must be openai or anthropic", "set --api")
     if type(row["concurrency"]) != "int" or row["concurrency"] < 0:
         return err("bad_concurrency", "provider " + row["name"] + ": concurrency must be >= 0", "set --concurrency >= 0")
-    if row["key"] and not _is_plain_word(row["key"], 128):
+    if type(row["key"]) != "string" or (row["key"] and not _is_plain_word(row["key"], 128)):
         return err("bad_secret_name", "provider " + row["name"] + ": key must be a secret name, never secret bytes", "pass vault secret name")
     return ok_res()
 
@@ -412,6 +414,9 @@ def _check_friend(row):
     return ok_res()
 
 def _check_rented(row, op, cur_row):
+    for sf in ["provider", "provider_id", "market", "spot_request", "purpose", "rented_by", "return_by", "price_from"]:
+        if type(row[sf]) != "string":
+            return err("bad_rented", "rented " + row["name"] + ": " + sf + " must be a string", "pass string for --" + sf)
     if row["provider"] not in RENTED_PROVIDERS:
         return err("bad_rented", "rented " + row["name"] + ": provider must be latitude or aws", "set --provider")
     if row["provider"] == "aws" and row["market"] not in RENTED_MARKETS:
@@ -454,8 +459,8 @@ def _build_after(kind, name, cur_row, given, op):
             base[k] = v
     base["name"] = name
     for k, v in given.items():
-        if k not in schema["defaults"] and k not in schema["extra"]:
-            return None, err("unknown_field", "unknown field '" + k + "' for kind " + kind, "check schema fields")
+        if type(k) != "string" or (k not in schema["defaults"] and k not in schema["extra"]):
+            return None, err("unknown_field", "unknown field '" + str(k) + "' for kind " + kind, "check schema fields")
         base[k] = v
     if op == "add":
         for req in schema["required"]:
@@ -464,21 +469,25 @@ def _build_after(kind, name, cur_row, given, op):
     return base, ok_res()
 
 def api_list(kind):
-    if kind not in SCHEMAS:
-        return err("unknown_kind", "unknown record kind '" + kind + "'", "use one of " + ",".join(KIND_ORDER))
+    if type(kind) != "string" or kind not in SCHEMAS:
+        return err("unknown_kind", "unknown record kind '" + str(kind) + "'", "use one of " + ",".join(KIND_ORDER))
     return ok_res({"kind": kind, "items": host_store_list(kind)})
 
 def api_show(kind, name):
-    if kind not in SCHEMAS:
-        return err("unknown_kind", "unknown record kind '" + kind + "'", "use one of " + ",".join(KIND_ORDER))
+    if type(kind) != "string" or kind not in SCHEMAS:
+        return err("unknown_kind", "unknown record kind '" + str(kind) + "'", "use one of " + ",".join(KIND_ORDER))
+    if type(name) != "string":
+        return err("bad_name", "invalid " + kind + " name '" + str(name) + "'", "pass string name")
     row = host_store_get(kind, name)
     if row == None:
         return err("not_found", kind + " '" + name + "' not found", "check " + kind + " list")
     return ok_res({"kind": kind, "row": row})
 
 def api_history(kind = "", name = "", since_ms = 0, max_count = 20, after_rev = 0):
-    if kind and kind not in SCHEMAS:
-        return err("unknown_kind", "unknown record kind '" + kind + "'", "use one of " + ",".join(KIND_ORDER))
+    if type(kind) != "string" or (kind and kind not in SCHEMAS):
+        return err("unknown_kind", "unknown record kind '" + str(kind) + "'", "use one of " + ",".join(KIND_ORDER))
+    if type(name) != "string":
+        return err("bad_name", "invalid name '" + str(name) + "'", "pass string name")
     data = host_store_history(kind, name, since_ms, max_count, after_rev)
     return ok_res(data)
 
@@ -658,4 +667,23 @@ def test_records():
     bad_rsn = api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "bad-rsn", "reason": "hi\x1b[31m",
                          "fields": {"user": "nova"}})
     _assert(not bad_rsn["ok"] and bad_rsn["code"] == "bad_reason", "ESC control char in reason refused")
+    # Cold-review hardening regressions: unhashable rented fields, non-bool keepalive, falsy non-strings, api_* non-strings.
+    bad_rent_list = api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "bad-rent-l", "reason": "test",
+                               "fields": {"provider": ["aws"], "purpose": "test", "rented_by": "emma", "rented_at": "2026-12-06T00:00:00Z"}})
+    _assert(not bad_rent_list["ok"] and bad_rent_list["code"] == "bad_rented", "unhashable rented provider refused without crash")
+    bad_rent_rby = api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "bad-rent-rby", "reason": "test",
+                              "fields": {"provider": "latitude", "purpose": "test", "rented_by": "emma",
+                                         "rented_at": "2026-12-06T00:00:00Z", "return_by": False}})
+    _assert(not bad_rent_rby["ok"] and bad_rent_rby["code"] == "bad_rented", "falsy non-string return_by refused")
+    bad_ka = api_write({"actor": "admin", "kind": "service", "op": "add", "name": "bad-ka", "reason": "test",
+                        "fields": {"machine": "b1", "argv": ["/bin/true"], "keepalive": "false"}})
+    _assert(not bad_ka["ok"] and bad_ka["code"] == "bad_schedule", "string 'false' keepalive refused cleanly")
+    bad_falsy_addr = api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "bad-faddr", "reason": "test",
+                                "fields": {"user": "nova", "address": False}})
+    _assert(not bad_falsy_addr["ok"] and bad_falsy_addr["code"] == "bad_machine", "falsy non-string machine address refused")
+    bad_falsy_murl = api_write({"actor": "admin", "kind": "provider", "op": "add", "name": "bad-fmurl", "reason": "test",
+                                "fields": {"url": "https://api.example.test", "api": "openai", "models_url": False}})
+    _assert(not bad_falsy_murl["ok"] and bad_falsy_murl["code"] == "bad_url", "falsy non-string provider models_url refused")
+    _assert(not api_list(["machine"])["ok"] and not api_show("machine", 123)["ok"] and not api_history(123)["ok"],
+            "non-string/unhashable api_list/show/history inputs refused cleanly")
     return True

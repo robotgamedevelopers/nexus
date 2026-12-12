@@ -72,10 +72,17 @@ def format_usd_from_ten_thousandths(val):
     return str(whole) + "." + ("0" * (4 - len(s))) + s
 
 def report_rented(rows, now_ms, volumes = None):
+    if type(rows) != "list":
+        return err("bad_rows", "rows must be a list")
     if type(now_ms) != "int":
         return err("bad_time", "now_ms must be integer epoch ms")
     if volumes == None:
         volumes = []
+    if type(volumes) != "list":
+        return err("bad_volumes", "volumes must be a list")
+    for r in rows:
+        if type(r) != "dict" or type(r.get("name", "")) != "string" or not r.get("name", ""):
+            return err("bad_rows", "each rented row must be a dict with string name")
     active_ids = {}
     bills = []
     overdue_alerts = []
@@ -88,8 +95,9 @@ def report_rented(rows, now_ms, volumes = None):
     fault = host_fault_mode()
 
     for r in sorted(rows, key = lambda x: x["name"]):
-        if r.get("provider_id", ""):
-            active_ids[r["provider_id"]] = r["name"]
+        pid = r.get("provider_id", "")
+        if type(pid) == "string" and pid:
+            active_ids[pid] = r["name"]
         rat = parse_rfc3339_ms(r.get("rented_at", ""))
         rby = parse_rfc3339_ms(r.get("return_by", ""))
         rate = parse_price_ten_thousandths(r.get("price", ""))
@@ -136,11 +144,17 @@ def report_rented(rows, now_ms, volumes = None):
 
     unattached_volumes = []
     for v in volumes:
+        if type(v) != "dict":
+            return err("bad_volumes", "each volume entry must be a dict")
         att = v.get("attached_to", "")
+        if type(att) != "string":
+            att = ""
+        vol_id = v.get("volume_id", "")
+        vol_prov = v.get("provider", "")
         if not att or att not in active_ids:
             unattached_volumes.append({
-                "volume_id": v.get("volume_id", ""),
-                "provider": v.get("provider", ""),
+                "volume_id": vol_id if type(vol_id) == "string" else "",
+                "provider": vol_prov if type(vol_prov) == "string" else "",
                 "size_gb": v.get("size_gb", 0) if (type(v.get("size_gb", 0)) == "int" and v.get("size_gb", 0) >= 0) else 0,
                 "reason": "unattached" if not att else ("orphaned from unknown instance " + att),
             })
@@ -203,4 +217,10 @@ def test_rented():
     rep_nan_vol = report_rented(rows, t1, [{"volume_id": "vol-nan", "provider": "aws", "size_gb": float("nan"), "attached_to": ""}])
     _assert(rep_nan_vol["ok"] and rep_nan_vol["unattached_volumes"][0]["size_gb"] == 0, "NaN volume size_gb handled without int() crash")
     _assert(not report_rented(rows, float("nan"))["ok"], "NaN now_ms refused cleanly")
+    rep_unhash_pid = report_rented(
+        [{"name": "bad-pid", "provider": "aws", "provider_id": ["i-1"], "price": "1.00", "rented_at": "2026-12-06T00:00:00Z"}],
+        t1,
+        [{"volume_id": "v1", "provider": "aws", "size_gb": 10, "attached_to": ["i-1"]}],
+    )
+    _assert(rep_unhash_pid["ok"] and len(rep_unhash_pid["unattached_volumes"]) == 1, "unhashable provider_id/attached_to handled without crash")
     return True
