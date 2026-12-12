@@ -2153,6 +2153,8 @@ void Supervisor::endSlow(const std::string& why, Millis now) {
     ending_ = why;
     slowEnded_ = true;
     if (state_.openTurn != 0) {
+        // A turn that had erred (or was slow) is owed the recovery its done would have owed (close).
+        if ((turnErrored_ && turnErrorRecovers_) || turnSlow_) owe(phase_ == Phase::Working, now);
         cutOpen();
     }
     endQuietly(now);

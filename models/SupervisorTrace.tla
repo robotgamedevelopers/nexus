@@ -179,5 +179,7 @@ StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 SignInHeldIsHeld == L!SignInHeldIsHeld
 AdminNeverPastSignIn == L!AdminNeverPastSignIn
 AdminStartMends == L!AdminStartMends
+SlowAddsNoRed == L!SlowAddsNoRed
+SlowErrorNotRed == L!SlowErrorNotRed
 
 =============================================================================
