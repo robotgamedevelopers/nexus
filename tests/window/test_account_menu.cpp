@@ -466,7 +466,12 @@ void keyRowsDoWhatTheirKeysDo() {
 // Real finger events over the prompt keys, through FrameHost and its fake link. A busy AI distinguishes
 // Force from Send even without a held bubble. Stop must send exactly one stop on lift, ahead of any draft.
 void touchPromptKeys(const char* idiom, PrVec2 size) {
-    for (int action = 0; action < 5; ++action) {
+    enum Key { Send, Force, Newline, Clear, Stop };
+    const struct { Key key; const char* label; bool held; } cases[] = {
+        {Send, "Send", true}, {Send, "Send", false}, {Force, "Force", false},
+        {Newline, "↵", false}, {Clear, "Clear", true}, {Stop, "Stop", true},
+    };
+    for (const auto& [key, label, held] : cases) {
         Window w(size);
         w.view.idiom = idiom;
         w.view.phoneMenu = false;
@@ -478,7 +483,7 @@ void touchPromptKeys(const char* idiom, PrVec2 size) {
         prUiSetTouchPans(w.ui, true);
         auto& m = w.model;
         const auto i = m.active();
-        if (action != 1 && action != 2) {
+        if (held) {
             m.set_draft(i, "held");
             CHECK(m.hold_draft(i));
         }
@@ -498,22 +503,24 @@ void touchPromptKeys(const char* idiom, PrVec2 size) {
         }
         CHECK(buttons.size() == 5);
         if (buttons.size() != 5) continue;
-        if (action == 2) prUiTextEditSetSelection(w.ui, w.view.prompt, {1, 3});
-        const auto at = w.centre(buttons[action]);
+        CHECK(w.looks(buttons[key]).text == label);
+        if (key == Newline) prUiTextEditSetSelection(w.ui, w.view.prompt, {1, 3});
+        const auto at = w.centre(buttons[key]);
         const auto before = w.link.sent.size();
         w.press(at);
         CHECK(w.link.sent.size() == before);
         w.lift(at);
         const auto& sent = w.link.sent;
         CHECK(!w.view.promptDismissed);
-        if (action == 0 || action == 1) {
-            CHECK(sent.size() == before + 2);
-            if (sent.size() == before + 2) {
-                CHECK(sent[before].kind == sync::ActionKind::Send);
-                CHECK(sent[before].text == (action == 0 ? "held\n\ndraft" : "draft"));
-                CHECK(sent.back().kind == sync::ActionKind::TakeQueue);
+        if (key == Send || key == Force) {
+            const bool takeQueue = key == Force || held;
+            CHECK(sent.size() == before + (takeQueue ? 2 : 1));
+            if (sent.size() > before) {
+                CHECK(sent[before].kind == sync::ActionKind::Queue && sent[before].session == kRowan);
+                CHECK(sent[before].text == (held ? "held\n\ndraft" : "draft"));
+                if (takeQueue) CHECK(sent.back().kind == sync::ActionKind::TakeQueue);
             }
-        } else if (action == 4) {
+        } else if (key == Stop) {
             CHECK(sent.size() == before + 1 && sent.back().kind == sync::ActionKind::Stop && sent.back().session == kRowan);
         } else {
             CHECK(sent.size() == before);
@@ -522,8 +529,8 @@ void touchPromptKeys(const char* idiom, PrVec2 size) {
         w.frame();
         CHECK(sent.size() == after);
         CHECK(m.tab(i).held.empty());
-        CHECK(m.tab(i).draft == (action == 2 ? "d\nft" : ""));
-        if (action == 2) CHECK(prUiTextEditSelection(w.ui, w.view.prompt).caret == 2);
+        CHECK(m.tab(i).draft == (key == Newline ? "d\nft" : ""));
+        if (key == Newline) CHECK(prUiTextEditSelection(w.ui, w.view.prompt).caret == 2);
         w.view.device.hardwareKeyboard = true;
         w.frame();
         CHECK(w.view.promptKeys == kPrLayoutNodeNone);

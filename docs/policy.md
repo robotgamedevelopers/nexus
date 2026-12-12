@@ -339,12 +339,13 @@ On a phone or tablet, opening the software keyboard adds five keys above the AI 
 Return adds a prompt to the queue. **Send** runs Command-Enter for a full send and **Force** runs
 Command-Shift-Enter to interrupt even with no queued bubble while the AI works. **↵** replaces the selection
 with a line break. **Clear** runs Command-Delete, discarding the draft, held prompts and pending attachments.
-**Stop** clears the composer and immediately stops the shown session through the same action as `/stop`.
+**Stop** clears the composer and immediately sends the same action as `/stop`. The server stops the AI and
+clears its queue while preserving conversation history.
 None of the five taps dismisses the keyboard. Connecting a hardware keyboard removes this row.
 The labels come from `ui_text` and `account_menu_unit` exercises the taps with a fake link.
 
 The account menu also offers keys that open or change something. Each row runs exactly what the
-key runs: the binding the policy gives the key, through the same path (`src/touch_keys.h`). A touch form shows only
+key runs: the binding the policy gives the key, through the same path (`src/touch_keys.h`). A menu row shows only
 while its key is bound, so a fork that unbinds a key takes its touch form away too.
 
 | Key | Touch form | Runs |
