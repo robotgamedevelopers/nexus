@@ -794,6 +794,31 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
         }
     }
 
+    // Commit identity is bound to the pushing caller, not taken from the commits: with principal_emails set, each
+    // pushed commit's author and committer email must be one of the caller's own addresses.
+    if (!policy_.push_guard.principal_emails.empty()) {
+        const std::vector<std::string>* own = nullptr;
+        for (const auto& pe : policy_.push_guard.principal_emails) {
+            if (!caller.principal.empty() && pe.first == caller.principal) own = &pe.second;
+        }
+        if (own == nullptr || own->empty()) return refuse("caller " + caller.principal + " has no commit address");
+        auto is_own = [&](const std::string& email) {
+            const std::string e = identity_match_form(email);
+            return !e.empty() && std::any_of(own->begin(), own->end(), [&](const std::string& o) {
+                       return identity_match_form(o) == e;
+                   });
+        };
+        for (const CommitIdentity& id : ids) {
+            const char* role = !is_own(id.author.email) ? "author" : (!is_own(id.committer.email) ? "committer" : nullptr);
+            if (role != nullptr) {
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + id.sha,
+                                    "refused", std::string(role) + " is not the caller's own address");
+                return Status{Code::invalid, 0, "push_guard: refusing commit " + id.sha + ": its " + role +
+                                                    " is not an address of " + caller.principal};
+            }
+        }
+    }
+
     // .mailmap rewrites who git log, shortlog and blame say wrote a commit (log.mailmap is on by default since git
     // 2.29), for this commit and every earlier one: a mapping of the AI's address to a guarded one credits the guarded
     // person without any header saying so. No pushed commit may add, change or remove a file named .mailmap, at the

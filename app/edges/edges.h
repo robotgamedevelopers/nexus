@@ -151,6 +151,10 @@ struct PushGuardConfig {
     bool allow_force_push = false;
     bool allow_branch_delete = false;
     std::vector<std::string> guarded_author_emails;
+    // Each AI's own commit addresses, by principal. When set, every commit a push sends must have its author and its
+    // committer email among the pushing caller's own (compared in identity_match_form), so no AI pushes commits that
+    // name another AI, or anyone else, as author or committer; a caller with no entry cannot push.
+    std::vector<std::pair<std::string, std::vector<std::string>>> principal_emails;
     std::string push_guard_dir;  // optional root holding git-hooks/
 };
 

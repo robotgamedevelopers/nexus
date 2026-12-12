@@ -1673,6 +1673,71 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     CHECK_OK(held.shutdown());
 }
 
+// With principal_emails set, a push is refused when any commit it sends names an author or committer other than the
+// pushing caller's own address: an AI cannot push work as another AI, and a caller with no address cannot push.
+void push_binds_commit_identity_to_caller(const std::string& git_bin) {
+    phase("push_binds_commit_identity_to_caller");
+    const std::string base = abs_work("work_git_ident");
+    fs::remove_all(base);
+    fs::create_directories(base + "/guard/git-hooks");
+#if !defined(_WIN32)
+    ::chmod((base + "/guard").c_str(), 0700);
+    ::chmod((base + "/guard/git-hooks").c_str(), 0700);
+#endif
+    const std::string bare = base + "/robot/arena.git";
+    CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", "-b", "main", bare}) == 0);
+    const std::string ws = base + "/ws";
+    CHECK(run_sync_git(git_bin, {"clone", "-q", bare, ws}) == 0);
+    auto commit_as = [&](const std::string& author, const std::string& committer, const std::string& file) {
+        {
+            std::ofstream f(ws + "/" + file);
+            f << file << "\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", ws, "add", file}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", ws, "-c", "user.name=X", "-c", "user.email=" + committer, "commit", "-q",
+                                     "--author", "A <" + author + ">", "-m", file}) == 0);
+    };
+    commit_as("seed@example.com", "seed@example.com", "seed.txt");
+    CHECK(run_sync_git(git_bin, {"-C", ws, "push", "-q", "origin", "HEAD:main"}) == 0);
+
+    ManualClock clock{1700070000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    GitPolicy pol;
+    pol.pinned_git_path = git_bin;
+    pol.wall.profile_id = "git-wall";
+    pol.local_repo_grants.push_back({bare, {"robotgamedevelopers", "arena"}});
+    pol.push_guard.enabled = true;
+    pol.push_guard.push_guard_dir = base + "/guard";
+    pol.push_guard.principal_emails = {{"emma", {"emma@ai.example"}}, {"quinn", {"quinn@ai.example"}}};
+    GitEngine git(jobs, clock, audit, pol);
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "si1", "robotgamedevelopers"};
+    CallerIdentity rex{"rex", "REX", AiOwner::patrick, "si2", "robotgamedevelopers"};
+    PushRequest push{ws, {"robotgamedevelopers", "arena"}, "origin", bare, "feat/x", false, false};
+    PushResult pres;
+
+    CHECK(run_sync_git(git_bin, {"-C", ws, "checkout", "-q", "-b", "feat/x"}) == 0);
+    commit_as("quinn@ai.example", "emma@ai.example", "as-quinn.txt");
+    CHECK_REFUSED(git.push(emma, push, pres), Code::invalid);  // author is another AI
+    CHECK(run_sync_git(git_bin, {"-C", ws, "reset", "-q", "--hard", "HEAD~1"}) == 0);
+    commit_as("emma@ai.example", "QUINN@ai.example", "by-quinn.txt");
+    CHECK_REFUSED(git.push(emma, push, pres), Code::invalid);  // committer is another AI (any case)
+    CHECK(run_sync_git(git_bin, {"-C", ws, "reset", "-q", "--hard", "HEAD~1"}) == 0);
+    commit_as("emma@ai.example", "Emma@AI.example", "own.txt");
+    CHECK_REFUSED(git.push(rex, push, pres), Code::invalid);  // caller with no address
+    CHECK_OK(git.push(emma, push, pres));
+    CHECK(is_hex40(pres.head_sha));
+    CHECK_OK(held.shutdown());
+}
+
 void native_forge_pq_tls_ci_and_merge_gate() {
     phase("native_forge_pq_tls_ci_and_merge_gate");
     ManualClock clock{1700030000};
@@ -2358,6 +2423,7 @@ int main(int argc, char** argv) {
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
+        push_binds_commit_identity_to_caller(git_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
