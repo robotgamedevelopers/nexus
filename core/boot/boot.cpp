@@ -5,6 +5,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <thread>
 
 #include "crypto/pq_sign.h"
@@ -156,6 +157,7 @@ Status install(const std::string& root, const std::string& executable, std::stri
     bool need_write = !probe_or(exe_path, s);
     if (!s.ok()) return s;
     if (!need_write) {
+        if (!(s = durable_make_directory(root + "/cores")).ok() || !(s = durable_make_directory(build(root, id))).ok()) return s;
         std::string existing;
         if (!(s = read_file(exe_path, max_build, existing)).ok()) return s;
         if (existing != bytes) return refuse(Code::invalid, call + ": placed build bytes mismatch content id");
@@ -200,13 +202,30 @@ Status mark_good(const std::string& root, const std::string& id) {
 }
 
 int first_starts(const std::string& root, const std::string& id) {
+    if (!valid_id(id)) {
+        return 0;
+    }
     std::string text;
     if (!read_file(mark(root, id, "tried"), 64, text).ok()) {
         return 0;
     }
-    int n = 1;
-    if (text.rfind("tried ", 0) == 0) {
-        n = std::atoi(text.c_str() + 6);
+    if (text.rfind("tried ", 0) != 0) {
+        return 1;
+    }
+    std::size_t pos = 6;
+    while (pos < text.size() && text[pos] == ' ') ++pos;
+    if (pos >= text.size() || text[pos] < '0' || text[pos] > '9') {
+        return 1;
+    }
+    int n = 0;
+    constexpr int kMaxInt = (std::numeric_limits<int>::max)();
+    while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+        const int digit = text[pos] - '0';
+        if (n > (kMaxInt - digit) / 10) {
+            return kMaxInt;
+        }
+        n = n * 10 + digit;
+        ++pos;
     }
     return n < 1 ? 1 : n;
 }
@@ -377,20 +396,24 @@ int verb(const std::vector<std::string>& args) {
     Status s;
     if (word == "boot" && n == 2) {
         install_stop_signals(); Lock service_lock;
-        (void)durable_make_directory(args[1]); (void)Lock::try_acquire(args[1] + "/service.lock", service_lock);
-        while (!g_stop) {
-            std::uint64_t lsz = 0;
-            if (file_size(args[1] + "/boot.log", lsz).ok() && lsz > (std::uint64_t(4) << 20)) {
-                std::string tail;
-                if (platform::read_file_tail(args[1] + "/boot.log", std::size_t(4) << 20, tail).ok() &&
-                    durable_replace(args[1] + "/boot.log.old", tail.data(), tail.size()).ok())
-                    (void)truncate_file(args[1] + "/boot.log", 0);
+        s = durable_make_directory(args[1]);
+        if (s.ok()) s = Lock::try_acquire(args[1] + "/service.lock", service_lock);
+        if (s.ok()) {
+            while (!g_stop) {
+                std::uint64_t lsz = 0;
+                if (file_size(args[1] + "/boot.log", lsz).ok() && lsz > (std::uint64_t(4) << 20)) {
+                    std::string tail;
+                    if (platform::read_file_tail(args[1] + "/boot.log", std::size_t(4) << 20, tail).ok() &&
+                        durable_replace(args[1] + "/boot.log.old", tail.data(), tail.size()).ok())
+                        (void)truncate_file(args[1] + "/boot.log", 0);
+                }
+                ExitStatus ended;
+                s = launch(args[1], system_clock(), LaunchOptions{}, ended);
+                std::fprintf(stderr, "nexus core boot: %s\n", s.ok() ? ("the core ended: " + describe(ended)).c_str() : s.what.c_str());
+                if (!g_stop) system_clock().sleep_ms(1000);
             }
-            ExitStatus ended;
-            s = launch(args[1], system_clock(), LaunchOptions{}, ended);
-            std::fprintf(stderr, "nexus core boot: %s\n", s.ok() ? ("the core ended: " + describe(ended)).c_str() : s.what.c_str());
-            if (!g_stop) system_clock().sleep_ms(1000);
-        } return 0;
+            return 0;
+        }
     } else if (word == "install" && n == 3) {
         std::string id;
         if ((s = install(args[1], args[2], id)).ok()) std::printf("installed %s as current; it starts at the launcher's next start\n", id.c_str());
