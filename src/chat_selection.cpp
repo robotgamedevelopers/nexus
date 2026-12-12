@@ -90,7 +90,7 @@ std::optional<ClipImage> ChatSelection::imageAt(PrVec2 point, PrLayoutNode viewp
 void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id) {
     paragraphs_.push_back(root);
     if (id) blocks_.emplace_back(*id, root);
-    if (tip_) {
+    if (tip_ && ranges_.empty()) {
         if (id && *id >= std::min(*origin_, *tip_) && *id <= std::max(*origin_, *tip_))
             textNodes(tree_, root, [&](PrLayoutNode n) {
                 PrLayoutHighlight h{};
@@ -136,12 +136,15 @@ void ChatSelection::moveAI(int direction, size_t entries, const ReadBlocks& read
             if (count) { next.part = direction < 0 ? count - 1 : 0; break; }
         }
     }
+    // Shift+Up/Down extends by whole blocks. Until then a mouse selection keeps its exact endpoints.
+    ranges_.clear(); text_.clear(); pieces_.clear();
     tip_ = reveal = next;
 }
 
 std::string ChatSelection::aiText(const ReadBlocks& read) const {
     std::string result;
     if (!tip_) return result;
+    if (!ranges_.empty()) return text_;
     const auto lo = std::min(*origin_, *tip_), hi = std::max(*origin_, *tip_);
     for (size_t i = lo.entry; i <= hi.entry; ++i) {
         const auto parts = read(i);
@@ -154,7 +157,7 @@ std::string ChatSelection::aiText(const ReadBlocks& read) const {
     return result;
 }
 
-void ChatSelection::select(PrLayoutTextPosition end) {
+void ChatSelection::select(PrLayoutTextPosition end, bool released) {
     // The text nodes of the paragraphs and the images between them, in reading order: an image stands before the
     // paragraph declared after it.
     struct Slice { PrLayoutNode node, paragraph; const Image* image; };
@@ -174,13 +177,19 @@ void ChatSelection::select(PrLayoutTextPosition end) {
     auto first = locate(anchor_.node), last = locate(end.node);
     if (first == nodes.end() || last == nodes.end()) return;
     auto start = anchor_.offset, stop = end.offset;
-    if (first > last || (first == last && start > stop)) {
+    const bool backwards = first > last || (first == last && start > stop);
+    if (backwards) {
         std::swap(first, last); std::swap(start, stop);
     }
     ranges_.clear(); text_.clear(); pieces_.clear(); selectedImages_.clear();
+    // Only an entirely AI text selection takes the output keys. Mixed selections retain normal clipboard behaviour.
+    bool focus = released;
+    std::optional<Block> low, high;
+    auto block = blocks_.begin();
     PrLayoutNode previous = kPrLayoutNodeNone;
     for (auto it = first; it <= last; ++it) {
         if (it->image) {
+            focus = false;
             // An image between the ends is taken whole: its words in the text, itself in the pieces.
             if (previous) text_ += "\n\n";
             text_ += imageClipText(it->image->image, imagePattern);
@@ -193,6 +202,14 @@ void ChatSelection::select(PrLayoutTextPosition end) {
         const uint32_t a = it == first ? static_cast<uint32_t>(std::min<size_t>(start,s.size)) : 0;
         const uint32_t b = static_cast<uint32_t>(it == last ? std::min<size_t>(stop,s.size) : s.size);
         if (b > a) {
+            if (focus && previous != it->paragraph) {
+                while (block != blocks_.end() && block->second != it->paragraph) ++block;
+                if (block == blocks_.end()) focus = false;
+                else {
+                    if (!low) low = block->first;
+                    high = block->first;
+                }
+            }
             const bool newParagraph = previous && previous != it->paragraph;
             if (newParagraph) text_ += "\n\n";
             if (pieces_.empty() || pieces_.back().image) pieces_.push_back({});
@@ -202,6 +219,10 @@ void ChatSelection::select(PrLayoutTextPosition end) {
             text_.append(s.data+a,b-a);
             pieces_.back().text.append(s.data+a,b-a);
         }
+    }
+    if (focus && low) {
+        origin_ = backwards ? high : low;
+        tip_ = backwards ? low : high;
     }
 }
 
@@ -234,20 +255,12 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         outputCopyModifiers(style::kKeyboardPlatform, macMode, mods) && !text_.empty() && copy) {
         // A selection across an image writes every flavour at once (image_clip.h); text alone, as ever.
         if (spansImage() && copyPieces ? copyPieces(pieces_) : copy(text_)) {
-            ranges_.clear();
-            text_.clear();
-            pieces_.clear();
-            selectedImages_.clear();
-            dragging_ = false;
+            clear();
         }
         return true;
     }
     if (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) {
-        ranges_.clear();
-        text_.clear();
-        pieces_.clear();
-        selectedImages_.clear();
-        dragging_ = false;
+        clear();
     }
     if (e.kind == PrAppEventKind_PointerCancel) { dragging_ = false; touching_ = false; return false; }
     const bool down = e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0;
@@ -344,7 +357,7 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         }
     }
     if (std::abs(pos.x - pressedAt_.x) > 3 || std::abs(pos.y - pressedAt_.y) > 3) pressedLink_.clear();
-    if (hit.node) select(hit);
+    if (hit.node) select(hit, e.kind == PrAppEventKind_PointerUp);
     if (e.kind == PrAppEventKind_PointerUp) {
         dragging_ = false;
         if (open && !pressedLink_.empty() && text_.empty() && linkAt(pos, hit.node) == pressedLink_)

@@ -3019,16 +3019,26 @@ bool FrameHost::route(const PrAppEvent& e) {
             (view->limitShown && view->limitDismissed != view->windowApp.limitOffer))
         return false;
     const bool selected = view->selection.hasAI();
+    const auto leaveOutput = [&] {
+        view->selection.clear();
+        view->promptDismissed = false;
+        if (ui && !view->find.open && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
+                prUiFocus(ui) == kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view->prompt))
+            prUiSetFocus(ui, view->prompt);
+    };
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
             outputCopyModifiers(style::kKeyboardPlatform, view->windowApp.surface.flags.mac_mode, e.modifiers)) {
         // The copy's sound, once, on the press (View::copy writes the clipboard only); a held key's repeats do nothing.
         if (e.keyboard.repeat) return true;
-        if (view->copy && view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); })))
+        if (view->copy && view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); }))) {
             view->chirp(view->windowApp.surface.copyChirp);
+            leaveOutput();
+        }
         return true;
     }
-    if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste)) view->selection.clear();
+    if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste ||
+            (e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0))) leaveOutput();
     if (!selected || e.kind != PrAppEventKind_KeyDown) watchTap(e);
     if (menuFinger(e)) return true;
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
