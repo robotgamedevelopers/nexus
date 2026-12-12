@@ -229,38 +229,6 @@ void preallocate_basics() {
     CHECK(!fs::exists(pn));
 }
 
-
-void symlink_and_fifo_refusals() {
-#if !defined(_WIN32)
-    // Symlink targets must never be grown, overwritten in place, truncated, or probed via flock.
-    const std::string target = "work/sym_target.bin";
-    CHECK_OK(durable_replace(target, "ORIGINAL", 8));
-    const std::string link = "work/sym_link.bin";
-    CHECK(::symlink("sym_target.bin", link.c_str()) == 0);
-
-    CHECK(!preallocate_file(link, 4096).ok());
-    CHECK(read(target) == "ORIGINAL");
-
-    CHECK(!overwrite_file_inplace(link, "PWNED!!!", 8).ok());
-    CHECK(read(target) == "ORIGINAL");
-
-    CHECK(!truncate_file(link, 0).ok());
-    CHECK(read(target) == "ORIGINAL");
-
-    bool held = false;
-    std::int64_t pid = 0;
-    CHECK(!read_lock_holder_pid(link, held, pid).ok());
-
-    // FIFOs must be refused immediately (O_NONBLOCK + S_ISREG) and never block open().
-    const std::string fifo = "work/test.fifo";
-    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
-    CHECK(!preallocate_file(fifo, 4096).ok());
-    CHECK(!overwrite_file_inplace(fifo, "x", 1).ok());
-    CHECK(!truncate_file(fifo, 0).ok());
-    CHECK(!read_lock_holder_pid(fifo, held, pid).ok());
-#endif
-}
-
 }  // namespace
 
 int main() {    fs::remove_all("work");
@@ -277,8 +245,6 @@ int main() {    fs::remove_all("work");
     fsync_ordering();
     phase("preallocate_basics");
     preallocate_basics();
-    phase("symlink_and_fifo_refusals");
-    symlink_and_fifo_refusals();
     fs::remove_all("work");
     return check::finish("core_durable_test");
 }

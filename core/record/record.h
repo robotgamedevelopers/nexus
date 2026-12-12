@@ -87,7 +87,11 @@ Status remove_held(CoreRecord& rec, const std::string& id);
 Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes);
 bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out);
 Status encode(const CoreRecord& rec, std::string& out);
+inline constexpr std::size_t max_record_region_bytes = max_record_bytes * 4u;
 Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info = nullptr);
+namespace internal {
+Status decode_bounded(const std::string& bytes, std::size_t max_region_bytes, CoreRecord& out, LoadInfo* info = nullptr);
+}
 
 // Locked atomic disk persistence (`<root>/record`, `<root>/record.slot.a|b`, `<root>/ballast`, `<root>/record.lock`)
 // and plain `key value` config (`<root>/config`).

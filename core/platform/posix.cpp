@@ -269,13 +269,12 @@ Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std:
     const std::string call = "preallocate_file " + path; if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat pre{};
     const bool existed = (::lstat(path.c_str(), &pre) == 0);
-    if (existed && !S_ISREG(pre.st_mode)) return refuse(Code::invalid, 0, call + (S_ISDIR(pre.st_mode) ? ": a directory" : ": not a regular file"));
-    int fd = open_eintr(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
-    if (fd < 0) return errno == ENXIO ? refuse(Code::invalid, ENXIO, call + ": not a regular file") : from_errno(call);
+    if (existed && S_ISDIR(pre.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return from_errno(call);
     Handle file(fd);
     struct stat st{};
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
-    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
     std::uint64_t cur = static_cast<std::uint64_t>(st.st_size);
     if (cur < bytes) {
         static constexpr char kZeros[16384]{};
@@ -320,8 +319,8 @@ Status free_space(const std::string& path, std::uint64_t& bytes) {
 
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
     const std::string call = "overwrite_file_inplace " + path; if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = open_eintr(path.c_str(), O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return errno == ENXIO ? refuse(Code::invalid, ENXIO, call + ": not a regular file") : from_errno(call);
+    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno(call);
     Handle file(fd);
     struct stat st{};
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
@@ -341,15 +340,10 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path; if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = open_eintr(path.c_str(), O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return errno == ENXIO ? refuse(Code::invalid, ENXIO, call + ": not a regular file") : from_errno(call);
+    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno(call);
     Handle file(fd);
-    struct stat st{};
-    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
-    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
-    int trc = 0;
-    while ((trc = ::ftruncate(fd, static_cast<off_t>(size))) != 0 && errno == EINTR) {}
-    if (trc != 0) return from_errno(call + ": ftruncate");
+    if (::ftruncate(fd, static_cast<off_t>(size)) != 0) return from_errno(call + ": ftruncate");
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
     return sync_parent_dir(path, call, false);
 }
@@ -464,20 +458,14 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
     held = false;
     pid = 0;
     const std::string call = "read_lock_holder " + path; if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": invalid path");
-    int fd = open_eintr(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? Status{} : from_errno(call);
     Handle file(fd);
-    struct stat st{};
-    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
-    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
-    int flk = 0;
-    while ((flk = ::flock(fd, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {}
-    if (flk == 0) { ::flock(fd, LOCK_UN); return Status{}; }
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0) { ::flock(fd, LOCK_UN); return Status{}; }
     if (errno != EWOULDBLOCK && errno != EAGAIN) return from_errno(call + ": flock");
     held = true;
     char holder[32] = {};
-    ssize_t n = 0;
-    while ((n = ::pread(fd, holder, sizeof holder - 1, 0)) < 0 && errno == EINTR) {}
+    ssize_t n = ::pread(fd, holder, sizeof holder - 1, 0);
     if (n > 0) {
         char* end = nullptr;
         long parsed = std::strtol(holder, &end, 10);

@@ -511,7 +511,8 @@ Status encode(const CoreRecord& rec, std::string& out) {
     return {};
 }
 
-Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
+namespace internal {
+Status decode_bounded(const std::string& bytes, std::size_t max_region_bytes, CoreRecord& out, LoadInfo* info) {
     if (bytes.size() > max_record_bytes) return refuse(Code::too_long, "decode_record: exceeds 16 MiB limit; prune record");
     if (bytes.size() < kHdr) return refuse(Code::invalid, "decode_record: truncated header; restore backup or remove corrupt record");
     const auto* p = reinterpret_cast<const std::uint8_t*>(bytes.data());
@@ -527,10 +528,13 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
     if (plen == 0 || plen != bytes.size() - kHdr) return refuse(Code::invalid, "decode_record: truncated or trailing payload bytes; restore backup");
     wire::TableRefuseReason why = wire::ok; const std::int64_t plen64 = static_cast<std::int64_t>(plen);
     const std::int64_t need = wire::CoreRecordLoadMeasure(p + kHdr, plen64, nullptr, &why);
-    if (need <= 0 || static_cast<std::uint64_t>(need) > max_record_bytes * 4u) {
+    if (need <= 0) {
         return refuse(Code::invalid, why == wire::integrity_mismatch ? "decode_record: payload checksum mismatch; restore backup"
                                    : why == wire::unknown_form ? "decode_record: unsupported schema form; upgrade core"
                                                                : "decode_record: malformed payload; restore backup");
+    }
+    if (static_cast<std::uint64_t>(need) > max_region_bytes) {
+        return refuse(Code::too_long, "decode_record: decoded region exceeds limit; prune or restore backup");
     }
     std::vector<std::uint8_t> region(static_cast<std::size_t>(need), 0); wire::TableReport rep;
     const wire::CoreRecord* r = wire::CoreRecordLoad(region.data(), need, p + kHdr, plen64, &rep);
@@ -552,6 +556,11 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
     if (info) *info = {true, major, minor, rep.unknown, minor > format_minor, 0, 0};
     out = std::move(parsed);
     return {};
+}
+}  // namespace internal
+
+Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
+    return internal::decode_bounded(bytes, max_record_region_bytes, out, info);
 }
 
 Status init_survival_storage(const std::string& root, const SurvivalOptions& opts) {

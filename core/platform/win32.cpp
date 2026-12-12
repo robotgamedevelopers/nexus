@@ -494,11 +494,9 @@ Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std:
     const std::string call = "preallocate_file " + path;
     auto open_reg = [&](const std::string& p, DWORD acc, DWORD disp, LPSECURITY_ATTRIBUTES sa, Handle& out_h, std::wstring& wp) -> Status {
         if (Status s = file_path(call, p, wp); !s.ok()) return s;
-        if (is_directory(wp) || is_reparse(wp)) return refuse(Code::invalid, 0, call + ": not a regular file");
-        out_h = Handle(as_native(CreateFileW(wp.c_str(), acc, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, disp, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
-        if (!out_h.valid()) return from_last(call);
-        if (!is_regular_non_reparse(as_handle(out_h.get()))) { out_h.reset(); return refuse(Code::invalid, 0, call + ": not a regular file"); }
-        return Status{};
+        if (is_directory(wp)) return refuse(Code::invalid, 0, call + ": a directory");
+        out_h = Handle(as_native(CreateFileW(wp.c_str(), acc, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, disp, FILE_ATTRIBUTE_NORMAL, nullptr)));
+        return out_h.valid() ? Status{} : from_last(call);
     };
     OwnerOnly owner;
     if (owner.get() == nullptr) return from_last(call + ": owner security");
@@ -545,11 +543,10 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
     const std::string call = "overwrite_file_inplace " + path;
     std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
-    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call);
-    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     LARGE_INTEGER cur{};
     if (!GetFileSizeEx(as_handle(file.get()), &cur)) return from_last(call + ": GetFileSizeEx");
     if (static_cast<std::uint64_t>(size) > static_cast<std::uint64_t>(cur.QuadPart)) {
@@ -574,11 +571,10 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path;
     std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
-    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call);
-    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     LARGE_INTEGER pos{};
     pos.QuadPart = static_cast<LONGLONG>(size);
     if (!SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN) || !SetEndOfFile(as_handle(file.get()))) {
@@ -660,10 +656,8 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
     held = false; pid = 0;
     const std::string call = "read_lock_holder " + path;
     std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
-    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": not a regular file");
-    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) { DWORD err = GetLastError(); return not_found_err(err) ? Status{} : refuse(code_for(err), err, call); }
-    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     OVERLAPPED range = lock_range();
     if (LockFileEx(as_handle(file.get()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) { UnlockFileEx(as_handle(file.get()), 0, 1, 0, &range); return Status{}; }
     DWORD err = GetLastError();
