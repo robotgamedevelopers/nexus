@@ -9,6 +9,8 @@
 # files are copied by the list in drivers/claude/package.json (tools/nexus-deploy-driver-files.cmake), never a list here.
 # Usage: nexus-deploy-main [<commit>]   (default origin/main)
 #        DRY_RUN=1 nexus-deploy-main [<commit>]   build, test, stage and place only; print the install it would run
+#        ALLOW_ROLLBACK=1 nexus-deploy-main <commit>   deploy a commit that does not contain the last deployed one (a
+#                                                     rollback, or a first deploy with no record): refused otherwise
 set -euo pipefail
 trap 'echo "deploy: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 export PATH=/opt/homebrew/bin:$PATH
@@ -19,7 +21,9 @@ DRY_RUN=${DRY_RUN:-0}
 # BEGIN restore_claude_node_modules (tests/build/deploy_node_modules_check.cmake runs exactly this block)
 # restore_claude_node_modules <last deployed sha> <log file>, in the checkout's top directory, with the PATH the build
 # below uses for node: runs `npm ci` in drivers/claude when node_modules is missing (the compiler is not there) or the lock
-# changed since that sha, says why in one `deploy:` line, and on a failure names it and returns 1.
+# changed since that sha, says why in one `deploy:` line, and on a failure names it and returns 1. --ignore-scripts: the
+# lock's packages are held by their integrity hashes, but an install script would run as this login with no wall; none
+# is needed (the driver is built by tsc below), so a dependency that gains one runs nothing here.
 restore_claude_node_modules() {
   local why=""
   if [ ! -f drivers/claude/node_modules/typescript/bin/tsc ]; then
@@ -29,17 +33,45 @@ restore_claude_node_modules() {
   fi
   [ -n "$why" ] || return 0
   echo "deploy: $why: running npm ci in drivers/claude"
-  (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && npm ci) > "$2" 2>&1 || {
+  (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && npm ci --ignore-scripts) > "$2" 2>&1 || {
     tail -20 "$2"
     echo "deploy: npm ci in drivers/claude failed ($why); its log is $2"
     return 1
   }
 }
 # END restore_claude_node_modules
+# BEGIN deploy_ancestry (tests/build/deploy_guards_test.py runs exactly this block)
+# deploy_ancestry <last deployed sha> <commit>: a deploy moves forward. The commit must be the last deployed one or
+# contain it (git merge-base --is-ancestor), so a main moved back or rewritten (a force push, or an old commit named by
+# mistake) is never built and installed in place of a newer server. ALLOW_ROLLBACK=1 deploys it anyway, said in one line:
+# a deliberate rollback, or a first deploy with no record of the last one.
+deploy_ancestry() {
+  local last=$1 commit=$2
+  if [ "${ALLOW_ROLLBACK:-0}" = 1 ]; then
+    if [ -z "$last" ] || ! git merge-base --is-ancestor "$last" "$commit" 2>/dev/null; then
+      echo "deploy: ALLOW_ROLLBACK=1: deploying $commit, which does not contain the last deployed ${last:-(none recorded)}"
+    fi
+    return 0
+  fi
+  if [ -z "$last" ]; then
+    echo "deploy: no record of the last deployed commit: refused; ALLOW_ROLLBACK=1 deploys $commit as the first"
+    return 1
+  fi
+  if ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+    echo "deploy: the last deployed commit $last is not in this checkout: refused; ALLOW_ROLLBACK=1 deploys $commit anyway"
+    return 1
+  fi
+  if ! git merge-base --is-ancestor "$last" "$commit"; then
+    echo "deploy: $commit does not contain the last deployed commit $last (main moved back or was rewritten): refused; ALLOW_ROLLBACK=1 for a deliberate rollback"
+    return 1
+  fi
+}
+# END deploy_ancestry
 cd "$SRC"
 git fetch -q origin
 REF=${1:-origin/main}
 git checkout -q --detach "$REF"
+deploy_ancestry "$(cat "$WORK/nexus-deployed-sha" 2>/dev/null || true)" "$(git rev-parse HEAD)" || exit 1
 SHA=$(git rev-parse --short=8 HEAD)
 echo "deploy: $SHA $(git log -1 --format=%s)"
 [ "$DRY_RUN" = 1 ] && echo "deploy: dry run: build, test, stage and place only"
@@ -178,16 +210,55 @@ set +e; "$N" server status --dir "$DIR" 2>&1; set -e
 # a rolled-back install had already replaced all three).
 [ "$SERVES" = 1 ] || exit 1
 [ "$IRC" -eq 0 ] || { echo "deploy: install failed (exit $IRC); the old build serves, and its policy runtime, window and client policy are left as they were"; exit 1; }
-# the policy runtimes the driver lines run (outside the build tree): this commit's policy modules and nexus_rpc, old copies kept
-BK="$WORK/policy-runtime-bak-$SHA"; mkdir -p "$BK"
-for V in "$DIR/policy-runtime"; do
-  SP="$V/lib/python3.13/site-packages"; [ -d "$SP" ] || continue
-  tag=$(basename "$V"); mkdir -p "$BK/$tag"
-  cp -p "$SP"/nexus_policy.py "$BK/$tag/" 2>/dev/null || true; [ -d "$SP/nexus_rpc" ] && cp -Rp "$SP/nexus_rpc" "$BK/$tag/" || true
-  cp -p policy/nexus_policy.py policy/ai_identity.py policy/nova_steer.py "$SP/"
-  [ -d "$SP/nexus_rpc" ] && rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"
-  "$V/bin/python" -I -c 'import nexus_policy, nova_steer' || { echo "deploy: $V cannot import the new policy"; exit 1; }
-done
+# BEGIN policy_runtime_update (tests/build/deploy_guards_test.py runs exactly this block)
+# policy_runtime_update <runtime> <backup dir>, in the checkout's top directory: the policy runtime the driver lines run
+# (outside the build tree) gets this commit's policy modules and nexus_rpc, each old copy kept in <backup dir>. When the
+# runtime cannot import them, every module is put back as it was (none left half new) and it returns 1.
+policy_runtime_update() {
+  local V=$1 BK=$2 SP="$1/lib/python3.13/site-packages" f
+  [ -d "$SP" ] || return 0
+  mkdir -p "$BK"
+  for f in nexus_policy.py ai_identity.py nova_steer.py; do
+    if [ -e "$SP/$f" ]; then cp -p "$SP/$f" "$BK/" || return 1; else : > "$BK/$f.absent"; fi
+  done
+  if [ -d "$SP/nexus_rpc" ]; then rm -rf "$BK/nexus_rpc"; cp -Rp "$SP/nexus_rpc" "$BK/" || return 1; fi
+  if cp -p policy/nexus_policy.py policy/ai_identity.py policy/nova_steer.py "$SP/" &&
+    { [ ! -d "$SP/nexus_rpc" ] || rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"; } &&
+    "$V/bin/python" -I -c 'import nexus_policy, nova_steer'; then
+    return 0
+  fi
+  for f in nexus_policy.py ai_identity.py nova_steer.py; do
+    if [ -e "$BK/$f.absent" ]; then rm -f "$SP/$f"; else cp -p "$BK/$f" "$SP/$f"; fi
+  done
+  if [ -d "$BK/nexus_rpc" ]; then rsync -a --delete "$BK/nexus_rpc/" "$SP/nexus_rpc/"; fi
+  echo "deploy: $V cannot import this commit's policy: its old policy modules and nexus_rpc are back in place"
+  return 1
+}
+# END policy_runtime_update
+policy_runtime_update "$DIR/policy-runtime" "$WORK/policy-runtime-bak-$SHA/policy-runtime" || exit 1
+# BEGIN install_login_tools (tests/build/deploy_guards_test.py runs exactly this block)
+# install_login_tools <checkout> <bin dir>: the login's ssh forced-command gate (nexus-ios-gate, docs/ios.md) and the
+# attachment receiver (nexus-receive) are this commit's. Each one already in <bin dir> that differs is replaced whole: a
+# file beside it, checked to parse, then renamed over it, so a fix to either reaches the machine with the deploy that
+# carries it and a reader never sees half a file. One not there is left absent (the gate goes in by hand with its key
+# line; setup installs the receiver). A copy that does not parse leaves the old one and returns 1.
+install_login_tools() {
+  local src=$1 bin=$2 name tmp
+  for name in nexus-ios-gate nexus-receive; do
+    [ -e "$bin/$name" ] || [ -L "$bin/$name" ] || continue
+    cmp -s "$src/tools/$name" "$bin/$name" && continue
+    tmp=$(mktemp "$bin/.$name.XXXXXX") || return 1
+    if ! { cp "$src/tools/$name" "$tmp" && chmod 755 "$tmp"; }; then rm -f "$tmp"; return 1; fi
+    case $name in
+      nexus-ios-gate) sh -n "$tmp" 2>/dev/null ;;
+      nexus-receive) python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], "rb").read())' "$tmp" 2>/dev/null ;;
+    esac || { rm -f "$tmp"; echo "deploy: this commit's tools/$name does not parse: $bin/$name left as it was"; return 1; }
+    mv -f "$tmp" "$bin/$name" || { rm -f "$tmp"; return 1; }
+    echo "deploy: $bin/$name is this commit's now"
+  done
+}
+# END install_login_tools
+install_login_tools "$PWD" "$HOME/.local/bin" || exit 1
 # the window: the new app is installed, the window restarted onto it (never during a sign-in), and only then are this
 # commit's window settings applied, so the window that checks them is the one they were written for. Applied to the old
 # window first, a release that adds a setting was refused by it and stopped the deploy before its restart (v1.0.23,
