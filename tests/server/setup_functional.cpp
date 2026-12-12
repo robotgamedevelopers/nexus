@@ -253,7 +253,7 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
         }
         if (argv[0] == f.root + "/fake/uv") {
             ++f.uv;
-            if (argv[1] == "venv") write(argv[4] + "/bin/python", "#!/bin/sh\nexit 0\n", fs::perms::owner_all);
+            if (argv[1] == "venv") write(argv.back() + "/bin/python", "#!/bin/sh\nexit 0\n", fs::perms::owner_all);
             return Run{0, ""};
         }
         return real.run(argv, cwd, capture);

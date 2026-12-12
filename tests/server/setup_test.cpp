@@ -547,11 +547,16 @@ void python() {
     const std::string lock = "/src/policy/requirements.lock";
     const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((uvSteps == std::vector<std::vector<std::string>>{
-        {"/bin/uv", "venv", "--python", "3.12", "/s/venv"},
-        {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--require-hashes", "--only-binary", ":all:",
-         "-r", lock},
-        {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--no-build-isolation", "--no-deps",
-         "/src/policy", "/src/drivers/rpc"}}));
+        {"/bin/uv", "venv", "--no-config", "--python", "3.12", "/s/venv"},
+        {"/bin/uv", "pip", "install", "--no-config", "--python", "/s/venv/bin/python", "--require-hashes",
+         "--only-binary", ":all:", "-r", lock},
+        {"/bin/uv", "pip", "install", "--no-config", "--python", "/s/venv/bin/python", "--no-build-isolation",
+         "--no-deps", "/src/policy", "/src/drivers/rpc"}}));
+    // Every uv step reads no uv.toml or [tool.uv] (the person's, or one in the checkout it runs in), which could
+    // name another index or turn a check off: only what is on its command line.
+    for (const auto& step : pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src"))
+        CHECK(step.size() > 2 && step[0] == "/bin/uv" &&
+              std::find(step.begin(), step.end(), "--no-config") != step.end());
     // A venv already there is not made again.
     CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 2);
     const auto pipSteps = pythonSteps("", "/usr/bin/python3", "/s/venv", "/s/venv/bin/python", false, "/src");
