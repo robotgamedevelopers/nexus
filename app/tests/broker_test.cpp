@@ -131,7 +131,11 @@ const std::string& private_test_root() {
 #else
         const std::filesystem::path p = tmp_root / ("nexus-broker-test-" + std::to_string(::_getpid()));
         std::filesystem::remove_all(p, ec);
-        std::filesystem::create_directories(p, ec);
+        ec.clear();
+        if (!std::filesystem::create_directories(p, ec) || ec) {
+            std::fprintf(stderr, "app_broker_test: making %s failed\n", p.string().c_str());
+            std::abort();
+        }
         return p.string();
 #endif
     }();
