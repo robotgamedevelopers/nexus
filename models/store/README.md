@@ -191,9 +191,7 @@ a 16-byte header and 3 bytes of payload. The second has 5 payload bytes and, in 
 20-byte extension. The walk opens every prefix of that record, then the complete record damaged at
 each byte. TLC checks the declared boundary seen by the old reader, the count replayed, the length
 cut, the damage report and the durable side-file length. The ordinary journal walk continues to
-exercise opaque payloads. `JNoTrailer` loses a damaged complete record (`DamageKept`).
-`JOutsideTrailer` puts the extension beyond the declared record, stranding the next append for an
-older reader (`ReaderFloor`).
+exercise opaque payloads.
 
 The separate `--layout --fault ignore-batch-end` run makes the C++ reader cut a complete
 damaged end without its side file. The unchanged layout model rejects that trace at

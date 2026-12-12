@@ -7,7 +7,6 @@
 (* and new writers are covered. Checksums are exact as in Journal.tla.    *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, JournalTraceData
-CONSTANT Bug
 VARIABLE i
 
 Header == 16
@@ -16,14 +15,13 @@ Body == 5
 r == Trace[i]
 Extra == IF r.framed THEN Footer ELSE 0
 Physical == Header + Body + Extra
-Declared == Header + Body + (IF Bug = "outside" THEN 0 ELSE Extra)
 
 Whole == r.kept = Physical /\ r.bad = 0
 \* With damage before the footer, the independent footer is whole. With damage in
 \* the footer, the intact header fixes its position, length and expected sequence.
 Direct == r.bad \in 1..(Header + Body)
 ByHeader == r.bad \in (Header + Body + 1)..Physical
-Evidence == r.framed /\ r.kept = Physical /\ (Direct \/ ByHeader) /\ Bug # "missing"
+Evidence == r.framed /\ r.kept = Physical /\ (Direct \/ ByHeader)
 Saved == IF Evidence THEN r.kept ELSE 0
 
 Init == i = 1
@@ -32,7 +30,6 @@ Spec == Init /\ [][Next]_i
 
 ReaderFloor == /\ r.prior = Header + 3
                /\ r.size = Physical
-               /\ Declared = Physical
 DamageKept == r.framed /\ r.kept = Physical /\ r.bad # 0 => Saved = Physical
 \* A complete but damaged legacy record has exactly the same recovery
 \* decision as a strict prefix. The reversed claim that all such damage

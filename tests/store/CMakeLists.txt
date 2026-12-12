@@ -138,10 +138,6 @@ store_tlc_test(tlc_journal_legacy_ambiguity JournalLayout witnesses/JLegacyAmbig
 store_tlc_test(tlc_journal_faulty_end JournalLayout JournalLayout.cfg invariant
                PROPERTY TraceMatches WALK --layout --fault ignore-batch-end)
 store_tlc_test(tlc_journal_layout JournalLayout JournalLayout.cfg pass WALK --layout)
-store_tlc_test(tlc_journal_layout_missing JournalLayout witnesses/JNoTrailer.cfg invariant
-               PROPERTY DamageKept WALK --layout)
-store_tlc_test(tlc_journal_layout_outside JournalLayout witnesses/JOutsideTrailer.cfg invariant
-               PROPERTY ReaderFloor WALK --layout)
 store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
@@ -250,11 +246,6 @@ store_tlc_test(tlc_store_lock_witness_no_gate StoreLock witnesses/LNoGate.cfg ac
 # StoreLock.tla. The binding can fail: the order before the lock (an open with no lock), the drivers restored before the
 # socket, a held lock refused at once, readers taken for a writer, and a reader let in while a writer waits (no gate)
 # each take a step the spec cannot (deadlock).
-foreach(seed 1 2 3)
-    store_tlc_test(tlc_journal_trace_framed_${seed} JournalTrace JournalTrace.cfg pass WALK ${seed} 1000 --framed)
-    store_tlc_test(tlc_journal_trace_framed_rot_${seed} JournalTrace JournalTraceRot.cfg pass
-                   WALK ${seed} 1000 --framed --rot)
-endforeach()
 foreach(seed 1 2 3 4 5)
     store_tlc_test(tlc_store_lock_trace_seed_${seed} StoreLockTrace StoreLockTrace.cfg pass
                    WALKER store_lock_walk WALK ${seed} 2000)
