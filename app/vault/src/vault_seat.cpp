@@ -41,6 +41,17 @@ bool is_mas_key_name(std::string_view key_name) {
     return key_name.size() > 4 && key_name.substr(key_name.size() - 4) == "_MAS";
 }
 
+// Seat names map to files (seats/<seat>.nv2, keys/<seat>.nxkey, intents/<seat>.intent). On a case-insensitive
+// filesystem (macOS APFS by default) names that differ only in ASCII case name the same files, so a second seat
+// would overwrite the first seat's key and vault. Seats are therefore unique by their case-folded name.
+std::string fold_seat_name(std::string_view seat) {
+    std::string out(seat);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
 } // namespace
 
 VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
@@ -87,6 +98,7 @@ Status VaultStore::load() {
     std::string loaded_rec;
     std::set<std::string> seen_ai;
     std::set<std::string> seen_recipients;
+    std::set<std::string> seen_folded_seats;
 
     std::istringstream iss(raw);
     std::string line;
@@ -116,6 +128,13 @@ Status VaultStore::load() {
             }
             Status vs = validate_pq_recipient(f[6], nullptr, f[1]);
             if (!vs.ok()) return vs;
+            if (!seen_folded_seats.insert(fold_seat_name(f[1])).second) {
+                return Status::fail(ErrorCode::duplicate_seat,
+                                    "registry names seat '" + f[1] +
+                                        "' twice, or alongside a seat differing only in letter case (their files "
+                                        "alias on a case-insensitive filesystem)",
+                                    f[1], {}, {}, "restore registry.nvmeta from backup");
+            }
             if (!seen_ai.insert(f[2]).second) {
                 return Status::fail(ErrorCode::duplicate_seat, "duplicate AI seat in registry: " + f[2], f[1]);
             }
@@ -332,6 +351,14 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
                             std::string(seat));
     }
     for (const auto& [existing_seat, rec] : seats_) {
+        if (fold_seat_name(existing_seat) == fold_seat_name(seat)) {
+            return Status::fail(ErrorCode::duplicate_seat,
+                                "seat '" + std::string(seat) + "' differs only in letter case from existing seat '" +
+                                    existing_seat + "'; their key and vault files would be the same files on a "
+                                    "case-insensitive filesystem",
+                                std::string(seat), existing_seat, std::string(seat),
+                                "use existing seat '" + existing_seat + "' or choose a distinct name");
+        }
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
                                 "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +
@@ -375,6 +402,14 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
                             std::string(seat));
     }
     for (const auto& [existing_seat, rec] : seats_) {
+        if (fold_seat_name(existing_seat) == fold_seat_name(seat)) {
+            return Status::fail(ErrorCode::duplicate_seat,
+                                "seat '" + std::string(seat) + "' differs only in letter case from existing seat '" +
+                                    existing_seat + "'; their key and vault files would be the same files on a "
+                                    "case-insensitive filesystem",
+                                std::string(seat), existing_seat, std::string(seat),
+                                "use existing seat '" + existing_seat + "' or choose a distinct name");
+        }
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
                                 "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +

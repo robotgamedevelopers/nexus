@@ -1233,6 +1233,58 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_seat_names_unique_ignoring_case() {
+    phase("audit r1 vault-seat: seat names differing only in case are refused (file alias on case-insensitive fs)");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_seat_case_alias";
+    fs_std::remove_all(root, ec);
+    PqIdentity emma;
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, emma));
+        CHECK_OK(vs.accept_secret("emma", "TOKEN", SecretBytes("SYNTH-SECRET-case-0001"), emma, 256));
+
+        // Creating "Emma" would rewrite keys/emma.nxkey and seats/emma.nv2 on macOS: refused before any write.
+        PqIdentity other;
+        CHECK_REFUSED(vs.create_seat_identity("Emma", "Emma", Owner::glenn, other), ErrorCode::duplicate_seat);
+        CHECK_REFUSED(vs.create_seat_identity("EMMA", "emma-two", Owner::patrick, other), ErrorCode::duplicate_seat);
+        PqIdentity rid;
+        CHECK_OK(generate_pq_identity(rid));
+        CHECK_REFUSED(vs.register_seat("eMMa", "emma-three", Owner::glenn, rid.pub.bech32), ErrorCode::duplicate_seat);
+        CHECK(vs.find_seat("Emma") == nullptr);
+        CHECK(vs.find_seat("EMMA") == nullptr);
+        CHECK(vs.find_seat("eMMa") == nullptr);
+    }
+    {
+        VaultStore vs2(root.string());
+        CHECK_OK(vs2.load());
+        PqIdentity id2;
+        CHECK_OK(vs2.load_local_identity("emma", id2));
+        CHECK(id2.pub.bech32 == emma.pub.bech32);
+        SecretBytes out;
+        CHECK_OK(vs2.unwrap_secret("emma", "emma", "TOKEN", id2, out));
+        CHECK(out.view_utf8() == "SYNTH-SECRET-case-0001");
+    }
+    // A registry that names two seats differing only in case (or one seat twice) is refused on load.
+    {
+        PqIdentity a, b;
+        CHECK_OK(generate_pq_identity(a));
+        CHECK_OK(generate_pq_identity(b));
+        for (const char* second : {"Emma", "emma"}) {
+            const fs_std::path r2 = root / "forged";
+            fs_std::remove_all(r2, ec);
+            CHECK_OK(fs::ensure_private_dir(r2.string()));
+            const std::string reg = "# nexus-vault-registry-v2\nS\temma\temma\tglenn\t0\t0\t" + a.pub.bech32 +
+                                    "\nS\t" + second + "\tother\tglenn\t0\t0\t" + b.pub.bech32 + "\n";
+            CHECK_OK(fs::durable_replace((r2 / "registry.nvmeta").string(), reg.data(), reg.size()));
+            VaultStore forged(r2.string());
+            CHECK_REFUSED(forged.load(), ErrorCode::duplicate_seat);
+        }
+    }
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1297,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_seat_names_unique_ignoring_case();
     return check::finish("vault_unit_test");
 }
