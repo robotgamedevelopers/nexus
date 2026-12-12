@@ -100,7 +100,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // the window on its own file.
 // ClientReply only answers SessionsDiff.client_call on a link advertising client-call.
 // Neither an old server nor an old window can start that exchange (docs/formats.md).
-constexpr std::uint64_t kSchemaBuild = 0x78739ca66cbf0969ull;
+// SessionsDiff.client_template is read through. A client omitting client-template
+// gets no template, and a server predating it ignores the capability.
+constexpr std::uint64_t kSchemaBuild = 0xc4124a8fde291837ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before
