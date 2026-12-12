@@ -76,6 +76,17 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME ui_layer_unit COMMAND nexus_ui_layer_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
 
+        # The client UI bundle from the server, the window's side (src/client_bundle.h): checked by the window's own
+        # validator before it is written, written whole when taken, refused and never written, the person's own edit and
+        # layer kept (client_bundle_test.cpp). No thread, no clock, no network; its files are in its own working directory.
+        add_executable(nexus_client_bundle_tests client_bundle_test.cpp)
+        target_compile_options(nexus_client_bundle_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_client_bundle_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_bundle)
+        add_test(NAME client_bundle_unit COMMAND nexus_client_bundle_tests
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_bundle)
+        set_tests_properties(client_bundle_unit PROPERTIES LABELS unit)
+
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
         # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /account. Pure
         # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
