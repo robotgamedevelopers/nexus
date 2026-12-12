@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "policy/application.h"
+#include "policy/wall_floor.h"
 
 struct NexusPolicyHost;
 
@@ -128,6 +129,9 @@ std::string accountAfterLimit(Host& host, const std::string& path, const std::st
 // The process wall (policy/rules/server/wall.star, docs/policy.md "The process wall"): the directories nexus-server
 // and everything it starts may read and write, and each harness's own state. Glenn, 2026-11-30: "by default it
 // accesses the one work directory where the AIs are under, and tmp dirs and that's it".
+// Every directory an AI's tools write, colon-joined (Drivers::wallEnv, then the launcher, policy/ai_identity.py): the one
+// list a configured directory must lie strictly inside none of, at every layer.
+inline constexpr const char* kAIWritersVariable = "NEXUS_AI_WRITERS";
 struct WallContext {
     std::string home;                       // the home directory
     std::vector<std::string> aiDirs;        // each AI's own directory on this machine
@@ -163,17 +167,16 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 //
 // Each configured directory (`--write-dir`, `--read-dir`) is granted only when configuredDirRefusal finds nothing,
 // checked against `home` and `writers` (every AI's directory and the temporary directories, each a place an AI's tools
-// write); each refused one goes to `refused` with why.
+// write); each refused one goes to `refused` with why, and the server does not start a driver with one (Drivers).
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
     std::vector<std::string>* refused = nullptr);
-// The places under the home directory no configured directory is, holds or is inside: the ssh keys, nexus's own state,
-// nova-bus's settings and the person's credential stores (drivers/claude/src/wall.ts kCredentialStores).
-inline constexpr const char* kWallFloorStores[] = {".ssh", ".nexus", ".config/nova-bus", "Library/Keychains",
-    ".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets"};
+// `argv` without each `--read-dir` or `--write-dir` pair that limitedWall refused (`refused`, "<flag> <dir> <why>"): the
+// server starts the driver without them, since a driver grants the directories its argv names itself.
+std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<std::string>& refused);
 // Why an AI's configured directory (ais.json writable_dirs or readable_dirs) is not granted, or empty when it is. The
 // wall names it and every layer under it resolves the name, so it must be an existing directory that is its own real
-// path (no link in any component), the home directory or above it never, not on the floor (kWallFloorStores, wallFloor),
+// path (no link in any component), the home directory or above it never, not on the floor (kWallFloorStores, policy/wall_floor.txt; wallFloor),
 // inside one of `roots` (the server's wall, by name or as it resolves), and not strictly inside one of `writers`, whose
 // writer could rename it and put a link in its place.
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,

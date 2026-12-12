@@ -4,6 +4,7 @@
 #include "policy/host.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -93,6 +94,51 @@ void configuredDirs() {
             std::find(list.begin(), list.end(), other) != list.end() && refused.empty(),
             "a configured directory that is its own real path, inside the wall, off the floor, is granted",
             std::string(flag) + " " + text(list) + " | " + text(refused));
+    }
+    // Every entry of the floor (kWallFloorStores, generated from policy/wall_floor.txt: policy/test_wall_floor.py holds
+    // the copy to the list), named directly or a directory inside it, under a root that holds it; on macOS in another
+    // case too (~/.SSH is ~/.ssh: canonical gives the case on disk, and the floor is compared in one case).
+    for (const char* store : nexus::policy::kWallFloorStores) {
+        const std::string place = home + "/" + store;
+        fs::create_directories(place + "/in");
+        nexus::policy::ProcessWall floorWall;
+        floorWall.write = {fs::path(place).parent_path().string(), place};
+        floorWall.read = floorWall.write;
+        std::vector<std::string> names = {place, place + "/in"};
+#if defined(__APPLE__)
+        std::string upper = store;
+        for (char& ch : upper) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        names.push_back(home + "/" + upper);
+#endif
+        for (const std::string& d : names)
+            for (const char* flag : {"--write-dir", "--read-dir"}) {
+                std::vector<std::string> refused;
+                const auto got = limitedWith(floorWall, {"driver", "--cwd", emma, flag, d}, home, writers, &refused);
+                const auto& list = std::string(flag) == "--write-dir" ? got.write : got.read;
+                check(std::find(list.begin(), list.end(), d) == list.end() && refused.size() == 1,
+                    "every floor entry is refused, named directly, inside it or in another case",
+                    std::string(flag) + " " + d + " | " + text(refused));
+            }
+    }
+#if defined(__APPLE__)
+    // A writer named in another case is the same directory on macOS.
+    {
+        std::string upperOther = other;
+        for (char& ch : upperOther) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        std::vector<std::string> refused;
+        limitedWith(wall, {"driver", "--cwd", emma, "--read-dir", other + "/sub"}, home, {upperOther}, &refused);
+        check(refused.size() == 1, "a directory inside a writer named in another case is refused", text(refused));
+    }
+#endif
+    // The server starts the driver without each refused directory (Drivers: a driver grants its argv's directories).
+    {
+        std::vector<std::string> refused;
+        const std::vector<std::string> argv = {"driver", "--cwd", emma, "--read-dir", work + "/to-ssh", "--read-dir",
+            shared, "--write-dir", other + "/sub", "--limit", "cwd"};
+        limitedWith(wall, argv, home, writers, &refused);
+        check(nexus::policy::withoutRefusedDirs(argv, refused) == std::vector<std::string>{"driver", "--cwd", emma,
+            "--read-dir", shared, "--limit", "cwd"}, "a refused directory is not passed to the driver",
+            text(nexus::policy::withoutRefusedDirs(argv, refused)));
     }
     std::error_code ec;
     fs::remove_all(base, ec);

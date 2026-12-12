@@ -489,7 +489,10 @@ private:
     // The process wall's variables for a driver started now (policy/host.h kWallReadVariable, kWallWriteVariable):
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for every driver, limited or not
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
-    std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
+    // Each configured directory the wall refused (policy::limitedWall) goes to `refused`, "<flag> <dir> <why>", and the
+    // server starts the driver without it. NEXUS_AI_WRITERS names every directory an AI's tools write (each AI's own and
+    // the temporary ones), for the launcher and the drivers to refuse a configured directory inside one.
+    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refused = nullptr) const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;
