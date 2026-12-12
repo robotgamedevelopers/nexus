@@ -3,6 +3,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -175,6 +176,9 @@ struct AccountSurface {
     TabStyle tabs;
     PromptStyle prompt;
     AccountMenuStyle accountMenu;   // the menu under an AI's tab (account_menu.h), from the policy's account_menu
+    // Strip projection only. The model retains every tab and its saved group.
+    std::set<std::string> hiddenTabGroups;
+    bool showTerminals = true;
     bool showTabs = true, reorderTabs = true, promptCommand = false;
     // draft_commands_only: the answer reads the draft (ui.draft) only when its first character is "/" or whitespace;
     // for any other draft it reads only that the draft is not empty. The window then asks again for a keystroke that

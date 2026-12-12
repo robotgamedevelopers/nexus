@@ -2616,6 +2616,52 @@ void wrapIsASetting() {
     CHECK(w.lit() == std::optional<std::size_t>(2) && w.cues == cues + 1); // on again, live
 }
 
+// A live preference filters the strip and keys together. No model removal,
+// shell close or discard of a plug-in's draft is part of hiding its kind.
+void tabKindsProjectTheLiveRow() {
+    for (bool sprint : {false, true}) {
+        Window w({{1, "first"}});
+        if (sprint) CHECK(w.model.add_dashboard("Sprint"));
+        w.frames(2);
+        w.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
+        const auto terminal = w.model.active();
+        const auto id = w.model.tab(terminal).id;
+        CHECK(w.terminals.running.count(id) == 1);
+        w.layer(R"({"tab_kinds":{"terminal":false}})");
+        CHECK(w.model.active() == 0);
+        CHECK(w.view.tabNodes.size() > terminal && w.view.tabNodes[terminal] == kPrLayoutNodeNone);
+        CHECK(!w.view.tabNodes.empty() && w.view.tabNodes[0] != kPrLayoutNodeNone);
+        CHECK(w.model.tab(0).kind == (sprint ? TabKind::Dashboard : TabKind::AI));
+        w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+        CHECK(w.model.active() == terminal - 1);
+        w.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
+        CHECK(w.terminals.running.size() == 1 && w.model.tab_count() == terminal + 1);
+        w.key(PrAppKey('1'), PrAppKeyCode_Digit1, style::kCommand);
+        CHECK(w.model.active() == 0);
+        w.layer("{}");
+        CHECK(w.view.tabNodes.size() > terminal && w.view.tabNodes[terminal] != kPrLayoutNodeNone);
+        CHECK(w.model.tab(terminal).id == id && w.terminals.running.count(id) == 1);
+    }
+    Window w({{1, "first"}});
+    w.model.open_extension("notes", "Writing", "Notes");
+    const auto notes = w.model.active();
+    CHECK(w.model.edit_extension(notes, "draft"));
+    w.layer(R"({"tab_types":[{"id":"notes","title":"Notes","group":"Writing","open":"Command+E"}],
+                "tab_kinds":{"notes":false}})");
+    CHECK(w.view.tabNodes.size() > notes && w.view.tabNodes[notes] == kPrLayoutNodeNone);
+    for (const auto& key : w.view.windowApp.shortcuts) CHECK(key.command != WindowCommand::OpenTab);
+    w.layer(R"({"tab_types":[{"id":"notes","title":"Notes","group":"Writing","open":"Command+E"}]})");
+    CHECK(w.view.tabNodes.size() > notes && w.view.tabNodes[notes] != kPrLayoutNodeNone);
+    CHECK(w.model.tab(notes).draft == "draft");
+
+    Window phone({{1, "first"}}, {390, 844}, "phone");
+    phone.model.add_terminal();
+    phone.layer(R"({"tab_kinds":{"terminal":false}})");
+    const auto& surface = phone.view.windowApp.surface;
+    CHECK(surface.menuTabs && *surface.menuTabs == std::vector<std::size_t>({0, 1}));
+    for (const auto& row : surface.menuRows) CHECK(row.command.command != WindowCommand::OpenTerminal);
+}
+
 // Tab stepping by Command-Left/Right with no menu wraps round the row (Glenn, 2026-12-09: "can you please make it so
 // that the tab menu left/right wraps around selection"): on the first of three tabs Command-Left selects the last, and
 // on the last Command-Right the first, each with the tab cue once, and the window then stands still (no tab, strip or
@@ -3308,6 +3354,7 @@ int main(int argc, char** argv) {
     slashLoadIsCommandL();
     closedLeaves();
     wrapIsASetting();
+    tabKindsProjectTheLiveRow();
     tabStepWrapsAtTheEnds();
     listedKeysPassTheMenu();
     theMenuIsRounded();

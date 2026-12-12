@@ -677,7 +677,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
     for plugin in config.get("tab_types", []):
         for key, verb in [("open", "Open"), ("close", "Close"), ("invoke", "Run")]:
-            if plugin.get(key):
+            if plugin.get(key) and config.get("tab_kinds", {}).get(plugin["id"], True):
                 row("tab_type", [plugin[key]], verb + " " + plugin.get("title", plugin["id"]))
     # Reading the conversation.
     scroll = _by_value(config.get("transcript_scroll_keys", {
@@ -754,6 +754,8 @@ def _help_sheet(config, platform = "macos", version = ""):
     pc = help["pc"]
     hidden = config.get("help", {}).get("unlisted", _HELP_UNLISTED)
     rows = _command_rows(config) + _help_key_rows(config, names, pc, platform)
+    if not config.get("tab_kinds", {}).get("terminal", True):
+        rows = [row for row in rows if row["id"] not in ["/terminal", "terminal_open", "terminal_reopen", "tab_close"]]
     unlisted = []
     for row in rows:
         if row["id"] in hidden:
@@ -886,10 +888,34 @@ def _window_command(action):
             "previous_session": ["step_session", -1], "next_session": ["step_session", 1],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
 
-def _shortcuts(config):
+# Visibility is a projection of the live tabs. Never split a drag strip, close
+# a tab, or hide the only way back to a running shell on an empty roster.
+def _hidden_groups(kinds, types, tabs):
+    optional = {"terminal": True}
+    for plugin in types:
+        optional[plugin["id"]] = True
+    for kind, enabled in kinds.items():
+        if type(enabled) != "bool" or (not optional.get(kind) and not (kind in ["ai", "dashboard"] and enabled)):
+            fail("tab_kinds: expected a boolean for terminal or a registered type; ai and dashboard must stay on: " + kind)
+    if False not in kinds.values():
+        return {}
+    hidden = {}
+    for tab in tabs:
+        kind = tab["type"] if tab["kind"] == "extension" else tab["kind"]
+        group = tab.get("group", "")
+        hidden[group] = hidden.get(group, True) and bool(group) and not kinds.get(kind, True)
+    return {g: True for g, off in hidden.items() if off} if False in hidden.values() else {}
+
+def _shortcuts(config, visible, terminals):
     keys = []
     for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
         command = _window_command(action)
+        if not terminals and action in ["open_terminal", "reopen_terminal"]:
+            continue
+        if command and command[0] == "select_tab" and visible:
+            if command[1] >= len(visible):
+                continue
+            command = ["select_tab", visible[command[1]]]
         if command:
             keys.append([chord] + command)
     return keys
@@ -978,12 +1004,13 @@ def _phone(window, state, config):
     window["voice_mic"] = phone.get("voice", True)
     window["tab_titles"] = window.get("tab_titles") or _titles(ui.get("tabs", []), config)
     window["voice_names"] = phone.get("voice_names", {})
-    window["menu_tabs"] = _menu_tabs(ui.get("tabs", []), phone)
+    tabs = ui.get("tabs", [])
+    window["menu_tabs"] = [i for i in _menu_tabs(tabs, phone) if tabs[i].get("group") not in window["hidden_tab_groups"]]
     # The list's rows after the tabs: a New terminal row opens a terminal on the server (docs/terminals.md) while the
     # window can (ui.terminals); then Hide mode, Command-H's touch form, checked while it is on (the phone has no
     # account menu under a tab to hold it; docs/policy.md "Touch forms of the keys").
     rows = []
-    if ui.get("terminals", False):
+    if window["show_terminals"] and ui.get("terminals", False):
         rows.append({"title": "New terminal", "command": "open_terminal"})
     rows.append({"title": "Hide mode", "command": "hide_mode"})
     window["menu_rows"] = rows
@@ -1008,10 +1035,16 @@ def handle(event, state, config):
     if event == "lock":
         return {"idle_minutes": config.get("lock_idle_minutes", 10)}
     if event == "window":
-        shortcuts = _shortcuts(config)
+        types = config.get("tab_types", [])
+        kinds = config.get("tab_kinds", {})
+        tabs = state.get("ui", {}).get("tabs", [])
+        hidden = _hidden_groups(kinds, types, tabs)
+        visible = [i for i, tab in enumerate(tabs) if tab.get("group") not in hidden] if hidden else []
+        terminals = kinds.get("terminal", True)
+        shortcuts = _shortcuts(config, visible, terminals)
         for chord in config.get("hide_mode_keys", _HIDE_MODE_KEYS):
             shortcuts = _bind(shortcuts, chord, ["hide_mode"])
-        count = state.get("tab_count", 0)
+        count = len(visible) or state.get("tab_count", 0)
         if count:
             # Command-Left/Right wrap round the row: the last from the first, the first from the last, menu open or not
             # (Glenn, 2026-12-09: "can you please make it so that the tab menu left/right wraps around selection", "in
@@ -1019,9 +1052,12 @@ def handle(event, state, config):
             # select_tab), and plain Left/Right on a focused tab at its strip's end run it (src/view.cpp strip), so this
             # is every left/right tab step's target. tab_navigation_wrap false in config.json stops them at the ends.
             for chord, direction in config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}).items():
-                target = state["active_tab"] + direction
+                active = state["active_tab"]
+                if visible:
+                    active = visible.index(active) if active in visible else 0
+                target = active + direction
                 target = target % count if config.get("tab_navigation_wrap", True) else max(0, min(target, count - 1))
-                shortcuts = _bind(shortcuts, chord, ["select_tab", target])
+                shortcuts = _bind(shortcuts, chord, ["select_tab", visible[target] if visible else target])
             for chord, direction in config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}).items():
                 shortcuts = _bind(shortcuts, chord, ["move_tab", direction])
         if state["tab"] == "dashboard":
@@ -1040,7 +1076,6 @@ def handle(event, state, config):
                 if config.get("centered_account_menu", False) and not state.get("account_picker_open") and not state.get("needs_sign_in") and command in ["previous", "next"]:
                     command = "open"
                 shortcuts = _bind(shortcuts, chord, ["account_picker", command])
-        types = config.get("tab_types", [])
         groups = _tab_groups(config, types)
         tab_type = state.get("type", "") if state["tab"] == "extension" else state["tab"]
         group_id = state.get("group", "")
@@ -1058,7 +1093,7 @@ def handle(event, state, config):
         panels = _panels(state)
         caption = ""
         for plugin in types:
-            if plugin.get("open"):
+            if plugin.get("open") and kinds.get(plugin["id"], True):
                 shortcuts = _bind(shortcuts, plugin["open"], ["open_tab", plugin["id"]])
             if state["tab"] == "extension" and state["type"] == plugin["id"]:
                 panels = list(plugin.get("panels", ["native"] if plugin.get("native") else ["label"]))
@@ -1147,6 +1182,8 @@ def handle(event, state, config):
             "modals": _modals(config),
             "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,
+            "hidden_tab_groups": hidden.keys(),
+            "show_terminals": terminals,
             "closable": closable,
             "shortcuts": shortcuts,
             "panels": panels,
@@ -1388,6 +1425,8 @@ def handle(event, state, config):
                 return [{"op": "notice", "text": "Use /merge on its own: it merges every session of this AI into one."}]
             return [{"op": "merge"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/terminal":
+            if not config.get("tab_kinds", {}).get("terminal", True):
+                return [{"op": "notice", "text": "Terminal tabs are turned off on this machine."}]
             return [{"op": "open_terminal"}]
         # /close closes the session the tab shows at once, never asking (Glenn, 2026-12-08: "please add /close which
         # means close the current AI tab session. When done this way there is no confirm dialog. When you are on the

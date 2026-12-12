@@ -28,7 +28,7 @@ pub const CLIENT_KEYS: &[&str] = &[
     "prompt_selection_shortcuts",
     "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "repeating_keys", "session_menu_passes",
     "show_tabs", "sign_in_on_select", "sounds",
-    "tab_groups", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
+    "tab_groups", "tab_kinds", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
     "terminal_undo_close_kept", "terminal_undo_close_seconds",
     "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",
     "ui_scroll", "ui_style", "ui_text", "window_keys",
@@ -46,6 +46,8 @@ pub const LOCKED: &[(&str, &str)] = &[
     ("hold_on_enter", "Enter holds the message in its AI tab (AGENTS.md, \"AI tabs\")"),
     ("model_effort_keys", "Command-M and Command-E open the model and effort pickers (AGENTS.md, \"AI tabs\")"),
     ("hide_mode_keys", "Command-H toggles hide mode (AGENTS.md, \"AI tabs\")"),
+    ("tab_kinds.ai", "AI tabs always stay available (AGENTS.md, \"Tabs\")"),
+    ("tab_kinds.dashboard", "the sprint dashboard stays first when present (AGENTS.md, \"Tabs\")"),
     ("tab_groups", "the strip holds the sprint tab, then the AIs, then the terminals (AGENTS.md, \"Tabs\")"),
     ("tab_reorder", "Command-Shift-PageUp and PageDown reorder a tab within its group (AGENTS.md, \"Tabs\")"),
     ("reorder_tabs", "click-drag reorders a tab within its group (AGENTS.md, \"Tabs\")"),
@@ -350,7 +352,8 @@ mod tests {
     #[test]
     fn locked_and_unknown_keys_are_refused() {
         let s = json!({});
-        for key in ["overlay_hotkey", "ui_scroll.spring_omega", "ui_keys.submit", "tab_groups"] {
+        for key in ["overlay_hotkey", "ui_scroll.spring_omega", "ui_keys.submit", "tab_groups", "tab_kinds",
+                    "tab_kinds.ai", "tab_kinds.dashboard"] {
             let why = plan(&s, &[], &request("set", key, Some(json!(1)))).unwrap_err().to_string();
             assert!(why.contains("locked") && why.contains("AGENTS.md"), "{key}: {why}");
         }
@@ -358,6 +361,7 @@ mod tests {
         let why = plan(&s, &[], &request("set", "ui_keys", Some(json!({})))).unwrap_err().to_string();
         assert!(why.contains("ui_keys.<field>"), "{why}");
         assert!(plan(&s, &[], &request("set", "ui_keys.copy", Some(json!("Command+C")))).is_ok());
+        assert!(plan(&s, &[], &request("set", "tab_kinds.terminal", Some(json!(false)))).is_ok());
         // A server setting is not the window's.
         let why = plan(&s, &[], &request("set", "take_queue.join", Some(json!(" ")))).unwrap_err().to_string();
         assert!(why.contains("not a setting of the window"), "{why}");
