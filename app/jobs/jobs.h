@@ -402,7 +402,8 @@ private:
     void write_redacted_bytes(Entry& e, const std::string& bytes, std::size_t stream = 0);
     void flush_redactor(Entry& e);
     void drain_handles(Entry& e, bool final_drain = true);
-    void record_end_line(const Entry& e, EndedOutcome outcome);
+    Status retire_and_report(const Entry& e);
+    Status record_end_line(const Entry& e, EndedOutcome outcome);
 };
 
 // ---- Timers & Repeating Ticks (RepeatWakes.tla parity) ----

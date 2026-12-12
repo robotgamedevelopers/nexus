@@ -19,4 +19,5 @@ Index == 2 * operation - (IF committed THEN 0 ELSE 1)
 ExitSurvives == /\ Len(Observed) = 4
                 /\ Observed[Index].committed = committed
                 /\ Observed[Index].retained = ~committed
+OneNotice == Observed[Index].notices = (IF committed THEN 1 ELSE 0)
 =============================================================================

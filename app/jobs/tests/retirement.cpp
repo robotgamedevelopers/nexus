@@ -48,7 +48,7 @@ struct CutStore final : MemoryJobStore {
     }
 };
 
-void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, bool reverse = false) {
+void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, bool reverse = false, bool duplicate = false) {
     ManualClock clock;
     AuditLog audit(clock);
     held::Manager core;
@@ -61,8 +61,12 @@ void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, b
     initial.id = 1;
     initial.held_id = 17;
     initial.held_token = "fixture";
+    initial.session_id = "retry";
     CHECK_OK(store.upsert(initial));
-    JobManager jobs(core, clock, audit, &store);
+    MemoryEndedWorkStore end_store;
+    EndedWorkTracker ended(clock, audit, &end_store);
+    CHECK_OK(ended.start_session(initial.session_id));
+    JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
     JobRecoveryTestAccess::attach(jobs, initial);
 
     store.fail = true;
@@ -77,7 +81,9 @@ void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, b
                               snapshot.record.has_exit_status && snapshot.record.exit_status.code == 23;
         const bool committed = row.has_exit_status && row.exit_status.code == 23 &&
                                row.state == (cancel ? JobState::cancelled : JobState::exited);
-        *trace << "  [retained |-> " << (retained ? "TRUE" : "FALSE")
+        EndedSessionState session;
+        CHECK(ended.inspect(initial.session_id, session));
+        *trace << "  [notices |-> " << session.pending_lines.size() << ", retained |-> " << (retained ? "TRUE" : "FALSE")
                << ", committed |-> " << (committed ? "TRUE" : "FALSE") << (last ? "]\n" : "],\n");
     };
     if (trace) {
@@ -87,6 +93,8 @@ void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, b
         if (!reverse) {
             store.fail = false;
             CHECK_OK(jobs.poll_all());
+            if (duplicate) CHECK_OK(ended.note_session_ended(initial.session_id, {EndedWorkLine{}}));
+            CHECK_OK(jobs.adopt_swap());
         }
         observe(cancel);
         return;
@@ -116,8 +124,16 @@ void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, b
     CHECK_OK(core.get(17, info));
     CHECK(info.record.state == held::State::retired);
     CHECK(audit.entries().size() == 1);
-    JobManager fresh(core, clock, audit, &store);
+    EndedWorkTracker restored(clock, audit, &end_store);
+    CHECK_OK(restored.load());
+    JobManager fresh(core, clock, audit, &store, nullptr, nullptr, &restored);
     CHECK_OK(fresh.adopt_swap());
+    CHECK_OK(fresh.poll_all());
+    EndedSessionState session;
+    CHECK(restored.inspect(initial.session_id, session));
+    CHECK(!session.live && session.pending_lines.size() == 1);
+    CHECK(session.pending_lines.size() == 1 && session.pending_lines[0].outcome ==
+          (cancel ? EndedOutcome::ended : EndedOutcome::finished_on_own));
     CHECK_OK(fresh.get(1, out));
     CHECK(out.state == saved.state && out.has_exit_status && out.exit_status.code == 23);
 }
@@ -137,13 +153,24 @@ void swap_after_commit(bool same_job) {
     saved.id = 1;
     saved.held_id = 17;
     saved.held_token = same_job ? "fixture" : "another-job";
+    saved.session_id = "pre-retire";
     saved.state = JobState::exited;
     saved.has_exit_status = true;
     saved.exit_status.code = 23;
     CHECK_OK(store.upsert(saved));
-    JobManager fresh(core, clock, audit, &store);
+    MemoryEndedWorkStore end_store;
+    EndedWorkTracker ended(clock, audit, &end_store);
+    JobManager fresh(core, clock, audit, &store, nullptr, nullptr, &ended);
     CHECK_OK(fresh.adopt_swap());
     CHECK_OK(fresh.adopt_swap());
+    EndedSessionState session;
+    CHECK(ended.inspect(saved.session_id, session) == same_job);
+    CHECK(session.pending_lines.size() == (same_job ? 1u : 0u));
+    int exits = 0;
+    for (const auto& r : audit.entries()) {
+        if (r.kind == AuditKind::job_exit) ++exits;
+    }
+    CHECK(exits == (same_job ? 1 : 0));
     CHECK_OK(core.get(17, info));
     CHECK(info.record.state == (same_job ? held::State::retired : held::State::exited));
     CHECK(store.read().exit_status.code == 23);
@@ -153,11 +180,12 @@ void swap_after_commit(bool same_job) {
 int main(int argc, char** argv) {
     if (argc != 1) {
         const bool reverse = argc == 5 && std::string(argv[4]) == "--faulty-early";
-        if (argc != 4 && !reverse) return 2;
+        const bool duplicate = argc == 5 && std::string(argv[4]) == "--faulty-duplicate";
+        if (argc != 4 && !reverse && !duplicate) return 2;
         std::ofstream trace(argv[3]);
         trace << "---- MODULE JobRetirementData ----\nObserved == <<\n";
-        exercise(false, false, &trace, reverse);
-        exercise(true, true, &trace, reverse);
+        exercise(false, false, &trace, reverse, duplicate);
+        exercise(true, true, &trace, reverse, duplicate);
         trace << ">>\n====\n";
         trace.close();
         CHECK(trace.good());

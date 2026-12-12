@@ -74,6 +74,15 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
     target_compile_options(app_jobs_walk PRIVATE ${jobs_warnings})
 
+    add_executable(app_jobs_runner_audit_test tests/runner_audit_test.cpp)
+    target_link_libraries(app_jobs_runner_audit_test PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_runner_audit_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_runner_audit_test PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_runner_audit_test")
+    add_test(NAME app_jobs_runner_audit_test COMMAND app_jobs_runner_audit_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_runner_audit_test")
+    set_tests_properties(app_jobs_runner_audit_test PROPERTIES TIMEOUT 60)
+
     add_executable(app_jobs_retirement tests/retirement.cpp)
     target_link_libraries(app_jobs_retirement PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_retirement PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
@@ -148,6 +157,8 @@ if(NEXUS_APP_JOBS_MODELS)
              WALK app_jobs_retirement DATA JobRetirementData SEED 1 STEPS 4)
     jobs_tlc(app_tlc_jobs_early_retirement JobRetirementTrace JobRetirementTrace.cfg invariant NODEADLOCK
              PROPERTY ExitSurvives WALK app_jobs_retirement DATA JobRetirementData SEED 1 STEPS 4 FAULTY early)
+    jobs_tlc(app_tlc_jobs_duplicate_notice JobRetirementTrace JobRetirementTrace.cfg invariant NODEADLOCK
+             PROPERTY OneNotice WALK app_jobs_retirement DATA JobRetirementData SEED 1 STEPS 4 FAULTY duplicate)
     jobs_tlc(app_tlc_jobs_drainplan AppJobs witnesses/WAppJobsDrainPlan.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_drainfirst3 AppJobs witnesses/WAppJobsDrainFirst3.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_loseonrestart AppJobs witnesses/WAppJobsLoseOnRestart.cfg invariant PROPERTY CommittedJobSurvivesRestart NODEADLOCK)
