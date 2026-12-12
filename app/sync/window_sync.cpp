@@ -482,27 +482,23 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         return Status::make(Code::Failed, "malformed BlobChunk");
     }
 
+    std::size_t staged_bytes = 0;
+    for (const auto& [k, v] : staging_blobs_) {
+        (void)k;
+        staged_bytes += v.bytes.size();
+    }
     auto sbit = staging_blobs_.find(blob_id);
     if (sbit == staging_blobs_.end()) {
         if (staging_blobs_.size() >= kMaxStagingBlobs) {
             return Status::make(Code::Busy, "too many concurrent staging blobs");
-        }
-        std::size_t staged_bytes = 0;
-        for (const auto& [k, v] : staging_blobs_) {
-            (void)k;
-            staged_bytes += v.bytes.size();
         }
         if (staged_bytes + data.size() > kMaxStagingBlobBytes) {
             return Status::make(Code::Busy, "staging blob byte cap exceeded");
         }
         sbit = staging_blobs_.emplace(blob_id, StagingBlob{}).first;
     } else {
-        std::size_t staged_bytes = 0;
-        for (const auto& [k, v] : staging_blobs_) {
-            (void)k;
-            staged_bytes += v.bytes.size();
-        }
-        if (offset != 0 && staged_bytes + data.size() > kMaxStagingBlobBytes) {
+        const std::size_t other_bytes = (offset == 0) ? (staged_bytes - sbit->second.bytes.size()) : staged_bytes;
+        if (other_bytes + data.size() > kMaxStagingBlobBytes) {
             staging_blobs_.erase(sbit);
             return Status::make(Code::Busy, "staging blob byte cap exceeded");
         }

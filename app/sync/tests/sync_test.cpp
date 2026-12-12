@@ -2931,6 +2931,34 @@ void test_sync_framing_reconnect_and_bounds_hardening() {
             }
         }
         CHECK(saw_cap);
+
+        // Existing blob restarted at offset=0 must also enforce kMaxStagingBlobBytes (32 MiB) against other blobs' bytes,
+        // while subtracting the restarted blob's own prior bytes.
+        MemoryChannelPair ch2;
+        WindowSync win2(ch2.window_side());
+        auto send_chunk = [&](const std::string& id, std::uint64_t total, std::uint64_t off, std::size_t nbytes) -> Status {
+            store::Writer wb;
+            wb.str(id);
+            wb.u64(total);
+            wb.u32(0x12345678u);
+            wb.u64(off);
+            wb.bytes(store::Bytes(nbytes, std::uint8_t{'b'}));
+            ch2.inject_server_to_window(kChannelBlob, wire::encode_frame(SyncVersion{}, wire::MsgType::BlobChunk, wb.out()));
+            return win2.tick();
+        };
+        // Stage 29.5 MiB across fill-0..fill-8 (8 * 3.5 MiB + 1.5 MiB; each < 4 MiB so 1 tick consumes it).
+        constexpr std::size_t kChunk = 3584u * 1024u;  // 3.5 MiB
+        for (int i = 0; i < 8; ++i) {
+            CHECK(send_chunk("fill-" + std::to_string(i), 8u * 1024u * 1024u, 0, kChunk).is_ok());
+        }
+        CHECK(send_chunk("fill-8", 8u * 1024u * 1024u, 0, 1536u * 1024u).is_ok());
+        // Stage "restart-me" with 2.5 MiB (total = 32.0 MiB <= 32 MiB).
+        CHECK(send_chunk("restart-me", 8u * 1024u * 1024u, 0, 2560u * 1024u).is_ok());
+        // Legitimate offset=0 restart of "restart-me" with 2.0 MiB -> other_bytes(29.5 MiB) + 2.0 MiB = 31.5 MiB <= 32 MiB.
+        CHECK(send_chunk("restart-me", 8u * 1024u * 1024u, 0, 2048u * 1024u).is_ok());
+        // Over-cap offset=0 restart of "restart-me" with 3.0 MiB -> 29.5 + 3.0 = 32.5 MiB > 32 MiB -> Busy!
+        Status cap_s = send_chunk("restart-me", 8u * 1024u * 1024u, 0, 3072u * 1024u);
+        CHECK(cap_s.code == Code::Busy);
     }
 
     // 5. decode_window_handover leaves output containers clean when payload is truncated.
