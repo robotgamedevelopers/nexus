@@ -1,15 +1,23 @@
 #!/bin/sh
 # tools/nexus-ios-gate, the forced command of an iPhone's or iPad's ssh key: the lines the app's link sends run, as
-# their words; anything else is refused with status 126. SHELL is /bin/echo, so a line that runs prints its words and
-# nothing is run. The lines are quoted as src/link/bootstrap.cpp remoteLine quotes them.
+# their words; anything else is refused with status 126. The test shells print their arguments instead of running them.
+# The lines are quoted as src/link/bootstrap.cpp remoteLine quotes them.
 #
 # Usage: sh tests/ios/gate_test.sh tools/nexus-ios-gate
 set -u
+if [ "${GATE_TEST_SHELL_STUB:-}" = yes ]; then
+    printf '<%s>\n' "$@"
+    exit 0
+fi
+case $0 in
+    /*) shell_stub=$0 ;;
+    *) shell_stub=$PWD/$0 ;;
+esac
 gate=$1
 failures=0
 
 quote() {   # one word, as bootstrap.cpp quoted(): in single quotes, each ' as '\''
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+    printf "'%s'" "$(printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g")"
 }
 line() {    # exec "$SHELL" -l -c <the quoted words, quoted again>
     inner=""
@@ -29,8 +37,8 @@ check() {   # NAME WANT(run|refuse) EXPECTED_OUTPUT LINE
         echo "ok   $1"
     fi
 }
-check_locale() { # LOCALE NAME WANT(run|refuse) EXPECTED_OUTPUT LINE
-    out=$(LC_ALL="$1" SHELL=/bin/echo SSH_ORIGINAL_COMMAND="$5" sh "$gate" 2>&1)
+check_locale() { # LOCALE NAME WANT(run|refuse) EXPECTED_OUTPUT LINE [SHELL_STUB]
+    out=$(LC_ALL="$1" GATE_TEST_SHELL_STUB=yes SHELL="${6:-/bin/echo}" SSH_ORIGINAL_COMMAND="$5" sh "$gate" 2>&1)
     status=$?
     if [ "$3" = run ] && { [ $status -ne 0 ] || [ "$out" != "$4" ]; }; then
         echo "FAIL $2 ($1): wanted it run as [$4], got status $status [$out]"
@@ -43,6 +51,13 @@ check_locale() { # LOCALE NAME WANT(run|refuse) EXPECTED_OUTPUT LINE
     fi
 }
 
+check_image() { # LOCALE NAME PATH
+    check_locale "$1" "$2" run \
+        "$(printf '<%s>\n' -l -c 'exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server reply-image 3 "$1"' nexus-ios-gate "$3")" \
+        "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server reply-image 3 "$3")" \
+        "$shell_stub"
+}
+
 # Positive cases: bootstrapCommand / remoteLine and the window's auxiliary commands.
 check new run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server new --client window-0123456789abcdef --next 12"     "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server new --client window-0123456789abcdef --next 12)"
 check "all 4 allowed env vars + ipv4" run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=100.76.29.55 nexus-server new --client c1 --next 1"     "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=100.76.29.55 nexus-server new --client c1 --next 1)"
@@ -50,8 +65,7 @@ check "ipv6 NEXUS_UDP_ADDRESS" run "-l -c exec env NEXUS_ASK_RUNNING=1 NEXUS_UDP
 check history run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server history-page 3 1 40"     "$(line env NEXUS_STATE_FORMAT=5 nexus-server history-page 3 1 40)"
 check "history zero offset" run "-l -c exec nexus-server history-page 3 1 0"     "$(line nexus-server history-page 3 1 0)"
 check bare run "-l -c exec nexus-server new" "$(line nexus-server new)"
-check "reply image" run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server reply-image 3 /tmp/reply+image.png" \
-    "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server reply-image 3 /tmp/reply+image.png)"
+check_image C "reply image" /tmp/reply+image.png
 check "first archived page" run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server archived-page ai.dev-1 0" \
     "$(line env NEXUS_STATE_FORMAT=5 nexus-server archived-page ai.dev-1 0)"
 check "next archived page" run "-l -c exec nexus-server archived-page ai.dev-1 40" \
@@ -115,6 +129,13 @@ check "image parent component" refuse "" "$(line nexus-server reply-image 3 /tmp
 check "image dot component" refuse "" "$(line nexus-server reply-image 3 /tmp/./image.png)"
 check "image doubled separator" refuse "" "$(line nexus-server reply-image 3 /tmp//image.png)"
 check "image extra flag" refuse "" "$(line nexus-server reply-image 3 /tmp/image.png --dir /tmp)"
+check "image quote" refuse "" "$(line nexus-server reply-image 3 "/tmp/it's.png")"
+check "image semicolon" refuse "" "$(line nexus-server reply-image 3 '/tmp/shot;other.png')"
+check "image wildcard" refuse "" "$(line nexus-server reply-image 3 '/tmp/shot*.png')"
+check "image tab" refuse "" "$(line nexus-server reply-image 3 "$(printf '/tmp/shot\t.png')")"
+check "image newline" refuse "" "$(line nexus-server reply-image 3 "$(printf '/tmp/shot\n.png')")"
+check "space outside image path" refuse "" "$(line nexus-server new --client 'window 1' --next 1)"
+check "path outside image verb" refuse "" "$(line nexus-server archived-page ai.dev-1 '/tmp/Screen Shot.png')"
 check "archive missing cursor" refuse "" "$(line nexus-server archived-page ai.dev-1)"
 check "archive invalid cursor" refuse "" "$(line nexus-server archived-page ai.dev-1 -1)"
 check "archive overlong cursor" refuse "" "$(line nexus-server archived-page ai.dev-1 123456789012345678901)"
@@ -131,6 +152,7 @@ check "vault invalid key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1
 check "vault value in the command" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 set DEMO_KEY dummy)"
 
 # Locale-independence checks (UTF-8 collation must not admit lowercase or accented letters)
+image_at_limit=$(awk 'BEGIN { printf "/"; for (i = 0; i < 4093; i++) printf "a"; printf "é" }')
 for loc_val in en_US.UTF-8 C.UTF-8 C; do
     check_locale "$loc_val" "utf8 valid new" run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server new --client window-1 --next 1"         "$(line env NEXUS_STATE_FORMAT=5 nexus-server new --client window-1 --next 1)"
     check_locale "$loc_val" "utf8 refuses NEXUS_low=1" refuse "" "$(line env NEXUS_low=1 nexus-server new)"
@@ -139,7 +161,11 @@ for loc_val in en_US.UTF-8 C.UTF-8 C; do
     check_locale "$loc_val" "archive accepts an ASCII AI" run "-l -c exec nexus-server archived-page ai.dev-1 0" \
         "$(line nexus-server archived-page ai.dev-1 0)"
     check_locale "$loc_val" "archive refuses a non-ASCII AI" refuse "" "$(line nexus-server archived-page ai_Ä 0)"
-    check_locale "$loc_val" "image refuses a non-ASCII path" refuse "" "$(line nexus-server reply-image 3 /tmp/Ä.png)"
+    check_image "$loc_val" "image with spaces and UTF-8" '/tmp/Screenshots/Screen Shot 2026-12-11 at 6.30.02 PM 🐈.png'
+    check_image "$loc_val" "image at the byte limit" "$image_at_limit"
+    check_locale "$loc_val" "image beyond the byte limit" refuse "" "$(line nexus-server reply-image 3 "$image_at_limit"a)"
+    check_locale "$loc_val" "image with malformed UTF-8" refuse "" "$(line nexus-server reply-image 3 "$(printf '/tmp/shot\377.png')")"
+    check_locale "$loc_val" "image with a Unicode control" refuse "" "$(line nexus-server reply-image 3 "$(printf '/tmp/shot\302\205.png')")"
     check_locale "$loc_val" "vault refuses a non-ASCII key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 show KEY_Ä)"
 done
 

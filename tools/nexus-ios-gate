@@ -5,9 +5,8 @@
 #   restrict,command="$HOME/.local/bin/nexus-ios-gate" ecdsa-sha2-nistp256 AAAA... nexus-ios
 #
 # ssh puts the command the app asked for in SSH_ORIGINAL_COMMAND: `exec "$SHELL" -l -c '<words>'`, each word quoted
-# (bootstrap.cpp remoteLine). The gate takes the words back out, refuses any word outside a plain set of ASCII
-# characters (letters, digits, and _ . : , = / + -), checks their shape, and runs them itself in the login shell, as the
-# link asks.
+# (bootstrap.cpp remoteLine). The gate takes the words back out and checks their shape before starting the login shell.
+# Words use a plain ASCII set. The final reply-image path also permits spaces and UTF-8 and travels as a separate argument.
 set -eu
 
 refuse() {
@@ -66,13 +65,31 @@ is_vault_name() {
     [ "${#1}" -le 128 ]
 }
 
+is_ascii_word() {
+    case $1 in
+        "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:,=/+-]*) return 1 ;;
+    esac
+}
+
 # Match the server's lexical path checks. The server verifies the file, type and session's path scope.
 is_image_path() {
     case $1 in
         */ | *//* | */./* | */../* | */. | */..) return 1 ;;
-        /*) [ "${#1}" -le 4096 ] ;;
+        /*) ;;
         *) return 1 ;;
     esac
+    if is_ascii_word "$1"; then
+        [ "${#1}" -le 4096 ]
+        return
+    fi
+    # Decode strictly from bytes regardless of the login locale. Keep the ASCII allowlist plus space.
+    /usr/bin/perl -T -C0 -MEncode=decode,FB_CROAK -e '
+        my $path = $ARGV[0];
+        exit 1 if length($path) > 4096;
+        my $decoded = eval { decode("UTF-8", $path, FB_CROAK) };
+        exit 1 if !defined $decoded || $decoded =~ /\p{Cc}/;
+        exit($decoded =~ /[^A-Za-z0-9_.:,=\/+ \x{80}-\x{10FFFF}-]/ ? 1 : 0);
+    ' -- "$1"
 }
 
 line=${SSH_ORIGINAL_COMMAND:-}
@@ -91,6 +108,7 @@ rest=${rest#"'"}
 rest=${rest%"'"}
 q="'\\''"
 words=""
+image_path=""
 while [ -n "$rest" ]; do
     case $rest in
         "$q"*) rest=${rest#"$q"} ;;
@@ -99,11 +117,12 @@ while [ -n "$rest" ]; do
     word=${rest%%"$q"*}
     [ "$word" != "$rest" ] || refuse "a word is not closed"
     rest=${rest#"$word$q"}
-    case $word in
-        "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:,=/+-]*)
-            refuse "a word holds more than letters, digits and _ . : , = / + -"
-            ;;
-    esac
+    if [ -z "$rest" ]; then
+        case $word in
+            /*) image_path=$word; break ;;
+        esac
+    fi
+    is_ascii_word "$word" || refuse "a word holds more than letters, digits and _ . : , = / + -"
     words="$words $word"
     case $rest in
         " "*)
@@ -157,6 +176,7 @@ if [ "${1:-}" = env ]; then
     [ "$saw_env" -eq 1 ] || refuse "env without allowed NEXUS_ variable"
 fi
 [ "${1:-}" = nexus-server ] || refuse "not nexus-server"
+[ -z "$image_path" ] || [ "${2:-}" = reply-image ] || refuse "a path is only allowed for nexus-server reply-image"
 case ${2:-} in
     new)
         if [ $# -eq 2 ]; then
@@ -173,7 +193,7 @@ case ${2:-} in
         fi
         ;;
     reply-image)
-        if [ $# -ne 4 ] || ! is_uint "$3" || ! is_image_path "$4"; then
+        if [ $# -ne 3 ] || ! is_uint "$3" || ! is_image_path "$image_path"; then
             refuse "invalid arguments for nexus-server reply-image"
         fi
         ;;
@@ -199,4 +219,7 @@ case ${2:-} in
     *) refuse "invalid nexus-server verb" ;;
 esac
 [ -n "${SHELL:-}" ] || refuse "SHELL is not set"
+if [ "${2:-}" = reply-image ]; then
+    exec "$SHELL" -l -c "exec$words "'"$1"' nexus-ios-gate "$image_path"
+fi
 exec "$SHELL" -l -c "exec$words"
