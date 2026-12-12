@@ -90,9 +90,10 @@ given):
 
 Every harness uses the same layout. Run `nexus-server home plan <ai>` and check the paths, then
 `nexus-server home make <ai>`. When the local instance already works in `<home_root>/<ai>`, this fills missing
-folders in place. It keeps configured memory and cairn directories in use, including custom names. If the AI
-already has memory in the default location under `~/.nexus/server/ais`, it continues to use that directory
-even when moving into a new workspace. The plan lists the stores it will keep. Memory off stays off.
+folders in place. It keeps configured memory and cairn directories in use, including custom names. Even on a
+move to a different workspace, it keeps any configured cairn store and any nonempty default memory under
+`~/.nexus/server/ais`. An empty default gives way to `working-memory/`. The plan lists the stores it will keep.
+Memory off stays off.
 
 A file or link in place of the home or a required folder stops the migration. Check its contents and move
 it aside yourself before retrying. Repeating the command keeps existing files and leaves unchanged configuration
@@ -105,7 +106,8 @@ Nothing is copied in bulk, and nothing of the AI's is moved or deleted.
 `nexus-server home make <ai> [--repo <url>] [--old <dir>]...` does five things:
 
 1. Makes `<home_root>/<ai>` (cloning `--repo` into it with your own git when given) and its `working-memory/`,
-   `cairns/` and `work/` folders, owner only. It skips folders for stores it keeps elsewhere or when memory is off.
+   `cairns/` and `work/` folders. New folders are owner only (0700). Existing folders keep their permissions.
+   It skips folders for stores kept elsewhere and omits `working-memory/` when memory is off.
 2. Points the AI's instance on this machine at the home and selects the stores listed in the plan.
 3. Adds its old work directory, its old memory and each `--old` to `old_homes`.
 4. Writes ais.json's working file if the configuration changed.

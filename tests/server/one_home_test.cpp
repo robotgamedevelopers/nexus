@@ -54,6 +54,7 @@ struct FakeDisk {
     HomeLook look() const {
         HomeLook l;
         l.exists = [this](const std::string& p) { return dirs.contains(p) || files.contains(p) || links.contains(p); };
+        l.isLink = [this](const std::string& p) { return links.contains(p); };
         l.isDirectory = [this](const std::string& p) { return dirs.contains(p); };
         l.isEmpty = [this](const std::string& p) { return dirs.contains(p) && !full.contains(p); };
         l.isCheckout = [this](const std::string& p) { return checkouts.contains(p); };
@@ -185,6 +186,9 @@ void layout() {
         // Existing default memory belongs to the AI. It cannot become an old-home grant inside ~/.nexus.
         const std::string existing = aiMemoryDir(home, &r, "emma");
         disk.dirs.insert(existing);
+        const auto empty = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(empty.refusals.empty() && empty.makeDirs == fresh.makeDirs);
+        CHECK(empty.after.ais == fresh.after.ais);
         disk.full.insert(existing);
         const auto filled = planHome(r, home, "studio", "emma", "", {}, disk.look());
         CHECK(filled.refusals.empty() && filled.after.ais.front().oldHomes.empty());
@@ -200,6 +204,20 @@ void layout() {
         const auto repair = planHome(r, home, "studio", "emma", "", {}, disk.look());
         CHECK(repair.refusals.empty() && repair.after.ais == r.ais);
         CHECK((repair.makeDirs == std::vector<std::string>{own + "/work"}));
+
+        const std::string alias = home + "/alias";
+        disk.links[alias] = own;
+        r.ais[0].instances[0].dir = alias;
+        const auto same = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(same.refusals.empty() && same.after.ais == repair.after.ais);
+        CHECK(same.makeDirs == repair.makeDirs);
+
+        auto moving = emmaToday();
+        moving.accounts = r.accounts;
+        moving.ais[0].cairns = home + "/saved-notes";
+        const auto moved = planHome(moving, home, "studio", "emma", "", {}, disk.look());
+        CHECK(moved.refusals.empty() && moved.after.ais.front().cairns == home + "/saved-notes");
+        CHECK(!has(moved.makeDirs, "/cairns") && has(moved.steps, "keep cairns"));
     }
 }
 
@@ -229,6 +247,9 @@ void refusals() {
     accounts::Registry inDocuments = before;
     inDocuments.homeRoot = "/Users/me/Documents/nexus";
     CHECK(refused(inDocuments, "", {}, disk, "~/Documents"));
+    FakeDisk linkedHome = disk;
+    linkedHome.links["/Users/me/nexus/emma"] = "/Users/me/existing";
+    CHECK(refused(before, "", {}, linkedHome, "is a link"));
     FakeDisk file = disk;
     file.files = {"/Users/me/nexus/emma"};
     CHECK(refused(before, "", {}, file, "is not a directory"));
@@ -322,6 +343,10 @@ void inPlace() {
     spit(source + "/sessions/log", "keep this");
     spit(source + "/draft", "uncommitted");
     fs::create_directories(p.home + "/nexus");
+    fs::create_directory_symlink(source, own);
+    const auto linked = planHome(emmaToday(), p.home, "studio", "emma", "", {}, realHomeLook(p.home));
+    CHECK(has(linked.refusals, "is a link"));
+    fs::remove(own);
     fs::copy(source, own, fs::copy_options::recursive);
     const auto original = tree(source);
     const auto copied = tree(own);
@@ -340,8 +365,10 @@ void inPlace() {
     CHECK(homeCommand(p, {"plan", "emma"}, "studio") == 0);
     CHECK(!fs::exists(own + "/work"));
     for (int i = 0; i < 2; ++i) {
+        const auto before = fs::status(own + "/sessions").permissions();
         CHECK(homeCommand(p, {"make", "emma"}, "studio") == 0);
         CHECK(fs::is_directory(own + "/work"));
+        CHECK(fs::status(own + "/sessions").permissions() == before);
         CHECK(tree(source) == original && tree(own) == copied);
         accounts::Registry after;
         std::vector<std::string> errors;
