@@ -7588,6 +7588,51 @@ void promptQuoteSendsTheSameBytes() {
     CHECK(now == before);
 }
 
+// Exercise pointer selection and the actual output shortcut, then the same trip via copy and paste.
+void dragAITextIntoQuote() {
+    for (bool paste : {false, true}) {
+        QuoteHarness q;
+        Harness& h = q.h;
+        h.model.append(0, {EntryKind::AI, "Say \"hello\"."});
+        h.frame(); h.frame();
+        const auto leaf = h.findText(h.view.transcript, "Say \"hello\".");
+        CHECK(leaf);
+        if (!leaf) return;
+        const auto rect = h.bounds(leaf);
+        const auto y = (rect.top + rect.bottom) / 2;
+        PrVec2 from{rect.left + 0.1f, y}, to{rect.right - 0.1f, y};
+        if (paste) std::swap(from, to);
+        CHECK(q.host.event(pointerEvent(PrAppEventKind_PointerDown, from)));
+        CHECK(q.host.event(pointerEvent(PrAppEventKind_PointerMove, to)));
+        CHECK(!h.view.selection.hasAI());
+        CHECK(q.host.event(pointerEvent(PrAppEventKind_PointerUp, to)));
+        h.frame(); h.frame();
+        CHECK(h.view.selection.hasAI());
+        if (paste) {
+            CHECK(q.host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+            CHECK(q.copied == "Say \"hello\".");
+            const auto e = textEvent(PrAppEventKind_Paste, PrStringView{q.copied.data(), q.copied.size()});
+            // Paste before a frame can apply the focus request from Copy.
+            CHECK(q.host.event(e));
+        } else {
+            h.enter();
+            CHECK(q.copied.empty());
+        }
+        h.frame(); h.frame();
+        CHECK(!h.view.selection.hasAI());
+        CHECK(prUiFocus(h.ui) == h.view.prompt);
+        CHECK(h.active().draft == "> Say \"hello\".\n\n");
+        CHECK(q.shown() == "Say \"hello\".\n");
+        CHECK(h.view.promptQuoteBars.size() == 1);
+        CHECK(h.active().transcript.size() == 2);
+        h.type("Yes");
+        CHECK(h.active().draft == "> Say \"hello\".\n\nYes");
+        h.enter(); h.enter();
+        CHECK(h.active().transcript.size() == 3);
+        CHECK(h.active().transcript.back().text == "> Say \"hello\".\n\nYes");
+    }
+}
+
 // Text pasted into the prompt goes in as a double-click quote does (Glenn, 2026-12-05: "Can you make it when I cut and
 // paste (even manually, via select drag and drag, and from other sources...) it comes in as a quote? This way double
 // click quote, and cut and paste have the same exact feel."): the same draft and the same caret, the one code path
@@ -14973,6 +15018,7 @@ void longEntriesLayOutAsWhole() {
 struct InputCase { const char* name; void (*run)(); bool slow = false; };
 const InputCase kInputCases[] = {
     {"sprintTabIsFirstAndCommandOne", [] { sprintTabIsFirstAndCommandOne(); }},
+    {"dragAITextIntoQuote", [] { dragAITextIntoQuote(); }},
     {"pasteQuotesAsADoubleClickDoes", [] { pasteQuotesAsADoubleClickDoes(); }},
     {"askCardFillIsDark", [] { askCardFillIsDark(); }},
     {"choosingTheSprintTabGoesHome", [] { choosingTheSprintTabGoesHome(); }},

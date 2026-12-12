@@ -488,6 +488,7 @@ private:
     PrVec2 tapDown_{};
     PrLayoutNode pressedControl_ = kPrLayoutNodeNone;  // the transcript control (View::controls) a press began on
     std::size_t tapTab_ = ~std::size_t(0);      // the active tab's id when the prompt was dismissed
+    std::optional<std::uint64_t> outputReturnFrame_; // focus was requested for the prompt after an AI selection
     PromptAttachments attachments_{kMaxAttachmentsHeld};
     // The loads waiting for a reader, in paste order, and how many run (at most kAttachmentReaders).
     std::deque<std::pair<std::uint64_t, AttachmentLoad>> readsWaiting_;

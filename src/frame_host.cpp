@@ -3019,16 +3019,29 @@ bool FrameHost::route(const PrAppEvent& e) {
             (view->limitShown && view->limitDismissed != view->windowApp.limitOffer))
         return false;
     const bool selected = view->selection.hasAI();
+    const auto leaveOutput = [&] {
+        view->selection.clear();
+        view->promptDismissed = false;
+        if (ui && !view->find.open && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
+                prUiFocus(ui) == kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view->prompt)) {
+            prUiSetFocus(ui, view->prompt);
+            prUiRequestFrame(ui);
+            if (e.kind != PrAppEventKind_PointerDown) outputReturnFrame_ = view->frameSerial;
+        }
+    };
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
             outputCopyModifiers(style::kKeyboardPlatform, view->windowApp.surface.flags.mac_mode, e.modifiers)) {
         // The copy's sound, once, on the press (View::copy writes the clipboard only); a held key's repeats do nothing.
         if (e.keyboard.repeat) return true;
-        if (view->copy && view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); })))
+        if (view->copy && view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); }))) {
             view->chirp(view->windowApp.surface.copyChirp);
+            leaveOutput();
+        }
         return true;
     }
-    if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste)) view->selection.clear();
+    if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste ||
+            (e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0))) leaveOutput();
     if (!selected || e.kind != PrAppEventKind_KeyDown) watchTap(e);
     if (menuFinger(e)) return true;
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
@@ -3148,8 +3161,6 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
         if (output && view->selection.hasAI() && ui) {
-            view->promptDismissed = true;
-            tapTab_ = model->tab(model->active()).id;
             prUiSetFocus(ui, kPrLayoutNodeNone);
             prUiRequestFrame(ui);
             return true;
@@ -3185,9 +3196,12 @@ bool FrameHost::route(const PrAppEvent& e) {
     }
 #endif
     if (ui == nullptr || (e.kind != PrAppEventKind_Text && e.kind != PrAppEventKind_Paste) ||
-            view->prompt == kPrLayoutNodeNone || prUiFocus(ui) != view->prompt) {
-        return false;
-    }
+            view->prompt == kPrLayoutNodeNone) return false;
+    // Prax applies a focus request at the end of the round. Copy and paste can arrive in the same batch.
+    // Let that paste reach the same prompt only while focus is still vacant.
+    if (prUiFocus(ui) != view->prompt && !(e.kind == PrAppEventKind_Paste && prUiFocus(ui) == kPrLayoutNodeNone &&
+            outputReturnFrame_ == view->frameSerial && !view->find.open && model && model->tab_count() &&
+            model->tab(model->active()).id == view->prompted)) return false;
     // Text that fits the room left (the selection it replaces counted) goes on as it came.
     // A large paste becomes an attachment above the prompt, loading at once: the one copy out of the clipboard's
     // text (valid only during this call) is made here, its checks off the frame thread.
