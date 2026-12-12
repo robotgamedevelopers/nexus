@@ -147,7 +147,8 @@ jobs:
             case " ${models[*]} " in *" $option "*) ;; *) echo "::error::$option is not turned on by v2-models"; exit 1 ;; esac
           done
           on=(); for option in "${models[@]}"; do on+=("-D$option=ON"); done
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -C .github/v2-fleet-defaults.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_CORE_TRACE_SEEDS=40 -DNEXUS_STARLARK_CARGO_OFFLINE=ON "${on[@]}"
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
       - name: Every v2 model, witness and trace check
@@ -186,7 +187,8 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -C .github/v2-fleet-defaults.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
       - name: The nightly tier
