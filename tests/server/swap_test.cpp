@@ -305,10 +305,9 @@ void testTarget() {
 // The `swap` request on the loop (the studio, 2026-12-04): the read-back of the target's bytes is never done inside it.
 // A fake clock the read-back advances by the 30 s a 1 GB build's took under load, and a fake thread the test runs:
 // the request is answered with the clock where it was, a control request after it is answered before the read-back
-// ends, the swap point waits for the read-back, and one ended damaged is reported as such. The same checks over
-// SwapCheck::Fault::Inline (the code before: the read-back run inside the request) must fail, and are counted.
-int checkSwapRequest(SwapCheck::Fault fault, const std::string& serverDir, const std::string& good) {
-    const int before = failures;
+// ends, the swap point waits for the read-back, and one ended damaged is reported as such. The inline witness must
+// delay both answers by the full read-back and leave no work for the fake thread.
+bool checkSwapRequest(SwapCheck::Fault fault, const std::string& serverDir, const std::string& good) {
     std::uint64_t clockMs = 0;
     std::vector<std::string> answered;   // control requests answered, each with the clock when it was
     std::function<std::string()> pending;
@@ -329,13 +328,22 @@ int checkSwapRequest(SwapCheck::Fault fault, const std::string& serverDir, const
     answered.push_back("swap at " + std::to_string(clockMs));
     // A `status` probe queued behind it, answered on the next pass.
     answered.push_back("status at " + std::to_string(clockMs));
-    CHECK(answered[0] == "swap at 0");
-    CHECK(answered[1] == "status at 0");
     check.look();
-    CHECK(check.state() == SwapCheck::State::Running);
     SwapPoint p;
     p.targetChecking = check.state() != SwapCheck::State::Whole;
-    CHECK(contains(swapPointRefusal(p), "still being read back"));
+    const bool delayed = clockMs != 0;
+    if (delayed) {
+        CHECK(answered[0] == "swap at 30000");
+        CHECK(answered[1] == "status at 30000");
+        CHECK(!pending);
+        CHECK(check.state() == SwapCheck::State::Whole);
+    } else {
+        CHECK(answered[0] == "swap at 0");
+        CHECK(answered[1] == "status at 0");
+        CHECK(pending);
+        CHECK(check.state() == SwapCheck::State::Running);
+        CHECK(contains(swapPointRefusal(p), "still being read back"));
+    }
     // The thread ends; the loop looks, and the swap point comes.
     if (pending) {
         done.set_value(pending());
@@ -359,7 +367,7 @@ int checkSwapRequest(SwapCheck::Fault fault, const std::string& serverDir, const
     check.start(good, readBack);
     check.clear();
     CHECK(check.state() == SwapCheck::State::None);
-    return failures - before;
+    return delayed;
 }
 
 void testCheck() {
@@ -370,14 +378,8 @@ void testCheck() {
     fs::create_directories(serverDir + "/builds");
     const std::string good = place(work, serverDir, "good", builds::thisBuildFormats(), true);
     CHECK(!good.empty());
-    CHECK(checkSwapRequest(SwapCheck::Fault::None, serverDir, good) == 0);
-    // The reversed witness: the read-back inside the request holds the answers behind it. Its failures are expected.
-    const int saved = failures;
-    std::fprintf(stderr, "swap_test: the reversed witness, the read-back inside the request; its CHECK lines below are "
-                         "expected\n");
-    CHECK(checkSwapRequest(SwapCheck::Fault::Inline, serverDir, good) > 0);
-    std::fprintf(stderr, "swap_test: the reversed witness failed, as it must\n");
-    failures = saved;
+    CHECK(!checkSwapRequest(SwapCheck::Fault::None, serverDir, good));
+    CHECK(checkSwapRequest(SwapCheck::Fault::Inline, serverDir, good));
     // swapTargetAsked refuses as swapTarget does, from the manifest alone; and reads no file's bytes: a build whose
     // program changed in place is still asked for (its read-back finds it), never refused on the loop.
     std::string binary, why;
