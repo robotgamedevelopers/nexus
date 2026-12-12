@@ -1549,7 +1549,17 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                 return dec;
             }
             dec.allowed = true;
-        } else if (query.action == "names" || query.action == "seat list") {
+        } else if (query.action == "seat list") {
+            // The bridge runs seat list on the server login's store (the admin seat's own), not the caller's vault,
+            // until row n2-fold-sops-age folds the vaults; so it is the non-child admin AI's alone, like the other
+            // bridged verbs. Anyone else gets v1's one fixed error and nova-secrets is never run.
+            if (!query.caller.is_admin || query.caller.is_child) {
+                dec.allowed = false;
+                dec.reason = "vault operation failed";
+                return dec;
+            }
+            dec.allowed = true;
+        } else if (query.action == "names") {
             dec.allowed = true;
         } else {
             dec.allowed = false;

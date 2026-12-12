@@ -1146,7 +1146,9 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     // NOVA_SECRETS_STORE, else ~/.config/nova-secrets/store), with that login's seat. v1 instead ran these verbs on the
     // calling AI's own vault on its account (<server>/vault/<ai>/<account>, tools/secrets/popup.go lockedSlot); v2's
     // per-AI vault is the A3 C++ vault, which nova-secrets cannot open (row n2-fold-sops-age, not done). Which store
-    // v2 means for these verbs is an open question; until it is decided this keeps the server login's store.
+    // v2 means for these verbs: decided (review of #1926) that until row n2-fold-sops-age lands they keep acting on the
+    // server login's store, the admin seat's own, so every one of them, seat list included, is the non-child admin
+    // AI's alone (policy.cpp). Per-AI seat listing returns when the vaults are folded.
     std::string seat, pubkey;
     args.get_string("seat", seat);
     args.get_string("publicKey", pubkey);
