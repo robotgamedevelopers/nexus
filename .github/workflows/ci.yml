@@ -40,9 +40,9 @@ permissions:
   contents: read
 
 env:
-  # PRs keep the window, dashboard and Mac login item on the Mac. Linux covers the shared server paths.
-  NEXUS_MAC_PR: '^(window_|sprint_board$|setup_functional_macwindow$)'
-  # Outside pull requests keep the full split.
+  # Even on a narrow PR keep the app, native packaging, frame and Mac login item checks.
+  NEXUS_MAC_PR: '^(window_|frame_trace_|sprint_board$|setup_functional_macwindow$|build_unit_(app_identity(_detects)?|macos_local_signing|update_client)$|driver_bus_listener_idle$)'
+  # Apple changes, ambiguous diffs and runs outside pull requests keep the full split.
   # The tier_pr tests that start the real server (the link, setup, the supervision swap, the Claude login's renewal and the
   # bus hook): the macos-link job runs them (-R), the macos job runs every other tier_pr test (-E). One definition, so the
   # two jobs partition the tier by construction, and each builds only what its own tests run (nexus-build `selection`).
@@ -65,13 +65,16 @@ jobs:
     timeout-minutes: 2
     outputs:
       mac-shim: ${{ steps.shim.outputs.run }}
+      mac-full: ${{ steps.shim.outputs.full }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           # The PR merge ref carries both parents. Take their history for the merge base, including on forks.
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-      - name: Does the pull request touch the Tailscale shim or its checks?
+      - name: Check full Mac selection on Apple paths and shared guards
+        run: python3 -I .github/mac-full.py --self-test
+      - name: Choose the Mac tier and the independent Tailscale shim check
         id: shim
         if: github.event_name == 'pull_request'
         shell: bash
@@ -89,6 +92,12 @@ jobs:
             run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          full=true
+          if [[ "${base:-}" =~ ^[0-9a-f]{40}$ ]] &&
+             result=$(python3 -I .github/mac-full.py "$base" "$HEAD_SHA") && [[ "$result" == false ]]; then
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
       - name: The check refuses a GitHub-hosted runner, as planted
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
@@ -127,6 +136,10 @@ jobs:
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
   # Release build with LTO, the frame budgets and every tier_nightly test run in the nightly.
   macos:
+    needs: runners
+    if: ${{ !cancelled() }}
+    env:
+      MAC_FULL: ${{ needs.runners.outputs.mac-full }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -141,7 +154,7 @@ jobs:
       - name: Choose the Mac tests
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$MAC_FULL" == false ]]; then
             echo "MAC_SELECTION=-R $NEXUS_MAC_PR" >> "$GITHUB_ENV"
           else
             echo "MAC_SELECTION=-E $NEXUS_MAC_LINK" >> "$GITHUB_ENV"
@@ -171,7 +184,8 @@ jobs:
   # kind of build directory on the fleet Mac: it builds Nexus.app (the window and the server, one program) and what these
   # tests run, and no window test.
   macos-link:
-    if: github.event_name != 'pull_request'
+    needs: runners
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.runners.outputs.mac-full != 'false') }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -932,8 +946,10 @@ jobs:
         env:
           # A skipped matrix may be listed without its slot suffix. Never excuse the reusable workflow or Linux.
           OPTIONAL: >-
-            ${{ github.event_name == 'pull_request' &&
-            (needs.runners.outputs.mac-shim == 'false' && 'macos-link,tailscale / tailscale-macos,tailscale / tailscale-macos (1)' || 'macos-link') || '' }}
+            ${{ github.event_name == 'pull_request' && needs.runners.outputs.mac-full == 'false' &&
+            needs.macos-link.result == 'skipped' && 'macos-link' || '' }},
+            ${{ github.event_name == 'pull_request' && needs.runners.outputs.mac-shim == 'false' &&
+            'tailscale / tailscale-macos,tailscale / tailscale-macos (1)' || '' }}
           NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py ci-everywhere 2m roadmap-publish
