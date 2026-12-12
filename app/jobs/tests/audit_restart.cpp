@@ -20,10 +20,15 @@ namespace platform = nexus::core::platform;
 using platform::internal::AppendStop;
 AppendStop stop = AppendStop::none;
 bool forget = false;
+bool hide_partial = false;
+bool bypass_pause = false;
+unsigned writes = 0;
 
 Status inject(const std::string& path, const std::string& bytes, std::uint64_t prefix,
               bool repair, platform::AppendProgress& progress) {
+    ++writes;
     Status s = platform::internal::durable_append_until(path, bytes, prefix, repair, progress, stop);
+    if (hide_partial && stop == AppendStop::partial) progress = platform::AppendProgress::unchanged;
     if (forget && stop == AppendStop::file_sync) progress = platform::AppendProgress::partial;
     return s;
 }
@@ -38,6 +43,8 @@ void interrupted_appends(std::ofstream* data) {
             auto sink = std::make_unique<FileAuditSink>(path, inject);
             auto log = std::make_unique<AuditLog>(clock, sink.get());
             CHECK_OK(log->record(AuditKind::job_spawn, "a", "one", "ok"));
+            // Simulate an OS call that transferred bytes but returned failure without reporting progress.
+            hide_partial = stage == AppendStop::partial && !reopen;
             stop = stage;
             const Status result = log->record(AuditKind::job_exit, "a", "two", "ok");
             stop = AppendStop::none;
@@ -46,7 +53,21 @@ void interrupted_appends(std::ofstream* data) {
             const std::size_t n = complete ? 2 : 1;
             const auto live = log->entries();
             const auto sequence = log->count();
-            if (reopen) {
+            bool paused = false;
+            if (complete && !reopen) {
+                const unsigned before_retry = writes;
+                if (bypass_pause) {
+                    // Reversed witness models a fresh writer used despite the failed flush.
+                    FileAuditSink another(path, inject);
+                    AuditLog unchecked(clock, &another);
+                    CHECK_OK(unchecked.record(AuditKind::job_exit, "a", "unchecked", "ok"));
+                } else {
+                    Status retry = log->record(AuditKind::job_exit, "a", "blocked", "ok");
+                    Status again = log->record(AuditKind::job_exit, "a", "still blocked", "ok");
+                    paused = !retry.ok() && !again.ok() && writes == before_retry && log->count() == n;
+                }
+            }
+            if (reopen || complete) {
                 log.reset();
                 sink = std::make_unique<FileAuditSink>(path);
                 log = std::make_unique<AuditLog>(clock, sink.get());
@@ -63,6 +84,7 @@ void interrupted_appends(std::ofstream* data) {
                                rows.back().subject == "next" && rows.back().seq == n + 1 &&
                                (!complete || (rows.size() > 1 && rows[1].subject == "two" && rows[1].seq == 2));
             if (!data) {
+                CHECK(paused == (complete && !reopen));
                 CHECK(sequence == n);
                 CHECK(live.size() == n);
                 CHECK(retry_from == n);
@@ -72,6 +94,7 @@ void interrupted_appends(std::ofstream* data) {
                 CHECK(exact);
             } else {
                 *data << "  [stage |-> " << static_cast<int>(stage) << ", reopen |-> " << (reopen ? "TRUE" : "FALSE")
+                      << ", paused |-> " << (paused ? "TRUE" : "FALSE")
                       << ", seq |-> " << sequence << ", live |-> " << live.size() << ", retry |-> " << retry_from
                       << ", finalRows |-> " << rows.size() << ", exact |-> " << (exact ? "TRUE" : "FALSE")
                       << (stage == AppendStop::parent_sync && reopen ? "]\n" : "],\n");
@@ -114,7 +137,7 @@ void reopen_and_continue(const std::string& log_path, ManualClock& clock) {
         FileAuditSink link_sink(link);
         CHECK(!link_sink.load_status().ok());
         AuditLog link_audit(clock, &link_sink);
-        CHECK(!link_audit.record(AuditKind::job_spawn, "emma", "job-x", "ok", "").ok());
+        CHECK_REFUSED(link_audit.record(AuditKind::job_spawn, "emma", "job-x", "ok", ""), Code::invalid);
         CHECK(link_audit.count() == 0);
         std::ifstream verify_target(target);
         std::string content;
@@ -150,14 +173,18 @@ void legacy_rows() {
     FileAuditSink sink(path);
     CHECK_OK(sink.load_status());
     AuditLog log(clock, &sink);
-    CHECK(log.count() == 3 && log.entries().size() == 1);
+    CHECK(log.count() == 4 && log.entries().size() == 1);
+    CHECK(!sink.load_status().what.empty());
+#if !defined(_WIN32)
+    CHECK(::chmod(path.c_str(), 0644) == 0);
+#endif
     CHECK_OK(log.record(AuditKind::job_exit, "emma", "j4", "ok"));
-    CHECK(log.count() == 4);
+    CHECK(log.count() == 5);
     FileAuditSink reloaded(path);
     AuditLog fresh(clock, &reloaded);
-    CHECK(fresh.count() == 4);
+    CHECK(fresh.count() == 5);
     CHECK_OK(fresh.record(AuditKind::job_exit, "emma", "j5", "ok"));
-    CHECK(fresh.count() == 5 && fresh.entries().back().seq == 5);
+    CHECK(fresh.count() == 6 && fresh.entries().back().seq == 6);
 #if !defined(_WIN32)
     struct stat st{};
     CHECK(::stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
@@ -176,13 +203,51 @@ void legacy_rows() {
     CHECK(rows.size() == 2 && rows[0].seq == 98 && rows[1].seq == 100);
 }
 
+void skipped_rows(std::ofstream* data) {
+    const std::string path = "skipped.tsv";
+    const std::string history = std::string("1\t1\tjob_spawn\ta\tone\tok\t\n") +
+        std::string(8, '\0') + "garbage\n3\t3\tjob_exit\ta\tthree\tok\t\n4\t4\tunknown\ta\tfour\tok\t\n";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << history;
+        out.close();
+        CHECK(out.good());
+    }
+    ManualClock clock(5);
+    FileAuditSink sink(path);
+    AuditLog log(clock, &sink);
+    const bool warned = sink.load_status().ok() &&
+                        sink.load_status().what.find("2 skipped complete rows") != std::string::npos;
+    const auto seq = log.count();
+    const auto visible = log.entries().size();
+    const Status duplicate = sink.append({4, 4, AuditKind::job_exit, "a", "duplicate", "ok", ""});
+    CHECK_OK(log.record(AuditKind::job_spawn, "a", "five", "ok"));
+    const auto rows = FileAuditSink(path).all();
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const bool preserved = bytes == history + "5\t5\tjob_spawn\ta\tfive\tok\t\n" &&
+                           rows.size() == 3 && rows.back().seq == 5;
+    if (data) {
+        *data << "Skipped == [warned |-> " << (warned ? "TRUE" : "FALSE") << ", high |-> " << seq
+              << ", visible |-> " << visible << ", refused |-> " << (duplicate.ok() ? "FALSE" : "TRUE")
+              << ", preserved |-> " << (preserved ? "TRUE" : "FALSE") << "]\n";
+    } else {
+        CHECK(warned);
+        CHECK(visible == 2);
+        CHECK(seq == 4);
+        CHECK(!duplicate.ok());
+        CHECK(preserved);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const bool trace = argc == 4 || argc == 5;
     const bool faulty = argc == 5 && std::string(argv[4]) == "--faulty-join";
     forget = argc == 5 && std::string(argv[4]) == "--faulty-forget";
-    if (argc != 1 && (!trace || (argc == 5 && !faulty && !forget))) return 2;
+    bypass_pause = argc == 5 && std::string(argv[4]) == "--faulty-continue";
+    if (argc != 1 && (!trace || (argc == 5 && !faulty && !forget && !bypass_pause))) return 2;
     const std::string path = "recovery.tsv";
     if (!trace) {
         legacy_rows();
@@ -246,12 +311,14 @@ int main(int argc, char** argv) {
     if (trace) {
         data << ">>\n";
         interrupted_appends(&data);
+        skipped_rows(&data);
         data << "====\n";
         data.close();
         CHECK(data.good());
-        std::printf("records %zu\n", second.size() + 9);
+        std::printf("records %zu\n", second.size() + 10);
     } else {
         interrupted_appends(nullptr);
+        skipped_rows(nullptr);
     }
     return check::finish("app_jobs_audit_restart");
 }

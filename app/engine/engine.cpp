@@ -856,7 +856,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
-    if (Status s = jobs_audit_sink_->load_status(); !s.ok()) return s;
+    const Status audit_load = jobs_audit_sink_->load_status();
+    if (!audit_load.ok()) return audit_load;
+    if (!audit_load.what.empty()) std::fprintf(stderr, "nexus: %s\n", audit_load.what.c_str());
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     jobs_audit_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     for (const auto& bad : bad_seat_reasons) {

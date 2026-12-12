@@ -362,7 +362,9 @@ Status internal::durable_append_until(const std::string& path, const std::string
     if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     OwnerOnly owner;
     if (owner.get() == nullptr) return from_last(call + ": owner security");
-    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, owner.get(),
+    // The engine is the sole appender. Permit readers and handles opened
+    // for deletion without admitting a concurrent writer during tail repair.
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, owner.get(),
                                       prefix == 0 ? OPEN_ALWAYS : OPEN_EXISTING,
                                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
     if (!file.valid()) return from_last(call + ": open");

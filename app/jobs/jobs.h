@@ -90,6 +90,8 @@ public:
     virtual ~AuditSink() = default;
     virtual Status append(const AuditRecord& record) = 0;
     virtual std::vector<AuditRecord> all() const = 0;
+    // A damaged complete row can reserve a sequence without being replayable.
+    virtual std::uint64_t highest_sequence() const;
 };
 
 class MemoryAuditSink : public AuditSink {
@@ -106,6 +108,7 @@ public:
     using Writer = decltype(&core::platform::durable_append);
     explicit FileAuditSink(std::string path, Writer writer = core::platform::durable_append);
     Status load_status() const { return load_status_; }
+    std::uint64_t highest_sequence() const override { return highest_sequence_; }
     Status append(const AuditRecord& record) override;
     std::vector<AuditRecord> all() const override;
 
@@ -115,6 +118,8 @@ private:
     std::uint64_t complete_bytes_ = 0;
     bool repair_tail_ = false;
     Status load_status_;
+    Status write_failure_;
+    std::uint64_t highest_sequence_ = 0;
     Writer writer_;
 };
 
