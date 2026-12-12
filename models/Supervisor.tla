@@ -347,13 +347,13 @@ SlowEnd(x) ==
     LET y == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.slow = TRUE, !.refusing = FALSE,
                                                 !.slows = IF x.phase = "starting" THEN @ + 1 ELSE @]
     IN QuietEnd(IF y.open # 0 THEN CutOpen(y) ELSE y)
-\* A limited start whose hello lacked "limit" and whose refusal waited (refusing) is ended for the refusal, as before:
-\* that is a refusal the driver said, not slowness.
-SlowStart(x) == IF x.refusing THEN End(x) ELSE SlowStep(x)
 \* The step a deadline takes: SlowEnd. The witness WSupSlowRed puts in SlowAsFailure, the code before 2026-12-12,
 \* which ended a slow driver as a failed one (End: crashed, red, a failed start); SlowAddsNoRed must reject it.
 SlowStep(x) == SlowEnd(x)
 SlowAsFailure(x) == [End(x) EXCEPT !.slow = TRUE]
+\* A limited start whose hello lacked "limit" and whose refusal waited (refusing) is ended for the refusal, as before:
+\* that is a refusal the driver said, not slowness.
+SlowStart(x) == IF x.refusing THEN End(x) ELSE SlowStep(x)
 \* The model's bound on slowness, an assumption about the environment, not a limit in the code (which starts another
 \* driver after each slow one, for as long as it takes): after MaxSlowEnds slow starts in a row a started driver says
 \* hello in time (SlowAnswer, fair in Spec), so the liveness properties hold of a machine that is slow, not hung for
