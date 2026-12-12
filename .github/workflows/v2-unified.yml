@@ -50,6 +50,9 @@ jobs:
         with:
           name: v2-unified-${{ matrix.target }}
           rust: "true"
+      - name: Check the old fleet cache migration
+        if: matrix.target == 'linux-gcc'
+        run: bash .github/v2-fleet-defaults-test.sh
       - name: Configure, build, verify link allow-lists, and run mock-backed 31-layer E2E stack
         shell: bash
         env:
@@ -59,7 +62,7 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -C .github/v2-fleet-defaults.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
@@ -99,7 +102,7 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -C .github/v2-fleet-defaults.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
