@@ -99,7 +99,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // the window on its own file.
 // Dashboard.id (#1894, the optional stable dashboard profile key) reads through: an older reader skips it, and its
 // absence means the name (docs/formats.md, as #1894 decided; it left this number behind, and main stopped building).
-constexpr std::uint64_t kSchemaBuild = 0x44ea9699878371a1ull;
+// TerminalChange.oldest_line, viewport and live_line read through. Old servers supply
+// zeroes, so no window sends TerminalScroll to one. Old windows follow live output.
+constexpr std::uint64_t kSchemaBuild = 0xba766e179cff5034ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before

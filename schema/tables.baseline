@@ -200,6 +200,9 @@ table TerminalChange
     field modes id=0x9de526933e6e3ef3 kind=17 type=string
     field ended id=0x34bb12befe88eb1b kind=17 type=string
     field lines id=0x5ce3f9a9f1d5001c kind=14 elem=13 type=TerminalLine array=unbounded
+    field oldest_line id=0x770db2da5d522769 kind=9
+    field viewport id=0x56a16b1cb4c53883 kind=9
+    field live_line id=0xdee7da6c148259aa kind=9
 
 table TerminalLine
     field row id=0x8a0bc1196111ad9b kind=8
@@ -240,6 +243,7 @@ enum ActionKind
     variant TerminalResize id=0x5d7b466226f5100d
     variant TerminalClose id=0x496bb63b1ddf295f
     variant Load id=0xd92f50233df5a438
+    variant TerminalScroll id=0x4f056127211bf180
 
 enum Activity
     variant Idle id=0xc92905d14a9421f3
@@ -392,4 +396,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-05 (UTC) — SessionInfo.clean: a session made new with nothing in it yet but notices
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-12 (UTC) — TerminalChange oldest_line, viewport, live_line and ActionKind TerminalScroll
 - no compatibility-affecting edits; the wire absorbs the rest

@@ -137,7 +137,7 @@ inline const char * EnumName( Readiness value )
     }
 }
 
-// enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 31] (SPEC §4.2)
+// enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 32] (SPEC §4.2)
 enum class ActionKind : uint8_t
 {
     None = 0,
@@ -172,7 +172,8 @@ enum class ActionKind : uint8_t
     TerminalResize = 29,
     TerminalClose = 30,
     Load = 31,
-    Max = 31, // the exported extent (SPEC §4.2)
+    TerminalScroll = 32,
+    Max = 32, // the exported extent (SPEC §4.2)
 };
 
 // EnumName: debug/log name for any ActionKind value, out-of-set included
@@ -212,6 +213,7 @@ inline const char * EnumName( ActionKind value )
         case ActionKind::TerminalResize: return "TerminalResize";
         case ActionKind::TerminalClose: return "TerminalClose";
         case ActionKind::Load: return "Load";
+        case ActionKind::TerminalScroll: return "TerminalScroll";
         default: return "???";
     }
 }

@@ -9,6 +9,7 @@ namespace nexus::sync {
 bool TerminalView::operator==(const TerminalView& x) const {
     if (id != x.id || opener != x.opener || title != x.title || columns != x.columns || rows != x.rows ||
             cursorColumn != x.cursorColumn || cursorRow != x.cursorRow || cursorHidden != x.cursorHidden ||
+            oldestLine != x.oldestLine || viewport != x.viewport || liveLine != x.liveLine ||
             modes != x.modes || ended != x.ended || lines.size() != x.lines.size()) {
         return false;
     }

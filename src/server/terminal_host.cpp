@@ -195,7 +195,7 @@ void TerminalHost::spawn(const TerminalEffect& e) {
     t->rows = e.rows;
     PrVtermDesc desc{};
     desc.extent = PrUVec2{e.columns, e.rows};
-    desc.scrollback = 0;                // the screen only: the window shows the screen (docs/terminals.md)
+    desc.scrollback = kHistoryRows;
     t->vterm = prVtermCreate(&desc);
     changed_ = true;
 
@@ -410,6 +410,10 @@ sync::TerminalRef TerminalHost::view(TerminalId id, Running& t) {
     v->ended = ended;
     t.lines.resize(extent.y);
     const std::uint32_t scrollback = prVtermScrollbackCount(t.vterm);
+    if (!(prVtermModes(t.vterm) & PrVtermModeFlag_AlternateScreen)) {
+        v->oldestLine = prVtermScrollbackDropped(t.vterm);
+        v->viewport = v->liveLine = v->oldestLine + scrollback;
+    }
     v->lines.reserve(extent.y);
     for (std::uint32_t r = 0; r < extent.y; ++r) {
         const std::uint64_t rev = prVtermLine(t.vterm, scrollback + r).revision;
@@ -433,6 +437,14 @@ std::vector<sync::TerminalRef> TerminalHost::views() {
         out.push_back(view(id, *t));
     }
     return out;
+}
+
+void TerminalHost::project(TerminalPages& pages, std::vector<sync::TerminalRef>& screens) const {
+    pages.retain(screens);
+    for (auto& screen : screens) {
+        const auto it = running_.find(screen->id);
+        if (it != running_.end()) screen = pages.project(it->second->vterm, screen);
+    }
 }
 
 } // namespace nexus::server

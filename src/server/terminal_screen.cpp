@@ -1,5 +1,6 @@
 #include "server/terminal_screen.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "sync/terminal_state.h"
@@ -184,12 +185,9 @@ std::string TerminalModes::text() const {
     return out;
 }
 
-std::string paintRow(const PrVterm* vterm, std::uint32_t row) {
+static std::string paintLine(const PrVterm* vterm, std::uint32_t index) {
     const PrUVec2 extent = prVtermExtent(vterm);
-    if (row >= extent.y) {
-        return {};
-    }
-    const PrVtermLine line = prVtermLine(vterm, prVtermScrollbackCount(vterm) + row);
+    const PrVtermLine line = prVtermLine(vterm, index);
     std::uint32_t count = std::min(line.cellCount, extent.x);
     while (count > 0 && blank(line.cells[count - 1])) {
         --count;
@@ -215,6 +213,64 @@ std::string paintRow(const PrVterm* vterm, std::uint32_t row) {
         out += "\x1b[0m";
     }
     return out;
+}
+
+std::string paintRow(const PrVterm* vterm, std::uint32_t row) {
+    if (row >= prVtermExtent(vterm).y) return {};
+    return paintLine(vterm, prVtermScrollbackCount(vterm) + row);
+}
+
+sync::TerminalRef terminalPage(const PrVterm* vterm, const sync::TerminalRef& live, std::uint64_t top) {
+    if (top >= live->liveLine || live->oldestLine >= live->liveLine) return live;
+    // A reset, resize or page eviction can have retired these indices since the
+    // published screen was built. Never splice two generations of rows together.
+    const auto history = prVtermScrollbackCount(vterm);
+    if (live->oldestLine != prVtermScrollbackDropped(vterm) || live->liveLine - live->oldestLine != history ||
+        live->rows != live->lines.size() || live->rows != prVtermExtent(vterm).y ||
+        live->columns != prVtermExtent(vterm).x ||
+        (prVtermModes(vterm) & PrVtermModeFlag_AlternateScreen)) return live;
+    auto page = std::make_shared<sync::TerminalView>(*live);
+    page->viewport = std::max(top, live->oldestLine);
+    page->cursorHidden = true;
+    const auto index = static_cast<std::uint32_t>(page->viewport - live->oldestLine);
+    for (std::uint32_t r = 0; r < page->rows; ++r) {
+        const auto line = index + r;
+        if (line < history) {
+            page->lines[r] = std::make_shared<const std::string>(paintLine(vterm, line));
+        } else {
+            if (line - history >= live->lines.size()) return live;
+            page->lines[r] = live->lines[line - history];
+        }
+    }
+    return page;
+}
+
+void TerminalPages::accepted(const sync::Action& action) {
+    if (action.kind == sync::ActionKind::TerminalScroll && action.request != 0) {
+#ifdef NEXUS_SCROLL_WITNESS
+        // The model's faulty walk only. Use the one-based request as a zero-based line.
+        anchors_[action.terminal] = action.request;
+#else
+        anchors_[action.terminal] = action.request - 1;
+#endif
+    } else if (action.kind == sync::ActionKind::TerminalScroll || action.kind == sync::ActionKind::TerminalInput ||
+               action.kind == sync::ActionKind::TerminalClose) {
+        anchors_.erase(action.terminal);
+    }
+}
+
+sync::TerminalRef TerminalPages::project(const PrVterm* vterm, const sync::TerminalRef& live) {
+    const auto it = anchors_.find(live->id);
+    if (it == anchors_.end()) return live;
+    auto page = terminalPage(vterm, live, it->second);
+    if (page->viewport == page->liveLine) anchors_.erase(it);
+    return page;
+}
+
+void TerminalPages::retain(const std::vector<sync::TerminalRef>& screens) {
+    std::erase_if(anchors_, [&](const auto& item) {
+        return std::none_of(screens.begin(), screens.end(), [&](const auto& screen) { return screen->id == item.first; });
+    });
 }
 
 } // namespace nexus::server

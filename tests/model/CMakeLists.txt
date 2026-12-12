@@ -1751,6 +1751,27 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(terminals_walk PRIVATE ${warnings})
     add_dependencies(model_checks terminals_walk)
 
+    # A link's private view of retained rows. Exercise both ends of a bounded Prax history.
+    add_executable(scroll_walk scroll_walk.cpp)
+    target_link_libraries(scroll_walk PRIVATE nexus_terminal_host)
+    target_compile_options(scroll_walk PRIVATE ${warnings})
+    # Compile the wrong anchor decoder solely into a separate witness executable.
+    add_executable(scroll_offset_walk scroll_walk.cpp ${PROJECT_SOURCE_DIR}/src/server/terminal_screen.cpp)
+    target_compile_definitions(scroll_offset_walk PRIVATE NEXUS_SCROLL_WITNESS=1)
+    target_compile_options(scroll_offset_walk PRIVATE ${warnings})
+    target_link_libraries(scroll_offset_walk PRIVATE nexus_sync prax::vterm)
+    add_dependencies(model_checks scroll_walk scroll_offset_walk)
+    tlc_test(tlc_terminals_scroll_offset TerminalScrollTrace TerminalScrollTrace.cfg invariant PROPERTY TraceMatches
+             SIMPLEWALK scroll_offset_walk DATA TerminalScrollTraceData SEED 1 STEPS 80)
+    tlc_test(tlc_terminals_scroll_spec TerminalScroll TerminalScroll.cfg pass)
+    tlc_test(tlc_terminals_scroll_expired TerminalScroll TerminalScrollFault.cfg invariant PROPERTY PageCorrect)
+    foreach(seed 1 2)
+        tlc_test(tlc_terminals_scroll_trace_${seed} TerminalScrollTrace TerminalScrollTrace.cfg pass
+                 SIMPLEWALK scroll_walk DATA TerminalScrollTraceData SEED ${seed} STEPS 80)
+    endforeach()
+    tlc_test(tlc_terminals_scroll_shared TerminalScrollTrace TerminalScrollTrace.cfg invariant PROPERTY TraceMatches
+             SIMPLEWALK scroll_walk DATA TerminalScrollTraceData SEED 1 STEPS 80 FAULTY shared)
+
     # The server's terminals (docs/terminals.md, ServerTerminals.tla): the bounded state space with liveness, a reversed
     # witness per property, code traces of TerminalBook, sync::Applier and sync::terminalFate, and faulty traces
     # rejected.

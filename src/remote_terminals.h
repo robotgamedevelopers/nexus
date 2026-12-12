@@ -31,6 +31,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -52,6 +53,15 @@ struct PrVterm;
 namespace nexus {
 
 struct LinkPort;
+
+// Accumulate fractional rows and consecutive gestures against the last request, even when
+// the server has yet to acknowledge it. A zero wire request returns to following output.
+struct TerminalScroll {
+    double remainder = 0;
+    std::optional<std::uint64_t> target;
+    std::uint64_t sent = 0;
+    std::optional<std::uint64_t> move(const sync::TerminalView& screen, const PrAppEvent& e, float cellHeight);
+};
 
 // What a terminal tab's keys send: the bytes a screen's input rules (pr/vterm_input.h) make of each key, text and
 // paste, under the modes the program set, in the order they were typed; and the key row's Control, held for the next
@@ -126,6 +136,7 @@ private:
         sync::TerminalId terminal = 0;      // 0 while it waits
         std::uint64_t epoch = 0;            // the server's epoch when the state first held it
         sync::TerminalRef now;              // the screen as the state last brought it
+        TerminalScroll scroll;
         sync::TerminalRef held;             // the screen as last painted on the copy
         PrTerminal* view = nullptr;         // the copy, made on the tab's first show
         bool launched = false;              // the copy's first frame is past (it wrote its own line, which is cleared)

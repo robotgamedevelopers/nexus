@@ -44,6 +44,9 @@ struct TerminalView {
     std::uint32_t rows = 0;
     std::uint32_t cursorColumn = 0;
     std::uint32_t cursorRow = 0;
+    std::uint64_t oldestLine = 0;    // first retained row
+    std::uint64_t viewport = 0;      // top row of this link's screen
+    std::uint64_t liveLine = 0;      // top row when following the shell
     bool cursorHidden = false;
     std::string modes;              // the input modes set, as DEC private mode numbers in ascending order: "1,2004"
     std::string ended;              // empty while its shell runs; else one line saying how it ended, never empty then

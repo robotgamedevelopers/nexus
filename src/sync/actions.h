@@ -88,14 +88,15 @@ enum class ActionKind : std::uint8_t {
     // window sends it only for a session a page of archived sessions named (`nexus-server archived-page`), which a
     // server from before it does not serve; one that read it anyway would read it as Unknown and count it.
     Load = 31,
+    TerminalScroll = 32,   // request: top line + 1 for this link, or 0 to follow live output
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::Load;
+constexpr ActionKind kLastActionKind = ActionKind::TerminalScroll;
 
-// Whether `kind` is one of the terminals' four.
+// Whether `kind` is one of the terminals' actions.
 constexpr bool isTerminal(ActionKind kind) {
-    return kind >= ActionKind::TerminalCreate && kind <= ActionKind::TerminalClose;
+    return (kind >= ActionKind::TerminalCreate && kind <= ActionKind::TerminalClose) || kind == ActionKind::TerminalScroll;
 }
 
 struct Action {

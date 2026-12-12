@@ -1,6 +1,7 @@
 #include "remote_terminals.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <set>
 #include <string>
@@ -164,6 +165,7 @@ void RemoteTerminals::received(const sync::Sessions& state, bool connected, Mode
         if (t.terminal == 0) continue;
         t.fate = sync::terminalFate(t.terminal, t.epoch, epoch_, terminals);
         if (const sync::TerminalView* v = state.findTerminal(t.terminal)) {
+            if (state.nextAction() > t.scroll.sent) t.scroll.target.reset();
             for (const sync::TerminalRef& r : terminals) {
                 if (r.get() == v) t.now = r;
             }
@@ -185,6 +187,30 @@ void RemoteTerminals::paint(Tab& t) {
         t.rows = extent.y;
     }
     screen.drop();
+}
+
+std::optional<std::uint64_t> TerminalScroll::move(const sync::TerminalView& screen, const PrAppEvent& e, float cellHeight) {
+    if (e.kind != PrAppEventKind_Scroll || screen.oldestLine == screen.liveLine || !(cellHeight > 0)) return {};
+    if (!(e.modifiers & PrAppModifierFlag_Shift)) {
+        std::vector<std::uint32_t> modes;
+        if (!sync::parseModes(screen.modes, &modes)) return {};
+        for (auto mode : modes) {
+            if (mode == 1000 || mode == 1002 || mode == 1003) return {};
+        }
+    }
+    if (e.scroll.phase == PrAppScrollPhase_Begin) remainder = 0;
+    const double rows = e.scroll.unit == PrAppScrollUnit_Pixel ? e.scroll.delta.y / cellHeight : e.scroll.delta.y;
+    if (!std::isfinite(rows)) return {};
+    double whole = 0;
+    remainder = std::modf(remainder + rows, &whole);
+    // A line number may be large. Move only by the (bounded) distance to either end.
+    const auto top = std::clamp(target.value_or(screen.viewport), screen.oldestLine, screen.liveLine);
+    const auto steps = std::uint64_t(std::min(std::abs(whole), double(kPrVtermMaxScrollback)));
+    const auto next = whole < 0 ? top - std::min(top - screen.oldestLine, steps)
+                                : top + std::min(screen.liveLine - top, steps);
+    if (next == top) return {};
+    target = next;
+    return next == screen.liveLine ? 0 : next + 1;
 }
 
 void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
@@ -217,6 +243,22 @@ void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
     PrLayoutNode screenBox = prKitBox(kit_, column, {.key = prHashString(sv("remote-terminal-screen"), id)},
         {.overflow = PrKitOverflow_Clip, .place = {.minHeight = prKitPx(0), .flex = PrKitFlex_Fill}});
     prTerminalFrame(t->view, kit_, screenBox, PrTerminalBackground_Parent);
+    // Read the events Prax routed to this screen, including the phone's touch pans. The
+    // copy has zero local history. Request at most one page in a UI round.
+    if (connected_ && link_ && t->now && (t->fate == sync::TerminalFate::Running || t->fate == sync::TerminalFate::Ended)) {
+        const auto events = prUiEvents(kit_->ui, prTerminalNode(t->view));
+        std::optional<std::uint64_t> request;
+        for (std::uint32_t i = 0; i < events.count; ++i) {
+            if (auto step = t->scroll.move(*t->now, events.events[i], prTerminalCellExtent(t->view).y)) request = step;
+        }
+        if (request) {
+            sync::Action a;
+            a.kind = sync::ActionKind::TerminalScroll;
+            a.terminal = t->terminal;
+            a.request = *request;
+            t->scroll.sent = link_->send(std::move(a));
+        }
+    }
     if (!t->launched && prTerminalLaunched(t->view)) {
         // Its first frame wrote that no program starts: the whole screen is painted over it next.
         t->launched = true;
@@ -329,6 +371,7 @@ void RemoteTerminals::close(std::size_t id) {
 }
 
 void RemoteTerminals::sendBytes(Tab& t, std::string bytes) {
+    if (!bytes.empty()) t.scroll = {};
     for (std::size_t at = 0; at < bytes.size(); at += sync::kMaxTerminalInput) {
         sync::Action a;
         a.kind = sync::ActionKind::TerminalInput;

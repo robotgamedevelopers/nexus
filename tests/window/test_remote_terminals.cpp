@@ -300,9 +300,37 @@ void controlSendsItsCharacter() {
     CHECK(sent == "\x03\x04\x1b[D");
 }
 
+void pageGestures() {
+    TerminalScroll scroll;
+    sync::TerminalView live;
+    live.oldestLine = 2;
+    live.viewport = live.liveLine = 6;
+    PrAppEvent e{};
+    e.kind = PrAppEventKind_Scroll;
+    e.scroll.unit = PrAppScrollUnit_Pixel;
+    e.scroll.delta.y = -5;
+    CHECK(!scroll.move(live, e, 10));
+    CHECK(scroll.move(live, e, 10) == 6);  // row 5, one-based on the wire
+    e.scroll.delta.y = -200;
+    CHECK(scroll.move(live, e, 10) == 3);  // clamp to oldest
+    CHECK(!scroll.move(live, e, 10));
+    e.scroll.unit = PrAppScrollUnit_Line;
+    e.scroll.delta.y = 1;
+    CHECK(scroll.move(live, e, 10) == 4);  // no reply yet
+    e.scroll.delta.y = 4;
+    CHECK(scroll.move(live, e, 10) == 0);  // resume following the screen
+    live.modes = "1002,1006";
+    e.scroll.delta.y = -1;
+    CHECK(!scroll.move(live, e, 10));
+    e.modifiers = PrAppModifierFlag_Shift;
+    CHECK(scroll.move(live, e, 10) == 6);
+    CHECK(!scroll.move({}, e, 10));        // old server
+}
+
 } // namespace
 
 int main() {
+    pageGestures();
     opensAndTakesItsTerminal();
     adoptsWhatNoTabHolds();
     endedStaysAndRestartSays();

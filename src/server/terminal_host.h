@@ -57,6 +57,7 @@ std::uint32_t newEpoch();
 
 class TerminalHost {
 public:
+    static constexpr std::uint32_t kHistoryRows = 4096;
     static constexpr std::size_t kReadBudget = 64 * 1024;
     static constexpr std::size_t kPendingLimit = 1024 * 1024;
 
@@ -81,6 +82,8 @@ public:
 
     // The terminals as the sessions state carries them, in id order.
     std::vector<sync::TerminalRef> views();
+    // Project only the pages requested by this link. Forget closed terminals and expired anchors.
+    void project(TerminalPages& pages, std::vector<sync::TerminalRef>& screens) const;
 
 private:
     struct Running;
