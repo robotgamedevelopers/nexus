@@ -774,6 +774,41 @@ void test_session_meter_replication() {
 
 }  // namespace
 
+void test_r243_resume_after_restart_between_notice_and_delta() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r243-resume", {}, store).is_ok());
+    {
+        sync_ns::SessionTranscriptSequencer seq(*store);
+        CHECK(seq.append_streaming_ai(7, 100, "before").is_ok());
+        CHECK(seq.seal_growing_text_before_command(7, "/usage").is_ok());
+    }
+    CHECK(store->close().is_ok());
+    store.reset();
+    fs.clean_reboot();
+    CHECK(store_ns::Store::open(fs, "r243-resume", {}, store).is_ok());
+    sync_ns::SessionTranscriptSequencer resumed(*store);
+    CHECK(resumed.append_streaming_ai(7, 100, "after").is_ok());
+
+    const auto row = store->get(sync_ns::kKindSessionTranscript, "7");
+    CHECK(row.has_value());
+    std::uint64_t session = 0, turn = 0;
+    std::vector<sync_ns::SyncedTranscriptEntry> entries;
+    CHECK(sync_ns::decode_synced_transcript(row->value, session, turn, entries));
+    CHECK(session == 7 && turn == 100);
+    CHECK(entries.size() == 3);
+    CHECK(entries[0].entry_seq == 1 && entries[0].sealed && entries[0].text == "before");
+    CHECK(entries[1].entry_seq == 2 && entries[1].sealed && entries[1].text == "/usage");
+    CHECK(entries[2].entry_seq == 3 && !entries[2].sealed && entries[2].continues && entries[2].text == "after");
+
+    // A failed continuation must not contaminate the next read of the committed transcript.
+    fs.fail_next_write(16);
+    CHECK(!resumed.append_streaming_ai(7, 100, "uncommitted").is_ok());
+    fs.clear_faults();
+    const auto committed = resumed.entries_for(7);
+    CHECK(committed.size() == 3 && committed.back().text == "after");
+}
+
 void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -2849,6 +2884,7 @@ int main(int argc, char** argv) {
         test_failed_close_keeps_memory_and_disk_agreeing();
         test_open_writes_the_repaired_primary();
         test_session_meter_replication();
+        test_r243_resume_after_restart_between_notice_and_delta();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
         test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear();
