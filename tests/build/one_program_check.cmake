@@ -12,6 +12,7 @@ set(allowed
     nexus_ios               # the iOS app (cmake/ios.cmake)
     nexus_watch_app         # the watch app (cmake/watchos.cmake)
     nexus_watch_relay_host  # the phone's relay host, macOS, not built by default (watch/CMakeLists.txt): to fold in
+    nexus_cairn_tool        # tools/cairn (nexus-cairn), folded from Go to C++17; next to fold into nexus (t-mn-15)
 )
 file(STRINGS "${RECORD}" lines)
 set(count 0)

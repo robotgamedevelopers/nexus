@@ -128,8 +128,9 @@ if(NOT NEXUS_V1_LEGACY)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         find_package(Threads REQUIRED)
         add_executable(nexus_cairn_test
-            tools/cairn/cairn_test.cpp
+            tools/cairn/tests/cairn_test.cpp
             ${nexus_cairn_core_srcs})
+        target_include_directories(nexus_cairn_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn")
         target_compile_options(nexus_cairn_test PRIVATE ${nexus_cairn_warnings})
         target_link_libraries(nexus_cairn_test PRIVATE Threads::Threads)
         set_target_properties(nexus_cairn_test PROPERTIES
@@ -938,8 +939,9 @@ if(NEXUS_LINK)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
     find_package(Threads REQUIRED)
     add_executable(nexus_cairn_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/cairn_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/tests/cairn_test.cpp
         ${cairn_core_srcs})
+    target_include_directories(nexus_cairn_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn")
     target_compile_options(nexus_cairn_test PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_cairn_test PRIVATE Threads::Threads)
     set_target_properties(nexus_cairn_test PROPERTIES
