@@ -662,33 +662,44 @@ export function isExecutableFile(p: string): boolean {
 }
 
 /**
- * The PATH the guard runs git with (NEXUS_GIT_PATH): git looks up `git-<command>`, short-named credential helpers,
- * ssh, the pager and the editor across the whole PATH, so it holds only what the AI cannot write or swap. The guard
- * first (a hook or alias that runs git comes back through it), then each entry of `path` that is absolute and that
- * no folder the AI's sandbox writes (`allowWrite`) reaches. A deny (`denyWrite`) on the entry itself is not enough:
- * the sandbox lets the AI rename the entry's parent, if that is writable, and put another folder at the same path
- * (`mv .venv .venv-aside`, then a new .venv/bin). So an entry inside a writable folder is kept only when the deny
- * starts at that folder's own child on the way to it, which nothing the AI writes can rename (HOME's .nexus, where
- * the driver's own programs are); and never when a writable folder is the entry itself or sits between. Empty and
- * relative entries, which name the working directory, are left out.
+ * `p` as the file system names it, for comparing paths: the deepest folder of it that exists resolved (links
+ * followed, and on macOS the volume's own spelling of each name, so a case or Unicode variant meets its folder), the
+ * rest as given; all of it in Unicode NFC.
  */
-export function gitGuardPath(path: string, allowWrite: readonly string[], denyWrite: readonly string[],
-    realpath: (p: string) => string = realpathSync): string {
-    const writable = allowWrite.flatMap((p) => bothForms(p, realpath));
-    const denied = denyWrite.flatMap((p) => bothForms(p, realpath));
-    // Whether the AI can write `f` or replace it, by itself or through a folder above it.
-    const swappable = (f: string): boolean => writable.some((w) => {
-        if (!within(f, w)) return false;
-        if (f === w) return true;
-        // The deny must be on that child itself: one above `w` gives way to the allow on `w` (a memory folder in
-        // ~/.nexus is written though ~/.nexus is denied).
-        const child = `${w}/${f.slice(w.length + 1).split('/')[0] ?? ''}`;
-        return !denied.includes(child);
-    });
+export function canonicalPath(p: string, realpath: (p: string) => string = realpathSync.native): string {
+    const given = p.replace(/\/+$/, '') || '/';
+    let head = given;
+    let rest = '';
+    for (;;) {
+        try {
+            const real = realpath(head);
+            return `${real === '/' ? '' : real}${rest}`.normalize('NFC') || '/';
+        } catch {
+            if (head === '/' || head === '' || !head.includes('/')) return given.normalize('NFC');
+            rest = `${head.slice(head.lastIndexOf('/'))}${rest}`;
+            head = head.slice(0, head.lastIndexOf('/')) || '/';
+        }
+    }
+}
+
+/**
+ * The PATH the guard runs git with (NEXUS_GIT_PATH): git looks up `git-<command>`, short-named credential helpers,
+ * ssh, the pager and the editor across the whole PATH, so it holds only folders no writable folder of the AI's holds.
+ * The guard first (a hook or alias that runs git comes back through it), then each entry of `path` that is absolute
+ * and inside no folder in `allowWrite`, compared as the file system names them (canonicalPath). A deny inside a
+ * writable folder does not keep an entry: the sandbox may let the AI rename a folder above the deny, or the writable
+ * folder itself, and put its own in its place. The driver's own programs stay because no writable folder holds them
+ * (the wall carves ~/.nexus out of what the AI writes). Empty and relative entries, which name the working directory,
+ * are left out.
+ */
+export function gitGuardPath(path: string, allowWrite: readonly string[],
+    realpath: (p: string) => string = realpathSync.native): string {
+    const writable = allowWrite.map((p) => canonicalPath(p, realpath));
     const out = [kGitGuardDir];
     for (const d of path.split(':')) {
         if (d === '' || !isAbsolute(d) || out.includes(d)) continue;
-        if (!bothForms(d, realpath).some(swappable)) out.push(d);
+        const forms = [d.normalize('NFC'), canonicalPath(d, realpath)];
+        if (!forms.some((f) => writable.some((w) => within(f, w)))) out.push(d);
     }
     return out.join(':');
 }

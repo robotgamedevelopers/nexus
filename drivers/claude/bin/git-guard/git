@@ -9,6 +9,12 @@
 #   - status, diff, diff-index and diff-files take --ignore-submodules=all last among their options, any other
 #     spelling of it dropped;
 #   - git add, which reads no setting before it looks inside a submodule, has the submodules' paths excluded;
+#   - the repository must be the person's own: its git directory a real directory they own at the top of the work
+#     tree (or a linked worktree's, in such a repository), never a gitfile or link to one elsewhere; and its own config
+#     (local or worktree scope, includes too) may name no filter, diff or merge driver, credential helper, signing
+#     program, pager or external diff;
+#   - core.fsmonitor, core.sshCommand, core.pager, core.editor, sequence.editor, core.askPass, core.hooksPath and
+#     credential.helper are set to the person's defaults (none) on the command line, over any config;
 #   - `git submodule`, --recurse-submodules (and clone's --recursive) and submodule.recurse set true (by -c,
 #     --config-env, GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT) are refused, and every git takes
 #     -c submodule.recurse=false.
@@ -138,15 +144,51 @@ sub_names= sub_paths=
 nl='
 '
 case $command in
-    '' | clone | init | version | help | config | credential* | ls-remote) ;;
+    '' | clone | init | version | help) ;;
     *)
-        top=$(
-            cd "$cdir" 2>/dev/null || exit 0
-            set --
-            [ -z "$gdir" ] || set -- "$@" "--git-dir=$gdir"
-            [ -z "$wtree" ] || set -- "$@" "--work-tree=$wtree"
-            "$real" -c core.fsmonitor=false "$@" rev-parse --show-toplevel 2>/dev/null
+        # git where the caller's runs (its -C, --git-dir and --work-tree), with no fsmonitor.
+        here_git() (
+            cd "$cdir" 2>/dev/null || exit 1
+            [ -z "$gdir" ] || set -- "--git-dir=$gdir" "$@"
+            [ -z "$wtree" ] || set -- "--work-tree=$wtree" "$@"
+            exec "$real" -c core.fsmonitor=false "$@"
         )
+        info=$(here_git rev-parse --absolute-git-dir --show-toplevel 2>/dev/null) || info=
+        gitdir=${info%%"$nl"*}
+        top=
+        case $info in *"$nl"*) top=${info#*"$nl"} ;; esac
+        # The repository must be the person's own: its git directory a real directory they own, at the top of the work
+        # tree, never a gitfile or a link (a git directory the AI made elsewhere, with a config of its making, that
+        # the sandbox's deny on .git/config does not reach). The one gitfile allowed is a linked worktree's, whose git
+        # directory is <repository>/.git/worktrees/<name> in such a repository.
+        own_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }
+        if [ -n "$gitdir" ]; then
+            real_gitdir=$(cd "$gitdir" 2>/dev/null && pwd -P) || real_gitdir=
+            if [ -n "$top" ]; then
+                if own_dir "$top/.git"; then
+                    [ "$(cd "$top/.git" && pwd -P)" = "$real_gitdir" ] ||
+                        refuse "the git directory in use is not $top/.git: nexus runs git only in a repository of the person's own"
+                else
+                    case $real_gitdir in
+                        */.git/worktrees/*) main=${real_gitdir%/.git/worktrees/*}/.git ;;
+                        *) main= ;;
+                    esac
+                    if [ -z "$main" ] || [ -L "$top/.git" ] || ! [ -f "$top/.git" ] || ! own_dir "$main" ||
+                        ! own_dir "$real_gitdir"; then
+                        refuse "$top/.git is not a git directory of the person's own (a gitfile or a link to one elsewhere): nexus runs no git in it"
+                    fi
+                fi
+            elif ! own_dir "$real_gitdir"; then
+                refuse "the git directory $gitdir is not a directory of the person's own: nexus runs no git in it"
+            fi
+            # Nothing in the repository's own config (or what it includes) may name a program git would run: a
+            # filter, diff or merge driver, a credential helper, a signing program, a pager or an external diff.
+            # Read with --show-scope, which runs nothing; the core.* programs are overridden below instead.
+            risky=$(here_git config --show-scope --name-only --get-regexp \
+                '^(filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command)|merge\..+\.driver|credential\.(.+\.)?helper|gpg\.(.+\.)?program|pager\..+|diff\.external|interactive\.difffilter|remote\..+\.(uploadpack|receivepack)|core\.gitproxy)$' \
+                2>/dev/null | /usr/bin/awk -F '\t' '$1 == "local" || $1 == "worktree" { printf "%s ", $2 }')
+            [ -z "$risky" ] || refuse "the repository's own config names a program git would run (${risky% }): nexus runs no git with it"
+        fi
         if [ -n "$top" ]; then
             if [ -f "$top/.gitmodules" ]; then src_args=1; else src_args=0; fi
             read_modules() { # $1: the key or regexp verb and its arguments after the source
@@ -222,7 +264,10 @@ while [ "$i" -lt "$n" ]; do
                     case $arg in
                         submodule) refuse "git submodule is refused: nexus runs no git inside a submodule" ;;
                     esac
-                    set -- "$@" -c diff.ignoreSubmodules=all
+                    # Programs git takes from core settings: none but the person's defaults, whatever any config says.
+                    set -- "$@" -c core.fsmonitor=false -c core.sshCommand=ssh -c core.pager=cat -c core.editor=: \
+                        -c sequence.editor=: -c core.askPass= -c core.hooksPath=/dev/null -c credential.helper= \
+                        -c diff.ignoreSubmodules=all
                     old_ifs=$IFS
                     IFS=$nl
                     set -f

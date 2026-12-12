@@ -143,7 +143,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     if (wall) {
         const fsWall = wall.sandbox.filesystem;
         childEnv = guardedGitEnv(childEnv, realGit, gitGuardPath(childEnv['PATH'] ?? '/usr/bin:/bin',
-            [...(fsWall?.allowWrite ?? []), aiTmp()], fsWall?.denyWrite ?? []));
+            [...(fsWall?.allowWrite ?? []), aiTmp()]));
     }
     // A walled AI's temporary files and caches go to its own temporary directory, which the wall writes: no tool
     // reaches for a cache outside the allow-list (env.ts cacheEnv).
