@@ -44,6 +44,7 @@
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/actions.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 #include "sync/ledger.h"
 #include "sync/sessions.h"
@@ -176,7 +177,7 @@ public:
     struct Sent {
         std::uint64_t turn = 0;
         std::pair<std::size_t, std::uint64_t> prompt{0, 0};
-        bool summary = false;   // the line opens with the return summary (LoopPass.tla SendCmd's summary)
+        bool summary = false;   // the send includes a return summary (LoopPass.tla SendCmd's summary)
     };
 
     struct Proc {
@@ -231,15 +232,27 @@ public:
                 std::exit(1);
             }
             if (const auto* s = std::get_if<driver::Send>(&*item.message)) {
-                // The return summary, when the server owes one, heads the prompt and ends with a blank line
-                // (Hub::returnSummary); what follows it is the prompt as the turn's own.
-                const bool summary = s->prompt.starts_with(sync::kReturnHead);
-                const std::size_t end = summary ? s->prompt.find("\n\n") : std::string::npos;
-                if (summary && end == std::string::npos) {
-                    std::fprintf(stderr, "pass_walk: a return summary with no end: %s\n", s->prompt.c_str());
-                    std::exit(1);
+                // Supervisor::writeNext prepends an ended-work notice before any return summary. Only
+                // the summary counts for LoopPass, and neither prefix belongs to the turn's own prompt.
+                std::string text = s->prompt;
+                if (text.starts_with("[nexus: notice ended-work-")) {
+                    const auto end = text.find("]\n\n");
+                    if (end == std::string::npos) {
+                        std::fprintf(stderr, "pass_walk: an ended-work notice with no end: %s\n", text.c_str());
+                        std::exit(1);
+                    }
+                    text.erase(0, end + 3);
                 }
-                sends_.push_back(Sent{s->turn, promptOf(summary ? s->prompt.substr(end + 2) : s->prompt), summary});
+                const bool summary = text.starts_with(sync::kReturnHead);
+                if (summary) {
+                    const auto end = text.find("\n\n");
+                    if (end == std::string::npos) {
+                        std::fprintf(stderr, "pass_walk: a return summary with no end: %s\n", text.c_str());
+                        std::exit(1);
+                    }
+                    text.erase(0, end + 2);
+                }
+                sends_.push_back(Sent{s->turn, promptOf(text), summary});
                 p.activeTurn = s->turn;
             } else if (const auto* st = std::get_if<driver::Stop>(&*item.message)) {
                 stops_.push_back(st->turn);
@@ -450,7 +463,11 @@ private:
             const std::size_t pick = rng_.below(10);
             a.kind = pick < 5 ? sync::ActionKind::Send : pick < 8 ? sync::ActionKind::Queue : sync::ActionKind::Stop;
         }
-        if (a.kind != sync::ActionKind::Stop) {
+        if (a.kind == sync::ActionKind::Stop) {
+            // LoopPass models the single-session turn stop used by archive. A person's plain stop now
+            // clears every session of the AI in separate durable steps (Hub::blankSlate, StopGrey.tla).
+            a.text = std::string(sync::kArchiveClose);
+        } else {
             a.text = makePrompt(c, w.made.size() + 1);
         }
         a.num = w.up.current.add(a);
