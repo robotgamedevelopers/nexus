@@ -739,6 +739,19 @@ void real_git_witnesses(const std::string& git) {
         CHECK(hooks == "/dev/null\n");
         CHECK_OK(run_git_capture(fx.runner, store, "cfg-ext", {"config", "--get", "protocol.ext.allow"}, extp));
         CHECK(extp == "never\n");
+        // Explicitly configured GIT_SSH_COMMAND (used by GitEngine::list_remote_heads over PQ-SSH)
+        // must survive env scrubbing while other GIT_* vars (e.g. GIT_CONFIG_PARAMETERS) are stripped.
+        CommitIdentityRunner ssh_runner = fx.runner;
+        ssh_runner.env.push_back("GIT_SSH_COMMAND=/bin/sh -c 'echo PQ_SSH_MARKER >&2; exit 1'");
+        ssh_runner.env.push_back("GIT_CONFIG_PARAMETERS='core.fsmonitor=true'");
+        std::string ssh_cmd_out;
+        Status ssh_st = run_git_capture(ssh_runner, store, "cfg-ssh-env",
+                                        {"ls-remote", "--heads", "--", "ssh://example.invalid/org/repo.git"},
+                                        ssh_cmd_out);
+        CHECK(!ssh_st.ok() && ssh_st.what.find("PQ_SSH_MARKER") != std::string::npos);
+        std::string fsmon2;
+        CHECK_OK(run_git_capture(ssh_runner, store, "cfg-fsmon2", {"config", "--get", "core.fsmonitor"}, fsmon2));
+        CHECK(fsmon2 == "false\n");
     }
 
     // Requests are checked before anything runs.

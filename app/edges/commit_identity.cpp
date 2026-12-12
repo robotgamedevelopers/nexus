@@ -429,7 +429,9 @@ Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_d
     std::vector<std::string> git_env;
     git_env.reserve(r.env.size() + 3);
     for (const std::string& e : r.env) {
-        if (e.rfind("GIT_", 0) != 0) git_env.push_back(e);
+        // Preserve explicitly constructed GIT_SSH_COMMAND (needed by GitEngine::list_remote_heads over PQ-SSH);
+        // strip all other GIT_* variables so no ambient git config/dir/exec overrides leak in.
+        if (e.rfind("GIT_", 0) != 0 || e.rfind("GIT_SSH_COMMAND=", 0) == 0) git_env.push_back(e);
     }
     git_env.emplace_back("GIT_CONFIG_NOSYSTEM=1");
     git_env.emplace_back("GIT_CONFIG_GLOBAL=/dev/null");
