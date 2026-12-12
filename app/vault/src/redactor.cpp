@@ -205,6 +205,30 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     return std::min(hold, tail.size());
 }
 
+std::size_t Redactor::needle_safe_cut_with(const NeedleTable& tbl, std::string_view buf, std::size_t cut) {
+    // The holdback keeps only needle *prefixes* and trailing token runs, so a complete needle holding a non-token
+    // byte (space, '!', ':') can end exactly at the buffer end and still be cut in two. Any cut that falls strictly
+    // inside an occurrence is moved to that occurrence's start; repeat until no occurrence straddles the cut.
+    for (bool moved = true; moved && cut > 0;) {
+        moved = false;
+        for (const auto& rule : tbl.rules) {
+            const std::size_t len = rule.needle.size();
+            if (len < 2) continue;
+            for (std::size_t from = (cut >= len) ? cut - len + 1 : 0;;) {
+                const std::size_t hit = buf.find(rule.needle, from);
+                if (hit == std::string_view::npos || hit >= cut) break;
+                if (hit + len > cut) {
+                    cut = hit;
+                    moved = true;
+                    break;
+                }
+                from = hit + 1;
+            }
+        }
+    }
+    return cut;
+}
+
 StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {}
 
 StreamRedactor::~StreamRedactor() { wipe_str(buffer_); }
@@ -229,7 +253,8 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t window = std::max<std::size_t>(16384, max_lit);
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
-    std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    std::size_t emit_len = Redactor::needle_safe_cut_with(
+        *tbl, buffer_, buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view));
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};

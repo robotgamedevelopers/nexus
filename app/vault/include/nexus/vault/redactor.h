@@ -70,6 +70,9 @@ private:
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
+    // Moves `cut` back to the start of any registered needle occurrence in `buf` that straddles it, so a stream
+    // never emits the head of a complete secret while holding its tail.
+    static std::size_t needle_safe_cut_with(const NeedleTable& tbl, std::string_view buf, std::size_t cut);
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
