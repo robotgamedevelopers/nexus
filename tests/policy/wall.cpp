@@ -118,8 +118,18 @@ int main() {
     const std::vector<std::string> ais = {home + "/NexusWorkspaces/rowan", emma, "/Volumes/nova/ai/stella",
         "/Volumes/nova/ai/johnny", "/Volumes/nova/ai/aurora"};
     for (const std::string& self : ais) {
-        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp);
+        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp, true);
         check(admin.write == wall.write && admin.read == wall.read, "an AI configured admin keeps the whole wall", self);
+        // A "--no-sandbox" word in the argv is no admin: only the server's mark (Command::admin) is. A non-admin
+        // whose model is "--no-sandbox", or whose line gives one, stays walled.
+        for (const std::vector<std::string>& words : {std::vector<std::string>{"driver", "--cwd", self, "--no-sandbox"},
+                 {"driver", "--cwd", self, "--model", "--no-sandbox"}}) {
+            const ProcessWall walled = limitedWall(wall, words, context.temp);
+            check(walled.write != wall.write && !covers(walled.write, home + "/NexusWorkspaces/x"),
+                "a --no-sandbox word without the server's mark leaves the wall in place", self);
+            check(!workDirRefusal({"driver", "--cwd", home, "--model", "--no-sandbox"}, home).empty(),
+                "a --no-sandbox word does not let a non-admin work in the home directory", self);
+        }
         for (const std::vector<std::string>& extra : {std::vector<std::string>{}, {"--limit", "cwd"}}) {
             std::vector<std::string> argv = {"driver", "--cwd", self};
             argv.insert(argv.end(), extra.begin(), extra.end());
@@ -187,7 +197,9 @@ int main() {
         check(covers(other.read, kept), "another AI still reads", kept);
     }
     check(adminKeptOut(wall, {"driver", "--cwd", "/Volumes/nova/ai/johnny", "--no-sandbox"}, admin, context.temp,
-        home).write == wall.write, "the admin's own driver keeps the whole wall");
+        home, true).write == wall.write, "the admin's own driver keeps the whole wall");
+    check(adminKeptOut(wall, {"driver", "--cwd", emma, "--model", "--no-sandbox"}, admin, context.temp, home).write ==
+        other.write, "a --no-sandbox word without the server's mark keeps the admin's directories out");
     check(adminKeptOut(limited, {"driver", "--cwd", emma, "--limit", "cwd"}, admin, context.temp, home).write ==
         limited.write, "a limited driver's wall holds no admin directory to drop");
     check(adminKeptOut(wall, {"driver", "--cwd", emma}, {home, "/", "/tmp/admin"}, context.temp, home).write ==
@@ -200,7 +212,7 @@ int main() {
         const std::string refused = workDirRefusal({"driver", "--cwd", dir}, home);
         check(refused.find("directory of its own") != std::string::npos, "an AI working in the home directory or above it is refused", dir);
         check(!workDirRefusal({"driver", "--cwd", dir, "--limit", "cwd"}, home).empty(), "limited or not", dir);
-        check(workDirRefusal({"driver", "--cwd", dir, "--no-sandbox"}, home).empty(), "the admin is not refused", dir);
+        check(workDirRefusal({"driver", "--cwd", dir, "--no-sandbox"}, home, true).empty(), "the admin is not refused", dir);
     }
     for (const std::string& dir : {emma, home + "/Music", std::string("/Users/uu"), std::string("/Volumes/nova/ai/johnny")})
         check(workDirRefusal({"driver", "--cwd", dir}, home).empty(), "an AI in a directory of its own starts", dir);

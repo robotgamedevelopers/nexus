@@ -7,6 +7,7 @@
 #include "sync/bus_peer.h"
 #include "sync/tab_sessions.h"
 #include "policy/session.h"
+#include "sync/setting_id.h"
 
 #include <algorithm>
 #include <cctype>
@@ -3002,6 +3003,8 @@ bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* sourc
     }
     if (info.model.size() > limits_.setting || info.effort.size() > limits_.setting ||
             !printable(info.model) || !printable(info.effort) ||
+            (!info.model.empty() && !settingIdentifier(info.model)) ||
+            (!info.effort.empty() && !settingIdentifier(info.effort)) ||
             (accounts_ && !info.account.empty() && !accounts_->linked(aiName, info.account)) ||
             (accounts_ && !info.instance.empty() && (!f || !f->instance(info.instance))) ||
             (!accounts_ && info.account != defaults.account && (!source || info.account != source->account)) ||
@@ -3049,7 +3052,15 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         refused = std::string("The ") + settingName(action.kind) + " was not changed: a setting is at most " +
             std::to_string(limits_.setting) + " printable characters.";
     }
-    if (effort && (effort->size() > limits_.setting || !printable(*effort))) refused = "Invalid effort identifier.";
+    // A model or effort is an identifier (settingIdentifier): never one starting with '-', which the driver's argv would
+    // take as a flag (a model "--no-sandbox"), never whitespace. Empty is the harness's own default.
+    if (refused.empty() && (action.kind == ActionKind::SetModel || action.kind == ActionKind::SetEffort) &&
+            !action.text.empty() && !settingIdentifier(action.text)) {
+        refused = std::string("The ") + settingName(action.kind) + " was not changed: " + action.text + " is not a " +
+            settingName(action.kind) + " identifier (letters, digits and . _ : / @ + - [ ], not starting with - ).";
+    }
+    if (effort && (effort->size() > limits_.setting || !printable(*effort) ||
+            (!effort->empty() && !settingIdentifier(*effort)))) refused = "Invalid effort identifier.";
     // A /model to another model while a model limit holds the work is the person's choice of model: the hold ends and
     // the work goes on on the new model (Glenn, 2026-12-02; OutOfCredits.tla SwitchModel). The same model again, or an
     // account change, still waits for the choice; an effort change alone leaves the hold.
@@ -5527,7 +5538,8 @@ void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo&
     if (!accounts_->linked(info.aiName, info.account) || !usable(info.account))
         return;
     auto model = policy::modelAfterLimit(application_, bundlePath_(), info.aiName, info.account, info.model);
-    if (!model.empty() && model != info.model && model.size() <= limits_.setting && printable(model))
+    if (!model.empty() && model != info.model && model.size() <= limits_.setting && printable(model) &&
+            settingIdentifier(model))
         info.limitModel = std::move(model);
 }
 

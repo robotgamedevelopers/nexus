@@ -1548,6 +1548,28 @@ void hub_create_copies_settings() {
     CHECK(bare.state().find(1)->info == madeClean(infoOf("ada")));
 }
 
+// A /model or /effort that is not an identifier (sync::settingIdentifier) is refused and leaves the setting as it was:
+// a model "--no-sandbox" would otherwise be a flag in the driver's argv. Identifiers, and the default (empty), take.
+void hub_model_is_an_identifier() {
+    MemoryStore store;
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    std::string why;
+    CHECK(hub.apply(create(1, "ada", 0), &why, "w"));
+    CHECK(hub.apply(numbered(2, act(ActionKind::SetModel, 1, "opus")), &why, "w"));
+    std::uint64_t n = 3;
+    for (const char* bad : {"--no-sandbox", "-x", "a b", "x;y", "opus\t"}) {
+        CHECK(!hub.apply(numbered(n++, act(ActionKind::SetModel, 1, bad)), &why, "w"));
+        CHECK(hub.state().find(1)->info.model == "opus");
+        CHECK(!hub.apply(numbered(n++, act(ActionKind::SetEffort, 1, bad)), &why, "w"));
+        CHECK(hub.state().find(1)->info.effort.empty());
+    }
+    CHECK(hub.apply(numbered(n++, act(ActionKind::SetModel, 1, "claude-opus-4-5[1m]")), &why, "w"));
+    CHECK(hub.state().find(1)->info.model == "claude-opus-4-5[1m]");
+    CHECK(hub.apply(numbered(n++, act(ActionKind::SetEffort, 1, "xhigh")), &why, "w"));
+    CHECK(hub.state().find(1)->info.effort == "xhigh");
+}
+
 // Ids are never reused: the store's counter outlives the hub, and a session once made stays.
 void hub_ids_never_reused() {
     MemoryStore store;
@@ -4720,6 +4742,7 @@ const Case kCases[] = {
     {"actions_session_kinds", actions_session_kinds},
     {"hub_ensure_makes_one", hub_ensure_makes_one},
     {"hub_create_copies_settings", hub_create_copies_settings},
+    {"hub_model_is_an_identifier", hub_model_is_an_identifier},
     {"hub_ids_never_reused", hub_ids_never_reused},
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},

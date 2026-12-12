@@ -808,11 +808,11 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
 }
 
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& temp) {
+    const std::vector<std::string>& temp, bool admin) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
     // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
     // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
-    if (std::find(argv.begin(), argv.end(), "--no-sandbox") != argv.end()) return wall;
+    if (admin) return wall;
     std::string cwd;
     std::vector<std::string> writeDirs, readDirs, keepOuts;
     for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
@@ -848,10 +848,10 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     return out;
 }
 
-std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home) {
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home, bool admin) {
+    if (admin) return {};
     std::string cwd;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (argv[i] == "--no-sandbox") return {};
         if (argv[i] == "--cwd" && i + 1 < argv.size()) cwd = argv[i + 1];
     }
     if (cwd.empty() || cwd[0] != '/' || home.empty() || home[0] != '/') return {};
@@ -877,10 +877,11 @@ std::string workDirRefusal(const std::vector<std::string>& argv, const std::stri
 }
 
 ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home) {
+    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home,
+    bool isAdmin) {
+    if (isAdmin) return wall;
     std::string cwd;
     for (std::size_t i = 1; i < argv.size(); ++i) {
-        if (argv[i] == "--no-sandbox") return wall;
         if (argv[i] == "--cwd" && i + 1 < argv.size()) cwd = argv[i + 1];
     }
     std::vector<std::string> admin;

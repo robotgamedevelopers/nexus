@@ -489,7 +489,8 @@ private:
     // The process wall's variables for a driver started now (policy/host.h kWallReadVariable, kWallWriteVariable):
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for every driver, limited or not
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
-    std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
+    // `admin`: the start command's admin mark (Command::admin), never a word of `argv`.
+    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, bool admin) const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;

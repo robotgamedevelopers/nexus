@@ -164,6 +164,9 @@ inline const std::set<std::string> kProviderCheckHarnesses = {"muse"};
 
 // The arguments the subject's driver is started with for its check: as a session's start, then --check, and
 // --check-provider for a deep check of a harness whose check can reach its provider.
+// The environment a probe of `s` starts with: the server's admin mark (policy::kDriverAdminVariable), "1" only for an
+// AI configured admin and not limited, as its real start carries it.
+std::vector<std::string> probeEnv(const Subject& s);
 std::vector<std::string> probeArgv(const Subject& subject, bool deep = false);
 
 // What a probe's process did.
@@ -188,8 +191,10 @@ class ProbeHost {
 public:
     virtual ~ProbeHost() = default;
     // Starts argv with standard input on /dev/null and its standard output on a non-blocking pipe (*out), standard
-    // error this process's (the server's log), in a process group of its own. -1 with why when it cannot.
-    virtual pid_t spawn(const std::vector<std::string>& argv, int* out, std::string* why) = 0;
+    // error this process's (the server's log), in a process group of its own, with `env` (NAME=VALUE) over this
+    // process's environment. -1 with why when it cannot.
+    virtual pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* out,
+        std::string* why) = 0;
     virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
     virtual void close(int fd) = 0;
     virtual void killGroup(pid_t pid, int sig) = 0;
@@ -212,7 +217,10 @@ public:
         ProbeResult result;
     };
     // Starts one; a spawn that fails is done at once, with why.
-    void start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now);
+    // `env` (NAME=VALUE) over the server's environment: the admin mark a real start of the driver carries
+    // (probeEnv), so the launcher honours a probe's --no-sandbox as it does a start's, and no other.
+    void start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now,
+        const std::vector<std::string>& env = {});
     std::size_t running() const { return running_.size(); }
     std::vector<pollfd> fds() const;
     int waitMs(Millis now) const;

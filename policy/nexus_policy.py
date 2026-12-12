@@ -50,6 +50,23 @@ def raise_open_file_limit():
         resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
 
 
+# The server's admin mark (src/policy/host.h kDriverAdminVariable): "1" for a driver it started as an AI configured
+# admin, "0" for any other.
+ADMIN_VARIABLE = "NEXUS_DRIVER_ADMIN"
+
+
+def server_admin(arguments, environ=None):
+    """Whether this driver runs unwalled: its --no-sandbox together with the server's out-of-band mark. A --no-sandbox
+    without the mark (a word a model or a drivers-file line put in the argv, or a launcher run by hand) is refused,
+    never honoured."""
+    environ = os.environ if environ is None else environ
+    given = "--no-sandbox" in arguments
+    if given and environ.get(ADMIN_VARIABLE) != "1":
+        raise ValueError("--no-sandbox is honoured only with the server's admin mark (NEXUS_DRIVER_ADMIN=1), which "
+                         "nexus-server gives an AI configured admin in ais.json")
+    return given
+
+
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
         raise ValueError("the nexus launcher supplies the startup descriptor")
@@ -661,7 +678,7 @@ def cli():
             if not os.path.isabs(args.program):
                 raise ValueError("the primary driver program must have an absolute path")
             if (args.harness in ("claude", "codex") and "--limit" not in args.arguments
-                    and "--no-sandbox" not in args.arguments):
+                    and not server_admin(args.arguments)):
                 args.arguments.extend(["--limit", "cwd"])
             push_guard(os.environ)
             exec_with_context(args.program, args.arguments, "--primary-context-fd", PRIMARY_CONTEXT)
@@ -715,7 +732,7 @@ def cli():
                      for item in ("--" + key, value)]
             # No sandbox only when the server says so: ais.json's "admin" (docs/accounts.md "admin"), passed as
             # --no-sandbox. The registry's old startup.no_sandbox grants nothing any more.
-            admin = "--no-sandbox" in args.arguments
+            admin = server_admin(args.arguments)
             if admin and option("--limit"):
                 raise ValueError("--no-sandbox conflicts with the instance directory limit")
             if not admin and args.harness == "claude" and not option("--limit"):

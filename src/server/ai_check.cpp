@@ -119,7 +119,7 @@ std::vector<Row> runCheck(const CheckFiles& files, const std::string& self, cons
                 "static"};
         } else {
             // A person asked (check-ais): the check goes as far as the provider. An install's canary never.
-            probes.start(Ticket{s.name, ++generation, deep}, probeArgv(s, deep), steadyNow());
+            probes.start(Ticket{s.name, ++generation, deep}, probeArgv(s, deep), steadyNow(), probeEnv(s));
         }
     }
     while (probes.running() > 0) {

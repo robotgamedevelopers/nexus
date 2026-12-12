@@ -663,7 +663,9 @@ public:
     std::map<pid_t, Proc> procs;
     pid_t next = 100;
     bool failSpawn = false;
-    pid_t spawn(const std::vector<std::string>&, int* out, std::string* why) override {
+    std::vector<std::vector<std::string>> envs;
+    pid_t spawn(const std::vector<std::string>&, const std::vector<std::string>& env, int* out, std::string* why) override {
+        envs.push_back(env);
         if (failSpawn) {
             *why = "no such program";
             return -1;
@@ -717,6 +719,20 @@ void probes() {
     CHECK(p.waitMs(0) == 0);
     done = p.serve(0);
     CHECK(done.size() == 1 && done[0].result.spawnError == "no such program");
+    // A probe carries the server's admin mark as a real start does: "1" only for an AI configured admin and not
+    // limited, so the launcher honours a probe's --no-sandbox as it would the start's, and no other.
+    health::Subject admin;
+    admin.admin = true;
+    admin.limited = false;
+    health::Subject walled = admin;
+    walled.limited = true;
+    health::Subject plain;
+    CHECK(health::probeEnv(admin) == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=1"});
+    CHECK(health::probeEnv(walled) == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=0"});
+    CHECK(health::probeEnv(plain) == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=0"});
+    host.failSpawn = false;
+    p.start(Ticket{"dee", 4}, {"/drv"}, 0, health::probeEnv(admin));
+    CHECK(host.envs.back() == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=1"});
 }
 
 void wire() {

@@ -1964,7 +1964,7 @@ void Server::healthScan(Millis now) {
             continue;
         }
         probing_[t.ai] = *s;
-        probes_->start(t, health::probeArgv(*s, t.deep), now);
+        probes_->start(t, health::probeArgv(*s, t.deep), now, health::probeEnv(*s));
     }
 }
 
