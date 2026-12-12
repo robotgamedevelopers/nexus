@@ -1948,14 +1948,14 @@ inline const uint8_t kTableAnnounce[kTableAnnounceBytes] = {
     0x01,
     0x01,
     0x09,
-    0x37,
-    0x18,
-    0x29,
-    0xde,
-    0x8f,
-    0x4a,
-    0x12,
-    0xc4,
+    0x5f,
+    0xcb,
+    0x01,
+    0x68,
+    0x9e,
+    0x53,
+    0x0d,
+    0xbc,
     0x02,
     0x0e,
     0x02,
@@ -8384,7 +8384,7 @@ namespace nexuswire {
 // PROTOCOL ID is the type wire's and nothing else, and the BUILD VERSION is
 // what everything cooked or blocked is keyed by. A table edit moves this and
 // never the protocol id; a type edit moves both.
-static const uint64_t BuildVersion = 0xc4124a8fde291837ull;
+static const uint64_t BuildVersion = 0xbc0d539e6801cb5full;
 
 } // namespace nexuswire
 
@@ -8845,6 +8845,7 @@ struct Dashboard
 {
     TableRef name; // *string — a byte buffer at its used size, null until assigned
     TableRef url; // *string — a byte buffer at its used size, null until assigned
+    TableRef id; // *string — a byte buffer at its used size, null until assigned
 };
 
 // table TerminalLine — TABLE-wire storage: relocatable, bounded, defaults in the
@@ -10371,6 +10372,7 @@ inline void DashboardReset( Dashboard & value )
 {
     value.name.value = 0; // *string — null
     value.url.value = 0; // *string — null
+    value.id.value = 0; // *string — null
 }
 
 inline void TerminalLineReset( TerminalLine & value )
@@ -16741,6 +16743,19 @@ inline int64_t DashboardMeasureBody( const Ctx & ctx, const TableNumbering & num
             bytes += TableLebBytes( ids.ref_at( 55, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
         }
     }
+    {
+        const TableBlob * blob_id = TableBlobAt( ctx, value.id ); // *string
+        // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
+        // §3.1): the header and the index here, the bytes themselves as a
+        // record in the node table. Null is elided and a non-null blob always
+        // rides, even at length zero — null and empty are two values.
+        if ( blob_id != NULL )
+        {
+            uint64_t index_id = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_id, index_id ) ) { return -1; }
+            bytes += TableLebBytes( ids.ref_at( 11, 0x08b72e07b55c3ac0ull ) ) + 1 + TableLebBytes( index_id );
+        }
+    }
     return bytes;
 }
 
@@ -16767,6 +16782,16 @@ inline bool DashboardSaveBodyFields( const Ctx & ctx, const TableNumbering & num
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return false; }
             w.header( ids.ref_at( 55, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
             w.putleb( index_url );
+        }
+    }
+    {
+        const TableBlob * blob_id = TableBlobAt( ctx, value.id ); // *string
+        if ( blob_id != NULL )
+        {
+            uint64_t index_id = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_id, index_id ) ) { return false; }
+            w.header( ids.ref_at( 11, 0x08b72e07b55c3ac0ull ), 17 ); // id — a NODE INDEX into the flat node table
+            w.putleb( index_id );
         }
     }
     return !w.overflow;
@@ -16877,6 +16902,35 @@ inline bool DashboardLoadBody( TableReader & r, const TableNodeMap & nodes, Dash
                         return false;
                     }
                     TableNodeResolve( nodes, value.url, node_index, kTableStringTypeId, r.report ); // *string
+                }
+                break;
+            }
+            case 0x08b72e07b55c3ac0ull: // id
+            {
+                if ( kind != 17 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                // A POINTER FIELD'S PAYLOAD IS A NUMBER (docs/SPEC-TABLES.md §3.1): it is
+                // bounds-checked and resolved through the numbering, never FOLLOWED, so
+                // there is no traversal here and therefore no traversal bound.
+                {
+                    uint64_t node_index = 0;
+                    if ( !r.getleb( node_index ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    TableNodeResolve( nodes, value.id, node_index, kTableStringTypeId, r.report ); // *string
                 }
                 break;
             }
@@ -24536,7 +24590,7 @@ inline bool SessionsDiffExtentAt( const Ctx & ctx, const SessionsDiff & value, i
         if constexpr ( schema_cook_extent )
         {
             at = ( at + 7 ) & ~(int64_t) 7;
-            at += (int64_t) cursor.count * 16; // canonical cook layout
+            at += (int64_t) cursor.count * 24; // canonical cook layout
         }
         else
         {
@@ -29568,6 +29622,28 @@ inline bool DashboardNumber( const Ctx & ctx, TableNumbering & numbering, const 
             else { numbering.shared = true; } // a SECOND slot names the one blob (docs/SPEC-TABLES.md §2.5, §16.7)
         }
     }
+    {
+        const TableBlob * blob = TableBlobAt( ctx, value.id ); // id: a byte buffer
+        if ( blob != NULL )
+        {
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( numbering.seen, (const void *) blob,
+                (int64_t) ( numbering.count + 2 ), taken, slot ); // its index, if this is its first visit
+            if ( entry == NULL ) { return false; } // the map could not grow
+            if ( taken )
+            {
+                TableNodeEntry node;
+                node.node = (const void *) blob;
+                node.type_id = kTableStringTypeId;
+                node.measure = &TableBlobMeasureThunk<Ctx>;
+                node.save = &TableBlobSaveThunk<Ctx>;
+                if ( !TableNumberingAppend( numbering, node ) ) { return false; } // a blob reaches nothing: no descent
+                TablePackMapClose( numbering.seen, (const void *) blob, slot );
+            }
+            else { numbering.shared = true; } // a SECOND slot names the one blob (docs/SPEC-TABLES.md §2.5, §16.7)
+        }
+    }
     return true;
 }
 
@@ -29580,6 +29656,7 @@ inline bool DashboardCycleSlots( const Ctx & ctx, TableCycle & cycle, const Dash
     (void) value;
     // name: a byte buffer reaches nothing
     // url: a byte buffer reaches nothing
+    // id: a byte buffer reaches nothing
     return true;
 }
 
@@ -29608,6 +29685,21 @@ inline int64_t DashboardPackMeasure( const Ctx & ctx, TablePackMap & seen, const
     }
     {
         const TableBlob * blob = TableBlobAt( ctx, value.url ); // url: a byte buffer, packed at its used size
+        if ( blob != NULL )
+        {
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( seen, (const void *) blob, 0, taken, slot );
+            if ( entry == NULL ) { return -1; } // the map could not grow
+            if ( taken )
+            {
+                TablePackMapClose( seen, (const void *) blob, slot );
+                bytes += TableBlobStorage( (int64_t) blob->length, true );
+            }
+        }
+    }
+    {
+        const TableBlob * blob = TableBlobAt( ctx, value.id ); // id: a byte buffer, packed at its used size
         if ( blob != NULL )
         {
             bool taken = false;
@@ -29696,6 +29788,31 @@ inline bool DashboardPackEdges( const Ctx & ctx, TablePackMap & seen, const Dash
                 memcpy( base + at, (const void *) blob, (size_t) ( kTableBlobHeader + (int64_t) blob->length ) );
                 used = at + storage;
                 dst.url.value = (int64_t) ( ( base + at ) - (const uint8_t *) &dst.url );
+                TablePackMapClose( seen, (const void *) blob, slot );
+            }
+        }
+    }
+    {
+        dst.id.value = 0; // id: a byte buffer
+        const TableBlob * blob = TableBlobAt( ctx, src.id );
+        if ( blob != NULL )
+        {
+            int64_t at = TableAlignUp64( used ); // where it WOULD land, if this is its first visit
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( seen, (const void *) blob, at, taken, slot );
+            if ( entry == NULL ) { return false; } // the map could not grow
+            if ( !taken )
+            {
+                dst.id.value = (int64_t) ( ( base + entry->offset ) - (const uint8_t *) &dst.id ); // the one body it already has
+            }
+            else
+            {
+                int64_t storage = TableBlobStorage( (int64_t) blob->length, true );
+                if ( at + storage > capacity ) { return false; }
+                memcpy( base + at, (const void *) blob, (size_t) ( kTableBlobHeader + (int64_t) blob->length ) );
+                used = at + storage;
+                dst.id.value = (int64_t) ( ( base + at ) - (const uint8_t *) &dst.id );
                 TablePackMapClose( seen, (const void *) blob, slot );
             }
         }
@@ -58713,6 +58830,19 @@ inline int64_t DashboardMeasureBodyRetain( const Ctx & ctx, const TableNumbering
             bytes += TableLebBytes( ids.ref_at( 55, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
         }
     }
+    {
+        const TableBlob * blob_id = TableBlobAt( ctx, value.id ); // *string
+        // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
+        // §3.1): the header and the index here, the bytes themselves as a
+        // record in the node table. Null is elided and a non-null blob always
+        // rides, even at length zero — null and empty are two values.
+        if ( blob_id != NULL )
+        {
+            uint64_t index_id = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_id, index_id ) ) { return -1; }
+            bytes += TableLebBytes( ids.ref_at( 11, 0x08b72e07b55c3ac0ull ) ) + 1 + TableLebBytes( index_id );
+        }
+    }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -58740,6 +58870,16 @@ inline bool DashboardSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return false; }
             w.header( ids.ref_at( 55, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
             w.putleb( index_url );
+        }
+    }
+    {
+        const TableBlob * blob_id = TableBlobAt( ctx, value.id ); // *string
+        if ( blob_id != NULL )
+        {
+            uint64_t index_id = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_id, index_id ) ) { return false; }
+            w.header( ids.ref_at( 11, 0x08b72e07b55c3ac0ull ), 17 ); // id — a NODE INDEX into the flat node table
+            w.putleb( index_id );
         }
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -58856,6 +58996,35 @@ inline bool DashboardLoadBodyRetain( TableReader & r, const TableNodeMap & nodes
                         return false;
                     }
                     TableNodeResolve( nodes, value.url, node_index, kTableStringTypeId, r.report ); // *string
+                }
+                break;
+            }
+            case 0x08b72e07b55c3ac0ull: // id
+            {
+                if ( kind != 17 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                // A POINTER FIELD'S PAYLOAD IS A NUMBER (docs/SPEC-TABLES.md §3.1): it is
+                // bounds-checked and resolved through the numbering, never FOLLOWED, so
+                // there is no traversal here and therefore no traversal bound.
+                {
+                    uint64_t node_index = 0;
+                    if ( !r.getleb( node_index ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    TableNodeResolve( nodes, value.id, node_index, kTableStringTypeId, r.report ); // *string
                 }
                 break;
             }
@@ -76847,6 +77016,7 @@ inline bool DashboardCookBody( const Ctx & ctx, const TableCookRegion & region, 
 {
     if ( !table_cook_ref( region, at + 0, (const void *) TableBlobAt( ctx, value.name ), order ) ) { return false; } // name
     if ( !table_cook_ref( region, at + 8, (const void *) TableBlobAt( ctx, value.url ), order ) ) { return false; } // url
+    if ( !table_cook_ref( region, at + 16, (const void *) TableBlobAt( ctx, value.id ), order ) ) { return false; } // id
     return true;
 }
 
@@ -77467,13 +77637,13 @@ inline bool SessionsDiffCookExtent( const Ctx & ctx, const TableCookRegion & reg
         if ( !cursor.ok ) { return false; }
         at = ( at + 7 ) & ~(int64_t) 7; // at alignof( Dashboard )
         uint8_t * array = extent + at;
-        at += (int64_t) cursor.count * 16; // the whole array FIRST
+        at += (int64_t) cursor.count * 24; // the whole array FIRST
         // the SIXTEEN BYTES of the slot: the self-relative delta, then the count
         table_cook_put( record + 88, cursor.count > 0 ? (uint64_t) (int64_t) ( array - ( record + 88 ) ) : 0, 8, order );
         table_cook_put( record + 96, (uint64_t) (uint32_t) cursor.count, 4, order );
         for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
         {
-            if ( !DashboardCookBody( ctx, region, array + i * 16, cursor[i], order ) ) { return false; }
+            if ( !DashboardCookBody( ctx, region, array + i * 24, cursor[i], order ) ) { return false; }
         }
     }
     { // terminals: an unbounded array
@@ -77915,7 +78085,7 @@ inline bool DashboardCookNode( const Ctx & ctx, const TableCookRegion & region, 
 {
     if ( !DashboardCookBody( ctx, region, at, value, order ) ) { return false; }
     int64_t extent_at = 0;
-    return DashboardCookExtent( ctx, region, at + 16, extent_at, at, value, order );
+    return DashboardCookExtent( ctx, region, at + 24, extent_at, at, value, order );
 }
 
 // TerminalLineCookNode: one node, the record, then the extent its lists and maps take (§2.8, §2.9).
@@ -79744,7 +79914,7 @@ inline bool DashboardCookLayout( const Ctx & ctx, const Dashboard & root, const 
     region.count = numbering.count + 1;
     (void) root;
     (void) ctx;
-    int64_t offset = 16; // the root, at zero
+    int64_t offset = 24; // the root, at zero
     int64_t align = 8;
     if ( region.offsets != NULL ) { region.offsets[0] = 0; }
     for ( int64_t k = 0; k < numbering.count; k++ )
@@ -82168,10 +82338,11 @@ static_assert( offsetof( SignInOffer, url ) == 40, "SignInOffer's field url move
 static_assert( offsetof( SignInOffer, code_wanted ) == 48, "SignInOffer's field code_wanted moved: the build version was taken over offset 48 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SignInOffer, cancel_supported ) == 49, "SignInOffer's field cancel_supported moved: the build version was taken over offset 49 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SignInOffer, paste_url ) == 56, "SignInOffer's field paste_url moved: the build version was taken over offset 56 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( sizeof( Dashboard ) == 16, "Dashboard's sizeof moved: the build version was taken over 16, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
+static_assert( sizeof( Dashboard ) == 24, "Dashboard's sizeof moved: the build version was taken over 24, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( Dashboard ) == 8, "Dashboard's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( Dashboard, name ) == 0, "Dashboard's field name moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( Dashboard, url ) == 8, "Dashboard's field url moved: the build version was taken over offset 8 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( Dashboard, id ) == 16, "Dashboard's field id moved: the build version was taken over offset 16 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( sizeof( TerminalLine ) == 16, "TerminalLine's sizeof moved: the build version was taken over 16, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( TerminalLine ) == 8, "TerminalLine's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( TerminalLine, row ) == 0, "TerminalLine's field row moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
@@ -82498,8 +82669,9 @@ inline const TableTypeInfo * SignInOfferTableType() { return &SignInOfferTableIn
 inline const TableFieldInfo DashboardTableFields[] = {
     { "name", "name", "string", 0xc4bcadba8e631b86ull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Dashboard, name ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "url", "url", "string", 0x4c4e8b193dc8be7eull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Dashboard, url ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "id", "id", "string", 0x08b72e07b55c3ac0ull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Dashboard, id ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
 };
-inline const TableTypeInfo DashboardTableInfo = { "Dashboard", (uint32_t) sizeof( Dashboard ), 2, DashboardTableFields, +[]( void * p ) { DashboardReset( *(Dashboard *) p ); }, true, TableDocNone, 0, NULL, false };
+inline const TableTypeInfo DashboardTableInfo = { "Dashboard", (uint32_t) sizeof( Dashboard ), 3, DashboardTableFields, +[]( void * p ) { DashboardReset( *(Dashboard *) p ); }, true, TableDocNone, 0, NULL, false };
 inline const TableTypeInfo * DashboardTableType() { return &DashboardTableInfo; }
 
 inline const TableFieldInfo TerminalLineTableFields[] = {

@@ -21,7 +21,7 @@ pub const LAYER_VERSION: u64 = 1;
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
     "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
-    "copy_message_keys", "find_bar_keys", "find_keys", "help", "hide_mode_keys", "hide_when_apps_open",
+    "copy_message_keys", "dashboards", "find_bar_keys", "find_keys", "help", "hide_mode_keys", "hide_when_apps_open",
     "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "modals", "model_effort_keys",
     "notification_quiet_ais",
     "output_selection_keys", "overlay_hotkey", "overlay_opacity", "phone", "prompt_commands",
@@ -38,6 +38,7 @@ pub const CLIENT_KEYS: &[&str] = &[
 /// the rule. Show can read these settings. Set, unset and apply cannot supply new overrides.
 /// Undo drops locked overrides and leaves the shipped rule in effect.
 pub const LOCKED: &[(&str, &str)] = &[
+    ("dashboards", "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)"),
     ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_keys.dismiss", "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"),
@@ -104,6 +105,8 @@ pub fn read_layer(bytes: Option<&[u8]>) -> Result<Value> {
     );
     let settings = layer.get("settings").cloned().unwrap_or_else(|| json!({}));
     ensure!(settings.is_object(), "ui-layer.json's settings must be an object");
+    // A hand-edited layer must not install web scripts either.
+    ensure!(settings.get("dashboards").is_none(), "dashboards is locked to the client profile");
     Ok(settings)
 }
 
@@ -709,6 +712,18 @@ mod tests {
         let answer = show(&shipped, &s, Some("overlay_hotkey")).unwrap();
         assert!(answer["locked"].as_str().unwrap().contains("Command-backtick"));
         assert_eq!(answer["effective"], shipped["overlay_hotkey"]);
+    }
+
+    #[test]
+    fn dashboard_scripts_are_profile_only() {
+        let settings = json!({});
+        for key in ["dashboards", "dashboards.X", "dashboards.X.script", "dashboards.X.style"] {
+            let edit = request("set", key, Some(json!("globalThis.label = 'test'")));
+            let why = plan(&settings, &[], &edit).unwrap_err().to_string();
+            assert!(why.contains("locked") && why.contains("client profile"), "{key}: {why}");
+        }
+        let layer = layer_text(&json!({"dashboards":{"X":{"script":"globalThis.label = 'test'"}}}));
+        assert!(read_layer(Some(layer.as_bytes())).is_err());
     }
 
     #[test]

@@ -184,10 +184,13 @@ void replace(std::string& text, std::string_view mark, const std::string& with) 
 
 } // namespace
 
-std::string sprintPageStyle(const SpendFit& fit) {
-    std::string style(kSprintRepoLinkStyle);
-    // Use directly animatable paint properties in the embedded engine.
-    style += R"CSS(
+std::string dashboardPageStyle(const DashboardStyle& look, const SpendFit& fit) {
+    const bool sprint = look.style == "@sprint";
+    std::string style = look.style;
+    if (sprint) {
+        style = kSprintRepoLinkStyle;
+        // Use directly animatable paint properties in the embedded engine.
+        style += R"CSS(
 @keyframes nexus-active { 0%,17%,100% {opacity:1} 58.5% {opacity:.55} }
 @keyframes nexus-transfer { from {background-color:#a8d5ff} }
 @media (prefers-reduced-motion: no-preference) {
@@ -197,7 +200,8 @@ std::string sprintPageStyle(const SpendFit& fit) {
   .cell.flash { animation-name:nexus-transfer; }
 }
 )CSS";
-    if (fit.top < 0)
+    }
+    if (fit.top < 0 || look.fitSelector.empty())
         return style;
     // The open panel a column whose body takes the height to spare: the body's grid row stretches, so the pie's column
     // and its divider reach the bottom while the pie stays at the top.
@@ -205,10 +209,11 @@ std::string sprintPageStyle(const SpendFit& fit) {
     char margin[64];
     std::snprintf(above, sizeof above, "%.2f", fit.top + std::max(fit.gap, 0.0));
     std::snprintf(margin, sizeof margin, "%.2f", std::max({fit.gap, fit.below, 0.0}));
-    const std::string open = std::string(kSpendSelector) + ":not(.folded)";
+    const std::string open = look.fitSelector + (sprint ? ":not(.folded)" : "");
+    style += "\n";
     style += open + " { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100vh - " +
         above + "px); margin-bottom: " + margin + "px; }\n";
-    style += open + " > .spend-body { flex: 1 1 auto; }\n";
+    if (sprint) style += open + " > .spend-body { flex: 1 1 auto; }\n";
     return style;
 }
 

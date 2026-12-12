@@ -29,6 +29,7 @@
 #include "pr/time.h"
 #include "pr/tls.h"
 #include "pr/ui.h"
+#include "pr/url.h"
 #include "pr/url_quickjs.h"
 
 #include "build_parts.h"
@@ -222,11 +223,13 @@ void PraxBoard::frame(double seconds, const PrAppDisplay& display) {
     }
 }
 
-void PraxBoard::offer(const std::string& url) {
+void PraxBoard::offer(const std::string& url, const std::string& id, const DashboardStyle& look) {
     bool taken;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (url.empty() || offeredUrl_ == url) return;
+        if (url.empty() || (offeredUrl_ == url && offeredId_ == id && offeredLook_ == look)) return;
+        offeredLook_ = look;
+        offeredId_ = id;
         offeredUrl_ = url;
         taken = urlTaken_;
     }
@@ -235,8 +238,8 @@ void PraxBoard::offer(const std::string& url) {
         return;
     }
     // The page's thread owns its address now: another dashboard's is a navigation there, in order with the rest.
-    post(Message{Message::Kind::Run, {}, {}, [this, url](PrHtmlPage*) {
-        if (url == pageUrl_) return;
+    post(Message{Message::Kind::Run, {}, {}, [this, url, look](PrHtmlPage*) {
+        requestedLook_ = look;
         pageUrl_ = url;
         home_.clear();
         if (page_ != nullptr) {
@@ -533,6 +536,7 @@ std::string PraxBoard::documentUrl() {
 void PraxBoard::run() {
     std::unique_lock<std::mutex> lock(mutex_);
     pageUrl_ = desc_.url;
+    requestedLook_ = desc_.look;
     if (pageUrl_.empty()) {
         lookupError_ = "waiting for nexus-server to say where this dashboard is";
         if (app_) prAppWake(app_);
@@ -547,6 +551,7 @@ void PraxBoard::run() {
         stepped_.notify_all();
         lookupError_.clear();
         pageUrl_ = offeredUrl_;
+        requestedLook_ = offeredLook_;
     }
     urlTaken_ = true;
     for (;;) {
@@ -674,7 +679,7 @@ void PraxBoard::step(std::vector<Message>& inbox) {
 void PraxBoard::publish() {
     const double delay = agent_ != nullptr ? prDomAgentNextTaskDelay(agent_) : -1;
     auto* doc = page_ ? prHtmlWindowDocument(prHtmlPageWindow(page_)) : nullptr;
-    auto* pie = doc ? prDomNodeGetElementById(prDomDocumentAsNode(doc), sv("pie")) : nullptr;
+    auto* pie = doc && documentLook_.style == "@sprint" ? prDomNodeGetElementById(prDomDocumentAsNode(doc), sv("pie")) : nullptr;
     // Sprint inserts the first slice (or its empty-state circle) after accepting its snapshot.
     // Other documents, including static charts, do not use that dashboard contract.
     const bool chartReady = !pie || !prDomNodeGetElementById(prDomDocumentAsNode(doc), sv("landed")) ||
@@ -801,7 +806,7 @@ void PraxBoard::openPage() {
     // The board draws its charts with SVG made by createElementNS, and reads URLs.
     static PrJsHtmlBind* const kBinds[] = {prJsSvgBind, prJsUrlBind};
     PrJsHtmlEngineDesc engine{.binds = kBinds, .bindCount = 2, .console = nullptr, .context = this,
-        .realmOpened = realmOpened, .wait = nullptr};
+        .realmOpened = nullptr, .wait = nullptr};
     engine_ = prJsHtmlEngineCreate(&engine);
 
     PrHtmlHost host = prHtmlHostDefault();
@@ -809,6 +814,7 @@ void PraxBoard::openPage() {
     host.fetcher = fetcher_;
     host.loaded = loaded;
     host.windowOpened = windowOpened;
+    host.documentCommitted = documentCommitted;
     host.openWindow = openWindow;
     host.agent = agent_;
     host.font = font_;
@@ -983,12 +989,29 @@ void PraxBoard::linkClicked(void* context, PrDomEvent* event) {
     }
 }
 
-void PraxBoard::realmOpened(void* context, JSContext* ctx, PrHtmlPage* page) {
-    if (page == nullptr) {
-        return;
-    }
-    const PraxBoard& b = *static_cast<const PraxBoard*>(context);
-    prJsHtmlEngineRun(ctx, sv(b.prelude_), PrStringView{"nexus:prelude", 13}, 1, 1);
+// Prax opens the realm before installing the destination URL. Wait until the document commits,
+// still before its scripts, so that we can check the actual page and the final address.
+void PraxBoard::documentCommitted(void* context, PrHtmlPage* page) {
+    PraxBoard& b = *static_cast<PraxBoard*>(context);
+    // Only the main document at this tab's configured HTTP(S) address. A redirect, a child frame
+    // or an unrelated page navigation gets neither the script nor the sheet. No native bindings.
+    if (page != b.page_) return;
+    b.documentLook_ = {};
+    b.spend_ = {};
+    PrUrl* url = nullptr;
+    if (!webLink(b.pageUrl_) ||
+        prUrlCreate(sv(b.pageUrl_), nullptr, PrCharset_Utf8, &url) != PrStatus_Ok) return;
+    const auto address = taken(prUrlSerialize(url, PrUrlSerialization_ExcludeFragment));
+    const auto& pin = b.requestedLook_.origin;
+    const bool matches = pin.empty() || pin == taken(prUrlOrigin(url));
+    prUrlDestroy(url);
+    if (!matches || address.empty() || withoutFragment(b.pageUrl()) != address) return;
+    JSContext* ctx = prJsHtmlEngineRealm(b.engine_, page);
+    if (!ctx) return;
+    b.documentLook_ = b.requestedLook_;
+    const auto& script = b.documentLook_.script;
+    if (!script.empty())
+        prJsHtmlEngineRun(ctx, sv(script == "@sprint" ? b.prelude_ : script), PrStringView{"nexus:prelude", 13}, 1, 1);
 }
 
 void PraxBoard::runTasks() {
@@ -1004,8 +1027,9 @@ void PraxBoard::runTasks() {
 }
 
 void PraxBoard::addPageStyle() {
+    if (documentLook_.style.empty() && documentLook_.fitSelector.empty()) return;
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page_));
-    if (document) {
+    if (document && documentLook_.style == "@sprint") {
         const auto setLabel = [&](const char* id, const char* value) {
             auto* element = prDomNodeGetElementById(prDomDocumentAsNode(document), sv(id));
             if (element && taken(prDomNodeTextContent(prDomElementAsNode(element))) != value)
@@ -1038,7 +1062,7 @@ void PraxBoard::addPageStyle() {
         return;
     }
     prDomElementSetAttribute(style, PrStringView{"id", 2}, sv(kSprintStyleId));
-    prDomNodeSetTextContent(prDomElementAsNode(style), sv(sprintPageStyle(spend_)));
+    prDomNodeSetTextContent(prDomElementAsNode(style), sv(dashboardPageStyle(documentLook_, spend_)));
     prDomNodeAppendChild(prDomElementAsNode(head), prDomElementAsNode(style));
     prDomNodeRelease(prDomElementAsNode(style));
 }
@@ -1050,7 +1074,7 @@ SpendFit PraxBoard::measureSpend() {
         return fit;
     }
     PrDomElement* spend = nullptr;
-    if (prCssNodeQuerySelector(prDomDocumentAsNode(document), sv(kSpendSelector), &spend) != PrStatus_Ok ||
+    if (prCssNodeQuerySelector(prDomDocumentAsNode(document), sv(documentLook_.fitSelector), &spend) != PrStatus_Ok ||
             spend == nullptr) {
         return fit;
     }
@@ -1086,7 +1110,7 @@ void PraxBoard::fitSpend() {
     if (style == nullptr) {
         return;
     }
-    prDomNodeSetTextContent(prDomElementAsNode(style), sv(sprintPageStyle(spend_)));
+    prDomNodeSetTextContent(prDomElementAsNode(style), sv(dashboardPageStyle(documentLook_, spend_)));
     dirty_ = true;
 }
 
@@ -1130,7 +1154,7 @@ void PraxBoard::paint() {
     dirty_ = false;
     // The Cost breakdown's place as laid out in this paint: if it moved, the style is set again and the next step paints
     // the panel down to one gap above the bottom of the screen.
-    fitSpend();
+    if (!documentLook_.fitSelector.empty()) fitSpend();
 }
 
 PrDomElement* PraxBoard::scroller() {
