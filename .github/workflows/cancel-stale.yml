@@ -2,8 +2,9 @@
 # heads (.github/cancel-stale.py says how; ported from the branch v2's cancel-stale, its closed-PR mode only). A newer
 # push to an open pull request needs no help: its concurrency group cancels the older run (ci.yml). A closed one's runs
 # have no newer run to join their group, so they would run to the end testing a head nobody will merge. Never a run on
-# main: this workflow has no push event. Linux fleet runner, stdlib Python, the run's own token with actions: write and
-# nothing else.
+# main: this workflow has no push event. A run is the closed PR's by its number (.github/cancel-stale.py says how, its
+# cases in .github/cancel_stale_test.py). Linux fleet runner, stdlib Python, the run's own token with actions: write and
+# read of pull requests and contents, nothing else.
 
 name: cancel-stale
 
@@ -15,6 +16,7 @@ on:
 permissions:
   actions: write
   contents: read
+  pull-requests: read
 
 jobs:
   cancel:
@@ -30,6 +32,7 @@ jobs:
       - name: Cancel the closed pull request's runs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        run: python3 .github/cancel-stale.py closed "$BRANCH" "$HEAD_REPO"
+        run: python3 .github/cancel-stale.py closed "$NUMBER" "$BRANCH" "$HEAD_REPO"
