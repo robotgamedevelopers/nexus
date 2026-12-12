@@ -367,6 +367,7 @@ public:
     std::vector<JobRecord> list() const;
 
 private:
+    friend struct JobRecoveryTestAccess;
     struct Entry {
         JobRecord record;
         LogRing ring;

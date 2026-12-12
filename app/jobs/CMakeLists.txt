@@ -74,6 +74,13 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
     target_compile_options(app_jobs_walk PRIVATE ${jobs_warnings})
 
+    add_executable(app_jobs_retirement tests/retirement.cpp)
+    target_link_libraries(app_jobs_retirement PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_retirement PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_retirement PRIVATE ${jobs_warnings})
+    add_test(NAME app_jobs_retirement COMMAND app_jobs_retirement)
+    set_tests_properties(app_jobs_retirement PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(app_jobs_dst tests/jobs_dst_test.cpp)
     target_link_libraries(app_jobs_dst PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_dst PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
