@@ -1820,6 +1820,7 @@ public:
     int fail_page = 0;            // this page answers HTTP 502
     int garbage_page = 0;         // this page answers unparseable JSON
     long long total_override = -1;  // total_count reported, when not the true count
+    std::string commit_state = "success";  // the combined commit status (GitHub: "pending" when there are none)
     int merges = 0;
     std::vector<std::string> check_urls;
 
@@ -1882,7 +1883,7 @@ protected:
             return Status{};
         }
         if (req.method == "GET" && req.url.find("/status") != std::string::npos) {
-            resp.body = "{\"state\":\"success\",\"statuses\":[]}";
+            resp.body = "{\"state\":\"" + commit_state + "\",\"statuses\":[]}";
             return Status{};
         }
         if (req.method == "GET" && req.url.find("/pulls/7") != std::string::npos) {
@@ -1919,7 +1920,7 @@ void forge_ci_status_reads_every_page() {
     };
     const auto merge_refused = [&](PagedChecksHttp& http) {
         ForgeClient forge(http, creds, audit);
-        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {"leg-0"}};
         MergeResult res;
         const Status s = forge.merge_pr(emma, m, res);
         return !s.ok() && !res.merged && http.merges == 0;
@@ -1936,7 +1937,8 @@ void forge_ci_status_reads_every_page() {
         CHECK(ci.checks.size() == 250);
         CHECK(http.check_urls.size() == 3);
         CHECK(!http.check_urls.empty() && http.check_urls[0].find("per_page=100") != std::string::npos);
-        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        // A required check on the last page is found there.
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {"leg-0", "leg-249"}};
         MergeResult res;
         CHECK_OK(forge.merge_pr(emma, m, res));
         CHECK(res.merged && http.merges == 1);
@@ -2013,6 +2015,100 @@ void forge_ci_status_reads_every_page() {
         CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
         CHECK(!ci.all_passed);
         CHECK(merge_refused(http));
+    }
+}
+
+// What the CI concurrency fix (#2007, #2008) leaves for the merge tool. A newer push cancels a pull request's older
+// runs, so a workflow's newer run can have no jobs yet while its siblings finish: green CI is judged only with each
+// workflow's verdict check required by name. A skipped check is no verdict, so it never passes a commit alone. A check
+// whose name still carries "${{" was never evaluated (its job was cancelled before its title was known): unverified.
+void forge_verdicts_by_name_skipped_and_raw_names() {
+    phase("forge_verdicts_by_name_skipped_and_raw_names");
+    ManualClock clock{1700036000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    StaticCreds creds;
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sv", "mas-bandwidth"};
+    RepoRef repo{"mas-bandwidth", "nexus"};
+    const auto merge = [&](PagedChecksHttp& http, bool green, std::vector<std::string> required) {
+        ForgeClient forge(http, creds, audit);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge verdicts", green, std::move(required)};
+        MergeResult res;
+        const Status s = forge.merge_pr(emma, m, res);
+        return s.ok() && res.merged && http.merges == 1;
+    };
+
+    // 1. app-edges' run finished green; core's newer run has no jobs yet, so it has no check at this commit. With no
+    //    verdict named, green CI cannot be judged: refused. Naming both verdicts refuses on the missing one; with
+    //    both present and green it merges.
+    {
+        PagedChecksHttp http;
+        http.runs = {{"app-edges (linux)", "completed", "success"},
+                     {"app-edges-everywhere-legs", "completed", "success"},
+                     {"app-edges-everywhere", "completed", "success"}};
+        CHECK(!merge(http, true, {}));
+        CHECK(!merge(http, true, {"app-edges-everywhere", "core-everywhere"}));
+        CHECK(!merge(http, false, {"app-edges-everywhere", "core-everywhere"}));
+        CHECK(http.merges == 0);
+        http.runs.push_back({"core-everywhere-legs", "completed", "success"});
+        http.runs.push_back({"core-everywhere", "completed", "success"});
+        CHECK(merge(http, true, {"app-edges-everywhere", "core-everywhere"}));
+    }
+
+    // 1b. Every v2 workflow's verdict, by name, for the merge tools to require: each an -everywhere check, none twice.
+    {
+        const std::vector<std::string>& v = nexus_v2_verdict_checks();
+        CHECK(v.size() == 18);
+        CHECK(std::find(v.begin(), v.end(), "app-edges-everywhere") != v.end());
+        CHECK(std::find(v.begin(), v.end(), "core-everywhere") != v.end());
+        CHECK(std::find(v.begin(), v.end(), "v2-unified-everywhere") != v.end());
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const std::string suffix = "-everywhere";
+            CHECK(v[i].size() > suffix.size() && v[i].compare(v[i].size() - suffix.size(), suffix.size(), suffix) == 0);
+            CHECK(std::find(v.begin() + static_cast<std::ptrdiff_t>(i) + 1, v.end(), v[i]) == v.end());
+        }
+        PagedChecksHttp http;
+        for (const std::string& name : v) http.runs.push_back({name, "completed", "success"});
+        const std::string missing = v.back();
+        http.runs.pop_back();
+        CHECK(!merge(http, true, v));
+        http.runs.push_back({missing, "completed", "success"});
+        CHECK(merge(http, true, v));
+    }
+
+    // 2. A skipped check is no verdict: a commit whose only check was skipped (a sweep that did nothing, with no
+    //    commit statuses) is pending, never success. Beside green verdicts, a skipped check decides nothing.
+    {
+        PagedChecksHttp http;
+        http.commit_state = "pending";
+        http.runs = {{"cancel-stale", "completed", "skipped"}};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "pending");
+        CHECK(!merge(http, true, {"cancel-stale"}));
+        http.runs.push_back({"app-edges-everywhere", "completed", "success"});
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+    }
+
+    // 3. A raw, unevaluated job name: the verdict job was cancelled before its title was known (a same-commit double
+    //    push). Green or not, it is not verified: never passed, and the merge is refused with every named verdict green.
+    {
+        const std::string raw =
+            "app-edges-everywhere${{ needs.app-edges-everywhere-legs.outputs.marker != '' && format(' ({0})', "
+            "needs.app-edges-everywhere-legs.outputs.marker) || '' }}";
+        CHECK(check_not_verified(raw));
+        CHECK(check_not_verified("${{ matrix.name }}"));
+        CHECK(!check_not_verified("app-edges-everywhere"));
+        PagedChecksHttp http;
+        http.runs = {{"app-edges-everywhere", "completed", "success"}, {raw, "completed", "success"}};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK(!merge(http, true, {"app-edges-everywhere"}));
+        CHECK(http.merges == 0);
     }
 }
 
@@ -2360,6 +2456,7 @@ int main(int argc, char** argv) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
+        forge_verdicts_by_name_skipped_and_raw_names();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }

@@ -339,5 +339,33 @@ class Main(unittest.TestCase):
         self.assertIn("| app-ui-kit (windows-msvc) | timed out (limit 2m) | optional |", md)
 
 
+class VerdictNames(unittest.TestCase):
+    """app/edges' merge_pr requires each workflow's verdict check by name (nexus_v2_verdict_checks in
+    app/edges/forge.cpp): a workflow whose newer run has no jobs yet has no check to read. The list must name every
+    workflow that runs on a pull request and ends in an -everywhere verdict, and nothing else."""
+
+    def test_forge_list_matches_workflows(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        forge = os.path.join(root, "app", "edges", "forge.cpp")
+        if not os.path.exists(forge):
+            self.skipTest("no app/edges on this branch")
+        body = re.search(r"nexus_v2_verdict_checks\(\) \{(.*?)\n\}", read(forge), re.S)
+        self.assertIsNotNone(body, "nexus_v2_verdict_checks not found in app/edges/forge.cpp")
+        listed = re.findall(r'"([^"]+)"', body.group(1))
+        wf_dir = os.path.join(root, ".github", "workflows")
+        wanted = []
+        for f in sorted(os.listdir(wf_dir)):
+            if not f.endswith((".yml", ".yaml")):
+                continue
+            text = read(os.path.join(wf_dir, f))
+            on = re.search(r"^on:\n((?:[ #].*\n|\n)*)", text, re.M)
+            if on is None or not re.search(r"^  pull_request:", on.group(1), re.M):
+                continue
+            wanted += re.findall(r"^    name: (\S+)-everywhere-legs$", text, re.M)
+        self.assertTrue(wanted)
+        self.assertEqual(sorted(listed), sorted(n + "-everywhere" for n in wanted))
+        self.assertEqual(len(listed), len(set(listed)))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -379,8 +379,15 @@ struct CheckRunStatus {
 
 // Whether a check run's name carries the not-verified marker the -everywhere checks put in their title when a leg did
 // not finish (.github/everywhere.py): "<name> (not verified: 1 timed out at 2m, 2 did not run)". Such a check is
-// green but no verdict on the code; it is never read as passed (or as red): it is to be run again.
+// green but no verdict on the code; it is never read as passed (or as red): it is to be run again. So is a check whose
+// name still carries "${{": a raw job name GitHub never evaluated (its job was cancelled before its title was known).
 [[nodiscard]] bool check_not_verified(const std::string& check_name);
+
+// The verdict check of every nexus v2 workflow that runs on a pull request (the jobs .github/everywhere.py titles; a
+// drift test in .github/everywhere_test.py keeps this list equal to .github/workflows). A merge of a nexus v2 pull
+// request names these in MergePrRequest::required_checks: a workflow whose newer run has no jobs yet has no check at
+// the commit, so only a check required by name can tell its absence from a pass.
+[[nodiscard]] const std::vector<std::string>& nexus_v2_verdict_checks();
 
 struct CiStatusReport {
     std::string head_sha;
@@ -396,6 +403,9 @@ struct MergePrRequest {
     MergeMethod method = MergeMethod::squash;
     std::string commit_title;
     bool require_ci_green = true;
+    // Each must be at the commit, completed, and a success. require_ci_green with none named is refused: a workflow
+    // with no check at the commit yet (its newer run has no jobs) would otherwise read as green. For nexus v2, name
+    // nexus_v2_verdict_checks().
     std::vector<std::string> required_checks;
 };
 
