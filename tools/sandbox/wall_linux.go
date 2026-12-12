@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Landlock is the LSM an unprivileged process applies to itself; the kernel keeps it
@@ -136,7 +139,7 @@ func execWall(w *wall, env []string) []refusal {
 // addPath grants mask beneath ru.path. The descriptor is O_PATH, which needs no read
 // permission on the directory itself.
 func addPath(rulesetFd int, ru rule, abi int) error {
-	fd, err := syscall.Open(ru.path, 0x200000|syscall.O_CLOEXEC, 0) // O_PATH
+	fd, err := openRule(ru)
 	if err != nil {
 		return err
 	}
@@ -158,6 +161,30 @@ func addPath(rulesetFd int, ru rule, abi int) error {
 		return errno
 	}
 	return nil
+}
+
+// openRule opens ru.path O_PATH. A caller's path (ru.must), checked symlink-free when the wall was built, is opened
+// with openat2 RESOLVE_NO_SYMLINKS, so the kernel refuses it (ELOOP) if any component of it is a link now, rather than
+// following one put there since. A kernel without openat2 (before 5.6), or one whose seccomp profile refuses it, falls
+// back to a plain open, which addPath's stillAt check then holds to the checked path.
+func openRule(ru rule) (int, error) {
+	if ru.must {
+		how := unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS}
+		fd, err := unix.Openat2(unix.AT_FDCWD, ru.path, &how)
+		if err == nil {
+			return fd, nil
+		}
+		if !openat2Missing(err) {
+			return -1, err
+		}
+	}
+	return syscall.Open(ru.path, 0x200000|syscall.O_CLOEXEC, 0) // O_PATH
+}
+
+// openat2Missing says whether openat2 failed for want of the call itself (no such call, the seccomp profile of a
+// container refusing it, or an older struct size), not for the path.
+func openat2Missing(err error) bool {
+	return errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.E2BIG)
 }
 
 // stillAt says whether the open descriptor fd is the directory at path itself, as the kernel names it.

@@ -52,3 +52,58 @@ func TestTheChildGetsTheOuterWallAndTheCommandDoesNot(t *testing.T) {
 	assert.Equal(t, []string{"NEXUS_WALL_READ=/r", "NEXUS_WALL_WRITE=/w"}, outerEnv(env))
 	assert.Equal(t, []string{"PATH=/usr/bin"}, passedEnv(env, nil))
 }
+
+// A root the caller named, swapped afterwards for a link (by whoever writes its parent) to ~/.ssh, ~/Documents or
+// another AI's directory, holds nothing: neither the link's target named directly nor a path through the link is
+// granted. A plain root beside it still holds what is under it.
+func TestALinkedOuterRootHoldsNothing(t *testing.T) {
+	t.Parallel()
+	work, home := dirs(t)
+	other := filepath.Join(filepath.Dir(work), "other")
+	for _, d := range []string{filepath.Join(home, ".ssh"), filepath.Join(home, "Documents"), filepath.Join(other, "sub"),
+		filepath.Join(work, "plain")} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+	}
+	links := map[string]string{"to-ssh": filepath.Join(home, ".ssh"), "to-docs": filepath.Join(home, "Documents"),
+		"to-other": other}
+	roots := filepath.Join(work, "plain")
+	for name, target := range links {
+		require.NoError(t, os.Symlink(target, filepath.Join(work, name)))
+		roots += ":" + filepath.Join(work, name)
+	}
+	env := []string{"HOME=" + home, "NEXUS_WALL_READ=" + roots, "NEXUS_WALL_WRITE=" + roots}
+	build := func(flag, dir string) []string {
+		_, _, bad := parseAndBuild([]string{flag, dir, "--", "/bin/sh"}, env)
+		return reasons(bad)
+	}
+	for _, dir := range []string{filepath.Join(home, ".ssh"), filepath.Join(work, "to-ssh"), filepath.Join(home, "Documents"),
+		filepath.Join(work, "to-docs"), filepath.Join(other, "sub"), filepath.Join(work, "to-other", "sub")} {
+		assert.Equal(t, []string{"bad_read"}, build("--read", dir), dir)
+		assert.Equal(t, []string{"bad_write"}, build("--write", dir), dir)
+	}
+	assert.Empty(t, build("--write", filepath.Join(work, "plain")))
+}
+
+// The floor holds even when the caller names it as a root, or a root above it: ~/.ssh, ~/.nexus, ~/.config/nova-bus
+// and the credential stores are never granted. A read of the Nexus server's builds still is.
+func TestTheOuterFloorIsNeverGrantedEvenNamedDirectly(t *testing.T) {
+	t.Parallel()
+	home, work := dirs(t)
+	for _, d := range []string{".ssh", ".config/nova-bus", ".config/gh", ".nexus/server/builds/1", "Library/Keychains"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(home, d), 0o700))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(home, ".config/gh"), filepath.Join(work, "gh")))
+	roots := filepath.Join(home, ".ssh") + ":" + filepath.Join(home, ".config") + ":" + filepath.Join(home, ".nexus/server/builds") +
+		":" + filepath.Join(home, "Library") + ":" + work
+	env := []string{"HOME=" + home, "NEXUS_WALL_READ=" + roots, "NEXUS_WALL_WRITE=" + roots}
+	build := func(flag, dir string) []string {
+		_, _, bad := parseAndBuild([]string{flag, dir, "--", "/bin/sh"}, env)
+		return reasons(bad)
+	}
+	for _, d := range []string{".ssh", ".config/nova-bus", ".config", ".config/gh", "Library/Keychains"} {
+		assert.Equal(t, []string{"bad_read"}, build("--read", filepath.Join(home, d)), d)
+	}
+	assert.Equal(t, []string{"bad_read"}, build("--read", filepath.Join(work, "gh")))
+	assert.Equal(t, []string{"bad_write"}, build("--write", filepath.Join(home, ".nexus/server/builds/1")))
+	assert.Empty(t, build("--read", filepath.Join(home, ".nexus/server/builds/1")))
+}
