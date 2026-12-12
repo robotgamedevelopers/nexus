@@ -2449,7 +2449,10 @@ private:
 }  // namespace
 
 Status check_link_bind_address(const std::string& host) {
-    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
+    // The literal spellings first, then every other spelling of the unspecified address (audit r2, identity): "::0",
+    // "0:0:0:0:0:0:0:0" or "::ffff:0.0.0.0" parse to INADDR_ANY or in6addr_any and would bind every network too.
+    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*" ||
+        core::link::udp_address_unspecified(host)) {
         return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
                                          "address), never a wildcard: '" + host + "' would take packets from every network"};
     }
