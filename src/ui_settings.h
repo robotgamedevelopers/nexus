@@ -17,7 +17,7 @@ struct UiMetrics {
     int stepsDown() const { return int((1 - zoom_min) / zoom_step + 0.0001f); }
     int stepsUp() const { return int((zoom_max - 1) / zoom_step + 0.0001f); }
     int defaultSteps(bool mobile) const { return int(std::round(((mobile ? default_zoom_mobile : default_zoom_desktop) - 1) / zoom_step)); }
-    float scale(int steps) const { return std::clamp(1 + steps * zoom_step, zoom_min, zoom_max); }
+    float scale(int steps) const { return std::clamp(1.0f + static_cast<float>(steps) * zoom_step, zoom_min, zoom_max); }
     bool operator==(const UiMetrics&) const = default;
 };
 struct UiColors {

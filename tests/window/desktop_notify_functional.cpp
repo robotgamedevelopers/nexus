@@ -77,8 +77,9 @@ public:
         BusMessage name = toBus("RequestName", "su", w.bytes());
         const auto owned = reply(send(name));
         std::uint32_t result = 0;
-        dbus::BodyReader r(owned ? owned->body : std::string());
-        return owned && r.u32(result) && result == 1;  // PRIMARY_OWNER
+        if (!owned) return false;
+        dbus::BodyReader r(owned->body);
+        return r.u32(result) && result == 1;  // PRIMARY_OWNER
     }
 
     // The next message that is not the bus's own (NameAcquired and the like), or none by the deadline.
@@ -300,9 +301,12 @@ int main() {
         notices.withdraw(7);
         call = server.next();
         std::uint32_t closed = 0;
-        dbus::BodyReader r(call ? call->body : std::string());
-        CHECK(call && call->member == "CloseNotification" && r.u32(closed) && closed == 41);
-        if (call) server.answer(*call, "", "");
+        CHECK(call && call->member == "CloseNotification");
+        if (call) {
+            dbus::BodyReader r(call->body);
+            CHECK(r.u32(closed) && closed == 41);
+            server.answer(*call, "", "");
+        }
 
         // A launch error: a notice with no action.
         notices.post(0, "nexus", "nexus: the overlay hotkey did not register");
