@@ -15,6 +15,7 @@ src=app/$layer
 if [[ "$layer" == broker ]]; then src=app; fi
 build=${NEXUS_BUILD:?set a layer-specific build directory}
 cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     "-D${option}_TESTS=ON" "-D${option}_MODELS=ON"
 
 # Model tests invoke cmake -P, so discovery works before compiling the walks.

@@ -1,0 +1,75 @@
+# Sample recovery traces here. nightly.yml still runs the full v2 model matrix.
+name: recovery-models
+
+on:
+  pull_request:
+    branches: [v2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-models-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    outputs:
+      layers: ${{ steps.select.outputs.layers }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github
+      - name: Select recovery layers from the PR merge
+        id: select
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The PR merge's first parent is the base. Keep both sides of moves
+          # and avoid the changed-file limit of workflow-level paths filters.
+          python3 .github/recovery-models.py --self-test
+          layers=$(git diff --no-renames --name-only -z HEAD^1 HEAD | python3 .github/recovery-paths.py)
+          echo "layers=$layers" | tee -a "$GITHUB_OUTPUT"
+
+  trace:
+    needs: changes
+    if: needs.changes.outputs.layers != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        layer: ${{ fromJSON(needs.changes.outputs.layers) }}
+    name: recovery-models (${{ matrix.layer }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Use the fleet JDK and pinned TLC
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/sdk/bin:/opt/nova/sdk/bin:$PATH"
+          java -version
+          echo "JAVA=$(command -v java)" >> "$GITHUB_ENV"
+          dirname "$(command -v java)" >> "$GITHUB_PATH"
+          jar="$HOME/sdk/tla/tla2tools.jar"
+          if [[ ! -f "$jar" ]]; then jar=/opt/tla/tla2tools.jar; fi
+          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: recovery-${{ matrix.layer }}
+          rust: "false"
+      - name: Build the walks and check traces and reversed witnesses
+        shell: bash
+        env:
+          LAYER: ${{ matrix.layer }}
+        run: time bash .github/recovery-models.sh "$LAYER"
