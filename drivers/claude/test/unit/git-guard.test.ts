@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { gitGuardPath, guardedGitEnv, kGitGuardDir, kGitPlaces, pinnedGit } from '../../src/wall.js';
+import { canonicalPath, gitGuardPath, guardedGitEnv, kGitGuardDir, kGitPlaces, pinnedGit } from '../../src/wall.js';
 
 const same = (p: string): string => p;
 
@@ -44,19 +44,38 @@ void test('the guard goes first on PATH, with the pinned git named for it and no
     assert.ok(kGitGuardDir.endsWith('/bin/git-guard'));
 });
 
-void test('git\'s PATH keeps only folders the AI cannot write or swap: no empty or relative entry, nothing it reaches', () => {
-    const real = (p: string): string => p.replace(/^\/tmp(\/|$)/, '/private/tmp$1');
+void test('git\'s PATH keeps no folder inside one the AI writes: no empty or relative entry, denied or not', () => {
+    // A fake volume: /tmp is /private/tmp; /Work/AI is how the AI's folder is spelled, /work/ai its real name (a
+    // case-insensitive volume); /home/p/Cafe\u0301 is decomposed, its real name composed. Nothing below these exists.
+    const exists = new Map([['/tmp', '/private/tmp'], ['/private/tmp', '/private/tmp'], ['/work/ai', '/work/ai'],
+        ['/Work/AI', '/work/ai'], ['/home/p', '/home/p'], ['/home/p/.nexus', '/home/p/.nexus'], ['/usr/bin', '/usr/bin'],
+        ['/opt/homebrew/bin', '/opt/homebrew/bin'], ['/home/p/Caf\u00e9', '/home/p/Caf\u00e9'],
+        ['/home/p/Cafe\u0301', '/home/p/Caf\u00e9'], ['/', '/']]);
+    const real = (p: string): string => {
+        const r = exists.get(p);
+        if (r === undefined) throw new Error(`ENOENT ${p}`);
+        return r;
+    };
     const driverBin = '/home/p/.nexus/server/current/drivers/claude/bin';
-    const path = ['/usr/bin', '', '.', 'bin', '/work/ai/bin', '/tmp/x/bin', '/home/p/.local/bin', '/home/p/proj/bin',
-        '/opt/homebrew/bin', '/usr/bin', '/private/tmp/y', '/work/ai/.venv/bin', driverBin, '/home/p/.nexus/mem/bin'].join(':');
-    // The AI writes its directory, the temporary ones, HOME (not limited) and its memory folder in ~/.nexus. The wall
-    // denies its PATH folders under HOME, a virtualenv's bin and the whole of ~/.nexus.
-    const got = gitGuardPath(path, ['/work/ai', '/private/tmp', '/home/p', '/home/p/.nexus/mem'],
-        ['/home/p/.local/bin', '/work/ai/.venv/bin', '/home/p/.nexus'], real);
-    // ~/.local/bin and .venv/bin are denied but their parents are not: renaming the parent swaps them, so they go.
-    // The driver's folder stays: ~/.nexus, HOME's child, is denied whole and cannot be renamed. The memory folder in it
-    // is written, so a folder in that goes.
+    const path = ['/usr/bin', '', '.', 'bin', '/work/ai/bin', '/Work/AI/.venv/bin', '/tmp/new/bin',
+        '/home/p/Cafe\u0301/bin', '/opt/homebrew/bin', '/usr/bin', driverBin].join(':');
+    // The AI writes its folder (named by its other spelling), the temporary folder and a folder in HOME with a
+    // composed name; ~/.nexus, where the driver's programs are, is not among them.
+    const got = gitGuardPath(path, ['/Work/AI', '/private/tmp', '/home/p/Caf\u00e9'], real);
+    // Under the AI's folder by any spelling, a folder in the temporary one that does not exist yet (its deepest folder
+    // that does is resolved), and a decomposed spelling of a writable folder: all left out.
     assert.equal(got, [kGitGuardDir, '/usr/bin', '/opt/homebrew/bin', driverBin].join(':'));
-    assert.equal(gitGuardPath('', [], [], real), kGitGuardDir);
-    assert.equal(gitGuardPath('/w', ['/w'], ['/w'], real), kGitGuardDir, 'a writable folder itself never stays');
+    assert.equal(gitGuardPath('', [], real), kGitGuardDir);
+    assert.equal(gitGuardPath('/work/ai', ['/work/ai'], real), kGitGuardDir, 'a writable folder itself never stays');
+});
+
+void test('canonicalPath resolves the deepest folder that exists and keeps the rest', () => {
+    const real = (p: string): string => {
+        if (p === '/tmp') return '/private/tmp';
+        if (p === '/') return '/';
+        throw new Error('ENOENT');
+    };
+    assert.equal(canonicalPath('/tmp/a/b/', real), '/private/tmp/a/b');
+    assert.equal(canonicalPath('/x/y', real), '/x/y');
+    assert.equal(canonicalPath('/x/Cafe\u0301', real), '/x/Caf\u00e9');
 });

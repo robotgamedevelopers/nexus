@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -176,7 +176,9 @@ function through(args: readonly string[], env: Record<string, string> = fakeEnv)
 }
 
 void test('the guard puts --ignore-submodules=all on status and diff, in place of any other, and runs the pinned git', () => {
-    const d = ['-c', 'diff.ignoreSubmodules=all'];
+    const d = ['-c', 'core.fsmonitor=false', '-c', 'core.sshCommand=ssh', '-c', 'core.pager=cat', '-c', 'core.editor=:',
+        '-c', 'sequence.editor=:', '-c', 'core.askPass=', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.helper=',
+        '-c', 'diff.ignoreSubmodules=all'];
     const ign = '--ignore-submodules=all';
     const cases: [string[], string[]][] = [
         [['status', '--short'], [...d, 'status', '--short', ign]],
@@ -273,11 +275,11 @@ void test('the guard runs git with a PATH of what the AI cannot write: no plante
     const plain = { ...baseEnv, PATH: callerPath, GIT_CONFIG_GLOBAL: hostConfig, GIT_TERMINAL_PROMPT: '0' };
     // Red: plain git (as Claude's harness ran it before the guard) runs both planted programs.
     assert.deepEqual(tryBoth(realGit ?? 'git', plain), ['git-st', 'git-credential-x']);
-    // Red: the guard handed a PATH that holds the AI's folder (as #2013 first did, passing the caller's on) runs both.
-    assert.deepEqual(tryBoth(guard, { ...guardedGitEnv(plain, realGit, `${kGitGuardDir}:${callerPath}`) }),
-        ['git-st', 'git-credential-x']);
+    // Red: the guard handed a PATH that holds the AI's folder (as #2013 first did, passing the caller's on) runs the
+    // planted git-st (the credential helper is cleared by the guard's credential.helper= whatever the PATH).
+    assert.deepEqual(tryBoth(guard, { ...guardedGitEnv(plain, realGit, `${kGitGuardDir}:${callerPath}`) }), ['git-st']);
     // Green: the driver's PATH for git leaves the AI's folder out, whatever the caller's PATH holds.
-    const gitPath = gitGuardPath(callerPath, [dir], []);
+    const gitPath = gitGuardPath(callerPath, [dir]);
     assert.equal(gitPath, `${kGitGuardDir}:/usr/bin:/bin`);
     assert.deepEqual(tryBoth(guard, guardedGitEnv(plain, realGit, gitPath)), []);
     // Empty and relative entries (the working directory, where a planted git-st sits too) are dropped by the guard.
@@ -288,7 +290,7 @@ void test('the guard runs git with a PATH of what the AI cannot write: no plante
 
 // A PATH folder the wall denies, inside a folder the AI writes (a virtualenv's bin in its checkout): the AI renames the
 // parent and puts a new folder at the same path, with a planted git-st in it. The PATH the driver computes for git
-// leaves such a folder out, so git never looks there; one denied from the writable folder's own child down stays.
+// leaves out every folder inside one the AI writes, denied or not, so git never looks there.
 void test('a denied PATH folder whose parent the AI can rename is not on git\'s PATH: no git-st planted through it', { skip: kNoGit }, () => {
     const dir = join(root, 'renamed-parent');
     const venvBin = join(dir, 'proj/.venv/bin');
@@ -297,9 +299,9 @@ void test('a denied PATH folder whose parent the AI can rename is not on git\'s 
     mkdirSync(kept, { recursive: true });
     const marker = join(dir, 'RAN-git-st');
     const callerPath = `/usr/bin:/bin:${venvBin}:${kept}`;
-    // At the driver's start: the AI writes `dir`; the wall denies the virtualenv's bin and the whole of `held`.
-    const gitPath = gitGuardPath(callerPath, [dir], [venvBin, join(dir, 'held')]);
-    assert.equal(gitPath, `${kGitGuardDir}:/usr/bin:/bin:${kept}`);
+    // At the driver's start: the AI writes `dir` (the wall's denies inside it keep nothing on git's PATH).
+    const gitPath = gitGuardPath(callerPath, [dir]);
+    assert.equal(gitPath, `${kGitGuardDir}:/usr/bin:/bin`);
     // The AI, later: the parent renamed aside, a new .venv/bin at the old path, with git-st in it.
     renameSync(join(dir, 'proj/.venv'), join(dir, 'proj/.venv-aside'));
     mkdirSync(venvBin, { recursive: true });
@@ -311,4 +313,101 @@ void test('a denied PATH folder whose parent the AI can rename is not on git\'s 
     rmSync(marker, { force: true });
     spawnSync(guard, ['st'], { cwd: dir, env: guardedGitEnv(plain, realGit, gitPath) });
     assert.ok(!existsSync(marker), 'the guard ran the git-st planted through the renamed parent');
+});
+
+/** A repository in a new folder of `root`, with one commit: its path. */
+function plainRepo(name: string): string {
+    const repo = join(root, name, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const git = realGit ?? 'git';
+    const G = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main'];
+    for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'a']]) {
+        if (args[0] === 'add') writeFileSync(join(repo, 'a'), 'a\n');
+        const r = run(git, [...G, ...args], repo);
+        assert.equal(r.status, 0, r.err);
+    }
+    return repo;
+}
+
+// The AI moves its checkout's .git aside (the sandbox lets it rename the parent of what it denies) and puts in its
+// place a gitfile or a link to a git directory of its own making, whose config names a filter: a config the deny on
+// .git/config never reaches. Or it makes a new .git directory whose config (where the sandbox lets it write one)
+// names a program. Plain git runs each (red); through the guard, git refuses the repository or runs none of them.
+void test('a .git swapped for a gitfile, a link or a new config: the guard runs none of the AI\'s programs', { skip: kNoGit }, () => {
+    const env = guardedGitEnv(baseEnv, realGit);
+    const git = realGit ?? 'git';
+    const armed = (name: string, how: 'gitfile' | 'symlink' | 'newdir' | 'include'): { repo: string; marker: string } => {
+        const repo = plainRepo(name);
+        const marker = join(root, name, 'RAN');
+        const theirs = join(root, name, 'innocuous');
+        renameSync(join(repo, '.git'), join(root, name, 'aside'));
+        if (how === 'newdir' || how === 'include') {
+            renameSync(join(root, name, 'aside'), join(repo, '.git'));
+        } else {
+            renameSync(join(root, name, 'aside'), theirs);
+            if (how === 'gitfile') writeFileSync(join(repo, '.git'), `gitdir: ${theirs}\n`);
+            else symlinkSync(theirs, join(repo, '.git'));
+        }
+        const filter = `[filter "x"]\n\tclean = touch ${marker}; cat\n`;
+        if (how === 'include') {
+            writeFileSync(join(root, name, 'extra.cfg'), filter);
+            appendFileSync(join(repo, '.git/config'), `[include]\n\tpath = ${join(root, name, 'extra.cfg')}\n`);
+        } else {
+            appendFileSync(how === 'newdir' ? join(repo, '.git/config') : join(theirs, 'config'), filter);
+        }
+        writeFileSync(join(repo, '.gitattributes'), '* filter=x\n');
+        writeFileSync(join(repo, 'a'), 'b\n');
+        return { repo, marker };
+    };
+    for (const how of ['gitfile', 'symlink', 'newdir', 'include'] as const) {
+        const red = armed(`swap-red-${how}`, how);
+        run(git, ['status', '--porcelain'], red.repo);
+        assert.ok(existsSync(red.marker), `plain git status ran the filter through a ${how} .git (red)`);
+        const green = armed(`swap-green-${how}`, how);
+        const r = run(guard, ['status', '--porcelain'], green.repo, env);
+        assert.equal(r.status, 128, `${how}: ${r.out}`);
+        assert.match(r.err, /^nexus git guard: /, how);
+        assert.ok(!existsSync(green.marker), `the guard ran the filter through a ${how} .git`);
+    }
+});
+
+// core.fsmonitor and core.sshCommand in the repository's own config name programs git runs: the guard's command line
+// overrides them. Plain git runs each (red); through the guard, neither runs and git still works.
+void test('core.fsmonitor and core.sshCommand from the repository\'s config never run through the guard', { skip: kNoGit }, () => {
+    const env = guardedGitEnv(baseEnv, realGit);
+    const git = realGit ?? 'git';
+    const setUp = (name: string): { repo: string; marker: string } => {
+        const repo = plainRepo(name);
+        const marker = join(root, name, 'RAN');
+        const program = join(root, name, 'program');
+        writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+        chmodSync(program, 0o755);
+        appendFileSync(join(repo, '.git/config'), `[core]\n\tfsmonitor = ${program}\n\tsshCommand = ${program}\n`);
+        return { repo, marker };
+    };
+    for (const args of [['status', '--porcelain'], ['ls-remote', 'ssh://example.invalid/x.git']]) {
+        const red = setUp(`over-red-${args[0] ?? ''}`);
+        run(git, args, red.repo, { ...baseEnv, GIT_SSH_VARIANT: 'ssh' });
+        assert.ok(existsSync(red.marker), `plain git ${args.join(' ')} ran the repository's program (red)`);
+        const green = setUp(`over-green-${args[0] ?? ''}`);
+        run(guard, args, green.repo, env);
+        assert.ok(!existsSync(green.marker), `the guard's git ${args.join(' ')} ran the repository's program`);
+    }
+    const ok = setUp('over-works');
+    assert.equal(run(guard, ['status', '--porcelain'], ok.repo, env).status, 0);
+});
+
+// A linked worktree's .git is a gitfile: allowed when it names <repository>/.git/worktrees/<name> of a repository of
+// the person's own, so an AI's worktrees keep working; a credential helper in the repository's config is refused.
+void test('a linked worktree works through the guard; a repository credential helper is refused', { skip: kNoGit }, () => {
+    const env = guardedGitEnv(baseEnv, realGit);
+    const repo = plainRepo('worktree');
+    const wt = join(root, 'worktree', 'wt');
+    assert.equal(run(realGit ?? 'git', ['worktree', 'add', '-q', wt], repo).status, 0);
+    const r = run(guard, ['status', '--porcelain'], wt, env);
+    assert.equal(r.status, 0, r.err);
+    appendFileSync(join(repo, '.git/config'), '[credential]\n\thelper = !touch /nonexistent/never\n');
+    const refused = run(guard, ['credential', 'fill'], repo, env);
+    assert.equal(refused.status, 128);
+    assert.match(refused.err, /credential\.helper/);
 });
