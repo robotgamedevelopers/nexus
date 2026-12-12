@@ -1889,7 +1889,7 @@ public:
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
-    const float safe_scale = (cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
+    const float safe_scale = (std::isfinite(cfg_.scale) && cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
     shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
     shell_.set_viewport(
         window::FormFactor::Desktop,
@@ -2062,7 +2062,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     if (!open_ || !starlark_) {
         return Status{Code::invalid, 0, "UnifiedWindowEngine: window engine is not open"};
     }
-    const float safe_scale = (cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
+    const float safe_scale = (std::isfinite(cfg_.scale) && cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
     shell_.set_viewport(
         window::FormFactor::Desktop,
         static_cast<float>(width_px) / safe_scale,
@@ -2660,6 +2660,7 @@ int run_ssp_server_loop(
 
     constexpr std::size_t kMaxSspRpcLineBytes = 1u << 20;
     std::map<core::link::ChannelId, std::string> rx_accum;
+    std::set<core::link::ChannelId> drop_until_nl;
     const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
     while (core::link::system_clock().now_ms() < deadline) {
         (void)session.tick();
@@ -2671,6 +2672,7 @@ int run_ssp_server_loop(
             engine.stop_sync_channel();
             sync_started = false;
             rx_accum.clear();
+            drop_until_nl.clear();
             sync_bridge.set_connection_id(sync_bridge.connection_id() + 1);
         }
         if (sync_started) {
@@ -2687,11 +2689,21 @@ int run_ssp_server_loop(
                 std::string chunk;
                 if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
                     std::string& buf = rx_accum[cid];
+                    if (drop_until_nl.count(cid) != 0) {
+                        const std::size_t nl_drop = chunk.find('\n');
+                        if (nl_drop == std::string::npos) continue;
+                        drop_until_nl.erase(cid);
+                        chunk.erase(0, nl_drop + 1);
+                        if (chunk.empty()) continue;
+                    }
                     if (buf.size() + chunk.size() > kMaxSspRpcLineBytes) {
                         buf.clear();
+                        const std::size_t nl_drop = chunk.find('\n');
+                        if (nl_drop == std::string::npos) drop_until_nl.insert(cid);
+                        else chunk.erase(0, nl_drop + 1);
                         const char err_reply[] = "{\"ok\":false,\"error\":\"request exceeds maximum line size\"}\n";
                         (void)session.write_channel(cid, err_reply, sizeof(err_reply) - 1);
-                        continue;
+                        if (nl_drop == std::string::npos || chunk.empty()) continue;
                     }
                     buf.append(chunk);
                     std::size_t nl = 0;

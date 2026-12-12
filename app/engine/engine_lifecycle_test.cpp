@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -145,7 +147,7 @@ int main() {
         eng.close();
     }
 
-    // 3. UnifiedWindowEngine pre-open & invalid scale safety
+    // 3. UnifiedWindowEngine pre-open & invalid scale safety (0, NaN, +inf)
     {
         EngineConfig wcfg;
         wcfg.state_dir = (root / "win1").string();
@@ -155,6 +157,32 @@ int main() {
         std::vector<std::uint8_t> rgba;
         CHECK(!win.render_surface_rgba("game/views/x.star", "surface", "{}", 1, 320, 200, rgba).ok());
         CHECK(win.open().ok());
+
+        EngineConfig wcfg_inf;
+        wcfg_inf.state_dir = (root / "win_inf").string();
+        wcfg_inf.viewport_w = 1280;
+        wcfg_inf.viewport_h = 800;
+        wcfg_inf.scale = std::numeric_limits<float>::infinity();
+        UnifiedWindowEngine win_inf(wcfg_inf);
+        const auto rm = win_inf.shell().responsive_metrics();
+        CHECK(rm.viewport_w == 1280.0f && rm.viewport_h == 800.0f);
+    }
+
+    // 4. UnifiedServerEngine partial-open failure rolls back cleanly via close()
+    {
+        const fs::path srv_partial = root / "srv_partial";
+        fs::create_directories(srv_partial, ec);
+        {
+            std::ofstream blocker(srv_partial / "vault");
+            blocker << "not-a-directory";
+        }
+        EngineConfig pcfg;
+        pcfg.state_dir = srv_partial.string();
+        UnifiedServerEngine peng(pcfg);
+        CHECK(!peng.open().ok());
+        CHECK(!peng.is_open());
+        peng.close();  // idempotent after rollback
+        CHECK(!peng.is_open());
     }
 
     fs::remove_all(root, ec);
