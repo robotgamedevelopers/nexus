@@ -260,6 +260,8 @@ server's state is.
 
 ## The store (`src/store/store.h`)
 
+[Store growth](store-growth.md) measures what is retained and how much each compaction rewrites.
+
 | Kind | Format | Reader byte | What it is |
 | --- | --- | --- | --- |
 | record | 1 | | an AI tab's, by name: migrated at open |
