@@ -616,7 +616,7 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
 
     GitEngine git(jobs, clock, audit, pol);
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "s1", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick_ai", "PATRICK_AI", AiOwner::patrick, "s1", "robotgamedevelopers"};
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s2", "mas-bandwidth"};
     CallerIdentity emma_robot_ws{"emma", "EMMA", AiOwner::glenn, "s3", "robotgamedevelopers"};
 
@@ -838,7 +838,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     pol.push_guard.push_guard_dir = base + "/guard";
 
     GitEngine git(jobs, clock, audit, pol);
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick_ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "se", "mas-bandwidth"};
 
     // 1. Patrick refused cloning mas_bare.

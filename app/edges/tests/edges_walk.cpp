@@ -256,7 +256,7 @@ int main(int argc, char** argv) {
     PlaysConfig pcfg{play_bin, ssh_bin, WallSpec{false, "walk-play", {}, {}, false}, {}, 60};
     PlaysRunner plays(jobs, git, clock, audit, pcfg);
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick_ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
     CallerIdentity glenn{"emma", "EMMA", AiOwner::glenn, "sg", "mas-bandwidth"};
 
     int pr_head = 0;
