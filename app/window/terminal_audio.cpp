@@ -358,11 +358,14 @@ void TerminalTabView::sync_scroll_bounds() noexcept {
 
 PackedCue pack_cue(const CueSpec& spec) noexcept {
     PackedCue out{};
-    if (spec.gain <= 0.0f || spec.duration_ms <= 0.0f) return out;
-    auto clamp_u64 = [](double val, std::uint64_t hi) {
-        if (val <= 0.0) return std::uint64_t{0};
-        const auto r = static_cast<std::uint64_t>(std::llround(val));
-        return std::min(hi, r);
+    if (!std::isfinite(spec.gain) || spec.gain <= 0.0f ||
+        !std::isfinite(spec.duration_ms) || spec.duration_ms <= 0.0f) {
+        return out;
+    }
+    auto clamp_u64 = [](double val, std::uint64_t hi) noexcept {
+        if (!std::isfinite(val) || val <= 0.0) return std::uint64_t{0};
+        if (val >= static_cast<double>(hi)) return hi;
+        return static_cast<std::uint64_t>(std::llround(val));
     };
     const std::uint64_t fhz = clamp_u64(spec.from_hz, 65535);
     const std::uint64_t thz = clamp_u64(spec.to_hz, 65535);
