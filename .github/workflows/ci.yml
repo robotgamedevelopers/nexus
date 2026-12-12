@@ -6,7 +6,7 @@
 # A pull request from a fork runs only after a maintainer approves it (the repository's Actions setting), since it runs
 # on our machines. The nightly (.github/workflows/nightly.yml) runs from main on its own runner group.
 #
-# The happy path (docs/ci-tiers.md). A pull request builds each configuration once and runs its tier_pr tests: the fast
+# The happy path (docs/ci-tiers.md). Linux covers shared tier_pr tests, macOS the app and Mac-specific paths: the fast
 # unit tests and one end-to-end happy path per feature (tests/tiers.txt). Every other test is tier_nightly and runs in
 # the nightly, with no time limit, as do the sanitizers, the Claude driver's conformance and token walls, the Release
 # build with LTO and the largest model instances. Each test has exactly one tier, and every ctest call goes through
@@ -14,8 +14,8 @@
 # (the specs, their reversed witnesses and the code's trace checks) runs in the nightly alone (Glenn, 2026-12-04:
 # "There is no need to run TLC in each PR. We run them nightly only."), in nightly.yml's model, model-large and
 # model-window jobs, and core's in core-models-v2 (main's nightly.yml, on this branch).
-# The Tailscale shim is built and its unit tests run separately on macOS and Linux (.github/workflows/tailscale.yml);
-# its functional tests and Windows run in the nightly.
+# The Tailscale shim runs separately on Linux and, for changes to the shim or its checks, macOS too.
+# Pushes to main always run both. The nightly covers functional tests and Rosetta.
 #
 # Each per-commit job finishes in 2 minutes: timeout-minutes says so here. Longer work belongs in the nightly.
 #
@@ -32,7 +32,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
   workflow_dispatch:
 
@@ -40,6 +40,9 @@ permissions:
   contents: read
 
 env:
+  # PRs keep the window, dashboard and Mac login item on the Mac. Linux covers the shared server paths.
+  NEXUS_MAC_PR: '^(window_|sprint_board$|setup_functional_macwindow$)'
+  # Outside pull requests keep the full split.
   # The tier_pr tests that start the real server (the link, setup, the supervision swap, the Claude login's renewal and the
   # bus hook): the macos-link job runs them (-R), the macos job runs every other tier_pr test (-E). One definition, so the
   # two jobs partition the tier by construction, and each builds only what its own tests run (nexus-build `selection`).
@@ -48,24 +51,50 @@ env:
   # because its build directory already held the objects. Neither job takes the other's build time any more.
   NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$)'
 
-# A pull request's run is superseded by a newer push to it (one group per workflow and pull request number). A run on
-# main never is: each commit to main has a group of its own (a group holds one pending run, and a newer one cancels it,
-# cancel-in-progress or not), so every merge gets a finished result.
+# A pull request's run is superseded by a newer push to it. A push never is: each commit on main or v2 has a group of
+# its own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
+# finished result.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
-    || format('{0}-{1}', github.event_name, github.ref == 'refs/heads/main' && github.sha || github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # No workflow here names a GitHub-hosted runner (ubuntu-*, macos-*, windows-*), the nightly's included.
   runners:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    outputs:
+      mac-full: ${{ steps.scope.outputs.full }}
+      mac-shim: ${{ steps.shim.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # The PR merge ref carries both parents. Take their history for the merge base, including on forks.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py app,game
+      - name: Does the pull request touch the Tailscale shim or its checks?
+        id: shim
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only an unambiguous, clean diff excuses the Mac. Include deleted paths and both sides of renames.
+          run=true
+          if base=$(git merge-base --all "$BASE" "$HEAD_SHA") && [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet --no-renames "$base" "$HEAD_SHA" -- \
+               src/tailscale tests/tailscale cmake/tailscale.cmake cmake/windows10.manifest docs/tailscale.md \
+               'models/Tailscale*' 'models/witnesses/WTs*' '.github/tailscale*' .github/ctest.sh .github/job-cores.sh \
+               .github/workflows/ci.yml '.github/workflows/tailscale*.yml' .github/workflows/nightly.yml .github/workflows/cache-warm.yml; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: The check refuses a GitHub-hosted runner, as planted
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
@@ -104,6 +133,10 @@ jobs:
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
   # Release build with LTO, the frame budgets and every tier_nightly test run in the nightly.
   macos:
+    needs: runners
+    if: ${{ !cancelled() }}
+    env:
+      MAC_NARROW: ${{ github.event_name == 'pull_request' && needs.runners.result == 'success' && needs.runners.outputs.mac-full == 'false' }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -115,21 +148,41 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
-      # What this job's tests run and nothing else: every tier_pr test but the real-server ones (NEXUS_MAC_LINK, macos-link).
+      - name: Choose the Mac tests
+        shell: bash
+        run: |
+          if [[ "$MAC_NARROW" == true ]]; then
+            echo "MAC_SELECTION=-R $NEXUS_MAC_PR" >> "$GITHUB_ENV"
+          else
+            echo "MAC_SELECTION=-E $NEXUS_MAC_LINK" >> "$GITHUB_ENV"
+          fi
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
           config: mac-debug
           dir: ${{ env.NEXUS_BUILD }}
-          selection: -L ^tier_pr$ -E ${{ env.NEXUS_MAC_LINK }}
-      # The fast unit tests and the window's happy paths (tests/tiers.txt).
-      - name: The tier_pr tests
-        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -E "$NEXUS_MAC_LINK" -j "$TEST_JOBS" --output-on-failure
+          targets: ${{ env.MAC_NARROW == 'true' && 'nexus' || '' }}
+          selection: -L ^tier_pr$ ${{ env.MAC_SELECTION }}
+      # Nexus.app and nexus-server (one program) load only the operating system's libraries: nothing from Homebrew,
+      # so a brew upgrade can never stop an installed nexus starting (.github/system-libraries.sh; its planted listings
+      # first).
+      - name: Only the system's libraries
+        if: env.MAC_NARROW == 'true'
+        run: |
+          bash .github/system-libraries.sh --selftest
+          bash .github/system-libraries.sh "$NEXUS_BUILD/Nexus.app" "$NEXUS_BUILD/nexus-server"
+      - name: The selected tier_pr tests
+        shell: bash
+        run: |
+          read -r flag pattern <<< "$MAC_SELECTION"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' "$flag" "$pattern" -j "$TEST_JOBS" --output-on-failure
 
   # The tier_pr tests that start the real server (NEXUS_MAC_LINK above), in a job of their own beside macos, in the same
   # kind of build directory on the fleet Mac: it builds Nexus.app (the window and the server, one program) and what these
   # tests run, and no window test.
   macos-link:
+    needs: runners
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.runners.result != 'success' || needs.runners.outputs.mac-full != 'false') }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -737,11 +790,14 @@ jobs:
   # status tailscale-<os> on that head, which a lander waits for; statuses: write sets it. A pull request from a fork has
   # a read-only token, so its jobs build and test but set no status (a lander of a fork's pull request reads the jobs).
   tailscale:
+    needs: runners
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/tailscale.yml
     permissions:
       contents: read
       statuses: write
     with:
+      macos: ${{ github.event_name != 'pull_request' || needs.runners.result != 'success' || needs.runners.outputs.mac-shim != 'false' }}
       prime: false
       sha: ${{ github.event.pull_request.head.sha || github.sha }}
       tests: '^unit$'

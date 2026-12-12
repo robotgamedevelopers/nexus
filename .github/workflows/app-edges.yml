@@ -32,10 +32,13 @@ jobs:
     name: app-edges (linux-${{ matrix.compiler }})
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    outputs:
+      mac-full: ${{ steps.scope.outputs.full }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: |
             core
             app/vault
@@ -43,6 +46,9 @@ jobs:
             app/common
             app/edges
             .github
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py app/edges
       - name: Build app/jobs and app/edges (linux-${{ matrix.compiler }})
         run: |
           set -euo pipefail
@@ -62,6 +68,8 @@ jobs:
           bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$jobs" --output-on-failure
 
   macos:
+    needs: linux
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.linux.result != 'success' || needs.linux.outputs.mac-full != 'false') }}
     name: app-edges (macos)
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
@@ -154,7 +162,7 @@ jobs:
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
   # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
-  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # never as passed; merge tools refuse it. Only the scheduled PR omission below can be excused.
   # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-edges-everywhere-legs:
@@ -180,6 +188,7 @@ jobs:
       - name: Every leg, by name
         id: verdict
         env:
+          OPTIONAL: ${{ github.event_name == 'pull_request' && needs.linux.result == 'success' && needs.linux.outputs.mac-full == 'false' && needs.macos.result == 'skipped' && 'macos,app-edges (macos)' || '' }}
           NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-edges-everywhere 2m
