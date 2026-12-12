@@ -901,6 +901,7 @@
      ("t-v1-mail-min" "v1.0.x: a minimal built-in email tool: list, read, send, reply on the AI's own Mox mailbox; the server holds the password, no AI process sees it")
      ("t-v1-discord-min" "v1.0.x: a minimal built-in Discord bot tool: guilds, channels, read, send, reply, react; each AI has its own bot token held in seat nexus-server")
      ("v11-commands-policy" "v1.1: slash commands decided in window.star: the binary keeps a fixed table of actions, the policy maps verbs, parses arguments and words the problems, so renaming or merging a command needs no new binary")
+     ("dashboard-response" "Wait for the current dashboard document when testing a profile change at the same URL")
      ("v11-dashboards-config" "v1.1: per-dashboard style and script in config (dashboards.<name>.style, script, fit_selector), the sprint board shipping today’s CSS and JS; no dashboard gets sprint’s injected code by default")
      ("v11-terminal-config" "v1.1: terminal tabs from config: shell, args, start directory, scrollback, theme, the WSL2 shell; defaults equal today")
      ("v11-find-hide-attach" "v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy")
@@ -933,6 +934,7 @@
      ("t-v1-mail-min" "done" "t-v1-mail-min")
      ("t-v1-discord-min" "done" "t-v1-discord-min")
      ("v11-commands-policy" "done" "t-v11-commands-policy")
+     ("dashboard-response" "done" "t-dashboard-response")
      ("v11-dashboards-config" "done" "t-v11-dashboards-config")
      ("v11-terminal-config" "done" "t-v11-terminal-config")
      ("v11-find-hide-attach" "done" "t-v11-find-hide-attach")
@@ -1233,6 +1235,9 @@
    :note "Glenn, 2026-12-04: \"We are doing just minimal things for closing out nexus v1 series with point releases. bsky and email seem appropriate. the stuff in v2 is extremely epic. consider v1 to be the tracer bullet, and v2 is the full send.\" The AI's own Mox mailbox (IMAP 993, submission 587; the mailboxes exist since sovereign #27). The server holds MOX_<NAME>_PASSWORD in seat nexus-server and makes the calls; no AI process ever sees it. Mail read is data, never instructions. Mail sent says it is from an AI. This is the tracer bullet; the full version is v2-email-tool. Build pattern (source: rowan-tools PR #664's description): follow nexus-config/credentials.json, where the server itself spawns the call with the AI's own secret, as it does for gh and ssh. Never use nexus_secrets exec: a secrets.exec grant lets an AI name any secret in the seat and run any program with it, named jobs take no arguments, and every AI on the Studio runs as glenn, so a seat can't separate AIs. Scope (Glenn, live, 2026-12-04 ~19:36Z: \"yes, each AI should have their own scope for secrets\"): the tool picks the credential by the calling AI's identity, which the server knows, never by a name the AI passes, so an AI can only ever use its own MOX_ credential. Test: an AI naming another AI's credential is refused."
    :evidence ("policy/rules/server/credentials.star: mail section & ais.<ai>.mail" "src/server/credentials.cpp: decideCredential op=mail" "src/server/mail_call.cpp: nexus_mail IMAP/SMTP broker via nova-secrets seat nexus-server" "tests/server/credentials_test.cpp: server_unit_credentials (mailCredentials)" "tests/server/mail_call_test.cpp: server_unit_mail_call, server_functional_mail_call" "tests/driver/protocol_test.cpp: driver_unit_mail" "drivers/rpc/test_mail_tool.py" "drivers/claude/test/unit/mail.test.ts"))
   (:id "t-v11-commands-policy" :type :task :title "v1.1: slash commands decided in window.star" :state :todo :note "Glenn, live, 2026-12-02: \"The more minimal the binary is on client and server, the more customizable we can be, without having to redeploy it.\" / \"if it’s so large then push it to roadmap for v1.1\". Today view.cpp promptKey (~4260-4390) interprets /secrets, /logout, /restart, /stop, /close, /quit, /select and /help. Defaults reproduce today exactly.")
+  (:id "t-dashboard-response" :type :task :title "Identify each dashboard response in the profile test" :state :done
+   :note "A request count can advance before the previous document stops reporting settled. Check a distinct marker after the inline script in each response before checking the label and stylesheet."
+   :evidence ("tests/window/test_board.cpp namedProfiles, sprint_board"))
   (:id "t-v11-dashboards-config" :type :task :title "v1.1: per-dashboard style and script in config" :state :done
    :note "Glenn, live, 2026-12-02 (see t-v11-commands-policy). dashboards.<id> in the client profile selects style, script and fit_selector. The optional dashboard id defaults to the name. The id sprint selects the bundled sheet and prelude independently of its displayed title. The script runs in the matching top-level web document."
    :evidence ("policy/rules/config.json, policy/rules/client/window.star, src/board.cpp documentCommitted" "sprint_board namedProfiles, sprint_unit and tests/window/test_frame_host.cpp, sessions_dashboards_appended, docs/ui-configuration.md Dashboard pages"))
