@@ -666,7 +666,7 @@ void test_poll_session_reaps_eof_on_a_later_poll_without_sleeping() {
     std::printf("  PASS test_poll_session_reaps_eof_on_a_later_poll_without_sleeping\n");
 }
 
-void test_one_turn_child_separation_and_ended_work_return() {
+void test_one_turn_child_separation_and_ended_work_return(bool cut) {
     st::MemFs mem;
     {
         std::unique_ptr<st::Store> store;
@@ -687,6 +687,17 @@ void test_one_turn_child_separation_and_ended_work_return() {
         std::uint64_t t1 = 0, t2 = 99;
         CHECK(mgr->submit_prompt("42", "first", &t1, false).is_ok());
         CHECK(t1 == 1 && mgr->session("42")->open_turn == 1);
+        // Queueing the next prompt persists the streamed prefix of the interrupted answer.
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t1, "partial reply "}));
+        CHECK(mgr->poll_session("42", 0, 500).is_ok());
+        CHECK(mgr->session("42")->growing_text == "partial reply ");
+        if (cut) {
+            // A whitespace continuation after a mid-turn cut belongs to the existing reply.
+            CHECK(mgr->seal_growing_text("42").is_ok());
+            host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t1, "\n  "}));
+            CHECK(mgr->poll_session("42", 0, 600).is_ok());
+            CHECK(mgr->session("42")->growing_text == "\n  ");
+        }
         CHECK(mgr->submit_prompt("42", "second", &t2, false).is_ok());
         CHECK(t2 == 0 && mgr->session("42")->open_turn == 1 && mgr->session("42")->queue.size() == 1);
         CHECK(!mgr->all_turns_quiet(Harness::Mock));
@@ -710,6 +721,14 @@ void test_one_turn_child_separation_and_ended_work_return() {
     const auto* snap = mgr2->session("42");
     CHECK(snap != nullptr);
     CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
+    CHECK(snap->growing_text.empty());
+    CHECK(snap->transcript.size() == (cut ? 3u : 2u));
+    CHECK(snap->transcript[1].kind == SessionSnapshot::TranscriptItem::Kind::AiText);
+    CHECK(snap->transcript[1].turn == 1 && snap->transcript[1].text == "partial reply ");
+    if (cut) {
+        CHECK(snap->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::AiText);
+        CHECK(snap->transcript.back().turn == 1 && snap->transcript.back().text == "\n  ");
+    }
 
     // Background child_agents between turns leave open_turn == 0 (`turn_open` separate from `child_count`).
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
@@ -5377,7 +5396,8 @@ int main(int argc, char** argv) {
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
-        test_one_turn_child_separation_and_ended_work_return();
+        test_one_turn_child_separation_and_ended_work_return(false);
+        test_one_turn_child_separation_and_ended_work_return(true);
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
         test_codex_generated_image_staging_and_adapter();

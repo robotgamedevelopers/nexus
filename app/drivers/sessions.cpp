@@ -57,6 +57,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
     o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
     o["growing_text"] = s.growing_text;
+    if (s.growing_continuing) o["growing_continuing"] = true;
     JsonValue::Array ta;
     for (const auto& ti : s.transcript) {
         JsonValue::Object to;
@@ -163,6 +164,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.mcp_preempt_count = static_cast<std::uint32_t>(doc.get_u64("mcp_preempt_count").value_or(0));
     out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
     out.growing_text = doc.get_str("growing_text").value_or("");
+    out.growing_continuing = doc.get_bool("growing_continuing").value_or(false);
     if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
         for (const auto& item : *ta->as_array()) {
             const auto ks = item.get_str("kind").value_or("notice");
@@ -431,7 +433,8 @@ Status DriverSessionManager::recover_from_store(
     }
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
-        SessionSnapshot s;
+        Runtime rt;
+        SessionSnapshot& s = rt.snap;
         Status ds = deserialize_session(ByteSpan(r.value), s);
         if (!ds.is_ok()) {
             std::string qkey;
@@ -472,12 +475,15 @@ Status DriverSessionManager::recover_from_store(
             }
         }
 
+        rt.adapter = std::make_unique<HarnessAdapter>(s.config.harness);
         bool mutated = false;
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
             s.durable_live = false;
             const bool was_open = (s.open_turn != 0);
+            // Keep the persisted partial answer with its original turn before the next prompt opens.
+            if (was_open && !faults_.skip_recovery_seal) seal_growing_internal(rt, false);
             s.open_turn = 0;
             s.driver_alive = false;
             s.driver_down = true;
@@ -503,11 +509,8 @@ Status DriverSessionManager::recover_from_store(
         if (!s.config.binary.empty()) {
             updater_.use(std::string(harness_name(s.config.harness)), s.config.binary);
         }
-        Runtime rt;
         if (adopted_proc) rt.started_key = live_handovers->at(s.config.session_id).launch_key;
-        rt.snap = std::move(s);
         rt.proc = std::move(adopted_proc);
-        rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
