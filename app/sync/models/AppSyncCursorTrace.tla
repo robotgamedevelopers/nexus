@@ -1,49 +1,87 @@
 ------------------------ MODULE AppSyncCursorTrace ------------------------
-(* Trace validation over real SessionCursorEngine + Store + ServerSync + WindowSync runs
-   (app/sync/tests/sync_walk.cpp --cursor). Verifies every step maintains R239 (waiting never
-   grey, grey iff stopped and waiting on nothing, eager durable load on restart, handover, link). *)
-EXTENDS Sequences, Integers, TLC, AppSyncCursorTraceData
+(* Trace validation: binds AppSyncCursor.tla (R032, R033, R103, R239) to seeded runs of the real
+   C++ SessionCursorEngine + Store + ServerSync + WindowSync in app/sync/tests/sync_walk.cpp --cursor. *)
+EXTENDS AppSyncCursor, AppSyncCursorTraceData, Sequences, TLC
 
-VARIABLES cursor, stepValid
+VARIABLE cursor
+allVars == <<cursor, vars>>
 
-vars == <<cursor, stepValid>>
+KeepSessions == UNCHANGED <<priOpen, primary, closed, priDisk, secDisk>>
 
-ExpectedLook(pending, trying, broken, liveWork, credits, linkLost) ==
-    IF linkLost THEN "outline"
-    ELSE IF broken /\ ~liveWork THEN "red"
-    ELSE IF trying THEN "pulse"
-    ELSE IF credits THEN "none"
-    ELSE IF pending THEN "pulse"
-    ELSE "grey"
+Step(r) ==
+    CASE r.op = "toggle_open"    -> ToggleOpen /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_start"   -> ToggleStart /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_rec"     -> ToggleRec /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_hbusy"   -> ToggleHBusy /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_child"   -> ToggleChild /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_qprompt" -> ToggleQPrompt /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_qcont"   -> ToggleQCont /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_qbus"    -> ToggleQBus /\ KeepSessions /\ SyncViews
+      [] r.op = "toggle_goal"    -> ToggleGoal /\ KeepSessions /\ SyncViews
+      [] r.op = "wake"           -> StepSelfWake /\ KeepSessions /\ SyncViews /\ selfWake' = r.selfWake
+      [] r.op = "retry"          -> ToggleRetry /\ KeepSessions /\ SyncViews
+      [] r.op = "own"            -> StepOwn /\ KeepSessions /\ SyncViews /\ ownHeld' = r.ownHeld
+      [] r.op = "ssh"            -> StepSsh /\ KeepSessions /\ SyncViews /\ sshState' = r.sshState
+      [] r.op = "fault"          -> ToggleBroken /\ KeepSessions /\ SyncViews
+      [] r.op = "credits"        -> ToggleCredits /\ KeepSessions /\ SyncViews
+      [] r.op = "link"           -> ToggleLink /\ KeepSessions /\ SyncViews
+      [] r.op = "close"          -> CloseSession(r.target) /\ SyncViews
+      [] r.op = "failed_close"   -> FailedClose(r.target) /\ SyncViews
+      [] r.op = "open"           -> OpenSession(r.target) /\ SyncViews
+      [] r.op = "late_update"    -> LateUpdate(r.target) /\ SyncViews
+      [] r.op = "restart"        -> ServerRestart /\ SyncViews
+      [] r.op = "handover"       -> UNCHANGED vars
+      [] OTHER                   -> FALSE
 
-ValidRecord(r) ==
-    /\ r.eagerLoaded
-    /\ ~r.closedOpen      \* ClosedStaysClosed: a closed session is not open again until register_session
-    /\ r.primaryOpen     \* PrimaryIsOpen: the primary is an open session
-    /\ r.act \in {"idle", "busy", "working", "down"}
-    /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
-    /\ (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
-    /\ (r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost) =>
-           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
-    /\ (r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
-           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
-    /\ (~r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
-           (r.winLook = "none" /\ r.srvLook = "none" /\ r.act = "idle")
-    /\ (~r.linkLost) => (r.winLook = r.srvLook)
-
-Init ==
+TraceInit ==
+    /\ Init
     /\ cursor = 1
-    /\ stepValid = (Trace[1].op = "start" /\ ValidRecord(Trace[1]))
 
 TraceNext ==
     IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
-         /\ stepValid' = ValidRecord(Trace[cursor'])
-    ELSE UNCHANGED vars
+         /\ Step(Trace[cursor'])
+    ELSE UNCHANGED allVars
 
-TraceSpec == Init /\ [][TraceNext]_vars
+TraceSpec == TraceInit /\ [][TraceNext]_allVars
+
+\* Observed safety invariants checked directly against production readings in Trace[cursor],
+\* so faulty trace mutants fail on their named safety invariant rather than generic Matches.
+ObservedWaitingNeverGrey ==
+    LET r == Trace[cursor] IN
+    (PendingWaitActive /\ ~broken /\ ~creditsOut /\ link = "live") =>
+        (r.winLook = "pulse" /\ r.act \in {"busy", "working"})
+
+ObservedClosedStaysClosed ==
+    LET r == Trace[cursor] IN
+    /\ ("p" \in closed => ~r.priOpen)
+    /\ ("s" \in closed => ~r.secOpen)
+
+ObservedPrimaryIsOpen ==
+    LET r == Trace[cursor] IN
+    r.primary # "none" =>
+        ((r.primary = "p" /\ r.priOpen) \/ (r.primary = "s" /\ r.secOpen))
+
+ObservedMemoryMatchesDisk ==
+    LET r == Trace[cursor] IN
+    /\ r.priOpen = r.priDisk
+    /\ r.secOpen = r.secDisk
+    /\ r.diskPrimary = r.primary
 
 Matches ==
-    /\ stepValid
-    /\ ValidRecord(Trace[cursor])
+    LET r == Trace[cursor] IN
+    /\ r.eagerLoaded = notesLoaded
+    /\ r.priOpen = priOpen
+    /\ r.secOpen = secOpen
+    /\ r.primary = primary
+    /\ r.priDisk = priDisk
+    /\ r.secDisk = secDisk
+    /\ r.diskPrimary = primary
+    /\ r.selfWake = selfWake
+    /\ r.wakeRetry = wakeRetry
+    /\ r.ownHeld = ownHeld
+    /\ r.sshState = sshState
+    /\ r.restarts = restarts
+    /\ r.act = srvAct
+    /\ r.winLook = winLook
 =============================================================================
