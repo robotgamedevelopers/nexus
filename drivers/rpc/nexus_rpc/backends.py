@@ -155,10 +155,15 @@ QUOTA_PHRASES = {
 # Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
 # Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
 # ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
+# agy's low-balance notice too: "⚠ Your AI credits balance is too low to continue." (Emma, 2026-12-12).
 QUOTA_NOTICES = {
-    "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
+    "antigravity": (r"(?:individual quota reached\. please upgrade your subscription to increase your limits\."
+                    r"|your ai credits balance is too low to continue\.)"
                     r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
 }
+
+# Between two of a harness's notices said one after another: spaces and its warning sign.
+_NOTICE_GAP = r"[\s\u26a0\ufe0f]*"
 
 
 def _unmarked(said):
@@ -168,14 +173,16 @@ def _unmarked(said):
 
 def quota_notice(harness, said, at):
     """The usage limit a harness said as reply text (QUOTA_NOTICES), or None: the text the harness gave at once (one
-    ACP chunk, one Codex or Muse message) must be the whole notice. It is never shown as text: it is the turn's
-    usage-limit, with the wait it names read against `at` (the time now, Unix seconds), so the server holds the account
-    until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md), as Claude's does."""
+    ACP chunk, one Codex or Muse message) must be the whole notice, or the same notice said again and again with
+    nothing else between (agy says one for every prompt written into its turn: Emma, 2026-12-12, ten "Your AI credits
+    balance is too low to continue." in one reply). It is never shown as text: it is the turn's usage-limit, with the
+    wait it names read against `at` (the time now, Unix seconds), so the server holds the account until then and the
+    window draws its one "Out of credits" bubble (docs/driver-protocol.md), as Claude's does."""
     notice = QUOTA_NOTICES.get(harness)
     if notice is None or not isinstance(said, str):
         return None
     words = _unmarked(said)
-    if not re.fullmatch(notice, words, re.I):
+    if not re.fullmatch(rf"(?:{notice})(?:{_NOTICE_GAP}(?:{notice}))*", words, re.I):
         return None
     return usage_limit(reset_in(words, at))
 

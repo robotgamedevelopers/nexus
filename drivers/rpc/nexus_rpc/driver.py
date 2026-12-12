@@ -47,6 +47,8 @@ STEERS = {"antigravity", "codex", "grok", "muse"}
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
 # (Turn.steered_end, Turn.running).
 QUEUES = {"antigravity"}
+# The longest warning line (a harness's warning sign first, one line) that Turn.delta says only once in a turn.
+WARNING_LINE_LIMIT = 300
 # The JSON-RPC id prefix of the steer commands the driver sends, by the message's id; their answers are routed to
 # the turn (Rpc.read, Turn.steer_answer), never to a call.
 STEER = "nexus-steer-"
@@ -736,6 +738,17 @@ class Turn:
         limit = quota_notice(self.harness, value, backends.now())
         if limit is not None:
             raise limit
+        # A harness's warning line (its sign first, one short line) said again in the same turn is not said again: one
+        # error can never fill the transcript, one line per attempt (Emma, 2026-12-12, "⚠ Your AI credits balance is
+        # too low to continue." ten times over; Glenn: "We don't want to see this at all.").
+        warning = value.strip()
+        if warning.startswith("\u26a0") and "\n" not in warning and len(warning) <= WARNING_LINE_LIMIT:
+            said = getattr(self, "_warnings", None)
+            if said is None or said[0] != self.number:
+                said = self._warnings = (self.number, set())
+            if warning in said[1]:
+                return
+            said[1].add(warning)
         for pos in range(0, len(value), 32000):
             emit("text", turn=self.number, delta=value[pos : pos + 32000])
             self.writing = True
