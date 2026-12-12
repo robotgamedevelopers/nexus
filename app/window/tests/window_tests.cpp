@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -1946,6 +1947,149 @@ void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
     }
 }
 
+
+void test_window_layout_hit_and_handover_edge_hardening() {
+    namespace st_ns = nexus::app::store;
+    // 1. ResponsiveMetrics: NaN/Inf viewport clamped cleanly and Phone content_right >= content_left.
+    {
+        ChromeConfig cfg;
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const SafeInsets huge_safe{200.0f, 0.0f, 200.0f, 0.0f};
+        const ResponsiveMetrics m_nan =
+            compute_responsive_metrics(cfg, FormFactor::Phone, qnan, inf, huge_safe, false, false);
+        CHECK(std::isfinite(m_nan.viewport_w) && m_nan.viewport_w >= 100.0f);
+        CHECK(std::isfinite(m_nan.viewport_h) && m_nan.viewport_h >= 100.0f);
+        CHECK(m_nan.content_right >= m_nan.content_left);
+    }
+
+    // 2. WidgetRenderer: NaN/Inf/huge Scroll virtual rows, Split with hidden first child, negative flex_grow,
+    //    and NaN/Inf hit_test coordinates must never trigger UB or overflow.
+    {
+        WidgetRenderer renderer;
+        WidgetTree tree;
+        auto make_node = [](WidgetKind k, const char* id) {
+            WidgetNode n;
+            n.kind = k;
+            n.label = id;
+            return n;
+        };
+        const std::uint32_t root = tree.add_node(make_node(WidgetKind::Column, "root"), kInvalidNode);
+
+        WidgetNode n_sc = make_node(WidgetKind::Scroll, "scroll_huge");
+        n_sc.style.fixed_h = 200.0f;
+        n_sc.row_height = 1.0e-6f;
+        n_sc.scroll_y = 1.0e30f;
+        n_sc.total_rows = std::numeric_limits<std::uint32_t>::max();
+        const std::uint32_t sc = tree.add_node(std::move(n_sc), root);
+
+        WidgetNode n_scn = make_node(WidgetKind::Scroll, "scroll_nan");
+        n_scn.style.fixed_h = 100.0f;
+        n_scn.row_height = 20.0f;
+        n_scn.scroll_y = std::numeric_limits<float>::quiet_NaN();
+        n_scn.total_rows = 50u;
+        const std::uint32_t sc_nan = tree.add_node(std::move(n_scn), root);
+
+        WidgetNode n_sp = make_node(WidgetKind::Split, "split_hidden_first");
+        n_sp.style.fixed_h = 100.0f;
+        n_sp.split_vertical = false;
+        const std::uint32_t sp = tree.add_node(std::move(n_sp), root);
+        WidgetNode n_hid = make_node(WidgetKind::Button, "hidden");
+        n_hid.visible = false;
+        (void)tree.add_node(std::move(n_hid), sp);
+        const std::uint32_t sp_v0 = tree.add_node(make_node(WidgetKind::Button, "vis0"), sp);
+        const std::uint32_t sp_v1 = tree.add_node(make_node(WidgetKind::Button, "vis1"), sp);
+
+        WidgetNode n_row = make_node(WidgetKind::Row, "row_neg_flex");
+        n_row.style.fixed_h = 40.0f;
+        const std::uint32_t row = tree.add_node(std::move(n_row), root);
+        WidgetNode n_neg = make_node(WidgetKind::Button, "neg");
+        n_neg.style.flex_grow = -2.0f;
+        n_neg.style.fixed_w = 50.0f;
+        (void)tree.add_node(std::move(n_neg), row);
+        WidgetNode n_inf = make_node(WidgetKind::Button, "inf_flex");
+        n_inf.style.flex_grow = std::numeric_limits<float>::infinity();
+        n_inf.style.fixed_w = 50.0f;
+        const std::uint32_t rf_inf = tree.add_node(std::move(n_inf), row);
+        WidgetNode n_pos = make_node(WidgetKind::Button, "pos");
+        n_pos.style.flex_grow = 1.0f;
+        const std::uint32_t rf_pos = tree.add_node(std::move(n_pos), row);
+
+        ChromeConfig cfg;
+        const ResponsiveMetrics m =
+            compute_responsive_metrics(cfg, FormFactor::Desktop, 800.0f, 600.0f, SafeInsets{}, false, false);
+        ClientLock lock(600.0, false);
+        const RenderedFrame rf = renderer.render_frame(tree, nullptr, 0, lock, m, 1);
+        CHECK(rf.cmd_count > 0u);
+        CHECK(rf.boxes != nullptr && rf.node_count > rf_pos);
+
+        // Verify Split laid out both visible children with positive widths.
+        CHECK(rf.boxes[sp_v0].rect.w > 0.0f);
+        CHECK(rf.boxes[sp_v1].rect.w > 0.0f);
+        // Verify positive flex child got positive width despite sibling's negative/+Inf flex_grow,
+        // and +Inf flex_grow stays finite (falls back to fixed width).
+        CHECK(std::isfinite(rf.boxes[rf_inf].rect.w) && rf.boxes[rf_inf].rect.w == 50.0f);
+        CHECK(std::isfinite(rf.boxes[rf_pos].rect.w) && rf.boxes[rf_pos].rect.w > 0.0f);
+        // Verify Scroll virtual row bounds never wrapped (last >= first).
+        CHECK(rf.boxes[sc].last_virtual_row >= rf.boxes[sc].first_virtual_row);
+        CHECK(rf.boxes[sc_nan].first_virtual_row == 0u && rf.boxes[sc_nan].last_virtual_row <= 50u);
+
+        // NaN / Inf hit_test must cleanly return nullptr without UB.
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        CHECK(renderer.hit_test(qnan, 10.0f) == nullptr);
+        CHECK(renderer.hit_test(10.0f, qnan) == nullptr);
+        CHECK(renderer.hit_test(inf, 10.0f) == nullptr);
+        CHECK(renderer.hit_test(-inf, 10.0f) == nullptr);
+    }
+
+    // 3. Handover codec: non-finite scroll_y encoding clamps cleanly; non-finite decoded scroll & OOM entry_cnt bomb rejected.
+    {
+        WindowHandoverState st;
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 1;
+        t.title = "T1";
+        t.scroll_y = std::numeric_limits<float>::quiet_NaN();
+        st.tabs.push_back(t);
+        st.active_tab_id = 1;
+        const st_ns::Bytes enc = encode_window_handover(st);
+        WindowHandoverState dec;
+        CHECK(decode_window_handover(enc, dec).is_ok());
+        CHECK(dec.tabs.size() == 1u && dec.tabs[0].scroll_y == 0.0f);
+
+        // Craft a valid-CRC32C handover with a NaN transcript scroll_y and confirm bits_to_float sanitizes it to 0.
+        WindowHandoverState st2;
+        TranscriptHandoverState tr;
+        tr.scroll_y = std::numeric_limits<float>::quiet_NaN();
+        st2.session_transcripts[1u] = tr;
+        const st_ns::Bytes enc_nan = encode_window_handover(st2);
+        WindowHandoverState dec2;
+        CHECK(decode_window_handover(enc_nan, dec2).is_ok());
+        CHECK(dec2.session_transcripts.at(1u).scroll_y == 0.0f);
+
+        // Craft a tiny handover claiming entry_cnt = 999,999 (OOM reserve bomb) and confirm immediate refusal.
+        WindowHandoverState st3;
+        st3.session_transcripts[1u] = TranscriptHandoverState{};
+        st_ns::Bytes enc3 = encode_window_handover(st3);
+        CHECK(enc3.size() >= 12u);
+        const std::size_t entry_cnt_off = enc3.size() - 12u;
+        const std::uint32_t bomb_cnt = 999999u;
+        enc3[entry_cnt_off + 0] = static_cast<std::uint8_t>(bomb_cnt & 0xFFu);
+        enc3[entry_cnt_off + 1] = static_cast<std::uint8_t>((bomb_cnt >> 8) & 0xFFu);
+        enc3[entry_cnt_off + 2] = static_cast<std::uint8_t>((bomb_cnt >> 16) & 0xFFu);
+        enc3[entry_cnt_off + 3] = static_cast<std::uint8_t>((bomb_cnt >> 24) & 0xFFu);
+        const std::uint32_t new_crc = st_ns::crc32c(st_ns::ByteSpan(enc3.data(), enc3.size() - 4u));
+        const std::size_t crc_off = enc3.size() - 4u;
+        enc3[crc_off + 0] = static_cast<std::uint8_t>(new_crc & 0xFFu);
+        enc3[crc_off + 1] = static_cast<std::uint8_t>((new_crc >> 8) & 0xFFu);
+        enc3[crc_off + 2] = static_cast<std::uint8_t>((new_crc >> 16) & 0xFFu);
+        enc3[crc_off + 3] = static_cast<std::uint8_t>((new_crc >> 24) & 0xFFu);
+        WindowHandoverState dec3;
+        CHECK(!decode_window_handover(enc3, dec3).is_ok());
+    }
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1970,6 +2114,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_window_layout_hit_and_handover_edge_hardening();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

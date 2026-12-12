@@ -405,8 +405,8 @@ ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,
                                              bool voice_bar_enabled) {
     ResponsiveMetrics m;
     m.form_factor = ff;
-    m.viewport_w = std::max(100.0f, viewport_w);
-    m.viewport_h = std::max(100.0f, viewport_h);
+    m.viewport_w = std::isfinite(viewport_w) ? std::max(100.0f, viewport_w) : 100.0f;
+    m.viewport_h = std::isfinite(viewport_h) ? std::max(100.0f, viewport_h) : 100.0f;
     m.safe = safe;
     m.zoom_k = (ff == FormFactor::Desktop) ? cfg.zoom_k : cfg.default_zoom_mobile;
     m.scanner_share_percent = std::clamp(cfg.scanner_share_percent, 1.0f, 100.0f);
@@ -446,7 +446,7 @@ ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,
         m.reply_width_percent = cfg.mobile_full_width_replies ? 100.0f : cfg.prompt_width_percent;
         m.person_bubble_max_percent = cfg.mobile_full_width_replies ? 100.0f : cfg.person_bubble_max_percent;
         m.content_left = safe.left;
-        m.content_right = m.viewport_w - safe.right;
+        m.content_right = std::max(m.content_left, m.viewport_w - safe.right);
         m.min_target_pt = std::max(44.0f, cfg.min_touch_target);
         m.focus_prompt_each_frame = false;
     }

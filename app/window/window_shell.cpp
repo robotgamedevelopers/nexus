@@ -50,12 +50,12 @@ bool read_term_rows(store::Reader& r,
                     std::size_t max_cols,
                     std::vector<std::vector<TerminalCell>>& out_rows) {
     const std::uint32_t cnt = r.u32();
-    if (!r.ok() || cnt > max_rows) return false;
+    if (!r.ok() || cnt > max_rows || static_cast<std::size_t>(cnt) > r.remaining() / 4u) return false;
     out_rows.clear();
     out_rows.reserve(cnt);
     for (std::uint32_t ri = 0; ri < cnt; ++ri) {
         const std::uint32_t ccnt = r.u32();
-        if (!r.ok() || ccnt > max_cols) return false;
+        if (!r.ok() || ccnt > max_cols || static_cast<std::size_t>(ccnt) > r.remaining() / 10u) return false;
         std::vector<TerminalCell> row;
         row.reserve(ccnt);
         for (std::uint32_t ci = 0; ci < ccnt; ++ci) {
@@ -92,7 +92,8 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u32(t.working_agents);
         w.u32(t.unread_count);
         w.u8(t.closable ? 1 : 0);
-        w.u32(static_cast<std::uint32_t>(std::max(0, static_cast<int>(std::lround(t.scroll_y * 100.0f)))));
+        const float clamped_scroll = std::isfinite(t.scroll_y) ? std::clamp(t.scroll_y, 0.0f, 1.0e7f) : 0.0f;
+        w.u32(static_cast<std::uint32_t>(std::lround(static_cast<double>(clamped_scroll) * 100.0)));
         w.str(t.draft_text);
         w.u64(t.selection_start);
         w.u64(t.selection_end);
@@ -290,6 +291,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             img.header.width_px = r.u32();
             img.header.height_px = r.u32();
             img.original_bytes = r.bytes();
+            if (!r.ok()) return Status::refused("window handover corrupt quoted image");
             d.quoted_images.push_back(std::move(img));
         }
         st.session_drafts[sid] = std::move(d);
@@ -305,6 +307,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         sel.start_char = static_cast<std::size_t>(r.u64());
         sel.end_block = static_cast<std::size_t>(r.u64());
         sel.end_char = static_cast<std::size_t>(r.u64());
+        if (!r.ok()) return Status::refused("window handover corrupt selection");
         st.session_selections[sid] = sel;
     }
 
@@ -374,7 +377,9 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             tr.streaming_text = r.str();
             tr.scroll_y = bits_to_float(r.u32());
             const std::uint32_t entry_cnt = r.u32();
-            if (!r.ok() || entry_cnt > 1000000u) return Status::refused("window handover invalid entry count");
+            if (!r.ok() || entry_cnt > 1000000u || static_cast<std::size_t>(entry_cnt) > r.remaining() / 14u) {
+                return Status::refused("window handover invalid entry count");
+            }
             tr.entries.reserve(entry_cnt);
             for (std::uint32_t ei = 0; ei < entry_cnt; ++ei) {
                 TranscriptEntry e;
