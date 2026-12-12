@@ -8,6 +8,15 @@
 #include "tests/check.h"
 
 #include <cstring>
+#include <chrono>
+#include <filesystem>
+#include <limits>
+#if defined(_WIN32)
+#  include <process.h>
+#else
+#  include <dlfcn.h>
+#  include <unistd.h>
+#endif
 #include <string>
 #include <thread>
 #include <vector>
@@ -442,6 +451,137 @@ void test_channels_processes_surfaces_and_swap_drain() {
     CHECK(tmp.kind == MessageKind::surface && tmp.surface.frame_number == 12 && tmp.handle.valid());
 }
 
+void test_security_dso_abi_manifest_and_dispatch_hardening() {
+    // 1. Bare filename, directory path, and symlink leaf must all be refused by AppModule::load.
+    {
+        const std::filesystem::path real_p(NEXUS_TEST_REAL_MODULE);
+        const std::string bare = real_p.filename().string();
+        AppModule bare_mod;
+        CHECK_REFUSED(AppModule::load(bare, bare_mod), Code::invalid);
+        CHECK(!bare_mod.valid());
+
+#if defined(_WIN32)
+        const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+        const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+        const auto tick = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const std::filesystem::path tmp_dir =
+            std::filesystem::temp_directory_path() /
+            ("nexus_runtime_sec_audit_dir-" + std::to_string(pid) + "-" + std::to_string(tick));
+        struct TmpDirGuard {
+            std::filesystem::path dir;
+            ~TmpDirGuard() {
+                std::error_code dec;
+                std::filesystem::remove_all(dir, dec);
+            }
+        } tmp_guard{tmp_dir};
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_dir, ec);
+        std::filesystem::create_directories(tmp_dir, ec);
+        AppModule dir_mod;
+        CHECK_REFUSED(AppModule::load(tmp_dir.string(), dir_mod), Code::invalid);
+        CHECK(!dir_mod.valid());
+
+#if !defined(_WIN32)
+        const std::filesystem::path sym_p = tmp_dir / "module_symlink.so";
+        CHECK(::symlink(NEXUS_TEST_REAL_MODULE, sym_p.c_str()) == 0);
+        AppModule sym_mod;
+        CHECK_REFUSED(AppModule::load(sym_p.string(), sym_mod), Code::invalid);
+        CHECK(!sym_mod.valid());
+#endif
+        std::filesystem::remove_all(tmp_dir, ec);
+    }
+
+    // 2. Oversized manifest array count, oversized app_version, and unreadable written version refused cleanly.
+    {
+        const std::uint32_t v1 = 1u;
+        NexusAppManifest huge_cnt{};
+        huge_cnt.struct_size = static_cast<std::uint32_t>(sizeof(NexusAppManifest));
+        huge_cnt.abi_version = NEXUS_APP_ABI_VERSION;
+        huge_cnt.core_major = nexus::core::interface::kInterfaceMajor;
+        huge_cnt.core_minor = nexus::core::interface::kInterfaceMinor;
+        huge_cnt.app_version = "1.0.0";
+        huge_cnt.record_versions_read = &v1;
+        huge_cnt.record_versions_read_count = std::numeric_limits<std::size_t>::max() / 2u;
+        huge_cnt.record_versions_written = &v1;
+        huge_cnt.record_versions_written_count = 1u;
+        huge_cnt.record_write = 1u;
+        AppManifest parsed;
+        CHECK_REFUSED(nexus::app::runtime::manifest_from_c(&huge_cnt, parsed), Code::invalid);
+
+        const std::string long_ver(300u, 'v');
+        NexusAppManifest long_ver_m = huge_cnt;
+        long_ver_m.record_versions_read_count = 1u;
+        long_ver_m.app_version = long_ver.c_str();
+        CHECK_REFUSED(nexus::app::runtime::manifest_from_c(&long_ver_m, parsed), Code::invalid);
+
+        AppManifest bad_written = default_manifest();
+        bad_written.record_versions_read = {1u};
+        bad_written.record_versions_written = {1u, 99u};
+        bad_written.record_write = 1u;
+        CHECK_REFUSED(nexus::app::runtime::check_app_manifest(
+                          bad_written, bad_written.core_major, bad_written.core_minor, 0),
+                      Code::invalid);
+    }
+
+    // 3. Undersized NexusAppRunOptions must fail without writing error_buf out of bounds.
+#if !defined(_WIN32)
+    {
+        void* raw = ::dlopen(NEXUS_TEST_REAL_MODULE, RTLD_NOW | RTLD_LOCAL);
+        CHECK(raw != nullptr);
+        NexusAppRunFn run_srv = nullptr;
+        void* sym = ::dlsym(raw, NEXUS_APP_SYM_RUN_SERVER);
+        CHECK(sym != nullptr);
+        std::memcpy(&run_srv, &sym, sizeof(run_srv));
+        struct SmallOptionsPrefix {
+            std::uint32_t struct_size;
+            std::uint32_t abi_version;
+        } small_opts{static_cast<std::uint32_t>(sizeof(SmallOptionsPrefix)), NEXUS_APP_ABI_VERSION};
+        const int rc = run_srv(reinterpret_cast<NexusAppRunOptions*>(&small_opts));
+        CHECK(rc == static_cast<int>(Code::invalid));
+        ::dlclose(raw);
+    }
+#endif
+
+    // 4. AppHost refuses handover for the opposite side and inbound channel id 0.
+    {
+        HostConfig cfg;
+        cfg.side = Side::server;
+        cfg.manifest = default_manifest();
+        AppHost host(cfg);
+        Session core_sess(Role::core);
+        Handle core_conn, app_conn;
+        Hello h;
+        CHECK_OK(connect_host(host, core_sess, core_conn, app_conn, h));
+
+        TestHandler handler;
+        Message wrong_ho;
+        wrong_ho.kind = MessageKind::handover;
+        wrong_ho.handover.side = Side::window;
+        wrong_ho.handover.generation = 1;
+        CHECK_REFUSED(host.dispatch_message(wrong_ho, handler), Code::invalid);
+        CHECK(!host.handover_adopted());
+        CHECK(host.phase() == AppPhase::refused);
+
+        AppHost ch_host(cfg);
+        Session ch_core(Role::core);
+        Handle cc, ca;
+        Hello ch_h;
+        CHECK_OK(connect_host(ch_host, ch_core, cc, ca, ch_h));
+        CHECK_OK(ch_host.mark_ready(ca));
+        Message bad_ch;
+        bad_ch.kind = MessageKind::channel;
+        bad_ch.channel.op = ChannelOp::data;
+        bad_ch.channel.id = 0;
+        bad_ch.channel.name = "bad";
+        CHECK_REFUSED(ch_host.dispatch_message(bad_ch, handler), Code::invalid);
+        CHECK(ch_host.channels().empty());
+        CHECK(ch_host.phase() == AppPhase::refused);
+    }
+}
+
 void test_rescue_chord_double_guard_and_zero_sleep_deadlines() {
     HostConfig cfg;
     cfg.side = Side::window;
@@ -595,6 +735,7 @@ int main() {
     test_dlopen_server_and_window_end_to_end();
     test_early_ready_refusal_and_handle_adoption();
     test_channels_processes_surfaces_and_swap_drain();
+    test_security_dso_abi_manifest_and_dispatch_hardening();
     test_rescue_chord_double_guard_and_zero_sleep_deadlines();
     test_a1_hardening_lent_dedup_manifest_and_adopt_deadline();
     return check::finish("app_runtime_test");

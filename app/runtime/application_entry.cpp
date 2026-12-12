@@ -93,11 +93,10 @@ private:
 
 int run_side(Side side, NexusAppRunOptions* options) {
     if (options == nullptr) return static_cast<int>(Code::invalid);
-    options->error_buf[0] = '\0';
     if (options->struct_size < sizeof(NexusAppRunOptions)) {
-        write_error(options, "nexus_app_run: invalid options struct_size");
         return static_cast<int>(Code::invalid);
     }
+    options->error_buf[0] = '\0';
     if (options->abi_version != NEXUS_APP_ABI_VERSION) {
         write_error(options, "nexus_app_run: abi version mismatch");
         return static_cast<int>(Code::invalid);

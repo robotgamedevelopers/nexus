@@ -5,7 +5,9 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
 
 #ifndef NEXUS_DEFAULT_APP_MODULE
@@ -64,6 +66,7 @@ int main(int argc, char** argv) {
     }
 
     std::string module_path = NEXUS_DEFAULT_APP_MODULE;
+    bool module_explicit = false;
     std::string socket_path;
     std::int64_t raw_fd = -1;
     bool has_fd = false;
@@ -83,6 +86,7 @@ int main(int argc, char** argv) {
             const char* v = nullptr;
             if (!need_val(v)) return usage();
             module_path = v;
+            module_explicit = true;
         } else if (arg == "--socket") {
             const char* v = nullptr;
             if (!need_val(v)) return usage();
@@ -105,6 +109,15 @@ int main(int argc, char** argv) {
             check_only = true;
         } else {
             return usage();
+        }
+    }
+
+    if (!module_explicit && module_path.find('/') == std::string::npos &&
+        module_path.find('\\') == std::string::npos) {
+        std::string self;
+        if (nexus::core::platform::self_path(self).ok() && !self.empty()) {
+            const std::filesystem::path p = std::filesystem::path(self).parent_path() / module_path;
+            module_path = p.string();
         }
     }
 
@@ -132,6 +145,17 @@ int main(int argc, char** argv) {
             return 1;
         }
     } else if (has_fd) {
+#if !defined(_WIN32)
+        if (raw_fd < 0 || raw_fd > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+            std::cerr << "nexus_app_host: --fd out of range\n";
+            return 2;
+        }
+#else
+        if (raw_fd < 0) {
+            std::cerr << "nexus_app_host: --fd out of range\n";
+            return 2;
+        }
+#endif
         conn.reset(static_cast<nexus::core::platform::native_handle>(raw_fd));
     } else {
         std::cerr << "nexus_app_host: --socket or --fd required unless --check-only\n";
