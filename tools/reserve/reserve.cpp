@@ -24,13 +24,33 @@
 namespace nexus::reserve {
 
 struct Json {
+    struct Entry;
     enum class Kind { Null, Bool, Number, String, Array, Object };
     Kind kind = Kind::Null;
     bool b = false;
     std::string text;
     std::vector<Json> arr;
-    std::vector<std::pair<std::string, Json>> obj;
+    std::vector<Entry> obj;
+    Json();
+    ~Json();
+    Json(const Json&);
+    Json(Json&&) noexcept;
+    Json& operator=(const Json&);
+    Json& operator=(Json&&) noexcept;
 };
+
+struct Json::Entry {
+    std::string first;
+    Json second;
+    Entry(std::string f, Json s) : first(std::move(f)), second(std::move(s)) {}
+};
+
+inline Json::Json() = default;
+inline Json::~Json() = default;
+inline Json::Json(const Json&) = default;
+inline Json::Json(Json&&) noexcept = default;
+inline Json& Json::operator=(const Json&) = default;
+inline Json& Json::operator=(Json&&) noexcept = default;
 
 struct Parser {
     std::string_view in;
