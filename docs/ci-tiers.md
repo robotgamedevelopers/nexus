@@ -46,6 +46,7 @@ Model edits select Linux and the runner checks. TLC stays nightly.
 The selection table and its workflow wiring are checked in
 `.github/ci_paths_test.py`. Only an unselected job with a skipped result is
 removed from the everywhere verdict. A selected skip remains unverified.
+For example, an edit to this page alone should omit the Tailscale jobs.
 Use `ci-gate` as the stable required check. It waits for both verdict jobs and
 requires a passed verdict. A missing verdict or timeout blocks landing.
 For a path-filtered PR the separate Tailscale statuses exist only when the shim
