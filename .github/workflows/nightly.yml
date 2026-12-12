@@ -1622,8 +1622,16 @@ jobs:
       - name: Compile the Claude driver (its conformance tests run its fake)
         working-directory: drivers/claude
         run: npm run build
+      # A quarter of the cores, not TEST_JOBS: the walks inside the trace checks and the functional tests keep time
+      # limits of their own, and under ASan with every core busy (hulk at -j30, load 72, 2026-12-12) 25 of them were
+      # stopped by those limits; timeouts that would hide a real failure among them. -j8 on hulk: see PR #1960.
       - name: Every test program under the sanitizers
-        run: bash .github/sanitizers.sh "$NEXUS_BUILD" "$RUNNER_TEMP/sanitizer-reports" -j "$TEST_JOBS"
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(( $(nproc) / 4 ))
+          if [ "$jobs" -lt 1 ]; then jobs=1; fi
+          bash .github/sanitizers.sh "$NEXUS_BUILD" "$RUNNER_TEMP/sanitizer-reports" -j "$jobs"
       - name: The sanitizer reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
