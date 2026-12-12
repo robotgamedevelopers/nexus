@@ -72,6 +72,12 @@ class OneProgram(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mutation"):
             self.snapshot()
 
+    def test_quoted_launches(self):
+        source = b'''spawn("node", ["fresh.js"]); exec python3 "fresh.py"; node "$root/other.mjs"'''
+        self.assertEqual(set(entry_points("launcher", "100644", source)),
+                         {"launch launcher node fresh.js", "launch launcher python3 fresh.py",
+                          "launch launcher node $root/other.mjs"})
+
     def test_links_and_manifests(self):
         git("init", "-q")
         self.put("tests/build/one_program_check.cmake", "set(allowed nexus)")

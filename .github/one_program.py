@@ -73,8 +73,8 @@ def resolve(files, path):
 
 # Literal shell invocations and argv lists such as {"python3", "-I", "-m", "nexus_rpc.driver"}.
 LAUNCH = re.compile(
-    r"""\b(node|python(?:3(?:\.\d+)?)?|sys\.executable)\b(?:["']?\s*,\s*["']?|[ \t]+)"""
-    r"""(?:-\w+["', \t]+)*?(-m["', \t]+[\w.]+|[\w./@-]+\.(?:py|[cm]?js)\b)"""
+    r"""\b(node|python(?:3(?:\.\d+)?)?|sys\.executable)\b(?:["']?\s*,\s*\[?\s*|[ \t]+)["']?"""
+    r"""(?:-+\w+["', \t]+)*?(-m["', \t]+[\w.]+|[\w./@${}-]+\.(?:py|[cm]?js)\b)"""
 )
 
 
