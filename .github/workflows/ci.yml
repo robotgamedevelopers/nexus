@@ -805,6 +805,9 @@ jobs:
           echo "the check refused the planted copy (exit 1), as it should"
       - name: The packaged fleet plays are the pinned commit's
         run: python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools"
+      # The push guard's hooks as packaged never run a hook of the repository's own (tools/fleet/stage.py).
+      - name: The packaged push guard runs no repository hook
+        run: python3 -I tools/fleet/test_push_guard_hooks.py --source "$RUNNER_TEMP/nova-tools"
 
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
