@@ -632,6 +632,85 @@ void testStoreLimit() {
     }
 }
 
+// Fail actual metadata writes after the first exit 74. The already-synced state
+// is sufficient to retry the same build, never to start a different one.
+class FullDisk final : public store::MemFs {
+public:
+    bool full = false;
+    bool reasonsOnly = false;
+    int refused = 0;
+    store::Status write_new(const std::string& path, std::span<const std::uint8_t> bytes) override {
+        if (full && (!reasonsOnly || path.find("/.reason-") != std::string::npos)) {
+            ++refused;
+            return store::Status::io_error("disk full");
+        }
+        return MemFs::write_new(path, bytes);
+    }
+};
+
+void testStoreFullDisk() {
+    enum class Case { Retry, SwitchWriteFails, HaltWriteFails, ReasonWriteFails, SavedReason };
+    for (Case scenario : {Case::Retry, Case::SwitchWriteFails, Case::HaltWriteFails,
+                          Case::ReasonWriteFails, Case::SavedReason}) {
+        FullDisk fs;
+        FakePlacement placement;
+        placement.cur = kB2;
+        placement.prev = kB1;
+        FakeHandoverGate gate(fs);
+        FakeChildPort child;
+        child.storeFailuresAtStart = scenario == Case::Retry ? 1 : 5;
+        int retries = 0;
+        bool stop = false;
+        Options opts;
+        opts.now_ms = [] { return 0; };
+        opts.sleep_ms = [](std::uint64_t) {};
+        opts.stop_requested = [&] { return stop; };
+        opts.hook = [&](const std::string& step) {
+            CHECK(child.spawned.size() <= 5);
+            if (step == "backoff") {
+                ++retries;
+                if (scenario == Case::Retry || scenario == Case::SwitchWriteFails) fs.full = true;
+            }
+            if (step == "reap" && child.current.build == kB1) {
+                fs.full = scenario != Case::SavedReason;
+                fs.reasonsOnly = scenario == Case::ReasonWriteFails;
+            }
+            if (step == "watch") stop = true;
+        };
+        const std::string dir = "/a server/supervise";
+        SupervisorLoop loop(fs, placement, gate, child, dir, opts);
+        Result r;
+        const int code = loop.run(r);
+        if (scenario == Case::Retry) {
+            CHECK(code == kExitOk && retries == 1 && fs.refused == 0);
+            CHECK(child.spawned.size() == 2 && placement.switchCount == 0);
+            continue;
+        }
+        CHECK(code == kExitHalted && retries == 3 && placement.switchCount == 1);
+        CHECK(child.spawned.size() == (scenario == Case::SwitchWriteFails ? 4u : 5u));
+        CHECK((fs.refused > 0) == (scenario != Case::SavedReason));
+        CHECK(!r.err.empty());
+        const auto reason = r.err.front();
+        CHECK(reason.find(kB1) != std::string::npos && reason.find(kB2) != std::string::npos);
+        CHECK(reason.find("nexus-server supervise --start --dir '/a server'") != std::string::npos);
+        CHECK(reason.find("nexus-server handover " + kB2 + " --dir '/a server'") != std::string::npos);
+        fs.full = false;
+        fs.crash(fs.plan_all(false));
+        SupervisorLoop restarted(fs, placement, gate, child, dir, opts);
+        Result status;
+        CHECK(restarted.status(status) == kExitOk);
+        CHECK((status.out.back() == reason) == (scenario == Case::SavedReason));
+        const auto saved = loadStateFromMem(fs, dir);
+        CHECK(saved.halted == (scenario == Case::SavedReason || scenario == Case::ReasonWriteFails));
+        if (scenario == Case::SavedReason) {
+            CHECK(noteExplicitStart(fs, dir).is_ok());
+            CHECK(restarted.status(status) == kExitOk && status.out.back() != reason);
+            CHECK(writeStateFile(fs, dir, saved).is_ok());
+            CHECK(restarted.status(status) == kExitOk && status.out.back() != reason);
+        }
+    }
+}
+
 void testRollback() {
     store::MemFs fs;
     FakePlacement placement;
@@ -945,6 +1024,7 @@ int main(int argc, char** argv) {
     if (group == "all" || group == "rollback") {
         testStoreFailure();
         testStoreLimit();
+        testStoreFullDisk();
         testRollback();
     }
     if (group == "all" || group == "dual_fail") {

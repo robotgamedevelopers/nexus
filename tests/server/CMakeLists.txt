@@ -1351,6 +1351,8 @@ if(NOT WIN32)
 
     supervision_tlc_test(tlc_supervision_spec Supervision.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_store SupervisionStore.cfg Supervision pass)
+    supervision_tlc_test(tlc_supervision_witness_rewrite_on_retry witnesses/SRewriteOnRetry.cfg Supervision action
+                         PROPERTY FullDiskRecovery)
     supervision_tlc_test(tlc_supervision_witness_store_crashes witnesses/SStoreCrashes.cfg Supervision action
                          PROPERTY StoreRetry)
     supervision_tlc_test(tlc_supervision_rollback SupervisionRollback.cfg Supervision pass WORKERS 4 CAP 80)
