@@ -2042,7 +2042,7 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
     }
     const int logFd = logstamp::openServerLog(paths_.log); // O_NOFOLLOW
     if (logFd < 0) {
-        *why = std::string("cannot open server.log: ") + std::strerror(errno);
+        *why = logstamp::serverLogError(errno);
         return false;
     }
     posix_spawn_file_actions_t files;
@@ -3501,7 +3501,7 @@ int Server::run() {
 bool startServer(const Paths& p, const std::string& self, pid_t* started, std::string* why) {
     const int logFd = logstamp::openServerLog(p.log); // O_NOFOLLOW
     if (logFd < 0) {
-        *why = std::string("cannot open server.log: ") + std::strerror(errno);
+        *why = logstamp::serverLogError(errno);
         return false;
     }
     posix_spawn_file_actions_t files;

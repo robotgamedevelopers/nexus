@@ -992,16 +992,28 @@ appending to that file through subsequent rotations. This additional file can
 grow while the old writer runs. Its modification time is a heuristic. Nexus
 replaces it only if another unmarked log needs the slot and the last write was
 more than seven days ago. A writer silent that long may still be alive and lose
-its next lines if its file has been replaced. On filesystems without extended
-attributes all server logs are treated as unmarked.
+its next lines if its file has been replaced. A rollback can also start a
+pre-rotation relay on an already marked file. If that relay is still writing
+when the next two rotations move the file to `.1` and then replace it, later
+output from that relay is lost.
+
+On filesystems without extended attributes all server logs are treated as
+unmarked. If the legacy slot was recently written, the active file can grow
+by about seven days of output instead of staying within the usual 32 MiB
+combined budget. Continued writes to the legacy slot can extend that period.
 
 When a recent `.legacy` file occupies the slot or rotation is otherwise refused,
 each writer warns once and keeps appending past the limit until rotation succeeds.
 If a writer cannot finish appending by name, it tries only the unwritten suffix
 on its existing descriptor. This can put lines in an archive. The descriptor
 must still name a linked regular file owned by the user and open for append.
-If output cannot be saved, the writer reports the first failure of each outage
-per destination to the system log, without the path or the failed input.
+The writer reports the first failure of each named destination to the system
+log even when the inherited descriptor saves the bytes. A successful append
+by name resets that warning. The notice omits the path and the failed input.
+
+A fresh start refuses a multiply linked `server.log` and names the hard links
+in its error. A log open error before spawn does not consume a build restart
+or trigger rollback. Remove the extra links before starting the server again.
 
 A service has its own logger, which drains stdout and stderr until the last writer
 closes them. After a service group exits, the guard waits within its shutdown

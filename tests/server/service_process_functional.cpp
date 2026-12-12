@@ -238,14 +238,17 @@ void inheritedOutput() {
     };
     require(appendLog(path, "one", 100, 0, record, writer) && calls == 2 && contents(path) == "one",
             "partial append duplicated its prefix or lost its suffix");
+    require(warnings == 1, "partial write fallback went unreported");
     writer.write = ::write;
+    require(appendLog(path, "-", 100, 0, record, writer), "named append did not recover");
+    warnings = 0;
     fs::create_hard_link(path, held);
-    require(openServerLog(path) < 0 && errno == EACCES, "reopened a hard link");
-    require(appendLog(path, "two", 100, 0, record, writer) && contents(held) == "onetwo",
+    require(openServerLog(path) < 0 && errno == EMLINK, "reopened a hard link");
+    require(appendLog(path, "two", 100, 0, record, writer) && contents(held) == "one-two" && warnings == 1,
             "lost inherited output on a hard link");
     fs::remove(path);
     fs::create_directory(path);
-    require(appendLog(path, "three", 100, 0, record, writer) && contents(held) == "onetwothree",
+    require(appendLog(path, "three", 100, 0, record, writer) && contents(held) == "one-twothree" && warnings == 1,
             "lost inherited output when a directory occupied the log path");
     fs::remove(held);
     require(!appendLog(path, "four", 100, 0, record, writer) && warnings == 1, "silent write to unlinked log");

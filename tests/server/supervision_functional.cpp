@@ -428,6 +428,30 @@ void caseStartAndStop(const std::string& fakeBin, const fs::path& work) {
     const std::string sock = (sdir / "server.sock").string();
     const std::string supLog = (work / "sup.log").string();
 
+    // A refused log precedes any child. It must not spend the build's
+    // restart budget, shun it or leave a halted supervisor behind.
+    {
+        const auto log = sdir / "server.log";
+        std::ofstream(log) << "original";
+        fs::create_hard_link(log, work / "held-log");
+        ChildProc blocked;
+        blocked.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
+        int refused = -1;
+        CHECK(blocked.waitExit(&refused, 15000));
+        CHECK(refused == kExitRefused);
+        std::ifstream diagnostic(supLog);
+        std::string line;
+        bool explained = false;
+        while (std::getline(diagnostic, line))
+            if (line.find("server.log: the file has multiple hard links") != std::string::npos) explained = true;
+        CHECK(explained);
+        Result sr;
+        CHECK(command(sdir.string(), home.string(), {"status"}, {}, sr) == kExitOk);
+        CHECK(!sr.out.empty() && sr.out[0].starts_with("supervise idle ") &&
+              sr.out[0].ends_with(" crashes 0 shunned 0"));
+        fs::remove(work / "held-log");
+    }
+
     ChildProc sup;
     sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
     CHECK(waitForServingBuild(sock, b1, 15000));

@@ -542,7 +542,7 @@ private:
         }
         const int logFd = logstamp::openServerLog(logPath_); // O_NOFOLLOW
         if (logFd < 0) {
-            *why = std::string("cannot open server.log: ") + std::strerror(errno);
+            *why = logstamp::serverLogError(errno);
             return false;
         }
         posix_spawn_file_actions_t files;

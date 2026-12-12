@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <ctime>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -32,6 +33,16 @@ inline bool sameLog(const struct stat& st, const std::string& path) {
     struct stat named{};
     return ownedLog(st) && ::lstat(path.c_str(), &named) == 0 && ownedLog(named) &&
            named.st_dev == st.st_dev && named.st_ino == st.st_ino;
+}
+
+inline std::string serverLogError(int error) {
+    if (error == EMLINK) return "cannot open server.log: the file has multiple hard links";
+    return std::string("cannot open server.log: ") + std::strerror(error);
+}
+
+inline void systemLogFallback() {
+    ::syslog(LOG_WARNING, "nexus-server: active log unavailable, writing to an inherited descriptor. "
+                         "Check the previous log and the active log path.");
 }
 
 inline void systemLogFailure() {
@@ -121,7 +132,10 @@ inline int openLog(const std::string& path, bool server) {
     constexpr int flags = O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
     struct stat named{};
     if (::lstat(path.c_str(), &named) == 0) {
-        if (!ownedLog(named)) { errno = EACCES; return -1; }
+        if (!ownedLog(named)) {
+            errno = S_ISREG(named.st_mode) && named.st_nlink > 1 ? EMLINK : EACCES;
+            return -1;
+        }
         return ::open(path.c_str(), flags);
     }
     if (errno != ENOENT) return -1;
@@ -211,7 +225,12 @@ inline bool appendLog(const std::string& path, std::string_view bytes, std::size
                       std::size_t stampSize = 0, void (*report)() = systemLogFailure, LogWriter writer = {}) {
     if (bytes.empty()) return true;
     const bool ok = tryAppendLog(path, bytes, limit, stampSize, writer);
-    return reportAppend(ok || appendInherited(writer.inherited, bytes), path, report);
+    // Only a successful write by name ends this target's outage. A successful
+    // fallback still needs a warning because the output may be in an archive.
+    if (ok) return reportAppend(true, path, report);
+    const bool saved = appendInherited(writer.inherited, bytes);
+    reportAppend(false, path, saved && report == systemLogFailure ? systemLogFallback : report);
+    return saved;
 }
 
 } // namespace nexus::server::logstamp

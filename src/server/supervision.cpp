@@ -558,8 +558,17 @@ public:
             return Status::ok();
         }
 
+        // No child has run if its log cannot be opened. Returning a port
+        // error here avoids counting a build crash or triggering rollback.
+        const int logFd = logstamp::openServerLog(logPath_);
+        if (logFd < 0) {
+            const int error = errno;
+            activeBuild_.clear();
+            const auto why = logstamp::serverLogError(error);
+            return error == EMLINK ? Status::refused(why) : Status::failed(why);
+        }
         std::string spawnWhy;
-        if (!spawnDirect(&spawnWhy)) {
+        if (!spawnDirect(logFd, &spawnWhy)) {
             appendServerLog(logPath_, spawnWhy, logstamp::systemWallMs);
             hasExited_ = true;
             exitedBuild_ = expectedBuild;
@@ -771,12 +780,7 @@ public:
     }
 
 private:
-    bool spawnDirect(std::string* why) {
-        const int logFd = logstamp::openServerLog(logPath_); // O_NOFOLLOW
-        if (logFd < 0) {
-            *why = std::string("cannot open server.log: ") + std::strerror(errno);
-            return false;
-        }
+    bool spawnDirect(int logFd, std::string* why) {
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
