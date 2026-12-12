@@ -15,8 +15,11 @@ from nexus_rpc.tool_link import ToolLink
 # One red pixel. Both routes must carry its bytes, in the vocabulary of the respective protocol.
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
                     "f8cfc000000301010018dd8db00000000049454e44ae426082")
+PAIR = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000020000000108020000007b40e8dd0000000f49444154789c63"
+                     "f8cfc0c0f09f010007ff01ff017f89a70000000049454e44ae426082")
 B64 = base64.b64encode(PNG).decode("ascii")
 PASTE = "incoming/0123456789abcdef01234567/pixel.png"
+SECOND = "incoming/abcdef0123456789abcdef01/pair.png"
 
 
 class MuseImages(unittest.IsolatedAsyncioTestCase):
@@ -36,7 +39,7 @@ class MuseImages(unittest.IsolatedAsyncioTestCase):
                         return {"turnId": "turn"}
 
                 async def steer(rpc, method, encode):
-                    await rpc.call(method, encode("compare " + PASTE))
+                    await rpc.call(method, encode("compare " + SECOND))
 
                 rpc = SimpleNamespace(call=call, notify=AsyncMock(), event=AsyncMock(return_value=(
                     "turn/completed", {"sessionId": "session", "turnId": "turn", "terminal": "completed"})))
@@ -46,18 +49,20 @@ class MuseImages(unittest.IsolatedAsyncioTestCase):
                                        missing=Mock(), project_socket="/fixture/mcp", args=SimpleNamespace(cwd="/work"),
                                        cwd="/work", instructions="instructions", prompt=PASTE, adopt=None, wake=False,
                                        steering=steer, steered_end=AsyncMock(), child_agents=Mock())
+                pastes = [([(PASTE, "image/png", PNG)], [], []), ([(SECOND, "image/png", PAIR)], [], [])]
                 with patch.object(backends, "refresh_choices", AsyncMock(return_value="fixture")), \
                         patch.object(backends, "uuid7", return_value="command"), \
-                        patch.object(backends, "pasted_images", return_value=([(PASTE, "image/png", PNG)], [], [])) as read:
+                        patch.object(backends, "pasted_images", side_effect=pastes) as read:
                     await backends.muse(rpc, turn)
-                self.assertEqual([c.args for c in read.call_args_list], [(PASTE, "/work"), ("compare " + PASTE, "/work")])
+                self.assertEqual([c.args for c in read.call_args_list], [(PASTE, "/work"), ("compare " + SECOND, "/work")])
                 session = calls["session/resume" if resume else "session/start"]
                 self.assertEqual(session["config"]["mcpServers"]["nexus"]["framing"], "lineDelimitedJson")
                 image = {"type": "image", "mediaType": "image/png", "base64Data": B64, "width": 1, "height": 1}
                 prefix = [] if resume else [{"type": "text", "text": "instructions\n\n"}]
                 self.assertEqual(calls["turn/start"]["input"], prefix + [{"type": "text", "text": PASTE}, image])
                 self.assertEqual(calls["turn/start"]["displayText"], PASTE)
-                self.assertEqual(calls["turn/steer"]["input"], [{"type": "text", "text": "compare " + PASTE}, image])
+                pair = {**image, "width": 2, "base64Data": base64.b64encode(PAIR).decode("ascii")}
+                self.assertEqual(calls["turn/steer"]["input"], [{"type": "text", "text": "compare " + SECOND}, pair])
 
     async def test_mcp_image_survives_text_spill_and_reconnect(self):
         # Keep the actual project tool dispatcher, answer cap, reconnect note and JSON framing. The room,
