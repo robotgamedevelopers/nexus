@@ -76,6 +76,7 @@ link_e2e_install_rollback_supervised        nightly  NEXUS_LINK+APPLE    # 41 to
 ais_functional_health                       pr       NEXUS_SERVER_PARTS  # each harness's start check, and a default AI ready
 drivers_functional_jobs_end                 pr       NEXUS_SERVER_PARTS+LINUX  # every process an ended driver started ends with it: background jobs in groups of their own, one ignoring SIGTERM
 server_log_functional                       pr       NEXUS_LINK          # every line of server.log stamped with its time, the server's and a driver's
+log_stamp_functional_inherited              pr       NEXUS_SERVER_PARTS  # a driver writes between fragments of a swapped server's retirement notice
 harness_update_functional                   pr       NEXUS_LINK          # a harness update on real files: kept, gone back by its links and by the copy kept, a stop recovered
 terminals_functional_create                 pr       NEXUS_SERVER_PARTS+UNIX  # a terminal on the server: a shell on a real pseudoterminal
 terminals_functional_drain                  pr       NEXUS_SERVER_PARTS+LINUX  # a shell's last output stands above the line that says how it ended

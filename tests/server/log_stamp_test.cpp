@@ -1,11 +1,15 @@
 // Unit tests of the time at the start of every line of server.log (src/server/log_stamp.h): the stamp's one format for
 // given times, the stamper's one stamp per line however the bytes arrive, and whole lines per write. Time is an
-// argument; no files, no processes. The process wiring (stderr, the relay) is server_log_functional's.
+// argument; no files, no processes. The separate inherited group uses one pipe to model a swap.
 
 #include "server/log_stamp.h"
 
+#include <unistd.h>
+
+#include <cerrno>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -72,9 +76,20 @@ void lines() {
     }
 }
 
-// Each write is whole lines: a line's start is held until its end comes, so the other writer of server.log (the
-// relay, or the server) never puts its line in the middle of one.
+// The writer sees each complete line together even when the stream gives fragments or batches.
 void whole() {
+    {
+        std::vector<std::string> calls;
+        const auto append = [&](std::string_view line) {
+            calls.emplace_back(line);
+            return true;
+        };
+        CHECK(appendLines("one\n\ntwo\ntail", append));
+        CHECK((calls == std::vector<std::string>{"one\n", "\n", "two\n", "tail"}));
+        unsigned count = 0;
+        CHECK(!appendLines("one\ntwo\n", [&](std::string_view) { ++count; return false; }));
+        CHECK(count == 1);
+    }
     {
         WholeLines w;
         CHECK(w.take("2026 nexus-server: process 4462").empty());
@@ -103,10 +118,42 @@ void whole() {
     }
 }
 
+// A separate invocation. A swap leaves descriptor 2 on the pipe that the driver still writes.
+// Split stdio halfway through a hash, with the driver's direct write exactly between the pieces.
+// The relay must receive two intact lines, both still unstamped.
+int inherited() {
+    int ends[2];
+    if (::pipe(ends) != 0 || ::dup2(ends[1], STDERR_FILENO) < 0) return 1;
+    ::close(ends[1]);
+    useInheritedRelay();
+    const std::string retired = "nexus-server: session 7: driver 42 retired at idle: it runs build " +
+        std::string(64, 'a') + ", the server " + std::string(64, 'b') + "\n";
+    const std::string driver = "fake driver read: hello\n";
+    const auto cut = retired.size() - 33;
+    if (std::fwrite(retired.data(), 1, cut, stderr) != cut || std::fflush(stderr) != 0) return 1;
+    if (::write(STDERR_FILENO, driver.data(), driver.size()) != static_cast<ssize_t>(driver.size())) return 1;
+    if (std::fputs(retired.c_str() + cut, stderr) < 0 || std::fflush(stderr) != 0) return 1;
+    ::close(STDERR_FILENO);
+    std::string observed;
+    char bytes[512];
+    for (;;) {
+        const ssize_t n = ::read(ends[0], bytes, sizeof bytes);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return 1;
+        if (n == 0) break;
+        observed.append(bytes, static_cast<std::size_t>(n));
+    }
+    ::close(ends[0]);
+    if (observed == driver + retired) return 0;
+    std::printf("expected two intact lines, got:\n%s", observed.c_str());
+    return 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
+    if (group == "inherited") return inherited();
     if (group.empty() || group == "format") format();
     if (group.empty() || group == "lines") lines();
     if (group.empty() || group == "whole") whole();
