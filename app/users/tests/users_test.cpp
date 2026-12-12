@@ -89,10 +89,19 @@ public:
     UserRecord lookup_user(const std::string&) const override { return {}; }
     GroupRecord lookup_group(const std::string&) const override { return {}; }
     bool uid_in_use(std::uint32_t) const override { return false; }
-    Status run_privileged(const std::vector<std::vector<std::string>>&, bool) override {
+    std::uint32_t chown_uid = 0;  // what the planned "chown -h slug:slug dir" makes the owner, as the real one does
+    Status run_privileged(const std::vector<std::vector<std::string>>& commands, bool) override {
         if (fs != nullptr && !plant_path.empty()) {
             fs->stats[plant_path] = FsStat{true, true, false, false, plant_uid, plant_uid, 0777};
             plant_path.clear();
+            return {true, {}, {}};
+        }
+        for (const auto& c : commands) {
+            if (fs != nullptr && c.size() == 4 && c[0] == "/usr/sbin/chown" && c[1] == "-h") {
+                FsStat& st = fs->stats[c[3]];
+                st.uid = chown_uid;
+                st.gid = chown_uid;
+            }
         }
         return {true, {}, {}};
     }
@@ -650,6 +659,7 @@ int main() {
         race_os.fs = &race_fs;
         race_os.plant_path = "/tmp/nexus-race-emma";
         race_os.plant_uid = 452;  // johnny's UID, a different AI
+        race_os.chown_uid = 453;
         EnsureUserSpec sp;
         sp.slug = "emma";
         sp.uid = 453;
