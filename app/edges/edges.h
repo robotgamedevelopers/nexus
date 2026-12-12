@@ -387,6 +387,9 @@ struct CiStatusReport {
     std::string overall_state;  // "success", "pending", "failure", "not_verified", "unreadable"
     std::vector<CheckRunStatus> checks;
     bool all_passed = false;
+    // Why not verified, when a check ended with no verdict of its own: "cancelled" (a newer push, a person) or
+    // "timed out". Neither is ever red: the check is to be run again. Empty otherwise.
+    std::string not_verified_why;
 };
 
 struct MergePrRequest {
