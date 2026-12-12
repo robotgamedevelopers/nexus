@@ -105,7 +105,11 @@ looks at:
    it can keep the limit here, and starts the harness without a model (`--version`), and, for Codex in a git
    checkout, that the AI can commit there (a lock file made and removed in `.git` from inside its own sandbox); for
    Muse, that a session starts (no prompt is sent), its refusal named in Muse's own words; and
-   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why.
+   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why. A check that runs out of time (the probe's
+   `probe_ms`, or a step past the driver's own deadline, `errno` `ETIMEDOUT`) found nothing wrong, only something
+   slow: it leaves the AI unknown, with what was slow, never not ready, so no tab goes red on a loaded machine (Studio,
+   2026-12-12: the credential broker took 26 s at a load average over 100 and every idle tab of rowan's went red; a
+   timeout is not a failure). A start that really fails still says so in its session.
 
 Each AI is then ready, or not ready with one plain sentence saying why and one action that fixes it. A not-ready AI's
 tab shows its state cursor steady red, never a notice in its transcript (a failure is the log and the red cursor, as for
