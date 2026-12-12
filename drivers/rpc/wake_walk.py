@@ -307,7 +307,7 @@ class Walk:
         driver.emit = self.emit
         driver.enrolled = lambda home, harness: "receipt"
         driver.home_for = lambda harness, account, create=False: self.room
-        driver.process_env = lambda harness, home: {}
+        driver.process_env = lambda harness, home, *, conversation=False: {}
         driver.harness_tree = lambda pid: {}
         codex_account.personal_email = lambda account: None
         asyncio.create_subprocess_exec = subprocess_exec
