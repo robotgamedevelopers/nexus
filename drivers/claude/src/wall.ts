@@ -357,7 +357,8 @@ function writerList(env: Readonly<Record<string, string | undefined>>, name: str
         return undefined;
     }
     if (!Array.isArray(items) || (!emptyOk && items.length === 0) || !items.every((p) => typeof p === 'string')) return undefined;
-    return (items as string[]).filter((p) => isAbsolute(p) && p !== '/');
+    // Each normalized (its trailing slashes and `.`, `..` parts gone), never skipped for them.
+    return (items as string[]).filter((p) => isAbsolute(p)).map((p) => resolve(p)).filter((p) => p !== '/');
 }
 
 /** The descriptor Claude reads the token from. */

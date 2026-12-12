@@ -118,6 +118,16 @@ class ConfiguredDirsAtTheDriver(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "holds " + str(x / "b")):
                 extra_dirs([str(x)], for_write=True)
 
+    def test_a_directory_inside_the_ais_own_lines_write_directory_is_refused(self):
+        # The launcher hands on every writer, the AI's own line's /D included, and leaves /D out of the others' (it is
+        # the AI's own): /D/a, inside it, is refused; /D the AI may write.
+        d = self.root / "work" / "line-d"
+        (d / "a").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"NEXUS_AI_WRITERS": json.dumps([str(self.cwd), str(d) + "/"]),
+                                          "NEXUS_AI_OTHER_WRITERS": "[]"}):
+            self.both(d / "a", "inside " + str(d))
+            self.assertEqual(extra_dirs([str(d)], for_write=True), [d])
+
     @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
     def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):
         import unicodedata

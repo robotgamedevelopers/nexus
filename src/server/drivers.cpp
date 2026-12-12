@@ -839,8 +839,8 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     std::vector<std::string> extra;
     if (std::find(argv.begin(), argv.end(), "--no-sandbox") == argv.end()) {
         std::string cwd;
-        for (std::size_t i = 1; i + 1 < argv.size(); ++i)
-            if (argv[i] == "--cwd") cwd = argv[i + 1];
+        for (const auto& [flag, value] : policy::argvFlags(argv))
+            if (flag == "--cwd") cwd = value;
         temp.clear();
         const std::string own = ownTemp(cwd);
         if (!own.empty()) {
@@ -859,19 +859,32 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     // The host's nova-reserve ledger, which every walled shell writes (`nova-reserve run`): a writer too.
     writers.push_back(policy::kNovaReserveDir);
     // The directories the drivers file's lines name for the AIs on a harness to write (--write-dir, in either form):
-    // those AIs write them, so another AI's configured directory inside one, or holding one, is refused. The ones this
-    // driver's own line gives it are its own (its argv names them), not another's. The registry's writable_dirs, every
-    // AI's, are the launcher's to add (policy/ai_identity.py write_grants).
-    std::vector<std::string> ownLine;
-    for (const auto& [flag, value] : policy::argvFlags(argv))
-        if (flag == "--write-dir") ownLine.push_back(value);
+    // every AI on that line writes them, so another AI's configured directory inside one, or holding one, is refused.
+    // The line this driver starts on (the longest line its argv begins with) gives it its own: a directory it writes
+    // may be or hold those (`ownWrites`), and a directory inside one is refused all the same, since every other AI on
+    // the line writes it too. A value another line or another source names as well is another's, not its own. The
+    // registry's writable_dirs, every AI's, are the launcher's to add (policy/ai_identity.py write_grants).
+    const std::vector<std::string>* started = nullptr;
     for (const auto* lines : {&table.drivers, &table.primaryDrivers})
         for (const auto& [harness, line] : *lines)
-            for (const auto& [flag, value] : policy::argvFlags(line))
-                if (flag == "--write-dir" && std::find(ownLine.begin(), ownLine.end(), value) == ownLine.end())
-                    writers.push_back(value);
+            if (!line.empty() && line.size() <= argv.size() && std::equal(line.begin(), line.end(), argv.begin()) &&
+                (started == nullptr || line.size() > started->size()))
+                started = &line;
+    std::vector<std::string> ownWrites;
+    if (started != nullptr)
+        for (const auto& [flag, value] : policy::argvFlags(*started))
+            if (flag == "--write-dir") ownWrites.push_back(value);
+    for (const auto* lines : {&table.drivers, &table.primaryDrivers})
+        for (const auto& [harness, line] : *lines)
+            if (&line != started)
+                for (const auto& [flag, value] : policy::argvFlags(line))
+                    if (flag == "--write-dir") writers.push_back(value);
+    // Its own only where no other source names it too.
+    ownWrites.erase(std::remove_if(ownWrites.begin(), ownWrites.end(), [&](const std::string& o) {
+        return std::find(writers.begin(), writers.end(), o) != writers.end();
+    }), ownWrites.end());
     std::vector<policy::RefusedDir> refused;
-    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
+    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused, ownWrites);
     for (const policy::RefusedDir& r : refused)
         std::fprintf(stderr, "nexus-server: the wall does not grant %s\n", r.text().c_str());
     if (refusedOut != nullptr) *refusedOut = refused;
@@ -884,11 +897,22 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     // temporary ones): the launcher adds the registry's homes and writable_dirs (policy/ai_identity.py write_grants)
     // and hands the whole list on to the driver, so every layer refuses a configured directory inside the same ones.
     // A JSON array, so no path is lost to a separator (a colon is a legal character in a directory's name).
-    std::vector<std::string> writerList;
-    for (const std::string& w : writers)
-        if (!w.empty() && w[0] == '/' && std::find(writerList.begin(), writerList.end(), w) == writerList.end())
-            writerList.push_back(w);
-    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::jsonStrings(writerList));
+    // Every writer, this driver's own line's included (a directory inside one is refused), and apart the ones that are
+    // its own (NEXUS_AI_OWN_WRITERS), which the launcher keeps out of the other AIs' writers.
+    auto normalList = [](const std::vector<std::string>& in) {
+        std::vector<std::string> out;
+        for (std::string w : in) {
+            if (w.empty() || w[0] != '/') continue;
+            w = std::filesystem::path(w).lexically_normal().generic_string();
+            while (w.size() > 1 && w.back() == '/') w.pop_back();
+            if (std::find(out.begin(), out.end(), w) == out.end()) out.push_back(w);
+        }
+        return out;
+    };
+    std::vector<std::string> all = writers;
+    all.insert(all.end(), ownWrites.begin(), ownWrites.end());
+    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::jsonStrings(normalList(all)));
+    env.push_back(std::string(policy::kAIOwnWritersVariable) + "=" + policy::jsonStrings(normalList(ownWrites)));
     env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.

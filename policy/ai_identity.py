@@ -152,6 +152,18 @@ from wall_floor import FLOOR  # noqa: E402
 WRITERS_VARIABLE = "NEXUS_AI_WRITERS"
 # The part of the list that is not the AI's own (Writers.others), handed on to the driver beside it.
 OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
+# The part of the server's list that is the driver's own (what its own drivers-file line gives it to write), a JSON
+# array from the server (src/policy/host.h kAIOwnWritersVariable).
+OWN_WRITERS_VARIABLE = "NEXUS_AI_OWN_WRITERS"
+
+
+def _json_paths(value):
+    """A JSON array of paths, or None when `value` is not one."""
+    try:
+        items = json.loads(value) if value else None
+    except ValueError:
+        return None
+    return items if isinstance(items, list) and all(isinstance(p, str) for p in items) else None
 
 
 def _fold(path):
@@ -198,10 +210,14 @@ class Writers(set):
 def write_grants(config, environ=None, name=None, cwd=None):
     """The one list of directories an AI's tools write, where a configured directory strictly inside one could be
     renamed and a link put in its place by that AI: what the server names (WRITERS_VARIABLE: each AI's directory in
-    ais.json, its instances', the temporary directories, the nova-reserve ledger), and each registry row's home
-    checkout and writable_dirs. With no list from the server (a launcher run by hand), the temporary directories and
-    the ledger stand in for its part. Each as given and as it resolves. `others` leaves out what is the AI `name`'s
-    own: its registry row's home and writable_dirs, its directory `cwd` and its temporary directory (TMPDIR)."""
+    ais.json, its instances', the temporary directories, the nova-reserve ledger, the drivers file's lines' write
+    directories), and each registry row's home checkout and writable_dirs. With no list from the server (a launcher run
+    by hand), `complete` is False and no configured directory is granted: nothing stands in for the server's part.
+    Each as given and as it resolves. `others` leaves out what is the AI `name`'s own: its registry row's home and
+    writable_dirs, its directory `cwd`, its temporary directory (TMPDIR) and what its own drivers-file line gives it
+    to write (OWN_WRITERS_VARIABLE, from the server), which a directory it writes may be or hold. Every writer,
+    its own included, still counts for "strictly inside": another AI on its line, or on its registry row's
+    directories, could rename the directory inside it."""
     environ = os.environ if environ is None else environ
     out, others = Writers(), set()
     def forms(path):
@@ -209,6 +225,8 @@ def write_grants(config, environ=None, name=None, cwd=None):
             return {os.path.normpath(path), os.path.realpath(path), real_path(path)}
         return set()
     mine = forms(cwd) | forms(environ.get("TMPDIR"))
+    for p in _json_paths(environ.get(OWN_WRITERS_VARIABLE)) or ():
+        mine |= forms(p)
     for item in registry_items(config, "list"):
         fields = item.get("fields") if isinstance(item, dict) else None
         startup = fields.get("startup") if isinstance(fields, dict) else None

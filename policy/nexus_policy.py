@@ -715,7 +715,7 @@ def cli():
                     pos += 1
                 return out
             given = flags(args.arguments)
-            cwd_given = next((value for flag, value in given if flag == "--cwd"), None)
+            cwd_given = next((value for flag, value in reversed(given) if flag == "--cwd"), None)
             # The admin (--no-sandbox) is given no configured directory, so none is checked for it: nothing here may
             # keep the admin from starting.
             walled_driver = args.command == "ai-driver" and "--no-sandbox" not in args.arguments
@@ -745,9 +745,12 @@ def cli():
                 return 0
             # Driver programs may have leading arguments (e.g. a Node entry point).
             def option(key):
-                for pos in range(len(args.arguments) - 2, -1, -1):
-                    if args.arguments[pos] == key:
+                # The last one given, in either form a driver's parser takes: `--cwd /x` or `--cwd=/x`.
+                for pos in range(len(args.arguments) - 1, -1, -1):
+                    if args.arguments[pos] == key and pos + 1 < len(args.arguments):
                         return args.arguments[pos + 1]
+                    if args.arguments[pos].startswith(key + "="):
+                        return args.arguments[pos][len(key) + 1:]
                 return ""
             context = {"ai": args.ai, "provider": args.harness, "account": option("--account"),
                        "resuming": bool(option("--resume")), "identity": identity}

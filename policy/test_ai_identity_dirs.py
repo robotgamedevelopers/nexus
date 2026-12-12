@@ -182,6 +182,22 @@ class ConfiguredDirectories(unittest.TestCase):
         self.refused("writable_dirs", x / "b", re.escape(f"inside {x}"), str(x))
         self.refused("writable_dirs", x, re.escape(f"holds {x / 'b'}"), str(x / "b"))
 
+    def test_a_directory_inside_the_ais_own_lines_write_directory_is_refused(self):
+        # The drivers-file line this AI starts on gives it /D to write, as it gives every AI on that line: the server
+        # names /D among the writers and as this AI's own (NEXUS_AI_OWN_WRITERS). The registry's /D/a is inside it, and
+        # another AI on the line could rename it: refused. /D itself is this AI's own to write.
+        d = self.root / "work" / "line-d"
+        (d / "a").mkdir(parents=True)
+        writers = json.loads(os.environ["NEXUS_AI_WRITERS"]) + [str(d) + "/"]
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps(writers))
+        self.patch_env("NEXUS_AI_OWN_WRITERS", json.dumps([str(d)]))
+        for key in ("writable_dirs", "readable_dirs"):
+            self.refused(key, d / "a", re.escape(f"inside {d}"))
+        self.assertEqual(self.resolve("writable_dirs", [str(d)]), [str(d)])
+        # Named by another line, the same /D is another's.
+        self.patch_env("NEXUS_AI_OWN_WRITERS", "[]")
+        self.refused("writable_dirs", d, re.escape(f"is {d}"))
+
     @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
     def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):
         nfc = self.root / "work" / unicodedata.normalize("NFC", "caf\u00e9")

@@ -141,3 +141,17 @@ void test('nested directories written, a writer in NFD, and the checked path gra
         NEXUS_AI_OTHER_WRITERS: '[]' }, { hook: true }, true, [], [`${join(scratch, 'w4', 'x', 'b')}/`], []);
     assert.ok(o.sandbox.filesystem?.allowWrite?.includes(join(scratch, 'w4', 'x', 'b')), 'the checked path is the one granted');
 });
+
+// The AI's own line's write directory /D: handed on among the writers, kept out of the others'. /D/a inside it is
+// refused (another AI on the line could rename it); /D the AI may write. A writer named with a trailing slash counts.
+void test('a directory inside the AI\'s own line\'s write directory is refused', () => {
+    const home = join(scratch, 'w5-home'), d = join(scratch, 'w5', 'line-d');
+    mkdirSync(join(d, 'a'), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const env = { NEXUS_AI_WRITERS: JSON.stringify([`${d}/`]), NEXUS_AI_OTHER_WRITERS: '[]' };
+    for (const forWrite of [false, true]) {
+        assert.match(configuredDirRefusal(join(d, 'a'), home, env, realpathSync.native, process.platform, forWrite) ?? '',
+            /inside /, String(forWrite));
+    }
+    assert.equal(configuredDirRefusal(d, home, env, realpathSync.native, process.platform, true), undefined);
+});

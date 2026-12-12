@@ -834,11 +834,23 @@ std::string RefusedDir::text() const {
     return flag + " " + dir + " " + why;
 }
 
+namespace {
+// A writer as compared: absolute, its `.` and `..` parts and trailing slashes gone (never skipped for them); empty
+// when it is not absolute.
+std::string normalWriter(const std::string& w) {
+    if (w.empty() || w[0] != '/') return {};
+    std::string s = std::filesystem::path(w).lexically_normal().generic_string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+} // namespace
+
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
-    const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own) {
+    const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own,
+    const std::vector<std::string>& ownWrites) {
     if (!plain(path) || path.find(':') != std::string::npos) return "is not a plain absolute path";
 #ifdef _WIN32
-    (void)roots, (void)home, (void)writers, (void)forWrite, (void)own;
+    (void)roots, (void)home, (void)writers, (void)forWrite, (void)own, (void)ownWrites;
     return "is not granted: the server's walls are POSIX ones";
 #else
     std::error_code ec;
@@ -866,18 +878,27 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
             return plain(o) && (foldCase(o) == foldCase(form) || foldCase(canonicalOrPlain(o)) == foldCase(form));
         });
     };
-    for (const std::string& w : writers) {
-        if (!plain(w)) continue;
-        for (const std::string& form : {w, canonicalOrPlain(w)}) {
+    // Inside any writer at all, this AI's own line's included: whoever else writes it (every AI on that line) could
+    // rename the directory and put a link in its place.
+    std::vector<std::string> all = writers;
+    all.insert(all.end(), ownWrites.begin(), ownWrites.end());
+    for (const std::string& entry : all) {
+        const std::string w = normalWriter(entry);
+        if (w.empty()) continue;
+        for (const std::string& form : {w, canonicalOrPlain(w)})
             if (foldCase(form) != foldCase(path) && under(path, form))
                 return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in its "
                     "place; give a directory no AI writes the parent of";
-            // A directory written is never another AI's writer, nor holds one: its writer could rename that one and
-            // put a link in its place.
-            if (forWrite && under(form, path) && !isOwn(form))
+    }
+    // A directory written is never another AI's writer, nor holds one: its writer could rename that one and put a link
+    // in its place. `ownWrites` (what the driver's own line gives it to write) are its own, as its directory is.
+    for (const std::string& entry : forWrite ? writers : std::vector<std::string>{}) {
+        const std::string w = normalWriter(entry);
+        if (w.empty()) continue;
+        for (const std::string& form : {w, canonicalOrPlain(w)})
+            if (under(form, path) && !isOwn(form))
                 return (foldCase(form) == foldCase(path) ? "is " : "holds ") + form + ", a directory another AI "
                     "writes, which this AI could then rename and put a link in its place";
-        }
     }
     return {};
 #endif
@@ -885,7 +906,7 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
 
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
-    std::vector<RefusedDir>* refused) {
+    std::vector<RefusedDir>* refused, const std::vector<std::string>& ownWrites) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
     // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
     // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
@@ -915,7 +936,7 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     std::vector<std::string> own = temp;
     own.push_back(cwd);
     auto configured = [&](const std::vector<std::string>& roots, const std::string& d, bool forWrite) {
-        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite, own);
+        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite, own, ownWrites);
         if (why.empty()) return true;
         if (refused) refused->push_back(RefusedDir{forWrite ? "--write-dir" : "--read-dir", d, why});
         return false;

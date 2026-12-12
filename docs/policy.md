@@ -519,8 +519,10 @@ slot in the host's one ledger, counted with every other build on the machine, an
   lost to a separator): the server names each AI's `ais.json` directory, its instances', the temporary directories
   and the nova-reserve ledger; the launcher adds the registry's homes and `writable_dirs`, checks every configured
   directory against the whole, and hands it on to the driver with `NEXUS_AI_OTHER_WRITERS`, the part that is not the
-  AI's own; the server's list holds as well the directories the drivers file's lines give AIs on another harness to
-  write. A driver handed no list grants no configured directory, and neither does a launcher run by hand, with no
+  AI's own; the server's list holds as well the directories every drivers-file line gives its AIs to write, the
+  driver's own line's included (another AI on that line writes them too, so a directory inside one is refused), and
+  `NEXUS_AI_OWN_WRITERS` names the ones that are the driver's own (its own line's, which no other source names), which
+  a directory it writes may be or hold. A driver handed no list grants no configured directory, and neither does a launcher run by hand, with no
   list from the server: a partial list is never taken for the whole. The admin (`--no-sandbox`) is given no configured
   directory, so none is checked for it, and nothing here keeps it from starting. Every layer reads both forms a
   driver's parser takes (`--write-dir /x` and `--write-dir=/x`), compares paths in Unicode's NFC, and grants the very
