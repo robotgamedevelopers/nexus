@@ -219,7 +219,7 @@ func TestUsernsRefusal(t *testing.T) {
 		assert.Contains(t, r.text, s)
 	}
 	r = usernsRefusal(syscall.ENOSPC, "", "/x")
-	assert.Contains(t, r.text, "refused it a user and network namespace")
+	assert.Contains(t, r.text, "refused it a usable user and network namespace")
 	assert.Contains(t, r.text, syscall.ENOSPC.Error())
 	assert.NotContains(t, r.text, "AppArmor")
 }

@@ -75,7 +75,7 @@ func wallCheck() (abi string, netOK bool, note string, err error) {
 	}
 	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; signals and abstract unix sockets scoped to the wall"
 	if err := relayCheck(); err != nil {
-		note += "; net-allow refused: no user namespace for this program (" + err.Error() + ")"
+		note += "; net-allow refused: no usable user namespace for this program (" + err.Error() + ")"
 	} else {
 		note += "; net-allow relayed from a network namespace of its own"
 	}
