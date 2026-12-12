@@ -378,8 +378,8 @@ void test_seats_durability_minting_broker_and_exec() {
     CHECK(sel_alice.owner == Owner::patrick);
     CHECK(sel_alice.key_names == (std::vector<std::string>{"ID_ALICE"}));
 
-    // Audit r2 identity B: key names come from the AI's seat slug by the one rule the broker and edges share
-    // (common/seat_key.h). Names that would fold onto rowan's keys get no keys; '-' and '_' stay distinct.
+    // Audit r2 identity B: key names come from the AI's seat slug by the one rule the broker, edges and users share
+    // (common/seat_key.h). Names that would fold onto rowan's keys get no keys.
     const std::pair<const char*, const char*> bad_seats[] = {
         {"slug-a", "rowan_mas"}, {"slug-b", "rowan-mas"}, {"slug-c", "ROWAN_MAS"}, {"slug-d", "Rowan"}};
     for (const auto& [seat, bad] : bad_seats) {
@@ -389,12 +389,23 @@ void test_seats_durability_minting_broker_and_exec() {
         SshKeySelection sel_bad;
         if (reloaded.select_ssh_keys(seat, sel_bad).ok()) CHECK(sel_bad.key_names.empty());
     }
+    // '-' is '_' in a key tag, so every key name is a valid environment and secret name: patrick-ai keeps
+    // ID_PATRICK_AI, and a second seat whose tag is the same (patrick_ai) is refused at creation, with the reason.
     PqIdentity id_dash;
     CHECK_OK(reloaded.create_seat_identity("pat-dash", "patrick-ai", Owner::patrick, id_dash, false, false));
     CHECK_OK(reloaded.mint_identity_keys("pat-dash", id_dash));
     SshKeySelection sel_dash;
     CHECK_OK(reloaded.select_ssh_keys("pat-dash", sel_dash));
-    CHECK(sel_dash.key_names == (std::vector<std::string>{"ID_PATRICK-AI"}));
+    CHECK(sel_dash.key_names == (std::vector<std::string>{"ID_PATRICK_AI"}));
+    PqIdentity id_under;
+    Status clash = reloaded.create_seat_identity("pat-under", "patrick_ai", Owner::patrick, id_under, false, false);
+    CHECK_REFUSED(clash, ErrorCode::duplicate_seat);
+    CHECK(contains(clash.format(), "key tag") && contains(clash.format(), "patrick-ai"));
+    PqIdentity id_under2;
+    CHECK_OK(generate_pq_identity(id_under2));
+    CHECK_REFUSED(reloaded.register_seat("pat-under", "patrick_ai", Owner::patrick, id_under2.pub.bech32),
+                  ErrorCode::duplicate_seat);
+    CHECK(reloaded.find_seat("pat-under") == nullptr);
 
     // Public key exposure check (contains PQ algorithm + SHA256 fingerprint, zero private key bytes)
     auto pubs = reloaded.public_keys("emma");

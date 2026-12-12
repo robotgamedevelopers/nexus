@@ -5,10 +5,12 @@
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
 #include "app/broker/status_tools.h"
+#include "app/common/seat_key.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -2509,27 +2511,70 @@ void test_ssh_key_names_bound_to_seat_slug() {
         for (const auto& k : keys) CHECK(k != "ID_ROWAN" && k != "ID_ROWAN_MAS");
     }
 
-    // Distinct seats by the rule keep distinct key names ('-' and '_' are not folded together).
+    // '-' is '_' in a key tag, so key names are valid environment and secret names: patrick-ai is ID_PATRICK_AI.
     CallerContext dash{"patrick-ai", "patrick", "robotgamedevelopers", false, "s-d", false, {}, {}, ""};
     std::vector<std::string> kd;
     CHECK(resolve_ssh_keys(dash, kd, why));
-    CHECK(kd.size() == 1 && kd[0] != "ID_PATRICK_AI");
+    CHECK(kd == (std::vector<std::string>{"ID_PATRICK_AI"}));
 
-    // Whatever seat names pass, no two of them share a key name.
-    const char* seats[] = {"rowan", "rowan_mas", "rowan-mas", "ROWAN_MAS", "Rowan", "rowan.", "patrick-ai",
-                           "patrick_ai", "PATRICK_AI", "emma", "Emma", "emma.x", "emma_x", "emma-x"};
-    std::vector<std::pair<std::string, std::string>> seen;
-    for (const char* s : seats) {
+    // Property: every key name produced, for every seat name in a generated set, is ^[A-Za-z_][A-Za-z0-9_]*$
+    // (NEXUS_SSH_VAULT_KEYS entries and nova-secrets names).
+    const auto env_name = [](const std::string& n) {
+        if (n.empty() || !(std::isalpha(static_cast<unsigned char>(n[0])) || n[0] == '_')) return false;
+        for (const unsigned char c : n) {
+            if (!(std::isalnum(c) || c == '_')) return false;
+        }
+        return true;
+    };
+    std::vector<std::string> names = {"rowan", "rowan_mas", "rowan-mas", "ROWAN_MAS", "Rowan", "rowan.", "rowan-",
+                                      "patrick-ai", "patrick_ai", "PATRICK_AI", "emma", "Emma", "emma.x", "emma_x",
+                                      "emma-x", "a", "z9", "a-b-c", "a_b-c", std::string(31, 'q'), "x--y", "x__y"};
+    const std::string alphabet = "aZ0_-.";
+    for (const char c1 : alphabet) {
+        for (const char c2 : alphabet) {
+            for (const char c3 : alphabet) names.push_back(std::string("s") + c1 + c2 + c3);
+        }
+    }
+    std::size_t produced = 0;
+    for (const auto& n : names) {
         for (const char* org : {"mas-bandwidth", "robotgamedevelopers"}) {
-            CallerContext c{s, "glenn", org, false, "s-z", false, {}, {}, ""};
+            CallerContext c{n, "glenn", org, false, "s-p", false, {}, {}, ""};
             std::vector<std::string> k;
             if (!resolve_ssh_keys(c, k, why)) continue;
             for (const auto& name : k) {
-                for (const auto& prior : seen) CHECK(prior.first != name || prior.second == s);
-                seen.emplace_back(name, s);
+                CHECK(env_name(name));
+                ++produced;
             }
         }
     }
+    CHECK(produced > 100);
+
+    // Seats admitted by the shared rule (seat_key::refusal_among, as vault and users apply it at seat creation) never
+    // share a key name; patrick_ai beside patrick-ai is refused, naming the seat it clashes with.
+    std::string clash;
+    const std::vector<std::string> roster_a = {"patrick-ai"};
+    const char* refused = nexus::app::seat_key::refusal_among("patrick_ai", roster_a, &clash);
+    CHECK(refused != nullptr && clash == "patrick-ai");
+    CHECK(refused != nullptr && std::string(refused).find("key tag") != std::string::npos);
+    CHECK(nexus::app::seat_key::refusal_among("patrick-ai", roster_a, &clash) == nullptr);  // the same seat
+    CHECK(nexus::app::seat_key::refusal_among("patrick_bi", roster_a, &clash) == nullptr);
+    std::vector<std::string> admitted;
+    for (const auto& n : names) {
+        if (nexus::app::seat_key::refusal_among(n, admitted) == nullptr) admitted.push_back(n);
+    }
+    std::vector<std::pair<std::string, std::string>> seen;
+    for (const auto& s_name : admitted) {
+        for (const char* org : {"mas-bandwidth", "robotgamedevelopers"}) {
+            CallerContext c{s_name, "glenn", org, false, "s-z", false, {}, {}, ""};
+            std::vector<std::string> k;
+            if (!resolve_ssh_keys(c, k, why)) continue;
+            for (const auto& name : k) {
+                for (const auto& prior : seen) CHECK(prior.first != name || prior.second == s_name);
+                seen.emplace_back(name, s_name);
+            }
+        }
+    }
+    CHECK(admitted.size() > 10);
 }
 
 }  // namespace

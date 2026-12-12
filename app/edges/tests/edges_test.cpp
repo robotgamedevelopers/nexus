@@ -740,16 +740,12 @@ void ssh_key_names_bound_to_seat_slug(const std::string& git_bin, const std::str
         CHECK(dec.key_names.empty() && dec.identity_key_path.empty());
     }
 
-    // Distinct slugs get distinct key names ('-' and '_' are not folded together).
+    // '-' is '_' in a key tag, so key names are valid environment names; patrick-ai and patrick_ai share a tag, and
+    // the second such seat is refused where seats are made (vault, users), so tags are unique by construction.
     CallerIdentity dash{"patrick-ai", "", AiOwner::patrick, "s5", "robotgamedevelopers"};
-    CallerIdentity under{"patrick_ai", "", AiOwner::patrick, "s6", "robotgamedevelopers"};
-    std::string k_dash;
-    std::string k_under;
     CHECK_OK(git.authorize_domain(dash, robot_repo, {}, dec));
-    if (!dec.key_names.empty()) k_dash = dec.key_names[0];
-    CHECK_OK(git.authorize_domain(under, robot_repo, {}, dec));
-    if (!dec.key_names.empty()) k_under = dec.key_names[0];
-    CHECK(!k_dash.empty() && !k_under.empty() && k_dash != k_under);
+    CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_PATRICK_AI");
+    CHECK(dec.identity_key_path == "/etc/nexus/ssh/ID_PATRICK_AI");
 
     CHECK_OK(held.shutdown());
 }
