@@ -2,7 +2,6 @@ package main
 
 import (
 	"path/filepath"
-	"slices"
 )
 
 // The Landlock access bits of uapi/linux/landlock.h, in ABI order.
@@ -88,11 +87,11 @@ type ruleset struct {
 	connectPorts   []uint16
 }
 
-// buildRuleset turns a wall into the ruleset for abi. resolverDir is the directory
-// /etc/resolv.conf resolves to when it lies outside every static root, or "".
+// buildRuleset turns a wall into the ruleset for abi. resolverFile is the resolved file
+// path of /etc/resolv.conf when it lies outside every static root, or "".
 // Network is handled only under --net-deny: handling an access and adding no rule for
 // it is how Landlock denies.
-func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
+func buildRuleset(w *wall, abi int, resolverFile string) *ruleset {
 	rs := &ruleset{fs: handledFS(abi)}
 	if abi >= 4 && w.netDeny {
 		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, w.netPorts
@@ -100,12 +99,11 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	if abi >= 6 {
 		rs.scope = scopeAbstractUnix | scopeSignal
 	}
-	roots := slices.Clone(linuxReadRoots)
-	if resolverDir != "" && !slices.Contains(roots, resolverDir) {
-		roots = append(roots, resolverDir)
-	}
-	for _, r := range roots {
+	for _, r := range linuxReadRoots {
 		rs.rules = append(rs.rules, rule{path: r, mask: readMask})
+	}
+	if !w.netDeny && resolverFile != "" && !underAny(resolverFile, linuxReadRoots) {
+		rs.rules = append(rs.rules, rule{path: resolverFile, mask: fsReadFile})
 	}
 	for _, f := range linuxReadFiles {
 		rs.rules = append(rs.rules, rule{path: f, mask: fsReadFile})
@@ -114,7 +112,7 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 		rs.rules = append(rs.rules, rule{path: f, mask: fileMask(abi)})
 	}
 	for _, d := range linuxWriteDirs {
-		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs &^ fsReadDir})
+		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs &^ (fsReadDir | fsExecute)})
 	}
 	for _, r := range w.reads {
 		rs.rules = append(rs.rules, rule{path: r, mask: readMask, must: true})
@@ -134,7 +132,7 @@ type linuxHost struct {
 	landlock    bool
 	abi         int // the kernel's Landlock ABI
 	seccomp     bool
-	resolverDir string
+	resolverFile string
 }
 
 // linuxPlan is the wall as it will be applied: the ruleset at the ABI used, and the
@@ -173,18 +171,16 @@ func planLinux(w *wall, h linuxHost) (*linuxPlan, []refusal) {
 	if len(bad) > 0 {
 		return nil, bad
 	}
-	return &linuxPlan{abi: used, rs: buildRuleset(w, used, h.resolverDir), filter: filterOptsOf(w)}, nil
+	return &linuxPlan{abi: used, rs: buildRuleset(w, used, h.resolverFile), filter: filterOptsOf(w)}, nil
 }
 
-// resolverDirOf is the directory the resolver config at conf resolves to, or "": some
-// distributions keep it outside every static root.
-func resolverDirOf(conf string) string {
+// resolverFileOf is the resolved path of the resolver config at conf, or "": some
+// distributions keep /etc/resolv.conf symlinked outside every static root (e.g. /run/resolv.conf).
+// Returning the file path (not its parent directory) avoids granting read access to all of /run.
+func resolverFileOf(conf string) string {
 	resolved, err := filepath.EvalSymlinks(conf)
-	if err != nil {
+	if err != nil || resolved == "" || resolved == "/" || resolved == "." {
 		return ""
 	}
-	if dir := filepath.Dir(resolved); dir != "/" && dir != "." {
-		return dir
-	}
-	return ""
+	return resolved
 }

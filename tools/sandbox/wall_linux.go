@@ -54,7 +54,7 @@ func landlockABI() (int, bool) {
 // host is what this kernel offers the wall.
 func host() linuxHost {
 	abi, ok := landlockABI()
-	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverDir: resolverDirOf("/etc/resolv.conf")}
+	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverFile: resolverFileOf("/etc/resolv.conf")}
 }
 
 // wallCheck says whether the wall can be built here: abi, whether --net-deny is
