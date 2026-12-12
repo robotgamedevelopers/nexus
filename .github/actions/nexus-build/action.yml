@@ -19,10 +19,10 @@
 #                  (mac-debug per pull request, mac-release nightly)
 #   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
 #                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
+#   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
 #   linux-window-release  linux-window as plain Release, nexus's own code at -O3 too (NEXUS_OWN_OPTIMIZATION named
 #                  empty): nightly.yml's linux-window-release, in a build directory of its own, so the window's code is
 #                  still built and tested optimised on Linux while the per-pull-request linux-window jobs build it at -O0
-#   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
 # Warnings are errors: CMakeLists.txt sets the flags.
 name: nexus-build
 description: Configure and build nexus
@@ -164,13 +164,13 @@ runs:
           linux-window)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
+          linux-asan)
+            CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${off[@]}" "${launch[@]}" \
+              -DCMAKE_LINKER_TYPE=LLD "${asan[@]}" ;;
           linux-window-release)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
               -DNEXUS_OWN_OPTIMIZATION= \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
-          linux-asan)
-            CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${off[@]}" "${launch[@]}" \
-              -DCMAKE_LINKER_TYPE=LLD "${asan[@]}" ;;
           *) echo "::error::nexus-build: unknown config '$CONFIG'"; exit 1 ;;
         esac
     - name: Build
