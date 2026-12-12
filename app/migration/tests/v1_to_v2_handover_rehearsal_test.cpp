@@ -711,10 +711,9 @@ void run_unit_tests() {
     std::printf("app_migration_unit: all v1.0.38/v1.0.39 codec, OS advisory lock & ino/mtime_ns gates passed\n");
 }
 
-void run_functional_rehearsal_for_host(HostKind host) {
-    const char* host_label = (host == HostKind::MacOs) ? "macos" : "linux";
-    ScopedTempDir root_dir(std::string("rehearsal_") + host_label);
-    const std::string root = root_dir.str();
+// Each case owns one fixture. Keep retries, recovery and rollback on the same
+// tree, but let CTest schedule unrelated trees independently.
+void rehearse_failed_probe(HostKind host, const std::string& root) {
     auto fx = build_realistic_v1039_tree(root, host);
 
     V1World baseline_world;
@@ -806,9 +805,12 @@ void run_functional_rehearsal_for_host(HostKind host) {
     CHECK(!rescue_rep.rescue_banner.empty());
     CHECK(!engine.accept_v1_live_write().ok());
     CHECK(!engine.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+}
 
+void rehearse_commit(HostKind host, const std::string& root) {
+    const char* host_label = (host == HostKind::MacOs) ? "macos" : "linux";
     // Step 4: Restore v1 bootability, execute clean v1 -> v2 Cutover + Cold-Disk Parity Verification!
-    fx.opts = build_realistic_v1039_tree(root + "_commit", host).opts;
+    auto fx = build_realistic_v1039_tree(root, host);
     V1World expected_commit_world;
     CHECK(load_v1_world(fx.opts.v1, expected_commit_world).ok());
 
@@ -867,12 +869,14 @@ void run_functional_rehearsal_for_host(HostKind host) {
     for (const std::string& act : committed.service_actions) {
         CHECK(act.find("kickstart") == std::string::npos);
     }
+}
 
+void rehearse_draft(HostKind host, const std::string& root) {
     // Step 6 (Required Smallest-Check Test): Concurrent writer appending to a v1 draft during execute_cutover
     // MUST cause execute_cutover to refuse cutover (ConcurrentV1Mutation), set v1_byte_identical == false,
     // and leave the live unit file on disk byte-for-byte (and inode/mtime) unchanged!
     {
-        auto conc_fx = build_realistic_v1039_tree(root + "_concurrent_draft", host);
+        auto conc_fx = build_realistic_v1039_tree(root, host);
         bool pre_srv_ex = false, pre_cli_ex = false;
         std::uint64_t pre_srv_sz = 0, pre_srv_ino = 0, pre_cli_sz = 0, pre_cli_ino = 0;
         std::int64_t pre_srv_mt = 0, pre_cli_mt = 0;
@@ -949,7 +953,9 @@ void run_functional_rehearsal_for_host(HostKind host) {
             }
         }
     }
+}
 
+void rehearse_import(HostKind host, const std::string& root) {
     // Step 7: Concurrent v1 draft mutation during import phase (before enter_probation) ALSO fails closed!
     {
         class MidImportMutator final : public HandoverObserver {
@@ -967,7 +973,7 @@ void run_functional_rehearsal_for_host(HostKind host) {
             bool fired_ = false;
         };
 
-        auto mid_fx = build_realistic_v1039_tree(root + "_concurrent_import", host);
+        auto mid_fx = build_realistic_v1039_tree(root, host);
         MidImportMutator mut(mid_fx.opts.v1.v1_client_dir + "/kept-drafts.txt");
         HandoverEngine mid_eng(&mut);
         const HandoverReport mid_rep = mid_eng.execute_cutover(
@@ -980,12 +986,13 @@ void run_functional_rehearsal_for_host(HostKind host) {
         const std::string disk_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
         CHECK(disk_srv == mid_fx.orig_server_unit);
     }
+}
 
 #if !defined(_WIN32)
+void rehearse_service(HostKind host, const std::string& sub_root) {
     // Step 8: Hermetic PosixSubprocessServiceController rehearsal (mock binary in temp dir, NEVER host launchd/systemd):
     // verifies clean bootout/bootstrap & stop/daemon-reload/start argv AND unit-bytes + restore_v1 rollback on failure!
     {
-        const std::string sub_root = root + "_subprocess_svc";
         auto sub_fx = build_realistic_v1039_tree(sub_root, host);
         const std::string log_file = sub_root + "/svc_calls.log";
         const std::string fail_flag = sub_root + "/fail_v2_activate";
@@ -1056,10 +1063,33 @@ void run_functional_rehearsal_for_host(HostKind host) {
         CHECK(ok_act_rep.service_owner == ServiceOwner::V2);
         CHECK(ok_act_rep.v1_byte_identical);
     }
+}
 #endif
 
-    std::printf("v1_to_v2_handover_rehearsal_test (%s): dry-run, OS-quiesce, unit-order, ServiceController, concurrent-v1 guard & rollback PASSED\n",
-                host_label);
+void run_functional_rehearsal_for_host(HostKind host, std::string_view selected = {}) {
+    const char* host_label = (host == HostKind::MacOs) ? "macos" : "linux";
+    struct Scenario {
+        const char* name;
+        void (*run)(HostKind, const std::string&);
+    };
+    const Scenario cases[] = {
+        {"probe", rehearse_failed_probe},
+        {"commit", rehearse_commit},
+        {"draft", rehearse_draft},
+        {"import", rehearse_import},
+#if !defined(_WIN32)
+        {"service", rehearse_service},
+#endif
+    };
+    bool ran = false;
+    for (const auto& scenario : cases) {
+        if (!selected.empty() && selected != scenario.name) continue;
+        ScopedTempDir root_dir(std::string("rehearsal_") + host_label + "_" + scenario.name);
+        scenario.run(host, root_dir.str());
+        std::printf("v1_to_v2_handover_rehearsal_test (%s, %s) PASSED\n", host_label, scenario.name);
+        ran = true;
+    }
+    CHECK(ran);
 }
 
 void assert_tla_invariants(const HandoverEngine& eng) {
@@ -1227,6 +1257,15 @@ void run_refused_tests() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--rehearse") {
+        CHECK(argc == 4);
+        CHECK(HandoverEngine::cutover_enabled_in_build());
+        const std::string_view host(argv[2]);
+        CHECK(host == "macos" || host == "linux");
+        CHECK(argv[3][0] != '\0');
+        run_functional_rehearsal_for_host(host == "macos" ? HostKind::MacOs : HostKind::Linux, argv[3]);
+        return 0;
+    }
     bool do_unit = false;
     bool do_func = false;
     bool do_dst = false;

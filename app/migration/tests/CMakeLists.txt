@@ -13,7 +13,6 @@ target_compile_options(v1_to_v2_handover_rehearsal_test PRIVATE ${app_migration_
 set(run_dir ${CMAKE_CURRENT_BINARY_DIR}/run)
 file(MAKE_DIRECTORY
     ${run_dir}/app_migration_unit
-    ${run_dir}/v1_to_v2_handover_rehearsal_test
     ${run_dir}/app_migration_dst
     ${run_dir}/app_migration_cutover_refused)
 
@@ -22,10 +21,20 @@ add_test(NAME app_migration_unit
          WORKING_DIRECTORY ${run_dir}/app_migration_unit)
 set_tests_properties(app_migration_unit PROPERTIES LABELS unit TIMEOUT 60)
 
-add_test(NAME v1_to_v2_handover_rehearsal_test
-         COMMAND v1_to_v2_handover_rehearsal_test --functional
-         WORKING_DIRECTORY ${run_dir}/v1_to_v2_handover_rehearsal_test)
-set_tests_properties(v1_to_v2_handover_rehearsal_test PROPERTIES LABELS functional TIMEOUT 60)
+set(rehearsals probe commit draft import)
+if(NOT WIN32)
+    list(APPEND rehearsals service)
+endif()
+foreach(host IN ITEMS macos linux)
+    foreach(scenario IN LISTS rehearsals)
+        set(name v1_to_v2_handover_rehearsal_test_${host}_${scenario})
+        file(MAKE_DIRECTORY "${run_dir}/${name}")
+        add_test(NAME ${name}
+                 COMMAND v1_to_v2_handover_rehearsal_test --rehearse ${host} ${scenario}
+                 WORKING_DIRECTORY "${run_dir}/${name}")
+        set_tests_properties(${name} PROPERTIES LABELS functional TIMEOUT 60)
+    endforeach()
+endforeach()
 
 add_test(NAME app_migration_dst
          COMMAND v1_to_v2_handover_rehearsal_test --dst --seeds 16
