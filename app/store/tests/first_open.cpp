@@ -43,6 +43,29 @@ bool check_parents() {
     return true;
 }
 
+// A process exit can leave a complete batch in cache. A second power loss
+// after writable reopen must preserve the exact value that reopen exposed.
+bool emit_replay(std::ostream& out, bool skip_sync) {
+    MemFs fs;
+    std::unique_ptr<Store> s;
+    OpenOptions unsynced;
+    unsynced.journal_fault = Journal::Fault::NoSync;
+    if (!Store::open(fs, dir, unsynced, s).is_ok() || !put_first(*s)) return false;
+    s.reset();
+    if (fs.durable_size("base/store/log") != 0) return false;
+    if (!Store::open(fs, dir, skip_sync ? unsynced : OpenOptions{}, s).is_ok()) return false;
+    const auto visible = s->get("cards", "one");
+    if (s->seq() != 1 || !visible || visible->value != Bytes{42}) return false;
+    out << "Served == " << s->seq() << "\n";
+    s.reset();
+    fs.clean_reboot();
+    if (!Store::open(fs, dir, {}, s).is_ok()) return false;
+    const auto restored = s->get("cards", "one");
+    if (s->seq() && (!restored || restored->value != visible->value)) return false;
+    out << "AfterPowerLoss == " << s->seq() << "\n";
+    return true;
+}
+
 bool check_retry() {
     FirstOpenFs fs;
     std::unique_ptr<Store> s;
@@ -61,7 +84,7 @@ bool check_retry() {
 } // namespace
 
 int main(int argc, char** argv) {
-    // Optional CMake walk interface: SEED STEPS OUT [--faulty-parent].
+    // Optional CMake walk interface: SEED STEPS OUT [--faulty-parent|--faulty-replay].
     const bool trace = argc == 4 || argc == 5;
     FirstOpenFs fs;
     fs.skip_parent = argc == 5 && std::string(argv[4]) == "--faulty-parent";
@@ -104,7 +127,9 @@ int main(int argc, char** argv) {
         if (!recovered && !put_first(*restored)) return 1;
     }
     if (trace) {
-        out << "\n>>\n====\n";
+        out << "\n>>\n";
+        if (!emit_replay(out, argc == 5 && std::string(argv[4]) == "--faulty-replay")) return 1;
+        out << "====\n";
         out.close();
         if (!out) return 1;
     } else if (!check_parents()) {

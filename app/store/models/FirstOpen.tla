@@ -14,4 +14,8 @@ PublishedBeforeLog ==
 FirstAckDurable ==
     /\ Trace[Len(Trace)].op = "ack"
     /\ Trace[i].recovered = (Trace[i].op = "ack")
+
+(* At the terminal cut, compare the sequence served by a writable reopen
+   with the sequence after immediately rebooting the same disk image. *)
+ReplayDurable == i = Len(Trace) => (Served = 1 /\ AfterPowerLoss = Served)
 ================================================================================

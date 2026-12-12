@@ -50,6 +50,8 @@ app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.c
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
 
 app_store_tlc(app_store_tlc_first_open FirstOpen FirstOpen.cfg pass
-              WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 7)
+              WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 9)
 app_store_tlc(app_store_tlc_first_open_no_parent FirstOpen witnesses/WFirstOpenNoParent.cfg invariant
-              PROPERTY FirstAckDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 7 FAULTY parent)
+              PROPERTY FirstAckDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 8 FAULTY parent)
+app_store_tlc(app_store_tlc_first_open_no_replay FirstOpen witnesses/WFirstOpenNoReplay.cfg invariant
+              PROPERTY ReplayDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 9 FAULTY replay)
