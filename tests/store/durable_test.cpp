@@ -2046,6 +2046,7 @@ void test_native_bus_held() {
     cut.turnMail = {first, second};
     cut.waiting = {"go on", "later prompt"};
     cut.waitingGoals = {1};
+    cut.waitingOrigins = "i.";
     const auto serverFirst = [](const std::string& p) { return p == "go on"; };
     const auto back = hub.cutTurnMail(bo, cut);
     CHECK(back && back->size() == 2 && (*back)[0].id == first && (*back)[1].id == second &&
@@ -2058,6 +2059,7 @@ void test_native_bus_held() {
     CHECK(cut.waiting.size() == 4 && cut.waiting[0] == "go on" && cut.waiting[1] == replay[0] &&
           cut.waiting[2] == replay[1] && cut.waiting[3] == "later prompt");
     CHECK(cut.waitingGoals == std::vector<std::uint64_t>{3});
+    CHECK(cut.waitingOrigins == "i...");
     const std::string again = hub.busDelivery(1, first);
     CHECK(again.starts_with("QUEUED ") && has(again, "A restart of nexus cut the turn it was written in"));
     // Back already: not twice.

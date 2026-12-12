@@ -27,10 +27,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -49,6 +51,18 @@
 #include "sync/sessions.h"
 
 namespace nexus::sync {
+
+// Old stores carry the stock continuations as bare sentences. Only those two exact
+// sentences had a special meaning before queue entries carried an origin.
+inline constexpr const char* kLegacyInterrupted = "The session was interrupted. Please continue";
+inline constexpr const char* kLegacySwitched = "Switched to another account. Please continue";
+
+enum class WaitingOrigin : char { Ordinary = '.', Interrupted = 'i', Switched = 's' };
+inline WaitingOrigin legacyOrigin(const std::string& prompt) {
+    if (prompt == kLegacyInterrupted) return WaitingOrigin::Interrupted;
+    if (prompt == kLegacySwitched) return WaitingOrigin::Switched;
+    return WaitingOrigin::Ordinary;
+}
 
 // What nexus-server keeps of a session's driver (server/supervisor.h) across restarts of the driver and of the server:
 // the next turn number (from 1, never reused), the turn open (0 for none), the last session id the driver reported
@@ -98,6 +112,41 @@ struct DriverState {
     // supersedes the matching line, marked as an update, when the notice is sent again, and becomes the next notice
     // once the one in flight is confirmed (sync::supersedeEndedWork; models/EndedWork.tla Verify).
     std::vector<std::string> endedWorkLater{};
+    // One byte per waiting prompt once a continuation or a stock quotation enters the queue (store 0xAF).
+    // A person's text, even a verbatim copy of a resume, is always Ordinary on insertion.
+    std::string waitingOrigins{};
+    WaitingOrigin origin(std::size_t i) const {
+        return waitingOrigins.empty() ? legacyOrigin(waiting[i]) : static_cast<WaitingOrigin>(waitingOrigins[i]);
+    }
+    bool resumeFirst() const {
+        return !waiting.empty() && origin(0) != WaitingOrigin::Ordinary;
+    }
+    void insertWaiting(std::size_t at, std::string text, WaitingOrigin from = WaitingOrigin::Ordinary) {
+        if (!waitingOrigins.empty() || from != WaitingOrigin::Ordinary ||
+                legacyOrigin(text) != WaitingOrigin::Ordinary) {
+            trackOrigins();
+            waitingOrigins.insert(at, 1, static_cast<char>(from));
+        }
+        waiting.insert(waiting.begin() + static_cast<std::ptrdiff_t>(at), std::move(text));
+    }
+    void trackOrigins() {
+        if (!waitingOrigins.empty()) return;
+        for (const auto& p : waiting) waitingOrigins.push_back(static_cast<char>(legacyOrigin(p)));
+    }
+    void insertOrdinary(std::size_t at, std::vector<std::string> prompts) {
+        if (!waitingOrigins.empty() || std::any_of(prompts.begin(), prompts.end(), [](const auto& p) {
+                return legacyOrigin(p) != WaitingOrigin::Ordinary;
+            })) {
+            trackOrigins();
+            waitingOrigins.insert(at, prompts.size(), static_cast<char>(WaitingOrigin::Ordinary));
+        }
+        waiting.insert(waiting.begin() + static_cast<std::ptrdiff_t>(at), std::make_move_iterator(prompts.begin()),
+                       std::make_move_iterator(prompts.end()));
+    }
+    void eraseWaiting(std::size_t at) {
+        if (!waitingOrigins.empty()) waitingOrigins.erase(at, 1);
+        waiting.erase(waiting.begin() + static_cast<std::ptrdiff_t>(at));
+    }
     bool operator==(const DriverState&) const = default;
 };
 

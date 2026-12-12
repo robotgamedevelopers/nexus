@@ -2338,6 +2338,7 @@ void testResumeWording() {
     CHECK(sends(again.message(Hello{1, "h"}, kStart + 1), 1, resume));
     // The stock marker of an older store is recognised even under a custom policy.
     state.waiting = {kInterruptedPrompt};
+    state.waitingOrigins.clear();
     Supervisor old(c, state, kStart, &first);
     CHECK(reads == 1 && sends(old.message(Hello{1, "h"}, kStart + 1), 1, kInterruptedPrompt));
 
@@ -2347,15 +2348,58 @@ void testResumeWording() {
     CHECK(reads == 2 && sends(switched.message(Hello{1, "h"}, kStart + 1), 1,
                               "[nexus: account switched] New wording."));
     // A phrase chosen by a fork never becomes a server marker on its own.
-    CHECK(!isServerPrompt("New wording."));
+    CHECK(sync::legacyOrigin("New wording.") == sync::WaitingOrigin::Ordinary);
     c.resumePrompt = [](ResumeReason) { return std::string(); };
     Supervisor legacy(c, {}, kStart, &first);
     legacy.accountSwitched(kStart);
     CHECK(sends(legacy.message(Hello{1, "h"}, kStart + 1), 1, "Switched to another account. Please continue"));
 }
 
+// A person may quote the heading or even the complete stock sentence. Neither the server's
+// interruption nor the next person's prompt may treat the quote as a pending continuation.
+void testResumeOrigin() {
+    for (const std::string text : {"[nexus: interrupted] Continue.", "[nexus: account switched] Continue.",
+                                   kInterruptedPrompt, kSwitchedPrompt}) {
+        Config c = config();
+        c.resumePrompt = [](policy::ResumeReason) { return std::string("Continue."); };
+        Output o;
+        Supervisor running(c, {}, kStart, &o);
+        running.prompt("work", kStart);
+        running.message(Hello{1, "h"}, kStart + 1);
+        running.prompt(text, kStart + 2);
+        CHECK(running.state().waiting == std::vector<std::string>{text});
+        // The server stops an unconfined turn. Exactly one real resume, even when its words
+        // match the person's waiting prompt, and a restart over that stop adds no second one.
+        running.setLimited(true, kStart + 3);
+        const std::string resume = "[nexus: interrupted] Continue.";
+        CHECK((running.state().waiting == std::vector<std::string>{resume, text}));
+        auto before = committed(running);
+        before.driverLive = false;    // no unrelated background-work notice on the first send
+        Supervisor restarted(c, before, kStart + 4, &o);
+        CHECK((restarted.state().waiting == std::vector<std::string>{resume, text}));
+        CHECK(sends(restarted.message(Hello{1, "h"}, kStart + 5), 2, resume));
+        CHECK(sends(restarted.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6), 3, text));
+        CHECK(restarted.state().waiting.empty());
+
+        // A session stop supersedes the server's stop. A repeated stop leaves the person's
+        // own words alone. The separate blank-slate command intentionally clears all input.
+        running.stop(kStart + 4);
+        running.stop(kStart + 5);
+        CHECK(running.state().waiting == std::vector<std::string>{text});
+
+        bool stopped = true;
+        c.stopped = [&stopped] { return stopped; };
+        Supervisor held(c, committed(running), kStart + 6, &o);
+        CHECK((held.state().waiting == std::vector<std::string>{resume, text}));
+        stopped = false;
+        held.prompt("new request", kStart + 7);
+        CHECK((held.state().waiting == std::vector<std::string>{text, "new request"}));
+    }
+}
+
 void testInterrupted() {
     testResumeWording();
+    testResumeOrigin();
     const std::string resume = kInterruptedPrompt;
     CHECK(resume == "The session was interrupted. Please continue");
 
@@ -4164,7 +4208,7 @@ void testCreditsSwitch() {
 // prompts, and the next driver, under the new account, is sent it as its first turn, shown as nobody's entry. Once per
 // switch, never into an open turn, never past a prompt already waiting (the person's or the server's own), never with
 // the server stopping or the AI out of ais.json. Plants: drop the putFirst in accountSwitched (the first case goes red);
-// drop its openTurn guard (the open-turn case); drop isServerPrompt from the constructor's `told` (the restart case).
+// drop its openTurn guard (the open-turn case); drop resumeFirst from the constructor's `told` (the restart case).
 void testAccountSwitched() {
     const auto personEntries = [](const Output& o) {
         return std::count_if(o.effects.begin(), o.effects.end(),

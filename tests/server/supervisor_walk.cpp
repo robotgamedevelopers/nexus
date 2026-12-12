@@ -189,7 +189,7 @@ long long resumeId = 0;
 // "p7" is prompt 7; the server's own prompt (kInterruptedPrompt, kSwitchedPrompt) the step's that wrote it; anything
 // else 0.
 long long promptId(const std::string& text) {
-    if (isServerPrompt(text)) {
+    if (sync::legacyOrigin(text) != sync::WaitingOrigin::Ordinary) {
         return resumeId;
     }
     return text.size() > 1 && text[0] == 'p' ? static_cast<long long>(std::strtoull(text.c_str() + 1, nullptr, 10)) : 0;
@@ -198,7 +198,10 @@ long long promptId(const std::string& text) {
 // How many of the server's prompts wait: a system prompt makes no effect (Supervisor::putFirst), so the walk sees the
 // one a step wrote by this count rising.
 std::size_t resumesWaiting(const sync::DriverState& d) {
-    return static_cast<std::size_t>(std::count_if(d.waiting.begin(), d.waiting.end(), isServerPrompt));
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < d.waiting.size(); ++i)
+        if (d.origin(i) != sync::WaitingOrigin::Ordinary) ++count;
+    return count;
 }
 
 [[noreturn]] void fail(const std::string& why) {
@@ -905,7 +908,7 @@ private:
     long long openId() const {
         const std::string& text = sup_->openPrompt();
         const std::uint64_t open = sup_->state().openTurn;
-        if (isServerPrompt(text) && open != 0) {
+        if (sync::legacyOrigin(text) != sync::WaitingOrigin::Ordinary && open != 0) {
             for (auto w = written_.rbegin(); w != written_.rend(); ++w) {
                 if (w->t == open) {
                     return w->p;

@@ -98,29 +98,18 @@ constexpr int kMaxFailedStarts = policy::kDefaultMaxFailedStarts;
 // It is a system prompt, as a driver's wake is (Glenn, 2026-11-30: "standardize this so it follows the other pass
 // \"Please continue\""): the AI is sent it and its turn shows, and nothing shows it as the person's message or as a
 // notice (Supervisor::putFirst; Supervisor.tla NoSystemPromptAsPerson).
-inline constexpr const char* kInterruptedPrompt = "The session was interrupted. Please continue";
+inline constexpr const char* kInterruptedPrompt = sync::kLegacyInterrupted;
 
 // What the server writes to an AI after the person switched its session to another account (Glenn, 2026-12-04: "I would
 // like you to push an implicit \"Please continue\" after I switch to a new account"): the same system prompt, by the
 // same path (putFirst), worded for why, so the AI that ran out of credits goes on by itself on the new account. Written
 // once per switch, only with no turn open, no continuation owed and nothing waiting (Supervisor::accountSwitched;
 // Supervisor.tla Switched, SwitchContinues).
-inline constexpr const char* kSwitchedPrompt = "Switched to another account. Please continue";
+inline constexpr const char* kSwitchedPrompt = sync::kLegacySwitched;
 
-// The two stock sentences above are also the durable identities in older stores. A fork's
-// own words carry a stable reason heading. We recognise them after a policy reload or restart
-// without reserving the fork's arbitrary text as a command, and never reword a waiting prompt.
+// These are display text only. DriverState carries the origin separately.
 inline constexpr std::string_view kInterruptedHeading = "[nexus: interrupted] ";
 inline constexpr std::string_view kSwitchedHeading = "[nexus: account switched] ";
-inline bool isInterruptedPrompt(const std::string& prompt) {
-    return prompt == kInterruptedPrompt || prompt.starts_with(kInterruptedHeading);
-}
-
-// Whether a waiting prompt is one of the server's own prompts to go on: one is enough, whichever wrote it
-// (Supervisor.tla FirstIsServers, OneResumeAtATime).
-inline bool isServerPrompt(const std::string& prompt) {
-    return isInterruptedPrompt(prompt) || prompt == kSwitchedPrompt || prompt.starts_with(kSwitchedHeading);
-}
 
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
 // MiB, and an entry stays far within the hub's text limit.
@@ -833,7 +822,7 @@ private:
     // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putResumeFirst(policy::ResumeReason reason);
-    void putFirst(std::string prompt);
+    void putFirst(std::string prompt, sync::WaitingOrigin from = sync::WaitingOrigin::Ordinary);
     // What ended the turn a recovery tells the AI to go on from (recover), as nexus recorded it.
     std::string recoveredWhy() const;
     // What ended the turn the end of a usage limit's wait tells the AI to go on from (tryLimitWake).

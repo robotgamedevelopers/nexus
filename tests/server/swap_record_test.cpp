@@ -189,6 +189,13 @@ void testCodec() {
     CHECK(why.empty());
     CHECK(back == r);
     CHECK(encodeSwapRecord(back) == text);   // one spelling
+    auto tagged = r;
+    tagged.sessions.front().sup.state.waitingOrigins = "i..s";
+    CHECK(decodeSwapRecord(encodeSwapRecord(tagged), &back, &why) && back == tagged);
+    for (const auto bad : {"i", "i..?"}) {
+        tagged.sessions.front().sup.state.waitingOrigins = bad;
+        CHECK(!decodeSwapRecord(encodeSwapRecord(tagged), &back, &why));
+    }
     // A v1 handoff had no command metadata; every prompt remains literal.
     std::string legacy = "nexus-swap 1\n";
     for (std::size_t at = text.find('\n') + 1; at < text.size();) {

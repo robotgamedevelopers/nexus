@@ -186,7 +186,7 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     // Working when the server stopped: the AI is told to go on, as a system prompt, before anything else that waits.
     // A continuation still owed goes on by itself, and is the AI's next send already; so does the prompt a recovery
     // put first just before the stop: one is enough (Supervisor.tla Resumed, OneResumeAtATime).
-    const bool told = !state_.waiting.empty() && isServerPrompt(state_.waiting.front());
+    const bool told = state_.resumeFirst();
     if (interrupted && state_.continuationPrompt.empty() && !told) {
         putResumeFirst(policy::ResumeReason::Interrupted);
     }
@@ -490,7 +490,7 @@ void Supervisor::stopWeaker(Millis now) {
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
-        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
+        if (!state_.resumeFirst()) {
             putResumeFirst(policy::ResumeReason::Interrupted);
         }
     }
@@ -885,8 +885,8 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         if (person && lastStopped_ && !stoppedNow()) {
             // The stopped turn may still be ending: the person's prompt goes first all the same.
             for (std::size_t i = state_.openTurn == 0 ? state_.waiting.size() : 0; i-- > 0;) {
-                if (!isInterruptedPrompt(state_.waiting[i])) continue;
-                state_.waiting.erase(state_.waiting.begin() + static_cast<std::ptrdiff_t>(i));
+                if (state_.origin(i) != sync::WaitingOrigin::Interrupted) continue;
+                state_.eraseWaiting(i);
                 std::erase(state_.waitingGoals, std::uint64_t(i));
                 for (auto& pos : state_.waitingGoals)
                     if (pos > i) --pos;
@@ -921,7 +921,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             peerWaiting_.push_back(text);
             if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
-        state_.waiting.insert(state_.waiting.begin() + static_cast<std::ptrdiff_t>(at), text);
+        state_.insertWaiting(at, text);
         if (stillStopped && (at == 0 || (at == 1 && clearWithPerson_))) personNext_ = true;
         out_.durable = true;
         if (held_) {
@@ -1028,8 +1028,8 @@ Output Supervisor::stop(Millis now) {
     if (phase_ == Phase::Working) {
         stopOpen(now);
     } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
-               isInterruptedPrompt(state_.waiting.front())) {
-        state_.waiting.erase(state_.waiting.begin());
+               state_.origin(0) == sync::WaitingOrigin::Interrupted) {
+        popWaiting();
         out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
         clearContinuation();
@@ -1074,6 +1074,7 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
     // that AI's); the person's prompts, the server's own, a goal's command and a driver's wake go.
     if (!state_.waiting.empty()) {
         std::vector<std::string> kept;
+        std::string origins;
         std::vector<std::uint64_t> goals;
         for (std::size_t i = 0; i < state_.waiting.size(); ++i) {
             // Another AI's: a bus message, or a command another AI sent (admitted raw, peerWaiting_).
@@ -1085,11 +1086,13 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
             // A copy: when every prompt is kept, the waiting list stays as it is, and must still hold them (a move here
             // left them empty, and /stop all then gave other AIs' messages to the AI as empty prompts).
             kept.push_back(state_.waiting[i]);
+            if (!state_.waitingOrigins.empty()) origins.push_back(state_.waitingOrigins[i]);
         }
         if (kept.size() != state_.waiting.size()) {
             if (kept.empty() || state_.waiting.front() != kept.front()) wakeNext_ = false;
             personNext_ = false;
             state_.waiting = std::move(kept);
+            state_.waitingOrigins = std::move(origins);
             state_.waitingGoals = std::move(goals);
             out_.durable = true;
         }
@@ -1127,7 +1130,7 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
     if (!clearGoal.empty() && !pendingClear()) {
         for (auto& pos : state_.waitingGoals) ++pos;
         if (markGoal) state_.waitingGoals.insert(state_.waitingGoals.begin(), 0);
-        state_.waiting.insert(state_.waiting.begin(), std::string(kPendingGoalClear) + clearGoal);
+        state_.insertWaiting(0, std::string(kPendingGoalClear) + clearGoal);
         clearWithPerson_ = false;
         out_.durable = true;
     }
@@ -1716,8 +1719,7 @@ void Supervisor::giveBack() {
     if (!back.empty()) {
         for (auto& pos : state_.waitingGoals) pos += back.size();
         state_.waitingGoals.insert(state_.waitingGoals.begin(), goals.begin(), goals.end());
-        state_.waiting.insert(state_.waiting.begin(), std::make_move_iterator(back.begin()),
-            std::make_move_iterator(back.end()));
+        state_.insertOrdinary(0, std::move(back));
         // What goes first now is what the harness did not take in. The person's own words, written into the turn
         // before the stop, go as their queue does (the next turn's prompt, started at once: models/TurnStop.tla);
         // another AI's message written into it is held while the AI is stopped (deliverable).
@@ -1974,7 +1976,7 @@ Output Supervisor::tick(Millis now) {
             turnErrored_ = false;
             limitErrored_ = false;
         }
-        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
+        if (!state_.resumeFirst()) {
             putResumeFirst(policy::ResumeReason::Interrupted);
             tellInterrupted(limitWhy());
         }
@@ -2309,14 +2311,14 @@ void Supervisor::writeNext() {
     // message, a wake), and the clear stays first, for the person's next prompt.
     if (pendingClear() && !clearWithPerson_) {
         const std::string clear = std::move(state_.waiting.front());
-        state_.waiting.erase(state_.waiting.begin());
+        state_.eraseWaiting(0);
         const bool marked = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
         if (marked) state_.waitingGoals.erase(state_.waitingGoals.begin());
         for (auto& pos : state_.waitingGoals) --pos;
         writeNext();
         for (auto& pos : state_.waitingGoals) ++pos;
         if (marked) state_.waitingGoals.insert(state_.waitingGoals.begin(), 0);
-        state_.waiting.insert(state_.waiting.begin(), clear);
+        state_.insertWaiting(0, clear);
         return;
     }
     // Off duty: other AIs' messages wait here; the oldest prompt that is not one (the person's, a system prompt) goes
@@ -2326,6 +2328,8 @@ void Supervisor::writeNext() {
                                        [](const std::string& p) { return !sync::busPrompt(p); });
         const auto moved = std::uint64_t(next - state_.waiting.begin());
         std::rotate(state_.waiting.begin(), next, next + 1);
+        auto& origins = state_.waitingOrigins;
+        if (!origins.empty()) std::rotate(origins.begin(), origins.begin() + moved, origins.begin() + moved + 1);
         // Only bus prompts were ahead of it, and none is a goal: its goal mark, if any, is the first and moves with it.
         if (!state_.waitingGoals.empty() && state_.waitingGoals.front() == moved) state_.waitingGoals.front() = 0;
     }
@@ -2532,7 +2536,7 @@ void Supervisor::take() {
         if (parts != 0) {
             effect(Effect::What::Prompt, joined);
             if (goal) state_.waitingGoals.push_back(state_.waiting.size());
-            state_.waiting.push_back(std::move(joined));
+            state_.insertWaiting(state_.waiting.size(), std::move(joined));
             personNext_ = true;     // waiting was empty: the person's own, first (deliverable)
             out_.durable = true;
         }
@@ -2554,7 +2558,7 @@ void Supervisor::take() {
         }
         effect(Effect::What::Prompt, text);
         if (goal) state_.waitingGoals.push_back(state_.waiting.size());
-        state_.waiting.push_back(std::move(text));
+        state_.insertWaiting(state_.waiting.size(), std::move(text));
         personNext_ = true;         // waiting was empty: the person's own, first (deliverable)
         out_.durable = true;
     }
@@ -2609,7 +2613,7 @@ void Supervisor::advance(Millis now) {
             turnErrored_ = false;
             limitErrored_ = false;
         }
-        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
+        if (!state_.resumeFirst()) {
             putResumeFirst(policy::ResumeReason::Interrupted);
             tellInterrupted(limitWhy());
         }
@@ -2676,7 +2680,7 @@ void Supervisor::recover(Millis now) {
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
         // Said only with the prompt this puts first: one the server's start put there already has its own words.
-        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
+        if (!state_.resumeFirst()) {
             putResumeFirst(policy::ResumeReason::Interrupted);
             tellInterrupted(why);
         }
@@ -2734,7 +2738,7 @@ void Supervisor::popQueued(std::size_t count) {
 
 void Supervisor::popWaiting() {
     personNext_ = false;
-    state_.waiting.erase(state_.waiting.begin());
+    state_.eraseWaiting(0);
     std::erase(state_.waitingGoals, std::uint64_t(0));
     for (auto& pos : state_.waitingGoals) --pos;
 }
@@ -2743,20 +2747,18 @@ void Supervisor::putResumeFirst(policy::ResumeReason reason) {
     const bool interrupted = reason == policy::ResumeReason::Interrupted;
     const char* stock = interrupted ? kInterruptedPrompt : kSwitchedPrompt;
     const std::string text = config_.resumePrompt ? config_.resumePrompt(reason) : std::string();
-    if (text.empty() || text == stock) {
-        putFirst(stock);
-    } else {
-        putFirst(std::string(interrupted ? kInterruptedHeading : kSwitchedHeading) + text);
-    }
+    const auto from = interrupted ? sync::WaitingOrigin::Interrupted : sync::WaitingOrigin::Switched;
+    if (text.empty() || text == stock) putFirst(stock, from);
+    else putFirst(std::string(interrupted ? kInterruptedHeading : kSwitchedHeading) + text, from);
 }
 
 // A system prompt first among the waiting prompts, as the wake's is: the AI is sent it as the next turn and its turn
 // shows, and no effect is made, so nothing in the transcript is the person's or a notice (Glenn, 2026-11-30:
 // "standardize this so it follows the other pass \"Please continue\""; Supervisor.tla NoSystemPromptAsPerson).
-void Supervisor::putFirst(std::string prompt) {
+void Supervisor::putFirst(std::string prompt, sync::WaitingOrigin from) {
     personNext_ = false;
     for (auto& pos : state_.waitingGoals) ++pos;
-    state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
+    state_.insertWaiting(0, std::move(prompt), from);
     out_.durable = true;
 }
 

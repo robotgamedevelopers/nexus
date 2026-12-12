@@ -485,7 +485,7 @@ private:
             if (!cut) fail("the store refused a step of the cut turn");
             std::vector<std::string> replay;
             for (const auto& c : *cut) replay.push_back(Hub::replayPrompt(c.prompt));
-            Hub::putBack(state, replay, isServerPrompt);
+            Hub::putBack(state, replay, [&state](const std::string&) { return state.resumeFirst(); });
         }
         Output o;
         sup_.emplace(config(), state, now_, &o);

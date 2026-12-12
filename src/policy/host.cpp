@@ -1,4 +1,5 @@
 #include "policy/host.h"
+#include "policy/limits.h"
 #include "policy/stale.h"
 
 #include <algorithm>
@@ -396,7 +397,7 @@ std::string resumePrompt(Host& host, const std::string& path, ResumeReason reaso
     if (!why.empty() || !prJsonParse(doc.get(), pr(answer), nullptr) || prJsonKind(doc.get(), 0) != PrJsonKind_String)
         return {};
     const auto value = prJsonString(doc.get(), 0);
-    if (!value.data || !value.size || value.size > 1024) return {};
+    if (!value.data || !value.size || value.size > kMaxResumePromptBytes) return {};
     std::string text(value.data, value.size);
     if (text.find_first_not_of(" \t\r\n") == std::string::npos || text.find('\0') != std::string::npos) return {};
     return text;

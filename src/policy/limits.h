@@ -10,12 +10,16 @@
 // Pure: no clock (time is an argument), no files, no processes. The policy is read through a function the caller gives.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace nexus::policy {
+
+// A policy reply longer than this uses the original sentence, before any heading is added.
+inline constexpr std::size_t kMaxResumePromptBytes = 1024;
 
 // The pre-policy defaults are also used by standalone supervisors and by older bundles.
 inline constexpr int kDefaultMaxFailedStarts = 3;

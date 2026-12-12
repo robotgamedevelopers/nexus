@@ -357,13 +357,32 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
-// Optional trailing tag, last of a SetDriver change and of a session's snapshot frame but for the archive's 0xAC (after
+// Optional trailing tag, before archive and waiting origins (after
 // 0xAA): what became of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
 // (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
 // why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended), then newer evidence about its lines seen while
 // it was in flight (u32 count, each str). Absent: no driver alive, nothing owed, no notice
 // ever (every older record). Older readers skip it.
 constexpr std::uint8_t kEndedWork = 0xAE;
+// Last in both framed forms. Older readers skip the extension.
+constexpr std::uint8_t kWaitingOrigins = 0xAF;
+bool valid_origins(const Driver& d) {
+    return d.waiting_origins.empty() || (d.waiting_origins.size() == d.waiting.size() &&
+        d.waiting_origins.find_first_not_of(".is") == std::string::npos);
+}
+void put_origins(Writer& w, const Driver& d) {
+    if (d.waiting_origins.empty()) return;
+    w.u8(kWaitingOrigins);
+    w.str(d.waiting_origins);
+}
+bool get_origins(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kWaitingOrigins) return true;
+    d.waiting_origins = extension.str();
+    r = extension;
+    return r.ok() && !d.waiting_origins.empty() && valid_origins(d);
+}
+
 void put_ended_work(Writer& w, const Driver& d) {
     if (d.ended_work.empty() && !d.driver_live && d.ended_work_id == 0 && d.ended_work_later.empty()) return;
     w.u8(kEndedWork);
@@ -408,7 +427,7 @@ void get_clean(Reader& r, Info& info) {
     }
 }
 
-// Optional trailing tag, after every other in a SetInfo change and at the end of a session's snapshot frame (after the
+// Optional trailing tag, last in a SetInfo change and before waiting origins in a snapshot frame (after the
 // names and the clean tag 0xAB, which a build from before this one reads in that order): the session was archived
 // (Command-W), not closed for good, and may be loaded (Command-L); u64 when, in ms of the server's wall clock (0: not
 // known). It rides only with the closed tag 0xA5, so an older reader, which skips
@@ -454,6 +473,7 @@ void put_change(Writer& w, const Change& c) {
         put_goal_commands(w, c.driver);
         put_turn_mail(w, c.driver);
         put_ended_work(w, c.driver);
+        put_origins(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -792,6 +812,8 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
                 return "session " + std::to_string(session) + ": a dequeue from a queue with nothing left in it";
             }
             --queued;
+        } else if (c.kind == Change::Kind::SetDriver && !valid_origins(c.driver)) {
+            return "invalid waiting prompt origins";
         } else if (c.kind == Change::Kind::SetDriver && !c.driver.queued_goals.empty() &&
                    c.driver.queued_goals.back() >= queued) {
             return "a native goal position lies outside the held queue";
@@ -956,6 +978,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
                 get_turn_mail(in, c.driver);
                 if (!get_ended_work(in, c.driver)) return unreadable(dir_, what, "a driver's ended work is unreadable");
+                if (!get_origins(in, c.driver)) return unreadable(dir_, what, "invalid waiting prompt origins");
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -1054,7 +1077,8 @@ Bytes Store::encode_snapshot() const {
         put_clean(frame, t.info);
         put_turn_mail(frame, t.driver);
         put_ended_work(frame, t.driver);
-        put_archived(frame, t.info);    // last: a build from before it reads the rest first
+        put_archived(frame, t.info);
+        put_origins(frame, t.driver);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1151,6 +1175,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             if (!get_ended_work(in, t.driver))
                 return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
             get_archived(in, t.info);
+            if (!get_origins(in, t.driver)) return unreadable(dir_, what, "invalid waiting prompt origins");
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

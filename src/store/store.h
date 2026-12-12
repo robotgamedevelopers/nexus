@@ -116,6 +116,7 @@ struct Driver {
     std::uint64_t ended_work_turn = 0;
     std::uint8_t ended_work_repeat = 0;
     std::vector<std::string> ended_work_later{};  // newer evidence about lines of the notice in flight
+    std::string waiting_origins{};  // optional per-prompt origin bytes (0xAF)
     bool operator==(const Driver&) const = default;
 };
 

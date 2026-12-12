@@ -38,6 +38,7 @@ DriverState blankDriverState(const DriverState& state) {
     DriverState out = state;
     out.waiting.clear();
     out.waitingGoals.clear();
+    out.waitingOrigins.clear();
     for (std::size_t i = 0; i < state.waiting.size(); ++i) {
         if (!busPrompt(state.waiting[i])) continue;
         if (std::find(state.waitingGoals.begin(), state.waitingGoals.end(), i) != state.waitingGoals.end())
@@ -807,6 +808,7 @@ bool Hub::loadSession(const Action& action, std::string* why, const std::string&
     clean.openTurn = 0;
     clean.waiting.clear();
     clean.waitingGoals.clear();
+    clean.waitingOrigins.clear();
     clean.goalTurn = false;
     clean.queuedGoals.clear();
     clean.continuationPrompt.clear();
@@ -2212,10 +2214,11 @@ std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& rep
             in.push_back(p);
     if (in.empty()) return 0;
     const std::size_t at = !state.waiting.empty() && keepFirst && keepFirst(state.waiting.front()) ? 1 : 0;
-    state.waiting.insert(state.waiting.begin() + static_cast<std::ptrdiff_t>(at), in.begin(), in.end());
+    const auto count = in.size();
+    state.insertOrdinary(at, std::move(in));
     for (auto& pos : state.waitingGoals)
-        if (pos >= at) pos += in.size();
-    return in.size();
+        if (pos >= at) pos += count;
+    return count;
 }
 
 

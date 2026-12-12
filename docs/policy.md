@@ -550,7 +550,8 @@ The shipped decision reads `resume_prompts` in `config.json`.
 
 Older bundles and missing, blank, non-text, NUL-containing or over-1024-byte answers use the original sentence.
 A custom sentence carries a short reason heading, `[nexus: interrupted] ` or `[nexus: account switched] `.
-These prefixes and the two shipped sentences identify queued server prompts even after a restart changes the policy.
+The queue records the origin separately. Quoting either heading or a shipped sentence creates ordinary input.
+A legacy store without origin metadata recognizes only the two exact shipped sentences.
 A waiting prompt keeps its words. The supervisor alone decides when to continue. Its recovery count, window,
 backoff and failed-start threshold come from `server_limits` below.
 

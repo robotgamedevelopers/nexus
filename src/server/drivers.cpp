@@ -1122,7 +1122,7 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
                 return false;
             }
         }
-        sync::Hub::putBack(state, replay, isServerPrompt);
+        sync::Hub::putBack(state, replay, [&state](const std::string&) { return state.resumeFirst(); });
     }
     std::string dropped;
     if (!r.problem.empty() && !state.waiting.empty()) {
@@ -1139,6 +1139,7 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
                 stored->info.aiName + " when nexus-server stopped could not be sent: " + r.problem;
         state.waiting = std::move(kept);
         state.waitingGoals.clear();
+        state.waitingOrigins.clear();
     }
     Output out;
     slots_.emplace(id, Slot(Supervisor(config(id, r), state, now, &out, stored->queue)));
@@ -1416,7 +1417,7 @@ std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::si
         if (!clearGoal.empty()) {
             for (auto& pos : after.waitingGoals) ++pos;
             if (sessionHarness(id) == "codex") after.waitingGoals.insert(after.waitingGoals.begin(), 0);
-            after.waiting.insert(after.waiting.begin(), std::string(kPendingGoalClear) + clearGoal);
+            after.insertWaiting(0, std::string(kPendingGoalClear) + clearGoal);
         }
         if (!(after == state)) changes.push_back({nullptr, {}, std::move(after)});
         return changes;

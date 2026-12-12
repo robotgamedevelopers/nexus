@@ -284,13 +284,20 @@ server's state is.
   positions (`u32`) of marked waiting prompts. While the held queue contains goal commands, tag `0xA8` follows with
   their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
   Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
+- A continuation or literal quotation of a stock continuation adds an optional final tag `0xAF` to SetDriver and
+  the session snapshot (after any archive data). Its payload is a `str` of one byte per waiting entry, in queue order.
+  The byte `i` means interrupted, `s` means account switched, and `.` means ordinary input. If absent, the two
+  exact legacy sentences in docs/policy.md identify continuations. Custom headings alone never identify one.
+  Older readers skip this tail and lose that distinction if they rewrite the queue. The swap record carries
+  the same bytes as an optional `waiting-origins` line after the session's timers. An older reader refuses a swap
+  carrying this line and the swap rolls back. No driver text, schema number or reader floor changes.
 - What became of the background work of a session's last driver, owed to its AI until its driver confirms it, and
   whether a driver was started that nexus has not seen end: tag `0xAE`, then the driver-alive flag (`u8`, 0 or 1),
   the count (`u32`) and each line (`str`), the notice's id (`u64`: the session's next turn number when it was made;
   0, no notice pending), the turn that carried it (`u64`, 0: not yet written to a driver) and why it is being sent
   again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed), then the newer
-  evidence seen while it was in flight (`u32` count, each line `str`), kept apart from the notice; last in a
-  SetDriver change and last in a session's snapshot frame (after `0xAA`, the open turn's mail). Written only when a
+  evidence seen while it was in flight (`u32` count, each line `str`), kept apart from the notice.
+  It follows `0xAA` (the open turn's mail) and precedes archive and prompt-origin data. Written only when a
   notice is pending or a driver is alive. Absent: **nothing owed and no driver alive**, as in every older record; that
   claims least, since a server that reads no mark says nothing rather than guessing. A server that restores a session
   whose mark says a driver is alive never saw that driver end, so it tells the AI that driver's work is unknown; one
@@ -608,8 +615,8 @@ an older reader skips the tag as any trailing extension (`store_unit_clean`, `du
 An archive (Command-W) is a close the person may undo (Command-L); a `/close` stays final. No format number moves:
 the record stays 3/3 and the snapshot 4/4. The store writes an optional tag `0xAC` (the byte left for it beside the
 open turn's mail, `0xAA`) and a u64, the time it was archived in milliseconds of the server's wall clock (0: not
-known): last of a framed SetInfo change (after `0xA9`'s names and `0xAB`'s clean mark when there are any) and last of
-the session's snapshot frame (after the turn mail `0xAA` and ended work `0xAE`, which a build from before it reads
+known): last of a framed SetInfo change (after `0xA9`'s names and `0xAB`'s clean mark when there are any) and before any
+waiting origins in the session's snapshot frame (after the turn mail `0xAA` and ended work `0xAE`, which a build from before it reads
 first), and only beside the closed
 tag `0xA5`: without it the tag means nothing and is read as no archive (`store_unit_archived` pins the bytes). A
 load is one step: a SetInfo of the session's info with neither tag, its driver cleaned (no turn open, nothing

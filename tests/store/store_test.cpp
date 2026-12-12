@@ -1947,6 +1947,8 @@ void test_turn_mail() {
             Change d = setDriver(3, 2, "s-1", {});
             d.driver.working = true;
             d.driver.turn_mail = {"nx-1-aa", "nx-1-bb"};
+            d.driver.waiting = {"same", "same", "switch"};
+            d.driver.waiting_origins = "i.s";
             CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
         }
         fs.crash(fs.plan_all(false));
@@ -1955,6 +1957,7 @@ void test_turn_mail() {
             CHECK_OK(o.st);
             CHECK(o.s != nullptr && o.s->session(1)->driver.turn_mail == std::vector<std::string>({"nx-1-aa", "nx-1-bb"}) &&
                   o.s->session(1)->driver.working && o.s->session(1)->driver.open_turn == 2);
+            CHECK(o.s->session(1)->driver.waiting_origins == "i.s");
             CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(3, 0, "s-1", {})}));
             CHECK(o.s->session(1)->driver.turn_mail.empty());
         }

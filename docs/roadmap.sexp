@@ -1564,7 +1564,7 @@
   (:id "t-mn-4" :type :task :title "Wake prompt text from one source" :state :todo
    :note "2026-11-30, origin/main fd007082: the wake text is in driver.ts:1155-1171 and in backends.py:1039-1045. One source, as data.")
   (:id "t-mn-5" :type :task :title "Resume and recovery text and limits as policy" :state :done
-   :evidence ("policy_unit_server_limits compares both resume_prompt answers and server_limits with the original values. supervisor_unit_interrupted and supervisor_unit_recover_limits cover a queued prompt across a reload and the live backoff.")
+   :evidence ("policy_unit_server_limits compares both resume_prompt answers and server_limits with the original values. supervisor_unit_interrupted covers queued wording and origin across reload. supervisor_unit_recover_limits covers live backoff adoption and disabling recovery.")
    :note "2026-11-30, origin/main fd007082: supervisor.h:93 and 113-114, and the back-off in supervisor.cpp. The text and the limits move to policy; the supervisor keeps the mechanism.")
   (:id "t-mn-6" :type :task :title "The gh allowlist as data" :state :todo
    :note "2026-11-30, origin/main fd007082: broker_tools.py:62-130. Coordinate with the broker work that moves ssh and GitHub into the server (t-fn-ssh-gh-mcp, t-fn-l2); one allowlist, as data, owned by the server.")
