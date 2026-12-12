@@ -170,7 +170,7 @@ int main() {
         nexus::WindowApplication window;
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, catalog.c_str());
         CHECK(window.shortcuts.size() == 1 && window.shortcuts[0].command == WindowCommand::Stop &&
-              window.shortcuts[0].key == PrAppKey_Escape && window.shortcuts[0].modifiers == style::kCommand);
+              window.shortcuts[0].key == PrAppKey_Escape && window.shortcuts[0].modifiers == nexus::style::kCommand);
     }
     // The effort picker open on sonnet's high: Command+E wraps to low; Command+M changes to the model picker.
     {
