@@ -867,6 +867,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     if (!person && (creditsHeld() || limitWake_)) {
         return finish();    // not taken: the caller tries it again after the reset time / limit wake (OutOfCredits.tla Held)
     }
+    if (peer && credits_.out()) {
+        return finish();    // another AI's message, out of credits: not taken; it stays in its inbox (creditsOut)
+    }
     auto send = sendOf(state_.nextTurn, text);
     send.goalCommand = goalCommand;
     const Encoded line = encode(send);

@@ -17,6 +17,7 @@
 #include "driver/protocol.h"
 #include "server/supervisor.h"
 #include "sync/bus_peer.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 
 namespace {
@@ -3164,6 +3165,95 @@ void testCreditsProgressedByCall() {
     CHECK(!s.credits().out);
 }
 
+// Out of credits is a stable red state (Emma, 2026-12-12; Glenn: "She should STAY in the red out of credit state, try to
+// recover, realize she is still out of credits... back to the same red cursor, red out of credits notice. I expect to
+// see nothing but a blue pip for a short moment, and the return to red pip.", "this applies to all harnesses!"). Her
+// account ran out with no reset time; the check turn the person opened had 28 of other AIs' messages written into it,
+// each a prompt the harness answered "Your AI credits balance is too low to continue.". Here: red at rest; another AI's
+// message neither opens a turn nor goes into the check; the person's prompt is the check, blue while it runs; still
+// out, back to the same red with the same credits and nothing in the transcript but the person's own words; twice the
+// same; once the credits are back, the held message goes.
+void testCreditsCheckIsStable() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    const auto cursor = [&s] {
+        const sync::Activity a = s.shownActivity();
+        return sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &a), s.credits());
+    };
+    const auto shown = [](const Output& out) {
+        std::vector<std::string> said;
+        for (const Effect& e : out.effects)
+            if (shownInTranscript(e)) said.push_back(e.text);
+        return said;
+    };
+    const auto steered = [](const Output& out) {
+        return std::count_if(out.commands.begin(), out.commands.end(), [](const Command& cmd) {
+            return cmd.kind == Kind::Write && contains(cmd.line, "\"steer\"");
+        });
+    };
+    const auto sends = [](const Output& out) {
+        const auto w = written(out);
+        return std::count_if(w.begin(), w.end(), [](const ServerMessage& m) {
+            return std::holds_alternative<driver::Send>(m);
+        });
+    };
+    const std::string mail = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+    s.message(Error{"Your AI credits balance is too low to continue.", "wait", 1, ErrorCode::UsageLimit}, kStart + 2);
+    s.message(Settled{1, false}, kStart + 2);
+    s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    s.rotationExhausted();
+    CHECK(s.credits().out && !s.creditsHeld() && s.creditsOut());
+    const sync::Credits red = s.credits();
+    CHECK(cursor() == CursorState::Down && cursorLook(cursor()) == CursorLook::Red);
+    CHECK(sync::showsOutOfCredits(cursor(), s.credits()));
+    // Another AI's message at rest: not taken (it stays in its inbox), no turn opens, and the pip stays red.
+    o = s.bus(mail, kStart + 3);
+    CHECK(s.state().openTurn == 0 && sends(o) == 0 && o.effects.empty() && s.state().waiting.empty());
+    CHECK(cursor() == CursorState::Down);
+    for (std::uint64_t round = 0; round < 2; ++round) {
+        const Millis t = kStart + 10 + round * 10;
+        const std::string words = round == 0 ? "back?" : "again";
+        // The person's prompt: the check. Blue while it runs, the bubble hidden; their words are theirs to see.
+        o = s.prompt(words, t);
+        CHECK(s.state().openTurn != 0);
+        CHECK(shown(o) == std::vector<std::string>{words});
+        const std::uint64_t turn = s.state().openTurn;
+        CHECK(cursor() == CursorState::Busy || cursor() == CursorState::Working);
+        CHECK(!sync::showsOutOfCredits(cursor(), s.credits()));
+        // Another AI's message during the check: never written into it.
+        o = s.bus(mail, t + 1);
+        CHECK(steered(o) == 0 && o.effects.empty() && s.state().waiting.empty());
+        // Still out: the harness's limit again. Nothing more in the transcript, and the same red.
+        Output end = s.message(Error{"Your AI credits balance is too low to continue.", "wait", turn,
+                                     ErrorCode::UsageLimit}, t + 2);
+        CHECK(shown(end).empty());
+        end = s.message(Settled{turn, false}, t + 2);
+        CHECK(shown(end).empty());
+        end = s.message(Done{turn, Outcome::Error, std::nullopt, std::nullopt}, t + 2);
+        CHECK(shown(end).empty() && sends(end) == 0);
+        end = s.rotationExhausted();
+        CHECK(shown(end).empty() && sends(end) == 0);
+        CHECK(s.state().openTurn == 0);
+        CHECK(s.credits() == red);
+        CHECK(cursor() == CursorState::Down && sync::showsOutOfCredits(cursor(), s.credits()));
+    }
+    // The credits are back (the person's prompt answered): another AI's message, tried again by its inbox, goes.
+    o = s.prompt("hello", kStart + 50);
+    const std::uint64_t turn = s.state().openTurn;
+    s.progressed(turn, kStart + 51);
+    CHECK(!s.credits().out);
+    s.message(Settled{turn, false}, kStart + 52);
+    o = s.message(Done{turn, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 52);
+    CHECK(cursor() == CursorState::Idle && cursorLook(cursor()) == CursorLook::Grey);
+    o = s.bus(mail, kStart + 53);
+    CHECK(sends(o) == 1 && s.state().openTurn == turn + 1);
+}
+
 // Out of credits across a restart (server/credits_book.h, Config::outAtStart; Studio, 2026-12-03): emma's account ran
 // out with a reset time days ahead, the machine restarted, and the server, knowing nothing of it, started her driver at
 // once for the work it owed; with no network yet, that start ended in the harness's "Authentication required", and the
@@ -5299,6 +5389,7 @@ const Group kGroups[] = {
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
     {"credits_progressed_by_call", testCreditsProgressedByCall},
+    {"credits_check_is_stable", testCreditsCheckIsStable},
     {"credits_at_start", testCreditsAtStart},
     {"credits_reset_wake", testCreditsResetAutoWake},
     {"unreachable", testUnreachable},
