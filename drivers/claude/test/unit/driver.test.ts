@@ -30,6 +30,7 @@ import {
     streamedText,
     toolUse,
 } from '../fake-harness.js';
+import { startWithCatalog } from '../../src/discovery.js';
 import { LeakScan } from '../leak-scan.js';
 import { line, settle, started, TestHost } from './host.js';
 
@@ -594,6 +595,40 @@ void test('fresh and resumed primary sessions use only the initial session conte
         assert.equal(host.harness.start.startupContext, `${context}\n\n${rule}`);
     }
 });
+
+// The replacement has no --resume id, but it is still carrying the interrupted conversation's prompt.
+// Observe the actual SDK calls. The driver's inUse trace does not see changes issued by discovery.
+for (const fallback of [true, false]) {
+    void test(fallback ? 'a missing resume id does not let discovery switch the replacement query'
+        : 'a genuinely new query still selects the newly discovered default', async t => {
+        const root = await mkdtemp(join(tmpdir(), 'claude-replacement-'));
+        t.after(() => rm(root, {recursive: true, force: true}));
+        const host = new TestHost();
+        const ready = Promise.withResolvers<undefined>();
+        host.prepare = h => {
+            if (h.start.resume !== undefined) {
+                h.account = new Error('No conversation found with session ID: gone-1');
+                h.finish(h.account);
+                return;
+            }
+            const stream = startWithCatalog(root, 'main', h.start, () => Object.assign(h, {
+                supportedModels: () => Promise.resolve([{value: 'opus'}]),
+            }), () => 1);
+            const refresh = stream.refreshCatalog;
+            stream.refreshCatalog = () => refresh().finally(() => ready.resolve(undefined));
+        };
+        const driver = new Driver(host, {account: 'main', cwd: '/work', settingSources: [],
+            ...(fallback ? {resume: 'gone-1'} : {})});
+        driver.start();
+        driver.feed(line({kind: 'send', turn: 1, prompt: 'go on'}));
+        await ready.promise;
+        await settle();
+        assert.equal(host.harnesses.length, fallback ? 2 : 1);
+        assert.equal(host.harness.start.resume, undefined);
+        assert.deepEqual(host.harness.calls, fallback ? [] : ['model opus']);
+        assert.deepEqual(host.harness.prompts, ['go on']);
+    });
+}
 
 void test('a --resume id Claude does not know: a notice, a new session, and the turn goes on', async () => {
     const host = new TestHost();

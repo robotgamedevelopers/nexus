@@ -108,7 +108,6 @@ NoDoneInBlock == D!NoDoneInBlock
 AskGate == D!AskGate
 BusGate == D!BusGate
 SecretMatchesAsk == D!SecretMatchesAsk
-ResumeKeepsSetting == D!ResumeKeepsSetting
 SettingsNeverChangeOpen == D!SettingsNeverChangeOpen
 SettingsFromNextSend == D!SettingsFromNextSend
 StopEndsWhatRuns == D!StopEndsWhatRuns
