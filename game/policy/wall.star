@@ -45,10 +45,18 @@ def _is_under_or_eq(path, parent):
         return path.startswith("/")
     return path.startswith(parent + "/")
 
+def _has_traversal(p):
+    if p == "/":
+        return False
+    for seg in p[1:].split("/"):
+        if not seg or seg == "." or seg == "..":
+            return True
+    return False
+
 def _is_safe_path(path, home):
     p = _norm(path)
     h = _norm(home)
-    if not p or not p.startswith("/") or ":" in p:
+    if not p or not p.startswith("/") or ":" in p or _has_traversal(p):
         return False
     # Never /, ~, or any ancestor of home (/Users, /home, etc.), nor /System, /Library, /Volumes whole.
     if p in ["/", "/Users", "/home", "/Volumes", "/System", "/Library"]:
@@ -110,6 +118,8 @@ def narrow_child_wall(parent_wall, child_request):
         return {"ok": False, "reason": "WALL REFUSED: child subagent cannot run secrets.exec"}
 
     for w in child_request.get("write", []):
+        if not _is_safe_path(w, ""):
+            return {"ok": False, "reason": "WALL REFUSED: invalid child write path '" + str(w) + "'"}
         matched = False
         for pw in p_write:
             if _is_under_or_eq(w, pw):
@@ -120,6 +130,8 @@ def narrow_child_wall(parent_wall, child_request):
 
     allowed_read = p_read + p_write
     for r in child_request.get("read", []):
+        if not _is_safe_path(r, ""):
+            return {"ok": False, "reason": "WALL REFUSED: invalid child read path '" + str(r) + "'"}
         matched = False
         for pr in allowed_read:
             if _is_under_or_eq(r, pr):
@@ -166,5 +178,7 @@ def test_wall_policy():
     sub_bad_w = narrow_child_wall(w, {"read": ["/usr"], "write": ["/Users/glenn/Music"], "egress": []})
     sub_bad_r = narrow_child_wall(w, {"read": ["/etc/passwd"], "write": [], "egress": []})
     sub_bad_s = narrow_child_wall(w, {"read": [], "write": [], "egress": [], "allow_secrets_exec": True})
-    if sub_bad_w["ok"] or sub_bad_r["ok"] or sub_bad_s["ok"]:
+    sub_trav_w = narrow_child_wall(w, {"read": ["/usr"], "write": ["/Users/glenn/NexusWorkspaces/emma/../../Music"], "egress": []})
+    sub_trav_r = narrow_child_wall(w, {"read": ["/usr/../../Users/glenn/.ssh"], "write": [], "egress": []})
+    if sub_bad_w["ok"] or sub_bad_r["ok"] or sub_bad_s["ok"] or sub_trav_w["ok"] or sub_trav_r["ok"]:
         fail("child widening attempt must be refused")

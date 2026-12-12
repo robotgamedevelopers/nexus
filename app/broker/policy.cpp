@@ -1424,6 +1424,10 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             return "SEC-02 REFUSED: invalid gh api endpoint path";
         }
         const std::string ep_low = to_lower(ep_path);
+        if (ep_low.find("%2e") != std::string::npos || ep_low.find("%2f") != std::string::npos ||
+            ep_low.find("%5c") != std::string::npos) {
+            return "SEC-02 REFUSED: invalid gh api endpoint path";
+        }
         if (ep_low == "graphql" || ep_low.rfind("graphql/", 0) == 0) {
             return "SEC-02 REFUSED: gh api graphql is disallowed in central broker mode";
         }
