@@ -7,6 +7,7 @@
 
 #include <poll.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -493,6 +494,36 @@ int main(int argc, char** argv) {
     // Durable: every object, ref and index git writes for the repository is synced before git returns.
     CHECK(runGit(dir, {"config", "core.fsync"}).out == "all\n");
     CHECK(runGit(dir, {"config", "core.fsyncMethod"}).out == "fsync\n");
+
+    // Symlink and FIFO refusals on ConfigRepo::read and keepSeed adoptMark.
+    {
+        const std::string hdir = work + "/hardening-repo";
+        const std::string victim = work + "/hardening-victim";
+        {
+            std::ofstream out(victim, std::ios::trunc);
+            out << "{\"ais\":[]}\n";
+        }
+        ConfigRepo hrepo(hdir);
+        CHECK(hrepo.open(&why));
+        // Symlinked ais.json must be refused by read().
+        const std::string aisPath = hdir + "/ais.json";
+        std::filesystem::remove(aisPath);
+        CHECK(::symlink(victim.c_str(), aisPath.c_str()) == 0);
+        accounts::Registry badReg;
+        std::vector<std::string> herrs; CHECK(!hrepo.working(&badReg, &herrs));
+        std::filesystem::remove(aisPath);
+        // FIFO at ais.json must be refused immediately without hanging.
+        CHECK(::mkfifo(aisPath.c_str(), 0600) == 0);
+        herrs.clear(); CHECK(!hrepo.working(&badReg, &herrs));
+        std::filesystem::remove(aisPath);
+        // Symlinked .git/nexus-adopting must be refused by keepSeed without clobbering victim.
+        const std::string mark = hdir + "/.git/nexus-adopting";
+        CHECK(::symlink(victim.c_str(), mark.c_str()) == 0);
+        accounts::Registry emptyReg;
+        CHECK(!hrepo.keepSeed(emptyReg, "seed", &why));
+        CHECK(slurp(victim) == "{\"ais\":[]}\n");
+        std::filesystem::remove(mark);
+    }
 
     // What a driver tells its AI.
     const std::string brief = server::configBrief("/srv/.nexus/server");
