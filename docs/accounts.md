@@ -559,6 +559,13 @@ and the new name gets a new tab, and the old name's sessions stay with the old n
 one change, which would carry the sessions, the tab and its draft to the new name, is not built (`docs/roadmap.sexp`
 `ai-rename`).
 
+Two AIs linked to the same Claude account on the same machine must use distinct Claude project folders.
+Claude derives the folder name from the working path by replacing punctuation, separators and other
+characters outside ASCII letters and digits with dashes. For example, `/work/a.b`, `/work/a-b` and
+`/work/a/b` would share memory and transcripts. The registry checks the configured instance paths
+even for an account that is not the default. If it reports a collision, rename one working directory
+to differ by a letter or digit and update that instance’s `dir`.
+
 The two files must agree: every account an AI links to is set up in accounts.json, and every default is one of its
 AI's accounts. Moving an instance (its `machine` or `dir`) is an edit like any other, and every session of it is
 told. A session's driver that is running ends once no turn is open (an open turn runs to its end first), and the next
@@ -584,7 +591,7 @@ like any others (an account no longer linked moves, and so on), and their queued
 
 The server's machine is the name the `machine` fields are compared with. It is the server's short host name (the
 `hostname` up to its first `.`), unless the server's config, `~/.nexus/server/config` (one `key value` per line,
-`#` for a comment; `dashboard <url> <name>` lines, one per dashboard tab, are the one setting given more than once,
+`#` for a comment; `dashboard [id=<id>] <url> <name>` lines, one per dashboard tab, are the one setting given more than once,
 `docs/formats.md`), says `machine <name>`, the name the fleet knows it by. An instance is on this server's machine when
 its `machine` equals, ignoring case, either that name or the full host name: on a Mac whose `hostname` is
 `studio.local`, both `studio` and `studio.local` are this machine. When the host name cannot be read and the config
