@@ -470,51 +470,125 @@ def _snapshot_protected(root):
     return snap
 
 
-def _remove_rel(root, rel):
-    target = Path(root) / rel
-    if target.is_symlink() or target.is_file():
-        target.unlink(missing_ok=True)
-    elif target.is_dir():
-        shutil.rmtree(target, ignore_errors=True)
+def _open_parent_nofollow(root_fd, rel, *, create=False):
+    parts = [p for p in Path(rel).parts if p not in ("", ".")]
+    if not parts:
+        raise ValueError(f"empty protected path: {rel!r}")
+    cur = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            try:
+                nxt = os.open(part, flags, dir_fd=cur)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(part, 0o700, dir_fd=cur)
+                nxt = os.open(part, flags, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+        return cur, parts[-1]
+    except Exception:
+        os.close(cur)
+        raise
 
 
-def _restore_protected(root, rel, want):
-    _remove_rel(root, rel)
+def _rmtree_fd(parent_fd, name):
+    dir_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    try:
+        for child in os.listdir(dir_fd):
+            st = os.lstat(child, dir_fd=dir_fd)
+            if stat.S_ISDIR(st.st_mode):
+                _rmtree_fd(dir_fd, child)
+            else:
+                os.unlink(child, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+def _remove_rel(root_fd, rel):
+    try:
+        parent_fd, leaf = _open_parent_nofollow(root_fd, rel, create=False)
+    except FileNotFoundError:
+        return
+    try:
+        try:
+            st = os.lstat(leaf, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(st.st_mode):
+            _rmtree_fd(parent_fd, leaf)
+        else:
+            os.unlink(leaf, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def _restore_protected(root_fd, rel, want):
+    _remove_rel(root_fd, rel)
     if want is None:
         return
-    base = Path(root)
-    for k in sorted(want, key=lambda s: (len(s), s)):
+    for k in sorted(want, key=lambda item: (len(item), item)):
         kind, mode, data = want[k]
-        target = base / k
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if kind == "dir":
-            target.mkdir(parents=True, exist_ok=True)
-            target.chmod(mode)
-        elif kind == "file":
-            target.write_bytes(data)
-            target.chmod(mode)
+        parent_fd, leaf = _open_parent_nofollow(root_fd, k, create=True)
+        try:
+            if kind == "dir":
+                try:
+                    os.mkdir(leaf, mode, dir_fd=parent_fd)
+                except FileExistsError:
+                    pass
+                dir_fd = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                try:
+                    os.fchmod(dir_fd, mode)
+                finally:
+                    os.close(dir_fd)
+            elif kind == "file":
+                fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=parent_fd)
+                try:
+                    with os.fdopen(os.dup(fd), "wb") as stream:
+                        stream.write(data)
+                    os.fchmod(fd, mode)
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(parent_fd)
 
 
 def _verify_and_restore_protected(root, snap):
     if snap is None:
         return None
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    modified = []
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        git_is_symlink = False
+        try:
+            if stat.S_ISLNK(os.lstat(".git", dir_fd=root_fd).st_mode):
+                git_is_symlink = True
+                modified.append(".git")
+        except FileNotFoundError:
+            pass
         for rel in PROTECTED_PROJECT_PATHS:
+            if git_is_symlink and rel.startswith(".git/"):
+                continue
             cur = {}
+            failed = False
             try:
                 _read_tree(root_fd, rel, cur)
             except FileNotFoundError:
                 cur = None
             except OSError:
-                _restore_protected(root, rel, snap[rel])
-                return rel
-            if cur != snap[rel]:
-                _restore_protected(root, rel, snap[rel])
-                return rel
+                failed = True
+            if failed or cur != snap[rel]:
+                modified.append(rel)
+                try:
+                    _restore_protected(root_fd, rel, snap[rel])
+                except OSError:
+                    # Parent became a symlink or non-directory; never follow it outside the workspace.
+                    pass
     finally:
         os.close(root_fd)
-    return None
+    return ", ".join(modified) if modified else None
 
 
 def shell_command(wall, root, scratch, command, setup=None, platform=sys.platform):
