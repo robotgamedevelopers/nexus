@@ -480,6 +480,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" && key != "heading_gap_lines" && key != "lead_gap_lines" &&
+                key != "group_tools" && key != "work_ellipsis" && key != "inline_details" && key != "warning_width" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
@@ -491,6 +492,17 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             why = "unknown transcript_style field: " + std::string(key);
             return false;
         }
+    }
+    if (!readFlag(d, obj, {"group_tools", 11}, style.groupTools) ||
+            !readFlag(d, obj, {"work_ellipsis", 13}, style.workEllipsis) ||
+            !readFlag(d, obj, {"inline_details", 14}, style.inlineDetails)) {
+        why = "transcript_style.group_tools, work_ellipsis and inline_details must be booleans";
+        return false;
+    }
+    if (!readPoints(d, obj, {"warning_width", 13}, style.warningWidth, 0, 100) ||
+            (style.warningWidth > 0 && style.warningWidth < TranscriptStyle::minWarningWidth)) {
+        why = "transcript_style.warning_width must be 0 (inherit) or 30 to 100 percent";
+        return false;
     }
     // goal_label, goal_gap, goal_max_height_percent and goal_min_height are read and no longer used: the goal shows its
     // text alone (Builder::goalOverlay), and a profile that still names them is not refused for it.

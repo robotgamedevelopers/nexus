@@ -64,6 +64,23 @@ int main() {
     CHECK(window.surface.tabs.tabHeight == 42.f);
     // Hide mode shows an AI's prose in peer-opened turns by default (transcript_style.hide_mode.peer_talk = "show").
     CHECK(!window.transcriptStyle.hideModeFoldsPeerTalk);
+    CHECK(window.transcriptStyle.groupTools && !window.transcriptStyle.workEllipsis);
+    CHECK(!window.transcriptStyle.inlineDetails && window.transcriptStyle.warningWidth == 0);
+    nexus::TranscriptStyle style;
+    std::string why;
+    CHECK(nexus::readTranscriptStyleJson("{}", style, why));
+    CHECK(style.groupTools && !style.workEllipsis && !style.inlineDetails && style.warningWidth == 0);
+    CHECK(nexus::readTranscriptStyleJson(
+        R"({"group_tools":false,"work_ellipsis":true,"inline_details":true,"warning_width":45})", style, why));
+    CHECK(!style.groupTools && style.workEllipsis && style.inlineDetails && style.warningWidth == 45);
+    CHECK(nexus::readTranscriptStyleJson(R"({"warning_width":30})", style, why) && style.warningWidth == 30);
+    CHECK(nexus::readTranscriptStyleJson(R"({"warning_width":100})", style, why) && style.warningWidth == 100);
+    CHECK(nexus::readTranscriptStyleJson(R"({"warning_width":0})", style, why) && style.warningWidth == 0);
+    for (const auto bad : {R"({"warning_width":1})", R"({"warning_width":29.99})", R"({"group_tools":0})", R"({"work_ellipsis":"false"})", R"({"inline_details":[]})",
+                          R"({"warning_width":101})", R"({"warning_width":0.5})", R"({"warning_width":-1})"}) {
+        CHECK(!nexus::readTranscriptStyleJson(bad, style, why));
+        CHECK(!why.empty());
+    }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -1146,7 +1146,8 @@
   (:id "t-input-policy-events" :type :task :title "Route application pointer, keyboard and modal intents through Starlark and validated native operations; preserve native text editing, IME and terminal delivery" :state :todo)
   (:id "t-ui-setting-consumers" :type :task :title "Give every exposed UI setting an identified consumer and behavioral qualification; fix scanner decay and prevent inert settings" :state :todo)
   (:id "t-ui-defaults-source" :type :task :title "Move remaining presentation defaults from native structs into the shipped profile and generate compatible fallback records from one source" :state :todo)
-  (:id "t-transcript-presentation-policy" :type :task :title "Make public transcript grouping, compact work previews, details, warning widths and labels configurable while retaining mandatory native privacy redaction" :state :todo)
+  (:id "t-transcript-presentation-policy" :type :task :title "Make public transcript grouping, compact work previews, details, warning widths and labels configurable while retaining mandatory native privacy redaction" :state :done
+   :evidence ("src/view.cpp and tests/window/test_input.cpp cover group_tools, work_lines, work_ellipsis, tool_previews, inline_details, detail labels and warning_width after native filtering"))
   (:id "t-input-policy-tuning" :type :task :title "Move application gesture thresholds and intent precedence into documented policy; test customized profiles through real client input" :state :todo)
   (:id "t-point-release-025" :type :task :title "Finish and publish nexus v0.2.5" :state :done
    :evidence ("GitHub release v0.2.5, published 2026-11-27 (#152); v0.2.6 (#234) and v0.2.7 (#236) published since")

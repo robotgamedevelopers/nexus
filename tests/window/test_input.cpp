@@ -5158,16 +5158,23 @@ void warningsUseReplyWidthFromTheLeft() {
     std::string text;
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
+    struct WidthCase { float reply, warning, expected; };
     for (const char* idiom : {"desktop", "phone", "pad"}) {
         h.conversationOn(idiom);
         const bool mobile = h.view.idiom != "desktop";
-        h.frame(); h.frame();
-        const auto entry = h.entries().front();
-        const auto row = h.bounds(entry);
-        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
-        CHECK(near(row.left, bubble.left));
-        const float fraction = (bubble.right - bubble.left) / (row.right - row.left);
-        CHECK(std::abs(fraction - (mobile ? 1.f : 2.f / 3.f)) < .01f);
+        h.frame(); h.frame(); // Let policy resolve the new idiom before overriding its widths.
+        for (const auto& sample : {WidthCase{100.f / 1.5f, 0, 2.f / 3.f}, WidthCase{1, 0, .30f},
+                                   WidthCase{75, 30, .30f}, WidthCase{75, 45, .45f}}) {
+            h.view.windowApp.transcriptStyle.replyWidth = sample.reply;
+            h.view.windowApp.transcriptStyle.warningWidth = sample.warning;
+            h.frame(); h.frame();
+            const auto entry = h.entries().front();
+            const auto row = h.bounds(entry);
+            const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+            CHECK(near(row.left, bubble.left));
+            const float fraction = (bubble.right - bubble.left) / (row.right - row.left);
+            CHECK(std::abs(fraction - (mobile ? 1.f : sample.expected)) < .01f);
+        }
     }
 }
 
@@ -5208,6 +5215,9 @@ void driverErrorShowsItsDetailOneClickAway() {
         "response.";
     h.model.append(0, Entry{EntryKind::Notice, plain + "\n\n" + detail, 0, 0,
                             static_cast<std::uint32_t>(plain.size() + 2)});
+    h.frame(); h.frame();
+    h.view.windowApp.surface.words.show_details = "More context";
+    h.view.windowApp.surface.words.hide_details = "Less context";
     h.frame();
     h.frame();
     const auto contains = [&](const std::string& part) {
@@ -5216,6 +5226,7 @@ void driverErrorShowsItsDetailOneClickAway() {
         for (const auto& t : texts) if (t.find(part) != std::string::npos) return true;
         return false;
     };
+    CHECK(contains("More context"));
     CHECK(contains("Ada's Codex stopped responding."));
     CHECK(!contains("late RPC"));
     const auto show = h.findText(h.window(), h.look.words.show_details);
@@ -5232,6 +5243,13 @@ void driverErrorShowsItsDetailOneClickAway() {
     h.pointer(PrAppEventKind_PointerUp, h.centre(hide));
     h.frame();
     CHECK(!contains("late RPC"));
+    h.view.windowApp.transcriptStyle.inlineDetails = true;
+    h.frame(); h.frame();
+    CHECK(contains("late RPC"));
+    CHECK(!contains("More context") && !contains("Less context"));
+    h.view.windowApp.transcriptStyle.inlineDetails = false;
+    h.frame(); h.frame();
+    CHECK(!contains("late RPC") && contains("More context"));
 }
 
 void conversationBubblesAndSignInCard() {
@@ -7360,6 +7378,27 @@ void workGroupsShowTheLatestThreeLines() {
     const auto words = h.findText(h.window(), "Let me run it a few times on the bench.");
     CHECK(words);
     if (words) CHECK(near(h.bounds(group).left, h.bounds(words).left));
+
+    auto& custom = h.view.windowApp.transcriptStyle;
+    custom.workLines = 2;
+    custom.workEllipsis = true;
+    custom.toolPreviews["Read"] = "Inspect {filename}";
+    h.frame(); h.frame();
+    CHECK(h.view.workNodes.size() == 1);
+    if (h.view.workNodes.size() != 1) return;
+    const auto compact = workLinesOf(h, h.view.workNodes.front());
+    CHECK(compact.size() == 2);
+    if (compact.size() != 2) return;
+    CHECK(lineText(h, compact[0]).ends_with("…"));
+    CHECK(lineText(h, compact[1]) == "Inspect éèêë-final-report.txt");
+
+    custom.groupTools = false;
+    h.frame(); h.frame();
+    CHECK(h.view.workNodes.size() == 7);
+    for (const auto node : h.view.workNodes) CHECK(workLinesOf(h, node).size() == 1);
+    custom.showTools = false;
+    h.frame(); h.frame();
+    CHECK(h.view.workNodes.empty());
 }
 
 // The quote a work group's double-click puts in the prompt: every line of workGroupTranscript's group, the four it no
