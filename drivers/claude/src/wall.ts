@@ -1066,8 +1066,12 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // directory, wherever it is (in ~/.nexus, nexus's own place for it), and nothing beside it or above it. Never one
     // that is or holds a login, a keep-out or a file that runs outside the sandbox.
     const memory = memoryDir === undefined ? [] : bothForms(memoryDir);
+    const nexusDirs = bothForms(`${home}/.nexus`);
+    const aiMemoryRoots = bothForms(`${home}/.nexus/server/ais`);
+    const allowedNexusMemory = (m: string, p: string): boolean =>
+        nexusDirs.some((n) => within(p, n)) && aiMemoryRoots.some((a) => m !== a && within(m, a));
     if (memory.some((m) => [...wall.secrets, ...keepsOut].some((p) => within(m, p) || within(p, m)) ||
-            wall.config.some((p) => within(p, m)))) {
+            wall.config.some((p) => within(p, m) || (within(m, p) && !allowedNexusMemory(m, p))))) {
         throw new Error(`The AI's memory directory ${memoryDir ?? ''} is, holds or is inside a login, a keep-out or a file `
             + 'that runs outside the sandbox; give the AI another "memory" in ais.json (docs/accounts.md)');
     }
@@ -1077,15 +1081,11 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     }
     if (limit && wide) {
         widenToWall(limit, wide, [...wall.secrets, ...wall.config, ...keepsOut]);
-        // An AI not limited reads its own Claude state whole, as it did before reads were an allow-list (its shell
-        // snapshot, CLAUDE_CONFIG_DIR); a limited AI reads only the parts its shell uses (limitOf).
-        limit.allowRead.push(...bothForms(account.configDir));
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
-    // An AI not limited keeps its file tools' reach into its own Claude state (its memory under projects/), as before
-    // reads were an allow-list: a working directory for Claude's permissions only, not the sandbox's writes; the deny
-    // rules and the hook still keep its settings files (wall.config).
-    const wideWrites = limit && wide ? [...limit.roots.filter((r) => r !== here), ...bothForms(account.configDir)] : [];
+    // Keep Claude state scoped to this AI's own project state (never the whole shared account.configDir, which holds
+    // peer AIs' transcripts under projects/ on a shared account).
+    const wideWrites = limit && wide ? [...limit.roots.filter((r) => r !== here)] : [];
     if (limit) {
         for (const m of memory) {
             limit.allowRead.push(m);
@@ -1098,7 +1098,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     for (const dir of new Set([...directories, ...readDirs.map(d => realpathSync(d))])) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         if (!limit || !statSync(dir).isDirectory() || limitRefusal(dir, home) ||
-            protectedPaths.some(p => within(dir, p) || within(p, dir)) || Array.from(dir).some(c => '*?[]'.includes(c))) {
+            protectedPaths.some(p => within(dir, p) || within(p, dir)) || hasWildcard(dir)) {
             throw new Error('Configured write directory overlaps a protected path or is not a directory');
         }
         limit.allowRead.push(dir);
