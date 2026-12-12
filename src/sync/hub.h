@@ -962,6 +962,10 @@ private:
     std::optional<SessionId> primary_;
     std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
+    // The AIs of the files refused for a name that folds onto another's (accounts::caseClashes): not run, not in
+    // accounts_, and put back into every commit (withRefused) so a person's line is never dropped by an edit.
+    std::vector<accounts::AI> refusedAIs_;
+    accounts::Registry withRefused(const accounts::Registry& running) const;
     bool mockServed_ = false;   // serveMock(): the config's mock-provider on; off on every person's server
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;
