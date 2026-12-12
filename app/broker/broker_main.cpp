@@ -1,5 +1,6 @@
 // nexus application, layer A7: standalone native C++17 MCP broker host executable (stdio or --dial-fd).
 #include "app/broker/mcp_server.h"
+#include "app/common/process_hardening.h"
 #include "core/platform/platform.h"
 
 #include <cstdlib>
@@ -87,6 +88,12 @@ int main(int argc, char** argv) {
     if (!caller.is_valid()) {
         std::cerr << "nexus_broker_host: --ai, --owner, and --session are required\n";
         return 2;
+    }
+
+    // Before the HMAC key is read into memory: no core file, no memory reads by others.
+    if (std::string why; !nexus::app::common::harden_secret_holding_process(&why)) {
+        std::cerr << "nexus_broker_host: " << why << "\n";
+        return 1;
     }
 
     // F8: Immediately extract and scrub server HMAC key + session capability token from process environment.

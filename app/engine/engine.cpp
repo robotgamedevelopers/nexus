@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/common/process_hardening.h"
 #include "app/engine/wall_enforcer.h"
 
 #include "app/starlark/json_lite.h"
@@ -756,6 +757,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
+    }
+    // Before the first secret is read into memory (the vault below): no core file, no memory reads by others.
+    if (std::string why; !common::harden_secret_holding_process(&why)) {
+        return Status{Code::os, 0, "UnifiedServerEngine: " + why};
     }
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
