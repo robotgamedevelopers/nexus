@@ -26,6 +26,7 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <utime.h>
 #endif
@@ -808,6 +809,72 @@ void reserve_pool_capacity_exclusive_cap() {
     CHECK(rep.state == "released" && rep.available == 4);
 }
 
+#if !defined(_WIN32)
+// git, with git's global and system config off, in `cwd`: its exit status. The test's own, outside housekeeping's.
+int git_in(const std::string& cwd, const std::string& args) {
+    const std::string cmd = "cd '" + cwd + "' && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c user.name=t "
+        "-c user.email=t@t -c init.defaultBranch=main -c protocol.file.allow=always " + args + " >/dev/null 2>&1";
+    const int rc = std::system(cmd.c_str());
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : 128;
+}
+#endif
+
+// The submodule canary: an AI's clone whose .gitmodules says `ignore = none` for a submodule whose git directory sits
+// behind a gitfile in a folder of another name, with a clean filter (for every file, by the submodule's own
+// .gitattributes) that makes a marker. Housekeeping's git status never runs it (--ignore-submodules=dirty on its
+// command line), and a submodule moved to another commit still makes the clone unclean. The red control, plain git
+// status, runs last on the same clone, so it is shown armed.
+void housekeeping_submodule_canary() {
+    phase("housekeeping_submodule_canary");
+#if !defined(_WIN32)
+    const std::string base = fs::absolute("work/submodule-canary").string();
+    fs::remove_all(base);
+    const std::string root = base + "/root", dir = root + "/ada";
+    const std::string src = dir + "/subsrc", repo = dir + "/clone", hidden = dir + "/innocuous-dir",
+        marker = base + "/FILTER-RAN";
+    fs::create_directories(src);
+    fs::create_directories(repo);
+    auto write = [](const std::string& p, const std::string& text) { std::ofstream(p) << text; };
+    auto dirty_sub = [&] {
+        // The same size as what the submodule's index holds, and a later time: git must hash it, through the filter.
+        write(repo + "/sub/s", "t\n");
+        const timespec later[2] = {{2'000'000'000, 0}, {2'000'000'000, 0}};
+        ::utimensat(AT_FDCWD, (repo + "/sub/s").c_str(), later, 0);
+    };
+    write(src + "/s", "s\n");
+    CHECK(git_in(src, "init -q") == 0 && git_in(src, "add s") == 0 && git_in(src, "commit -qm s") == 0);
+    write(repo + "/a", "a\n");
+    CHECK(git_in(repo, "init -q") == 0 && git_in(repo, "add a") == 0 && git_in(repo, "commit -qm a") == 0);
+    CHECK(git_in(repo, "clone -q ../subsrc sub") == 0 && git_in(repo, "add sub") == 0);
+    fs::rename(repo + "/sub/.git", hidden);
+    write(repo + "/sub/.git", "gitdir: " + hidden + "\n");
+    std::ofstream(hidden + "/config", std::ios::app) << "[filter \"x\"]\n\tclean = touch " << marker << "; cat\n";
+    write(repo + "/sub/.gitattributes", "* filter=x\n");
+    write(repo + "/.gitmodules", "[submodule \"sub\"]\n\tpath = sub\n\turl = ../subsrc\n\tignore = none\n");
+    CHECK(git_in(repo, "add .gitmodules") == 0 && git_in(repo, "commit -qm m") == 0);
+    dirty_sub();
+    CHECK(!fs::exists(marker));
+
+    auto hkfs = make_posix_housekeep_fs({}, {root});
+    const HkFacts dirty = hkfs->facts(repo, false, true);
+    CHECK(dirty.is_git);
+    CHECK(!fs::exists(marker));  // housekeeping's git status ran no filter in the submodule
+    CHECK(git_in(repo + "/sub", "-c filter.x.clean=cat checkout -q -- s") == 0);
+    write(repo + "/sub/n", "n\n");
+    CHECK(git_in(repo + "/sub", "-c filter.x.clean=cat add n") == 0 &&
+          git_in(repo + "/sub", "-c filter.x.clean=cat commit -qm n") == 0);
+    fs::remove(marker);
+    dirty_sub();
+    const HkFacts moved = hkfs->facts(repo, false, true);
+    CHECK(!moved.clean_git);     // a submodule at another commit: not clean
+    CHECK(!fs::exists(marker));  // and still no filter run
+    // The red control: plain git status, on the same clone, runs the filter.
+    CHECK(git_in(repo, "status --porcelain") == 0);
+    CHECK(fs::exists(marker));
+    fs::remove_all(base);
+#endif
+}
+
 void housekeeping_safe_posix_and_bug10() {
     phase("housekeeping_safe_posix_and_bug10");
     CHECK(is_protected_root("/", "/Users/glenn"));
@@ -1027,6 +1094,7 @@ int main(int argc, char** argv) {
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
+    housekeeping_submodule_canary();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif

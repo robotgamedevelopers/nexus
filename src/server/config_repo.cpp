@@ -214,6 +214,11 @@ bool spawnGit(const std::string& dir, const std::vector<std::string>& args, bool
         full.insert(full.end(), {"-c", "credential.helper=!gh auth git-credential"});
     }
     full.insert(full.end(), args.begin(), args.end());
+    // No git inside a submodule: a .gitmodules entry's `ignore` beats every -c, so only the option on the command
+    // line keeps status and diff from running git in a submodule's directory under that submodule's own config.
+    if (!args.empty() && (args[0] == "status" || args[0] == "diff")) {
+        full.insert(full.end() - static_cast<std::ptrdiff_t>(args.size()) + 1, "--ignore-submodules=all");
+    }
     std::vector<char*> argv;
     for (std::string& a : full) {
         argv.push_back(a.data());
