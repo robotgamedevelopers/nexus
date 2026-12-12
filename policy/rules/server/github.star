@@ -184,9 +184,9 @@ def _letters(arg):
 def _repository(text):
     """`text` if it names a repository as OWNER/NAME, else None."""
     owner, slash, name = text.partition("/")
-    if slash != "/" or not _only(owner, REPO_CHARS) or not _only(name, REPO_CHARS):
+    if slash != "/" or not _only(owner, NAME_CHARS + "-") or not _only(name, REPO_CHARS):
         return None
-    if owner in (".", "..") or name in (".", ".."):
+    if owner[0] not in LETTERS + DIGITS or name in (".", "..") or ".." in name:
         return None
     return text
 
@@ -223,7 +223,7 @@ def _jq_reads_the_environment(args):
 
 def _strip_graphql(document):
     """The document with its strings ("..." and \"\"\"...\"\"\") and comments (# to the line's end) each made one
-    space, as the broker's re.sub did."""
+    space, as the broker's re.sub did, or None on an unclosed or ambiguous string."""
     out = []
     i = 0
     n = len(document)
@@ -237,23 +237,41 @@ def _strip_graphql(document):
             break
         if q < 0 or (h >= 0 and h < q):
             out.append(document[i:h])
-            end = document.find("\n", h)
+            ends = [p for p in (document.find("\n", h), document.find("\r", h)) if p >= 0]
+            end = min(ends) if ends else -1
             out.append(" ")
             i = n if end < 0 else end
             continue
         out.append(document[i:q])
         if document[q:q + 3] == "\"\"\"":
-            close = document.find("\"\"\"", q + 3)
-            if close >= 0:
-                out.append(" ")
-                i = close + 3
-                continue
-        # A one-line string: escapes (a backslash and any character but a newline) and characters other than a quote,
-        # a backslash or a newline, up to its closing quote. Without one the quote stays, as a token.
+            k = q + 3
+            close = -1
+            for _step in range(n + 1):
+                c = document.find("\"\"\"", k)
+                if c < 0:
+                    break
+                bs = 0
+                for b in range(c - 1, q + 2, -1):
+                    if document[b] != "\\":
+                        break
+                    bs += 1
+                if bs == 0:
+                    close = c
+                    break
+                if bs % 2 == 0:
+                    return None
+                k = c + 3
+            if close < 0:
+                return None
+            out.append(" ")
+            i = close + 3
+            continue
+        # A one-line string: escapes (a backslash and any character but a line terminator) and characters other than a
+        # quote, a backslash or a line terminator, up to its closing quote. Unclosed strings fail closed.
         j = q + 1
         closed = -1
         for _step in range(n + 1):
-            stops = [p for p in (document.find("\"", j), document.find("\\", j), document.find("\n", j)) if p >= 0]
+            stops = [p for p in (document.find("\"", j), document.find("\\", j), document.find("\n", j), document.find("\r", j)) if p >= 0]
             if not stops:
                 break
             p = min(stops)
@@ -261,20 +279,20 @@ def _strip_graphql(document):
             if c == "\"":
                 closed = p
                 break
-            if c == "\n" or p + 1 >= n or document[p + 1] == "\n":
+            if c in ("\n", "\r") or p + 1 >= n or document[p + 1] in ("\n", "\r"):
                 break
             j = p + 2
-        if closed >= 0:
-            out.append(" ")
-            i = closed + 1
-        else:
-            out.append("\"")
-            i = q + 1
+        if closed < 0:
+            return None
+        out.append(" ")
+        i = closed + 1
     return "".join(out)
 
 def _graphql_tokens(document):
-    """The tokens of a GraphQL document: "...", names, and every other character on its own."""
+    """The tokens of a GraphQL document: "...", names, and every other character on its own, or None on bad string."""
     text = _strip_graphql(document)
+    if text == None:
+        return None
     for p in GRAPHQL_PUNCT:
         text = text.replace(p, " " + p + " ")
     tokens = []
@@ -306,6 +324,8 @@ def graphql_mutations(document):
     """The field names at the top of every mutation in a GraphQL document, or a string saying why none can be named (a
     fragment spread at its top, a subscription, or braces that do not balance): (fields, why)."""
     tokens = _graphql_tokens(document)
+    if tokens == None:
+        return ([], "The GraphQL document has an unclosed or ambiguous string.")
     fields = []
     kind = None
     depth = 0

@@ -118,6 +118,12 @@ int main() {
              {"api", "graphql", "-f", "query=mutation M($x: I = {a: 1}) { deleteRef(input: $x) { x } }"},
              {"api", "graphql", "-f", "query=mutation { ...F } fragment F on Mutation { deleteRef { x } }"},
              {"api", "graphql", "-f", "query=subscription { x }"}, {"api", "graphql", "-f", "query=mutation {"},
+             {"api", "graphql", "-f", "query=query { viewer { login } } # c\rmutation { deleteRef(input: {}) { x } }"},
+             {"api", "graphql", "-f",
+              "query=query { a(x: \"\"\" \\\"\"\" \"\"\") { id } } mutation { deleteRef(input: $r) { x } } "
+              "query { b(y: \"\"\" \\\"\"\" \"\"\") { id } }"},
+             {"api", "graphql", "-f", "query=query { a(x: \"\"\" \\\\\"\"\" \"\"\") { id } }"},
+             {"api", "graphql", "-f", "query=query { a(x: \"unclosed"},
              {"api", "graphql"}})
         refused(bad, "gh api is the work, never keys, hooks, secrets or settings");
 
@@ -147,6 +153,7 @@ int main() {
              {"api", "graphql", "-f", "query={ viewer { login } }"},
              {"api", "graphql", "-f", "query=query($n: Int!) { repository(owner: \"o\", name: \"r\") "
                                       "{ pullRequest(number: $n) { reviewThreads(first: 9) { nodes { id } } } } }"},
+             {"api", "graphql", "-f", "query=query { a(x: \"\"\"hello \\\"\"\" world\"\"\") { id } }"},
              {"api", "graphql", "-f", "query=mutation R($id: ID!) { r: resolveReviewThread(input: {threadId: $id})"
                                       " { thread { isResolved } } # deleteRef\n}", "-f", "id=T"}})
         allowed(good, "the work AIs do");
@@ -211,6 +218,8 @@ int main() {
              {"pr", "list", "--", "--repo", "o/r"}, {"repo", "view"}, {"repo", "view", "o"},
              {"issue", "transfer", "1", "--repo", "o/r"}, {"api", "repos/{owner}/{repo}/actions/runs/5/jobs"},
              {"api", "repos/o/r/pulls/%2e%2e/%2e%2e/%2e%2e/user/keys"}, {"api", "repos/o/r/pulls%2Fx"},
+             {"pr", "list", "--repo", "-o/r"}, {"pr", "list", "--repo", "o.x/r"},
+             {"pr", "list", "--repo", "o/.."}, {"pr", "list", "--repo", "o/r..x"},
              {"pr", "list", "--repo", "../r"}})
         refused(bad, "one plain repository");
     // The same repository twice is one repository.
@@ -276,6 +285,10 @@ int main() {
         check(!githubGit(host(), "no-such-bundle.json", GitOperation::Fetch, "o/r").writes(), "fetch reads");
         const auto push = githubGit(host(), "no-such-bundle.json", GitOperation::Push, "o/r");
         check(push.allowed && push.writes() && push.operation == "git push", "push writes", push.refused);
+        check(githubGit(host(), "no-such-bundle.json", GitOperation::Fetch, "a-b_c/x.y-z").allowed, "underscore owner");
+        check(!githubGit(host(), "no-such-bundle.json", GitOperation::Push, "-o/r").allowed, "no leading dash");
+        check(!githubGit(host(), "no-such-bundle.json", GitOperation::Push, "o.x/r").allowed, "no dot in owner");
+        check(!githubGit(host(), "no-such-bundle.json", GitOperation::Push, "o/r..x").allowed, "no double dot in repo");
         check(!githubGit(host(), "no-such-bundle.json", GitOperation::Push, "o/r/x").allowed, "one repository");
     }
 

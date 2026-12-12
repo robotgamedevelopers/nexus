@@ -69,6 +69,8 @@ def decide(event, context, config):
         return config.get("fable_fallback_auto", True)
     if event == "account_command":
         linked = context["linked"]
+        if not linked:
+            return None
         current = context["current"]
         navigation = config.get("account_navigation", {})
         steps = navigation.get("steps", {"previous": -1, "next": 1})
