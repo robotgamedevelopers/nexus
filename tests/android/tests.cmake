@@ -30,6 +30,15 @@ target_link_libraries(android_launch_unit PRIVATE nexus_android_launch)
 add_test(NAME android_launch_unit COMMAND android_launch_unit)
 set_tests_properties(android_launch_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
 
+# android_jni_intent_unit: hardened JNI launch-intent reader (src/android_intent_jni.h) over a strict CheckJNI-style
+# mock JavaVM/JNIEnv, through qemu's user mode.
+add_executable(android_jni_intent_unit ${PROJECT_SOURCE_DIR}/tests/android/jni_intent_unit.cpp)
+target_compile_options(android_jni_intent_unit PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(android_jni_intent_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(android_jni_intent_unit PRIVATE nexus_android_launch)
+add_test(NAME android_jni_intent_unit COMMAND android_jni_intent_unit)
+set_tests_properties(android_jni_intent_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
 # Where the tests below keep their directories (each makes only its own last level, as on iOS).
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/android)
 
