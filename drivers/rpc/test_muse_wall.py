@@ -22,13 +22,16 @@ class MuseWall(unittest.TestCase):
         self.cwd = self.root / "project"
 
     def command(self, linux, **options):
-        with patch.object(muse_account, "LINUX", linux), patch.object(muse_account, "linux_wall", return_value=self.wall), \
-                patch.object(muse_account.sys, "platform", "linux" if linux else "darwin"), \
+        with patch.object(muse_account, "LINUX", linux, create=True), \
+                patch.object(muse_account, "linux_wall", return_value=self.wall, create=True), \
+                patch("sys.platform", "linux" if linux else "darwin"), \
                 patch.object(Path, "is_file", return_value=True):
-            return muse_account.chat_command(self.exe, self.home, self.cwd, **options)
+            command = muse_account.chat_command(self.exe, self.home, self.cwd, **options)
+            self.assertNotEqual(command[0], str(self.exe), "a conversation must launch through its wall")
+            return command
 
     def test_linux_uses_the_shared_launcher_and_only_dials_for_tools(self):
-        self.assertTrue(muse_account.NEEDS_SANDBOX)
+        self.assertTrue(getattr(muse_account, "NEEDS_SANDBOX", False))
         self.assertTrue(muse_account.LINUX_WALL)
         for tools in (False, True):
             command = self.command(True, project_socket=self.socket if tools else None, dial_fd=8)
@@ -77,6 +80,6 @@ class MuseWall(unittest.TestCase):
         self.wall = None
         with self.assertRaisesRegex(ValueError, "nexus-sandbox"):
             self.command(True)
-        with patch.object(muse_account, "LINUX", False), patch.object(Path, "is_file", return_value=False), \
+        with patch.object(muse_account, "LINUX", False, create=True), patch.object(Path, "is_file", return_value=False), \
                 self.assertRaisesRegex(ValueError, "macOS sandbox"):
             muse_account.chat_command(self.exe, self.home, self.cwd)
