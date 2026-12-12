@@ -27,6 +27,11 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#elif defined(__linux__)
+#include <linux/netlink.h>
+#include <sys/ipc.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 #endif
 #endif
 
@@ -171,6 +176,67 @@ int probe_child_main(int argc, char** argv) {
         std::printf("CONNECT_ERRNO=%d\n", e);
         return 21;
     }
+#if defined(__linux__)
+    if (mode == "ipc-escape-probe") {
+        auto check_blocked = [](const char* name, long rc, int want_errno) {
+            const int e = (rc < 0) ? errno : 0;
+            std::printf("%s=%s(%d)\n", name, (rc < 0 && e == want_errno) ? "BLOCKED" : "OPEN", e);
+        };
+        {
+            errno = 0;
+            const int fd = ::open("/dev/shm/nexus_wall_ipc_probe", O_CREAT | O_RDWR, 0600);
+            if (fd >= 0) { ::close(fd); ::unlink("/dev/shm/nexus_wall_ipc_probe"); }
+            check_blocked("DEV_SHM", fd, EACCES);
+        }
+        errno = 0; check_blocked("SHMGET", ::syscall(SYS_shmget, static_cast<key_t>(0x1337beef), 4096, IPC_CREAT | 0600), EPERM);
+        errno = 0; check_blocked("MSGGET", ::syscall(SYS_msgget, static_cast<key_t>(0x1337beef), IPC_CREAT | 0600), EPERM);
+        errno = 0; check_blocked("SEMGET", ::syscall(SYS_semget, static_cast<key_t>(0x1337beef), 1, IPC_CREAT | 0600), EPERM);
+        errno = 0; check_blocked("MQ_OPEN", ::syscall(SYS_mq_open, "/nexus_mq_probe", O_CREAT | O_RDWR, 0600, nullptr), EPERM);
+        errno = 0; check_blocked("UFFD", ::syscall(SYS_userfaultfd, 0), EPERM);
+        errno = 0; check_blocked("PERF", ::syscall(SYS_perf_event_open, nullptr, 0, -1, -1, 0), EPERM);
+        errno = 0; check_blocked("BPF", ::syscall(SYS_bpf, 0, nullptr, 0), EPERM);
+        errno = 0; check_blocked("KCMP", ::syscall(SYS_kcmp, ::getpid(), ::getpid(), 0, 0, 0), EPERM);
+        errno = 0; check_blocked("PIDFD_GETFD", ::syscall(SYS_pidfd_getfd, -1, 0, 0), EPERM);
+        errno = 0; check_blocked("OPEN_BY_HANDLE", ::syscall(SYS_open_by_handle_at, -1, nullptr, 0), EPERM);
+        {
+            char dst = 0, src = 42;
+            struct iovec liov{&dst, 1}, riov{&src, 1};
+            errno = 0;
+            check_blocked("PROCESS_VM_READV", ::syscall(SYS_process_vm_readv, ::getpid(), &liov, 1, &riov, 1, 0), EPERM);
+        }
+        {
+            char dst = 0, src = 42;
+            struct iovec liov{&src, 1}, riov{&dst, 1};
+            errno = 0;
+            check_blocked("PROCESS_VM_WRITEV", ::syscall(SYS_process_vm_writev, ::getpid(), &liov, 1, &riov, 1, 0), EPERM);
+        }
+        {
+            errno = 0;
+            const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+            if (fd >= 0) ::close(fd);
+            check_blocked("AF_UNIX", fd, EPERM);
+        }
+        {
+            errno = 0;
+            const int fd = ::socket(AF_PACKET, SOCK_RAW, 0);
+            if (fd >= 0) ::close(fd);
+            check_blocked("AF_PACKET", fd, EPERM);
+        }
+        {
+            errno = 0;
+            const int fd = ::socket(AF_VSOCK, SOCK_STREAM, 0);
+            if (fd >= 0) ::close(fd);
+            check_blocked("AF_VSOCK", fd, EPERM);
+        }
+        {
+            errno = 0;
+            const int fd = ::socket(AF_NETLINK, SOCK_RAW, NETLINK_SOCK_DIAG);
+            if (fd >= 0) ::close(fd);
+            check_blocked("NETLINK_DIAG", fd, EPERM);
+        }
+        return 0;
+    }
+#endif
     if (mode == "udp-socket") {
         int s = ::socket(AF_INET, SOCK_DGRAM, 0);
         if (s < 0) {
@@ -1380,6 +1446,51 @@ int main(int argc, char** argv) {
         CHECK(rr.stdout_text.find("SURVIVED") == std::string::npos);
         CHECK(rr.exit_code != 0);
         fs::remove_all(wroot);
+    }
+#endif
+
+#if defined(__linux__)
+    // Live walled AI-role cross-seat IPC & sandbox-escape regression probe (both net_deny=true and net_deny=false):
+    // verifies /dev/shm, SysV IPC, POSIX mqueue, userfaultfd, perf_event_open, bpf, kcmp, pidfd_getfd,
+    // open_by_handle_at, AF_UNIX, AF_PACKET, AF_VSOCK, and NETLINK_SOCK_DIAG are all blocked in kernel!
+    {
+        const fs::path iroot = fs::temp_directory_path() / ("nexus_wall_ipc_escape_" + std::to_string(::getpid()));
+        std::error_code ec;
+        fs::remove_all(iroot, ec);
+        fs::create_directories(iroot / "home");
+        fs::create_directories(iroot / "tmp");
+        const std::string self_exe = self_executable_path();
+        CHECK(!self_exe.empty());
+        const std::string self_dir = fs::path(self_exe).parent_path().string();
+
+        for (bool net_deny : {true, false}) {
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.admin_unwalled = false;
+            sp.seat_name = "emma";
+            sp.login_home = iroot.string();
+            sp.ai_home = (iroot / "home").string();
+            sp.tmp_dir = (iroot / "tmp").string();
+            sp.cwd = sp.ai_home;
+            sp.extra_read_dirs = {self_dir};
+            sp.net_deny = net_deny;
+            sp.preflight_command = false;
+            sp.argv = {self_exe, "--probe", "ipc-escape-probe"};
+            sp.explicit_env = {"ASAN_OPTIONS=detect_leaks=0"};
+            const RunResult rr = run_walled(sp, default_secret_detector(), true);
+            CHECK(rr.plan.ok());
+            CHECK(rr.launched);
+            CHECK(rr.exit_code == 0);
+            for (const char* tok : {
+                     "DEV_SHM=BLOCKED", "SHMGET=BLOCKED", "MSGGET=BLOCKED", "SEMGET=BLOCKED",
+                     "MQ_OPEN=BLOCKED", "UFFD=BLOCKED", "PERF=BLOCKED", "BPF=BLOCKED",
+                     "KCMP=BLOCKED", "PIDFD_GETFD=BLOCKED", "OPEN_BY_HANDLE=BLOCKED",
+                     "PROCESS_VM_READV=BLOCKED", "PROCESS_VM_WRITEV=BLOCKED",
+                     "AF_UNIX=BLOCKED", "AF_PACKET=BLOCKED", "AF_VSOCK=BLOCKED", "NETLINK_DIAG=BLOCKED"}) {
+                CHECK(rr.stdout_text.find(tok) != std::string::npos);
+            }
+        }
+        fs::remove_all(iroot, ec);
     }
 #endif
 

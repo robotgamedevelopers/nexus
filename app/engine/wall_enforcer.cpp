@@ -230,7 +230,11 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
         forbidden_state.push_back(c_state + "/audit");
         forbidden_state.push_back(c_state + "/link");
         forbidden_state.push_back(c_state + "/bus");
+        forbidden_state.push_back(c_state + "/jobs");
     }
+    const std::vector<std::string> per_seat_roots =
+        c_state.empty() ? std::vector<std::string>{}
+                        : std::vector<std::string>{c_state + "/work", c_state + "/tmp", c_state + "/ais"};
 
     auto check_path = [&](const std::string& raw, bool is_write) -> Status {
         if (raw.empty()) return Status{};
@@ -245,20 +249,34 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
                                   "wall refused: path touches forbidden server state floor: " + raw};
                 }
             }
+            for (const std::string& sr : per_seat_roots) {
+                if (c == sr) {
+                    return Status{Code::invalid, 0,
+                                  "wall refused: cannot grant shared per-seat state root: " + raw};
+                }
+                if (is_same_or_under(c, sr)) {
+                    const std::string own = pspec.seat_name.empty() ? std::string{} : (sr + "/" + pspec.seat_name);
+                    if (own.empty() || !is_same_or_under(c, own)) {
+                        return Status{Code::invalid, 0,
+                                      "wall refused: path touches another seat's state directory: " + raw};
+                    }
+                }
+            }
+        }
+        if (has_sensitive_cred_segment(c)) {
+            return Status{Code::invalid, 0,
+                          "wall refused: sensitive credential directory cannot be granted: " + raw};
         }
         if (is_write) {
             if (!c_home.empty() && c == c_home) {
                 return Status{Code::invalid, 0, "wall refused: cannot grant account_home root as write path"};
-            }
-            if (has_sensitive_cred_segment(c)) {
-                return Status{Code::invalid, 0,
-                              "wall refused: sensitive credential directory cannot be writable: " + raw};
             }
         }
         return Status{};
     };
 
     if (Status s = check_path(pspec.ai_home, true); !s.ok()) return s;
+    if (Status s = check_path(pspec.tmp_dir, true); !s.ok()) return s;
     if (Status s = check_path(pspec.cwd, false); !s.ok()) return s;
     for (const std::string& w : pspec.extra_write_dirs) {
         if (Status s = check_path(w, true); !s.ok()) return s;
@@ -383,10 +401,17 @@ Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnR
     pspec.seat_name = spec.profile_id.empty() ? "job" : spec.profile_id;
     if (!is_valid_single_segment(pspec.seat_name)) return Status{Code::invalid, 0, "wall refused: invalid seat_name/profile_id"};
     pspec.login_home = state_dir_;
+    const fs::path work_seat = fs::path(state_dir_) / "work" / pspec.seat_name;
+    const fs::path tmp_seat = fs::path(state_dir_) / "tmp" / pspec.seat_name;
+    std::error_code ec;
+    if (spec.rw_paths.empty() && request.directory.empty()) {
+        fs::create_directories(work_seat, ec);
+    }
+    fs::create_directories(tmp_seat, ec);
     pspec.ai_home = !spec.rw_paths.empty()
                         ? spec.rw_paths[0]
-                        : (!request.directory.empty() ? request.directory : (state_dir_ + "/work"));
-    pspec.tmp_dir = state_dir_ + "/tmp";
+                        : (!request.directory.empty() ? request.directory : work_seat.string());
+    pspec.tmp_dir = tmp_seat.string();
     pspec.cwd = !request.directory.empty() ? request.directory : pspec.ai_home;
     pspec.extra_read_dirs = spec.ro_paths;
     for (const std::string& rw : spec.rw_paths) {
@@ -418,7 +443,12 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         fs::create_directories(work_ai, ec);
         pspec.ai_home = work_ai.string();
     }
-    pspec.tmp_dir = state_dir_ + "/tmp";
+    {
+        const fs::path tmp_seat = fs::path(state_dir_) / "tmp" / pspec.seat_name;
+        std::error_code ec;
+        fs::create_directories(tmp_seat, ec);
+        pspec.tmp_dir = tmp_seat.string();
+    }
     pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
     pspec.extra_read_dirs = scfg.read_dirs;
     if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
