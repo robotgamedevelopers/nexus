@@ -163,15 +163,28 @@ Status write_private_file_at(int dir_fd, const std::string& filename, std::strin
             ::unlinkat(dir_fd, tmp.c_str(), 0);
             return Status::failed("write failed for " + filename + ": errno " + std::to_string(err));
         }
+        if (n == 0) {
+            ::close(fd);
+            ::unlinkat(dir_fd, tmp.c_str(), 0);
+            return Status::failed("zero-byte short write for " + filename);
+        }
         off += static_cast<std::size_t>(n);
     }
-    (void)::fsync(fd);
+    int fsync_rc = 0;
+    while ((fsync_rc = ::fsync(fd)) != 0 && errno == EINTR) {}
+    if (fsync_rc != 0) {
+        const int err = errno;
+        ::close(fd);
+        ::unlinkat(dir_fd, tmp.c_str(), 0);
+        return Status::failed("fsync failed for " + filename + ": errno " + std::to_string(err));
+    }
     ::close(fd);
     if (::renameat(dir_fd, tmp.c_str(), dir_fd, filename.c_str()) != 0) {
         const int err = errno;
         ::unlinkat(dir_fd, tmp.c_str(), 0);
         return Status::failed("renameat failed for " + filename + ": errno " + std::to_string(err));
     }
+    while (::fsync(dir_fd) != 0 && errno == EINTR) {}
     return Status::ok();
 }
 
@@ -595,9 +608,20 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
             if (::fstat(rfd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_uid == ::getuid() &&
                 fst.st_nlink == 1 && fst.st_size <= 65536) {
                 std::string raw(static_cast<std::size_t>(fst.st_size), '\0');
-                const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
-                if (nr >= 0) {
-                    raw.resize(static_cast<std::size_t>(nr));
+                std::size_t got = 0;
+                bool read_ok = true;
+                while (got < raw.size()) {
+                    const ssize_t nr = ::read(rfd, raw.data() + got, raw.size() - got);
+                    if (nr < 0) {
+                        if (errno == EINTR) continue;
+                        read_ok = false;
+                        break;
+                    }
+                    if (nr == 0) break;
+                    got += static_cast<std::size_t>(nr);
+                }
+                if (read_ok) {
+                    raw.resize(got);
                     JsonValue parsed;
                     if (parse_json(raw, parsed).is_ok() && parsed.as_object()) {
                         root_obj = *parsed.as_object();
@@ -826,10 +850,21 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
             return false;
         }
         std::string raw(static_cast<std::size_t>(fst.st_size), '\0');
-        const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
+        std::size_t got = 0;
+        bool read_ok = true;
+        while (got < raw.size()) {
+            const ssize_t nr = ::read(rfd, raw.data() + got, raw.size() - got);
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                read_ok = false;
+                break;
+            }
+            if (nr == 0) break;
+            got += static_cast<std::size_t>(nr);
+        }
         ::close(rfd);
-        if (nr < 0) return false;
-        raw.resize(static_cast<std::size_t>(nr));
+        if (!read_ok) return false;
+        raw.resize(got);
         return parse_json(raw, out).is_ok() && out.is_object();
     };
     const std::string home(account_home);
@@ -1142,7 +1177,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     ::close(cur_fd);
     if (session_fd < 0) return closed_ids;
 
-    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
     struct stat lkst{};
     if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
@@ -1150,7 +1185,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
 
-    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW | O_NONBLOCK);
     if (log_fd < 0) {
         (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
@@ -1168,7 +1203,11 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     while (rd_off < content.size()) {
         const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
                                    static_cast<off_t>(rd_off));
-        if (nr <= 0) break;
+        if (nr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nr == 0) break;
         rd_off += static_cast<std::size_t>(nr);
     }
     if (rd_off == content.size()) {
@@ -1178,8 +1217,16 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             std::size_t wr_off = 0;
             while (wr_off < append_buf.size()) {
                 const ssize_t nw = ::write(log_fd, append_buf.data() + wr_off, append_buf.size() - wr_off);
-                if (nw <= 0) break;
+                if (nw < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (nw == 0) break;
                 wr_off += static_cast<std::size_t>(nw);
+            }
+            if (wr_off < append_buf.size()) {
+                if (::ftruncate(log_fd, lgst.st_size) != 0) {}
+                closed_ids.clear();
             }
             (void)::fsync(log_fd);
             (void)::fsync(session_fd);
