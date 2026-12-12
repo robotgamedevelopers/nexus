@@ -19,15 +19,18 @@ foreach(layer IN ITEMS APP_STORE NEXUS_VAULT NEXUS_APP_BUS)
 endforeach()
 CMAKE
 
+plain() {
+    cmake -S "$GITHUB_WORKSPACE" -B "$NEXUS_BUILD" -G Ninja "$@"
+}
 configure() {
-    cmake -S "$GITHUB_WORKSPACE" -B "$NEXUS_BUILD" -G Ninja -C "$preload" "$@"
+    plain -C "$preload" "$@"
 }
 expect() {
     grep -Fxq "$1:BOOL=$2" "$NEXUS_BUILD/CMakeCache.txt" || { echo "expected $1=$2" >&2; exit 1; }
 }
 
 export NEXUS_BUILD="$root/fleet-build/v2-unified-linux-gcc"
-OLD_BENCHMARK=1 configure
+OLD_BENCHMARK=1 plain
 expect APP_STORE_TESTS OFF
 configure -DNEXUS_VAULT_TESTS=OFF -DAPP_STORE_MODELS=ON
 configure
@@ -36,14 +39,44 @@ expect NEXUS_APP_BUS_TESTS ON
 expect NEXUS_VAULT_TESTS OFF
 expect APP_STORE_MODELS ON
 
-# A documented all-OFF selection has the same values but must survive.
+# A later deliberate all-OFF selection has the same values but must survive.
 configure -DAPP_STORE_TESTS=OFF -DNEXUS_APP_BUS_TESTS=OFF -DAPP_STORE_MODELS=OFF
 configure
 expect APP_STORE_TESTS OFF
 expect NEXUS_VAULT_TESTS OFF
 expect NEXUS_APP_BUS_TESTS OFF
 
+# The v2 push after #1762 may configure before the preload lands. The
+# help text returns but the test switches stay OFF until migration.
+export NEXUS_BUILD="$root/fleet-build/v2-unified-linux-clang"
+OLD_BENCHMARK=1 plain
+plain
+grep -Fxq '//Build tests' "$NEXUS_BUILD/CMakeCache.txt"
+expect APP_STORE_TESTS OFF
+configure
+expect APP_STORE_TESTS ON
+expect NEXUS_VAULT_TESTS ON
+expect NEXUS_APP_BUS_TESTS ON
+
+# An intermediate nightly can have explicitly requested models too.
+export NEXUS_BUILD="$root/fleet-build/v2-models"
+OLD_BENCHMARK=1 plain
+plain -DAPP_STORE_MODELS=ON
+configure
+expect APP_STORE_MODELS ON
+expect APP_STORE_TESTS ON
+expect NEXUS_VAULT_TESTS ON
+expect NEXUS_APP_BUS_TESTS ON
+
+# A new fleet cache is marked on the first configure, before any options exist.
+export NEXUS_BUILD="$root/fleet-build/v2-nightly-tier"
+configure -DAPP_STORE_TESTS=OFF -DNEXUS_VAULT_TESTS=OFF -DNEXUS_APP_BUS_TESTS=OFF
+configure
+expect APP_STORE_TESTS OFF
+expect NEXUS_VAULT_TESTS OFF
+expect NEXUS_APP_BUS_TESTS OFF
+
 export NEXUS_BUILD="$root/other/v2-unified-linux-gcc"
-OLD_BENCHMARK=1 configure
+OLD_BENCHMARK=1 plain
 configure
 expect APP_STORE_TESTS OFF
