@@ -44,8 +44,8 @@ int b64_val(unsigned char c) noexcept {
 }
 
 class ProcessCommandRunner final : public CommandRunner {
-public: Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms, Clock& clock,
-               int& exit_code, std::string& output) override {
+public: Status run(const std::vector<std::string>& argv, const std::string&, std::int64_t timeout_ms,
+               Clock& clock, int& exit_code, std::string& output) override {
         exit_code = -1;
         output.clear(); if (argv.empty()) return Status{Code::invalid, 0, "command runner: empty argv"};
         std::string resolved;
@@ -147,7 +147,12 @@ Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
     return Status{};
 }
 
-std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key) {
+// Stubs: the nonce is not made, read or checked yet (the tests that follow are red).
+bool connect_nonce_usable(std::string_view) { return false; }
+Status make_connect_nonce(std::string& out) { out.clear(); return Status{Code::invalid, 0, "not made"}; }
+Status read_connect_nonce(std::string_view, std::string& nonce) { nonce.clear(); return Status{Code::invalid, 0, "not read"}; }
+
+std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key, std::string_view) {
     return "NEXUS CONNECT " + std::to_string(port) + " " + encode_key(key) + "\n";
 }
 
@@ -196,6 +201,8 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
     return found ? Status{} : Status{Code::protocol, 0, "missing NEXUS CONNECT line"};
 }
 
+Status parse_connect(const std::string& output, std::string_view, ConnectInfo& out) { return parse_connect(output, out); }
+
 static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, const char* flag, bool with_timeout) {
     // No connection sharing (#1082 H-02): a ControlMaster socket would carry the bootstrap over a connection whose KEX
     // and ciphers this argv never chose.
@@ -225,7 +232,7 @@ std::vector<std::string> bootstrap_argv(const BootstrapOptions& opts) {
 Status resolve_host(const BootstrapOptions& opts, Clock& clock, CommandRunner& runner, std::string& out_host) {
     out_host.clear(); if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || opts.ssh_port < 0 || opts.ssh_port > 65535) return Status{Code::invalid, 0, "resolve_host: invalid options"};
     int code = -1; std::string out;
-    if (Status rs = runner.run(resolve_host_argv(opts), opts.timeout_ms, clock, code, out); !rs.ok()) return rs;
+    if (Status rs = runner.run(resolve_host_argv(opts), std::string(), opts.timeout_ms, clock, code, out); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh -G exited " + std::to_string(code)};
     std::istringstream iss(out);
     std::string line, host; bool saw_kex = false, saw_ciphers = false;
@@ -265,7 +272,7 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
     int code = -1; std::string raw;
     ScrubBuf<std::string> scrub_raw{raw};
-    if (Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
+    if (Status rs = runner.run(bootstrap_argv(opts), std::string(), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
     ConnectInfo ci;
     if (Status cs = parse_connect(raw, ci); !cs.ok()) return cs;
