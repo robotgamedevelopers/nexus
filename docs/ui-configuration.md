@@ -755,7 +755,7 @@ default, a close past it ending the oldest; on the desktop only, a server termin
 Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
 Option-delete, Up and Down, Command-C/X/V: Prax's text editing), Tab completing a model, effort or email,
 double-click to quote, and Command-Q (macOS's own Quit, which nexus turns into hide). Slash commands are renamed,
-added or taken out by editing the rules (`_COMMANDS`, `_COMMAND_HELP` in `policy/rules/client/window.star`), not by a
+added or taken out by editing the rules (`COMMANDS` in `policy/rules/commands.star` and `_COMMAND_HELP` in `policy/rules/client/window.star`), not by a
 setting; `command_help` adds or rewords a line.
 
 For example, to put the find keys first:

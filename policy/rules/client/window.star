@@ -1,3 +1,4 @@
+load("commands.star", _COMMANDS = "COMMANDS", _family_model = "family_model")
 load("client/accounts.star", account_window = "describe")
 """The window application. The platform draws the panels and captures the declared keys."""
 
@@ -171,62 +172,6 @@ def _command_problem(words):
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
     return name + " takes nothing after it." + (" " + usage[0] if usage else "")
-
-# Every Nexus slash command: where it is answered, and whether it needs the model (docs/policy.md, "The command table").
-# Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
-# commands and which ones MUST wowrk even when out of credits."; of the ones that need the model, "I'd prefer if you just
-# queue these up or discard them. I don't need chatty responses."
-#
-# A command Nexus itself answers, or one that changes the conversation's own settings, runs in every state (out of
-# credits, signed out, mid-turn) and is never sent to the AI as a prompt: prompt_command below is these names, which
-# keeps the account reminder's Enter and the window's sign-in off them. Only a command that needs the model to do work
-# may wait, with no notice: it goes as a prompt does. None of Nexus's own does. A line starting with "/" that is not here
-# goes to the AI as any prompt does, with no notice.
-#
-# Each row: (where it is answered, whether it needs the model). "window" is this policy (prompt_key and the key bindings below) and src/view.cpp promptKey; "server" is
-# server/conversation.star's _command, applied by Hub::applyMessage, which marks each answer so hide mode shows it. The
-# window sends a server command up as the person's text, and the server answers it and never hands it to a driver
-# (sync_unit every_command_answered_out_of_credits_and_signed_out answers each server row; the list there and
-# conversation.star's _command change with this table).
-_COMMANDS = {
-    # Where the person stands.
-    "/help": ("window", False),
-    "/info": ("server", False),
-    "/update": ("server", False),
-    "/usage": ("server", False),
-    "/agents": ("server", False),
-    # The way out: another account (signed in, or signed in to first: /account), a sign-out.
-    "/account": ("window", False),
-    "/logout": ("window", False),
-    # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
-    # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
-    # /compact only marks the next turn to start from Nexus's own transcript handoff (compact_context): it asks the
-    # model for nothing. /clear signed out clears the window's own copy (clear_local).
-    "/model": ("server", False),
-    "/effort": ("server", False),
-    "/goal": ("server", False),
-    # /name <words> names the session in its AI's list; /name clear clears the name; /name alone answers with the name
-    # (the server keeps it: SessionInfo name).
-    "/name": ("server", False),
-    "/compact": ("server", False),
-    # /merge: the window shows the merged session once the server makes it, and the server does the rest (docs/merge.md).
-    "/merge": ("window", False),
-    "/clear": ("server", False),
-    "/quiet": ("window", False),
-    "/loud": ("window", False),
-    "/secrets": ("window", False),
-    # Control of the session and the window.
-    "/stop": ("window", False),
-    # /load opens the Load modal of the AI's archived sessions, as Command-L does (the same window command).
-    "/load": ("window", False),
-    # /new [name] makes a new session of the tab's AI, as Command-N does, and names it as /name does; /terminal opens a
-    # terminal tab, as Command-T does (the same window commands).
-    "/new": ("window", False),
-    "/terminal": ("window", False),
-    "/close": ("window", False),
-    "/restart": ("window", False),
-    "/quit": ("window", False),
-}
 
 # The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
 _NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
@@ -1246,8 +1191,11 @@ def handle(event, state, config):
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
                            ("/account ", accounts)]
-            if len(words) >= 2 and words[0] == "/model" and words[1] in models:
-                completions.append(("/model " + words[1] + " ", models[words[1]]))
+            if len(words) >= 2 and words[0] == "/model" and draft.startswith("/model " + words[1] + " "):
+                # Complete the effort for the same row the server would select, leaving the alias as typed.
+                selected_model = _family_model(words[1], order, catalog.get("resolved", {}))
+                if selected_model:
+                    completions.append(("/model " + words[1] + " ", models[selected_model]))
             for command, choices in completions:
                 if draft.startswith(command) and choices:
                     value = draft[len(command):]

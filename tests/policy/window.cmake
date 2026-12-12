@@ -1,6 +1,6 @@
 file(REMOVE_RECURSE "${ROOT}")
 file(MAKE_DIRECTORY "${ROOT}/rules" "${ROOT}/activated" "${ROOT}/notices")
-file(COPY "${RULES}/client" DESTINATION "${ROOT}/rules")
+file(COPY "${RULES}/commands.star" "${RULES}/client" DESTINATION "${ROOT}/rules")
 file(READ "${CMAKE_CURRENT_LIST_DIR}/fixtures/plugins/config.json" config)
 string(JSON config SET "${config}" account_auto_label [["rotate"]])
 string(JSON config SET "${config}" overlay_opacity 0.35)

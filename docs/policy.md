@@ -949,7 +949,8 @@ changes together with the request acknowledgement. The client accepts a single `
 the exact draft `/logout`. It targets the account the server confirmed for this conversation. The command stays in the
 window when queued or unsupported. Sign-out removes the selected nexus login and returns the AI tab to its sign-in card. An active turn or browser sign-in must finish first. Stop, credential input and sign-in take dedicated engine paths.
 
-The shipped modules are `client/window.star`, `server/conversation.star` and `server/sessions.star`. Add modules in
+Both policy bundles load `commands.star`. The window loads `client/window.star` and the server loads
+`server/conversation.star` and `server/sessions.star`. Add modules in
 your fork, import them from an entry point, and check the imports in with the config. For a complete registration
 and both native and script handlers, see [tab and service plugins](plugins.md).
 
@@ -1133,9 +1134,13 @@ A command nexus itself answers, or one that changes the conversation's own setti
 credits, signed out (with the sign-in card put aside, as it is for typing anything), and while the AI works. It is never
 sent to the AI as a prompt. Only a command that needs the model to do work may wait, with no notice: it goes as any
 prompt does. None of nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
-any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/client/window.star`: the
+any prompt does, with no notice. Both the window and server import `COMMANDS` from
+`policy/rules/commands.star` as `_COMMANDS`. The
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
-names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
+names, and the server's `server/conversation.star` `_command` answers its server rows.
+The same module’s `family_model` resolves an exact catalog key, then a resolved full ID, then the newest matching
+family. Tab uses that choice to complete effort levels without replacing a typed alias. The server resolves
+the alias again against its current catalog when the command arrives. `/help` stays the reference for what each command does.
 
 nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
 allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
