@@ -51,11 +51,16 @@ env:
   # because its build directory already held the objects. Neither job takes the other's build time any more.
   NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$|merge_functional_)'
 
-# A pull request's run is superseded by a newer push to it. A run on main never is: each commit to main has a group of
-# its own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
-# finished result.
+# A pull request's run is superseded by a newer push to it: one group per workflow and pull request number, and the
+# newer run cancels the older one, queued or running. A run on main never is: each commit to main has a group of its
+# own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
+# finished result. The cancelled run ends at once only since its verdict jobs skip in a cancelled run (ci-everywhere,
+# below); the newer run waits for it to end. The reusable workflows it calls (tailscale.yml) set no concurrency of their
+# own: there github.workflow is the caller's, so a group there would be this one, and the call would wait on itself.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.ref == 'refs/heads/main' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -839,6 +844,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Reject changed fleet staging tools before execution
+        run: python3 -IB tests/driver/test_fleet_stage.py
       - name: The pinned nova-tools commit
         shell: bash
         run: |
@@ -915,8 +922,12 @@ jobs:
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
   # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here.
   # roadmap-publish is a publication, not a check, and is left out.
-  # Both run in a cancelled run too (if: always()): its stopped checks leave ci-everywhere not verified, never red,
-  # and a skipped ci-everywhere would read as passed to a required check.
+  # Both run after a red or timed-out leg (if: !cancelled()), never in a cancelled run: there they skip, so the run ends
+  # as soon as its legs are cancelled and frees its concurrency group for the newer push. With if: always() they were
+  # queued after the cancel, waited for a Linux runner behind every other queued job, and held the group meanwhile, so
+  # the newer run sat pending behind a run that would never test anything. A cancelled run's legs are cancelled check
+  # runs on its head, which the merge tools read as not passed (app/edges forge, nova-sprint's landing); the repository
+  # has no required check, so a skipped ci-everywhere is never read as passed by GitHub.
   # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   ci-everywhere-legs:
@@ -924,7 +935,7 @@ jobs:
     needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
             claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
             schema-generated, tailscale]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -961,7 +972,7 @@ jobs:
       || ((needs.ci-everywhere-legs.outputs.state != 'passed' && needs.ci-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [ci-everywhere-legs]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}
