@@ -337,7 +337,10 @@ jobs:
             *) echo "::error::$(hostname -s) is not inside WSL2 (kernel $kernel): the wsl2 label belongs only to runners in captain's WSL2 distro"; exit 1 ;;
           esac
       - name: The sandbox's --net-allow relay and its probes
-        run: bash .github/go-tests.sh tools/sandbox -tags functional -run 'NetAllow|NetDeny|CheckAndProbe' ./...
+        env:
+          NEXUS_GO_TESTS_NOT_RUN_FAILS: '1'   # this job is where the relay runs: a NOT RUN here is a failure
+        # TestNetAllowRelayAsRoot needs root, which no runner login has: left out by name rather than reported NOT RUN.
+        run: bash .github/go-tests.sh tools/sandbox -tags functional -run 'NetAllow|NetDeny|CheckAndProbe' -skip 'TestNetAllowRelayAsRoot' ./...
 
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run
@@ -893,7 +896,7 @@ jobs:
   ci-everywhere-legs:
     name: ci-everywhere-legs
     needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
-            claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
+            go-functional-wsl2, claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
             schema-generated, tailscale]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
