@@ -80,6 +80,11 @@ int main(int argc, char** argv) {
 #else
     struct stat before {}, after {};
     if (::chmod(dest.c_str(), 0640) != 0 || ::stat(dest.c_str(), &before) != 0) return 1;
+    bool replaced = true;
+    if (::chmod(dest.c_str(), 01640) != 0 ||
+        confined_commit_copy_from(source.string(), root.string(), "nested/file", why, &replaced) ||
+        replaced || read_file(dest) != "old" || why.find("special mode") == std::string::npos) return 1;
+    if (::chmod(dest.c_str(), 0640) != 0) return 1;
     std::ifstream reader(dest);
     if (!confined_commit_copy_from(source.string(), root.string(), "nested/file", why) ||
         std::string(std::istreambuf_iterator<char>(reader), std::istreambuf_iterator<char>()) != "old") {
@@ -98,20 +103,25 @@ int main(int argc, char** argv) {
             stop_at = step;
             seen = 0;
             data_synced = publication_synced = false;
-            if (confined_commit_copy_from(source.string(), root.string(), "nested/file", why) || seen != step) {
+            bool replaced_at_stop = false;
+            if (confined_commit_copy_from(source.string(), root.string(), "nested/file", why, &replaced_at_stop) ||
+                seen != step || replaced_at_stop != (step >= 4)) {
                 std::cerr << "missed interruption " << step << ": " << why << '\n';
                 return 1;
             }
+            // Recreate the old in-place first write on the fixture. Classify what actually
+            // reached the destination, including a prefix that is neither old nor complete.
+            const bool truncate = mutation == "--faulty-truncate" && step == 2;
+            if (truncate && !(std::ofstream(dest, std::ios::binary) << payload.substr(0, 16384))) return 1;
             const bool published = fs::exists(dest) && read_file(dest) == payload;
             const bool original = existing ? read_file(dest) == "old" : !fs::exists(dest);
-            if (step < 4 ? !original : !published) return 1;
+            if (truncate ? (original || published) : (step < 4 ? !original : !published)) return 1;
             if (mutation.empty() && (data_synced != (step >= 3) || publication_synced != (step == 5))) {
                 std::cerr << "missing or reordered flush at step " << step << '\n';
                 return 1;
             }
-            const bool faulty = mutation == "--faulty-truncate" && step == 2;
             records.push_back("[step |-> " + std::to_string(step) + ", visible |-> " +
-                              (faulty ? "2" : published ? "1" : "0") +
+                              (original ? "0" : published ? "1" : "2") +
                               ", dataSynced |-> " + (data_synced ? "TRUE" : "FALSE") +
                               ", publicationSynced |-> " + (publication_synced ? "TRUE" : "FALSE") + "]");
             stop_at = 0;
