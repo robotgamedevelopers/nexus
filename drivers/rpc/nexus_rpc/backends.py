@@ -13,8 +13,8 @@ import uuid
 import logging
 
 from . import secret_tool
-from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, catalog_root, generation,
-                      listed_catalog, read_cache, session_catalog, write_json)
+from .catalog import (CATALOG_FORMAT, account_lock, account_path, acp_models, acp_option, acp_values, catalog_root,
+                      current_catalog, generation, listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
 from . import image_fit
@@ -593,9 +593,9 @@ def take_instructions(turn):
     return owed
 
 
-async def refresh_choices(rpc, provider, account):
+async def refresh_choices(rpc, provider, account, captured):
     try:
-        return await session_catalog(provider, account, lambda: listed_catalog(rpc, provider))
+        return await session_catalog(provider, account, lambda: listed_catalog(rpc, provider), captured=captured)
     except (Failure, OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", provider)
         return next(iter(read_cache(account_path(provider, account)).get("order", [])), None)
@@ -1678,6 +1678,7 @@ class AntigravityAgents:
 
 
 async def codex(rpc, turn):
+    captured = generation()
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
         "clientInfo": {"name": "nexus", "version": "1"},
@@ -1694,7 +1695,7 @@ async def codex(rpc, turn):
     if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
         raise Failure("Sign in to the Personal workspace for the selected ChatGPT email.", "no-credential", revoked=True)
     turn.credential(subscription("codex", auth.get("planType")))
-    first = await refresh_choices(rpc, "codex", turn.account)
+    first = await refresh_choices(rpc, "codex", turn.account, captured)
     turn.model = turn.model or first
     # Older app servers can decline the optional quota method. They can still serve the turn.
     snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
@@ -1986,7 +1987,7 @@ async def acp_efforts(rpc, sid, configs):
     return efforts, last
 
 
-async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None, directory=None):
+async def account_efforts(rpc, sid, configs, home, *, captured, force=False, directory=None):
     """Reuse this account's successful discovery for a day; ACP reports the available models on session open."""
     model = acp_option(configs, "model") or {}
     offered = list(acp_values(model.get("options", [])))
@@ -2000,8 +2001,7 @@ async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None
         try:
             data = json.loads(path.read_text())
             levels = data["levels"]
-            if (captured is not None and data.get("generation", "") == captured
-                    and 0 <= time.time() - data["checked"] < 86400 and data["offered"] == offered
+            if (current_catalog(data, captured) and data["offered"] == offered
                     and isinstance(levels, dict) and levels.get(current) == current_levels
                     and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
                             for group in levels.values())):
@@ -2016,15 +2016,14 @@ async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None
 
     # A second session waiting on the same account can reuse the first session's completed check.
     async with account_lock(path.with_suffix(".lock")):
-        if captured is None:
-            captured = generation(directory)
         cached = None if force else recent()
         if cached is not None:
             return cached, configs
         levels, restored = await acp_efforts(rpc, sid, configs)
         defaults = getattr(rpc, "_acp_default_efforts", None) if rpc is not None else None
         if levels is not None and captured is not None and captured == generation(directory):
-            payload = {"checked": time.time(), "generation": captured, "offered": offered, "levels": levels}
+            payload = {"checked": time.time(), "generation": captured, "format": CATALOG_FORMAT,
+                       "offered": offered, "levels": levels}
             if isinstance(defaults, dict) and defaults:
                 payload["defaults"] = defaults
             write_json(path, json.dumps(payload))
@@ -2054,6 +2053,7 @@ def serve_project_methods(rpc, turn, sid):
 
 
 async def acp(rpc, turn):
+    captured = generation()
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
     if getattr(turn, "project_socket", None):
@@ -2088,7 +2088,6 @@ async def acp(rpc, turn):
         opened.append(True)
         owed()
 
-    captured = generation()
     observed_at = time.time()
     result = await session(
         replaying,
@@ -2663,13 +2662,14 @@ def muse_model(model):
 
 
 async def muse(rpc, turn):
+    captured = generation()
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
         "clientInfo": {"name": "nexus", "version": "1"},
         "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
-    first = await refresh_choices(rpc, "muse", turn.account)
+    first = await refresh_choices(rpc, "muse", turn.account, captured)
     turn.model = turn.model or first
     turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
     # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool

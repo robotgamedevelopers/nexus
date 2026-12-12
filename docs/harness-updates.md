@@ -11,10 +11,12 @@ harnesses automatically)."
 
 Type `/update` once in any conversation to mark all harnesses due. The request survives a server restart.
 The next session on each harness requests a binary check and refreshes the models available to its account.
-A successful discovery is reused for up to 24 hours, and only by a Claude driver that names models the same way: one
-written by an older driver (its `format` stamp, `drivers/claude/src/discovery.ts` `kCatalogFormat`) is refreshed at the
-next session. A failed discovery leaves the last successful list available
-and the next session can retry. Antigravity can also refresh earlier when the session advertises changed offerings.
+Each harness shares a successful discovery for up to 24 hours across sessions on the same account.
+The next session refreshes sooner if the clock moved behind the last check or the driver changed how it
+records models (the catalog’s `format` stamp, `kCatalogFormat` for Claude and `CATALOG_FORMAT` for RPC).
+A session already starting when you request an update cannot consume that request. A failed discovery
+keeps the last good list and the next session can retry. Grok and Antigravity also accept changed offerings
+advertised when the session opens.
 
 The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
 apply. Grok and Antigravity run their binary updaters at a safe moment. Muse reports its installed version and
