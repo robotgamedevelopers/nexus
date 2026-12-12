@@ -430,6 +430,48 @@ int main() {
                                 R"(},{"sprint/row/bob":)" + row + "}]")));
                     }
                 }
+                // A seat's hold is the coordinator's. rowan holds bob; bob unhooks and hooks again asking for
+                // held:false, and stays held. Nor may bob lift it by writing his own row.
+                {
+                    auto row_held = [&]() { return sprint_rec("sprint/row/bob").find("\"held\":true") != std::string::npos; };
+                    CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["hold",{"kind":"row","target":"bob","reason":"pause"}])")));
+                    CHECK(row_held());
+                    CHECK(verb_ok(call("bob", verbs, "dispatch", R"(["unhook",{}])")));
+                    CHECK(verb_ok(call("bob", verbs, "dispatch", R"(["hook",{"role":"worker","session":"s-bob-2","held":false}])")));
+                    CHECK(sprint_rec("sprint/row/bob").find("s-bob-2") != std::string::npos);
+                    CHECK(row_held());
+                    const std::string shown = call("bob", verbs, "dispatch", R"(["show",{"target":"bob"}])");
+                    CHECK(shown.find("\"held\":true") != std::string::npos);
+                    CHECK(shown.find("\"held\":false") == std::string::npos);
+                    const auto bob_rec = eng.store().get("sprint", "sprint/row/bob");
+                    CHECK(bob_rec.has_value());
+                    if (bob_rec) {
+                        std::string row(bob_rec->value.begin(), bob_rec->value.end());
+                        const auto at = row.find("\"held\":true");
+                        CHECK(at != std::string::npos);
+                        if (at != std::string::npos) row.replace(at, 11, "\"held\":false");
+                        CHECK(!verb_ok(call("bob", probe, "cas",
+                            R"([{"sprint/row/bob":)" + std::to_string(bob_rec->version) +
+                                R"(},{"sprint/row/bob":)" + row + "}]")));
+                        CHECK(!verb_ok(call("bob", probe, "cas",
+                            R"([{"sprint/row/bob":)" + std::to_string(bob_rec->version) + R"(},{"sprint/row/bob":null}])")));
+                    }
+                    CHECK(row_held());
+                    // The coordinator's unhold lifts it; bob cannot then hold himself by a row write either.
+                    CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["unhold",{"kind":"row","target":"bob","reason":"resume"}])")));
+                    CHECK(!row_held());
+                    const auto bob2 = eng.store().get("sprint", "sprint/row/bob");
+                    if (bob2) {
+                        std::string row(bob2->value.begin(), bob2->value.end());
+                        const auto at = row.find("\"held\":false");
+                        CHECK(at != std::string::npos);
+                        if (at != std::string::npos) row.replace(at, 12, "\"held\":true");
+                        CHECK(!verb_ok(call("bob", probe, "cas",
+                            R"([{"sprint/row/bob":)" + std::to_string(bob2->version) +
+                                R"(},{"sprint/row/bob":)" + row + "}]")));
+                    }
+                    CHECK(!row_held());
+                }
                 // No bound caller: the write is refused.
                 CHECK(!eng.starlark().call(probe, "cas", R"([{},{"sprint/card/unbound":{"id":"unbound"}}])").ok);
                 CHECK(sprint_rec("sprint/card/unbound").empty());

@@ -1468,7 +1468,8 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             out_json = "forbidden: sprint writes need a bound caller";
             return false;
         }
-        if (!caller_holds_grant(caller, std::string(kSprintCoordinateGrant))) {
+        const bool coordinates = caller_holds_grant(caller, std::string(kSprintCoordinateGrant));
+        if (!coordinates) {
             for (const auto& kv : *wr_map) {
                 if (!sprint_key_writable_without_grant(caller, kv.first)) {
                     refuse_identity(cap, "write to " + kv.first + " needs " + std::string(kSprintCoordinateGrant));
@@ -1480,6 +1481,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         }
 
         std::string conflict_key;
+        std::string held_key;
         std::map<std::string, std::uint64_t> new_versions;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& kv : *exp_map) {
@@ -1490,6 +1492,33 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 if (cur_v != want) {
                     conflict_key = kv.first;
                     return store::Status::conflict("cas conflict on " + kv.first);
+                }
+            }
+            // A seat's hold is the coordinator's: without the grant, a write to the caller's own row may not
+            // change its held flag (nor erase a held row), so a held seat cannot lift its own hold.
+            if (!coordinates) {
+                for (const auto& kv : *wr_map) {
+                    if (kv.first.rfind("sprint/row/", 0) != 0) continue;
+                    bool held_now = false;
+                    if (const auto cur = tx.get("sprint", kv.first)) {
+                        jl::JsonValue cv;
+                        std::string cerr;
+                        if (jl::parse_json(bytes_to_str(cur->value), cv, cerr)) {
+                            if (const auto* co = cv.as_object()) {
+                                if (const auto h = co->find("held"); h != co->end()) held_now = jv_bool(h->second).value_or(false);
+                            }
+                        }
+                    }
+                    bool held_next = false;
+                    if (kv.second.is_null()) {
+                        held_next = false;
+                    } else if (const auto* no = kv.second.as_object()) {
+                        if (const auto h = no->find("held"); h != no->end()) held_next = jv_bool(h->second).value_or(false);
+                    }
+                    if (held_now != held_next) {
+                        held_key = kv.first;
+                        return store::Status::refused("held is the coordinator's on " + kv.first);
+                    }
                 }
             }
             for (const auto& kv : *wr_map) {
@@ -1508,6 +1537,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             }
             return store::Status::ok();
         });
+        if (!held_key.empty()) {
+            refuse_identity(cap, "change of held on " + held_key + " needs " + std::string(kSprintCoordinateGrant));
+            out_json = "forbidden: " + caller + " lacks " + std::string(kSprintCoordinateGrant) +
+                       " to change held on " + held_key;
+            return false;
+        }
         if (!st.is_ok()) {
             out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(conflict_key) + "}";
             return true;
