@@ -287,8 +287,9 @@ Status BusEngine::init_home(std::string server_guid, std::string epoch) {
     if (!is_guid_shape(server_guid)) {
         return Status::Refused("bad_guid", "server GUID must have UUID 8-4-4-4-12 hex shape", "supply valid UUID");
     }
-    if (epoch.empty()) {
-        return Status::Refused("bad_epoch", "store epoch cannot be empty", "supply 16-hex epoch");
+    if (epoch.empty() || !one_line(epoch, 64)) {
+        return Status::Refused("bad_epoch", "store epoch must be 1..64 clean single-line UTF-8 bytes",
+                               "supply 16-hex epoch");
     }
     std::lock_guard<std::mutex> lock(mu_);
     return mutate([&](BusState& st) {
@@ -341,6 +342,10 @@ Status BusEngine::add_ai(std::string name, std::string default_instance,
     std::string why;
     if (!valid_ai_name(name, &why)) return Status::Refused("bad_ai_name", why, "choose valid AI name");
     if (default_instance.empty()) default_instance = "local";
+    if (!one_line(default_instance, 128)) {
+        return Status::Refused("bad_instance", "default_instance must be clean single-line UTF-8 <= 128 bytes",
+                               "pass clean instance name");
+    }
     for (const auto& ep : outside_endpoints) {
         if (!valid_ai_name(ep, &why)) {
             return Status::Refused("bad_outside_endpoint", "invalid endpoint '" + ep + "': " + why,
@@ -386,7 +391,11 @@ Status BusEngine::add_outside_endpoint(std::string ai_name, std::string endpoint
 Status BusEngine::remove_ai(std::string name) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    std::vector<std::string> returned_senders;
+    std::string removed_ai_name;
+    const Status st_res = mutate_writable([&](BusState& st) {
+        returned_senders.clear();
+        removed_ai_name.clear();
         auto* ai = find_ai_mut(st, name);
         if (!ai) return Status::Refused("unknown_ai", "AI '" + name + "' not found", "check AI list");
         if (ai->removed) return Status::Ok();
@@ -402,7 +411,7 @@ Status BusEngine::remove_ai(std::string name) {
                 (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed)) {
                 m.stage = MessageStage::Returned;
                 m.hold_reason = "recipient AI '" + ai->name + "' removed";
-                friend_notes_.returned(now_ms, m.from_ai, ai->name);
+                returned_senders.push_back(m.from_ai);
             }
         }
         st.continuing_sessions.erase(ai->ai_uid);
@@ -419,14 +428,28 @@ Status BusEngine::remove_ai(std::string name) {
             }
         }
         ai->removed = true;
-        friend_notes_.forget(ai->name);
+        removed_ai_name = ai->name;
         return Status::Ok();
     });
+    if (st_res.ok && !removed_ai_name.empty()) {
+        for (const auto& s : returned_senders) friend_notes_.returned(now_ms, s, removed_ai_name);
+        friend_notes_.forget(removed_ai_name);
+        avail_.erase(ascii_lower(removed_ai_name));
+    }
+    return st_res;
 }
 
 Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug,
                                std::string instance, bool authoritative_acceptance) {
     session_id_out = 0;
+    if (!slug.empty() && !one_line(slug, 512)) {
+        return Status::Refused("bad_slug", "session slug must be clean single-line UTF-8 <= 512 bytes",
+                               "remove control characters or shorten slug");
+    }
+    if (!instance.empty() && !one_line(instance, 128)) {
+        return Status::Refused("bad_instance", "instance must be clean single-line UTF-8 <= 128 bytes",
+                               "pass clean instance name");
+    }
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     return mutate_writable([&](BusState& st) {
@@ -467,6 +490,10 @@ Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_ou
 }
 
 Status BusEngine::set_session_slug(std::uint64_t session_id, std::string slug) {
+    if (!slug.empty() && !one_line(slug, 512)) {
+        return Status::Refused("bad_slug", "session slug must be clean single-line UTF-8 <= 512 bytes",
+                               "remove control characters or shorten slug");
+    }
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     return mutate_writable([&](BusState& st) {
@@ -507,7 +534,7 @@ Status BusEngine::mark_session_replied(std::uint64_t session_id) {
 Status BusEngine::archive_session(std::uint64_t session_id) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    const Status st_res = mutate_writable([&](BusState& st) {
         auto* sess = find_session_mut(st, session_id);
         if (!sess) return Status::Refused("unknown_session", "session not found", "check session id");
         if (sess->archived) return Status::Ok();
@@ -547,13 +574,18 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
         release_held_if_ready_locked(st, now_ms);
         return Status::Ok();
     });
+    if (st_res.ok) {
+        drivers_.erase(session_id);
+        woke_from_off_.erase(session_id);
+    }
+    return st_res;
 }
 
 void BusEngine::requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const {
     if (opts_.pending_lease_ms == 0) return;
     for (auto& m : st.messages) {
         if (m.stage == MessageStage::TakenPending && m.given_at_ms > 0 &&
-            now_ms >= m.given_at_ms + opts_.pending_lease_ms) {
+            now_ms >= m.given_at_ms && now_ms - m.given_at_ms >= opts_.pending_lease_ms) {
             m.stage = MessageStage::Queued;
             m.attempt = 0;
             m.given_at_ms = 0;
@@ -605,6 +637,27 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     }
     if (req.body.empty()) {
         return fail(Status::Refused("empty_body", "message body cannot be empty", "provide non-empty body"));
+    }
+    if (req.body.find('\0') != std::string::npos) {
+        return fail(Status::Refused("bad_body", "message body cannot contain NUL bytes", "remove NUL bytes from body"));
+    }
+    if (req.body.size() > kMaxBodyBytes) {
+        return fail(Status::Refused("body_too_large", "message body exceeds 1 MiB limit", "shorten message body"));
+    }
+    if (!req.from_ai.empty() && !one_line(req.from_ai, kMaxReplyToBytes)) {
+        return fail(Status::Refused("bad_sender",
+                                    "from_ai must be single-line UTF-8 <= 256 bytes without control characters",
+                                    "supply clean single-line sender name"));
+    }
+    if (!req.reply_to.empty() && !one_line(req.reply_to, kMaxReplyToBytes)) {
+        return fail(Status::Refused("bad_reply_to",
+                                    "reply_to must be single-line UTF-8 <= 256 bytes without control characters",
+                                    "pass valid message id"));
+    }
+    if (!req.upstream_id.empty() && !one_line(req.upstream_id, kMaxReplyToBytes)) {
+        return fail(Status::Refused("bad_upstream_id",
+                                    "upstream_id must be single-line UTF-8 <= 256 bytes without control characters",
+                                    "pass clean upstream id"));
     }
 
     std::string subj = req.subject;
@@ -832,13 +885,22 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
         rc.stage = MessageStage::Refused;
         return rc;
     };
-    if (ascii_lower(req.stream_name) != req.stream_name || req.stream_name.rfind("nexus/", 0) != 0) {
+    if (!one_line(req.stream_name, kMaxAddressBytes) || ascii_lower(req.stream_name) != req.stream_name ||
+        req.stream_name.rfind("nexus/", 0) != 0) {
         return fail(Status::Refused("bad_bridge_stream",
-                                    "bridge stream '" + req.stream_name + "' must be lowercase 'nexus/<name>'",
+                                    "bridge stream must be clean lowercase 'nexus/<name>'",
                                     "open lowercase bridge stream nexus/<ai>.<id> or nexus/<ai>-<slug>"));
     }
     if (req.upstream_id.empty()) {
         return fail(Status::Refused("missing_upstream_id", "bridge message missing upstream_id", "supply upstream id"));
+    }
+    if (!one_line(req.upstream_id, kMaxReplyToBytes)) {
+        return fail(Status::Refused("bad_upstream_id", "bridge upstream_id must be clean single-line UTF-8 <= 256 bytes",
+                                    "supply clean upstream id"));
+    }
+    if (req.sender_name.empty() || !one_line(req.sender_name, kMaxReplyToBytes)) {
+        return fail(Status::Refused("bad_sender", "bridge sender_name must be clean single-line UTF-8 <= 256 bytes",
+                                    "supply clean sender name"));
     }
 
     const std::uint64_t now_ms = clock_.now_ms();
@@ -865,7 +927,8 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
                 return fail(Status::Refused("retired_address", "refused: retired address",
                                             "address continuing session or permanent identity"));
             }
-            if (now_ms > matched_ret->retired_at_ms + kBridgeDrainMs) {
+            if (now_ms >= matched_ret->retired_at_ms &&
+                now_ms - matched_ret->retired_at_ms > kBridgeDrainMs) {
                 return fail(Status::Refused("retired_address", "refused: retired address",
                                             "stream passed 7-day drain window"));
             }
@@ -973,7 +1036,9 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    bool mark_woke_from_off = false;
+    const Status st_res = mutate_writable([&](BusState& st) {
+        mark_woke_from_off = false;
         const auto* ai = find_ai(st, ai_name);
         if (!ai || ai->removed) {
             return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
@@ -1007,12 +1072,14 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
                     *return_summary_out = build_return_summary(st, caller_session, friend_notes_.last(),
                                                                avail_, drivers_, relies, true, now_ms);
                 } else {
-                    woke_from_off_.insert(caller_session);
+                    mark_woke_from_off = true;
                 }
             }
         }
         return Status::Ok();
     });
+    if (st_res.ok && mark_woke_from_off) woke_from_off_.insert(caller_session);
+    return st_res;
 }
 
 Presence BusEngine::presence(std::string_view ai_name) const {
@@ -1074,12 +1141,13 @@ void BusEngine::update_friends(const std::vector<FriendStatus>& friends,
                                const std::vector<Undelivered>& landed) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    const BusState st = load_unlocked();
+    BusState st;
+    if (!load_checked_unlocked(st).ok) return;
     std::vector<Undelivered> stuck;
     for (const auto& m : st.messages) {
         if ((m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
              m.stage == MessageStage::WakeFailed || m.stage == MessageStage::TakenPending) &&
-            now_ms >= m.sent_at_ms + kStuckMs) {
+            now_ms >= m.sent_at_ms && now_ms - m.sent_at_ms >= kStuckMs) {
             stuck.push_back(Undelivered{m.id, m.from_ai, m.to_ai});
         }
     }
@@ -1183,7 +1251,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             for (const auto& m : scratch.st.messages) {
                 if (m.stage == MessageStage::Held ||
                     (m.stage == MessageStage::TakenPending && opts_.pending_lease_ms > 0 &&
-                     m.given_at_ms > 0 && now_ms >= m.given_at_ms + opts_.pending_lease_ms)) {
+                     m.given_at_ms > 0 && now_ms >= m.given_at_ms &&
+                     now_ms - m.given_at_ms >= opts_.pending_lease_ms)) {
                     any_held = true;
                     break;
                 }
@@ -1210,7 +1279,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 }
             }
         }
+        bool consumed_woke_off = false;
+        bool consumed_restarted = false;
+        std::string consumed_friend_notes_for;
         take_st = mutate([&](BusState& st) {
+            consumed_woke_off = false;
+            consumed_restarted = false;
+            consumed_friend_notes_for.clear();
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             requeue_expired_pending_locked(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
@@ -1255,7 +1330,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
             attempt_id = st.next_attempt++;
             const std::uint64_t turn_no = ++st.session_turns[session_id];
-            const bool woke_off = woke_from_off_.erase(session_id) > 0;
+            const bool woke_off = woke_from_off_.count(session_id) > 0;
+            consumed_woke_off = woke_off;
             const auto relies = [&](const std::string& r, const std::string& c) {
                 return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
             };
@@ -1269,9 +1345,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     scratch.combined += "\n\n";
                 }
                 st.interrupted_turns.erase(session_id);
-                if (auto dit = drivers_.find(session_id); dit != drivers_.end()) {
-                    dit->second.restarted_since_last_turn = false;
-                }
+                if (drivers_.count(session_id) > 0) consumed_restarted = true;
             }
 
             // Surface any one-time unknown notices cleanly on next prompt.
@@ -1311,7 +1385,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                         scratch.combined += "\n";
                         scratch.combined += line;
                     }
-                    friend_notes_.given(sess->ai_name, now_ms);
+                    consumed_friend_notes_for = sess->ai_name;
                 }
             }
 
@@ -1324,6 +1398,17 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             scratch.req.expected_attempt = attempt_id;
             return Status::Ok();
         });
+        if (take_st.ok && !scratch.req.message_ids.empty()) {
+            if (consumed_woke_off) woke_from_off_.erase(session_id);
+            if (consumed_restarted) {
+                if (auto dit = drivers_.find(session_id); dit != drivers_.end()) {
+                    dit->second.restarted_since_last_turn = false;
+                }
+            }
+            if (!consumed_friend_notes_for.empty()) {
+                friend_notes_.given(consumed_friend_notes_for, now_ms);
+            }
+        }
     }
 
     if (!take_st.ok) {
@@ -1388,8 +1473,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
     if (outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = outcome.detail;
-        rep.status = Status::Refused("wake_failed", outcome.detail.empty() ? "wake sink failed to start" : outcome.detail,
-                                     "message remains queued; retry dispatch when driver recovers");
+        rep.status = !finish_st.ok
+            ? finish_st
+            : Status::Refused("wake_failed", outcome.detail.empty() ? "wake sink failed to start" : outcome.detail,
+                              "message remains queued; retry dispatch when driver recovers");
     } else {
         rep.status = finish_st;
     }
@@ -1607,8 +1694,8 @@ std::size_t BusEngine::tick() {
             std::lock_guard<std::mutex> lock(mu_);
             active_redactor = redactor_;
             if (active_redactor) {
-                const BusState st = load_unlocked();
-                if (!st.read_only) due_snap = collect_due_wakes(st, now_ms);
+                BusState st;
+                if (load_checked_unlocked(st).ok && !st.read_only) due_snap = collect_due_wakes(st, now_ms);
             }
         }
         if (active_redactor) {

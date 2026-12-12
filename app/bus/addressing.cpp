@@ -210,6 +210,9 @@ void withdraw_colliding_addresses(BusState& state, std::string_view reserved_low
         if (!sa.empty() && sa == reserved_lower) {
             const std::string old_slug = s.slug;
             s.slug.clear();
+            if (state.session_notices.size() >= kMaxSessionNotices) {
+                state.session_notices.erase(state.session_notices.begin());
+            }
             state.session_notices.push_back(
                 "Short address '" + sa + "' (from /name '" + old_slug +
                 "') was claimed by a registered name and withdrawn from session " +
@@ -237,7 +240,7 @@ void prune_retired_bridges(BusState& state, std::uint64_t now_ms) {
     state.retired_bridges.erase(
         std::remove_if(state.retired_bridges.begin(), state.retired_bridges.end(),
                        [&](const RetiredBridgeStream& rb) {
-                           return now_ms > rb.retired_at_ms + kBridgeDrainMs;
+                           return now_ms >= rb.retired_at_ms && now_ms - rb.retired_at_ms > kBridgeDrainMs;
                        }),
         state.retired_bridges.end());
 }
@@ -246,6 +249,12 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     ResolvedTarget res;
     if (raw_to.empty()) {
         res.error = Status::Refused("bad_address", "recipient address is empty", "pass <ai>, <ai>.<id>, <ai>-<slug>, or <server_guid>.<id>");
+        return res;
+    }
+    if (!one_line(raw_to, kMaxAddressBytes)) {
+        res.error = Status::Refused(
+            "bad_address", "recipient address must be single-line UTF-8 <= 512 bytes without control characters",
+            "pass <ai>, <ai>.<id>, <ai>-<slug>, or <server_guid>.<id>");
         return res;
     }
     bool prefixed = false;
