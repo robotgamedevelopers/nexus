@@ -1,0 +1,109 @@
+# app/embed_wall (part B of the embed: the OS wall and egress proxy for a game AI's harness CLI): fast CI on fleet
+# self-hosted runners, Linux and macOS. Builds with warnings as errors and runs the unit tests (egress policy, the
+# wall's plans, the seccomp program under a BPF interpreter, the connect gate, leak forms) and the functional tests:
+# the egress proxy on real sockets; the direct refusal probe (a shell write, a read outside the session, fetches to
+# another address, to this machine on the proxy's port and to a remote address) under the real wall, each checked by
+# an outside oracle after an unwalled control shows it would have succeeded; and libnexus (app/embed) with this wall as
+# its launch hook, running the fake harness inside the wall. No model, no credentials, no network beyond this machine.
+# A Linux runner without Landlock ABI 4, seccomp user notification or pidfd_getfd fails: the wall is required.
+
+name: app-embed-wall
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            cc: gcc
+            cxx: g++
+          - name: linux-clang
+            cc: clang
+            cxx: clang++
+    name: app-embed-wall (${{ matrix.name }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/drivers
+            app/embed
+            app/wall
+            app/embed_wall
+            .github
+      - name: Build app/embed_wall (${{ matrix.name }})
+        run: |
+          set -euo pipefail
+          v2env=$(bash .github/v2-build-env.sh "app-embed-wall-${{ matrix.name }}")
+          eval "$v2env"
+          cmake -S app/embed_wall -B "$V2_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="${{ matrix.cc }}" -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DNEXUS_EMBED_MODELS=OFF
+          cmake --build "$V2_BUILD" --parallel "$JOBS"
+      - name: app/embed_wall tests
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R '^embed_wall' -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  apple:
+    name: app-embed-wall (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/drivers
+            app/embed
+            app/wall
+            app/embed_wall
+            .github
+      - name: Build app/embed_wall (macos)
+        run: |
+          set -euo pipefail
+          v2env=$(bash .github/v2-build-env.sh "app-embed-wall-macos")
+          eval "$v2env"
+          cmake -S app/embed_wall -B "$V2_BUILD" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DNEXUS_EMBED_MODELS=OFF
+          cmake --build "$V2_BUILD" --parallel "$JOBS"
+      - name: app/embed_wall tests
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R '^embed_wall' -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  # Every leg by name: passed, failed, timed out (limit 4m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
+  app-embed-wall-everywhere:
+    name: app-embed-wall-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+    needs: [linux, apple]
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-embed-wall-everywhere 4m
