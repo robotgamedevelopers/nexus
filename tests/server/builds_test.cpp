@@ -383,6 +383,52 @@ void diskFormats() {
     put("/srv/nexus-config/friends.json", "{\"ais\": [{\"version\": 4}]}\n");
     const nexus::store::Status bad = readDiskFormats(fs, "/srv", &got);
     CHECK(!bad.is_ok() && has(bad.message(), "friends.json"));
+
+    // RFC 8259 hardening on parseTopJsonVersion:
+    auto check_config_json = [&](const std::string& json, bool expect_ok, std::uint32_t expect_ver) {
+        nexus::store::MemFs jf;
+        {
+            std::unique_ptr<nexus::store::Store> st;
+            CHECK(nexus::store::Store::open(jf, "/s/store", nexus::store::StoreOptions{}, st).is_ok());
+            nexus::store::Change mk;
+            mk.kind = nexus::store::Change::Kind::SetInfo;
+            mk.info = nexus::store::Info{"ada", "claude", "main", "", "", ""};
+            CHECK(st != nullptr && st->commit(1, std::vector<nexus::store::Change>{mk}, "w1", 1).is_ok());
+        }
+        CHECK(jf.make_dir("/s/nexus-config").is_ok());
+        const auto* p = reinterpret_cast<const std::uint8_t*>(json.data());
+        CHECK(jf.write_new("/s/nexus-config/accounts.json", {p, json.size()}).is_ok());
+        DiskFormats df;
+        const nexus::store::Status rs = readDiskFormats(jf, "/s", &df);
+        if (expect_ok) {
+            CHECK(rs.is_ok() && df.configVersion == expect_ver);
+        } else {
+            CHECK(!rs.is_ok() && has(rs.message(), "accounts.json"));
+        }
+    };
+
+    // Valid \u0076ersion key + \b\f\uD83D\uDE80 surrogate pair in sibling value succeeds.
+    check_config_json(R"({"\u0076ersion": 4, "note": "\b\f\uD83D\uDE80", "arr": [1, 1e100, true, false, null]})",
+                      true, 4);
+
+    // Invalid escapes, surrogates, control bytes, truncated UTF-8, bad numbers, mismatched brackets,
+    // trailing garbage, and 10,000+ deep nesting must all fail cleanly.
+    check_config_json(R"({"version": 1, "bad": "\q"})", false, 0);
+    check_config_json(R"({"version": 1, "bad": "\u12"})", false, 0);
+    check_config_json(R"({"version": 1, "bad": "\uD800x"})", false, 0);
+    check_config_json(R"({"version": 1, "bad": "\uDC00"})", false, 0);
+    check_config_json("{\"version\": 1, \"bad\": \"a\x01b\"}", false, 0);
+    check_config_json("{\"version\": 1, \"bad\": \"a\xC3\"}", false, 0);
+    check_config_json("{\"version\": 1, \"bad\": \"a\xE2\x82\"}", false, 0);
+    check_config_json(R"({"version": 01})", false, 0);
+    check_config_json(R"({"version": 1.5})", false, 0);
+    check_config_json(R"({"version": 1garbage})", false, 0);
+    check_config_json(R"({"version": 1, "bad": 1e400})", false, 0);
+    check_config_json(R"({"version": 1, "bad": 01})", false, 0);
+    check_config_json(R"({"version": 1, "bad": [})", false, 0);
+    check_config_json(R"({"version": 1} trailing)", false, 0);
+    check_config_json(std::string(R"({"version": 1, "deep": )") + std::string(10000, '[') + "1" +
+                          std::string(10000, ']') + "}", false, 0);
 }
 
 } // namespace

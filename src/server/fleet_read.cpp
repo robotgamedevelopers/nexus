@@ -46,7 +46,11 @@ std::string textOf(PrJson* d, Index obj, const char* key) {
 
 int intOf(PrJson* d, Index obj, const char* key) {
     const auto i = prJsonMember(d, obj, pr(key));
-    if (i != kPrJsonMissing && prJsonKind(d, i) == PrJsonKind_Number) return static_cast<int>(prJsonNumber(d, i, 0));
+    if (i != kPrJsonMissing && prJsonKind(d, i) == PrJsonKind_Number) {
+        const double n = prJsonNumber(d, i, 0);
+        if (std::isfinite(n) && n >= 0 && n <= 1000000 && n == std::floor(n)) return static_cast<int>(n);
+        return 0;
+    }
     const auto s = textOf(d, obj, key);
     int n = 0;
     for (char c : s) {
