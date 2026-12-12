@@ -1123,7 +1123,8 @@ void testReloadBetweenTurns() {
     CHECK(ended(s, o) && written(o).empty());
     CHECK(s.state().waiting == std::vector<std::string>{"results"});
     CHECK(hasArgs(s.exited("ok", kStart + 6), {"--account", "next"}));
-    CHECK((written(s.message(Hello{1, "h"}, kStart + 7)) == std::vector<ServerMessage>{Send{2, "results", true}}));
+    o = s.message(Hello{1, "h"}, kStart + 7);
+    CHECK(sends(o, 2, "results") && o.effects.empty());   // fresh send, no person entry
 
     // Removing authority cannot wait. A deliberate stop also ends the harness without a continuation.
     for (bool stop : {false, true}) {

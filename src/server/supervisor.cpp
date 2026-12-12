@@ -2585,6 +2585,9 @@ void Supervisor::retire(Millis now) {
         // both reports clear, unless authority was withdrawn or the next send needs its replacement.
         // In particular a wake keeps the harness busy until we answer it (RpcWake.tla Wake, DRead).
         if (holdsWork() && !deliverable() && config_.present && !weaker()) return;
+        // Only this driver can adopt the work behind its wake. The successor must read the queued
+        // prompt as a fresh send (Muse otherwise returns without opening a turn).
+        wakeNext_ = false;
         retiring_ = true;
         ending_ = "retired at idle: its account, place, sandbox, login or settings changed";
         endQuietly(now);
