@@ -328,7 +328,8 @@
      ("fn-supervisor-reexec" "A supervisor that re-execs itself in place")
      ("fn-ci-install-traces" "Per-PR models: the 182 install_walk traces checked in four TLC runs, not 182 (PR 956)")
      ("fn-ci-supervisor-rest" "tlc_supervisor_rest killed at 31 s on a models job; find why")
-     ("fn-ci-tlc-nightly" "No pull request starts TLC: every model check runs in the nightly alone"))
+     ("fn-ci-tlc-nightly" "No pull request starts TLC: every model check runs in the nightly alone")
+     ("fn-ci-double-run" "A same-commit double push leaves a raw-named, cancelled verdict check that blocks merging until a new push; it fails closed, so low priority" :later t))
    :columns (("done" "done"))
    :cells (
      ("fn-l0" "done" "t-fn-l0") ("fn-l1" "done" "t-fn-l1") ("fn-l2" "done" "t-fn-l2") ("fn-l3" "done" "t-fn-l3")
@@ -348,7 +349,7 @@
      ("fn-schema-re2" "done" "t-fn-schema-re2") ("fn-toolbox-loud" "done" "t-fn-toolbox-loud")
      ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")
      ("fn-ci-install-traces" "done" "t-fn-ci-install-traces") ("fn-ci-supervisor-rest" "done" "t-fn-ci-supervisor-rest")
-     ("fn-ci-tlc-nightly" "done" "t-fn-ci-tlc-nightly")))
+     ("fn-ci-tlc-nightly" "done" "t-fn-ci-tlc-nightly") ("fn-ci-double-run" "done" "t-fn-ci-double-run")))
   (:id "minimal-nexus" :type :roadmap :title "Nexus.app as small as possible: one binary, everything in Starlark and data"
    :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 17 refine and do not replace t-fn-one-exe and t-mh-tools-verbs; item 18 is the same goal as t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
    :rows (
@@ -456,6 +457,8 @@
   (:id "t-fn-ci-tlc-nightly" :type :task :title "No pull request starts TLC: every model check runs in the nightly alone" :state :done
    :note "Glenn, 2026-12-04: \"There is no need to run TLC in each PR. We run them nightly only.\" ci.yml's models (71 jobs) and models-macos jobs are gone, with .github/model-bins.py, .github/model-times.txt and cache-warm.yml's models-pr warming; the nightly's model (every shard of .github/model-shards.txt: every test labelled model, the witnesses and trace checks included), model-large (label model_nightly) and model-window (the macOS-only traces) run every one of them, uncapped. No branch protection or ruleset names a required check on main."
    :evidence (".github/workflows/ci.yml: no job starts TLC" ".github/workflows/nightly.yml: model, model-large, model-window"))
+  (:id "t-fn-ci-double-run" :type :task :title "A same-commit double push leaves a raw-named cancelled verdict check that blocks merging" :state :todo
+   :note "Found in tab 146's review of PRs 2007 and 2008 (2026-12-12). Two pushes of one commit to a pull request start two runs in its concurrency group (keyed on the PR number), and the newer cancels the older. The older run's -everywhere verdict job, cancelled before its title was evaluated, stays on the commit as a cancelled check under its raw name (app-edges-everywhere${{ needs... }}). The rollup reads it as FAILURE, so the merge tools refuse the commit until a new push gives it a fresh head. It fails closed, never open: low priority. The v2 forge reads a name containing ${{ as not verified (PR 2026). The fix: rerun the newer run's verdict, or have the merge tools judge each workflow by its newest run at the commit.")
   ; What the 2026-11-30 audit left of the swap's low findings once SWAP-13, -16, -20, -22 and -23 were fixed: each
   ; checked on main, each real or not yet settled, none small.
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"
