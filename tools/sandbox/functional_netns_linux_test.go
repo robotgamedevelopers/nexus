@@ -363,7 +363,7 @@ for i in range(10000):
 print("loop done", flush=True)
 held = []
 for i in range(300):
-    s = socket.socket(); s.settimeout(0.2)
+    s = socket.socket(); s.settimeout(0.05)
     try: s.connect((host, port))
     except OSError: pass
     held.append(s)
