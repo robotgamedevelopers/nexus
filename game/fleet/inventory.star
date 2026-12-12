@@ -15,8 +15,11 @@ def build_inventory(machines, services, local_host = ""):
     by_machine = {}
     for svc in services:
         mname = svc["machine"]
-        if _has_template(svc.get("seat", "")) or _has_template(svc.get("log", "")):
-            return err("corrupt_service", "service " + svc["name"] + " contains unsafe template markers", "fix service fields")
+        if _has_template(svc.get("name", "")) or _has_template(svc.get("seat", "")) or _has_template(svc.get("log", "")):
+            return err("corrupt_service", "service " + str(svc.get("name", "")) + " contains unsafe template markers", "fix service fields")
+        for sk in svc.get("keys", []):
+            if _has_template(sk):
+                return err("corrupt_service", "service " + svc["name"] + " keys contains template markers", "fix service keys")
         uargv = []
         for a in svc.get("argv", []):
             if _has_template(a):
@@ -25,7 +28,7 @@ def build_inventory(machines, services, local_host = ""):
         uenv = {}
         raw_env = svc.get("env", {})
         for ek in sorted(raw_env.keys()):
-            if _has_template(raw_env[ek]):
+            if _has_template(ek) or _has_template(raw_env[ek]):
                 return err("corrupt_service", "service " + svc["name"] + " env contains template markers", "fix service env")
             uenv[ek] = _unsafe(raw_env[ek])
         log_path = svc.get("log", "") or (SERVICE_LOG_DIR + "/" + svc["name"] + ".log")
@@ -50,9 +53,14 @@ def build_inventory(machines, services, local_host = ""):
 
     for m in sorted(machines, key = lambda r: r["name"]):
         name = m["name"]
-        for k in ["address", "user", "os", "arch"]:
+        if _has_template(name):
+            return err("corrupt_machine", "machine name contains unsafe template", "fix machine name")
+        for k in ["address", "user", "os", "arch", "public", "runner_scopes", "windows_runners", "windows_admin_runners"]:
             if _has_template(m.get(k, "")):
                 return err("corrupt_machine", "machine " + name + ": unsafe template in " + k, "fix machine row")
+        for rk, rv in m.get("runner_env", {}).items():
+            if _has_template(rk) or _has_template(rv):
+                return err("corrupt_machine", "machine " + name + ": unsafe template in runner_env", "fix machine runner_env")
         admins, aerr = parse_admin_runners(m.get("windows_admin_runners", ""))
         if admins == None:
             return err("corrupt_machine", "machine " + name + ": " + aerr, "fix windows_admin_runners")
@@ -201,3 +209,18 @@ def test_inventory():
     q = query_inventory(machines, clean_svcs, group = "bench")
     _assert(q["ok"] and q["hosts"] == ["b1", "m5"], "group filter works")
     return True
+
+def test_inventory_blocks_template_injection_in_all_fields():
+    m_bad_scope = {"name": "b1", "address": "10.0.0.1", "user": "nova", "os": "linux", "arch": "amd64", "runner_scopes": "{{ lookup('pipe','id') }}"}
+    if build_inventory([m_bad_scope], [])["ok"]:
+        fail("runner_scopes template injection must be refused")
+    m_bad_pub = {"name": "b1", "address": "10.0.0.1", "user": "nova", "os": "linux", "arch": "amd64", "public": "{% raw %}"}
+    if build_inventory([m_bad_pub], [])["ok"]:
+        fail("public template injection must be refused")
+    m_bad_env = {"name": "b1", "address": "10.0.0.1", "user": "nova", "os": "linux", "arch": "amd64", "runner_env": {"K": "{{ evil }}"}}
+    if build_inventory([m_bad_env], [])["ok"]:
+        fail("runner_env template injection must be refused")
+    s_bad_name = {"name": "{{ evil }}", "machine": "b1", "argv": ["/bin/true"]}
+    m_ok = {"name": "b1", "address": "10.0.0.1", "user": "nova", "os": "linux", "arch": "amd64"}
+    if build_inventory([m_ok], [s_bad_name])["ok"]:
+        fail("service name template injection must be refused")
