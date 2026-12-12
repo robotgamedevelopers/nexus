@@ -217,6 +217,103 @@ std::string snapshot_of(const std::vector<std::string>& recs) {
     return s;
 }
 
+// A whole snapshot file standing for records 1..seq (journal.h's layout), as a disk or a restore could leave it.
+Bytes snapshot_file(std::uint64_t seq, const std::string& payload) {
+    Bytes out(Journal::kSnapshotHeader + payload.size());
+    put_u32(out.data(), 0x4E53584E);  // "NXSN"
+    put_u32(out.data() + 4, 1);
+    put_u64(out.data() + 8, seq);
+    put_u32(out.data() + 16, std::uint32_t(payload.size()));
+    std::copy(payload.begin(), payload.end(), out.begin() + Journal::kSnapshotHeader);
+    std::uint32_t crc = crc32c(std::span<const std::uint8_t>(out.data(), 20));
+    crc = crc32c(std::span<const std::uint8_t>(out.data() + Journal::kSnapshotHeader, payload.size()), crc);
+    put_u32(out.data() + 20, crc);
+    return out;
+}
+
+// A whole record numbered seq (journal.h's layout).
+Bytes record_file(std::uint64_t seq, const std::string& payload) {
+    Bytes out(Journal::kRecordHeader + payload.size());
+    put_u32(out.data(), std::uint32_t(payload.size()));
+    put_u64(out.data() + 8, seq);
+    std::copy(payload.begin(), payload.end(), out.begin() + Journal::kRecordHeader);
+    std::uint32_t crc = crc32c(std::span<const std::uint8_t>(out.data(), 4));
+    crc = crc32c(std::span<const std::uint8_t>(out.data() + 8, out.size() - 8), crc);
+    put_u32(out.data() + 4, crc);
+    return out;
+}
+
+// A journal directory holding `snap` as its snapshot and `log` as its log.
+MemFs journal_disk(const Bytes& snap, const Bytes& log) {
+    MemFs fs;
+    CHECK_OK(fs.make_dir("j"));
+    CHECK_OK(fs.write_new("j/snapshot", snap));
+    CHECK_OK(fs.write_new("j/log", log));
+    return fs;
+}
+
+// Record numbers are u64 and never wrap. The highest, 2^64 - 1, is the last a journal takes: append refuses past it
+// (never record 0 after it), compaction refuses to write a snapshot of it, and open refuses a snapshot standing for
+// it, naming the number, rather than opening a journal whose next record would wrap.
+void test_journal_seq_bound() {
+    constexpr std::uint64_t kMax = UINT64_MAX;
+    // The journal fuzzer's reproducer (journal_fuzz, CRgAAAAAAAAAAAAAAP//////////AAAAAAAAAAA=): a whole snapshot
+    // numbered 2^64 - 1, empty, and an empty log. It opened, took record 0 next, and the open after that refused
+    // ("the log ends at record 0 but the snapshot stands for records to 18446744073709551615").
+    {
+        MemFs fs = journal_disk(snapshot_file(kMax, ""), Bytes{});
+        OpenedJournal o = open_journal(fs);
+        CHECK(o.st.code() == Status::Code::Failed);
+        CHECK(o.st.message().find("18446744073709551615") != std::string::npos);
+        CHECK(o.st.message().find("highest record number") != std::string::npos);
+        CHECK(o.j->append(span_of("a")).code() == Status::Code::Failed);   // not open
+        CHECK(fs.data("j/log").empty());                                    // nothing written
+    }
+    // One below the highest: the journal takes record 2^64 - 1, then refuses the next, and goes on (it is not failed).
+    {
+        MemFs fs = journal_disk(snapshot_file(kMax - 1, "s"), Bytes{});
+        {
+            OpenedJournal o = open_journal(fs);
+            CHECK_OK(o.st);
+            CHECK(o.j->last_seq() == kMax - 1);
+            CHECK_OK(o.j->append(span_of("a")));
+            CHECK(o.j->last_seq() == kMax);
+            const Status full = o.j->append(span_of("b"));
+            CHECK(full.code() == Status::Code::Refused);
+            CHECK(full.message().find("18446744073709551615") != std::string::npos);
+            CHECK(o.j->last_seq() == kMax && !o.j->failed());
+            CHECK_OK(o.j->sync());
+            CHECK(o.j->durable_seq() == kMax);
+            CHECK(fs.data("j/log") == record_file(kMax, "a"));              // record 2^64 - 1, and no record 0
+            // a snapshot of 2^64 - 1 is one open refuses: compaction refuses to write it, and nothing changes on disk
+            const Bytes snap = fs.data("j/snapshot");
+            const Status c = o.j->compact(span_of("s\na"));
+            CHECK(c.code() == Status::Code::Refused);
+            CHECK(fs.data("j/snapshot") == snap && !fs.has("j/snapshot.tmp") && fs.data("j/log") == record_file(kMax, "a"));
+            CHECK(!o.j->failed());
+        }
+        // opened again: the record is there, and the next is refused again
+        OpenedJournal again = open_journal(fs);
+        CHECK_OK(again.st);
+        CHECK(again.j->last_seq() == kMax && again.rec.records.size() == 1);
+        CHECK(again.j->append(span_of("b")).code() == Status::Code::Refused);
+    }
+    // A log whose record 2^64 - 1 is followed by a whole record numbered 0: 0 does not follow 2^64 - 1, so the run ends
+    // at 2^64 - 1 and record 0 is cut as a torn tail, never replayed as the next record.
+    {
+        Bytes log = record_file(kMax, "a");
+        const Bytes zero = record_file(0, "b");
+        log.insert(log.end(), zero.begin(), zero.end());
+        MemFs fs = journal_disk(snapshot_file(kMax - 1, "s"), log);
+        OpenedJournal o = open_journal(fs);
+        CHECK_OK(o.st);
+        CHECK(o.j->last_seq() == kMax && o.rec.records.size() == 1);
+        CHECK(o.rec.records.size() == 1 && o.rec.records[0] == bytes_of("a"));
+        CHECK(o.rec.cut_bytes == zero.size());
+        CHECK(fs.data("j/log") == record_file(kMax, "a"));
+    }
+}
+
 void test_journal() {
     MemFs fs;
     {
@@ -583,6 +680,7 @@ void test_journal() {
         CHECK_OK(o.j->open(rec));
         CHECK_OK(o.j->append(span_of("b")));
     }
+    test_journal_seq_bound();
 }
 
 // Runs `scenario` with a crash injected at each of its mutating calls in turn, each crash taken through several plans;
