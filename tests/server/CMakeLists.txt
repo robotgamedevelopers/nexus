@@ -366,6 +366,10 @@ if(NEXUS_LINK)
         endforeach()
     endif()
     if(Python3_Interpreter_FOUND)
+        add_test(NAME config_remote_functional COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/config_remote_functional.py $<TARGET_FILE:nexus-server-seams>
+            ${NEXUS_SOCKET_TEMP})
+        set_tests_properties(config_remote_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
         add_executable(bus_chat_probe bus_chat_probe.cpp)
         target_compile_options(bus_chat_probe PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(bus_chat_probe PRIVATE nexus_link)

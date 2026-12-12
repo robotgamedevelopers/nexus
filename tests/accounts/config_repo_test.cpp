@@ -341,12 +341,25 @@ int main(int argc, char** argv) {
         CHECK(boot.open(&why) && boot.setRemote(remote, &why));
         CHECK(boot.keepSeed(sample(), "upgrade", &why) && boot.pushWanted());
         CHECK(!boot.deferStartupPush("login") && boot.pushWanted());
+        CHECK(!boot.deferStartupPush("background") && boot.pushWanted());
+        CHECK(boot.setRemote("file://" + remote, &why));
+        CHECK(!boot.deferStartupPush("background") && boot.pushWanted());
+        CHECK(boot.setRemote("../upgrade.git", &why));
+        CHECK(!boot.deferStartupPush("background") && boot.pushWanted());
+        CHECK(boot.setRemote(remote, &why));
+        // Only inspect destinations. No remote transport is launched.
+        CHECK(runGit(boot.dir(), {"config", "--add", "remote.origin.pushurl", remote}).status == 0);
+        CHECK(runGit(boot.dir(), {"config", "--add", "remote.origin.pushurl", "git@example.invalid:config"}).status == 0);
         CHECK(boot.deferStartupPush("background"));
         CHECK(!boot.deferStartupPush("background"));
         CHECK(!boot.pushWanted() && !boot.pushRunning() && boot.notes().empty());
         CHECK(boot.committed(&held, &report) && held == sample());
+        CHECK(runGit(boot.dir(), {"config", "--unset-all", "remote.origin.pushurl"}).status == 0);
         CHECK(boot.keep(other, "later edit", &why) && boot.pushWanted());
+        std::string status;
+        CHECK(boot.remoteStatus(&status, &why) && status == remote + "\n3 commits waiting (no local origin/main yet)");
         CHECK(pushed(boot) == "pushed to " + remote);
+        CHECK(boot.remoteStatus(&status, &why) && status == remote + "\n0 commits waiting (local origin/main)");
         CHECK(bare(remote, "log -2 --format=%s main") == "later edit\nupgrade\n");
     }
 

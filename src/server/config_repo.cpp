@@ -731,6 +731,31 @@ bool ConfigRepo::onlyKnownHistory(std::string* why) {
     return true;
 }
 
+bool ConfigRepo::deferStartupPush(const std::string& macSession) {
+    if (!pushWanted_ || macSession == "login") return false;
+    // Ask Git to resolve pushurl and insteadOf locally. A separate network push target can
+    // accompany a local fetch URL. If resolution fails, keep the commit for the next edit.
+    const GitResult g = runGit(dir(), {"remote", "get-url", "--push", "--all", "origin"});
+    if (g.status == 0 && !g.out.empty()) {
+        std::istringstream lines(g.out);
+        std::string url;
+        bool local = true;
+        while (std::getline(lines, url)) {
+            // A colon before the first slash can be scp syntax or a scheme. Accept explicit
+            // local file URLs and ordinary absolute and relative filesystem paths.
+            if (url.starts_with("file:///") || url.starts_with("file://localhost/")) continue;
+            if (url.empty() || url.find(':') < url.find('/')) {
+                local = false;
+                break;
+            }
+        }
+        if (local) return false;
+    }
+    pushWanted_ = false;
+    notes_.clear();
+    return true;
+}
+
 bool ConfigRepo::pushStart(std::int64_t nowMs, std::string* why) {
     pushWanted_ = false;
     if (push_.pid > 0) {
@@ -917,6 +942,31 @@ bool ConfigRepo::remote(std::string* url, std::string* why) {
         return false;
     }
     *url = remoteShown(*url);
+    return true;
+}
+
+bool ConfigRepo::remoteStatus(std::string* status, std::string* why) {
+    std::string url;
+    if (!remote(&url, why)) return false;
+    if (url.empty()) {
+        *status = "none";
+        return true;
+    }
+    // With no local tracking ref yet, count the whole history. A failed lookup is not zero.
+    const GitResult ref = runGit(dir(), {"show-ref", "--verify", "--quiet", "refs/remotes/origin/main"});
+    if (ref.status != 0 && ref.status != 1) {
+        *why = "cannot check the local origin/main reference";
+        return false;
+    }
+    const GitResult ahead = runGit(dir(), {"rev-list", "--count",
+        ref.status == 0 ? "refs/remotes/origin/main..HEAD" : "HEAD"});
+    if (ahead.status != 0) {
+        *why = "cannot count commits waiting in the local config repository";
+        return false;
+    }
+    const auto count = trimmed(ahead.out);
+    *status = url + "\n" + count + (count == "1" ? " commit waiting" : " commits waiting") +
+        (ref.status == 0 ? " (local origin/main)" : " (no local origin/main yet)");
     return true;
 }
 

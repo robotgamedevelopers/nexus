@@ -3852,13 +3852,13 @@ int config(const Paths& p, const std::vector<std::string>& args) {
         return 0;
     }
     if (verb == "remote" && args.size() <= 2) {
-        std::string url;
         std::string why;
         if (args.size() == 1) {
-            if (!repo.remote(&url, &why)) {
+            std::string status;
+            if (!repo.remoteStatus(&status, &why)) {
                 return fail(why);
             }
-            std::printf("%s\n", url.empty() ? "none" : url.c_str());
+            std::printf("%s\n", status.c_str());
             return 0;
         }
         if (args[1] == "--clear") {

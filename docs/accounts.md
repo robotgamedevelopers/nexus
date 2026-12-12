@@ -933,7 +933,9 @@ To keep the history somewhere else too, make a **private** repository of your ow
   refused: credentials never go in the remote URL; nexus pushes with the machine's git credentials (below). An ssh
   login name, as the `git@` above, is not a credential. A remote that holds one anyway (set with git by hand) is
   printed and logged with its user part left out.
-- `nexus-server config remote` prints it, or `none`.
+- `nexus-server config remote` prints it, or `none`. With a remote it also reports how many commits are
+  waiting, counting local commits beyond the local `origin/main` tracking ref. Without that ref it counts
+  the entire local history. This offline count can be stale after a remote change or an outside push.
 - `nexus-server config remote --clear` removes it.
 
 With a remote, every commit requests a push. The push runs in the background, as a child process the server
@@ -941,10 +943,10 @@ watches with a 60 s deadline, so nothing waits on it: the reload replies at once
 in the background ...`), and the push's result goes to the server's log (`nexus-server: config push: pushed to <url>`,
 or why it failed). A push that fails or runs past its deadline never undoes the change; the next commit pushes again.
 
-On macOS, a server starting outside the login session keeps any automatic config upgrade local. This avoids
+On macOS, a server starting outside the login session holds automatic config upgrade pushes to network destinations. This avoids
 starting GitHub or SSH helpers while the login keychain may be locked. The server logs the deferral once.
 The next config commit requests a push of the whole history, including the upgrade. Logging in alone does
-not trigger a retry. This applies to all configured destinations, including a local path.
+not trigger a retry. A push exclusively to local filesystem paths proceeds immediately.
 
 A push uses exactly one of two credentials, and never asks for anything:
 
