@@ -146,8 +146,16 @@ server restarts and live engine swaps — whenever ANY of the following holds:
    across restarts.
 5. **SSH jobs and `/goal`:** a background `nexus_ssh` job started by this session is still running or uncollected, or
    an active `/goal` continuation loop (`info.goal` non-empty) is pending for this session.
+6. **Waiting on a reply** (Glenn, 2026-12-12: "When you are waiting for her reply, you should not have a grey pip, but
+   a blue one."): the AI sent another AI of this nexus a message (`nexus_bus_send`, not a timed one, not to its own
+   tabs) from this session (`SessionCursorEngine::note_bus_send`, `AwaitRecord`), and the wait has not ended. It ends
+   on the first of: a message from that AI; that AI stopped or off duty (`note_ai_unavailable`); that AI down (every
+   session `Down`) or done (idle after it was at work since the message: `set_session_state`); an hour
+   (`kAwaitReplyMs`, `expire_awaits` on the caller's clock); or the AI's own `/stop` (`note_ai_stopped`), which drops
+   every wait. Kept in memory only: a restart or an engine swap holds none. `app/sync/models/AppSyncCursor.tla`
+   `AwaitHeldIffOwed`, with a reversed witness per end (`WAppSyncCursorAwaitKeepsOn*`) and `WAppSyncCursorAwaitGrey`.
 
-**Out of credits wins over passive waits (R261, v1.0.44).** Items 3 to 5, and a `/goal` loop or file job with no turn
+**Out of credits wins over passive waits (R261, v1.0.44).** Items 3 to 6, and a `/goal` loop or file job with no turn
 running, are passive waits. They never hold the cursor blue on a session that is out of credits: once a usage limit
 or an out-of-credits lookup is reported, a session with only passive waits shows `Idle` with the "Out of credits"
 bubble and no cursor (`None`, R257). Only a real turn or a running child agent hides the bubble and pulses blue.
