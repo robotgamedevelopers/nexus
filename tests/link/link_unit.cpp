@@ -291,6 +291,43 @@ void bootstrap_reads_connect_line() {
     CHECK(c.port == "60007" && c.key == kKey && calls == 1);
 }
 
+void mobile_bootstrap_reports_the_step() {
+    Bootstrap b;
+    b.host = std::string(180, 'x') + ".example";
+    const std::string noise = "post-quantum\r\nmlkem768x25519-sha256\t" + std::string(300, 'x');
+    const auto failure = [&](const CommandResult& r) {
+        Connect connect;
+        std::string why;
+        CHECK(!bootstrap(b, [&](const Command&, int) { return r; }, &connect, &why, true));
+        CHECK(why.size() <= 48 && why.find_first_of("\t\r\n") == std::string::npos);
+        return why;
+    };
+    using End = CommandResult::End;
+    auto r = result(End::Exited, 255, "", noise);
+    CHECK(failure(r) == "The server did not start.");
+    r.failureLine = "The server handshake failed.";
+    CHECK(failure(r) == r.failureLine);
+    r.failureCode = -42;
+    r.err = "private command " + std::string(kKey);
+    r.out = "NEXUS CONNECT 123 " + std::string(kKey) + "X";
+    CHECK(bootstrapDiagnostic(r) ==
+          "bootstrap exited with status 255: The server handshake failed. (handshake error -42)");
+    r.failureLine.clear();
+    r.failureCode.reset();
+    CHECK(bootstrapDiagnostic(r) == "bootstrap exited with status 255: invalid CONNECT line");
+    CHECK(failure(result(End::Exited, 127, "", noise)) == "The server command was not found.");
+    CHECK(failure(result(End::TimedOut, 0, "", noise)) == "The server took too long to answer.");
+    CHECK(failure(result(End::Exited, 0, "NEXUS CONNECT 123 " + std::string(kKey) + "X", noise)) ==
+          "The server sent an invalid reply.");
+
+    // Preserve the exact update instruction for ClientLink's wire-version decision.
+    const std::string upgrade = sync::windowRefusal(2, 4);
+    Connect c;
+    std::string why;
+    CHECK(!bootstrap(b, [&](const Command&, int) { return result(End::Exited, 1, "", upgrade); }, &c, &why, true));
+    CHECK(sync::refusalIn(why) == upgrade);
+}
+
 void bootstrap_failures_say_why_without_key() {
     Bootstrap b;
     b.host = "studio";
@@ -514,6 +551,7 @@ const Case kCases[] = {
     {"bootstrap_command_reconnect", bootstrap_command_reconnect},
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
+    {"mobile_bootstrap_reports_the_step", mobile_bootstrap_reports_the_step},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
     {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
     {"local_server_stays_on_loopback", local_server_stays_on_loopback},

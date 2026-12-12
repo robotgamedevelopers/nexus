@@ -56,7 +56,7 @@ Escape hides it too, and so does switching away: Command-Tab, a click on another
 
 Each AI the server holds (its `ais.json`, `docs/accounts.md`) has a tab, and an AI added or removed there
 gets or loses its tab as soon as the server applies the change (`nexus-server config reload`). The dashboards come
-first: one tab for each `dashboard <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
+first: one tab for each `dashboard [id=<id>] <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
 labelled with its name, and none when it has no such line. Cmd-1 to Cmd-0 select the first ten. Drag a tab to
 reorder the tabs; the order is kept across launches. The [shipped keyboard profile](policy.md#start-with-the-keyboard-driven-client) enables message staging. Enter holds ordinary text locally and an empty Enter releases the held text. With an empty composer and no local hold, Command-Enter gives feedback without interrupting a turn. For the other send and interrupt cases, see [prompt controls](ui-configuration.md#prompt-controls). Cmd-Escape is stop. Cmd-plus and Cmd-minus make all text larger and smaller,
 and the size is kept across launches.

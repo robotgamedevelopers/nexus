@@ -185,6 +185,7 @@ table Dashboard
 {
     name *string
     url  *string
+    id   *string  // optional stable dashboard profile key, absent means name
 }
 
 // A sessions diff (Sessions::diff_from): every session in the state, in id order. A session the state diffed from
