@@ -90,6 +90,12 @@ target_compile_definitions(usage_card_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_S
 add_test(NAME server_unit_usage_card_locked COMMAND usage_card_test)
 set_tests_properties(server_unit_usage_card_locked PROPERTIES LABELS unit TIMEOUT 30)
 
+add_executable(window_call_test window_call_test.cpp)
+target_link_libraries(window_call_test PRIVATE nexus_ui_call)
+target_compile_options(window_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_window_call COMMAND window_call_test)
+set_tests_properties(server_unit_window_call PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})

@@ -312,15 +312,15 @@ public:
     const std::vector<TerminalRef>& terminals() const { return *terminals_; }
     bool terminalsServed() const { return terminalsServed_; }
     std::uint64_t terminalEpoch() const { return terminalEpoch_; }
-    // The server's client UI bundle (sync/ui_bundle.h), after the terminals: in the state of the link of a window
-    // that takes it, once its stamp differs from the one the window's Hello said (server/server.cpp stateOf), and in
-    // a diff only where its stamp changed from the state diffed from. Null: none (a server from before it, a window
-    // that does not take it, or a window already in step). Shared, never copied.
     // Per-link only. The request disappears in the first diff after a reply or cancellation.
     std::uint64_t clientCallId() const { return clientCallId_; }
     const std::string& clientCall() const { return clientCall_; }
     void setClientCall(std::uint64_t id, std::string body) { clientCallId_ = id; clientCall_ = std::move(body); }
 
+    // The server's client UI bundle (sync/ui_bundle.h), after the terminals: in the state of the link of a window
+    // that takes it, once its stamp differs from the one the window's Hello said (server/server.cpp stateOf), and in
+    // a diff only where its stamp changed from the state diffed from. Null: none (a server from before it, a window
+    // that does not take it, or a window already in step). Shared, never copied.
     const UiBundleRef& uiBundle() const { return uiBundle_; }
     void setUiBundle(UiBundleRef bundle) { uiBundle_ = std::move(bundle); }
     // In id order, no two with one id and none with id 0; throws std::logic_error otherwise.

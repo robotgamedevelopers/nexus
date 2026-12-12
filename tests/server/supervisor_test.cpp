@@ -1780,6 +1780,33 @@ void testStopHammered() {
 // background agent's result, delivered with no Nexus turn open), naming the last turn. Refused: any other turn, a turn
 // of an earlier driver, while a stop is written, while the driver starts or is being ended, and with no driver.
 void testBusSend() {
+    {
+        Supervisor s = make();
+        s.prompt("one", kStart, true, false, false, 71);
+        CHECK(s.turnWindow() == 0);
+        Supervisor recovered = make(s.state());
+        recovered.message(Hello{1, "h"}, kStart + 1);
+        CHECK(recovered.turnWindow() == 0);
+        s.message(Hello{1, "h"}, kStart + 1);
+        CHECK(s.turnWindow() == 71);
+        s.steeringWindow(71);
+        CHECK(s.turnWindow() == 71);
+        s.steeringWindow(72);
+        CHECK(s.turnWindow() == 0);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        s.prompt("two", kStart + 3, true, false, false, 72);
+        CHECK(s.turnWindow() == 72);
+        s.stop(kStart + 4);
+        CHECK(s.turnWindow() == 0);
+    }
+    {
+        Supervisor s = make();
+        s.prompt("one", kStart, true, false, false, 71);
+        s.queued("two", kStart + 1);
+        s.stop(kStart + 2);
+        s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(s.phase() == Phase::Working && s.turnWindow() == 0);
+    }
     Supervisor s = working("one");
     CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
     s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
