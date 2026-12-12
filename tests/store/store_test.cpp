@@ -1092,6 +1092,47 @@ void test_ids() {
         Opened o = open_store(b);
         CHECK((o.st.is_ok()) == (next == 3 && id == 1));
     }
+    // The store's own counters never wrap either: with the next session id and a client's counter at 2^64 - 1 (a
+    // snapshot this store never writes), a session numbered 2^64 - 1 is not made (its next id would be 0, which no
+    // open reads) and the client's next action (0) is refused, nothing journalled; the store opens again as it was.
+    {
+        constexpr std::uint64_t kMax = UINT64_MAX;
+        MemFs b;
+        {
+            Opened first = open_store(b);
+            CHECK_OK(first.st);
+            CHECK_OK(first.s->commit(1, made("ada")));   // record 1, for the snapshot to stand for
+        }
+        {
+            Writer w;
+            w.u8(3);
+            w.u64(kMax);  // next session
+            w.u32(0);     // no sessions
+            w.u32(1);     // one client
+            w.str("w");
+            w.u64(kMax);  // its counter
+            Journal j(b, "store");
+            Journal::Recovery rec;
+            CHECK_OK(j.open(rec));
+            CHECK_OK(j.compact(w.out()));
+        }
+        {
+            Opened o = open_store(b);
+            CHECK_OK(o.st);
+            CHECK(o.s->next_session() == kMax && o.s->applied("w") == kMax);
+            const Status s1 = o.s->commit(kMax, made("max"));
+            CHECK(s1.code() == Status::Code::Refused);
+            CHECK(s1.message().find("18446744073709551615") != std::string::npos);
+            const Status s2 = o.s->commit(0, {}, "w", 0);
+            CHECK(s2.code() == Status::Code::Refused);
+            CHECK(s2.message().find("18446744073709551615") != std::string::npos);
+            CHECK(o.s->session(kMax) == nullptr && o.s->next_session() == kMax && o.s->applied("w") == kMax);
+            CHECK(!o.s->failed());
+        }
+        Opened again = open_store(b);
+        CHECK_OK(again.st);
+        CHECK(again.s->next_session() == kMax && again.s->applied("w") == kMax);
+    }
 }
 
 void test_store_crash() {
