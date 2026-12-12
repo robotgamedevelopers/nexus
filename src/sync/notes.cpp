@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <iterator>
 
 #include "sync/codec.h"
 
@@ -337,6 +338,36 @@ bool takeNote(Notes& notes, const std::string& ai, const std::string& id, std::u
 
 void dropOldTaken(Notes& notes, std::uint64_t now) {
     std::erase_if(notes.board, [&](const BoardNote& n) { return !n.takenBy.empty() && n.takenAt + kTakenKeptMs < now; });
+}
+
+namespace {
+
+// 1536 -> "1.5 KB": one decimal, binary units, as the board's refusals say sizes.
+std::string bytesText(std::uint64_t bytes) {
+    static const char* const units[] = {"bytes", "KB", "MB", "GB", "TB", "PB"};
+    std::size_t u = 0;
+    std::uint64_t whole = bytes, rest = 0;
+    while (whole >= 1024 && u + 1 < std::size(units)) {
+        rest = whole % 1024;
+        whole /= 1024;
+        ++u;
+    }
+    if (u == 0) return std::to_string(bytes) + " bytes";
+    return std::to_string(whole) + "." + std::to_string(rest * 10 / 1024) + " " + units[u];
+}
+
+} // namespace
+
+std::string boardDiskRefusal(std::uint64_t freeBytes, std::uint64_t totalBytes) {
+    if (totalBytes == 0) return std::string();
+    // freeBytes * 100 < totalBytes * kBoardFreeFloorPercent, without overflow: floor = ceil(total * pct / 100).
+    const std::uint64_t floor = totalBytes / 100 * kBoardFreeFloorPercent +
+                                ((totalBytes % 100) * kBoardFreeFloorPercent + 99) / 100;
+    if (freeBytes >= floor) return std::string();
+    return "Nothing was posted: the server's disk has " + bytesText(freeBytes) + " free of " + bytesText(totalBytes) +
+           ", under the " + std::to_string(kBoardFreeFloorPercent) + "% the board keeps free. Take notes you no longer "
+           "need off the board (board take <id>; their files go with them), or ask the person to free space on the "
+           "server's disk, then post again.";
 }
 
 std::string boardText(const Notes& notes, const std::string& ai, bool all) {

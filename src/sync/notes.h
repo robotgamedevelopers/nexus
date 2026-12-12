@@ -31,6 +31,9 @@ inline constexpr std::uint64_t kMaxWakeAheadMs = 30ull * 24 * 60 * 60 * 1000;
 inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
 inline constexpr std::uint64_t kMaxNoteBytes = 50ull * 1024 * 1024;
 inline constexpr std::size_t kMaxFilesPerNote = 20;
+// A board post is refused while the server's data volume has under this share free, in percent: with no cap on how many
+// notes one AI has open, the floor is what keeps the board from filling the disk (Glenn, 2026-12-12).
+inline constexpr std::uint64_t kBoardFreeFloorPercent = 5;
 // A taken note's record is kept this long, so a late taker is told who took it; then it is dropped.
 inline constexpr std::uint64_t kTakenKeptMs = 30ull * 24 * 60 * 60 * 1000;
 
@@ -126,6 +129,10 @@ const BoardNote* noteFor(const Notes& notes, const std::string& ai, const std::s
 bool takeNote(Notes& notes, const std::string& ai, const std::string& id, std::uint64_t now, std::string* why);
 // Drop taken notes' records older than kTakenKeptMs.
 void dropOldTaken(Notes& notes, std::uint64_t now);
+// The board's disk floor: empty when a note may be posted on a volume with `freeBytes` of `totalBytes` free, else the
+// refusal, naming the free space and what to do. Under kBoardFreeFloorPercent free is refused; an unknown size (total 0)
+// is not. Pure: the caller measures the disk (Drivers::notesQuery, the notes directory's volume).
+std::string boardDiskRefusal(std::uint64_t freeBytes, std::uint64_t totalBytes);
 // `board`: the open notes `ai` sees, newest first, at most kBoardShown, one line each (id, time, author, recipient,
 // files, first line) under Shared, For you, Private and Posted by you for others, then how many more are open (Emma,
 // 2026-12-02). `all` (`board all`): every one, the taken ones too, with who took them and when.
