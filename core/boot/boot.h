@@ -43,7 +43,7 @@ public: virtual ~Clock() = default;
 Clock& system_clock();  // a monotonic clock and a real sleep
 
 // The steps the code reports as it completes each, named as CoreBoot.tla's actions are.
-enum class Step { start = 1, prepromote, spawnfirst, spawn, seen, ended, deadline, judge, promote, place, link, termstop };
+enum class Step { start = 1, prepromote, spawnfirst, spawn, seen, ended, deadline, judge, promote, place, link, termstop, judgebusy };
 
 // Tests and the walk only: told each step with the build it names and, after start and judge, the launcher's next
 // step ("prepromote", "spawn", "spawnfirst", "promote"). With stop_after n the call returns right after the n-th step,
@@ -74,6 +74,17 @@ Status mark_good(const std::string& root, const std::string& id);
 
 // Reads the first-start attempt count from <root>/cores/<id>/tried (0 if absent/unreadable).
 int first_starts(const std::string& root, const std::string& id);
+
+// Advisory marker written by `launch` when `judge.lock` contention forces booting `fallback` without writing
+// `refused` (cleared on any subsequent launch of `current` or non-busy fallback).
+struct FallbackStatus {
+    bool active = false;
+    bool judge_lock_busy = false;
+    std::string current_id;
+    std::string fallback_id;
+    std::string detail;
+};
+Status read_fallback_status(const std::string& root, FallbackStatus& out);
 
 // Signal hooks for graceful SIGTERM/SIGINT stop and child reap in launch().
 void install_stop_signals();

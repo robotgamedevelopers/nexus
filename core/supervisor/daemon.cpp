@@ -183,9 +183,17 @@ std::string Daemon::control(const std::string& request) {
     const std::string arg = words.size() > 1 ? words[1] : "";
     const StatusSnapshot snap = supervisor_.snapshot();
     if (verb == "status" && words.size() == 1) {
-        return std::string("ok phase=") + phase_word(snap.phase) + " last_good=" + (snap.last_good.empty() ? "(none)" : snap.last_good) +
-               " candidate=" + (snap.candidate.empty() ? "(none)" : snap.candidate) +
-               " shun_count=" + std::to_string(snap.shun_count);
+        std::string out = std::string("ok phase=") + phase_word(snap.phase) +
+                          " last_good=" + (snap.last_good.empty() ? "(none)" : snap.last_good) +
+                          " candidate=" + (snap.candidate.empty() ? "(none)" : snap.candidate) +
+                          " shun_count=" + std::to_string(snap.shun_count);
+        if (snap.boot_judge_lock_busy) {
+            out += " boot_fallback=judge_lock_busy";
+            if (!snap.boot_fallback_notice.empty()) {
+                out += " boot_notice=\"" + snap.boot_fallback_notice + "\"";
+            }
+        }
+        return out;
     }
     if (verb == "swap" && words.size() == 2) {
         return answer(supervisor_.swap(arg), "swapping to " + arg + ": its check, then probation");

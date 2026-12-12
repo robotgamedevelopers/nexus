@@ -159,6 +159,8 @@ struct StatusSnapshot {
     bool last_good_idle = false;
     std::size_t shun_count = 0, lg_crashes_in_window = 0;
     std::vector<std::uint8_t> handover;
+    bool boot_judge_lock_busy = false;
+    std::string boot_fallback_notice;
 };
 
 struct WalkFaultAccess;
@@ -246,6 +248,8 @@ private: friend struct WalkFaultAccess;
     std::int64_t probation_started_ms_ = 0, frame_wait_since_ms_ = 0, last_clock_ms_ = 0, promote_retry_at_ms_ = 0;
     CheckState check_{};
     std::vector<std::int64_t> lg_crash_times_;
+    bool boot_judge_lock_busy_ = false;
+    std::string boot_fallback_notice_;
 };
 
 // The running daemon's control channel (daemon.h, ControlChannel): where it listens for a root (POSIX: <root>/control;

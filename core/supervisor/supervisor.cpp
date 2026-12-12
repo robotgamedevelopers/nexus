@@ -108,6 +108,17 @@ Status Supervisor::place(const AppPackage& pkg, std::string& out_id) { if (Statu
 Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) return vs;
     stop_and_revoke(cand_pair_); stop_and_revoke(lg_pair_);
     active_pair_ = 0; lg_idle_ = false; clear_cand_state();
+    boot::FallbackStatus fb_status;
+    if (boot::read_fallback_status(root_, fb_status).ok() && fb_status.active && fb_status.judge_lock_busy) {
+        boot_judge_lock_busy_ = true;
+        boot_fallback_notice_ = "judge.lock busy for " +
+                                (fb_status.current_id.empty() ? std::string("current") : fb_status.current_id) +
+                                "; booted fallback " +
+                                (fb_status.fallback_id.empty() ? std::string("(unknown)") : fb_status.fallback_id);
+    } else {
+        boot_judge_lock_busy_ = false;
+        boot_fallback_notice_.clear();
+    }
     if (options_.emergency_fd_reserve > 0) (void)fd_reserve_.reserve(options_.emergency_fd_reserve);
     SupervisorRecord loaded;
     Status s = store_.load(loaded);
@@ -613,6 +624,7 @@ StatusSnapshot Supervisor::snapshot() const {
     s.active_pair = active_pair_; s.last_good_pair = lg_pair_; s.candidate_pair = cand_pair_;
     s.presented_surface = presented_surface_; s.next_frame_seq = record_.next_frame_seq; s.last_good_idle = lg_idle_;
     s.shun_count = record_.shun.size(); s.lg_crashes_in_window = lg_crash_times_.size(); s.handover = record_.handover;
+    s.boot_judge_lock_busy = boot_judge_lock_busy_; s.boot_fallback_notice = boot_fallback_notice_;
     return s;
 }
 

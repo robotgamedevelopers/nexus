@@ -121,8 +121,19 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     }
     const std::string cur = read_link_id(root, "current"), fb = read_link_id(root, "fallback");
     const char* app_phase = !rec.rescue_reason.empty() || rec.last_good.id.empty() ? "rescue" : (rec.probation.active ? "probation" : "running");
-    std::fprintf(out, "root=%s\nboot.current=%s (%s)\nboot.fallback=%s (%s)\nstorage.slots=%s active_slot=%d generation=%llu ballast_bytes=%llu\napp.phase=%s\napp.last_good=%s\n",
-                 root.c_str(), cur.c_str(), boot_build_state(root, cur).c_str(), fb.c_str(), boot_build_state(root, fb).c_str(),
+    std::fprintf(out, "root=%s\nboot.current=%s (%s)\nboot.fallback=%s (%s)\n",
+                 root.c_str(), cur.c_str(), boot_build_state(root, cur).c_str(), fb.c_str(), boot_build_state(root, fb).c_str());
+    boot::FallbackStatus fb_status;
+    if (boot::read_fallback_status(root, fb_status).ok() && fb_status.active) {
+        std::fprintf(out, "boot.fallback_reason=%s\nboot.fallback_current=%s\nboot.fallback_target=%s\n",
+                     fb_status.judge_lock_busy ? "judge_lock_busy" : "fallback",
+                     fb_status.current_id.empty() ? "(none)" : fb_status.current_id.c_str(),
+                     fb_status.fallback_id.empty() ? "(none)" : fb_status.fallback_id.c_str());
+        if (!fb_status.detail.empty()) {
+            std::fprintf(out, "boot.fallback_detail=%s\n", fb_status.detail.c_str());
+        }
+    }
+    std::fprintf(out, "storage.slots=%s active_slot=%d generation=%llu ballast_bytes=%llu\napp.phase=%s\napp.last_good=%s\n",
                  st.slots_present ? "ready" : "none", st.active_slot, static_cast<unsigned long long>(st.generation),
                  static_cast<unsigned long long>(st.ballast_size), app_phase, rec.last_good.id.empty() ? "(none)" : rec.last_good.id.c_str());
     std::fprintf(out, "storage.slot_a=%s/%llu storage.slot_b=%s/%llu\n", st.slot_kind[0].c_str(), static_cast<unsigned long long>(st.slot_generation[0]),
@@ -158,6 +169,15 @@ int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     if (record::load_snapshot(root, rec, nullptr, true).ok()) {
         if (!rec.rescue_reason.empty()) std::fprintf(out, "rescue_reason: %s (%s)\n", rec.rescue_reason.c_str(), rec.rescue_build.empty() ? "-" : rec.rescue_build.c_str());
         for (const auto& s : rec.shun) std::fprintf(out, "shun: %s (%s)\n", s.id.c_str(), s.reason.c_str()); }
+    boot::FallbackStatus fb_status;
+    if (boot::read_fallback_status(root, fb_status).ok() && fb_status.active) {
+        std::fprintf(out, "boot_fallback: reason=%s current=%s fallback=%s%s%s\n",
+                     fb_status.judge_lock_busy ? "judge_lock_busy" : "fallback",
+                     fb_status.current_id.empty() ? "-" : fb_status.current_id.c_str(),
+                     fb_status.fallback_id.empty() ? "-" : fb_status.fallback_id.c_str(),
+                     fb_status.detail.empty() ? "" : " detail=",
+                     fb_status.detail.empty() ? "" : fb_status.detail.c_str());
+    }
     std::vector<std::string> cores;
     if (platform::list_directory(root + "/cores", cores).ok()) { for (const auto& cid : cores) { std::string ref;
             if (platform::read_file(root + "/cores/" + cid + "/refused", 1024, ref).ok()) { while (!ref.empty() && ref.back() == '\n') ref.pop_back();
