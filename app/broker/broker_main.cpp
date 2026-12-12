@@ -92,6 +92,8 @@ int main(int argc, char** argv) {
     // F8: Immediately extract and scrub server HMAC key + session capability token from process environment.
     std::string hmac_key = take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
     std::string auth_token = take_and_scrub_env("NEXUS_BROKER_AUTH_TOKEN");
+    nexus::app::broker::SecretWipeGuard hmac_wipe(hmac_key);
+    nexus::app::broker::SecretWipeGuard token_wipe(auth_token);
 
     // Require cryptographic server-minted session authentication for all active transport modes or --admin privilege.
     if (use_stdio || has_dial || caller.is_admin) {

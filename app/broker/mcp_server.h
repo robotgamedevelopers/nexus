@@ -47,6 +47,7 @@ struct BrokerConfig {
 class McpServer {
 public:
     explicit McpServer(BrokerConfig config);
+    ~McpServer();
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
     OwnedWorkLedger& ledger() { return ledger_; }

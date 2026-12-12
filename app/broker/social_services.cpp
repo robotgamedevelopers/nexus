@@ -338,7 +338,8 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     std::string pds = acct.pds_url.empty() ? "https://bsky.social" : acct.pds_url;
     while (!pds.empty() && pds.back() == '/') pds.pop_back();
 
-    const std::string password = lookup_secret_for_broker(dir, acct.secret_name);
+    std::string password = lookup_secret_for_broker(dir, acct.secret_name);
+    SecretWipeGuard password_wipe(password);
     if (password.empty()) {
         return svc_fail(true, action, acct.handle, dec.capability, dec.domain, dec.key_names, "BSKY REFUSED: secret '" + acct.secret_name + "' missing in broker vault");
     }
@@ -348,6 +349,8 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     HttpRequest login_req{"POST", pds + "/xrpc/com.atproto.server.createSession",
                           {{"Content-Type", "application/json"}, {"Accept", "application/json"}},
                           dump_json(sess_body), false, {}};
+    if (JsonValue* pwv = sess_body.mutable_find("password")) wipe_secret_string(pwv->string_val);
+    SecretWipeGuard login_body_wipe(login_req.body);
     JsonValue sess_json;
     int status = 0;
     if (!pq_http_json(transport, login_req, sess_json, status, why)) {
@@ -355,6 +358,8 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     }
 
     std::string jwt, refresh_jwt, did, my_handle = acct.handle;
+    SecretWipeGuard jwt_wipe(jwt);
+    SecretWipeGuard refresh_jwt_wipe(refresh_jwt);
     sess_json.get_string("accessJwt", jwt);
     sess_json.get_string("refreshJwt", refresh_jwt);
     sess_json.get_string("did", did);
@@ -365,9 +370,10 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
         return svc_fail(false, action, acct.handle, dec.capability, dec.domain, dec.key_names, "BSKY ERROR: createSession did not return accessJwt and did");
     }
 
-    const std::vector<std::pair<std::string, std::string>> auth_hdrs = {
+    std::vector<std::pair<std::string, std::string>> auth_hdrs = {
         {"Authorization", "Bearer " + jwt}, {"Accept", "application/json"}, {"Content-Type", "application/json"},
     };
+    SecretWipeGuard auth_hdr_wipe(auth_hdrs[0].second);
     BrokerInfraResult ok = svc_ok(action, acct.handle, dec, {});
 
     if (action == "timeline") {
@@ -567,14 +573,19 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
     if (!valid_email_addr(acct.address) || acct.host.empty() || has_ctrl(acct.host)) {
         return svc_fail(true, action, acct.address, dec.capability, dec.domain, dec.key_names, "MAIL REFUSED: invalid configured mailbox address or host");
     }
-    const std::string password = lookup_secret_for_broker(dir, acct.secret_name);
+    std::string password = lookup_secret_for_broker(dir, acct.secret_name);
+    SecretWipeGuard password_wipe(password);
     if (password.empty() || has_ctrl(password)) {
         return svc_fail(true, action, acct.address, dec.capability, dec.domain, dec.key_names, "MAIL REFUSED: secret '" + acct.secret_name + "' missing or invalid in broker vault");
     }
     redactor.register_secret(password);
-    redactor.register_secret(base64_encode(password));
-    const std::string sasl_raw = std::string("\0", 1) + acct.address + std::string("\0", 1) + password;
-    const std::string sasl_b64 = base64_encode(sasl_raw);
+    std::string pw_b64 = base64_encode(password);
+    SecretWipeGuard pw_b64_wipe(pw_b64);
+    redactor.register_secret(pw_b64);
+    std::string sasl_raw = std::string("\0", 1) + acct.address + std::string("\0", 1) + password;
+    SecretWipeGuard sasl_raw_wipe(sasl_raw);
+    std::string sasl_b64 = base64_encode(sasl_raw);
+    SecretWipeGuard sasl_b64_wipe(sasl_b64);
     redactor.register_secret(sasl_b64);
 
     auto run_mail = [&](const std::string& proto, std::uint16_t port, const std::vector<std::string>& cmds,
@@ -590,7 +601,8 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
         return verify_pq_tls(sess_tls, err_msg);
     };
 
-    const std::string imap_login = "A001 LOGIN " + imap_quote(acct.address) + " " + imap_quote(password);
+    std::string imap_login = "A001 LOGIN " + imap_quote(acct.address) + " " + imap_quote(password);
+    SecretWipeGuard imap_login_wipe(imap_login);
     const std::string imap_examine = "A002 EXAMINE " + imap_quote(folder);
     BrokerInfraResult ok = svc_ok(action, acct.address, dec, {});
 
@@ -689,6 +701,7 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
     smtp_cmds.emplace_back("DATA");
     smtp_cmds.push_back(mime);
     smtp_cmds.emplace_back("QUIT");
+    SecretWipeGuard smtp_auth_wipe(smtp_cmds[1]);
 
     std::vector<std::string> smtp_resps;
     if (!run_mail("SMTP", acct.smtp_port, smtp_cmds, smtp_resps, why)) {
@@ -764,16 +777,18 @@ BrokerInfraResult handle_discord(const CallerContext& caller, const JsonValue& a
     std::string api = acct.api_base.empty() ? "https://discord.com/api/v10" : acct.api_base;
     while (!api.empty() && api.back() == '/') api.pop_back();
 
-    const std::string token = lookup_secret_for_broker(dir, acct.secret_name);
+    std::string token = lookup_secret_for_broker(dir, acct.secret_name);
+    SecretWipeGuard token_wipe(token);
     if (token.empty()) {
         return svc_fail(true, action, acct.bot_name, dec.capability, dec.domain, dec.key_names, "DISCORD REFUSED: secret '" + acct.secret_name + "' missing in broker vault");
     }
     redactor.register_secret(token);
 
-    const std::vector<std::pair<std::string, std::string>> hdrs = {
+    std::vector<std::pair<std::string, std::string>> hdrs = {
         {"Authorization", "Bot " + token}, {"Accept", "application/json"},
         {"Content-Type", "application/json"}, {"User-Agent", "DiscordBot (https://mas-bandwidth.com, 2.0)"},
     };
+    SecretWipeGuard hdr_wipe(hdrs[0].second);
 
     JsonValue me_json;
     int status = 0;

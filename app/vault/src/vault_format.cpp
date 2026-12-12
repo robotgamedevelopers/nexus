@@ -74,8 +74,15 @@ std::array<std::uint8_t, 32> hybrid_wrap_key(const std::uint8_t ss_kem[32], cons
 }
 
 void serialize_payload(const VaultPayload& payload, SecretBytes& out) {
+    std::size_t exact = 8 + 4 + 4;
+    for (const auto& [name, val] : payload.secrets) {
+        exact += 2 + name.size() + 4 + val.size();
+    }
+    for (const auto& [kname, seed] : payload.key_seeds) {
+        exact += 2 + kname.size() + 4 + seed.size();
+    }
     std::vector<std::uint8_t> raw;
-    raw.reserve(512);
+    raw.reserve(exact);
     append_u64(raw, payload.generation);
     append_u32(raw, static_cast<std::uint32_t>(payload.secrets.size()));
     for (const auto& [name, val] : payload.secrets) {
@@ -278,10 +285,12 @@ Status identity_from_seed(const std::uint8_t seed[64], PqIdentity& out, std::str
     wipe_memory(xof_in.data(), xof_in.size());
 
     if (!crypto::mlkem768_keygen_from_seed(expanded.data(), expanded.data() + 32, out.mlkem_ek, out.mlkem_dk)) {
+        out = PqIdentity{};
         return Status::fail(ErrorCode::tampered_or_corrupt, "ML-KEM-768 keygen failed");
     }
     out.x25519_sk.assign(expanded.data() + 64, 32);
     if (!crypto::x25519_public_key(out.x25519_sk.data(), out.x25519_pk.data())) {
+        out = PqIdentity{};
         return Status::fail(ErrorCode::tampered_or_corrupt, "X25519 keygen failed");
     }
 
@@ -335,9 +344,17 @@ std::string encode_private_identity(const PqIdentity& id) {
     std::vector<std::uint8_t> packed(64 + ct_tag.size());
     std::memcpy(packed.data(), id.seed.data(), 64);
     std::memcpy(packed.data() + 64, ct_tag.data(), ct_tag.size());
-    std::string out = "# pq_recipient: " + id.pub.bech32 + "\n" + std::string(kKeyPrefix) +
-                      crypto::base64_encode(packed.data(), packed.size(), false) + "\n";
+    std::string b64 = crypto::base64_encode(packed.data(), packed.size(), false);
     wipe_memory(packed.data(), packed.size());
+    std::string out;
+    out.reserve(16 + id.pub.bech32.size() + 1 + kKeyPrefix.size() + b64.size() + 1);
+    out += "# pq_recipient: ";
+    out += id.pub.bech32;
+    out += '\n';
+    out += kKeyPrefix;
+    out += b64;
+    out += '\n';
+    if (!b64.empty()) wipe_memory(b64.data(), b64.size());
     return out;
 }
 

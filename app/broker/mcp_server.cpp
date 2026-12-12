@@ -88,6 +88,11 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
     return tools;
 }
 
+McpServer::~McpServer() {
+    wipe_secret_string(config_.broker_hmac_key);
+    wipe_secret_string(config_.presented_auth_token);
+}
+
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),

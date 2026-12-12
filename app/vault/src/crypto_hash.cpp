@@ -257,12 +257,14 @@ bool hex_decode(std::string_view hex, std::vector<std::uint8_t>& out) {
         if (c >= 'A' && c <= 'F') return c - 'A' + 10;
         return -1;
     };
+    if (!out.empty()) wipe_memory(out.data(), out.size());
     out.clear();
     out.reserve(hex.size() / 2);
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         int hi = val(hex[i]);
         int lo = val(hex[i + 1]);
         if (hi < 0 || lo < 0) {
+            if (!out.empty()) wipe_memory(out.data(), out.size());
             out.clear();
             return false;
         }
@@ -300,15 +302,18 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
         if (c == '/' || c == '_') return 63;
         return -1;
     };
+    if (!out.empty()) wipe_memory(out.data(), out.size());
     out.clear();
     if (b64.empty()) return true;
     while (!b64.empty() && b64.back() == '=') b64.remove_suffix(1);
     if (b64.size() % 4 == 1) return false;
+    out.reserve((b64.size() * 3) / 4);
     std::uint32_t acc = 0;
     int bits = 0;
     for (unsigned char c : b64) {
         const int v = val(c);
         if (v < 0) {
+            if (!out.empty()) wipe_memory(out.data(), out.size());
             out.clear();
             return false;
         }
@@ -320,6 +325,7 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
         }
     }
     if (bits > 0 && ((acc & ((1u << bits) - 1u)) != 0)) {
+        if (!out.empty()) wipe_memory(out.data(), out.size());
         out.clear();
         return false;
     }
