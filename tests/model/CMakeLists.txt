@@ -1559,6 +1559,8 @@ tlc_test(tlc_configured_dirs MCConfiguredDirs MCConfiguredDirs.cfg pass)
 tlc_test(tlc_configured_dirs_witness_by_name MCConfiguredDirs witnesses/WConfiguredDirsByName.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_real_only MCConfiguredDirs witnesses/WConfiguredDirsRealOnly.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_two_lists MCConfiguredDirs witnesses/WConfiguredDirsTwoLists.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_server_only MCConfiguredDirs witnesses/WConfiguredDirsServerOnly.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_holds MCConfiguredDirs witnesses/WConfiguredDirsHolds.cfg invariant PROPERTY GrantedIsItsName)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)
