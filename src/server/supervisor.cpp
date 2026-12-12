@@ -236,7 +236,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
-        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_};
+        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_, turnCost_.prior()};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -318,6 +318,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.turnAnswered_ = s.turnAnswered;
     sup.lastWokeResetAt_ = s.lastWokeResetAt;
     sup.lastNow_ = s.lastNow;
+    sup.turnCost_.restore(s.priorTurnCostUsd);
     return sup;
 }
 
