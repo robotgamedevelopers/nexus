@@ -58,6 +58,10 @@ if(NEXUS_RUST_TARGET)
     # Cargo runs the rustc on PATH unless told: the one beside it, whose toolchain has the target (cmake/ios.cmake).
     # Its release builds are not stripped: rustup's toolchain from Homebrew cannot run its rust-objcopy (it finds no
     # libLLVM.dylib), and the archive is stripped when the app links.
+    if(NOT NEXUS_RUSTC)
+        cmake_path(GET NEXUS_CARGO PARENT_PATH policy_cargo_bin)
+        find_program(NEXUS_RUSTC rustc HINTS "${policy_cargo_bin}" REQUIRED)
+    endif()
     list(APPEND policy_cargo_env "RUSTC=${NEXUS_RUSTC}" "CARGO_PROFILE_RELEASE_STRIP=false")
     set(policy_cross_build
         COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} ${NEXUS_RUST_TARGET_ENV} "${NEXUS_CARGO}" build --release

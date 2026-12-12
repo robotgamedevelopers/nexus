@@ -4,8 +4,8 @@
 # as the unit test nexus_no_test_seams. It fails, loudly, on a binary that holds a seam's name (the server reads each
 # seam by name, so a binary without the name cannot read it), and on a binary it cannot read. (Run on this file
 # itself, it fails: the test nexus_no_test_seams_detects, which shows that the check can fail.)
-if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}")
-    message(FATAL_ERROR "no_test_seams: no binary to check (BINARY=${BINARY})")
+if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}" OR IS_DIRECTORY "${BINARY}")
+    message(FATAL_ERROR "no_test_seams:FAIL not a readable binary (BINARY=${BINARY})")
 endif()
 file(STRINGS "${BINARY}" found REGEX "NEXUS_TEST_FLUSH_GATE|NEXUS_TEST_HELD_WAIT_MS|NEXUS_TEST_HOUSE_HOLD_MS|NEXUS_DRAIN_MS")
 if(found)
