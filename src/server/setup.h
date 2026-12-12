@@ -203,8 +203,10 @@ inline constexpr const char* kVenvModules[] = {
 // The last two python steps, run with the new venv's Python before the marker is written and before rewriteVenvPaths
 // edits the scripts' #! lines. First venvRecordScript with -I -S (no site, so not even a .pth of the venv runs): every
 // installed file in the venv's site-packages with a hash in its distribution's RECORD matches it (a file changed in a
-// cache it was linked from is caught). Only then venvCheckScript with -I: every module in kVenvModules imports and
-// lives inside the venv (an install sent elsewhere, by a pip.conf `target=` or anything else, is caught).
+// cache it was linked from is caught). Every other file there is refused, but a distribution's RECORD and the pycs
+// Python writes for checked sources, which are removed (see venvRecordScript). Only then venvCheckScript with -I:
+// every module in kVenvModules imports and lives inside the venv (an install sent elsewhere, by a pip.conf `target=`
+// or anything else, is caught).
 std::string venvRecordScript();
 std::string venvCheckScript();
 

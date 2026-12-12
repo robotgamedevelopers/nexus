@@ -726,6 +726,7 @@ void python() {
     CHECK(has(script, "startswith(prefix)") && has(script, "sys.exit(1"));
     const std::string records = venvRecordScript();
     CHECK(has(records, "does not match its RECORD") && has(records, "sys.exit(1") && !has(records, "import_module"));
+    CHECK(has(records, "is not named in any RECORD") && has(records, "os.walk(sp)"));
     // The lock itself: every requirement pinned with == and held by at least one sha256, and it names what the two
     // packages need: starlark (policy/pyproject.toml's dependency) and setuptools (their build backend).
     std::ifstream in(NEXUS_SOURCE_DIR "/policy/requirements.lock");
