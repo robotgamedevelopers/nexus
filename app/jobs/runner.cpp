@@ -613,7 +613,7 @@ Status JobManager::lend_into(Entry& e) {
         e.lent_names.push_back(std::move(name));
     }
     e.outputs = output_channels(e.lent_names);
-    if (lr.info.record.state == core::held::State::exited && e.record.state == JobState::running) {
+    if (lr.info.record.state == core::held::State::exited) {
         e.record.state = JobState::exited;
         e.record.has_exit_status = lr.info.record.has_exit_status;
         e.record.exit_status = lr.info.record.exit_status;
@@ -779,14 +779,19 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         drain_handles(entry);
         flush_redactor(entry);
         entry.lent_handles.clear();
-        (void)held_.retire(entry.record.held_id);
     }
     if (!(ss = store_->upsert(entry.record)).ok()) {
+        if (entry.record.state == JobState::exited) {
+            // The durable starting row already identifies this child. Leave the exit for adoption.
+            (void)held_.reclaim(entry.record.held_id);
+            return ss;
+        }
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
         (void)held_.retire(hinfo.record.id);
         return ss;
     }
+    if (entry.record.state == JobState::exited) (void)held_.retire(entry.record.held_id);
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
         (void)ended_work_->start_session(spec.session_id);
     }
@@ -797,6 +802,35 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
                          (spec.wall.admin_unwalled ? "admin" : spec.wall.profile_id));
 }
 
+Status JobManager::save_terminal(Entry& e, JobState state, bool has_status, ExitStatus status) {
+    if (!e.pending_terminal) {
+        drain_handles(e);
+        flush_redactor(e);
+        e.lent_handles.clear();
+        auto next = std::make_unique<JobRecord>(e.record);
+        next->state = state;
+        next->has_exit_status = has_status;
+        next->exit_status = status;
+        next->ended_unix = clock_.now_seconds();
+        e.pending_terminal = std::move(next);
+    }
+    // Keep the exit held across a refused write, so either the next poll or a new app can finish.
+    if (Status s = store_->upsert(*e.pending_terminal); !s.ok()) return s;
+    e.record = std::move(*e.pending_terminal);
+    e.pending_terminal.reset();
+    (void)held_.retire(e.record.held_id);
+    const std::string subject = "job-" + std::to_string(e.record.id);
+    if (e.record.state == JobState::cancelled) {
+        (void)audit_.record(AuditKind::job_cancel, e.record.principal, subject, "cancelled");
+        record_end_line(e, EndedOutcome::ended);
+    } else {
+        (void)audit_.record(AuditKind::job_exit, e.record.principal, subject, "exited",
+                            "code=" + std::to_string(e.record.exit_status.code));
+        record_end_line(e, EndedOutcome::finished_on_own);
+    }
+    return Status{};
+}
+
 Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
     Entry* e = find(job_id);
     if (e == nullptr) return Status{Code::not_found, 0, "job poll: not found"};
@@ -805,19 +839,8 @@ Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
         Status s = held_.poll(e->record.held_id, hinfo);
         if (!s.ok()) return s;
         if (hinfo.record.state == core::held::State::exited) {
-            e->record.state = JobState::exited;
-            e->record.has_exit_status = hinfo.record.has_exit_status;
-            e->record.exit_status = hinfo.record.exit_status;
-            e->record.ended_unix = clock_.now_seconds();
-            drain_handles(*e);
-            flush_redactor(*e);
-            e->lent_handles.clear();
-            (void)held_.retire(e->record.held_id);
-            Status ps = store_->upsert(e->record);
-            if (!ps.ok()) return ps;
-            (void)audit_.record(AuditKind::job_exit, e->record.principal, "job-" + std::to_string(job_id), "exited",
-                          "code=" + std::to_string(e->record.exit_status.code));
-            (void)record_end_line(*e, EndedOutcome::finished_on_own);
+            s = save_terminal(*e, JobState::exited, hinfo.record.has_exit_status, hinfo.record.exit_status);
+            if (!s.ok()) return s;
         } else {
             drain_handles(*e, false);
         }
@@ -844,21 +867,14 @@ Status JobManager::cancel(std::uint64_t job_id, JobRecord& out) {
         return Status{Code::closed, 0, "job cancel: job is already " + std::string(job_state_name(e->record.state))};
     }
     ExitStatus st;
-    Status s = held_.stop(e->record.held_id, st);
-    if (!s.ok()) return s;
-    e->record.state = JobState::cancelled;
-    e->record.has_exit_status = true;
-    e->record.exit_status = st;
-    e->record.ended_unix = clock_.now_seconds();
-    drain_handles(*e);
-    flush_redactor(*e);
-    e->lent_handles.clear();
-    (void)held_.retire(e->record.held_id);
-    Status ps = store_->upsert(e->record);
-    if (!ps.ok()) return ps;
+    if (e->pending_terminal) {
+        if (e->pending_terminal->state != JobState::cancelled)
+            return Status{Code::closed, 0, "job cancel: job already exited"};
+    } else {
+        if (Status s = held_.stop(e->record.held_id, st); !s.ok()) return s;
+    }
+    if (Status s = save_terminal(*e, JobState::cancelled, true, st); !s.ok()) return s;
     out = e->record;
-    (void)audit_.record(AuditKind::job_cancel, e->record.principal, "job-" + std::to_string(job_id), "cancelled");
-    (void)record_end_line(*e, EndedOutcome::ended);
     return Status{};
 }
 
@@ -893,9 +909,12 @@ Status JobManager::adopt_swap() {
                     drain_handles(e);
                     flush_redactor(e);
                     e.lent_handles.clear();
-                    (void)held_.retire(e.record.held_id);
                     Status ps = store_->upsert(e.record);
-                    if (!ps.ok()) return ps;
+                    if (!ps.ok()) {
+                        (void)held_.reclaim(e.record.held_id);
+                        return ps;
+                    }
+                    (void)held_.retire(e.record.held_id);
                     (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
                     (void)record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
@@ -909,6 +928,13 @@ Status JobManager::adopt_swap() {
                     }
                     (void)audit_.record(AuditKind::job_adopt, e.record.principal, "job-" + std::to_string(e.record.id), "ok");
                 }
+            }
+        } else if ((rec.state == JobState::exited || rec.state == JobState::cancelled) && rec.held_id != 0) {
+            // A swap may have interrupted the interval between committing the job and retiring it.
+            core::held::HeldInfo hi;
+            if (held_.get(rec.held_id, hi).ok() && hi.record.state == core::held::State::exited &&
+                !rec.held_token.empty() && hi.record.token == rec.held_token && hi.record.pid == rec.pid) {
+                (void)held_.retire(rec.held_id);
             }
         }
         entries_.push_back(std::move(e));
