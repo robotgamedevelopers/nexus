@@ -16,6 +16,13 @@ target_compile_options(link_unit PRIVATE ${warnings})
 add_test(NAME link_unit COMMAND link_unit)
 set_tests_properties(link_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# The mobile link's POSIX file writer runs on the desktop PR runners too.
+add_executable(device_file_unit device_file_unit.cpp)
+target_include_directories(device_file_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(device_file_unit PRIVATE ${warnings})
+add_test(NAME device_file_unit COMMAND device_file_unit ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(device_file_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 # mosh's Instruction message, nexus's own codec in place of protobuf (src/link/instruction): held to the bytes and
 # answers of the real protobuf runtime (fixtures/instruction/corpus.txt, made by make_corpus.cpp there), to every
 # prefix, oversized lengths and noise from fixed seeds, and through mosh's fragmenter and reassembly, old wire and new.
