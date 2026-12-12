@@ -345,7 +345,7 @@ int first(const std::string& program, const std::string& root) {
     const int code = run(ctx, o, ports, r);
     std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
     CHECK(code == kExitOk);
-    CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1);
+    CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 3 && f.registered == 1);
     CHECK(has(joined(r.out), "SERVING: build "));
     CHECK(has(joined(r.out), "next: "));
     Record rec;
@@ -389,7 +389,7 @@ int first(const std::string& program, const std::string& root) {
     const int code2 = run(ctx, o, ports, again);
     std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
     CHECK(code2 == kExitOk);
-    CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1 && f.started == 0);
+    CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 3 && f.registered == 1 && f.started == 0);
     CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
     CHECK(snapshot(home) == homeBefore);
     // The second run only confirms and says the next step (on Linux, with the note on staying up while logged out).
