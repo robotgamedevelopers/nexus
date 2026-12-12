@@ -731,6 +731,44 @@ bool ConfigRepo::onlyKnownHistory(std::string* why) {
     return true;
 }
 
+namespace {
+
+// Git resolves pushurl and URL rewrites locally. One fetch URL can have several push targets.
+std::vector<std::string> pushTargets(const std::string& dir) {
+    const GitResult g = runGit(dir, {"remote", "get-url", "--push", "--all", "origin"});
+    if (g.status != 0) return {};
+    std::vector<std::string> targets;
+    std::istringstream lines(g.out);
+    std::string url;
+    while (std::getline(lines, url)) {
+        if (url.empty()) return {};
+        targets.push_back(url);
+    }
+    return targets;
+}
+
+bool localTarget(const std::string& url) {
+    // A colon before the first slash can be scp syntax or a scheme.
+    return url.starts_with("file:///") || url.starts_with("file://localhost/") || url.find(':') >= url.find('/');
+}
+
+std::string shownTarget(const std::string& url) {
+    // A hand-written push URL may include a private query or fragment as well as userinfo.
+    return remoteShown(url.substr(0, url.find_first_of("?#")));
+}
+
+} // namespace
+
+bool ConfigRepo::deferStartupPush(const std::string& macSession) {
+    if (!pushWanted_ || macSession == "login") return false;
+    // If resolution fails, keep the commit for the next edit.
+    const auto targets = pushTargets(dir());
+    if (!targets.empty() && std::all_of(targets.begin(), targets.end(), localTarget)) return false;
+    pushWanted_ = false;
+    notes_.clear();
+    return true;
+}
+
 bool ConfigRepo::pushStart(std::int64_t nowMs, std::string* why) {
     pushWanted_ = false;
     if (push_.pid > 0) {
@@ -920,6 +958,40 @@ bool ConfigRepo::remote(std::string* url, std::string* why) {
     return true;
 }
 
+bool ConfigRepo::remoteStatus(std::string* status, std::string* why) {
+    std::string url;
+    if (!rawRemote(&url, why)) return false;
+    if (url.empty()) {
+        *status = "none";
+        return true;
+    }
+    const auto targets = pushTargets(dir());
+    if (targets.empty()) {
+        *why = "cannot resolve the config repository's push destinations";
+        return false;
+    }
+    std::string shown = shownTarget(url);
+    if (targets.size() != 1 || targets.front() != url) {
+        for (const auto& target : targets) shown += "\npush: " + shownTarget(target);
+    }
+    // With no local tracking ref yet, count the whole history. A failed lookup is not zero.
+    const GitResult ref = runGit(dir(), {"show-ref", "--verify", "--quiet", "refs/remotes/origin/main"});
+    if (ref.status != 0 && ref.status != 1) {
+        *why = "cannot check the local origin/main reference";
+        return false;
+    }
+    const GitResult ahead = runGit(dir(), {"rev-list", "--count",
+        ref.status == 0 ? "refs/remotes/origin/main..HEAD" : "HEAD"});
+    if (ahead.status != 0) {
+        *why = "cannot count commits waiting in the local config repository";
+        return false;
+    }
+    const auto count = trimmed(ahead.out);
+    *status = shown + "\n" + count + (count == "1" ? " commit waiting" : " commits waiting") +
+        (ref.status == 0 ? " (local origin/main)" : " (no local origin/main yet)");
+    return true;
+}
+
 bool ConfigRepo::rawRemote(std::string* url, std::string* why) {
     const GitResult g = runGit(dir(), {"config", "--get", "remote.origin.url"});
     if (g.status == 1) {
@@ -950,7 +1022,13 @@ bool ConfigRepo::setRemote(const std::string& url, std::string* why) {
         return false;
     }
     std::string was;
-    if (!remote(&was, why)) {
+    if (!rawRemote(&was, why)) {
+        return false;
+    }
+    // set-url leaves origin/main pointing at the old destination. Forget only the tracking
+    // ref used by our HEAD:main push, before switching so an interruption can only overcount.
+    if (was != url && runGit(dir(), {"update-ref", "--no-deref", "-d", "refs/remotes/origin/main"}).status != 0) {
+        *why = "cannot clear the previous config destination's local origin/main reference";
         return false;
     }
     const GitResult g = runGit(dir(), was.empty() ? std::vector<std::string>{"remote", "add", "origin", url}

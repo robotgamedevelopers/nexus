@@ -497,7 +497,7 @@
      ))
   (:id "t-bl-boot-job" :type :task :title "A boot job runs the server as the person's user with nobody logged in (macOS launch daemon, Linux unit)" :state :todo)
   (:id "t-bl-no-keychain" :type :task :title "No read of the login keychain at start: each one found and moved into nexus's own store" :state :todo
-   :note "On macOS the server defers automatic config upgrade pushes outside a login session (docs/accounts.md). Session detection checks graphical access. Startup account checks inspect local files. Still open: verify every vendor driver and service before login, provide boot-ready storage for remaining external helper dependencies and verify migration without loss.")
+   :note "On macOS the server defers network pushes of automatic config upgrades outside a login session (docs/accounts.md). The remaining config push dependencies are the GitHub helper (src/server/config_repo.cpp:224) and the SSH environment (src/server/config_repo.cpp:237-239). Session detection checks graphical access. Startup account checks inspect local files. Still open: verify every vendor driver and service before login, provide boot-ready storage for remaining external helper dependencies and verify migration without loss.")
   (:id "t-bl-install-confirm" :type :task :title "install and the supervisor work under the boot job, and move a login-session server to it" :state :todo)
   (:id "t-bl-window-later" :type :task :title "The window connects at login to a server already running; what needs the screen waits and says so" :state :todo)
   (:id "t-bl-filevault" :type :task :title "FileVault: what runs after the disk unlock and before the desktop login, measured and documented" :state :todo)
