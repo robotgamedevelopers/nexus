@@ -2126,14 +2126,14 @@ struct Builder {
     }
 
     void strip(PrLayoutNode parent, PrKitTabs* tabs, std::size_t first, std::size_t end, const std::string& group,
-            bool exchanges, PrKitFlex flex) {
+            bool exchanges) {
         syncTabs(tabs, first, end);
         PrLayoutNode row = prKitTabStrip(kit, parent, PrKitTabStrip{.key = prHashString(sv(group), 0), .tabs = tabs,
             .group = exchanges ? 0x4e78546162477270ull : 0, .reorderable = view.windowApp.surface.reorderTabs, .collapsesSingle = false, .disabled = false},
             PrKitChoiceStyle{.size = PrKitControlSize_Lg, .direction = PrKitDirection_Row});
         PrKitPlace rowPlace{};
         rowPlace.height = prKitPx(look.tabs.height * k() + look.ui.strip_border_height);
-        rowPlace.flex = flex;
+        rowPlace.flex = PrKitFlex_Fixed;
         prKitPlace(kit, row, rowPlace);
         PrKitTabMove moved{};
         if (prKitTabMoved(kit, row, &moved) && moved.kind == PrKitTabMoveKind_Received && moved.id == view.draggingTab)
@@ -2263,11 +2263,14 @@ struct Builder {
         // The + after the last tab, where a window has no Command-T to hand (the iPad's, newTerminalButton): a new
         // terminal, while one can be opened. It shares a row with the strips.
         const bool plus = view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
-        const PrLayoutNode row = many || clock || obstructed || plus ? element(window, Part::StripRow) : window;
+        // The tabs share one horizontal scrollport, even without a notch. A fixed first group or the
+        // terminal button must never push another group past the clock or widen the window.
+        const bool hasStrip = model.tab_count() || plus;
+        const PrLayoutNode row = hasStrip || clock || obstructed ? element(window, Part::StripRow) : window;
         if (lanes)
             prKitPlace(kit, row, {.height = prKitPx(std::max(height, notch.bottom)), .flex = PrKitFlex_Fixed});
         PrLayoutNode tabsParent = row;
-        if (obstructed) {
+        if (hasStrip || obstructed) {
             PrKitBoxStyle lane{};
             lane.direction = PrKitDirection_Row;
             lane.overflow = PrKitOverflow_Scroll;
@@ -2293,8 +2296,7 @@ struct Builder {
             auto& tabs = view.groupStrips[group];
             if (!tabs) tabs.reset(prKitTabsCreate());
             if (many && extensions) caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
-            strip(tabsParent, tabs.get(), first, end, group, exchanges,
-                  static_cast<PrKitFlex>(!obstructed && !plus && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
+            strip(tabsParent, tabs.get(), first, end, group, exchanges);
             first = end;
         }
         if (plus) {
@@ -2311,9 +2313,12 @@ struct Builder {
                 }
             }
         }
-        if (obstructed && model.tab_count()) {
+        if (model.tab_count()) {
             const auto selected = kitId(model.tab(model.active()));
-            const float width = (lanes ? leftWidth : view.extent.x) / k();
+            // Reveal uses the last completed layout. Follow its measured lane too, so a simultaneous
+            // selection and resize (or a wider clock) is reconciled once the new layout is available.
+            const auto lane = prLayoutRectToPx(prLayoutNodeBounds(tree, tabsParent, PrLayoutCoordinates_Viewport));
+            const float width = (lane.right - lane.left) / k();
             if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth)
                 prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
             view.revealedHeaderTab = selected;

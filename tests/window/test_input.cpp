@@ -14321,6 +14321,13 @@ void promptReturnsToLatest() {
     }
 }
 
+// With no system fonts available Prax lays out the label but the text leaf has no glyph bounds.
+// Check the reserved clock box in that case and the actual text wherever it is measured.
+PrRect clockBounds(const Harness& h, PrLayoutNode clock) {
+    const auto text = h.bounds(clock);
+    return text.right > text.left ? text : h.bounds(prLayoutNodeParent(h.tree, clock));
+}
+
 // A narrow unnotched header must scroll only its tab lane. Phones use the AI list instead.
 void narrowHeader() {
     for (const bool tablet : {false, true}) {
@@ -14336,7 +14343,7 @@ void narrowHeader() {
                 const auto tab = h.bounds(h.view.tabNodes[selected]);
                 const auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
                 CHECK((clock == kPrLayoutNodeNone) == tablet);
-                const float end = clock == kPrLayoutNodeNone ? width : h.bounds(clock).left;
+                const float end = clock == kPrLayoutNodeNone ? width : clockBounds(h, clock).left;
                 CHECK(end <= width);
                 CHECK(tab.left >= -1 && tab.right <= end + 1);
                 CHECK(h.bounds(h.window()).right <= width + 1);
@@ -14363,7 +14370,7 @@ void notchAwareHeader() {
     CHECK(near(lane.left, 0) && near(lane.right, 428));
     auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
     CHECK(clock != kPrLayoutNodeNone);
-    CHECK(h.bounds(clock).left >= 572 && h.bounds(clock).right <= h.extent.x);
+    CHECK(clockBounds(h, clock).left >= 572 && clockBounds(h, clock).right <= h.extent.x);
     const auto header = prLayoutNodeParent(h.tree, h.view.headerTabs);
     CHECK(colorMatches(fillOf(h, header), 0x000000));
     CHECK(near(fillOf(h, header).a, 1));
@@ -14383,16 +14390,16 @@ void notchAwareHeader() {
     h.frame(); h.frame();
     CHECK(h.bounds(h.view.headerTabs).top >= 38);
     clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
-    CHECK(h.bounds(clock).top >= 38);
-    CHECK(h.bounds(clock).right <= h.extent.x);
-    CHECK(h.bounds(h.view.transcript).top > h.bounds(clock).bottom);
+    CHECK(clockBounds(h, clock).top >= 38);
+    CHECK(clockBounds(h, clock).right <= h.extent.x);
+    CHECK(h.bounds(h.view.transcript).top > clockBounds(h, clock).bottom);
     h.model.select_tab(0); h.frame(); h.frame();
     CHECK(near(h.board.extent.y, h.extent.y - h.view.headerHeight));
     // Moving to an unobscured monitor restores the full-width header.
     h.view.headerNotch = {};
     h.extent = h.view.extent = {1000, 780};
     h.frame(); h.frame();
-    CHECK(h.view.headerTabs == kPrLayoutNodeNone);
+    CHECK(h.view.headerTabs != kPrLayoutNodeNone && h.bounds(h.view.headerTabs).right > 572);
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
 }
 
@@ -14470,7 +14477,7 @@ void compactHeader() {
                 const PrRect b = h.bounds(tab);
                 out.insert(out.end(), {b.left, b.top, b.right, b.bottom});
             }
-            const PrRect c = h.bounds(h.findText(h.window(), clockText));
+            const PrRect c = clockBounds(h, h.findText(h.window(), clockText));
             out.insert(out.end(), {c.left, c.top, c.right, c.bottom});
             return out;
         };
@@ -14490,7 +14497,7 @@ void compactHeader() {
         CHECK(h.view.headerTabs != kPrLayoutNodeNone);
         CHECK(h.bounds(h.view.headerTabs).right <= 428 + 1);
         const auto clock = h.findText(h.window(), clockText);
-        CHECK(clock != kPrLayoutNodeNone && h.bounds(clock).left >= 572 - 1);
+        CHECK(clock != kPrLayoutNodeNone && clockBounds(h, clock).left >= 572 - 1);
         CHECK(near(h.height(h.view.tabNodes.front()), kPill));
         h.view.headerNotch = {440, 0, 560, 100};
         h.frame(); h.frame();
@@ -14502,7 +14509,7 @@ void compactHeader() {
         h.frame(); h.frame();
         CHECK(near(h.view.headerHeight, 38 + kNow + kBorder + kDivider));
         CHECK(h.bounds(h.view.headerTabs).top >= 38 - 1);
-        CHECK(h.bounds(h.findText(h.window(), clockText)).top >= 38 - 1);
+        CHECK(clockBounds(h, h.findText(h.window(), clockText)).top >= 38 - 1);
     }
     {
         // Larger text: the strip scales with it and the pills with their own height.
@@ -14588,7 +14595,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     wait(false);
     CHECK(!h.hasText(h.window(), "Fri 27 Nov 12:46 PM"));
     h.view.headerNotch = {440, 0, 560, 38}; h.frame(); h.frame();
-    CHECK(!h.view.windowApp.surface.flags.notch_aware && h.view.headerTabs == kPrLayoutNodeNone);
+    CHECK(!h.view.windowApp.surface.flags.notch_aware && near(h.bounds(h.view.headerTabs).right, h.extent.x));
     h.time = 28; h.frame(); const auto off = ink();
     h.time = 29.4; h.frame(); CHECK(std::abs(ink() - off) < 0.01 && !h.view.energyAnimating);
     CHECK(uiFormat("{account} / {value}", {{"account", "{value}"}, {"value", "safe"}}) == "{value} / safe");
