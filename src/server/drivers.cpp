@@ -2116,7 +2116,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
 
 // What the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
 // server restarted, the driver went, a message written into it may not have arrived), a turn stopped, a line of the
-// server's own marked logOnly, and every failure of a driver but the ones that answer the person's own ask. Each goes
+// server's own marked logOnly, and driver failures except toolbox failures and answers to the person's ask. Each goes
 // to the server log with its cause, so nothing fails silently; a failure that breaks the session shows in the state
 // cursor, red until it works again (showOpen).
 bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {

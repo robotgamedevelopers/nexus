@@ -441,7 +441,7 @@
    :evidence ("tools/schemacheck (check_test.go TestTheSprintPatternThatStoppedEmmaIsRefused)" ".github/tool-schemas.sh --selftest" "ci.yml tool-schemas" "docs/ci-tiers.md Tool schemas"))
   (:id "t-fn-toolbox-loud" :type :task :title "A harness toolbox failure shown loudly, not a hang" :state :done
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\". When a harness cannot load its toolbox the AI's tab says so with the cause, and the session fails fast; it never waits silently."
-   :evidence ("drivers/rpc/test_toolbox.py" "drivers/rpc/test_driver.py test_codex_toolbox_failure_reaches_the_tab_even_when_turn_start_never_answers and test_antigravity_toolbox_refusal_fails_the_turn_loudly" "drivers/rpc/test_harness_smoke.py"))
+   :evidence ("tests/server/driver_messages_test.cpp toolbox_failed" "drivers/rpc/test_toolbox.py" "drivers/rpc/test_driver.py test_codex_toolbox_failure_reaches_the_tab_even_when_turn_start_never_answers and test_antigravity_toolbox_refusal_fails_the_turn_loudly" "drivers/rpc/test_harness_smoke.py"))
   (:id "t-fn-no-privacy-prompt" :type :task :title "Never a macOS privacy prompt, Local Network included" :state :todo
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\" (a standing rule: never a macOS privacy prompt). The local server is reached over loopback only, and the embedded Tailscale never touches the LAN, so macOS never asks for Local Network. Safe by construction, with a test that no code path opens a LAN socket.")
   (:id "t-fn-supervisor-reexec" :type :task :title "A supervisor that re-execs itself in place" :state :todo

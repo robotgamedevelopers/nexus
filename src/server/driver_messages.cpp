@@ -20,6 +20,10 @@ struct Rule {
 const std::vector<Rule>& rules() {
     static const std::vector<Rule> kRules = {
     {"session_fresh", {"session-fresh"}, {}},
+    // A toolbox refusal leaves the AI unable to start. Show the cause even if it quotes
+    // a more general error such as an RPC failure or a permission problem.
+    {"toolbox_failed", {"harness"}, {"could not load the nexus toolbox", "refused the nexus tool ",
+                                     "building toolbox:", "advertises an invalid parameter schema"}},
     {"home_unreadable", {}, {"home folder (", "home folder "}},
     {"launcher_setup", {}, {"nexus driver policy:"}},
     // A login that could not be checked because the provider could not be reached (the drivers' reach.py and
@@ -115,7 +119,7 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
 MessageShown driverMessageShown(std::string_view id) {
     if (id == "server_stopping" || id == "session_fresh") return MessageShown::Quiet;
     for (const std::string_view shown : {"conversation_not_resumed", "model_unavailable", "effort_unavailable",
-                                         "setting_refused", "image_not_seen", "extra_usage"}) {
+                                         "setting_refused", "image_not_seen", "extra_usage", "toolbox_failed"}) {
         if (id == shown) return MessageShown::Shown;
     }
     return MessageShown::Broken;
