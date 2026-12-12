@@ -22,7 +22,7 @@ func TestRelayPrepare(t *testing.T) {
 	r, w, err := os.Pipe() // stands in for the socket's child end; prepare only places it
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = r.Close(), w.Close() })
-	dial := os.NewFile(uintptr(w.Fd()), "dial")
+	dial := w // stands in for the --dial-fd socket
 	h := &relayHook{child: r}
 	cmd := exec.Command("/nonexistent")
 	cmd.SysProcAttr = procAttr()
