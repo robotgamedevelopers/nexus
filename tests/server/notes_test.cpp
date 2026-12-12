@@ -1869,6 +1869,9 @@ void adminStartZeroQuota() {
         reg.ais[0].limit = false;
         reg.ais[1].accounts = {"c-cred"};
         reg.ais[1].preferred = "c-cred";
+        // The target itself is an admin AI, at zero included credits.
+        reg.ais[2].admin = true;
+        reg.ais[2].limit = false;
         reg.ais[2].accounts = {"c-zero"};
         reg.ais[2].preferred = "c-zero";
     });
