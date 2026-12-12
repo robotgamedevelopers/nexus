@@ -332,6 +332,24 @@ int main(int argc, char** argv) {
         CHECK(!merged.setRemote(work + "/remote.git", &why) && why.find("holds token.txt") != std::string::npos);
     }
 
+    // A startup upgrade in a Mac background session does not launch git's push helpers.
+    // A subsequent edit still pushes the entire history. Only a local bare fixture is used.
+    {
+        const auto remote = work + "/upgrade.git";
+        CHECK(bare(remote, "init -q --bare") == "");
+        ConfigRepo boot(work + "/boot");
+        CHECK(boot.open(&why) && boot.setRemote(remote, &why));
+        CHECK(boot.keepSeed(sample(), "upgrade", &why) && boot.pushWanted());
+        CHECK(!boot.deferStartupPush("login") && boot.pushWanted());
+        CHECK(boot.deferStartupPush("background"));
+        CHECK(!boot.deferStartupPush("background"));
+        CHECK(!boot.pushWanted() && !boot.pushRunning() && boot.notes().empty());
+        CHECK(boot.committed(&held, &report) && held == sample());
+        CHECK(boot.keep(other, "later edit", &why) && boot.pushWanted());
+        CHECK(pushed(boot) == "pushed to " + remote);
+        CHECK(bare(remote, "log -2 --format=%s main") == "later edit\nupgrade\n");
+    }
+
     // The upgrade's mark: set with the seed's commit, still there for a server that opens the repository again (one
     // stopped before its sessions adopted), and off once they have; a seed whose commit fails leaves no mark.
     {

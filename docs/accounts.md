@@ -936,10 +936,15 @@ To keep the history somewhere else too, make a **private** repository of your ow
 - `nexus-server config remote` prints it, or `none`.
 - `nexus-server config remote --clear` removes it.
 
-With a remote, every commit is followed by a push. The push runs in the background, as a child process the server
+With a remote, every commit requests a push. The push runs in the background, as a child process the server
 watches with a 60 s deadline, so nothing waits on it: the reload replies at once (`applied: committed; pushing to <url>
 in the background ...`), and the push's result goes to the server's log (`nexus-server: config push: pushed to <url>`,
 or why it failed). A push that fails or runs past its deadline never undoes the change; the next commit pushes again.
+
+On macOS, a server starting outside the login session keeps any automatic config upgrade local. This avoids
+starting GitHub or SSH helpers while the login keychain may be locked. The server logs the deferral once.
+The next config commit requests a push of the whole history, including the upgrade. Logging in alone does
+not trigger a retry. This applies to all configured destinations, including a local path.
 
 A push uses exactly one of two credentials, and never asks for anything:
 
