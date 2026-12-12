@@ -329,7 +329,7 @@
      ("fn-ci-install-traces" "Per-PR models: the 182 install_walk traces checked in four TLC runs, not 182 (PR 956)")
      ("fn-ci-supervisor-rest" "tlc_supervisor_rest killed at 31 s on a models job; find why")
      ("fn-ci-tlc-nightly" "No pull request starts TLC: every model check runs in the nightly alone")
-     ("fn-ci-double-run" "A same-commit double push leaves a raw-named, cancelled verdict check that blocks merging until a new push; it fails closed, so low priority" :later t))
+     ("fn-ci-double-run" "A same-commit double push leaves a raw-named, skipped verdict check that blocks merging until a new push; it fails closed, so low priority" :later t))
    :columns (("done" "done"))
    :cells (
      ("fn-l0" "done" "t-fn-l0") ("fn-l1" "done" "t-fn-l1") ("fn-l2" "done" "t-fn-l2") ("fn-l3" "done" "t-fn-l3")
@@ -457,8 +457,8 @@
   (:id "t-fn-ci-tlc-nightly" :type :task :title "No pull request starts TLC: every model check runs in the nightly alone" :state :done
    :note "Glenn, 2026-12-04: \"There is no need to run TLC in each PR. We run them nightly only.\" ci.yml's models (71 jobs) and models-macos jobs are gone, with .github/model-bins.py, .github/model-times.txt and cache-warm.yml's models-pr warming; the nightly's model (every shard of .github/model-shards.txt: every test labelled model, the witnesses and trace checks included), model-large (label model_nightly) and model-window (the macOS-only traces) run every one of them, uncapped. No branch protection or ruleset names a required check on main."
    :evidence (".github/workflows/ci.yml: no job starts TLC" ".github/workflows/nightly.yml: model, model-large, model-window"))
-  (:id "t-fn-ci-double-run" :type :task :title "A same-commit double push leaves a raw-named cancelled verdict check that blocks merging" :state :todo
-   :note "Found in tab 146's review of PRs 2007 and 2008 (2026-12-12). Two pushes of one commit to a pull request start two runs in its concurrency group (keyed on the PR number), and the newer cancels the older. The older run's -everywhere verdict job, cancelled before its title was evaluated, stays on the commit as a cancelled check under its raw name (app-edges-everywhere${{ needs... }}). The rollup reads it as FAILURE, so the merge tools refuse the commit until a new push gives it a fresh head. It fails closed, never open: low priority. The v2 forge reads a name containing ${{ as not verified (PR 2026). The fix: rerun the newer run's verdict, or have the merge tools judge each workflow by its newest run at the commit.")
+  (:id "t-fn-ci-double-run" :type :task :title "A same-commit double push leaves a raw-named skipped verdict check that blocks merging" :state :todo
+   :note "Found in tab 146's review of PRs 2007 and 2008 (2026-12-12). Two pushes of one commit to a pull request start two runs in its concurrency group (keyed on the PR number), and the newer cancels the older. The older run's -everywhere verdict job is skipped in the cancelled run (if: !cancelled()), before its title was evaluated, so it stays on the commit as a skipped check under its raw name (app-edges-everywhere${{ needs... }}) beside the newer run's checks, and the merge tools refuse the commit until a new push gives it a fresh head. It fails closed, never open: low priority. In the v2 forge a skipped check is no verdict and a green raw name is not verified (PR 2026). The fix: rerun the newer run's verdict, or have the merge tools judge each workflow by its newest run at the commit.")
   ; What the 2026-11-30 audit left of the swap's low findings once SWAP-13, -16, -20, -22 and -23 were fixed: each
   ; checked on main, each real or not yet settled, none small.
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"
