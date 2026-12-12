@@ -1,5 +1,6 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
+#include "app/engine/engine_cli.h"
 #include "app/runtime/loader.h"
 
 #include <cstdio>
@@ -28,77 +29,37 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    if (argc < 2) {
-        std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|self-check> [options]\n");
-        return 2;
+    EngineCliArgs parsed;
+    if (const int prc = parse_engine_cli(argc, argv, parsed, stderr); prc != 0) {
+        return prc;
     }
 
-    const std::string mode = argv[1];
-    EngineConfig cfg;
-    std::string module_path;
-    std::string bind_host = "127.0.0.1";  // loopback unless --bind names the tailnet address; never a wildcard
-    std::string server_host = "127.0.0.1";
-    std::string ready_file;
-    std::string connect_file;
-    bool print_connect = false;
-    std::uint16_t port = 0;
-    std::int64_t max_ms = 30000;
-    std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
-    bool expect_handover = false;
-    bool send_shutdown = false;
-    bool ephemeral_state = false;
-    bool cutover_dry_run = false;
-    bool cutover_rollback = false;
-    std::string home_dir;
-    std::string v1_server_dir;
-    std::string v1_client_dir;
-    std::string v2_root_dir;
-    std::string server_unit_path;
-    std::string macos_plist_path;
-    std::string service_ctl_bin;
-    std::string launchd_domain;
-    std::uint32_t expected_held = 0;
-    std::uint64_t hb_timeout_ms = 0;
-
-    for (int i = 2; i < argc; ++i) {
-        const std::string arg = argv[i];
-        auto next_val = [&]() -> std::string {
-            return (i + 1 < argc) ? std::string(argv[++i]) : std::string{};
-        };
-        if (arg == "--state-dir") cfg.state_dir = next_val();
-        else if (arg == "--repo-root") cfg.repo_root = next_val();
-        else if (arg == "--module") module_path = next_val();
-        else if (arg == "--bind") bind_host = next_val();
-        else if (arg == "--host") server_host = next_val();
-        else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
-        else if (arg == "--connect-file") connect_file = next_val();
-        else if (arg == "--print-connect") print_connect = true;
-        else if (arg == "--key-hex") {
-            std::fprintf(stderr, "nexus-engine: --key-hex is gone: a key on the command line is readable by every local "
-                                 "user (ps); the server keeps its key in <state-dir>/link.key and the client reads "
-                                 "--connect-file\n");
-            return 2;
-        }
-        else if (arg == "--ready-file") ready_file = next_val();
-        else if (arg == "--max-ms") max_ms = std::strtoll(next_val().c_str(), nullptr, 10);
-        else if (arg == "--connection-fd") conn_fd = static_cast<std::intptr_t>(std::strtoll(next_val().c_str(), nullptr, 10));
-        else if (arg == "--expect-handover") expect_handover = true;
-        else if (arg == "--expected-held") expected_held = static_cast<std::uint32_t>(std::strtoul(next_val().c_str(), nullptr, 10));
-        else if (arg == "--heartbeat-timeout-ms") hb_timeout_ms = std::strtoull(next_val().c_str(), nullptr, 10);
-        else if (arg == "--shutdown") send_shutdown = true;
-        else if (arg == "--ephemeral-state") ephemeral_state = true;
-        else if (arg == "--dry-run") cutover_dry_run = true;
-        else if (arg == "--rollback") cutover_rollback = true;
-        else if (arg == "--home-dir") home_dir = next_val();
-        else if (arg == "--v1-server-dir") v1_server_dir = next_val();
-        else if (arg == "--v1-client-dir") v1_client_dir = next_val();
-        else if (arg == "--v2-root-dir") v2_root_dir = next_val();
-        else if (arg == "--server-unit") server_unit_path = next_val();
-        else if (arg == "--macos-plist") macos_plist_path = next_val();
-        else if (arg == "--service-ctl") service_ctl_bin = next_val();
-        else if (arg == "--launchd-domain") launchd_domain = next_val();
-    }
+    const std::string& mode = parsed.mode;
+    EngineConfig& cfg = parsed.cfg;
+    const std::string& module_path = parsed.module_path;
+    const std::string& bind_host = parsed.bind_host;
+    const std::string& server_host = parsed.server_host;
+    const std::string& ready_file = parsed.ready_file;
+    const std::string& connect_file = parsed.connect_file;
+    const bool print_connect = parsed.print_connect;
+    std::uint16_t port = parsed.port;
+    const std::int64_t max_ms = parsed.max_ms;
+    const std::intptr_t conn_fd = parsed.conn_fd;
+    const bool expect_handover = parsed.expect_handover;
+    const bool send_shutdown = parsed.send_shutdown;
+    const bool ephemeral_state = parsed.ephemeral_state;
+    const bool cutover_dry_run = parsed.cutover_dry_run;
+    const bool cutover_rollback = parsed.cutover_rollback;
+    const std::string& home_dir = parsed.home_dir;
+    const std::string& v1_server_dir = parsed.v1_server_dir;
+    const std::string& v1_client_dir = parsed.v1_client_dir;
+    const std::string& v2_root_dir = parsed.v2_root_dir;
+    const std::string& server_unit_path = parsed.server_unit_path;
+    const std::string& macos_plist_path = parsed.macos_plist_path;
+    const std::string& service_ctl_bin = parsed.service_ctl_bin;
+    const std::string& launchd_domain = parsed.launchd_domain;
+    const std::uint32_t expected_held = parsed.expected_held;
+    const std::uint64_t hb_timeout_ms = parsed.hb_timeout_ms;
 
     if (mode == "self-check" || mode == "--self-check") {
         if (cfg.state_dir.empty()) {

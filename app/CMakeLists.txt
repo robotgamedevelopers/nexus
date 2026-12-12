@@ -245,6 +245,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME engine_state_dir_unit COMMAND engine_state_dir_unit)
         set_tests_properties(engine_state_dir_unit PROPERTIES LABELS "unit" TIMEOUT 30)
 
+        add_executable(app_engine_cli_test engine/engine_cli_test.cpp)
+        target_link_libraries(app_engine_cli_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_cli_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_cli_test)
+        add_test(NAME app_engine_cli_test COMMAND app_engine_cli_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_cli_test)
+        set_tests_properties(app_engine_cli_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
         # Two starts under core's own `core app server` share one durable store; the override and refusals end to end.
         # POSIX only: it hands the children descriptors past 2 (--connection-fd 3), a POSIX PATH and ::getpid, none of
         # which a native Windows build has (and app/ is built only on macOS and Linux today).
