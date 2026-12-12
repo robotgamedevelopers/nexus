@@ -132,6 +132,36 @@ does not refuse the server's holds it; `NeverAdoptInvalid`; `OlderLeavesLocal`; 
 runs in WSL2 through the relay, which states no stamp), and the iOS and Android windows, which keep no bundle file;
 each runs on its own rules as before.
 
+## Dashboard pages
+
+The server still supplies each tab's address and name through `dashboard <url> <name>`. In the client profile,
+`dashboards` maps that exact name, including case, to the page's optional CSS, JavaScript and panel selector.
+The shipped entry is `Sprint`. Here a second entry changes the build board too.
+
+```json
+{
+  "dashboards": {
+    "Sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
+    "Build farm": {
+      "style": "body { font-size: 18px }",
+      "script": "globalThis.displayMode = 'compact';",
+      "fit_selector": "#results"
+    }
+  }
+}
+```
+
+An unlisted dashboard keeps the page as served. Each field is a string and an omitted or empty field does nothing.
+`@sprint` selects the bundled Sprint sheet and labels in `style`, or the Sprint refresh and formatting prelude in
+`script`. Move that entry to the server's actual tab name if the board has another label. Use a CSS selector for a
+single panel in `fit_selector` to make the panel reach one gap above the bottom of the first screen.
+
+A profile change reloads the selected dashboard. The script runs before the page's own scripts in the top document's
+QuickJS context. It has the page's web capabilities and can read its contents. Put only trusted code here. The window
+passes no native API to the script. It applies these fields only when the committed HTTP(S) document matches the
+configured address after URL normalization, ignoring fragments. For a redirect to another address, configure the final
+URL. An iframe gets no injected script.
+
 ## Applying a profile
 
 Build `nexus-policy`, then run `nexus-policy apply client policy/rules <client-home>` (and `apply server` to the

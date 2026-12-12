@@ -33,7 +33,7 @@ std::string dashboardProblem(const Dashboard& d);
 bool parseDashboardLine(std::string_view value, Dashboard* out, std::string* why);
 
 // The address the dashboard page starts at, before the strip holds a tab for each dashboard: the first dashboard of
-// `list` a window can show (dashboardProblem), as its tab would be; empty for none.
-std::string boardAddress(const std::vector<Dashboard>& list);
+// `list` a window can show (dashboardProblem), and its tab label in `name` when requested. Both empty for none.
+std::string boardAddress(const std::vector<Dashboard>& list, std::string* name = nullptr);
 
 } // namespace nexus::sync

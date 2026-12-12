@@ -87,7 +87,11 @@ void preludeCarriesTheZonesAndEscapesThem() {
 
 // The transfer animation may paint a card. The page retains its theme and its unmeasured layout.
 void styleLeavesThePageBackgroundAlone() {
-    const auto base = sprintPageStyle(SpendFit{});
+    CHECK(dashboardPageStyle({}, SpendFit{10, 1, 1}).empty());
+    const auto custom = dashboardPageStyle({"body { color:red }", "", "#report"}, SpendFit{10, 1, 1});
+    CHECK(has(custom, "body { color:red }") && has(custom, "#report {") && has(custom, "100vh - 11.00px"));
+    CHECK(!has(custom, "spend") && !has(custom, "sprint") && !has(custom, "folded"));
+    const auto base = dashboardPageStyle({"@sprint", "", ".panel.spend"}, SpendFit{});
     CHECK(base.starts_with(kSprintRepoLinkStyle));
     CHECK(has(base, ".cell.flash { animation-name:nexus-transfer; }"));
     CHECK(!has(base, "min-height: calc("));
@@ -101,13 +105,13 @@ void styleLeavesThePageBackgroundAlone() {
 // height, and the margin below it is at least the gap, so the next block starts at or below the bottom; folded, it is
 // left alone.
 void styleStretchesTheOpenCostBreakdown() {
-    std::string s = sprintPageStyle(SpendFit{547.5, 32, 64});
+    std::string s = dashboardPageStyle({"@sprint", "", ".panel.spend"}, SpendFit{547.5, 32, 64});
     CHECK(has(s, ".panel.spend:not(.folded) { display: flex; flex-direction: column; box-sizing: border-box; "
         "min-height: calc(100vh - 579.50px); margin-bottom: 64.00px; }"));
     CHECK(has(s, ".panel.spend:not(.folded) > .spend-body { flex: 1 1 auto; }"));
     // A page whose gap below is smaller than its gap between blocks: the margin grows to the gap.
-    CHECK(has(sprintPageStyle(SpendFit{100, 32, 8}), "calc(100vh - 132.00px); margin-bottom: 32.00px;"));
-    CHECK(has(sprintPageStyle(SpendFit{0, 0, 0}), "calc(100vh - 0.00px); margin-bottom: 0.00px;"));
+    CHECK(has(dashboardPageStyle({"@sprint", "", ".panel.spend"}, SpendFit{100, 32, 8}), "calc(100vh - 132.00px); margin-bottom: 32.00px;"));
+    CHECK(has(dashboardPageStyle({"@sprint", "", ".panel.spend"}, SpendFit{0, 0, 0}), "calc(100vh - 0.00px); margin-bottom: 0.00px;"));
 }
 
 // A link leaves the board for another document, or with target _blank; a place on the board, no URL, or a javascript:
@@ -157,7 +161,10 @@ void onlyWebLinksOpen() {
 // refuses. Plant: take the list's first address unchecked (frame_host.cpp pollLink before).
 void theBoardStartsAtAShownDashboard() {
     using sync::Dashboard;
-    CHECK(sync::boardAddress({}).empty());
+    std::string name;
+    CHECK(sync::boardAddress({{"Skipped", ""}, {"Build", "https://ci.test/"}}, &name) == "https://ci.test/");
+    CHECK(name == "Build");
+    CHECK(sync::boardAddress({}, &name).empty() && name.empty());
     CHECK(sync::boardAddress({Dashboard{"Sprint", "http://100.64.0.10:8080/"}}) == "http://100.64.0.10:8080/");
     CHECK(sync::boardAddress({Dashboard{"Odd", "file:///tmp/board.html"}, Dashboard{"Sprint", "https://board.test/"}}) ==
           "https://board.test/");

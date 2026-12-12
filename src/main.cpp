@@ -1434,7 +1434,7 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         } else if (url.empty()) {
             std::fprintf(stderr, "nexus: the server gave no address for the dashboard \"%s\"\n", name.c_str());
         } else {
-            board->offer(url);
+            board->offer(url, name, a.view.windowApp.surface.dashboardStyle(name));
             for (int i = 0; i < 1000 && !board->settled(); ++i) {
                 frame();
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));

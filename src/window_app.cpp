@@ -14,6 +14,7 @@
 #include "help_sheet.h"
 #include "pr/json.h"
 #include "style.h"
+#include "sync/dashboards.h"
 
 namespace nexus {
 namespace {
@@ -762,7 +763,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         for (auto i = prJsonFirst(doc, dashboards); i != kPrJsonMissing; i = prJsonAfter(doc, dashboards, i)) {
             const std::string name(stringAt(doc, i));
             const auto entry = prJsonMember(doc, dashboards, {name.data(), name.size()});
-            if (name.empty() || name.size() > 64 || prJsonKind(doc, entry) != PrJsonKind_Object) return fail();
+            whereIs("dashboards needs a valid tab name and an object for each dashboard");
+            if (name.empty() || name.size() > sync::kDashboardNameMax || prJsonKind(doc, entry) != PrJsonKind_Object ||
+                std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return fail();
             DashboardStyle& look = surface.dashboards[name];
             for (auto j = prJsonFirst(doc, entry); j != kPrJsonMissing; j = prJsonAfter(doc, entry, j)) {
                 const auto key = stringAt(doc, j);

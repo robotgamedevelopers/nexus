@@ -672,10 +672,13 @@ void FrameHost::pollLink() {
             return std::find(s.cut.begin(), s.cut.end(), pending.second.action) != s.cut.end();
         });
     }
-    // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
-    // sprint tab's page, until the strip holds a tab for each dashboard.
-    if (board != nullptr && s.phase == sync::LinkPhase::Connected)
-        board->offer(sync::boardAddress(s.sessions.dashboards()));
+    // Prewarm only the first valid dashboard. Once the tab strip is populated, new state must
+    // not navigate back to the first dashboard while another one is active.
+    if (board != nullptr && dashboardUrls_.empty() && s.phase == sync::LinkPhase::Connected) {
+        std::string name;
+        const auto url = sync::boardAddress(s.sessions.dashboards(), &name);
+        if (!url.empty()) board->offer(url, name, view->windowApp.surface.dashboardStyle(name));
+    }
     // The AIs first, so that an AI's new tab shows its session in this same state.
     if (s.phase == sync::LinkPhase::Connected) {
         for (const auto& [name, owner] : signIn.claimSessions) {
@@ -2540,8 +2543,9 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         // The page is the active dashboard's: its address as the server gives it (one page, which a switch of
         // dashboard tabs navigates).
         if (model->tab_count() != 0 && model->tab(model->active()).kind == TabKind::Dashboard) {
-            const std::string url = dashboardUrl(model->tab(model->active()).name);
-            if (!url.empty()) board->offer(url);
+            const auto& name = model->tab(model->active()).name;
+            const std::string url = dashboardUrl(name);
+            if (!url.empty()) board->offer(url, name, view->windowApp.surface.dashboardStyle(name));
         }
         board->frame(time, display);
     }

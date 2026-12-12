@@ -55,9 +55,13 @@ bool parseDashboardLine(std::string_view value, Dashboard* out, std::string* why
     return true;
 }
 
-std::string boardAddress(const std::vector<Dashboard>& list) {
-    for (const Dashboard& d : list)
-        if (dashboardProblem(d).empty()) return d.url;
+std::string boardAddress(const std::vector<Dashboard>& list, std::string* name) {
+    if (name) name->clear();
+    for (const Dashboard& d : list) {
+        if (!dashboardProblem(d).empty()) continue;
+        if (name) *name = d.name;
+        return d.url;
+    }
     return {};
 }
 

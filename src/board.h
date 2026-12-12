@@ -8,7 +8,7 @@
 // node whose painter embeds it, as the incremental example's pane does. The list fills the page's canvas with its own
 // background,
 // so the page is opaque edge to edge over the window's see-through fill. After each paint the Cost breakdown panel's
-// place is measured, so that nexus's style (sprint.h sprintPageStyle) stretches the panel to one gap above the bottom of
+// place is measured, so that nexus's style (sprint.h dashboardPageStyle) stretches the panel to one gap above the bottom of
 // the first screen.
 //
 // The window's thread hands the page's thread what it needs as messages: each frame's time, display and visibility,
@@ -81,6 +81,7 @@ public:
         PrVec2 initialExtent{};
         // The page's address. Empty: the first one offered (offer), waited for.
         std::string url;
+        DashboardStyle look;
         std::string storageDirectory;
         // A test's network: every request goes to `answer`, over Prax's null network, whose loop each frame runs. No
         // socket is opened. Unset: the platform's sockets and TLS.
@@ -148,8 +149,8 @@ public:
     std::uint64_t handedOver();
 
     // The active dashboard's address, as the server's latest state gives it (frame_host.h takeDashboards): the page's
-    // address when it has none yet, and a different one navigates the page there. Empty: ignored.
-    void offer(const std::string& url);
+    // address when it has none yet. A different name, address or profile loads a new document. Empty URL: ignored.
+    void offer(const std::string& url, const std::string& name = {}, const DashboardStyle& look = {});
 
     // For tests: waits until the page's thread has taken up everything handed to it so far and said what came of it.
     void wait();
@@ -212,7 +213,7 @@ private:
     static void windowOpened(void* context, PrHtmlPage* page);
     static void openWindow(void* context, PrHtmlPage* page, PrStringView url);
     static void linkClicked(void* context, PrDomEvent* event);
-    static void realmOpened(void* context, JSContext* ctx, PrHtmlPage* page);
+    static void documentCommitted(void* context, PrHtmlPage* page);
 
     Desc desc_;
     PrKit* kit_;
@@ -251,6 +252,8 @@ private:
     bool onScreen_ = false;
     std::string lookupError_;               // protected by mutex_
     std::string offeredUrl_;                // the last address offered, protected by mutex_
+    std::string offeredName_;
+    DashboardStyle offeredLook_;
     bool urlTaken_ = false;                 // the page's thread holds its address (pageUrl_), protected by mutex_
     PrVec2 extent_{};                       // the pane's, px
     float zoom_ = 1;
@@ -284,6 +287,8 @@ private:
     PrLayoutCompositor* compositor_ = nullptr;
     PrHtmlView* view_ = nullptr;
     std::string prelude_;
+    DashboardStyle requestedLook_;  // accompanies pageUrl_ over the thread boundary
+    DashboardStyle documentLook_;   // only the matching main document's realm takes it
     std::string pageUrl_;               // the address, as handed over
     double frameTime_ = 0;              // the window's last frame, s
     PrAppDisplay pageDisplay_ = prAppDisplayDefault();
