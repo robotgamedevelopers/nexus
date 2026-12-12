@@ -1155,12 +1155,71 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     admin_emma.is_admin = true;
     admin_emma.session_id = "sess-spot5-adm";
     const std::string sec_out = extract_text(
-        call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat list"})"), is_err);
-    CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat list") != std::string::npos);
+        call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat add","seat":"ada","publicKey":"age1ada"})"), is_err);
+    CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat add ada age1ada") != std::string::npos);
+    // seat list answers only its fixed shape (vault audit L1): the mock's line is not one, so "None.".
+    const std::string seat_list_out = extract_text(
+        call_tool_json(srv, admin_emma, 2, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(!is_err && seat_list_out == "None.");
 
     for (const auto& b : binaries) ::unlink((bin_dir + "/" + b).c_str());
     ::rmdir(bin_dir.c_str());
 #endif
+}
+
+
+// Vault audit L1: `seat list` is open to every AI, children too, so nova-secrets' own words (paths, recovery
+// instructions, stderr) never cross: only "<seat> file=yes|no rule=yes|no" lines, "None." or one fixed error, as v1.
+void test_l1_seat_list_answers_fixed_messages() {
+    RecordingProcessRunner runner;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.nova_bin_dir = "/opt/nova/bin";
+    cfg.directory.enable_host_nova_bridge = true;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=/tmp"};
+    McpServer srv(std::move(cfg));
+    CallerContext child{"emma", "glenn", "mas-bandwidth", false, "sess-l1", true, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text =
+        "ada file=yes rule=yes\n"
+        "/Users/glenn/.config/nova-secrets/store/AGE-SECRET-KEY-1QQQSENSITIVE\n"
+        "bob file=no rule=yes extra=AGE-SECRET-KEY-1QQQSENSITIVE\n"
+        "carol file=no rule=yes\n";
+    runner.next_output.stderr_text = "SECRETS SEAT LIST OK seats=3 store=/Users/glenn/.config/nova-secrets/store\n";
+    std::string out = extract_text(call_tool_json(srv, child, id++, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(!is_err);
+    CHECK(out == "ada file=yes rule=yes\ncarol file=no rule=yes");
+    CHECK(out.find("SENSITIVE") == std::string::npos);
+    CHECK(out.find("/Users/glenn") == std::string::npos);
+
+    runner.next_output.stdout_text = "";
+    runner.next_output.stderr_text = "";
+    out = extract_text(call_tool_json(srv, child, id++, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(!is_err && out == "None.");
+
+    runner.next_output.exit_code = 2;
+    runner.next_output.stdout_text = "ada file=yes rule=yes\n";
+    runner.next_output.stderr_text =
+        "SECRETS SEAT LIST REFUSED reason=no-store: /Users/glenn/.config/nova-secrets/store/.sops.yaml is missing; "
+        "recovery AGE-SECRET-KEY-1QQQSENSITIVE\n";
+    out = extract_text(call_tool_json(srv, child, id++, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(is_err);
+    CHECK(out.find("vault operation failed") != std::string::npos);
+    CHECK(out.find("SENSITIVE") == std::string::npos);
+    CHECK(out.find("/Users/glenn") == std::string::npos);
+    CHECK(out.find("ada") == std::string::npos);
+
+    runner.next_output = CommandOutput{};
+    runner.next_output.spawn_error = "exec /opt/nova/bin/nova-secrets: AGE-SECRET-KEY-1QQQSENSITIVE";
+    out = extract_text(call_tool_json(srv, child, id++, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(is_err);
+    CHECK(out.find("vault operation failed") != std::string::npos);
+    CHECK(out.find("SENSITIVE") == std::string::npos);
+    CHECK(out.find("/opt/nova") == std::string::npos);
 }
 
 
@@ -2482,6 +2541,7 @@ int main() {
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
+    test_l1_seat_list_answers_fixed_messages();
     test_h7_ssh_copy_local_path_confinement();
     test_h7_ssh_copy_middle_component_symlink_race();
     test_h7_ssh_copy_per_ai_root_and_deny_floor();
