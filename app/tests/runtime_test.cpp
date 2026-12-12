@@ -8,9 +8,12 @@
 #include "tests/check.h"
 
 #include <cstring>
+#include <chrono>
 #include <filesystem>
 #include <limits>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#  include <process.h>
+#else
 #  include <dlfcn.h>
 #  include <unistd.h>
 #endif
@@ -457,8 +460,23 @@ void test_security_dso_abi_manifest_and_dispatch_hardening() {
         CHECK_REFUSED(AppModule::load(bare, bare_mod), Code::invalid);
         CHECK(!bare_mod.valid());
 
+#if defined(_WIN32)
+        const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+        const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+        const auto tick = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
         const std::filesystem::path tmp_dir =
-            std::filesystem::temp_directory_path() / "nexus_runtime_sec_audit_dir";
+            std::filesystem::temp_directory_path() /
+            ("nexus_runtime_sec_audit_dir-" + std::to_string(pid) + "-" + std::to_string(tick));
+        struct TmpDirGuard {
+            std::filesystem::path dir;
+            ~TmpDirGuard() {
+                std::error_code dec;
+                std::filesystem::remove_all(dir, dec);
+            }
+        } tmp_guard{tmp_dir};
         std::error_code ec;
         std::filesystem::remove_all(tmp_dir, ec);
         std::filesystem::create_directories(tmp_dir, ec);
