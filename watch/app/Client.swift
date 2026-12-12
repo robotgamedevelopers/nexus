@@ -213,7 +213,15 @@ final class Client: ObservableObject {
     private func phase(of c: OpaquePointer) -> Int32 { nw_phase(c) }
 
     private func beat() {
-        if nw_tick(c, now) != 0 { refresh() } else { show() }   // the launch's settle can end on a tick (screen.h)
+        // Finish through the button's release path before refresh can discard the recording.
+        let t = now
+        if nw_release_due(c, t) != 0 {
+            release()
+        } else if nw_tick(c, t) != 0 {
+            refresh()
+        } else {
+            show()   // the launch's settle can end on a tick (screen.h)
+        }
         let wait = phase == NW_TRANSCRIBING || phase == NW_SENDING || phase == NW_WAITING ? 0.25 : 0.5
         if !inFlight && ProcessInfo.processInfo.systemUptime - lastExchange >= wait { exchange() }
     }

@@ -62,6 +62,7 @@ struct Prompt {
 
 class VoiceTurn {
 public:
+    static constexpr Ms kMaxListenMs = 55000;   // match the 55 s limit in src/voice/voice_turn.h
     static constexpr Ms kMinTalkMs = 300;       // a shorter hold is a slip of the finger, not words
     static constexpr Ms kTranscribeMs = 15000;  // words not back by then never will be
 
@@ -73,7 +74,8 @@ public:
     // The events. Each returns true when taken; one not taken changes nothing, unless it says why in a Notice.
     bool press(Ms now, bool micAllowed);    // the talk button goes down (or a tap while a reply is read: stop it)
     bool recordFailed(const std::string& why); // microphone failed to start recording after press()
-    bool release(Ms now);                   // the talk button comes up: the recording is sent when long enough
+    bool releaseDue(Ms now) const;          // the host should finish recording as if the button came up
+    bool release(Ms now);                   // a real release or the deadline, whichever comes first
     bool transcript(std::uint64_t utterance, const std::string& text);
     bool transcriptFailed(std::uint64_t utterance, const std::string& why);
     // Choosing: the AI from the words (ai_match.h), against the server's AIs. A prompt for the AI named, or

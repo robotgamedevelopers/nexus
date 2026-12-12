@@ -14,7 +14,7 @@
 (*                                                                         *)
 (* Text is abstract: what the matcher made of the words is the Choose     *)
 (* action's argument (the route), and the matcher itself is unit tested.   *)
-(* Time is abstract: Tick(due) is the clock passing the 15 s the words get. *)
+(* Time is abstract: Tick(due) covers 55 s to talk or 15 s for words.    *)
 (* A reply is a count: which words it holds does not decide anything here.  *)
 (*                                                                         *)
 (* `last` is a history variable, the event just taken, its arguments and   *)
@@ -69,19 +69,22 @@ Press(mic) ==
        /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies, notices>>
     \/ phase \in {"idle", "waiting", "interrupted"} /\
        IF ~unlocked THEN RefusedSaid("press")
-       ELSE IF mic THEN phase' = "listening" /\ Did("press", TRUE)
+       ELSE IF mic THEN utterance < MaxUtter /\ phase' = "listening" /\ Did("press", TRUE)
                    /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies, notices>>
               ELSE RefusedSaid("press")
     \/ phase \in {"listening", "transcribing", "choosing", "sending"} /\ Refused("press")
 
-Release(long) ==
+\* Press reserves room for one recording within the model bound. The timer and finger lift share the handoff.
+FinishRecording(act, due) ==
+    /\ utterance' = utterance + 1 /\ heard' = utterance + 1 /\ phase' = "transcribing"
+    /\ Did(act, TRUE)
+    /\ IF due THEN Notice ELSE UNCHANGED notices
+    /\ UNCHANGED <<connected, current, unapplied, nextPrompt, awaiting, replies>>
+
+Release(long, due) ==
     IF phase # "listening" THEN Refused("release")
-    ELSE IF long /\ utterance < MaxUtter
-         THEN /\ utterance' = utterance + 1 /\ heard' = utterance + 1 /\ phase' = "transcribing"
-              /\ Did("release", TRUE)
-              /\ UNCHANGED <<connected, current, unapplied, nextPrompt, awaiting, replies, notices>>
-         ELSE /\ ~long
-              /\ phase' = Settle(Rest(connected, unapplied, awaiting), replies) /\ Notice /\ Did("release", TRUE)
+    ELSE IF long THEN FinishRecording("release", due)
+         ELSE /\ phase' = Settle(Rest(connected, unapplied, awaiting), replies) /\ Notice /\ Did("release", TRUE)
               /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies>>
 
 Transcript(u) ==
@@ -164,7 +167,8 @@ Back ==
     /\ UNCHANGED <<current, utterance, heard, unapplied, nextPrompt, awaiting, replies, notices>>
 
 Tick(due) ==
-    IF due /\ phase = "transcribing"
+    IF due /\ phase = "listening" THEN FinishRecording("tick", TRUE)
+    ELSE IF due /\ phase = "transcribing"
     THEN phase' = Settle(Rest(connected, unapplied, awaiting), replies) /\ Notice /\ Did("tick", TRUE)
          /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies>>
     ELSE Refused("tick")
@@ -189,7 +193,7 @@ Unlock ==
 \* Every action but Choose and Back says no cue.
 Quiet ==
     \/ \E mic \in BOOLEAN : Press(mic)
-    \/ \E long \in BOOLEAN : Release(long)
+    \/ \E long, due \in BOOLEAN : Release(long, due)
     \/ \E u \in 0..MaxUtter + 1 : Transcript(u) \/ TranscriptFailed(u)
     \/ \E n \in 0..MaxPrompts + 1 : Applied(n) \/ LostPrompt(n)
     \/ Reply \/ SpeechDone \/ Resume \/ Dismiss \/ Lost
@@ -202,7 +206,7 @@ Next ==
     \/ Lock \/ Unlock
 
 Spec == Init /\ [][Next]_vars
-\* The clock always reaches the words' deadline, and a reply being read is always read to its end.
+\* The clock always reaches the current deadline, and a reply being read is always read to its end.
 \* What is said only counts: a model check bounds how many times, here and in the instances' CONSTRAINT.
 Bounded == notices <= MaxSaid /\ cues <= MaxSaid
 
@@ -243,6 +247,7 @@ PromptsOnlyChosen == [][nextPrompt' # nextPrompt => last'.act = "choose" /\ next
 PromptsNeverDropped == [][\A n \in unapplied \ unapplied' :
                             last'.act = "applied" \/ (last'.act = "lostprompt" /\ notices' = notices + 1)]_vars
 RefusedChangesNothing == [][~last'.ok => UNCHANGED state]_vars
-\* Words are always awaited for a bounded time.
+\* A missing release or transcript cannot strand a turn.
+ListeningEnds == phase = "listening" ~> phase # "listening"
 TranscribingEnds == phase = "transcribing" ~> phase # "transcribing"
 =============================================================================

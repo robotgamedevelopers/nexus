@@ -19,10 +19,9 @@ if(NOT DEFINED PROJECT_NAME)
     enable_testing()
 endif()
 
-# Inside nexus's own build (not watchOS) the watch adds nothing to the default build: its unit tests run per pull
-# request in ci.yml's watch job, from the standalone build above, and the nightly builds what it needs by name (the
-# walks, the relay host, the speech test's matcher). So a pull request's macOS and Linux builds stay inside their 2
-# minutes.
+# Inside nexus's own build (not watchOS) the watch adds nothing to the default build. The manual watch.yml
+# workflow runs unit tests from the standalone build above. The nightly builds what it needs by name
+# (the walks, the relay host, the speech test's matcher).
 set(NEXUS_WATCH_STANDALONE OFF)
 set(NEXUS_WATCH_NOT_ALL EXCLUDE_FROM_ALL)
 if(PROJECT_NAME STREQUAL "nexus_watch" OR CMAKE_SYSTEM_NAME STREQUAL "watchOS")

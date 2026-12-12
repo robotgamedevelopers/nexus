@@ -3,7 +3,7 @@
 // module TLC checks is a behaviour of VoiceTurn.tla. With a fault (built with NEXUS_WATCH_FAULTS), the code is planted
 // wrong and the check must reject its trace.
 //
-//   voice_walk <seed> <steps> <out VoiceTurnTraceData.tla> [silent-mic | unread | drop-on-back]
+//   voice_walk <seed> <steps> <out VoiceTurnTraceData.tla> [fault]
 
 #include <cctype>
 #include <cstdio>
@@ -90,6 +90,49 @@ int main(int argc, char** argv) {
     t.setAis(ais);
     std::vector<std::string> trace{record("init", true, false, 0, "", "", t)};
     Ms now = 0, pressedAt = 0, deadline = 0;
+    // A lost release, with the boundary fixed independently of the implementation.
+    trace.push_back(record("back", t.back(), false, 0, "", "", t));
+    t.unlock();
+    trace.push_back(record("unlock", true, false, 0, "", "", t));
+    trace.push_back(record("press", t.press(0, true), true, 0, "", "", t));
+    trace.push_back(record("tick", t.tick(54999), false, 0, "", "", t));
+    now = 55000;
+    trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
+    deadline = now + VoiceTurn::kTranscribeMs;
+    trace.push_back(record("release", t.release(now), true, 1, "", "", t));
+    now = deadline;
+    trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
+
+    // The app sees the deadline and releases with audio before the next tick.
+    trace.push_back(record("press", t.press(now, true), true, 0, "", "", t));
+    now += 55000;
+    trace.push_back(record("release", t.release(now), true, 1, "", "", t));
+    deadline = now + VoiceTurn::kTranscribeMs;
+
+    // Lose the link with this prompt still in flight. Record the actual outbox after back() before
+    // acknowledging anything so drop-on-back is observable regardless of the random suffix.
+    const auto heard = t.heard();
+    trace.push_back(record("transcript", t.transcript(heard, "Bo, how is the build?"), false, heard, "", "", t));
+    const bool choosing = t.phase() == Phase::Choosing;
+    const auto prompt = t.choose();
+    trace.push_back(record("choose", choosing, false, 0, routeOf(t.lastMatch(), ais), prompt ? prompt->aiName : "", t));
+    t.lost("gone");
+    trace.push_back(record("lost", true, false, 0, "", "", t));
+    trace.push_back(record("back", t.back(), false, 0, "", "", t));
+    const auto number = prompt ? prompt->num : 0;
+    trace.push_back(record("applied", t.applied(number), false, number, "", "", t));
+
+    // The reply arrives while locked. Read it once on unlock and exercise both press refusals.
+    t.lock();
+    trace.push_back(record("lock", true, false, 0, "", "", t));
+    trace.push_back(record("press", t.press(now, true), true, 0, "", "", t));
+    t.reply("Bo", "Green.", false);
+    trace.push_back(record("reply", true, false, 0, "", "", t));
+    t.unlock();
+    trace.push_back(record("unlock", true, false, 0, "", "", t));
+    trace.push_back(record("spoken", t.speechDone(), false, 0, "", "", t));
+    trace.push_back(record("press", t.press(now, false), false, 0, "", "", t));
+
     // The events, weighted so that turns run to their end as often as they are cut.
     for (long k = 0; k < steps; ++k) {
         const std::size_t e = pick(19);
@@ -102,15 +145,18 @@ int main(int argc, char** argv) {
             b = chance(85);
             now += 10;
             ok = t.press(now, b);
-            if (ok && t.phase() == Phase::Listening)
+            if (ok && t.phase() == Phase::Listening) {
                 pressedAt = now;
+                deadline = now + VoiceTurn::kMaxListenMs;
+            }
         } else if (e <= 4) {
             act = "release";
             b = chance(75);
             now = std::max(now, pressedAt + (b ? 800 : 50));
             b = now >= pressedAt + VoiceTurn::kMinTalkMs;
+            n = now >= pressedAt + VoiceTurn::kMaxListenMs ? 1 : 0;
             ok = t.release(now);
-            if (t.phase() == Phase::Transcribing)
+            if (ok && t.phase() == Phase::Transcribing)
                 deadline = now + VoiceTurn::kTranscribeMs;
         } else if (e <= 6) {
             act = "transcript";
@@ -193,6 +239,8 @@ int main(int argc, char** argv) {
                 now = std::max(now, deadline);
             b = now >= deadline;
             ok = t.tick(now);
+            if (ok && t.phase() == Phase::Transcribing)
+                deadline = now + VoiceTurn::kTranscribeMs;
         }
         trace.push_back(record(act, ok, b, n, route, f, t));
     }

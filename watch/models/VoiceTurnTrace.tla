@@ -7,8 +7,8 @@
 (* and writes VoiceTurnTraceData.tla beside this module: TraceAis, the      *)
 (* AIs it walks with, and Trace, one record per event: what it was      *)
 (* (act), its arguments (b: the microphone allowed, the hold long enough or *)
-(* the deadline passed; n: a recording or prompt number; route and f: what  *)
-(* the matcher made of the words, and the AI it named), what the code   *)
+(* the deadline passed; n: a recording or prompt number, or 1 for a late   *)
+(* release; route and f: the match and AI), what the code                 *)
 (* returned (ok), and the code's state after it (s).                        *)
 (*                                                                         *)
 (* Each step takes the record's event in VoiceTurn.tla with the record's    *)
@@ -43,7 +43,7 @@ TraceInit == l = 1 /\ V!Init
 Quiet(e) ==
     /\ UNCHANGED <<cues, unlocked>>
     /\ CASE e.act = "press" -> V!Press(e.b)
-         [] e.act = "release" -> V!Release(e.b)
+         [] e.act = "release" -> V!Release(e.b, e.n = 1)
          [] e.act = "transcript" -> V!Transcript(e.n)
          [] e.act = "failed" -> V!TranscriptFailed(e.n)
          [] e.act = "applied" -> V!Applied(e.n)

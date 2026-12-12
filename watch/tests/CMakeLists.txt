@@ -1,6 +1,6 @@
 # The watch core's tests (docs/watch.md), with two labels:
-#   unit    watch_core_test, one test per group: logic only, no clock, sockets or files. Standalone only (cmake -S
-#           watch: ci.yml's watch job, per pull request), so nexus's own build does not compile it.
+#   unit    watch_core_test, one test per group: logic only, no clock, sockets or files. The manual watch.yml
+#           workflow builds it standalone (cmake -S watch). The main nexus build leaves it out.
 #   model   TLC on watch/models: VoiceTurn.tla, Relay.tla and AccountSwitch.tla on small instances, every reversed
 #           witness rejected, and the code's walks (voice_walk, relay_walk) checked against them over several seeds,
 #           with each walk's planted fault rejected. Needs java and TLA2TOOLS_JAR (the pinned tla2tools.jar,
@@ -73,7 +73,7 @@ foreach(seed 1 2 3 4)
     watch_tlc(tlc_watchapp_trace_account_${seed} AccountSwitchTrace AccountSwitchTrace.cfg pass
         WALK watch_relay_walk SEED ${seed} STEPS 400 DATA AccountSwitchTraceData)
 endforeach()
-foreach(fault silent-mic unread drop-on-back speak-locked listen-locked)
+foreach(fault silent-mic unread drop-on-back speak-locked listen-locked no-listen-timeout)
     watch_tlc(tlc_watchapp_trace_voice_fault_${fault} VoiceTurnTrace VoiceTurnTrace.cfg fail:Trace
         WALK watch_voice_walk SEED 1 STEPS 1500 DATA VoiceTurnTraceData FAULT ${fault})
 endforeach()

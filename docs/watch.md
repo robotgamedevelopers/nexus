@@ -87,7 +87,9 @@ The nexus iPhone app runs the relay over its own link to the server.
 
 **The voice turn** (`watch/core/voice_turn.h`, `watch/models/VoiceTurn.tla`) has these phases: listening,
 transcribing, choosing, sending, waiting, speaking, interrupted, and disconnected. The owner's lock sits across all of
-them.
+them. A hold must last at least 300 ms. At the phone's 55-second limit, the watch explains why it stopped
+recording and sends the audio for transcription just as if the person had lifted their finger. A later lift
+does nothing. The phone gets a separate 15 seconds to return words before any waiting reply resumes.
 
 **The relay** (`watch/core/relay.h`, `watch/models/Relay.tla`) delivers each prompt to the server at most once, through
 restarts of the watch app, the phone app, or both, and never loses one silently:
