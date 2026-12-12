@@ -336,13 +336,36 @@ fn make_globals() -> Globals {
 }
 
 fn load_sources(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let canon_dir = dir
+        .canonicalize()
+        .with_context(|| format!("canonicalizing {}", dir.display()))?;
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+    for entry in fs::read_dir(&canon_dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let p = entry.path();
-        if p.extension().and_then(|s| s.to_str()) == Some("star") && p.is_file() {
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
-            out.insert(name, fs::read_to_string(&p)?);
+        if p.extension().and_then(|s| s.to_str()) == Some("star") {
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                let canon = p.canonicalize()?;
+                ensure!(
+                    canon.starts_with(&canon_dir),
+                    "starlark symlink escapes fleet root: {}",
+                    p.display()
+                );
+                if canon.is_file() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    out.insert(name, fs::read_to_string(&canon)?);
+                }
+            } else if ft.is_file() {
+                let canon = p.canonicalize()?;
+                ensure!(
+                    canon.starts_with(&canon_dir),
+                    "starlark path escapes fleet root: {}",
+                    p.display()
+                );
+                let name = entry.file_name().to_string_lossy().to_string();
+                out.insert(name, fs::read_to_string(&canon)?);
+            }
         }
     }
     ensure!(!out.is_empty(), "no .star files in {}", dir.display());
@@ -769,7 +792,9 @@ pub unsafe extern "C" fn nexus_fleet_bundle_load(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_fleet_bundle_free(bundle: *mut NexusFleetBundle) {
     if !bundle.is_null() {
-        unsafe { drop(Box::from_raw(bundle)) };
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            drop(Box::from_raw(bundle));
+        }));
     }
 }
 
@@ -780,11 +805,14 @@ pub unsafe extern "C" fn nexus_fleet_bundle_frozen_heap_bytes(
     if bundle.is_null() {
         return 0;
     }
-    let b = unsafe { &*bundle };
-    b.modules
-        .values()
-        .map(|m| m.frozen_heap().allocated_bytes())
-        .sum()
+    catch_unwind(AssertUnwindSafe(|| {
+        let b = unsafe { &*bundle };
+        b.modules
+            .values()
+            .map(|m| m.frozen_heap().allocated_bytes())
+            .sum()
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -792,11 +820,13 @@ pub unsafe extern "C" fn nexus_fleet_reset_host(bundle: *const NexusFleetBundle)
     if bundle.is_null() {
         return;
     }
-    let b = unsafe { &*bundle };
-    if let Ok(mut st) = b.host.0.lock() {
-        *st = HostState::default();
-        st.now_ms = 1_796_000_000_000;
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let b = unsafe { &*bundle };
+        if let Ok(mut st) = b.host.0.lock() {
+            *st = HostState::default();
+            st.now_ms = 1_796_000_000_000;
+        }
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -804,8 +834,11 @@ pub unsafe extern "C" fn nexus_fleet_host_rev(bundle: *const NexusFleetBundle) -
     if bundle.is_null() {
         return 0;
     }
-    let b = unsafe { &*bundle };
-    b.host.0.lock().map(|st| st.rev).unwrap_or(0)
+    catch_unwind(AssertUnwindSafe(|| {
+        let b = unsafe { &*bundle };
+        b.host.0.lock().map(|st| st.rev).unwrap_or(0)
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -925,5 +958,46 @@ pub unsafe extern "C" fn nexus_fleet_eval_adhoc(
             let msg = b"panic in nexus_fleet_eval_adhoc";
             unsafe { cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("nexus-fleet-sec-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn load_sources_rejects_symlink_escape() {
+        let base = temp_dir("symlink");
+        let root = base.join("star");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let secret = outside.join("secret.star");
+        fs::write(&secret, "SECRET = 1\n").unwrap();
+        fs::write(root.join("ok.star"), "OK = 1\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, root.join("evil.star")).unwrap();
+            assert!(load_sources(&root).is_err());
+            fs::remove_file(root.join("evil.star")).unwrap();
+        }
+
+        let ok = load_sources(&root).expect("clean dir should load");
+        assert!(ok.contains_key("ok.star"));
+        let _ = fs::remove_dir_all(&base);
     }
 }
