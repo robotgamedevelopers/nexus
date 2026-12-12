@@ -1,6 +1,8 @@
 """Server application for a submitted conversation message."""
 
 load("server/sessions.star", "new_session")
+# Load sessions first. The Starlark compiler reuses frozen heap chunks across imports (see compile_alone).
+load("commands.star", _COMMANDS = "COMMANDS", _family_model = "family_model")
 
 def _text(value):
     for char in ["\\", "`", "*", "_", "[", "]", "<", ">"]:
@@ -15,31 +17,6 @@ def _code(value):
         longest = max(longest, run)
     fence = "`" * (longest + 1)
     return fence + " " + value + " " + fence
-
-def _model_parts(name):
-    for sep in [".", "_", "/", ":"]:
-        name = name.replace(sep, "-")
-    return name.lower().split("-")
-
-def _family_model(name, choices, resolved):
-    if name in choices:
-        return name
-    # The full id a choice resolves to selects that choice: Claude lists Fable as "claude-fable-5-2[1m]", its
-    # 1M-context variant, resolving to "claude-fable-5-2", and `/model claude-fable-5-2` means it.
-    for candidate in choices:
-        if resolved.get(candidate) == name:
-            return candidate
-    best = None
-    latest = []
-    for candidate in choices:
-        parts = _model_parts(resolved.get(candidate) or candidate)
-        if name.lower() not in parts:
-            continue
-        version = [int(part) for part in parts if part and part.isdigit()]
-        if best == None or version > latest:
-            best = candidate
-            latest = version
-    return best
 
 # A harness's own commands that buy usage, change a plan or turn paid extra usage on. nexus uses the extra usage or
 # credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus
@@ -153,9 +130,7 @@ def _command(state, config):
         return [{"op": "close_all"}]
     if words and words[0].lower() in _PURCHASE_COMMANDS:
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
-    # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
-    # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage", "/agents", "/update", "/merge"]:
+    if not words:
         return None
     cmd = words[0]
     if cmd == "/merge":
@@ -164,6 +139,10 @@ def _command(state, config):
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /merge on its own: it merges every session of this AI into one."}]
         return [{"op": "merge"}]
+    # Like /close all, /merge above is a window action with a server half. The other commands that
+    # reach the server are precisely the server rows of the shared table, even during an open turn.
+    if _COMMANDS.get(cmd, ("", False))[0] != "server":
+        return None
     if cmd == "/update":
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /update on its own to refresh all harnesses."}]

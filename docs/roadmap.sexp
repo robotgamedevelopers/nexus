@@ -1579,8 +1579,9 @@
    :note "2026-11-30, origin/main fd007082: nova.ts:13, nova_tool.py:16, driver.ts:446. One value, one place, read by all three.")
   (:id "t-mn-12" :type :task :title "Hide-mode classification in policy" :state :todo
    :note "2026-11-30: what hide mode hides is decided in policy. It hides only AI-to-AI talk, chatter and AI command-line activity; it never hides an answer to the person's commands.")
-  (:id "t-mn-13" :type :task :title "Slash-command table and model aliases in policy" :state :todo
-   :note "2026-11-30: the slash-command table and the model aliases live in policy, not in C++ or a driver. Related: t-fn-cmd-never-eaten.")
+  (:id "t-mn-13" :type :task :title "Slash-command table and model aliases in policy" :state :done
+   :note "2026-11-30: the slash-command table and the model aliases live in policy, not in C++ or a driver. Related: t-fn-cmd-never-eaten. Both bundles load commands.star for command routing and model resolution. The window completes an alias’s effort from the same catalog row the server chooses."
+   :evidence ("policy/rules/commands.star COMMANDS and family_model" "tests/policy/slash_send_keys.cpp" "tests/sync/sync_test.cpp model_command_forms and model_command_bracketed"))
   (:id "t-mn-14" :type :task :title "nexus-policy (the Rust Starlark engine) folded into the binary as a library" :state :todo
    :note "2026-11-30: the Starlark engine with hot reload is a primitive of the one binary, linked as a library, no separate nexus-policy executable. Refines t-fn-one-exe.")
   (:id "t-mn-15" :type :task :title "The Go helpers folded into verbs of the one binary" :state :todo

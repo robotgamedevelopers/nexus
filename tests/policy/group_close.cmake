@@ -1,6 +1,6 @@
 file(REMOVE_RECURSE "${ROOT}")
 file(MAKE_DIRECTORY "${ROOT}/rules" "${ROOT}/next")
-file(COPY "${RULES}/client" "${RULES}/client.star" DESTINATION "${ROOT}/rules")
+file(COPY "${RULES}/commands.star" "${RULES}/client" "${RULES}/client.star" DESTINATION "${ROOT}/rules")
 file(WRITE "${ROOT}/rules/config.json" [=[
 {
   "tab_groups": [

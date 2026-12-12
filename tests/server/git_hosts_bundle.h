@@ -1,4 +1,4 @@
-// A server policy bundle for a test: this checkout's packaged server rules (policy/rules/server.star and server/*.star,
+// A server policy bundle for a test: this checkout's packaged server rules (policy/rules/server.star, commands.star and server/*.star,
 // read from NEXUS_POLICY_RULES) with the shipped config.json and one more key, git_hosts, set to the JSON text given.
 // The packaged rules alone (no bundle) have no second git host, as a new install has none; a test of one applies this
 // bundle, as `nexus-policy apply server` would a profile whose config.json names the host. Written to the path given,
@@ -46,6 +46,7 @@ inline std::string writeGitHostsBundle(const std::string& rules, const std::stri
     std::error_code ec;
     if (!fs::is_regular_file(fs::path(rules) / "server.star", ec)) return rules + " has no server.star";
     add("server.star", fs::path(rules) / "server.star");
+    add("commands.star", fs::path(rules) / "commands.star");
     for (const auto& entry : fs::directory_iterator(fs::path(rules) / "server", ec))
         if (entry.path().extension() == ".star") add("server/" + entry.path().filename().string(), entry.path());
     std::string config = slurp(fs::path(rules) / "config.json");

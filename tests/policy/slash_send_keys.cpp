@@ -93,7 +93,8 @@ std::string window(nexus::policy::Host& host, const std::string& draft) {
     const auto answer = host.decide({}, "app.window",
         R"({"tab":"ai","type":"","prompt_open":true,"has_status":false,"active_tab":0,"account_picker_open":false,)"
         R"("needs_sign_in":false,"tab_count":1,"group":"","sign_in_account":null,"ui":{"draft":")" + draft +
-            R"(","catalog":{"models":{"sonnet":["low","high"]},"order":["sonnet"]},"model":"sonnet",)"
+            R"(","catalog":{"models":{"sonnet":["low","high"],"vendor-opus-4-8":["low"],"vendor-opus-5-1":["medium"]},)"
+            R"("order":["sonnet","vendor-opus-4-8","vendor-opus-5-1"],"resolved":{"sonnet":"vendor-sonnet-5"}},"model":"sonnet",)"
             R"("login_accounts":["a@example.test"]}})",
         why);
     if (!why.empty()) std::fprintf(stderr, "app.window (%s): %s\n", draft.c_str(), why.c_str());
@@ -111,6 +112,13 @@ bool binds(const std::string& answer, const std::string& chord, const std::strin
 
 int main() {
     nexus::policy::Host host("client");
+    // Effort completion and submission resolve the same model. Keep the person's spelling in the draft.
+    for (const std::string completed : {"/model opus medium", "/model vendor-sonnet-5 high", "/model sonnet high"}) {
+        const auto answer = window(host, completed.substr(0, completed.size() - 1));
+        CHECK(binds(answer, "Tab", "replace_draft") && answer.find("\"" + completed + "\"") != std::string::npos);
+    }
+    CHECK(!binds(window(host, "/model opus l"), "Tab", "replace_draft"));  // only the older Opus has low
+    CHECK(!binds(window(host, "/model unknown h"), "Tab", "replace_draft"));
     // The sheet's commands, each alone, and the forms with words the sheet and the command table name.
     std::vector<std::string> texts = sheet(host);
     CHECK(texts.size() >= 20);

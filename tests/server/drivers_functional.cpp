@@ -1515,7 +1515,7 @@ std::string noAutoSwitchBundle(const std::string& dir) {
         return out + "\"";
     };
     std::string sources;
-    for (const std::string name : {"server.star", "server/conversation.star", "server/sessions.star",
+    for (const std::string name : {"server.star", "commands.star", "server/conversation.star", "server/sessions.star",
                                    "server/wall.star", "server/fleet.star", "server/github.star",
                                    "server/credentials_services.star", "server/credentials.star",
                                    "server/housekeeping.star", "server/git_hosts.star"})
