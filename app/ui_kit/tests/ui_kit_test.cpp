@@ -582,6 +582,14 @@ def view(ctx):
     tbl = h.find_by_key("ovf", "tbl");
     CHECK(tbl != nullptr && tbl->visible_row_start == 0u && tbl->visible_row_end >= tbl->visible_row_start);
 
+    UiPanelRuntime rt("ovf.panel", "ovf.star", "view");
+    rt.record_compile_failure("mod.star:42:7: syntax error", "", 0u, 0u);
+    CHECK(rt.banner().active && rt.banner().module == "mod.star" && rt.banner().line == 42u && rt.banner().col == 7u);
+    rt.record_compile_failure("mod.star:99999999999:1: overflow", "", 0u, 0u);
+    CHECK(rt.banner().active && rt.banner().module == "ovf.star" && rt.banner().line == 1u && rt.banner().col == 1u);
+    rt.record_compile_failure("mod.star:1:99999999999: overflow", "", 0u, 0u);
+    CHECK(rt.banner().active && rt.banner().module == "ovf.star" && rt.banner().line == 1u && rt.banner().col == 1u);
+
     std::printf("[PASS] test_scroll_and_err_u32_overflow_hardening\n");
 }
 

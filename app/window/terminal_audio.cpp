@@ -363,9 +363,13 @@ PackedCue pack_cue(const CueSpec& spec) noexcept {
         return out;
     }
     auto clamp_u64 = [](double val, std::uint64_t hi) noexcept {
-        if (!std::isfinite(val) || val <= 0.0) return std::uint64_t{0};
-        if (val >= static_cast<double>(hi)) return hi;
-        return static_cast<std::uint64_t>(std::llround(val));
+        if (std::isnan(val) || val <= 0.0) return std::uint64_t{0};
+        const long double val_ld = static_cast<long double>(val);
+        const long double hi_ld = static_cast<long double>(hi);
+        if (val_ld >= hi_ld) return hi;
+        const long double r = std::round(val_ld);
+        if (r >= hi_ld) return hi;
+        return static_cast<std::uint64_t>(r);
     };
     const std::uint64_t fhz = clamp_u64(spec.from_hz, 65535);
     const std::uint64_t thz = clamp_u64(spec.to_hz, 65535);
@@ -391,12 +395,12 @@ CueSpec unpack_cue(PackedCue packed) noexcept {
 
 SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate) {
     SynthesizedCue out;
-    out.sample_rate = std::max<std::uint32_t>(8000, sample_rate);
+    out.sample_rate = std::clamp<std::uint32_t>(sample_rate, 8000u, 384000u);
     const PackedCue p = pack_cue(spec);
     if (p.word == 0) return out;
     const CueSpec u = unpack_cue(p);
-    const std::uint32_t len =
-        std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::llround(u.duration_ms * out.sample_rate / 1000.0)));
+    const double want_samples = static_cast<double>(u.duration_ms) * static_cast<double>(out.sample_rate) / 1000.0;
+    const std::uint32_t len = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::round(want_samples)));
     out.samples.resize(len);
     constexpr double kPi = 3.14159265358979323846;
     double phase = 0.0;

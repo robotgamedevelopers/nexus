@@ -2031,6 +2031,11 @@ void test_float_to_int_overflow_and_nan_hardening() {
         const CueSpec u_nan = unpack_cue(pack_cue(nan_hz));
         CHECK(u_nan.from_hz == 0.0f);
         CHECK(u_nan.to_hz == 440.0f);
+
+        const SynthesizedCue extreme_sr =
+            synthesize_cue(CueSpec{440.0f, 440.0f, 4096.0f, 0.5f, 1, false, 0.0f}, 1048576000u);
+        CHECK(extreme_sr.sample_rate == 384000u);
+        CHECK(extreme_sr.samples.size() == 4096u * 384u);
     }
 
     // 3. encode_window_handover: extreme/NaN scroll_y saturates cleanly instead of overflowing lround/int.
@@ -2082,6 +2087,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_float_to_int_overflow_and_nan_hardening();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }
