@@ -4,6 +4,7 @@
 //  (c) corrupt seat key fails open() loudly rather than running with an empty redactor
 //  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
 #include "app/engine/engine.h"
+#include "nexus/vault/crypto.h"
 
 #include <atomic>
 #include <chrono>
@@ -153,6 +154,16 @@ void test_all_seats_and_live_observer() {
     std::string seed_bytes(reinterpret_cast<const char*>(new_emma_id.seed.data()), new_emma_id.seed.size());
     const std::string scrubbed_seed = eng.shared_redactor()->scrub("prefix-" + seed_bytes + "-suffix");
     CHECK(scrubbed_seed.find(seed_bytes) == std::string::npos);
+
+    // (c2) A seat created after open() feeds its new identity's private keys to shared_redactor_ too, as a rekey does.
+    vault::PqIdentity rowan_id;
+    CHECK(eng.vault().create_seat_identity("rowan", "rowan", vault::Owner::glenn, rowan_id, false, false).ok());
+    for (const vault::SecretBytes* key : {&rowan_id.seed, &rowan_id.x25519_sk, &rowan_id.mlkem_dk}) {
+        const std::string raw(reinterpret_cast<const char*>(key->data()), key->size());
+        const std::string hex = vault::crypto::hex_encode(key->data(), key->size());
+        CHECK(eng.shared_redactor()->scrub("k=" + raw + ";").find(raw) == std::string::npos);
+        CHECK(eng.shared_redactor()->scrub("k=" + hex + ";").find(hex) == std::string::npos);
+    }
 
     // (d) Short (< 6 byte) secret keeps 6-byte floor without crashing.
     CHECK(eng.vault().accept_secret("emma", "SHORT_PIN", to_secret(short_secret), new_emma_id).ok());
