@@ -107,7 +107,7 @@ struct Job {
     bool supervises = false; // its program is `nexus-server supervise` (it finishes a handover's start)
     pid_t pid = 0;           // its process while it runs, else 0
     // Whether its supervisor keeps a swapped server (its build states supervise-swap: server/swap_format.h), when the
-    // manager knows; unset, the engine reads it off the build of the job's process (Os::exe).
+    // manager knows; unset, the engine reads it off the build of the job's process (Os::exe or the live supervisor report).
     std::optional<bool> keepsSwap;
 };
 
@@ -137,6 +137,8 @@ public:
         (void)pid;
         return std::string();
     }
+    // Optional live build report for a job whose executable path cannot be read.
+    virtual std::string supervisorBuild(const std::string&, pid_t) { return {}; }
 };
 
 // The running server, through its control socket.
@@ -283,7 +285,7 @@ public:
     }
     // Whether the job's supervisor keeps a swapped server (Job::keepsSwap, else its process's build states
     // supervise-swap). False with why.
-    bool supervisorKeepsSwap(const Job& job, std::string* why);
+    bool supervisorKeepsSwap(const Job& job, const std::string& hash, std::string* why);
     // The placed build a process runs (its file under <dir>/builds/<hash>/, links resolved), else empty.
     std::string buildOf(pid_t pid);
     // Whether the placed build `hash` states `format <name>` at `version` or later.

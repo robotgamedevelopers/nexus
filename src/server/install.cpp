@@ -7,6 +7,7 @@
 #include "server/builds.h"
 #include "server/launch_agent.h"
 #include "server/supervision.h"
+#include "server/supervisor_build.h"
 #include "server/swap_format.h"
 
 #include <algorithm>
@@ -255,7 +256,7 @@ bool Engine::buildStates(const std::string& hash, const char* name, std::uint32_
     return f != nullptr && f->writes >= version;
 }
 
-bool Engine::supervisorKeepsSwap(const Job& job, std::string* why) {
+bool Engine::supervisorKeepsSwap(const Job& job, const std::string& hash, std::string* why) {
     if (job.keepsSwap) {
         if (!*job.keepsSwap) {
             *why = "the service manager says it does not";
@@ -268,7 +269,6 @@ bool Engine::supervisorKeepsSwap(const Job& job, std::string* why) {
     }
     // The build of the file the job's process runs: <server dir>/builds/<hash>/..., however it was started (a link to
     // current, the PATH link). A supervisor run from anywhere else is not one install can vouch for.
-    const std::string hash = buildOf(job.pid);
     if (hash.empty()) {
         const std::string exe = os_.exe(job.pid);
         *why = "its process (" + std::to_string(job.pid) + ") runs " + (exe.empty() ? std::string("a file it cannot read") : exe) +
@@ -286,6 +286,7 @@ bool Engine::supervisorKeepsSwap(const Job& job, std::string* why) {
 
 std::string Engine::buildOf(pid_t pid) {
     const std::string exe = os_.exe(pid);
+    if (exe.empty()) return os_.supervisorBuild(serverDir_, pid);
     char resolved[PATH_MAX];
     const std::string buildsDir = serverDir_ + "/builds";
     const std::string root = ::realpath(buildsDir.c_str(), resolved) != nullptr ? std::string(resolved) : buildsDir;
@@ -298,7 +299,9 @@ std::string Engine::buildOf(pid_t pid) {
 
 bool Engine::inspect(const Job& job, const std::string& target, Result& r) {
     before_ = Before{};
-    if (std::string why; !supervisorKeepsSwap(job, &why) && job.pid > 0) {
+    // Use one observation for the swap and the subsequent handover decision.
+    const std::string supBuild = job.pid > 0 ? buildOf(job.pid) : std::string{};
+    if (std::string why; !supervisorKeepsSwap(job, supBuild, &why) && job.pid > 0) {
         before_.staleSupervisor = job.pid;
         before_.staleWhy = why;
     }
@@ -307,7 +310,6 @@ bool Engine::inspect(const Job& job, const std::string& target, Result& r) {
     // stopped it and halted, and nothing served. So it is ended once its server has gone, and the job starts a
     // supervisor of the target's own build; with --interrupt always (models/Install.tla StopSup, NeverHalts).
     if (job.pid > 0 && before_.staleSupervisor == 0) {
-        const std::string supBuild = buildOf(job.pid);
         if (options_.interrupt) {
             before_.otherSupervisor = job.pid;
             before_.otherWhy = "--interrupt starts the target under a supervisor of its own build";
@@ -727,7 +729,7 @@ int Engine::rollback(const std::string& hash, const std::optional<Job>& now, Res
             cannot = "the service manager's job is gone";
         } else if (!underJob(seen.pid, *now)) {
             cannot = "it runs outside " + now->name;
-        } else if (!supervisorKeepsSwap(*now, &sw)) {
+        } else if (!supervisorKeepsSwap(*now, buildOf(now->pid), &sw)) {
             cannot = now->name + "'s supervisor " + sw;
         } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordOldest)) {
             cannot = "build " + before_.build + " takes no swap";
@@ -1021,6 +1023,12 @@ public:
     bool signal(pid_t pid, int sig) override {
         return pid > 1 && ::kill(pid, sig) == 0;
     }
+
+#if defined(__linux__)
+    std::string supervisorBuild(const std::string& dir, pid_t pid) override {
+        return supervision::SupervisorBuild::read(dir + "/supervise", pid);
+    }
+#endif
 
     std::string exe(pid_t pid) override {
         std::string path;

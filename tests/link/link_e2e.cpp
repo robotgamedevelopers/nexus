@@ -2845,6 +2845,10 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         CHECK(control->status(&first).is_ok() && first.serving && first.pid > 0);
         pid = first.pid;
         CHECK(server::install::makeOs()->parent(pid) == supervisor);
+#if defined(__linux__)
+        CHECK(server::install::makeOs()->supervisorBuild(dir, supervisor) == hashA);
+        CHECK(server::install::makeOs()->supervisorBuild(dir, pid).empty());
+#endif
         if (failures != 0) return 1;
     }
 
@@ -3087,6 +3091,10 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
             ::kill(supervisor, SIGKILL);
             (void)::waitpid(supervisor, &status, 0);
         }
+#if defined(__linux__)
+        // The bytes outlive the supervisor. The report must not.
+        CHECK(server::install::makeOs()->supervisorBuild(dir, supervisor).empty());
+#endif
         mark("checked");
         std::printf("install_rollback_supervised: %s\n", failures == 0 ? "ok" : "FAILED");
         return failures == 0 ? 0 : 1;

@@ -3,6 +3,7 @@
 // processes, sockets or network.
 
 #include "server/install.h"
+#include "server/supervisor_build.h"
 #include "server/launch_agent.h"
 
 #include <csignal>
@@ -122,7 +123,9 @@ struct World {
     int starts = 0;
     // The job's supervisor keeps a swapped server (its build states supervise-swap); one from before the swap is
     // ended only after its server drained, and the job's start brings one of the current build.
-    bool keepsSwap = true;
+    std::optional<bool> keepsSwap = true;
+    std::string report;
+    pid_t owner = kJobPid;
     bool jobSupAlive = true;
     std::vector<int> jobSupSignals;
     bool jobSupEndedWhileServing = false;
@@ -209,6 +212,10 @@ struct FakeOs final : Os {
     std::string exe(pid_t pid) override {
         if (pid == kJobPid && w.jobSupAlive && !w.jobSupBuild.empty()) return "/srv/builds/" + w.jobSupBuild + "/bin/nexus-server";
         return std::string();
+    }
+    std::string supervisorBuild(const std::string& dir, pid_t pid) override {
+        CHECK(dir == "/srv");
+        return supervision::reportedBuild(w.report, w.owner, pid);
     }
     bool signal(pid_t pid, int sig) override {
         if (pid == kJobPid && w.jobSupAlive) {
@@ -499,6 +506,43 @@ void testEngine() {
         Result r;
         CHECK(g.run(r) == kExitRolledBack);
         CHECK(has(r.err, "does not answer `processes`"));
+    }
+    // The manager only knows a PID and the executable path is unavailable. An old report without
+    // a live owner, another supervisor's report, a malformed hash or an old format all require a drain.
+    for (int i = 0; i != 6; ++i) {
+        Rig g;
+        g.w.keepsSwap.reset();
+        g.w.report = kOld;
+        if (i == 1) g.w.owner = 0;
+        if (i == 2) g.w.owner = kJobPid + 1;
+        if (i == 3) g.w.report[0] = 'z';
+        if (i == 4) g.w.report.pop_back();
+        if (i == 5) g.w.report.clear();
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && g.w.handovers[0].second == (i == 0));
+        CHECK(g.w.jobSupSignals.empty() == (i == 0));
+    }
+    {
+        Rig g;
+        g.w.keepsSwap.reset();
+        g.w.report = kOld;
+        g.w.oldTakesSwap = false;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && !g.w.handovers[0].second);
+        CHECK(has(r.out, "from before the swap"));
+    }
+    // A readable executable wins even if a report names another build.
+    {
+        Rig g;
+        g.w.keepsSwap.reset();
+        g.w.jobSupBuild = kNew;
+        g.w.report = kOld;
+        g.w.parent = 1;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.jobSupSignals.empty());
     }
     // The job's supervisor is from before the swap (the studio, 2026-11-30: it drained the swapped server as stale, the
     // confirm refused a server serving the target, and the rollback ended every turn): no swap. The server drains at a

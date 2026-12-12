@@ -79,6 +79,7 @@ struct World {
     bool lost = false;       // a swap back's answer is lost: a start is asked in its gap
     bool arch = false;       // the person archives the third driver's session during the install
     bool archived = false;   // it is archived (at the swap): its driver ended by the close
+    bool report = false;    // manager gives no verdict and the executable path is unavailable
     bool jobSup = true;      // the job's supervisor runs
     pid_t serverPid = 100;
     std::string pending;   // the build a start brings up
@@ -105,6 +106,7 @@ public:
     explicit FakeManager(World& w) : w_(w) {}
     std::optional<install::Job> find(std::string*) override {
         install::Job j{"launchd", "gui/501/walk", true, true, kJob, !w_.stale};
+        if (w_.report) j.keepsSwap.reset();
         return j;
     }
     bool start(std::string*) override {
@@ -153,7 +155,12 @@ public:
         }
         return {};
     }
+    std::string supervisorBuild(const std::string& dir, pid_t pid) override {
+        if (dir != "/walk" || pid != kJob || !w_.jobSup || w_.stale) return {};
+        return w_.reads ? kNew : kOld;
+    }
     std::string exe(pid_t pid) override {
+        if (w_.report) return {};
         if (pid == kJob && w_.jobSup) {
             return "/walk/builds/" + (w_.reads ? kNew : kOld) + "/bin/nexus-server";
         }
@@ -268,6 +275,8 @@ int main(int argc, char** argv) {
     // The start: the seed's place among the fifty-six (the first fourteen with a current supervisor and a build before
     // that swaps, as before those two were in the world).
     World w;
+    // Exercise the live Linux report for regular swaps, missing reports, and the rollback-restart witness.
+    w.report = seed == 1 || seed == 15 || seed == 954;
     {
         struct Start { const char* where; bool sup; bool work; bool healthy; bool stale; bool oldSwaps; };
         std::vector<Start> starts;
