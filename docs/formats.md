@@ -304,6 +304,11 @@ server's state is.
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
   The tag is `0xAE`, not the next free byte: `0xAA` is the open turn's mail, and `0xAC` and `0xAD` were left for
   other changes in flight at the same time (a session archived), so no byte ever has two meanings.
+- A supervisor's optional `turn-cost-bits` line follows `last-now` in the swap record. It carries the previous
+  session total in USD as the unsigned decimal representation of its IEEE 754 binary64 bits. The reader accepts
+  only finite, nonnegative values. Zero is a known baseline for a fresh session. Absence leaves the baseline
+  unknown, so the next reading cannot price that turn. An older reader refuses a record with this line and
+  the swap goes back.
 - The swap record's optional `written-persons` id list, after a session's written messages: those positively the
   person's (`Supervisor::Written::person`; stay stopped, Glenn 2026-12-09: only the person's own words given back by a
   stopped turn open the next turn while the AI is stopped). Written only when one is: a record without it reads in a

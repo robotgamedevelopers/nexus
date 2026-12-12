@@ -11,6 +11,9 @@ class TurnCost {
     std::optional<double> prior_;
 
 public:
+    std::optional<double> prior() const { return prior_; }
+    void restore(std::optional<double> prior) { prior_ = prior; }
+
     void start(bool resumed) {
         prior_ = resumed ? std::nullopt : std::optional<double>{0.0};
     }

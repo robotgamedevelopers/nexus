@@ -689,6 +689,7 @@ public:
         bool turnAnswered = false;
         std::uint64_t lastWokeResetAt = 0;
         Millis lastNow = 0;
+        std::optional<double> priorTurnCostUsd = std::nullopt;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
