@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "crypto/pq_sign.h"
 #include "interface/interface.h"
@@ -107,8 +108,12 @@ Status RecordHeldTable::load(held::HeldSnapshot& out) { out = held::HeldSnapshot
     if (read_file(root_ + "/held.meta", 256, meta).ok()) { while (!meta.empty() && (meta.back() == '\n' || meta.back() == '\r')) meta.pop_back();
         const auto parts = split_spaces(meta);
         if (parts.size() == 2) { (void)parse_u64(parts[0], out.next_id); (void)parse_u64(parts[1], out.last_core_epoch); } }
+    if (out.next_id == 0) out.next_id = 1;
     for (const auto& hp : rec.held_processes) { held::HeldId hid = 0;
         if (!parse_u64(hp.id, hid) || hid == 0) continue;
+        if (hid == std::numeric_limits<held::HeldId>::max() ||
+            hp.pid > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            return refuse(Code::invalid, "RecordHeldTable::load: held process field out of range");
         held::HeldRecord r;
         r.id = hid; r.core_epoch = hp.generation; r.token = hp.tag; r.pid = static_cast<std::int64_t>(hp.pid); r.kind = hp.kind;
         unpack_held_state(hp.start_token, r);

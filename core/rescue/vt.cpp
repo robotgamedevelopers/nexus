@@ -109,7 +109,7 @@ void VtParser::dispatch_csi(Grid& grid, std::uint8_t ch) noexcept {
     case 'P': grid.delete_chars(clamp_u16(u1)); break; case 'X': grid.erase_chars(clamp_u16(u1)); break; case '@': grid.insert_chars(clamp_u16(u1)); break;
     case 'S': grid.scroll_up(grid.scroll_top(), grid.scroll_bottom(), clamp_u16(param_or(0, 1))); break;
     case 'T': grid.scroll_down(grid.scroll_top(), grid.scroll_bottom(), clamp_u16(param_or(0, 1))); break;
-    case 'r': { std::uint32_t br = param_or(1, grid.rows()); grid.set_scroll_region(static_cast<std::uint16_t>(p1 - 1), br > 0 ? clamp_u16(br - 1) : std::uint16_t(0)); break; }
+    case 'r': { std::uint32_t br = param_or(1, grid.rows()); grid.set_scroll_region(clamp_u16(u1 > 0 ? u1 - 1u : 0u), br > 0 ? clamp_u16(br - 1u) : std::uint16_t(0)); break; }
     case 's': grid.save_cursor(); break; case 'u': grid.restore_cursor(); break; case 'm': dispatch_sgr(grid); break;
     default: break;
     }
