@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 
@@ -231,9 +232,20 @@ bool sshHostUsable(std::string_view host, std::string* why) {
     return true;
 }
 
-bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why) {
-    if (!b.local && !sshHostUsable(b.host, why))
+std::string bootstrapDiagnostic(const CommandResult& r) {
+    // Only local captions and numeric status. Even stderr may quote a command, address or key.
+    std::string text = "bootstrap " + ended(r);
+    if (!r.failureLine.empty()) text += ": " + r.failureLine;
+    else text += r.out.find("NEXUS CONNECT") == std::string::npos ? ": no CONNECT line" : ": invalid CONNECT line";
+    if (r.failureCode) text += " (handshake error " + std::to_string(*r.failureCode) + ")";
+    return text;
+}
+
+bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why, bool brief) {
+    if (!b.local && !sshHostUsable(b.host, why)) {
+        if (brief) *why = "Check the server address.";
         return false;
+    }
     const Command c = bootstrapCommand(b);
     const CommandResult r = run(c, b.timeoutSeconds);
     std::istringstream lines(r.out);
@@ -249,6 +261,17 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
     std::string err = lastLine(r.err);
     if (err.empty() && !malformed)
         err = lastLine(r.out);
+    // The desktop diagnostic includes the command, host and last output line. A phone needs the
+    // failing step instead. Only the protocol's update instruction passes through unchanged.
+    if (brief && sync::refusalIn(err).empty()) {
+        std::fprintf(stderr, "nexus: %s\n", bootstrapDiagnostic(r).c_str());
+        if (!r.failureLine.empty()) *why = r.failureLine;
+        else if (r.end == CommandResult::End::TimedOut) *why = "The server took too long to answer.";
+        else if (malformed) *why = "The server sent an invalid reply.";
+        else if (r.end == CommandResult::End::Exited && r.code == 127) *why = "The server command was not found.";
+        else *why = "The server did not start.";
+        return false;
+    }
     *why = "the server did not start: " + c.shown + " " + ended(r) +
         (malformed ? " with a CONNECT line that does not parse" : " without a CONNECT line") +
         (err.empty() ? "" : ": " + err);
