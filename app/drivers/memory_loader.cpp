@@ -5,12 +5,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -162,6 +165,24 @@ Status posix_realpath(const std::string& path, std::string& real_out) {
 
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out) {
 #if !defined(_WIN32)
+    // H10 hardening: disable repo-local hooks, fsmonitor, external diff, ext protocol, sshCommand, and pager
+    // before running git against an AI-writable checkout from the unwalled server process.
+    std::vector<std::string> storage = {
+        "git",
+        "-c", "core.fsmonitor=false",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "protocol.ext.allow=never",
+        "-c", "core.pager=cat",
+        "-c", "diff.external=",
+        "-c", "core.sshCommand=/usr/bin/false",
+        "-C", repo_dir,
+    };
+    for (const auto& a : git_args) storage.push_back(a);
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (auto& st : storage) argv.push_back(st.data());
+    argv.push_back(nullptr);
+
     int out_pipe[2]{-1, -1};
     int err_pipe[2]{-1, -1};
     if (::pipe(out_pipe) != 0) return Status::failed("pipe failed");
@@ -176,48 +197,76 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         return Status::failed("fork failed for git");
     }
     if (pid == 0) {
+        (void)::setpgid(0, 0);
         ::dup2(out_pipe[1], STDOUT_FILENO);
         ::dup2(err_pipe[1], STDERR_FILENO);
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         ::close(err_pipe[0]); ::close(err_pipe[1]);
         const int devnull = ::open("/dev/null", O_RDONLY);
         if (devnull >= 0) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
-
-        std::vector<char*> argv;
-        std::vector<std::string> storage;
-        storage.push_back("git");
-        storage.push_back("-C");
-        storage.push_back(repo_dir);
-        for (const auto& a : git_args) storage.push_back(a);
-        for (auto& s : storage) argv.push_back(s.data());
-        argv.push_back(nullptr);
+        (void)::setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
+        (void)::setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+        (void)::setenv("GIT_TERMINAL_PROMPT", "0", 1);
         ::execvp("git", argv.data());
         ::_exit(127);
     }
     ::close(out_pipe[1]);
     ::close(err_pipe[1]);
+    (void)::fcntl(out_pipe[0], F_SETFL, ::fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
+    (void)::fcntl(err_pipe[0], F_SETFL, ::fcntl(err_pipe[0], F_GETFL) | O_NONBLOCK);
 
-    auto read_all = [](int fd, std::string& dst) {
+    // Multiplex stdout and stderr via poll() with a bounded deadline so large stderr never deadlocks
+    // and a hostile/stalled repo can never hang the server.
+    out = GitExecResult{};
+    constexpr auto kGitTimeout = std::chrono::seconds(15);
+    const auto deadline = std::chrono::steady_clock::now() + kGitTimeout;
+    bool out_open = true;
+    bool err_open = true;
+    bool timed_out = false;
+    auto drain_fd = [](int fd, std::string& dst, bool& is_open) {
         char buf[4096];
         for (;;) {
             const ssize_t n = ::read(fd, buf, sizeof(buf));
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
+            if (n > 0) {
+                if (dst.size() < kMaxStartupContextBytes * 2) {
+                    const std::size_t room = (kMaxStartupContextBytes * 2) - dst.size();
+                    dst.append(buf, std::min<std::size_t>(static_cast<std::size_t>(n), room));
+                }
+                continue;
             }
-            if (n == 0) break;
-            if (dst.size() < kMaxStartupContextBytes * 2) {
-                dst.append(buf, static_cast<std::size_t>(n));
-            }
+            if (n == 0) { is_open = false; break; }
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            is_open = false;
+            break;
         }
-        ::close(fd);
     };
-    out = GitExecResult{};
-    read_all(out_pipe[0], out.stdout_bytes);
-    read_all(err_pipe[0], out.stderr_bytes);
+    while (out_open || err_open) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            timed_out = true;
+            if (pid > 1) (void)::kill(-pid, SIGKILL);
+            break;
+        }
+        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        struct pollfd pfds[2]{
+            {out_open ? out_pipe[0] : -1, POLLIN, 0},
+            {err_open ? err_pipe[0] : -1, POLLIN, 0},
+        };
+        const int pr = ::poll(pfds, 2, static_cast<int>(std::min<long long>(rem_ms, 200)));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (out_open && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) drain_fd(out_pipe[0], out.stdout_bytes, out_open);
+        if (err_open && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) drain_fd(err_pipe[0], out.stderr_bytes, err_open);
+    }
+    ::close(out_pipe[0]);
+    ::close(err_pipe[0]);
 
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (timed_out) return Status::failed("git timed out while reading committed startup instructions");
     out.exit_status = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
     return Status::ok();
 #else
@@ -238,7 +287,9 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
     HANDLE nul_in = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 
-    std::vector<std::string> full_args = {"git", "-C", repo_dir};
+    std::vector<std::string> full_args = {
+        "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL",
+        "-c", "protocol.ext.allow=never", "-c", "core.pager=cat", "-c", "diff.external=", "-C", repo_dir};
     full_args.insert(full_args.end(), git_args.begin(), git_args.end());
     std::wstring cmdline;
     for (std::size_t i = 0; i < full_args.size(); ++i) {
@@ -424,7 +475,7 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
         if (errno == ENOENT) return Status::ok();
         return Status::failed("cannot open AI memory directory " + dir_str + ": errno " + std::to_string(errno));
     }
-    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW);
+    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     ::close(dfd);
     if (mfd < 0) {
         if (errno == ENOENT) return Status::ok();
@@ -436,7 +487,7 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
         ::close(mfd);
         return Status::refused("MEMORY.md must be a regular file");
     }
-    if (static_cast<std::size_t>(st.st_size) > max_bytes) {
+    if (st.st_size < 0 || static_cast<std::size_t>(st.st_size) > max_bytes) {
         ::close(mfd);
         return Status::refused("MEMORY.md exceeds maximum size");
     }
