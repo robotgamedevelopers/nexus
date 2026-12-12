@@ -1003,12 +1003,26 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
-int main(int argc, char** argv) {
-    int ch = children::run(argc, argv);
-    if (ch >= 0) return ch;
-    int hr = run_jobs_helper(argc, argv);
-    if (hr >= 0) return hr;
+static void unit_tests() {
+    ended_work_three_step_and_updates();
+    timers_cadence_replace_coalesce();
+    owned_ledger_and_ssh_hooks();
+    reserve_pool_capacity_exclusive_cap();
+    {
+        ManualClock clk(1700000000);
+        AuditLog audit(clk);
+        ReservePool pool(clk, audit);
+        CHECK_OK(pool.load());
+        int avail = 0;
+        bool held = false;
+        CHECK(pool.check_slot("emma", 1, false, avail, &held));
+        CHECK(avail == 1 && !held);
+        std::int64_t out_ts = 0;
+        CHECK(!parse_until_spec("+100h", std::numeric_limits<std::int64_t>::max() - 10, out_ts).ok());
+    }
+}
 
+static void functional_tests() {
     CHECK_OK(nexus::core::platform::self_path(self));
     fs::remove_all("work");
     fs::create_directories("work");
@@ -1022,26 +1036,30 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
     wall_plan_channel_never_drained();
 #endif
-    ended_work_three_step_and_updates();
-    timers_cadence_replace_coalesce();
-    owned_ledger_and_ssh_hooks();
-    reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
     fs::remove_all("work");
-    {
-        ManualClock clk(1700000000);
-        AuditLog audit(clk);
-        ReservePool pool(clk, audit);
-        CHECK_OK(pool.load());
-        int avail = 0;
-        bool held = false;
-        CHECK(pool.check_slot("emma", 1, false, avail, &held));
-        CHECK(avail == 1 && !held);
-        std::int64_t out_ts = 0;
-        CHECK(!parse_until_spec("+100h", std::numeric_limits<std::int64_t>::max() - 10, out_ts).ok());
+}
+
+int main(int argc, char** argv) {
+    int ch = children::run(argc, argv);
+    if (ch >= 0) return ch;
+    int hr = run_jobs_helper(argc, argv);
+    if (hr >= 0) return hr;
+
+    // No selector runs the whole suite for direct invocations.
+    if (argc == 1) {
+        unit_tests();
+        functional_tests();
+    } else if (argc == 2 && std::strcmp(argv[1], "--unit") == 0) {
+        unit_tests();
+    } else if (argc == 2 && std::strcmp(argv[1], "--functional") == 0) {
+        functional_tests();
+    } else {
+        std::fprintf(stderr, "usage: app_jobs_test [--unit|--functional]\n");
+        return 2;
     }
     return check::finish("app_jobs_test");
 }

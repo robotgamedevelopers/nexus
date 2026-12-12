@@ -55,8 +55,12 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     target_include_directories(app_jobs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
     target_compile_options(app_jobs_test PRIVATE ${jobs_warnings})
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
-    add_test(NAME app_jobs_test COMMAND app_jobs_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
-    set_tests_properties(app_jobs_test PROPERTIES TIMEOUT 60)
+    # The in-memory cases do not share the functional test's workspace, processes or local socket.
+    add_test(NAME app_jobs_unit COMMAND app_jobs_test --unit)
+    set_tests_properties(app_jobs_unit PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME app_jobs_test COMMAND app_jobs_test --functional
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
+    set_tests_properties(app_jobs_test PROPERTIES LABELS functional TIMEOUT 60)
 
     # The output drain as a unit: channel selection by name and the drain loop's bounds, over scripted reads (no
     # descriptors, processes, sockets or clock).
