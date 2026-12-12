@@ -114,12 +114,16 @@ void serverConfig() {
                               {"Dashboard", "http://a:1/"}, {"Third  one", "http://c:2/"}}));
     // Server config and the window use the same address check. Keep the exact spelling of local and remote links.
     for (const std::string url : {"http://localhost:80", "https://[::1]:65535/a%20b?x=1#today",
+                                  "http://127.0.0.1/", "http://0x7f.example/", "https://[2001:db8::1]/",
                                   "http://build-farm.local./", "https://example.org?x=1"}) {
         CHECK(readServerConfig("dashboard " + url + " A\n", "/s/config", &s, &warnings, &why));
         CHECK(sync::boardAddress(s.dashboards) == url);
     }
     for (const std::string url : {"file:///tmp/a", "data:text/plain,x", "//local", "http://?q", "https://#f",
                                   "https://user@host", "https://a..b", "http://[bad]", "http://::1/",
+                                  "http://[fe80::1%en0]/", "http://[fe80::1%25en0]/",
+                                  "http://0177.0.0.1/", "http://0x7f.1/", "http://0x7f000001/",
+                                  "http://build.123/", "https://site.0XCAFE./", "http://127.1/",
                                   "http://999.0.0.1/", "https://a:", "https://a:0", "http://a:65536",
                                   "http://a:9x", "http://a\\b", "https://a/invalid%2"}) {
         CHECK(!readServerConfig("machine studio\ndashboard " + url + " A\ndashboard https://b B\n",

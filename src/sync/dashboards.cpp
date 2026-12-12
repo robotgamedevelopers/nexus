@@ -24,16 +24,41 @@ bool startsWith(std::string_view s, std::string_view prefix) {
     return s.substr(0, prefix.size()) == prefix;
 }
 
+// Browsers treat a decimal or 0x-prefixed hexadecimal last label as an IPv4 candidate. Require four
+// unambiguous decimal octets even where the platform parser accepts leading zeros or other spellings.
+bool canonicalIpv4(std::string_view host) {
+    for (int i = 0; i < 4; ++i) {
+        const auto dot = host.find('.');
+        if ((dot == std::string_view::npos) != (i == 3)) return false;
+        const auto octet = host.substr(0, dot);
+        if (octet.empty() || (octet.size() > 1 && octet.front() == '0')) return false;
+        unsigned value = 0;
+        const auto end = octet.data() + octet.size();
+        const auto parsed = std::from_chars(octet.data(), end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || value > 255) return false;
+        if (i != 3) host.remove_prefix(dot + 1);
+    }
+    return true;
+}
+
 // Address syntax only. inet_pton parses literals locally, without a resolver or a connection.
 bool dashboardHost(std::string_view host) {
-    unsigned char bytes[16];
     if (host.empty()) return false;
-    if (host.front() == '[' && host.back() == ']')
+    if (host.front() == '[' && host.back() == ']') {
+        // Interface identifiers belong to one device. IPv6 zone parsing also differs between platforms.
+        if (host.find('%') != std::string_view::npos) return false;
+        unsigned char bytes[16];
         return inet_pton(AF_INET6, std::string(host.substr(1, host.size() - 2)).c_str(), bytes) == 1;
+    }
+    const auto original = host;
     if (host.back() == '.') host.remove_suffix(1);
     if (host.empty() || host.size() > 253) return false;
-    if (host.find_first_not_of("0123456789.") == std::string_view::npos)
-        return inet_pton(AF_INET, std::string(host).c_str(), bytes) == 1;
+    const auto dot = host.rfind('.');
+    const auto last = dot == std::string_view::npos ? host : host.substr(dot + 1);
+    if (last.find_first_not_of("0123456789") == std::string_view::npos ||
+        ((startsWith(last, "0x") || startsWith(last, "0X")) &&
+         last.find_first_not_of("0123456789abcdefABCDEF", 2) == std::string_view::npos))
+        return canonicalIpv4(original);
     for (;;) {
         const auto dot = host.find('.');
         const auto label = host.substr(0, dot);

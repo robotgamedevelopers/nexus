@@ -600,8 +600,10 @@ dashboard https://build.example.org/status#today Build farm
 
 Give each tab a different name (1–64 UTF-8 bytes, no control characters), up to 16 tabs. Each address is at most
 2048 ASCII bytes and starts with `http://` or `https://`. Use a host name, IPv4 address or bracketed IPv6 address
-and an optional port from 1 to 65535. Omit login details. Use forward slashes and percent-encode spaces and
-non-ASCII characters. The server identifies a bad line by number. The window checks the addresses again.
+and an optional port from 1 to 65535. For IPv4 use four decimal octets without leading zeros. Nexus refuses host names
+whose last label is decimal or `0x`-prefixed hexadecimal. Omit IPv6 zone identifiers such as `%en0` and login details.
+Use forward slashes and percent-encode spaces and non-ASCII characters. The server identifies a bad line by number.
+The window checks the addresses again.
 
 **Upgrading from a client with `sprint` and `sprint-url` settings.** The window leaves those lines in
 `~/.nexus/client/config` and warns that it skips them. A client address is never automatically shared with other
