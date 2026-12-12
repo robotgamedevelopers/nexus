@@ -2007,6 +2007,10 @@ void test_window_layout_hit_and_handover_edge_hardening() {
         n_neg.style.flex_grow = -2.0f;
         n_neg.style.fixed_w = 50.0f;
         (void)tree.add_node(std::move(n_neg), row);
+        WidgetNode n_inf = make_node(WidgetKind::Button, "inf_flex");
+        n_inf.style.flex_grow = std::numeric_limits<float>::infinity();
+        n_inf.style.fixed_w = 50.0f;
+        const std::uint32_t rf_inf = tree.add_node(std::move(n_inf), row);
         WidgetNode n_pos = make_node(WidgetKind::Button, "pos");
         n_pos.style.flex_grow = 1.0f;
         const std::uint32_t rf_pos = tree.add_node(std::move(n_pos), row);
@@ -2022,8 +2026,10 @@ void test_window_layout_hit_and_handover_edge_hardening() {
         // Verify Split laid out both visible children with positive widths.
         CHECK(rf.boxes[sp_v0].rect.w > 0.0f);
         CHECK(rf.boxes[sp_v1].rect.w > 0.0f);
-        // Verify positive flex child got positive width despite sibling's negative flex_grow.
-        CHECK(rf.boxes[rf_pos].rect.w > 0.0f);
+        // Verify positive flex child got positive width despite sibling's negative/+Inf flex_grow,
+        // and +Inf flex_grow stays finite (falls back to fixed width).
+        CHECK(std::isfinite(rf.boxes[rf_inf].rect.w) && rf.boxes[rf_inf].rect.w == 50.0f);
+        CHECK(std::isfinite(rf.boxes[rf_pos].rect.w) && rf.boxes[rf_pos].rect.w > 0.0f);
         // Verify Scroll virtual row bounds never wrapped (last >= first).
         CHECK(rf.boxes[sc].last_virtual_row >= rf.boxes[sc].first_virtual_row);
         CHECK(rf.boxes[sc_nan].first_virtual_row == 0u && rf.boxes[sc_nan].last_virtual_row <= 50u);

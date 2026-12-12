@@ -285,8 +285,9 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
         if (!nodes[c].visible) continue;
         if (nodes[c].kind == WidgetKind::Modal && !nodes[c].modal_open) continue;
         float span = 0.0f;
-        if (nodes[c].style.flex_grow > 0.0f && total_flex > 0.0f) {
-            span = remaining * (nodes[c].style.flex_grow / total_flex);
+        const float fg = std::isfinite(nodes[c].style.flex_grow) ? nodes[c].style.flex_grow : 0.0f;
+        if (fg > 0.0f && std::isfinite(total_flex) && total_flex > 0.0f) {
+            span = remaining * (fg / total_flex);
         } else {
             const float fdim = horiz ? nodes[c].style.fixed_w : nodes[c].style.fixed_h;
             span = (fdim > 0.0f) ? fdim : (horiz ? 80.0f : 32.0f);
