@@ -390,7 +390,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
         add_test(NAME app_engine_starlark_live_test COMMAND app_engine_starlark_live_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
-        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS functional TIMEOUT 90)
         if(NOT WIN32)
             add_executable(app_engine_no_debug_crash_test tests/engine_no_debug_crash_test.cpp)
             target_link_libraries(app_engine_no_debug_crash_test PRIVATE nexus_core_interface nexus_core_platform)
