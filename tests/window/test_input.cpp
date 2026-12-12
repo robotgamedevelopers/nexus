@@ -8686,6 +8686,20 @@ void lostDrawsTheOutlineNotTheIdleSquare() {
         }
         CHECK(!h.view.breathing);
     }
+    // Keep the cell, ink and zoom fixed. Editing the width must redraw the painter, and restoring the
+    // old 1.5 pt stroke must recover exactly the shipped pixels.
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    shot.frame();
+    shot.frame();
+    const auto original = transcriptRows(shot, h.view, h.extent);
+    CHECK(!original.empty());
+    h.view.windowApp.surface.ui.cursor_lost_outline_width = 1.f;
+    shot.frame();
+    const auto narrow = transcriptRows(shot, h.view, h.extent);
+    CHECK(!narrow.empty() && narrow != original);
+    h.view.windowApp.surface.ui.cursor_lost_outline_width = 1.5f;
+    shot.frame();
+    CHECK(transcriptRows(shot, h.view, h.extent) == original);
 }
 
 // Still frames across every change of state: the cursor is drawn on every frame (never a frame without it), and once
@@ -8868,8 +8882,10 @@ int alignShot(const char* dir) {
 }
 
 // The scanner's lamps, left to right, under the last text, `phase` of a cycle into a working sweep of `agents` lamps.
-std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool reduced = false) {
+std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool reduced = false,
+                               float stillPhase = UiMetrics{}.scanner_reduced_phase) {
     Harness h;
+    h.view.windowApp.surface.ui.scanner_reduced_phase = stillPhase;
     h.view.windowApp.surface.ui.scanner_decay_seconds = decay;   // as the client policy gives it (ui_style)
     h.preferences.reducedMotion = reduced;
     h.model.append(0, Entry{EntryKind::AI, "Hello."});
@@ -9107,6 +9123,16 @@ void scannerDecaySettingIsDrawn() {
     // Reduced motion holds the head still and leaves no glow, whatever the decay.
     const auto still = scannerAt(0, 4, 0.5, true), stillSlow = scannerAt(1.5f, 4, 0.5, true);
     CHECK(still.size() == stillSlow.size());
+    // The old quarter-cycle hold, and a custom hold on the first lamp. Neither advances over time.
+    const auto quarter = scannerAt(0, 4, 0.25), left = scannerAt(0, 4, 0.35, true, 0), later = scannerAt(1, 4, 0.8, true, 0);
+    CHECK(still.size() == 4 && quarter.size() == 4 && left.size() == 4 && later.size() == 4);
+    if (still.size() == 4 && quarter.size() == 4 && left.size() == 4 && later.size() == 4) {
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(same(still[i], quarter[i]));
+            CHECK(same(left[i], later[i]));
+        }
+        CHECK(left[0].b > still[0].b);
+    }
     for (size_t i = 0; i < std::min(still.size(), stillSlow.size()); ++i) CHECK(same(still[i], stillSlow[i]));
 }
 

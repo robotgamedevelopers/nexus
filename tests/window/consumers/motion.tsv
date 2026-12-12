@@ -1,0 +1,2 @@
+ui_style.cursor_lost_outline_width	src/view.cpp	.cursor_lost_outline_width	tests/window/test_input.cpp#lostDrawsTheOutlineNotTheIdleSquare
+ui_style.scanner_reduced_phase	src/view.cpp	.scanner_reduced_phase	tests/window/test_input.cpp#scannerDecaySettingIsDrawn

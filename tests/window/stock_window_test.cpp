@@ -52,6 +52,8 @@ int main() {
     if (window.surface.ui.scanner_decay_seconds != 0.35f)
         std::fprintf(stderr, "scanner_decay_seconds: %.2f, expected 0.35\n", double(window.surface.ui.scanner_decay_seconds));
     CHECK(window.surface.ui.scanner_decay_seconds == 0.35f);
+    CHECK(window.surface.ui.scanner_reduced_phase == 0.25f);
+    CHECK(window.surface.ui.cursor_lost_outline_width == 1.5f);
     // The glow round the cursors and the scanner's lamps (view.cpp glowShadows, scannerLamp): the shipped profile's.
     CHECK(window.surface.ui.scanner_glow_radius == 9 && window.surface.ui.scanner_glow_strength == 0.75f);
     CHECK(window.surface.ui.scanner_core == 0.7f);

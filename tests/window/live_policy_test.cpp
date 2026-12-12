@@ -148,6 +148,22 @@ int main() {
     CHECK(has(verdict(), "\"bundle\":\"" + stampOf(ease) + "\"") && has(verdict(), "\"applied\":true"));
     CHECK(window.refusals == 4);
 
+    const auto cursor = bundleWith(packaged,
+        R"("ui_style":{"scanner_reduced_phase":0,"cursor_lost_outline_width":1})", "cursor.bundle.json");
+    CHECK(host.adopt(cursor, why) != 0 && why.empty());
+    update(host, window, 0);
+    CHECK(window.refused.empty());
+    for (const auto& [settings, name] : {std::pair<std::string, std::string>{
+            R"("ui_style":{"scanner_reduced_phase":1})", "ui_style.scanner_reduced_phase"},
+            {R"("ui_style":{"cursor_lost_outline_width":0})", "ui_style.cursor_lost_outline_width"}}) {
+        CHECK(window.surface.ui.scanner_reduced_phase == 0 && window.surface.ui.cursor_lost_outline_width == 1);
+        const auto file = bundleWith(packaged, settings, "cursor-invalid.bundle.json");
+        CHECK(host.adopt(file, why) != 0 && why.empty());
+        update(host, window, 0);
+        CHECK(has(window.refused, name));
+    }
+    CHECK(window.surface.ui.scanner_reduced_phase == 0 && window.surface.ui.cursor_lost_outline_width == 1);
+
     // A bad edit with nothing good before it in this host (the first answer read) is not a live refusal: the window uses
     // the packaged rules, as before.
     nexus::policy::Host fresh("client");
