@@ -601,6 +601,27 @@ its `machine` equals, ignoring case, either that name or the full host name: on 
 `studio.local`, both `studio` and `studio.local` are this machine. When the host name cannot be read and the config
 names none, the server has no machine: no instance is on it, and it says so in its log.
 
+To show dashboards in every window of this server, add one line per tab to `~/.nexus/server/config` and restart
+nexus-server. Tabs appear in file order. With no such lines there are no dashboard tabs.
+
+```text
+dashboard http://studio:8000/ Sprint
+dashboard https://build.example.org/status#today Build farm
+```
+
+Give each tab a different name (1–64 UTF-8 bytes, no control characters), up to 16 tabs. Each address is at most
+2048 ASCII bytes and starts with `http://` or `https://`. Use a host name, IPv4 address or bracketed IPv6 address
+and an optional port from 1 to 65535. For IPv4 use four decimal octets without leading zeros. Nexus refuses host names
+whose last label is decimal or `0x`-prefixed hexadecimal. Omit IPv6 zone identifiers such as `%en0` and login details.
+Use forward slashes and percent-encode spaces and non-ASCII characters. The server identifies a bad line by number.
+The window checks the addresses again.
+
+**Upgrading from a client with `sprint` and `sprint-url` settings.** The window leaves those lines in
+`~/.nexus/client/config` and warns that it skips them. A client address is never automatically shared with other
+windows. If you want the old board on this server, check that its address works for everyone using the server,
+then copy it into a `dashboard` line as above. Keep the original lines until you verify the tab. If Sprint was off,
+leave out that line. Existing server dashboard lines need no conversion.
+
 The same config may say `claude <absolute path>`: the `claude` program a claude account's sign-in runs
 (browser enrollment, described in [Sign-in](secrets.md#sign-in-a-claude-account-in-the-browser)). Without it the sign-in runs the first `claude` on the server's PATH.
 

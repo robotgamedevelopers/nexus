@@ -27,8 +27,9 @@ constexpr std::size_t kDashboardNameMax = 64;
 constexpr std::size_t kDashboardUrlMax = 2048;
 
 // Why `d` is not a dashboard a window can show, or empty when it is: a name of 1 to kDashboardNameMax bytes of UTF-8
-// with no control character, and an http:// or https:// address with a host, of at most kDashboardUrlMax bytes, with
-// no space or control character.
+// with no control character, and an http:// or https:// address of at most kDashboardUrlMax ASCII bytes.
+// Require a host name or IP literal, optional port 1..65535, no user info, spaces, controls or backslashes,
+// and complete percent escapes.
 std::string dashboardProblem(const Dashboard& d);
 
 // One config line's value, `[id=<id>] <url> <name>` (the name is the rest of the line and may hold spaces), into `out`. False,
