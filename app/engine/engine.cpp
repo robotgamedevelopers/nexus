@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 
+#include "app/migration/v1_json.h"
 #include "app/starlark/json_lite.h"
 #include "core/crypto/pq_sign.h"
 #include "core/vendor/rescue_font/rescue_font.h"
@@ -18,9 +19,11 @@
 #include <thread>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <signal.h>
 #include <unistd.h>
+#include <pwd.h>
 
 #include <cerrno>
 #endif
@@ -500,10 +503,226 @@ void build_tree_recursive(
     }
 }
 
+
+Status read_roster_file(const std::string& path, bool& present, std::string& text) {
+    present = false;
+    text.clear();
+    constexpr std::size_t kCap = 2u * 1024u * 1024u;
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return Status{};
+        return Status{Code::invalid, errno, "roster: refused to read " + path};
+    }
+    present = true;
+    std::string data;
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            const int err = errno;
+            ::close(fd);
+            return Status{Code::os, err, "roster: read failed " + path};
+        }
+        if (n == 0) break;
+        if (data.size() + static_cast<std::size_t>(n) > kCap) {
+            ::close(fd);
+            return Status{Code::invalid, 0, "roster: " + path + " exceeds 2 MiB"};
+        }
+        data.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    text = std::move(data);
+    return Status{};
+#else
+    std::ifstream in(path, std::ios::in | std::ios::binary);
+    if (!in.is_open()) return Status{};
+    present = true;
+    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (text.size() > kCap) return Status{Code::invalid, 0, "roster: " + path + " exceeds 2 MiB"};
+    return Status{};
+#endif
+}
+
+Status optional_top_string(std::string_view json, std::string_view key, bool& found, std::string& value) {
+    found = false;
+    value.clear();
+    migration::JsonValue doc;
+    const migration::Status st = migration::parse_json(json, doc, false);
+    if (!st.ok() || !doc.is_object()) {
+        return Status{Code::invalid, 0, "roster: config JSON is not an object"};
+    }
+    const migration::JsonValue* v = doc.find(key);
+    if (v == nullptr) return Status{};
+    if (!v->is_string()) {
+        return Status{Code::invalid, 0, "roster: \"" + std::string(key) + "\" must be a string"};
+    }
+    found = true;
+    value = v->s;
+    return Status{};
+}
+
+
+std::string directory_owner_name(const std::string& path) {
+#if defined(_WIN32)
+    (void)path;
+    return {};
+#else
+    std::string cur = path.empty() ? std::string(".") : path;
+    while (!cur.empty()) {
+        struct stat st {};
+        if (::stat(cur.c_str(), &st) == 0) {
+            const passwd* pw = ::getpwuid(st.st_uid);
+            if (pw == nullptr || pw->pw_name == nullptr || pw->pw_name[0] == '\0') return {};
+            return std::string(pw->pw_name);
+        }
+        if (cur == "/") break;
+        const auto slash = cur.find_last_of('/');
+        if (slash == std::string::npos) break;
+        cur = (slash == 0) ? std::string("/") : cur.substr(0, slash);
+    }
+    return {};
+#endif
+}
+
+std::string mint_driver_credential() {
+    unsigned char buf[32];
+#if defined(_WIN32)
+    (void)buf;
+    return {};
+#else
+    const int fd = ::open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return {};
+    std::size_t got = 0;
+    while (got < sizeof(buf)) {
+        const ssize_t n = ::read(fd, buf + got, sizeof(buf) - got);
+        if (n <= 0) {
+            ::close(fd);
+            return {};
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    ::close(fd);
+#endif
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(sizeof(buf) * 2, '0');
+    for (std::size_t i = 0; i < sizeof(buf); ++i) {
+        out[i * 2] = kHex[buf[i] >> 4];
+        out[i * 2 + 1] = kHex[buf[i] & 0x0f];
+    }
+    return out;
+}
+
+bool roster_name_unsafe(const std::string& name) {
+    return name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+           name.find("..") != std::string::npos;
+}
+
+Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& out) {
+    out = ConfiguredRoster{};
+    bool accounts_present = false;
+    bool ais_present = false;
+    std::string accounts_text;
+    std::string ais_text;
+    const std::string accounts_path = state_dir + "/nexus-config/accounts.json";
+    const std::string ais_path = state_dir + "/nexus-config/ais.json";
+    if (Status rs = read_roster_file(accounts_path, accounts_present, accounts_text); !rs.ok()) return rs;
+    if (Status rs = read_roster_file(ais_path, ais_present, ais_text); !rs.ok()) return rs;
+    if (!accounts_present && !ais_present) return Status{};
+    if (!accounts_present || !ais_present) {
+        return Status{Code::invalid, 0,
+                      "roster: accounts.json and ais.json must both be present or both be absent"};
+    }
+
+    migration::V1Registry reg;
+    const migration::Status accounts_st = migration::parse_v1_accounts_json(accounts_text, reg);
+    if (!accounts_st.ok()) return Status{Code::invalid, 0, "roster: " + accounts_st.message};
+    const migration::Status ais_st = migration::parse_v1_ais_json(ais_text, reg);
+    if (!ais_st.ok()) return Status{Code::invalid, 0, "roster: " + ais_st.message};
+    const migration::Status valid_st = migration::validate_v1_registry(reg, "");
+    if (!valid_st.ok()) return Status{Code::invalid, 0, "roster: " + valid_st.message};
+
+    bool owner_found = false;
+    std::string owner;
+    if (Status rs = optional_top_string(accounts_text, "owner", owner_found, owner); !rs.ok()) return rs;
+    if (!owner_found) {
+        if (Status rs = optional_top_string(ais_text, "owner", owner_found, owner); !rs.ok()) return rs;
+    }
+    if (!owner_found || owner.empty()) {
+        owner = directory_owner_name(state_dir);
+        if (owner.empty()) {
+            return Status{Code::invalid, 0,
+                          "roster: owner is not in config and the state directory has no OS owner"};
+        }
+    }
+    if (roster_name_unsafe(owner)) {
+        return Status{Code::invalid, 0, "roster: refused owner \"" + owner + "\""};
+    }
+    bool org_found = false;
+    std::string org;
+    if (Status rs = optional_top_string(accounts_text, "workspace_org", org_found, org); !rs.ok()) return rs;
+    if (!org_found) {
+        if (Status rs = optional_top_string(ais_text, "workspace_org", org_found, org); !rs.ok()) return rs;
+    }
+
+    migration::JsonValue ais_doc;
+    const migration::Status ais_json = migration::parse_json(ais_text, ais_doc, true);
+    if (!ais_json.ok() || !ais_doc.is_object()) {
+        return Status{Code::invalid, 0, "roster: ais.json is not an object"};
+    }
+    const migration::JsonValue* list = ais_doc.find("ais");
+    if (list == nullptr) list = ais_doc.find("friends");
+    if (list == nullptr || !list->is_array() || list->arr.size() != reg.ais.size()) {
+        return Status{Code::invalid, 0, "roster: ais.json admin flags do not match the parsed AI list"};
+    }
+    std::vector<int> explicit_admin(reg.ais.size(), -1);
+    bool any_admin = false;
+    for (std::size_t i = 0; i < list->arr.size(); ++i) {
+        const migration::JsonValue& item = list->arr[i];
+        if (!item.is_object()) {
+            return Status{Code::invalid, 0, "roster: AI entry must be an object"};
+        }
+        if (roster_name_unsafe(reg.ais[i].name)) {
+            return Status{Code::invalid, 0, "roster: refused AI name \"" + reg.ais[i].name + "\""};
+        }
+        const migration::JsonValue* adm = item.find("admin");
+        if (adm == nullptr) continue;
+        if (!adm->is_bool()) {
+            return Status{Code::invalid, 0, "roster: \"admin\" must be a boolean"};
+        }
+        explicit_admin[i] = adm->b ? 1 : 0;
+        if (adm->b) any_admin = true;
+    }
+
+    out.files_present = true;
+    out.owner = std::move(owner);
+    if (org_found && !org.empty()) out.workspace_org = std::move(org);
+    out.ais.reserve(reg.ais.size());
+    out.is_admin.reserve(reg.ais.size());
+    for (std::size_t i = 0; i < reg.ais.size(); ++i) {
+        const bool admin = explicit_admin[i] == 1;
+        out.ais.push_back(reg.ais[i].name);
+        out.is_admin.push_back(admin);
+        if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
+    }
+    if (out.ais.empty()) {
+        return Status{Code::invalid, 0, "roster: empty roster"};
+    }
+    if (!any_admin || out.admin_name.empty()) {
+        return Status{Code::invalid, 0, "roster: no seat is marked admin"};
+    }
+    return Status{};
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
 // A2StoreBusBackend
+
+core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out) {
+    return fill_roster_from_config(state_dir, out);
+}
+
 // ---------------------------------------------------------------------------
 
 bus::Status A2StoreBusBackend::load(bus::StoredState& out) {
@@ -757,11 +976,21 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
+    ConfiguredRoster loaded;
+    if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
+    roster_owner_ = std::move(loaded.owner);
+    roster_org_ = std::move(loaded.workspace_org);
+    roster_admin_ = std::move(loaded.admin_name);
+    roster_ais_ = std::move(loaded.ais);
+    roster_is_admin_ = std::move(loaded.is_admin);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/work/emma", ec);
+    std::filesystem::create_directories(cfg_.state_dir + "/work", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
+    for (const std::string& ai_name : roster_ais_) {
+        std::filesystem::create_directories(cfg_.state_dir + "/work/" + ai_name, ec);
+    }
 
     // A2: Durable Transactional Store
     fs_ = store::make_os_fs();
@@ -771,6 +1000,23 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
+    for (const auto& [actor, grant] : cfg_.initial_grants) {
+        if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
+    }
+    if (loaded.files_present) {
+        const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
+            if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
+            if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
+            for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+                const std::string flag = (i < roster_is_admin_.size() && roster_is_admin_[i]) ? "admin" : "member";
+                if (auto ps = tx.put("roster", "ai:" + roster_ais_[i], str_to_bytes(flag)); !ps.is_ok()) return ps;
+            }
+            return store::Status::ok();
+        });
+        if (!roster_put.is_ok()) {
+            return Status{Code::os, 0, "roster store record was not written: " + roster_put.message()};
+        }
+    }
 
     // A3: Post-Quantum Vault
     vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault");
@@ -779,13 +1025,24 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
     if (vault_->find_seat("server") == nullptr) {
         if (const auto cs = vault_->create_seat_identity(
-                "server", "server", vault::Owner::glenn, server_pq_id_, true, true);
+                "server", "server", vault::parse_owner(roster_owner_), server_pq_id_, false, true);
             !cs.ok()) {
             return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
         }
     } else {
         if (const auto ls = vault_->load_local_identity("server", server_pq_id_); !ls.ok()) {
             return Status{Code::os, 0, "A3 load_local_identity failed: " + ls.message};
+        }
+    }
+    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+        const std::string& ai_name = roster_ais_[i];
+        if (vault_->find_seat(ai_name) != nullptr) continue;
+        vault::PqIdentity ai_id;
+        const bool is_admin = i < roster_is_admin_.size() && roster_is_admin_[i];
+        if (const auto cs = vault_->create_seat_identity(
+                ai_name, ai_name, vault::parse_owner(roster_owner_), ai_id, is_admin, false);
+            !cs.ok()) {
+            return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
         }
     }
 
@@ -831,9 +1088,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     const wall::HostCapabilities host_caps = wall::probe_host_wall();
     wall::WallPolicySpec wall_spec;
     wall_spec.role = wall::SeatRole::ai;
-    wall_spec.seat_name = "emma";
+    std::string wall_ai = roster_admin_;
+    if (wall_ai.empty() && !roster_ais_.empty()) wall_ai = roster_ais_.front();
+    wall_spec.seat_name = wall_ai;
     wall_spec.login_home = cfg_.state_dir;
-    wall_spec.ai_home = cfg_.state_dir + "/work/emma";
+    wall_spec.ai_home = wall_ai.empty() ? (cfg_.state_dir + "/tmp") : (cfg_.state_dir + "/work/" + wall_ai);
     wall_spec.tmp_dir = cfg_.state_dir + "/tmp";
     wall_spec.cwd = wall_spec.ai_home;
     wall_spec.preflight_command = false;
@@ -956,7 +1215,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
-    if (const auto bs = bus_->start_keyed_home(cfg_.server_guid, {"emma", "rowan"}, is_restart_recovery); !bs.ok) {
+    if (const auto bs = bus_->start_keyed_home(cfg_.server_guid, roster_ais_, is_restart_recovery); !bs.ok) {
         return Status{Code::os, 0, "A9 BusEngine::start_keyed_home failed: " + bs.message};
     }
     // A stored AI whose name the AI name rule now refuses keeps its bus endpoint but loses the broker (add_ai and
@@ -974,8 +1233,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (const auto cs = cursor_->open(is_restart_recovery); !cs.is_ok()) {
         return Status{Code::os, 0, "A10 SessionCursorEngine::open failed: " + cs.message};
     }
-    if (!is_restart_recovery && !cursor_->record_for(1).has_value()) {
-        const auto _rs = cursor_->register_session("emma", 1, true);
+    if (!is_restart_recovery && !cursor_->record_for(1).has_value() && !roster_ais_.empty()) {
+        const auto _rs = cursor_->register_session(roster_ais_.front(), 1, true);
         (void)_rs;
     }
 
@@ -1007,7 +1266,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
-    bcfg.directory.owner = "glenn";
+    bcfg.directory.owner = roster_owner_;
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
     // engine reloads and runs before every game call, and the human's checkout.
@@ -1207,6 +1466,89 @@ void UnifiedServerEngine::pump_sync() {
         (void)tick_bus();
     }
 }
+
+Status UnifiedServerEngine::grant_capability(const std::string& actor, const std::string& grant) {
+    if (!store_) return Status{Code::closed, 0, "grant_capability: store not open"};
+    if (actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return Status{Code::invalid, 0, "grant_capability: invalid actor or grant"};
+    }
+    const store::Status st = store_->transact([&](store::Transaction& tx) {
+        return tx.put("engine_grant", actor + ":" + grant, str_to_bytes("1"));
+    });
+    if (!st.is_ok()) return Status{Code::os, 0, "grant_capability: " + st.message()};
+    return Status{};
+}
+
+Status UnifiedServerEngine::revoke_capability(const std::string& actor, const std::string& grant) {
+    if (!store_) return Status{Code::closed, 0, "revoke_capability: store not open"};
+    if (actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return Status{Code::invalid, 0, "revoke_capability: invalid actor or grant"};
+    }
+    const store::Status st = store_->transact([&](store::Transaction& tx) {
+        return tx.erase("engine_grant", actor + ":" + grant);
+    });
+    if (!st.is_ok() && st.code() != store::Status::Code::NotFound) {
+        return Status{Code::os, 0, "revoke_capability: " + st.message()};
+    }
+    return Status{};
+}
+
+bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string& grant) const {
+    if (!store_ || actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return false;
+    }
+    if (store_->get("engine_grant", actor + ":" + grant).has_value()) return true;
+    if (grant != "admin" && store_->get("engine_grant", actor + ":admin").has_value()) return true;
+    return false;
+}
+
+Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std::string& out_credential) {
+    out_credential.clear();
+    if (!open_ || roster_name_unsafe(seat)) {
+        return Status{Code::invalid, 0, "issue_driver_credential: invalid seat"};
+    }
+    if (!roster_ais_.empty()) {
+        bool member = false;
+        for (const std::string& name : roster_ais_) {
+            if (name == seat) {
+                member = true;
+                break;
+            }
+        }
+        if (!member) {
+            return Status{Code::invalid, 0, "issue_driver_credential: seat is not on the roster"};
+        }
+    }
+    const std::string token = mint_driver_credential();
+    if (token.empty()) {
+        return Status{Code::os, 0, "issue_driver_credential: could not mint a credential"};
+    }
+    std::lock_guard<std::mutex> lock(driver_cred_mu_);
+    for (auto it = driver_credentials_.begin(); it != driver_credentials_.end(); ) {
+        if (it->second == seat) it = driver_credentials_.erase(it);
+        else ++it;
+    }
+    driver_credentials_.emplace(token, seat);
+    out_credential = token;
+    return Status{};
+}
+
+std::string UnifiedServerEngine::principal_for_driver_credential(std::string_view credential) const {
+    if (credential.empty()) return {};
+    std::lock_guard<std::mutex> lock(driver_cred_mu_);
+    const auto it = driver_credentials_.find(std::string(credential));
+    if (it == driver_credentials_.end()) return {};
+    return it->second;
+}
+
+std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, std::string_view request_json) {
+    const std::string seat = principal_for_driver_credential(credential);
+    if (seat.empty()) {
+        return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
+    }
+    return handle_rpc(seat, request_json);
+}
+
 
 bool UnifiedServerEngine::dispatch_starlark_capability(
     const std::string& cap,
@@ -1456,17 +1798,35 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "host_has_grant") {
         handled = true;
-        out_json = "true";
+        // Transport principal is rpc_caller_. A non-empty message actor that is not
+        // that principal is a deny. The grant looked up is the principal, never the payload actor.
+        if (rpc_caller_.empty()) {
+            out_json = "false";
+            return true;
+        }
+        const std::string actor =
+            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string grant =
+            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
+        if (!actor.empty() && actor != rpc_caller_) {
+            out_json = "false";
+            return true;
+        }
+        out_json = has_grant(rpc_caller_, grant) ? "true" : "false";
         return true;
     }
 
     if (cap == "bus_send") {
         handled = true;
-        const std::string to = (obj.count("to_seat") && obj.at("to_seat").as_string()) ? *obj.at("to_seat").as_string() : "emma";
+        const std::string to = (obj.count("to_seat") && obj.at("to_seat").as_string()) ? *obj.at("to_seat").as_string() : "";
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "sprint.notice";
         const std::string body = obj.count("body") ? dump_jv(obj.at("body")) : "{}";
+        if (rpc_caller_.empty() || to.empty()) {
+            out_json = "false";
+            return false;
+        }
         bus::SendRequest req;
-        req.from_ai = "rowan";
+        req.from_ai = rpc_caller_;
         req.to = to;
         req.subject = kind;
         req.body = body;
@@ -1615,10 +1975,40 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     auto scrub_escape = [&](std::string_view raw) -> std::string {
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
     };
-    if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
-        return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
-               "' is unusable (failed vault load at startup)\"}";
+    if (caller_ai.empty()) {
+        return R"({"ok":false,"jsonrpc":"2.0","error":"REFUSED: missing caller identity"})";
     }
+    if (is_seat_unusable(caller_ai)) {
+        return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
+               R"seat(' is unusable (failed vault load at startup)"})seat";
+    }
+    if (!roster_ais_.empty()) {
+        const bool owner_caller = !roster_owner_.empty() && caller_ai == roster_owner_;
+        bool member = owner_caller;
+        if (!member) {
+            for (const std::string& name : roster_ais_) {
+                if (name == caller_ai) {
+                    member = true;
+                    break;
+                }
+            }
+        }
+        if (!member) {
+            return R"({"ok":false,"error":"REFUSED: caller is not a configured seat"})";
+        }
+    }
+    auto seat_is_admin = [&](const std::string& name) {
+        for (std::size_t ai = 0; ai < roster_ais_.size(); ++ai) {
+            if (roster_ais_[ai] == name) return ai < roster_is_admin_.size() && roster_is_admin_[ai];
+        }
+        return false;
+    };
+    struct ClearCaller {
+        std::string& slot;
+        ~ClearCaller() { slot.clear(); }
+    };
+    rpc_caller_ = caller_ai;
+    [[maybe_unused]] ClearCaller clear_caller{rpc_caller_};
     jl::JsonValue req;
     std::string perr;
     if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {
@@ -1650,10 +2040,14 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             (void)args_str;
         }
         broker::CallerContext caller;
-        caller.ai_name = caller_ai.empty() ? "emma" : caller_ai;
-        caller.owner = "glenn";
-        caller.workspace_org = "robotgamedevelopers";
+        caller.ai_name = caller_ai;
+        caller.owner = roster_owner_;
+        caller.workspace_org = roster_org_;
+        caller.is_admin = seat_is_admin(caller_ai);
         caller.session_id = "1";
+        if (!caller.is_valid()) {
+            return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
+        }
         return broker_->handle_json(caller, request_json);
     }
 
@@ -1664,8 +2058,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":false,\"error\":\"day1_bridge_nova_clis disabled\"}";
         }
         const std::string tool = (obj.count("tool") && obj.at("tool").as_string()) ? *obj.at("tool").as_string() : "";
-        if (cfg_.bridge_caps == nullptr || caller_ai.empty() ||
-            !cfg_.bridge_caps->granted(caller_ai, "nova.cli.bridge")) {
+        // No checker means no bridge. Do not fall back to seat_is_admin.
+        const bool bridge_allowed =
+            cfg_.bridge_caps != nullptr && cfg_.bridge_caps->granted(caller_ai, "nova.cli.bridge");
+        if (!bridge_allowed) {
             if (jobs_audit_ != nullptr) {
                 (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai,
                                           "nova.cli.bridge", "refused", tool);
@@ -1695,8 +2091,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     if (op == "bus.send") {
         bus::SendRequest sreq;
-        sreq.from_ai = caller_ai.empty() ? "rowan" : caller_ai;
-        sreq.to = (obj.count("to") && obj.at("to").as_string()) ? *obj.at("to").as_string() : "emma";
+        sreq.from_ai = caller_ai;
+        if (!(obj.count("to") && obj.at("to").as_string()) || obj.at("to").as_string()->empty()) {
+            return R"({"ok":false,"error":"REFUSED: missing recipient"})";
+        }
+        sreq.to = *obj.at("to").as_string();
         sreq.subject = (obj.count("subject") && obj.at("subject").as_string()) ? *obj.at("subject").as_string() : "ping";
         sreq.body = (obj.count("body") && obj.at("body").as_string()) ? *obj.at("body").as_string() : "";
         const auto rcpt = bus_->send(sreq);
@@ -1761,16 +2160,38 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
-        const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
+        const std::string st = bus_->delivery_status(caller_ai, mid);
         return "{\"ok\":true,\"who\":" + scrub_escape(bus_->who()) +
                ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
+    if (op == "capability.grant") {
+        if (!seat_is_admin(caller_ai)) {
+            return R"({"ok":false,"error":"REFUSED: capability.grant requires an admin seat"})";
+        }
+        const std::string grant_actor =
+            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string grant_name =
+            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
+        const Status gs = grant_capability(grant_actor, grant_name);
+        if (!gs.ok()) {
+            return std::string(R"({"ok":false,"error":)") + scrub_escape(gs.what) + "}";
+        }
+        return R"({"ok":true})";
+    }
+
+    auto protected_store_kind = [](const std::string& kind) {
+        return kind == "engine_grant" || kind == "roster";
+    };
+
     if (op == "store.put") {
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
         const std::string val = (obj.count("value") && obj.at("value").as_string()) ? *obj.at("value").as_string() : "";
+        if (protected_store_kind(kind)) {
+            return R"({"ok":false,"error":"REFUSED: engine_grant and roster are not writable through store.put"})";
+        }
         std::uint64_t seq = 0;
         const auto st = store_->transact([&](store::Transaction& tx) {
             return tx.put(kind, key, str_to_bytes(val));
@@ -1783,6 +2204,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     if (op == "store.get") {
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        if (protected_store_kind(kind)) {
+            return R"({"ok":false,"error":"REFUSED: engine_grant and roster are not readable through store.get"})";
+        }
         store::Record rec;
         if (!store_->get_into(kind, key, rec)) {
             return "{\"ok\":true,\"found\":false}";
@@ -1794,7 +2218,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     if (op == "cursor.set_working") {
         sync::SessionActivityInputs in;
         in.session_id = static_cast<std::uint64_t>(obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(1) : 1);
-        in.ai = caller_ai.empty() ? "emma" : caller_ai;
+        in.ai = caller_ai;
                 in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
         in.child_agents = static_cast<std::uint32_t>(obj.count("agents") ? jv_int(obj.at("agents")).value_or(3) : 3);
         const auto cs = cursor_->set_session_state(in);
@@ -1866,12 +2290,21 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     sprint_tab.title = "Dashboard";
     { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
 
-    window::TabState emma_tab;
-    emma_tab.tab_id = 2;
-    emma_tab.group = window::TabGroup::Ai;
-    emma_tab.title = "Emma";
-    emma_tab.session_id = 1;
-    { auto _s = shell_.open_tab(emma_tab); (void)_s; }
+    std::string ai_tab_title;
+    if (!cfg_.state_dir.empty()) {
+        ConfiguredRoster roster;
+        if (Status rs = load_configured_roster(cfg_.state_dir, roster); !rs.ok()) return rs;
+        if (!roster.admin_name.empty()) ai_tab_title = std::move(roster.admin_name);
+        else if (!roster.ais.empty()) ai_tab_title = roster.ais.front();
+    }
+    if (!ai_tab_title.empty()) {
+        window::TabState ai_tab;
+        ai_tab.tab_id = 2;
+        ai_tab.group = window::TabGroup::Ai;
+        ai_tab.title = std::move(ai_tab_title);
+        ai_tab.session_id = 1;
+        { auto _s = shell_.open_tab(ai_tab); (void)_s; }
+    }
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
 
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
@@ -2105,7 +2538,7 @@ public:
         }
         if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
             const std::string req_str(reinterpret_cast<const char*>(ch.payload.data()), ch.payload.size());
-            const std::string resp_str = eng_.handle_rpc("emma", req_str);
+            const std::string resp_str = eng_.handle_rpc(eng_.transport_caller(), req_str);
             core::interface::Channel reply;
             reply.op = core::interface::ChannelOp::data;
             reply.id = ch.id;
@@ -2623,7 +3056,7 @@ int run_ssp_server_loop(
                         const std::string line = buf.substr(0, nl);
                         buf.erase(0, nl + 1);
                         if (!line.empty()) {
-                            std::string resp = engine.handle_rpc("emma", line);
+                            std::string resp = engine.handle_rpc(engine.transport_caller(), line);
                             resp.push_back('\n');
                             (void)session.write_channel(cid, resp.data(), resp.size());
                         }
@@ -2739,7 +3172,7 @@ Status run_ssp_client_e2e(
     if (!rpc_roundtrip(
             "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
-            "\"actor\":\"rowan\",\"reason\":\"e2e\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}",
+            "\"actor\":\"pat\",\"reason\":\"e2e\",\"fields\":{\"user\":\"pat\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}",
             r_fleet)) {
         return Status{Code::busy, 0, "SSP S5 fleet RPC timed out"};
     }
@@ -2748,7 +3181,7 @@ Status run_ssp_client_e2e(
     std::string r_init;
     if (!rpc_roundtrip(
             "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-            "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}",
+            "\"fn\":\"set_identity\",\"args\":[\"Pat Operator\",\"pat@example.com\"]}",
             r_init)) {
         return Status{Code::busy, 0, "SSP S7 set_identity timed out"};
     }
@@ -2847,14 +3280,14 @@ Status run_ssp_client_e2e(
         EngineConfig c3_scfg;
         c3_scfg.state_dir = (c3_base / "srv_data").string();
         c3_scfg.repo_root = c3_root.string();
-        c3_scfg.server_guid = "c3-srv";
+        c3_scfg.server_guid = "0193a2b4-7c8d-7000-8000-0000000000c3";
         UnifiedServerEngine c3_srv(c3_scfg);
         if (Status os = c3_srv.open(); !os.ok()) return os;
         if (c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
         }
         // RPC reply while startup is broken MUST carry starlark_error.
-        const std::string r_broken_start = c3_srv.handle_rpc("emma", "{\"op\":\"bus.status\"}");
+        const std::string r_broken_start = c3_srv.handle_rpc("c3-caller", "{\"op\":\"bus.status\"}");
         if (r_broken_start.find("\"starlark_error\":") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
         }
@@ -2892,7 +3325,7 @@ Status run_ssp_client_e2e(
             f << "def ping():\n    return \"pong-v1\"\n";
         }
         const std::string r1 = c3_srv.handle_rpc(
-            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
             return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
         }
@@ -2906,7 +3339,7 @@ Status run_ssp_client_e2e(
             f << "def ping():\n    return \"pong-v2-live\"\n";
         }
         const std::string r2 = c3_srv.handle_rpc(
-            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
@@ -2917,7 +3350,7 @@ Status run_ssp_client_e2e(
             f << "def ping(: broken\n";
         }
         const std::string r3 = c3_srv.handle_rpc(
-            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r3.find("pong-v2-live") == std::string::npos ||
             r3.find("\"starlark_error\":") == std::string::npos ||
             c3_srv.starlark_last_error().empty()) {
