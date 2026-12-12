@@ -175,8 +175,23 @@ if(APPLE)
         COMMENT "Ad-hoc sign nexus_cutover_e2e")
 endif()
 
+add_executable(nexus_cutover_unit_test
+    service_validator_test.cpp
+    service_validator.cpp)
+target_include_directories(nexus_cutover_unit_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
+target_link_libraries(nexus_cutover_unit_test PRIVATE
+    nexus_core_boot
+    nexus_core_platform)
+target_compile_options(nexus_cutover_unit_test PRIVATE ${cutover_warnings})
+set_target_properties(nexus_cutover_unit_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
 if(NEXUS_CUTOVER_TESTS)
     enable_testing()
+    add_test(NAME cutover_unit COMMAND nexus_cutover_unit_test)
+    set_tests_properties(cutover_unit PROPERTIES TIMEOUT 15)
     foreach(t service t1 t2 t3 t4)
         add_test(NAME cutover_${t} COMMAND nexus_cutover_e2e --test ${t})
         set_tests_properties(cutover_${t} PROPERTIES TIMEOUT 45)
