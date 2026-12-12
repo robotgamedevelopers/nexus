@@ -251,6 +251,31 @@ def rehook_seat(seat, new_session_id, now_ms = 0):
         return {"ok": True, "expected": {KEY_ROW + seat: rec["version"]}, "writes": {KEY_ROW + seat: row}, "result": row}
     return _tx_cas(_build)
 
+def _withdraw_open_consumers(card_id, expected, writes, exclude_cid = "", same_seat = "", same_row = None, kinds = ["read", "work"]):
+    for item in _all_records(KEY_CONSUMER):
+        oc = item["value"]
+        if oc["id"] != exclude_cid and oc["card_id"] == card_id and oc["kind"] in kinds and oc["state"] in ["dealt", "taken"]:
+            occ = dict(oc)
+            occ["state"] = "returned"
+            expected[item["key"]] = item["version"]
+            writes[item["key"]] = occ
+            other_seat = oc["seat"]
+            if same_row != None and other_seat == same_seat:
+                same_row["hand"] = [x for x in same_row["hand"] if x != oc["id"]]
+            else:
+                or_key = KEY_ROW + other_seat
+                if or_key in writes:
+                    orow = dict(writes[or_key])
+                    orow["hand"] = [x for x in orow["hand"] if x != oc["id"]]
+                    writes[or_key] = orow
+                else:
+                    or_rec = store_get(or_key)
+                    if or_rec["exists"]:
+                        orow = dict(or_rec["value"])
+                        orow["hand"] = [x for x in orow["hand"] if x != oc["id"]]
+                        expected[or_key] = or_rec["version"]
+                        writes[or_key] = orow
+
 def _return_hand_into(row, expected, writes):
     returned_ids = []
     for cid in list(row["hand"]):
@@ -335,20 +360,7 @@ def hold_target(actor, kind, target_id, reason):
                 return _fail("final_card", "cannot hold terminal card " + target_id)
             expected = {KEY_CARD + target_id: rec["version"]}
             writes = {}
-            # Withdraw active consumers on this card cleanly
-            for item in _all_records(KEY_CONSUMER):
-                cons = item["value"]
-                if cons["card_id"] == target_id and cons["state"] in ["dealt", "taken"]:
-                    c_copy = dict(cons)
-                    c_copy["state"] = "returned"
-                    expected[item["key"]] = item["version"]
-                    writes[item["key"]] = c_copy
-                    r_rec = store_get(KEY_ROW + cons["seat"])
-                    if r_rec["exists"]:
-                        rc = dict(r_rec["value"])
-                        rc["hand"] = [x for x in rc["hand"] if x != cons["id"]]
-                        expected[KEY_ROW + cons["seat"]] = r_rec["version"]
-                        writes[KEY_ROW + cons["seat"]] = rc
+            _withdraw_open_consumers(target_id, expected, writes)
             card["state"] = "held"
             card["owner_seat"] = ""
             card["hold_reason"] = reason
@@ -460,8 +472,7 @@ def deal_card(card_id, seat_name, consumer_kind, now_ms, lease_ms = 600000):
             if oc["card_id"] == card_id and oc["kind"] == "read" and oc["attempt"] == card["attempt"]:
                 if oc["seat"] == seat_name and oc["state"] in ["dealt", "taken", "done"]:
                     return _fail("duplicate_reviewer", seat_name + " already assigned review of " + card_id)
-                if oc["state"] in ["dealt", "taken"]:
-                    slot += 1
+                slot += 1
         card["gen"] = card["gen"] + 1
         cid = card_id + ".r" + str(slot) + "." + str(card["attempt"])
         cons = new_consumer(cid, card_id, "read", card["attempt"], card["gen"], seat_name, now_ms, lease_ms, slot)
@@ -651,36 +662,14 @@ def submit_read(consumer_id, gen, seat_name, answer, finding = "", usage = "", c
             card["reworks"] = card["reworks"] + 1
             card["attempt"] = card["attempt"] + 1
             card["state"] = "queued"
-            # Withdraw any other concurrent open reviews for this attempt cleanly and clear their seat hands
-            for item in _all_records(KEY_CONSUMER):
-                oc = item["value"]
-                if oc["id"] != consumer_id and oc["card_id"] == card["id"] and oc["kind"] == "read" and oc["state"] in ["dealt", "taken"]:
-                    occ = dict(oc)
-                    occ["state"] = "returned"
-                    expected[item["key"]] = item["version"]
-                    writes[item["key"]] = occ
-                    other_seat = oc["seat"]
-                    if other_seat == seat_name:
-                        row["hand"] = [x for x in row["hand"] if x != oc["id"]]
-                    else:
-                        or_key = KEY_ROW + other_seat
-                        if or_key in writes:
-                            orow = dict(writes[or_key])
-                            orow["hand"] = [x for x in orow["hand"] if x != oc["id"]]
-                            writes[or_key] = orow
-                        else:
-                            or_rec = store_get(or_key)
-                            if or_rec["exists"]:
-                                orow = dict(or_rec["value"])
-                                orow["hand"] = [x for x in orow["hand"] if x != oc["id"]]
-                                expected[or_key] = or_rec["version"]
-                                writes[or_key] = orow
+            _withdraw_open_consumers(card["id"], expected, writes, consumer_id, seat_name, row, ["read"])
         else:
             card["read_ok_count"] = card["read_ok_count"] + 1
             if card["read_ok_count"] >= card["reviews_required"]:
                 card["read_ok"] = True
                 if card["state"] == "reading":
                     card["state"] = "judging"
+                    _withdraw_open_consumers(card["id"], expected, writes, consumer_id, seat_name, row, ["read"])
 
         writes[KEY_CONSUMER + consumer_id] = cons
         writes[KEY_CARD + card["id"]] = card
@@ -918,20 +907,7 @@ def replace_card(actor, old_id, new_id, reason, waived = [], relinked = {}):
         old_c["hold_reason"] = reason
         writes[KEY_CARD + old_id] = old_c
 
-        # Withdraw active consumers of old card
-        for item in _all_records(KEY_CONSUMER):
-            cons = item["value"]
-            if cons["card_id"] == old_id and cons["state"] in ["dealt", "taken"]:
-                cc = dict(cons)
-                cc["state"] = "returned"
-                expected[item["key"]] = item["version"]
-                writes[item["key"]] = cc
-                rr = store_get(KEY_ROW + cons["seat"])
-                if rr["exists"]:
-                    rc = dict(rr["value"])
-                    rc["hand"] = [x for x in rc["hand"] if x != cons["id"]]
-                    expected[KEY_ROW + cons["seat"]] = rr["version"]
-                    writes[KEY_ROW + cons["seat"]] = rc
+        _withdraw_open_consumers(old_id, expected, writes)
 
         # Relink or waive dependants cleanly
         all_cards = {}
@@ -1132,6 +1108,28 @@ def test_card_machine_submit_read_guards_and_cleans_concurrent_hands():
     assert_true(r4["ok"] and r5["ok"], "deal r4 and r5")
     assert_true(submit_read(r4["value"]["id"], r4["value"]["gen"], "w2", "yes")["ok"], "r4 approves -> judging")
     assert_eq(store_get(KEY_CARD + "c-one")["value"]["state"], "judging", "card now judging")
+    assert_eq(store_get(KEY_ROW + "w3")["value"]["hand"], [], "r5 withdrawn from w3 hand when card leaves reading")
+    assert_eq(store_get(KEY_CONSUMER + r5["value"]["id"])["value"]["state"], "returned", "r5 marked returned when card leaves reading")
+
+    # On a 2-review card, dealing a second review after the first is done must not overwrite .r1.
+    assert_true(add_card("s1", "c-two", ["game/sprint/a.star"], ["ok"], [], "pro", 50, "producer", 2)["ok"], "add c-two")
+    dw3 = deal_card("c-two", "w1", "work", 50)
+    h3 = "fedcba9876543210fedcba9876543210fedcba98"
+    edges_setup_head("s1", "sprint/s1/c-two", b0, h3, ["game/sprint/a.star"], "Emma Antigravity", "emma@example.com", {"ok": True})
+    assert_true(finish_work(dw3["value"]["id"], dw3["value"]["gen"], "w1", h3, "Verdict: LAND\nHead: " + h3)["ok"], "finish3")
+    ra = deal_card("c-two", "w2", "read", 60)
+    assert_true(ra["ok"] and submit_read(ra["value"]["id"], ra["value"]["gen"], "w2", "yes")["ok"], "ra done")
+    rb = deal_card("c-two", "w3", "read", 61)
+    assert_true(rb["ok"], "rb dealt")
+    assert_true(rb["value"]["id"] != ra["value"]["id"], "second review must get unique consumer id")
+    assert_eq(store_get(KEY_CONSUMER + ra["value"]["id"])["value"]["seat"], "w2", "first completed review preserved")
     stale = submit_read(r5["value"]["id"], r5["value"]["gen"], "w3", "fix", "a.star:2: late fix")
-    assert_true(not stale["ok"] and stale["code"] == "not_reading", "judging card refuses late submit_read")
+    assert_true(not stale["ok"] and stale["code"] == "consumer_closed", "withdrawn concurrent review refuses late submit_read")
     assert_eq(store_get(KEY_CARD + "c-one")["value"]["state"], "judging", "card stays judging")
+
+    # Defense-in-depth: even if an open read consumer existed while card is no longer reading, submit_read refuses not_reading.
+    orphan = new_consumer("c-one.r9.1", "c-one", "read", 1, 99, "w3", 42, 600000, 9)
+    assert_true(store_cas_tx({KEY_CONSUMER + "c-one.r9.1": 0}, {KEY_CONSUMER + "c-one.r9.1": orphan})["ok"], "seed orphan read")
+    not_r = submit_read("c-one.r9.1", 99, "w3", "fix", "a.star:2: late fix")
+    assert_true(not not_r["ok"] and not_r["code"] == "not_reading", "non-reading card refuses submit_read")
+    assert_eq(store_get(KEY_CARD + "c-one")["value"]["state"], "judging", "card stays judging after not_reading refusal")
