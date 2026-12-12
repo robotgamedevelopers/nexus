@@ -429,7 +429,6 @@ jobs:
         working-directory: drivers/claude
         env:
           NEXUS_WALL_REPORT: '1'
-          NEXUS_WALL_FRESH_PROFILE: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
         # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
         # starts itself on 127.0.0.1 (test/local-sshd.ts).
@@ -1430,11 +1429,10 @@ jobs:
   # The same wall on Linux, where Claude's sandbox is bubblewrap and socat, both built by nexus from pinned sources
   # (cmake/sandbox.cmake) and found by the driver (drivers/claude/src/tools.ts), with nothing installed for them: on an
   # Ubuntu bench (the tlc runners are the amd benches, never WSL2), whose AppArmor lets a program make user namespaces
-  # only with a profile, which the driver loads for nexus's bwrap through passwordless sudo (the test unloads it first
-  # where sudo -n can, NEXUS_WALL_FRESH_PROFILE, so that the real step runs each time). On amd-1's nexus-nightly runners;
-  # the same wall inside captain's WSL2 is claude-driver-wall-wsl2. The fleet's runner login (ghrunner) has no sudo, so
-  # here the profile for this runner's bwrap must already be loaded; "The AppArmor profile" step fails by name when it
-  # is not (loading one lets the runner's login make user namespaces with a program it builds: held for Glenn).
+  # only with a profile: there the wall runs root's own copy of bwrap and socat (/usr/local/libexec/nexus/sandbox), which
+  # the fleet's nexus-bwrap-apparmor play installs and profiles, never this job's build (a profile on the runner's build
+  # tree would hand its login a user namespace). On amd-1's nexus-nightly runners; the same wall inside captain's WSL2
+  # is claude-driver-wall-wsl2.
   claude-driver-wall-linux:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-linux '))
     strategy:
@@ -1495,22 +1493,27 @@ jobs:
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version
           "$NEXUS_SANDBOX_BIN/socat/socat" -V | head -2
-      - name: The AppArmor profile for this runner's bwrap
+      - name: On a kernel that restricts user namespaces, root's own profiled bwrap
         shell: bash
         run: |
           set -euo pipefail
           restrict=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)
-          if [ "$restrict" != 1 ] || sudo -n true 2>/dev/null; then
-            echo "restrict_unprivileged_userns $restrict; the driver loads what it needs itself"
+          if [ "$restrict" != 1 ]; then
+            echo "restrict_unprivileged_userns $restrict: this build's bwrap runs as it is"
             exit 0
           fi
-          bwrap=$(realpath "$NEXUS_SANDBOX_BIN/bwrap/bwrap")
-          if grep -lsF "\"$bwrap\"" /etc/apparmor.d/nexus-bwrap-* >/dev/null; then
-            echo "a profile for $bwrap is in /etc/apparmor.d: $(grep -lsF "\"$bwrap\"" /etc/apparmor.d/nexus-bwrap-* | tr '\n' ' ')"
-            exit 0
-          fi
-          echo "::error::$(hostname -s) restricts unprivileged user namespaces and $(id -un) has no sudo, and no AppArmor profile for $bwrap is loaded: the token wall cannot run here. Loading one lets this runner's login make user namespaces with a program it builds; that is a fleet security decision held for Glenn"
-          exit 1
+          # A profile on this runner's build tree would hand its login a user namespace with every capability (swap any
+          # program in): the driver uses only root's own copy, which the fleet's nexus-bwrap-apparmor play installs and
+          # profiles, and loads nothing itself (drivers/claude/src/tools.ts).
+          root=/usr/local/libexec/nexus/sandbox
+          for p in "$root/bwrap/bwrap" "$root/socat/socat"; do
+            [ -x "$p" ] && [ "$(stat -c %u "$p")" = 0 ] || {
+              echo "::error::$(hostname -s) restricts unprivileged user namespaces and has no root-owned $p: run nova-fleet nexus-bwrap-apparmor -- -l $(hostname -s)"
+              exit 1
+            }
+          done
+          echo "NEXUS_SANDBOX_BIN=$root" >> "$GITHUB_ENV"
+          echo "root's copy: $("$root/bwrap/bwrap" --version); this job's build: $("$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version)"
       - name: Install the pinned packages, with the Claude executable
         working-directory: drivers/claude
         # Installed once per lockfile on each runner and kept beside its other caches: WSL2's install took 24 to 47 s
@@ -1547,7 +1550,6 @@ jobs:
         working-directory: drivers/claude
         env:
           NEXUS_WALL_REPORT: '1'
-          NEXUS_WALL_FRESH_PROFILE: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
         # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
         # starts itself on 127.0.0.1 (test/local-sshd.ts).

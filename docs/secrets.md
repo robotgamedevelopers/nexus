@@ -664,7 +664,7 @@ What keeps a driver's AI from reading what this dialog stores, and the login it 
 
 **The wall is best effort** (the owner's ruling, 2026-11-15). It is built from what the machine already has (Claude's
 own sandbox, bubblewrap, socat, AppArmor) and closes the routes it has measured that it can close with those (on
-Ubuntu, one AppArmor profile loaded through passwordless sudo, below); it is not isolation. A person who needs real isolation runs the AI in a sandboxed VM or container, which is on the
+Ubuntu, root's own profiled bubblewrap, below); it is not isolation. A person who needs real isolation runs the AI in a sandboxed VM or container, which is on the
 roadmap (`real-isolation`). What stays open is listed at the end of this section, per OS.
 
 **What it closes.** Against every route the functional test tries, the AI the Claude driver runs does not read its
@@ -771,23 +771,18 @@ each by SHA-256) into `<build>/sandbox/`, with no root and no package; nexus-ser
 (`NEXUS_SANDBOX_BIN`) and the driver puts the programs first on Claude's PATH (`drivers/claude/src/tools.ts`).
 Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor
 (`kernel.apparmor_restrict_unprivileged_userns = 1`): a program makes them only when a profile attached to its path
-allows it, so nexus's bwrap is refused (`setting up uid map: Permission denied`). The system's `/usr/bin/bwrap` is no
-way round it: its profile confines what it runs, and the sandbox's own seccomp step, which needs a user namespace inside
-the sandbox, then fails, so no command runs (measured on an Ubuntu 26.04 bench, 2026-11-15). So on such a kernel the
-driver loads an AppArmor profile for nexus's own bwrap, once per machine and build directory, automatically and with
-no prompt, through passwordless sudo: `/etc/apparmor.d/nexus-bwrap-<hash of the path>`, attached to that one path,
-allowing user namespaces and nothing else (`tools.ts` `appArmorProfile`, as Ubuntu's own profiles for Chrome and
-Electron apps do), loaded with `apparmor_parser -r` and then kept where AppArmor loads it at boot. The profile's text
-goes to both commands on standard input, never through a file (a file the driver wrote would be one the sandbox can
-write too; `tee` writes it, then `chmod`, and the driver checks the file holds the text), and `sudo`,
-`apparmor_parser`, `tee` and `chmod` are run by absolute path, never looked up on a PATH (the unit
-test checks no other path is ever handed to root). Before anything runs as root the driver checks that
-`/etc/apparmor.d` is a folder (not a link) owned by root that no one else can write (0755 or stricter), and refuses
-to start in one line otherwise (unit-tested). A load logs one line saying so. Claude's sandbox still refuses the AI's
-own commands a user namespace. Without passwordless sudo the driver refuses to start in one plain line naming what is
-missing; it never changes the sysctl, which would lift the restriction for every program. The profile trusts whatever
-program is at that path, which the person's own account can replace: it gives that path what the restriction takes
-from every unprivileged program, and nothing more. WSL2's kernel has no AppArmor: nexus's own bwrap runs there as it
+allows it, so a build's bwrap is refused (`setting up uid map: Permission denied`). A profile on a path a login can
+write would hand that login a user namespace with every capability in it: put any program at that path and run it
+(measured on a fleet bench, 2026-12-12). So on such a kernel the driver runs only root's own copy of bwrap and socat,
+in `/usr/local/libexec/nexus/sandbox` (laid out as a build's `sandbox/`), and only when every folder from `/` down to
+each program, and the program, is root's and writable by no one else, none is a link, and its profile
+(`/etc/apparmor.d/nexus-bwrap-<hash of the path>`, `tools.ts` `appArmorProfile`) is in place. That profile allows user
+namespaces to that one path and stacks a walled profile, which denies them, onto everything bwrap runs: no command in
+the sandbox makes one of its own. The fleet's `nexus-bwrap-apparmor` play installs the copy and the profile, and
+removes every other `nexus-bwrap` profile. The driver never runs anything as root and never loads a profile: with no
+such copy it refuses to start in one line naming the play. It never changes the sysctl. The system's `/usr/bin/bwrap`
+is no way round it: its profile confines what it runs, and the sandbox's own seccomp step then fails, so no command
+runs (measured on an Ubuntu 26.04 bench, 2026-11-15). WSL2's kernel has no AppArmor: nexus's own bwrap runs there as it
 is (measured on captain).
 
 On Linux and WSL2 the sandbox also needs `~/.bashrc` and `~/.gitconfig` to exist: Claude's sandbox keeps commands from

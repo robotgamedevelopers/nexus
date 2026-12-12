@@ -7,8 +7,9 @@
 #
 # The results land in <build>/sandbox/: bwrap/bwrap and socat/socat. nexus-server tells its drivers where
 # (NEXUS_SANDBOX_BIN), and the Claude driver puts them on Claude's PATH (drivers/claude/src/tools.ts). On Ubuntu 24.04
-# and later, whose AppArmor lets a program make the user namespaces bubblewrap needs only with a profile, the driver
-# loads one for this bwrap, once, through passwordless sudo (tools.ts appArmorProfile).
+# and later, whose AppArmor lets a program make the user namespaces bubblewrap needs only with a profile, the driver runs
+# only root's own copy of these two in /usr/local/libexec/nexus/sandbox, profiled (the fleet's nexus-bwrap-apparmor play),
+# never a build's: a profile on a path a login can write hands that login a user namespace.
 
 include(ExternalProject)
 

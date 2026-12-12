@@ -48,9 +48,9 @@ for (const name of removed) {
     Reflect.deleteProperty(process.env, name);
 }
 env['CLAUDE_AGENT_SDK_CLIENT_APP'] = 'nexus-claude-driver/0.1.0';
-// On Linux and WSL2 the sandbox's bwrap and socat are nexus's own, put first on Claude's PATH (tools.ts), with the
-// AppArmor profile nexus's bwrap needs on Ubuntu 24.04 and later loaded once through passwordless sudo; when they
-// cannot run here the driver refuses to start rather than run the AI without its sandbox.
+// On Linux and WSL2 the sandbox's bwrap and socat are nexus's own, put first on Claude's PATH (tools.ts); on Ubuntu 24.04
+// and later, whose AppArmor restricts user namespaces, only root's own profiled copy (the fleet's nexus-bwrap-apparmor
+// play); when they cannot run here the driver refuses to start rather than run the AI without its sandbox.
 let egressPort = 0;
 let setup: {cause: string; fix: string} | undefined;
 const startupArgs = parseArguments(process.argv.slice(2));

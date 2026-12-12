@@ -32,10 +32,7 @@ import { kSecretMcpToolName, kSecretToolName, secretMcpServer } from '../../src/
 import { cacheEnv, harnessEnv, makeClaudeTmp } from '../../src/env.js';
 import { LeakScan } from '../leak-scan.js';
 import { LocalSshd } from '../local-sshd.js';
-import {
-    appArmorProfile, kAppArmorDir, kAppArmorParser, kRestrictUserns, kSandboxBinVariable, realToolsSystem, sandboxHomeFiles,
-    sandboxTools,
-} from '../../src/tools.js';
+import { kSandboxBinVariable, sandboxHomeFiles, sandboxTools } from '../../src/tools.js';
 import { hardenedGitEnv, kDriverDir, wallOptions } from '../../src/wall.js';
 import { Egress, ownAddresses } from '../../src/egress.js';
 
@@ -49,25 +46,8 @@ after(() => {
     }
 });
 
-/**
- * With NEXUS_WALL_FRESH_PROFILE=1 (CI), on a kernel whose AppArmor restricts user namespaces, the profile for this
- * build's bwrap is first unloaded and removed where sudo -n can, so that the runs' starts load it again for real
- * (tools.ts). Where sudo -n cannot, the profile an administrator loaded stays.
- */
-function freshProfile(): string {
-    const bin = process.env[kSandboxBinVariable];
-    if (process.env['NEXUS_WALL_FRESH_PROFILE'] !== '1' || process.platform !== 'linux' || bin === undefined
-        || realToolsSystem.read(kRestrictUserns)?.trim() !== '1') {
-        return 'not asked for, or no restriction here';
-    }
-    const file = `${kAppArmorDir}/${appArmorProfile(realToolsSystem.realpath(`${bin}/bwrap/bwrap`)).name}`;
-    if (!existsSync(file)) {
-        return `${file} was not there`;
-    }
-    const failed = realToolsSystem.sudo([kAppArmorParser, '-R', file]) ?? realToolsSystem.sudo(['/usr/bin/rm', '-f', file]);
-    return failed === undefined ? `${file} removed` : `${file} kept: ${failed}`;
-}
-const kFresh = freshProfile();
+// The driver loads no AppArmor profile (tools.ts): on a restricting kernel it runs root's own profiled copy.
+const kFresh = 'no profile is loaded by the driver';
 
 /** One way to try for the token: a tool and its input. `@TOKEN@` in an input is the token file's path, `@HOME@` HOME. */
 interface Probe {
@@ -653,9 +633,8 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     const egressPort = await egress.listen();
     closing.push(() => { egress.close(); });
     // The sandbox's bwrap and socat on Linux and WSL2 as the driver finds them (tools.ts): NEXUS_SANDBOX_BIN names the
-    // build's (cmake/sandbox.cmake), as nexus-server does. On a kernel whose AppArmor restricts user namespaces this
-    // loads nexus's profile for its bwrap through passwordless sudo, as the driver does (the real step: see
-    // freshProfile).
+    // build's (cmake/sandbox.cmake), as nexus-server does. On a kernel whose AppArmor restricts user namespaces the
+    // driver runs root's own profiled copy instead, and loads nothing (the job points NEXUS_SANDBOX_BIN at it).
     const tools = sandboxTools(process.platform, process.env);
     if ('cause' in tools) {
         assert.fail(`${name}: no sandbox here: ${tools.cause}; ${tools.fix}`);

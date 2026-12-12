@@ -7,20 +7,19 @@
 //
 // Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor (the sysctl
 // kernel.apparmor_restrict_unprivileged_userns is 1): a program makes them only when an AppArmor profile attached to its
-// path allows it. nexus's bwrap has none until the driver loads one, once per machine and build directory, through
-// passwordless sudo, with no prompt (appArmorProfile: the profile, which allows user namespaces and nothing else, as the
-// profiles Ubuntu ships for Chrome and Electron apps do). Without passwordless sudo the driver refuses to start and names
-// what is missing; it never changes the sysctl, which would lift the restriction for every program. The system's
-// /usr/bin/bwrap is no way round it: its profile confines what it runs so that the sandbox's own seccomp step, which
-// needs a user namespace inside the sandbox, fails (measured on an Ubuntu 26.04 bench, 2026-11-15). WSL2's kernel has no
-// AppArmor, and nexus's bwrap runs there as it is. macOS's sandbox is the system's, and needs neither program.
+// path allows it. A profile attached to a path a login can write hands that login a user namespace with every capability
+// in it (put any program there and run it; measured on a fleet bench, 2026-12-12), so on such a kernel the driver uses
+// only root's own copy of the two programs, in kRootSandboxDir, where every folder from / down is root's alone and the
+// profile (appArmorProfile) is in place, as the fleet's nexus-bwrap-apparmor play installs them. NEXUS_SANDBOX_BIN may
+// name that folder or a build's: a build's bwrap is never used there. The driver never runs anything as root and never
+// loads a profile; without root's copy it refuses to start, naming the play. It never changes the sysctl. WSL2's kernel
+// has no AppArmor, and nexus's bwrap runs there as it is. macOS's sandbox is the system's, and needs neither program.
 //
 // On Linux the sandbox also needs ~/.bashrc and ~/.gitconfig to exist: Claude's sandbox keeps commands from writing
 // them, and holds one that is missing in a way that every bash or git command then fails on ("Permission denied";
 // measured in CI on Ubuntu and WSL2). sandboxHomeFiles makes each one that is missing, empty, which bash and git read as
 // they read none.
 
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 
@@ -30,16 +29,11 @@ export const kSandboxBinVariable = 'NEXUS_SANDBOX_BIN';
 export const kRestrictUserns = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
 /** Where the profiles AppArmor loads at boot live. */
 export const kAppArmorDir = '/etc/apparmor.d';
-/** What loads a profile into the kernel. */
-export const kAppArmorParser = '/usr/sbin/apparmor_parser';
 /**
- * sudo, and what writes the profile into place from standard input and sets its mode: by absolute path, never looked up
- * on a PATH the AI could write. tee reads its standard input as it is; `install /dev/stdin` fails where sudo runs the
- * command on a terminal of its own (use_pty, Ubuntu's default: "No such device or address", CI on Ubuntu, 2026-11-15).
+ * Where root's own copy of bwrap and socat lives on a kernel that restricts user namespaces, laid out as a build's
+ * sandbox/ is (bwrap/bwrap, socat/socat): the fleet's nexus-bwrap-apparmor play installs it and its profile.
  */
-export const kSudo = '/usr/bin/sudo';
-export const kTee = '/usr/bin/tee';
-export const kChmod = '/usr/bin/chmod';
+export const kRootSandboxDir = '/usr/local/libexec/nexus/sandbox';
 
 /** What the driver needs of the machine to set up the sandbox: a seam for the unit tests. */
 export interface ToolsSystem {
@@ -48,13 +42,8 @@ export interface ToolsSystem {
     read(path: string): string | undefined;
     /** The path with every link resolved, or the path as given when it cannot be. */
     realpath(path: string): string;
-    /** The folder at `path` itself (a link is not followed): its owner and mode, or undefined when it is not a folder. */
-    folder(path: string): { uid: number; mode: number } | undefined;
-    /**
-     * Runs kSudo -n with `args`, never prompting, with `input` on its standard input: undefined when it ran and
-     * succeeded, else what went wrong.
-     */
-    sudo(args: readonly string[], input?: string): string | undefined;
+    /** What is at `path` itself (a link is not followed): its owner, mode and kind, or undefined when nothing is. */
+    node(path: string): { uid: number; mode: number; kind: 'dir' | 'file' | 'link' } | undefined;
 }
 
 export const realToolsSystem: ToolsSystem = {
@@ -73,37 +62,39 @@ export const realToolsSystem: ToolsSystem = {
             return path;
         }
     },
-    folder: (path) => {
+    node: (path) => {
         try {
             const st = lstatSync(path);
-            return st.isDirectory() ? { uid: st.uid, mode: st.mode & 0o7777 } : undefined;
+            const kind = st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'dir' : st.isFile() ? 'file' : undefined;
+            return kind === undefined ? undefined : { uid: st.uid, mode: st.mode & 0o7777, kind };
         } catch {
             return undefined;
         }
     },
-    sudo: (args, input) => {
-        try {
-            execFileSync(kSudo, ['-n', ...args], { input: input ?? '', stdio: ['pipe', 'ignore', 'pipe'], timeout: 30_000 });
-            return undefined;
-        } catch (e) {
-            const err = e as { stderr?: Buffer; message?: string };
-            const line = (err.stderr?.toString('utf8') ?? '').split('\n').find((l) => l.trim() !== '');
-            return (line ?? err.message ?? 'it failed').trim();
-        }
-    },
 };
 
-/** The AppArmor profile that lets the bwrap at `bwrap` (a resolved path) make user namespaces: its name and text. */
+/**
+ * The AppArmor profile for root's copy of bwrap at `bwrap`: its name, and the text the fleet's nexus-bwrap-apparmor play
+ * writes (its template, rendered). It allows userns to that one path and stacks `<name>-walled`, which denies userns,
+ * onto everything bwrap runs: no command the sandbox runs makes a namespace of its own.
+ */
 export function appArmorProfile(bwrap: string): { name: string; text: string } {
     const name = `nexus-bwrap-${createHash('sha256').update(bwrap).digest('hex').slice(0, 16)}`;
+    const rules = ['allow capability,', 'allow file rwlkm /{**,},', 'allow network,', 'allow unix,', 'allow ptrace,', 'allow signal,',
+        'allow mqueue,', 'allow io_uring,'];
+    const mounts = ['allow mount,', 'allow umount,', 'allow pivot_root,', 'allow dbus,'];
     const text = [
-        '# nexus: lets nexus\'s own bubblewrap make the user namespaces its sandbox needs, and nothing else',
-        '# (docs/secrets.md, "The token wall"). Loaded by the Claude driver through passwordless sudo.',
+        `# nexus: lets ${bwrap}, root's own copy of nexus's bubblewrap, make the user namespaces its sandbox needs.`,
+        `# Everything it runs is stacked with ${name}-walled, which denies userns: no command it sandboxes makes one.`,
         'abi <abi/4.0>,',
         'include <tunables/global>',
         '',
-        `profile ${name} "${bwrap}" flags=(unconfined) {`,
-        '  userns,',
+        `profile ${name} "${bwrap}" flags=(attach_disconnected,mediate_deleted) {`,
+        ...[...rules, 'allow userns,', ...mounts, `allow pix /** -> &${name}//&${name}-walled,`].map((r) => `  ${r}`),
+        '}',
+        '',
+        `profile ${name}-walled flags=(attach_disconnected,mediate_deleted) {`,
+        ...[...rules, ...mounts, `allow pix /** -> &${name}-walled,`, 'audit deny userns,'].map((r) => `  ${r}`),
         '}',
         '',
     ].join('\n');
@@ -140,65 +131,58 @@ export function sandboxTools(platform: NodeJS.Platform, env: Readonly<Record<str
                 fix: 'build nexus-server again (cmake --build), which builds the sandbox tools beside it' };
         }
     }
-    const rest = env['PATH'];
-    const path = [bwrapDir, socatDir, ...(rest === undefined || rest === '' ? [] : [rest])].join(':');
+    const pathOf = (d: string): string => {
+        const rest = env['PATH'];
+        return [`${d}/bwrap`, `${d}/socat`, ...(rest === undefined || rest === '' ? [] : [rest])].join(':');
+    };
     if (sys.read(kRestrictUserns)?.trim() !== '1') {
-        return { path };
+        return { path: pathOf(dir) };
     }
-    const loaded = loadProfile(sys.realpath(`${bwrapDir}/bwrap`), sys, check);
-    if (loaded !== undefined && 'cause' in loaded) {
-        return loaded;
+    // A kernel that restricts user namespaces: root's own copy, profiled, and nothing else; nothing is run as root.
+    const why = rootCopyRefusal(dir, sys);
+    if (why === undefined) {
+        return { path: pathOf(dir) };
     }
-    return loaded === undefined ? { path } : { path, did: loaded.did };
+    if (dir !== kRootSandboxDir && rootCopyRefusal(kRootSandboxDir, sys) === undefined) {
+        return { path: pathOf(kRootSandboxDir), did: `this kernel restricts user namespaces: Claude's sandbox runs root's own bwrap `
+            + `and socat in ${kRootSandboxDir}, not ${dir}'s (${why})` };
+    }
+    void check;
+    return { cause: 'this kernel\'s AppArmor lets a program make the user namespaces the sandbox needs only with a profile '
+        + `(kernel.apparmor_restrict_unprivileged_userns = 1), and nexus runs only a bwrap that is root's alone with its profile: `
+        + `${dir}'s ${why}, and ${kRootSandboxDir} has no such copy (${rootCopyRefusal(kRootSandboxDir, sys) ?? ''})`,
+        fix: `install root's copy and its profile with the fleet's play: nova-fleet nexus-bwrap-apparmor -- -l <this machine>` };
 }
 
 /**
- * The profile for `bwrap` in place: undefined when it already was, `did` when the driver loaded it, or the refusal. A
- * check (`check`, check.ts) loads and writes nothing: it stops once sudo -n is known to work, as the start would load it.
+ * Why `dir`'s bwrap and socat are not root's own profiled copy, or undefined when they are: every folder from / down to
+ * each program, and the program, is root's and writable by no group or other, none is a link, the path is a literal
+ * AppArmor reads as itself, and the profile for that bwrap is in kAppArmorDir.
  */
-function loadProfile(bwrap: string, sys: ToolsSystem, check: boolean): { did: string } | { cause: string; fix: string } | undefined {
-    const restricted = 'this kernel\'s AppArmor lets a program make the user namespaces the sandbox needs only with a '
-        + 'profile (kernel.apparmor_restrict_unprivileged_userns = 1)';
-    if (kNotLiteral.test(bwrap)) {
-        return { cause: `${restricted}, and nexus's bwrap is at ${JSON.stringify(bwrap)}, a path AppArmor would read as a pattern`,
-            fix: 'build nexus in a directory whose path has none of " \\ * ? [ ] { } ^' };
+function rootCopyRefusal(dir: string, sys: ToolsSystem): string | undefined {
+    const bwrap = `${dir}/bwrap/bwrap`;
+    if (kNotLiteral.test(bwrap) || !bwrap.startsWith('/')) {
+        return `bwrap path ${JSON.stringify(bwrap)} is not a plain absolute path`;
     }
-    const { name, text } = appArmorProfile(bwrap);
-    const file = `${kAppArmorDir}/${name}`;
-    if (sys.read(file) === text) {
-        return undefined;
+    for (const program of [bwrap, `${dir}/socat/socat`]) {
+        const parts = program.split('/').filter((p) => p !== '');
+        for (let i = 0; i <= parts.length; i++) {
+            const at = i === 0 ? '/' : `/${parts.slice(0, i).join('/')}`;
+            const n = sys.node(at);
+            if (n === undefined) {
+                return `${at} is missing`;
+            }
+            if (n.kind === 'link' || n.uid !== 0 || (n.mode & 0o022) !== 0) {
+                return `${at} is not root's alone (${n.kind}, uid ${n.uid}, mode 0${n.mode.toString(8)}): a profile on it would hand `
+                    + 'whoever can change it a user namespace';
+            }
+        }
     }
-    if (!sys.exists(kAppArmorParser)) {
-        return { cause: `${restricted}, and ${kAppArmorParser}, which loads one, is missing`,
-            fix: `install AppArmor's parser (apparmor), which loads nexus's profile for ${bwrap}` };
+    const { name } = appArmorProfile(bwrap);
+    if (!sys.exists(`${kAppArmorDir}/${name}`)) {
+        return `its profile ${kAppArmorDir}/${name} is not in place`;
     }
-    // What root writes into must be root's alone: a folder another user could write (or a link to one) would let them
-    // swap the profile file between the write and the load at boot.
-    const dir = sys.folder(kAppArmorDir);
-    if (dir?.uid !== 0 || (dir.mode & 0o022) !== 0) {
-        return { cause: `${restricted}, and ${kAppArmorDir}, where nexus would keep its profile, is `
-            + (dir === undefined ? 'not a folder' : `owned by uid ${dir.uid} with mode 0${dir.mode.toString(8)}`)
-            + ', not root\'s alone', fix: `make it root's, mode 0755: sudo chown root:root ${kAppArmorDir} && sudo chmod 0755 ${kAppArmorDir}` };
-    }
-    const noSudo = sys.sudo(['true']);
-    if (noSudo !== undefined) {
-        return { cause: `${restricted}; nexus loads its own for ${bwrap}, once, through passwordless sudo, and sudo -n `
-            + `here says: ${noSudo}`, fix: 'passwordless sudo for this user is what is missing' };
-    }
-    if (check) {
-        return { did: `a start loads the AppArmor profile ${file}, which lets ${bwrap} make user namespaces` };
-    }
-    // Loaded first, then kept where AppArmor loads it at boot: a profile file there is always one that loaded. The text
-    // goes to root on standard input, never through a file: a file the driver wrote would be one the AI's sandbox can
-    // write too (the temporary directories are writable in it), and a session already running could change it between
-    // the two commands. Every path root is handed is a program's, by absolute path, or the profile's under kAppArmorDir.
-    const failed = sys.sudo([kAppArmorParser, '-r'], text) ?? sys.sudo([kTee, file], text) ?? sys.sudo([kChmod, '0644', file])
-        ?? (sys.read(file) === text ? undefined : `${file} does not hold the profile's text after writing it`);
-    if (failed !== undefined) {
-        return { cause: `${restricted}; loading nexus's profile for ${bwrap} through sudo failed: ${failed}`,
-            fix: `the profile is ${file}, from drivers/claude/src/tools.ts appArmorProfile` };
-    }
-    return { did: `loaded the AppArmor profile ${file}, which lets ${bwrap} make user namespaces` };
+    return undefined;
 }
 
 /** What the driver needs to make a file: a seam for the unit tests. */
