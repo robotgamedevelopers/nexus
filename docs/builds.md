@@ -29,7 +29,7 @@ Record that digest as `releaseSHA256` in the `up` profile. Give each target plat
 nexus is one program (Glenn, 2026-11-29: "I want a single Nexus.app executable. It runs in client mode by default. It
 runs in server mode with a command line flag."). On macOS it is `Nexus.app`, whose executable is
 `Nexus.app/Contents/MacOS/Nexus`; on Linux (and inside WSL2) it is `bin/nexus`. Which mode a start is
-(`src/launch_mode.h`):
+(`src/launch_mode.h`). `nexus --version` (or `-V`), alone, in the window's mode or the server's, prints `nexus <version>` (CMake's project version) and exits 0 before any window, display or state is touched; any other unknown flag still prints the usage and exits 2.
 
 | start | mode |
 |---|---|

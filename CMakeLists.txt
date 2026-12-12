@@ -1121,6 +1121,7 @@ elseif(NEXUS_LINK)
     endif()
 endif()
 if(TARGET nexus)
+    target_compile_definitions(nexus PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")   # `nexus --version`
     target_link_libraries(nexus PRIVATE nexus_launch_mode)
     if(NEXUS_PROGRAM_CLIENT)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=1)
@@ -1279,6 +1280,14 @@ target_link_libraries(launch_mode_test PRIVATE nexus_launch_mode)
 target_compile_options(launch_mode_test PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME build_unit_launch_mode COMMAND launch_mode_test)
 set_tests_properties(build_unit_launch_mode PROPERTIES LABELS unit TIMEOUT 30)
+# The built program's `--version` and `-V`: the project's version, exit 0, headless (no display, no state); an unknown
+# flag still exits 2. The program is run with an empty HOME and no display (tests/build/version_flag_check.cmake).
+if(TARGET nexus AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME build_functional_version_flag
+        COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:nexus> -DVERSION=${PROJECT_VERSION}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/version_flag_check.cmake)
+    set_tests_properties(build_functional_version_flag PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS nexus)
+endif()
 # Nexus.app, the one program, is sealed with the one identifier and its Info.plist, as an agent application (no Dock
 # icon of its own; the server mode makes no application at all), and the build tree's nexus-server is a link to its
 # executable, so the launch agent's supervisor is known to macOS privacy by the bundle's identifier
