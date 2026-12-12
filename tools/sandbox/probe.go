@@ -29,6 +29,34 @@ type probeStep struct {
 	arrived      func() bool
 }
 
+// judgeProbeStep classifies one walled probe run. When wallCheck reported --net-deny
+// enforceable (netOK == true), an exit-125 wall refusal on a --net-deny step is a
+// failure rather than an expected platform skip.
+func judgeProbeStep(s probeStep, rc int, netOK bool) (got, tail string, allowed, failed bool) {
+	if rc == 125 && slices.Contains(s.flags, "--net-deny") {
+		if netOK {
+			return "wall_refused", " FAIL note=wallCheck reported --net-deny enforceable on this machine, but the wall refused it (exit 125)", false, true
+		}
+		return "wall_refused", " note=--net-deny is not enforceable on this machine; the wall refuses it rather than pretend", false, false
+	}
+	allowed = rc == 0
+	if s.arrived != nil {
+		if a := s.arrived(); s.expect == "allow" {
+			allowed = allowed && a
+		} else {
+			allowed = allowed || a
+		}
+	}
+	got, ok := "deny", !allowed
+	if allowed {
+		got, ok = "allow", s.expect == "allow"
+	}
+	if !ok {
+		return got, " FAIL", allowed, true
+	}
+	return got, "", allowed, false
+}
+
 // probe proves the wall by running it, through this very binary, the way a caller does:
 // a scratch directory holds an inside and an outside, and each act is tried walled
 // without the flag under test (the control, which must succeed) and with it.
@@ -56,6 +84,7 @@ func probe(stdout io.Writer, env []string) int {
 		fmt.Fprintf(stdout, "PROBE FAILED reason=%v\n", err)
 		return 1
 	}
+	abi, netOK, _, _ := wallCheck()
 	failed := 0
 	line := func(name, expect, got, tail string) {
 		fmt.Fprintf(stdout, "PROBE STEP name=%s expect=%s got=%s%s\n", name, expect, got, tail)
@@ -70,25 +99,9 @@ func probe(stdout io.Writer, env []string) int {
 				rc = ee.ExitCode()
 			}
 		}
-		if rc == 125 && slices.Contains(s.flags, "--net-deny") {
-			line(s.name, s.expect, "wall_refused", " note=--net-deny is not enforceable on this machine; the wall refuses it rather than pretend")
-			return false
-		}
-		allowed := rc == 0
-		if s.arrived != nil {
-			if a := s.arrived(); s.expect == "allow" {
-				allowed = allowed && a
-			} else {
-				allowed = allowed || a
-			}
-		}
-		got, ok := "deny", !allowed
-		if allowed {
-			got, ok = "allow", s.expect == "allow"
-		}
-		tail := ""
-		if !ok {
-			tail, failed = " FAIL", failed+1
+		got, tail, allowed, stepFailed := judgeProbeStep(s, rc, netOK)
+		if stepFailed {
+			failed++
 		}
 		line(s.name, s.expect, got, tail)
 		return allowed
@@ -204,7 +217,6 @@ func probe(stdout io.Writer, env []string) int {
 		run(probeStep{name: "dns_deny", expect: "deny", flags: append(readSelf, deny...), argv: client("resolve", dnsName)})
 	}
 
-	abi, _, _, _ := wallCheck()
 	if failed > 0 {
 		fmt.Fprintf(stdout, "PROBE FAILED backend=%s abi=%s failed=%d\n", backendName, abi, failed)
 		return 1
