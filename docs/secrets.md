@@ -317,8 +317,8 @@ window on the server's machine opens the private page as before. No code from an
 (`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
 this sends no page: a remote window then waits and says, once, to sign in from nexus on the server machine.
 
-After Muse sign-in, the helper checks the staged subscription once. Each check can mint a key. If the service is
-unavailable, the helper leaves the staged login for the next sign-in to check again. If that check also fails,
+After Muse sign-in, the helper checks the staged subscription once. Each check can mint a key. If the check is
+inconclusive, the helper leaves the staged login for the next sign-in to check again. If that check also fails,
 choosing Sign In again starts a fresh browser flow. Cancelling before a replacement login arrives keeps the
 previous stage. The installed login stays in place until Muse approves a replacement. Once approval is recorded,
 the helper can retry a failed receipt write locally without repeating the subscription check.

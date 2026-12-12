@@ -1,6 +1,7 @@
 // In-app sign-in's pure parts (sync/signin.h; models/SignIn.tla). Nothing here does I/O or reads a clock.
 
 #include "sync/signin.h"
+#include "sync/signin_exit.h"
 
 #include <algorithm>
 #include <cctype>
