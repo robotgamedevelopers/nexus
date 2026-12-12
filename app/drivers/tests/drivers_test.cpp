@@ -5367,6 +5367,12 @@ static void test_pq_sign_hex_error_wipes_and_roundtrips() {
     CHECK(mldsa65_keypair_from_seed(dsa_seed, dsa_pk, dsa_sk).is_ok());
     CHECK(mldsa65_sign(ByteSpan(msg), ByteSpan(dsa_sk), dsa_sig).is_ok());
     CHECK(mldsa65_verify(ByteSpan(msg), ByteSpan(dsa_sig), ByteSpan(dsa_pk)));
+
+    // Invalid secret key must wipe/clear any pre-existing sig_out buffer cleanly.
+    Bytes stale_sig = dsa_sig;
+    const Bytes bad_sk(32, 0x99u);
+    CHECK(!mldsa65_sign(ByteSpan(msg), ByteSpan(bad_sk), stale_sig).is_ok());
+    CHECK(stale_sig.empty());
 }
 
 int main(int argc, char** argv) {

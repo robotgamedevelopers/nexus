@@ -1278,6 +1278,8 @@ bool ed25519_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
 
 Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi,
                                  Bytes& pk_out, Bytes& sk_out) {
+    if (!sk_out.empty()) wipe_bytes(sk_out.data(), sk_out.size());
+    sk_out.clear();
     KeccakSponge sp(136);
     sp.absorb(xi.data(), xi.size());
     const std::uint8_t kl[2] = {static_cast<std::uint8_t>(kDsaK), static_cast<std::uint8_t>(kDsaL)};
@@ -1311,8 +1313,10 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     ScopeWipe<decltype(t0)> wipe_t0(t0);
     for (int i = 0; i < kDsaK; ++i) {
         Poly t{};
+        ScopeWipe<Poly> wipe_t(t);
         for (int j = 0; j < kDsaL; ++j) {
             Poly prod{};
+            ScopeWipe<Poly> wipe_prod(prod);
             poly_pointwise_montgomery(prod, A[i][j], s1_hat[j]);
             poly_add(t, t, prod);
         }
@@ -1341,6 +1345,8 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
 }
 
 Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
+    if (!sig_out.empty()) wipe_bytes(sig_out.data(), sig_out.size());
+    sig_out.clear();
     if (sk.size() != kMlDsa65SecretKeyBytes) {
         return Status::refused("invalid ML-DSA-65 secret key length");
     }
@@ -1399,9 +1405,12 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         }
 
         std::array<Poly, kDsaK> w{}, w1{}, w0{};
+        ScopeWipe<decltype(w)> wipe_w(w);
+        ScopeWipe<decltype(w0)> wipe_w0(w0);
         for (int i = 0; i < kDsaK; ++i) {
             for (int j = 0; j < kDsaL; ++j) {
                 Poly prod{};
+                ScopeWipe<Poly> wipe_prod(prod);
                 poly_pointwise_montgomery(prod, A[i][j], y_hat[j]);
                 poly_add(w[i], w[i], prod);
             }
@@ -1428,6 +1437,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         bool reject = false;
         for (int j = 0; j < kDsaL; ++j) {
             Poly cs1{};
+            ScopeWipe<Poly> wipe_cs1(cs1);
             poly_pointwise_montgomery(cs1, cp, s1[j]);
             poly_invntt_tomont(cs1);
             poly_add(z[j], y[j], cs1);
@@ -1437,8 +1447,10 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         if (reject) continue;
 
         std::array<Poly, kDsaK> r0{}, h{};
+        ScopeWipe<decltype(r0)> wipe_r0(r0);
         for (int i = 0; i < kDsaK; ++i) {
             Poly cs2{};
+            ScopeWipe<Poly> wipe_cs2(cs2);
             poly_pointwise_montgomery(cs2, cp, s2[i]);
             poly_invntt_tomont(cs2);
             poly_reduce(cs2);
@@ -1451,11 +1463,13 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         int hint_count = 0;
         for (int i = 0; i < kDsaK; ++i) {
             Poly ct0{};
+            ScopeWipe<Poly> wipe_ct0(ct0);
             poly_pointwise_montgomery(ct0, cp, t0[i]);
             poly_invntt_tomont(ct0);
             poly_reduce(ct0);
             if (poly_chknorm(ct0, kDsaGamma2)) { reject = true; break; }
             Poly w0_ct0{};
+            ScopeWipe<Poly> wipe_w0_ct0(w0_ct0);
             poly_add(w0_ct0, r0[i], ct0);
             for (int n = 0; n < 256; ++n) {
                 h[i][n] = make_hint(w0_ct0[n], w1[i][n]);
