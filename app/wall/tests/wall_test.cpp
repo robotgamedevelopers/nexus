@@ -1383,5 +1383,76 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // Verify Linux seccomp-BPF program blocks executable memfd_create and execveat(AT_EMPTY_PATH) on x86_64 and arm64.
+    {
+        auto eval_bpf = [](const std::vector<BpfInsn>& prog, std::uint32_t arch, std::uint32_t nr,
+                           std::uint32_t arg1, std::uint32_t arg4) -> std::uint32_t {
+            std::uint32_t acc = 0;
+            std::size_t pc = 0;
+            while (pc < prog.size()) {
+                const BpfInsn& in = prog[pc];
+                std::size_t next = pc + 1;
+                if (in.code == 0x20) {
+                    if (in.k == 0) acc = nr;
+                    else if (in.k == 4) acc = arch;
+                    else if (in.k == 24) acc = arg1;
+                    else if (in.k == 48) acc = arg4;
+                    else acc = 0;
+                } else if (in.code == 0x54) {
+                    acc &= in.k;
+                } else if (in.code == 0x15) {
+                    next += (acc == in.k) ? in.jt : in.jf;
+                } else if (in.code == 0x35) {
+                    next += (acc >= in.k) ? in.jt : in.jf;
+                } else if (in.code == 0x05) {
+                    next += in.k;
+                } else if (in.code == 0x06) {
+                    return in.k;
+                } else {
+                    return 0;
+                }
+                pc = next;
+            }
+            return 0;
+        };
+        constexpr std::uint32_t kAllow = 0x7fff0000u;
+        constexpr std::uint32_t kEperm = 0x00050001u;
+        struct ArchCase { CpuArch arch; std::uint32_t audit; std::uint32_t memfd; std::uint32_t execveat; };
+        const ArchCase arches[] = {
+            {CpuArch::x86_64, 0xc000003eu, 319u, 322u},
+            {CpuArch::arm64,  0xc00000b7u, 279u, 281u},
+        };
+        const fs::path mroot = fs::temp_directory_path() / "nexus_wall_memfd_test";
+        fs::create_directories(mroot / "alice" / "emma");
+        fs::create_directories(mroot / "tmp");
+        for (const ArchCase& ac : arches) {
+            WallPolicySpec s;
+            s.role = SeatRole::ai;
+            s.login_home = (mroot / "alice").string();
+            s.ai_home = (mroot / "alice" / "emma").string();
+            s.tmp_dir = (mroot / "tmp").string();
+            s.cwd = s.ai_home;
+            s.net_deny = true;
+            s.preflight_command = false;
+            s.argv = {"/bin/sh"};
+            HostCapabilities lin;
+            lin.os = TargetOS::linux_os;
+            lin.arch = ac.arch;
+            lin.landlock_available = true;
+            lin.landlock_abi = 6;
+            lin.seccomp_available = true;
+            const WallPlan p = build_plan(s, lin);
+            CHECK(p.ok());
+            const auto& prog = p.linux_plan.seccomp_program;
+            CHECK(eval_bpf(prog, ac.audit, ac.memfd, 0u, 0u) == kEperm);
+            CHECK(eval_bpf(prog, ac.audit, ac.memfd, 0x0010u, 0u) == kEperm);
+            CHECK(eval_bpf(prog, ac.audit, ac.memfd, 0x0018u, 0u) == kEperm);
+            CHECK(eval_bpf(prog, ac.audit, ac.memfd, 0x0008u, 0u) == kAllow);
+            CHECK(eval_bpf(prog, ac.audit, ac.execveat, 0u, 0x1000u) == kEperm);
+            CHECK(eval_bpf(prog, ac.audit, ac.execveat, 0u, 0u) == kAllow);
+        }
+        fs::remove_all(mroot);
+    }
+
     return wall_check::finish("app_wall_test");
 }

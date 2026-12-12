@@ -33,6 +33,7 @@ const (
 	offArg1 = 24
 	offArg2 = 32
 	offArg3 = 40
+	offArg4 = 48
 )
 
 // Linux values, written out so the program is the same whatever OS builds it.
@@ -45,7 +46,10 @@ const (
 	msgFastopen  = 0x20000000
 	sockStream   = 1
 	sockTypeMsk  = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
-	ipprotoTCP   = 6
+	ipprotoTCP    = 6
+	mfdNoexecSeal = 0x0008 // MFD_NOEXEC_SEAL
+	mfdExec       = 0x0010 // MFD_EXEC
+	atEmptyPath   = 0x1000 // AT_EMPTY_PATH
 )
 
 // archNums is one architecture's AUDIT_ARCH and the syscall numbers the filter names.
@@ -55,6 +59,7 @@ type archNums struct {
 	ptrace                 uint32
 	uringSetup, uringEnter uint32
 	uringRegister          uint32
+	memfdCreate, execveat  uint32
 	sendto, sendmsg        uint32
 	sendmmsg               uint32
 	listen, accept         uint32
@@ -63,8 +68,10 @@ type archNums struct {
 
 var archTable = map[string]archNums{
 	"amd64": {audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101, uringSetup: 425, uringEnter: 426, uringRegister: 427,
+		memfdCreate: 319, execveat: 322,
 		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288},
 	"arm64": {audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117, uringSetup: 425, uringEnter: 426, uringRegister: 427,
+		memfdCreate: 279, execveat: 281,
 		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242},
 }
 
@@ -153,11 +160,18 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	names := []string{"kill: another architecture's syscall (i386, x32 compat)", "kill: an x32 syscall number"}
 	p = append(p,
 		insn{code: bpfJeqK, k: arch.socket, jt: "socket"},
-		insn{code: bpfJeqK, k: arch.socketpair, jt: "pair"})
+		insn{code: bpfJeqK, k: arch.socketpair, jt: "pair"},
+		insn{code: bpfJeqK, k: arch.memfdCreate, jt: "memfd"},
+		insn{code: bpfJeqK, k: arch.execveat, jt: "execveat"})
 	for _, nr := range []uint32{arch.ptrace, arch.uringSetup, arch.uringEnter, arch.uringRegister} {
 		p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
 	}
-	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
+	names = append(names,
+		"eperm: ptrace",
+		"eperm: io_uring_setup, io_uring_enter, io_uring_register",
+		"eperm: memfd_create unless MFD_NOEXEC_SEAL without MFD_EXEC",
+		"eperm: execveat with AT_EMPTY_PATH",
+	)
 	if o.net == netTCPOnly {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
 		// hook never looks, and listen() without bind() auto-binds a port its bind hook
@@ -225,6 +239,16 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		insn{code: bpfLdWAbs, k: offArg1},
 		insn{code: bpfAndK, k: sockTypeMsk},
 		insn{code: bpfJeqK, k: sockStream, jt: "allow", jf: "eperm"})
+	p = append(p,
+		insn{label: "memfd", code: bpfLdWAbs, k: offArg1},
+		insn{code: bpfAndK, k: mfdNoexecSeal},
+		insn{code: bpfJeqK, k: 0, jt: "eperm"},
+		insn{code: bpfLdWAbs, k: offArg1},
+		insn{code: bpfAndK, k: mfdExec},
+		insn{code: bpfJeqK, k: 0, jt: "allow", jf: "eperm"},
+		insn{label: "execveat", code: bpfLdWAbs, k: offArg4},
+		insn{code: bpfAndK, k: atEmptyPath},
+		insn{code: bpfJeqK, k: 0, jt: "allow", jf: "eperm"})
 	names = append(names, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else")
 	return assemble(append(p,
 		insn{label: "allow", code: bpfRetK, k: secRetAllow},
