@@ -121,6 +121,17 @@ the shell as typed
 
 What a terminal tab keeps on the device: the screen, in memory, while the tab is open. Nothing in a file or a log.
 
+## When an AI needs you
+
+On iPhone and iPad the first unseen request asks permission for local notifications. A notice waits for your
+answer. Reading that session in any window withdraws the notice, even while the permission sheet is open.
+You can change your answer in Settings under Notifications → nexus. Tap a notice to go to that session.
+The usual app lock still applies.
+
+Only the title (by default the AI's name and the reason) appears. The conversation and error text stay out of
+Notification Center. Set `ui_flags.notifications` to false to disable notices, or list AIs in `notification_quiet_ais`
+to mute just those. This requires a running, connected window. A suspended or closed app receives no remote push.
+
 ## Sounds
 
 The window plays the same cues as the desktop's (`sounds` in `docs/policy.md`: send, hold, nudge, copy, tab, dialog,

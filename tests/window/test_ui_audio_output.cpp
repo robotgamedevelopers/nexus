@@ -121,6 +121,10 @@ int main() {
     CHECK(voice.find("if (cue.gain <= 0 || uiAudioSilenced(silentValue())) return;") != std::string::npos);
     CHECK(read("src/main.cpp").find("if (!uiAudioSilenced(std::getenv(kUiAudioSilentVariable))) {\n"
           "            notificationsStart(") != std::string::npos);
+    const auto ios = read("src/main_ios.cpp");
+    CHECK(ios.find("if (!uiAudioSilenced(std::getenv(kUiAudioSilentVariable))) {\n"
+          "        notificationsStart(") != std::string::npos);
+    CHECK(ios.find("postNotification(n.session, n.title, {}, n.sound, n.whenActive)") != std::string::npos);
     CHECK(read("cmake/test_env.cmake").find("\"NEXUS_SILENT=1\"") != std::string::npos);
 
     if (failures) return 1;

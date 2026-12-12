@@ -88,6 +88,7 @@
 #include "platform.h"
 #include "touch_attention.h"
 #include "server_choice.h"
+#include "ui_audio_output.h"
 #include "ui_sounds.h"
 #include "state_window.h"
 #include "style.h"
@@ -361,11 +362,15 @@ bool open(void* context, PrStudioWindow* window) {
         return a.window != nullptr && a.iosLock != nullptr &&
             touchAttending(prAppLifecycle(prStudioWindowApp(a.window)) == PrAppLifecycle_Active, a.iosLock->drawsContent());
     };
-    notificationsStart([&a] {
-        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
-    });
-    a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body, n.sound, n.whenActive); };
-    a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
+    if (!uiAudioSilenced(std::getenv(kUiAudioSilentVariable))) {
+        notificationsStart([&a] {
+            if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+        });
+        a.host.notify = [](const FrameHost::Notice& n) {
+            postNotification(n.session, n.title, {}, n.sound, n.whenActive);
+        };
+        a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
+    }
     a.view.copy = [&a](const std::string& text) {
         return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
