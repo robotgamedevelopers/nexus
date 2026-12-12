@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 extern char** environ;
 
@@ -45,23 +46,42 @@ bool writeAll(int fd, const char* bytes, std::size_t size) {
 // unbuffered; WholeLines holds a line's start until its end).
 struct Stream {
     int fd = -1;
+    std::mutex mutex;
     LineStamper stamper;
     WholeLines whole;
     WallClock clock;
 };
 
 std::size_t writeStream(Stream* s, const char* bytes, std::size_t size) {
-    const std::string out = s->whole.take(s->stamper.feed(std::string_view(bytes, size), s->clock()));
+    const std::int64_t now = s->clock();
+    std::lock_guard<std::mutex> hold(s->mutex);
+    const std::string out = s->whole.take(s->stamper.feed(std::string_view(bytes, size), now));
     (void)writeAll(s->fd, out.data(), out.size());
     return size;
 }
 
-// The stamped streams, so that a line left without its end when the process exits is still written.
-Stream* gStreams[2] = {nullptr, nullptr};
+// The stamped streams, so that a line left without its end when the process exits is still written. Held in a leaked
+// registry so process-exit atexit flushing never touches destroyed static objects.
+struct StreamRegistry {
+    std::mutex mutex;
+    std::vector<Stream*> streams;
+    std::once_flag once;
+};
+
+StreamRegistry& streamRegistry() {
+    static auto* registry = new StreamRegistry;
+    return *registry;
+}
 
 void writeHeld() {
-    for (Stream* s : gStreams) {
+    std::vector<Stream*> streams;
+    {
+        std::lock_guard<std::mutex> hold(streamRegistry().mutex);
+        streams = streamRegistry().streams;
+    }
+    for (Stream* s : streams) {
         if (s == nullptr) continue;
+        std::lock_guard<std::mutex> hold(s->mutex);
         const std::string out = s->whole.rest();
         (void)writeAll(s->fd, out.data(), out.size());
     }
@@ -80,7 +100,7 @@ ssize_t gnuWrite(void* cookie, const char* bytes, std::size_t size) {
 // A stdio stream that stamps what it is given and writes it to `fd`; null when stdio cannot make one. Kept for the
 // process's life, as stderr is.
 std::FILE* stampedStream(int fd, const WallClock& clock) {
-    auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock};
+    auto* s = new Stream{fd, {}, LineStamper{}, WholeLines{}, clock};
 #if defined(__APPLE__)
     std::FILE* f = ::funopen(s, nullptr, appleWrite, nullptr, nullptr);
 #else
@@ -93,13 +113,11 @@ std::FILE* stampedStream(int fd, const WallClock& clock) {
         return nullptr;
     }
     std::setvbuf(f, nullptr, _IONBF, 0);
-    static const bool registered = std::atexit(writeHeld) == 0;
-    (void)registered;
-    for (Stream*& slot : gStreams) {
-        if (slot == nullptr) {
-            slot = s;
-            break;
-        }
+    StreamRegistry& reg = streamRegistry();
+    std::call_once(reg.once, [] { (void)std::atexit(writeHeld); });
+    {
+        std::lock_guard<std::mutex> hold(reg.mutex);
+        reg.streams.push_back(s);
     }
     return f;
 }
