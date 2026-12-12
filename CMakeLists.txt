@@ -69,6 +69,20 @@ if(NOT NEXUS_V1_LEGACY)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/vendor_provenance_test.cmake")
     set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
 
+    if(UNIX)
+        find_package(Python3 3.9 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME v2_tools_scripts_security
+                COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/build/tools_scripts_security_test.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(v2_tools_scripts_security PROPERTIES LABELS unit TIMEOUT 30)
+            add_test(NAME v2_service_manifest_projection
+                COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/server/service_projection.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tools/nexus-service-manifest")
+            set_tests_properties(v2_service_manifest_projection PROPERTIES LABELS unit TIMEOUT 30)
+        endif()
+    endif()
+
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Game (game/ S1-S9) on macOS client + macOS/Linux server cutover targets.
     if(_nexus_v2_mode STREQUAL "UNIFIED")
@@ -1337,6 +1351,13 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
     set_tests_properties(build_unit_deploy_node_modules_detects_skip_missing PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
+    find_package(Python3 3.9 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME build_unit_tools_scripts_security
+            COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/build/tools_scripts_security_test.py"
+                    "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(build_unit_tools_scripts_security PROPERTIES LABELS unit TIMEOUT 30)
+    endif()
 endif()
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a

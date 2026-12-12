@@ -32,8 +32,8 @@ def literal(value):
 
 def absolute(value):
     value = literal(value)
-    if not posixpath.isabs(value):
-        raise ValueError("expected an absolute target-host path")
+    if not posixpath.isabs(value) or ".." in value.split("/"):
+        raise ValueError("expected an absolute target-host path without .. segments")
     return value
 
 
@@ -47,7 +47,7 @@ def project(row, opts, system):
     if not isinstance(row.get("argv"), list) or not row["argv"] or len(row["argv"]) > 256:
         raise ValueError(f"{name} needs a nonempty argv array of up to 256 words")
     argv = [literal(word) for word in row["argv"]]
-    if not argv[0] or ("/" in argv[0] and not posixpath.isabs(argv[0])):
+    if not argv[0] or argv[0] in (".", "..") or ("/" in argv[0] and (not posixpath.isabs(argv[0]) or ".." in argv[0].split("/"))):
         raise ValueError(f"{name} needs an absolute executable path or a program name")
     bindir = absolute(opts.bin_dir or posixpath.join(opts.home, ".local/bin"))
     sprint = posixpath.basename(argv[0]) == "nova-sprint" or name in opts.sprint_service
@@ -60,11 +60,13 @@ def project(row, opts, system):
         raise ValueError(f"{name} needs an env object with environment variable names")
     env.update({key: literal(value) for key, value in row_env.items()})
     absolute(env["HOME"])
-    if any(not posixpath.isabs(directory) for directory in env["PATH"].split(":")):
+    if any(not posixpath.isabs(directory) or ".." in directory.split("/") for directory in env["PATH"].split(":")):
         raise ValueError(f"{name} needs absolute directories in PATH")
     log = literal(row.get("log", f"~/.local/state/nova/services/{name}.log"))
-    if log.startswith("~/"):
-        log = posixpath.join(opts.home, log[2:])
+    if log == "~" or log.startswith("~/"):
+        if ".." in log.split("/"):
+            raise ValueError(f"{name} log path cannot contain .. segments")
+        log = opts.home if log == "~" else posixpath.join(opts.home, log[2:])
     absolute(log)
 
     keys = row.get("keys", [])

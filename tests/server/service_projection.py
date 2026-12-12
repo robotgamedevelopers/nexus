@@ -45,7 +45,18 @@ assert jobs[1]["argv"] == [home + "/.local/bin/nova-secrets", "exec", "--store",
                            "--", "${not-a-shell}"]
 for rows, names in (([external], ["external"]), ([worker], ["missing"]), ([worker, worker], ["sprint-worker"]),
                     ([dict(worker, seat="../other")], ["sprint-worker"]),
+                    ([dict(worker, log=quoted("~/../../etc/cron.d/pwn"))], ["sprint-worker"]),
+                    ([dict(worker, log=quoted("/var/log/../../etc/shadow"))], ["sprint-worker"]),
+                    ([dict(worker, argv=[quoted("..")])], ["sprint-worker"]),
+                    ([dict(worker, argv=[quoted("/usr/../bin/sh")])], ["sprint-worker"]),
+                    ([dict(worker, env={"HOME": quoted("/home/../root")})], ["sprint-worker"]),
+                    ([dict(worker, env={"PATH": quoted("/usr/../bin")})], ["sprint-worker"]),
                     ([dict(worker, env={"MODEL_KEY": quoted("literal-secret")})], ["sprint-worker"]),
                     ([dict(worker, env={"PATH": quoted(":/bin")})], ["sprint-worker"])):
     result = project(rows, names)
     assert result.returncode != 0 and not result.stdout and "literal-secret" not in result.stderr, result
+
+bad_home = subprocess.run([sys.executable, tool, "--host", "node", "--home", "/srv/../etc", "--take", "scheduled"],
+                          input=json.dumps({"_meta": {"hostvars": {"node": {"nova_services": [dispatch], "nova_os": "darwin"}}}}),
+                          capture_output=True, text=True, timeout=5)
+assert bad_home.returncode != 0 and not bad_home.stdout, bad_home
