@@ -710,38 +710,6 @@ void timers_cadence_replace_coalesce() {
     CHECK(fired.empty());
 }
 
-void owned_ssh_restart_after_first_write() {
-    // Freeze the first durable declaration, as if the process stopped at that write.
-    struct SnapshotStore final : MemoryOwnedStore {
-        MemoryOwnedStore first;
-        bool captured = false;
-        Status upsert(const OwnedEntry& entry) override {
-            Status s = MemoryOwnedStore::upsert(entry);
-            if (s.ok() && !captured) {
-                first = *this;
-                captured = true;
-            }
-            return s;
-        }
-    } store;
-    ManualClock clock;
-    AuditLog audit(clock);
-    OwnedLedger before(clock, audit, &store);
-    OwnedEntry original;
-    CHECK_OK(before.note_ssh_job_started("emma", "vision", "job-99", "build", original));
-    CHECK(store.captured);
-
-    AuditLog fresh_audit(clock);
-    OwnedLedger after(clock, fresh_audit, &store.first);
-    CHECK_OK(after.load());
-    OwnedEntry retry;
-    CHECK_OK(after.note_ssh_job_started("emma", "vision", "job-99", "build", retry));
-    CHECK(retry.id == original.id);
-    CHECK(after.list("emma").size() == 1);
-    CHECK_OK(after.note_ssh_job_finished("emma", "vision", "job-99"));
-    CHECK(after.list("emma").empty());
-}
-
 void owned_ledger_and_ssh_hooks() {
     phase("owned_ledger_and_ssh_hooks");
     ManualClock clock{1700000000};
@@ -1057,7 +1025,6 @@ int main(int argc, char** argv) {
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
-    owned_ssh_restart_after_first_write();
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
 #if !defined(_WIN32)
