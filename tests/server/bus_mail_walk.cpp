@@ -7,7 +7,7 @@
 // and does what Drivers does with the supervisor's output (Drivers::sent and Drivers::run: Hub::busWritten for what
 // was written, Hub::busWakeFailed for what waited when a start failed).
 //
-//   bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked | --faulty-keepcut]
+//   bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked | --faulty-keepcut | --faulty-forgetstamp]
 //
 // The steps it records, each with what the code holds after it: the messages held (the store's held receipts not yet
 // given), waiting (the supervisor's state, by message id), written in a turn, what each send was answered and what
@@ -25,11 +25,12 @@
 //                      to its end within the next `hello` (the model has no such turn)
 // The driver's own steps that change none of that (an idle driver exiting, the next start) are not records.
 //
-// The fault, for the test that shows the check can fail:
+// Faults for the tests that show the check can fail:
 //   --faulty-untracked  the hub is never told what was written (Stella's report: a receipt said accepted and nothing
 //                       after): what an id says stays queued after its message was given in a turn
 //   --faulty-keepcut    a restart puts nothing back (the code before 2026-12-05): the cut turn's messages stay
 //                       delivered, never given again
+//   --faulty-forgetstamp  reconstruct the instant before replay as though the cut messages had never been written
 
 #include <algorithm>
 #include <cstdio>
@@ -132,8 +133,9 @@ private:
 
 class Walk {
 public:
-    Walk(std::uint64_t seed, bool untracked, bool keepCut)
-        : rng_{seed * 2654435761u + 1}, untracked_(untracked), keepCut_(keepCut), driver_(*this) {
+    Walk(std::uint64_t seed, bool untracked, bool keepCut, bool forgetStamp)
+        : rng_{seed * 2654435761u + 1}, untracked_(untracked), keepCut_(keepCut),
+          forgetStamp_(forgetStamp), driver_(*this) {
         registry_.accounts.push_back({"w", "driver"});
         registry_.ais.push_back({"ada", {}, {}, {}});
         registry_.ais.push_back({"bo", {"w"}, "w", {}});
@@ -176,7 +178,7 @@ public:
         std::ofstream out(path);
         out << "---- MODULE BusMailTraceData ----\n"
             << "\\* Written by tests/server/bus_mail_walk.cpp, seed " << seed << (untracked_ ? ", --faulty-untracked" : "")
-            << (keepCut_ ? ", --faulty-keepcut" : "")
+            << (keepCut_ ? ", --faulty-keepcut" : "") << (forgetStamp_ ? ", --faulty-forgetstamp" : "")
             << ".\nEXTENDS Naturals, Sequences\nTraceMsgs == " << kMsgs << "\nTraceTurns == " << kTurns
             << "\nTraceCrashes == " << kRestarts
             << "\nTraceSignedIn == " << flag(startSignedIn_)
@@ -296,7 +298,9 @@ private:
             mid.steers = view_.steers;
             for (const auto m : batch) {
                 mid.status[m - 1] = "queued";
-                mid.stamp[m - 1] = "none";
+                // Crash puts the message back in the queue but preserves the stamp observed on its first
+                // write. Erasing that stamp here invents an extra open with no turn before the real one.
+                mid.stamp[m - 1] = forgetStamp_ ? "none" : view_.stamp[m - 1];
             }
             ++turns_;
             if (!(mid == view_)) push(op, mid);
@@ -506,6 +510,7 @@ private:
     Rng rng_;
     bool untracked_;
     bool keepCut_;
+    bool forgetStamp_;
     Driver driver_;
     store::MemFs fs_;
     DurableStore ds_;
@@ -548,8 +553,10 @@ void Driver::sent(SessionId, bool accepted) { walk_.sent(accepted); }
 int main(int argc, char** argv) {
     const bool untracked = argc == 5 && std::strcmp(argv[4], "--faulty-untracked") == 0;
     const bool keepCut = argc == 5 && std::strcmp(argv[4], "--faulty-keepcut") == 0;
-    if (argc < 4 || argc > 5 || (argc == 5 && !untracked && !keepCut)) {
-        std::fprintf(stderr, "usage: bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked | --faulty-keepcut]\n");
+    const bool forgetStamp = argc == 5 && std::strcmp(argv[4], "--faulty-forgetstamp") == 0;
+    if (argc < 4 || argc > 5 || (argc == 5 && !untracked && !keepCut && !forgetStamp)) {
+        std::fprintf(stderr, "usage: bus_mail_walk <seed> <steps> <out.tla> "
+                             "[--faulty-untracked | --faulty-keepcut | --faulty-forgetstamp]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
@@ -557,7 +564,7 @@ int main(int argc, char** argv) {
     // A walk that never held, batched, steered and failed a start would pass for the wrong reason: try the seed's
     // next attempts until one does all four.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
-        Walk walk(seed * 1000 + attempt, untracked, keepCut);
+        Walk walk(seed * 1000 + attempt, untracked, keepCut, forgetStamp);
         walk.run(steps);
         if (walk.fired()) {
             walk.write(argv[3], seed);

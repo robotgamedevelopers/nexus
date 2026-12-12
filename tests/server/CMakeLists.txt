@@ -810,6 +810,9 @@ tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
 tlc_test(tlc_bus_mail_trace_faulty_keepcut_rejected BusMailTrace BusMailTrace.cfg deadlock
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY keepcut)
+# Seed 3 opens a turn with both cut and never-written messages in its backlog.
+tlc_test(tlc_bus_mail_trace_faulty_forgetstamp_rejected BusMailTrace BusMailTrace.cfg deadlock
+         SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 3 STEPS 120 FAULTY forgetstamp)
 # The compaction bubble (models/Compaction.tla; Glenn, 2026-12-01: "Can we have compacting as a green bubble?"): the
 # spec on three starts and ends, two turns, two driver exits and a server restart, every invariant; a reversed witness
 # per bug class (a compaction left open by its turn's done or its driver's exit: NeverStuck; a second start opening a
