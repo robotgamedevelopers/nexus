@@ -1233,6 +1233,114 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_seat_auth_rekey_hijack_registry_corrupt_and_redactor_hex() {
+    const auto root = fs_std::temp_directory_path() / "nexus_vault_seat_auth_audit";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    // 1. Uninitialized seat rekey_seat() MUST refuse an attacker's unrelated PQ identity!
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        PqIdentity id_admin, id_attacker, id_rec;
+        CHECK_OK(generate_pq_identity(id_rec));
+        CHECK_OK(vs.set_recovery_recipient(id_rec.pub.bech32));
+        CHECK_OK(vs.create_seat_identity("admin", "rowan", Owner::glenn, id_admin, true, false));
+        CHECK_OK(generate_pq_identity(id_attacker));
+
+        // Attacker with wrong identity cannot hijack uninitialized seat "admin"
+        CHECK_REFUSED(vs.rekey_seat("admin", id_attacker, id_attacker.pub.bech32, false, nullptr),
+                      ErrorCode::seat_mismatch);
+        const SeatRecord* rec = vs.find_seat("admin");
+        CHECK(rec != nullptr && rec->pq_recipient == id_admin.pub.bech32);
+
+        // Authorized seat identity still succeeds cleanly
+        PqIdentity id_new;
+        CHECK_OK(generate_pq_identity(id_new));
+        CHECK_OK(vs.rekey_seat("admin", id_admin, id_new.pub.bech32, true, &id_new));
+        rec = vs.find_seat("admin");
+        CHECK(rec != nullptr && rec->pq_recipient == id_new.pub.bech32);
+
+        // 2. Unusable admin seat MUST be refused by authorize_secrets_exec()
+        vs.mark_seat_unusable("admin", "simulated tamper");
+        AuditEvent ev;
+        CHECK_REFUSED(vs.authorize_secrets_exec("admin", &ev), ErrorCode::exec_denied);
+        CHECK(ev.outcome == "refused_unusable");
+    }
+
+    // 3. Corrupt registry lines (duplicate seat name, duplicate R, invalid bool flags, invalid key scope) refused!
+    {
+        PqIdentity id1, id2;
+        CHECK_OK(generate_pq_identity(id1));
+        CHECK_OK(generate_pq_identity(id2));
+        auto check_corrupt = [&](const std::string& content, ErrorCode want) {
+            const auto croot = fs_std::temp_directory_path() / "nexus_vault_corrupt_reg";
+            fs_std::remove_all(croot, ec);
+            VaultStore init(croot.string());
+            CHECK_OK(init.load());
+            CHECK_OK(fs::durable_replace((croot / "registry.nvmeta").string(), content.data(), content.size()));
+            VaultStore loader(croot.string());
+            CHECK_REFUSED(loader.load(), want);
+            fs_std::remove_all(croot, ec);
+        };
+        check_corrupt("S\temma\temma\tglenn\t0\t0\t" + id1.pub.bech32 + "\n"
+                      "S\temma\tother\tglenn\t0\t0\t" + id2.pub.bech32 + "\n",
+                      ErrorCode::duplicate_seat);
+        check_corrupt("S\temma\temma\tglenn\t2\t0\t" + id1.pub.bech32 + "\n",
+                      ErrorCode::tampered_or_corrupt);
+        check_corrupt("R\t" + id1.pub.bech32 + "\nR\t" + id2.pub.bech32 + "\n",
+                      ErrorCode::tampered_or_corrupt);
+        check_corrupt("S\temma\temma\tglenn\t0\t0\t" + id1.pub.bech32 + "\n"
+                      "K\temma\tID_EMMA\tevil\t" + std::string(crypto::kHybridSshKeyAlg) + "\tfp\tpub\n",
+                      ErrorCode::tampered_or_corrupt);
+    }
+
+    // 4. validate_operator_job_file: handles ']' inside quoted argv and refuses control chars in argv!
+    {
+        const auto jfile = root / "job.json";
+        const std::string good_json = R"({"argv":["/bin/echo","[ok]"],"keys":["MY_SECRET"]})";
+        CHECK_OK(fs::durable_replace(jfile.string(), good_json.data(), good_json.size()));
+        VaultJobSpec spec;
+        CHECK_OK(VaultStore::validate_operator_job_file(jfile.string(), spec));
+        CHECK(spec.argv.size() == 2 && spec.argv[1] == "[ok]");
+
+        std::string ctrl_json = std::string(R"({"argv":["/bin/echo","bad)") + '\n' + R"(arg"],"keys":["MY_SECRET"]})";
+        CHECK_OK(fs::durable_replace(jfile.string(), ctrl_json.data(), ctrl_json.size()));
+        CHECK_REFUSED(VaultStore::validate_operator_job_file(jfile.string(), spec), ErrorCode::invalid_argument);
+    }
+
+    // 5. Redactor: uppercase hex expansion + multi-space/tab Bearer stream holdback + min_secret_len=0 safety
+    {
+        RedactorConfig rcfg;
+        rcfg.expand_hex = true;
+        Redactor r(rcfg);
+        const std::string sec = "SuperSecretToken42!";
+        r.add_secret_view("API_TOKEN", sec);
+        std::string hex_upper = crypto::hex_encode(sec.data(), sec.size());
+        for (char& ch : hex_upper) {
+            if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        const std::string scrubbed = r.scrub("dump=" + hex_upper);
+        CHECK(scrubbed.find(hex_upper) == std::string::npos);
+        CHECK(scrubbed.find("<API_TOKEN>") != std::string::npos);
+
+        StreamRedactor sr(r);
+        std::string out1 = sr.feed("Authorization: Bearer  ");
+        std::string out2 = sr.feed("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234567890 ");
+        std::string out3 = sr.finish();
+        const std::string full = out1 + out2 + out3;
+        CHECK(full.find("signature1234567890") == std::string::npos);
+
+        RedactorConfig zcfg;
+        zcfg.min_secret_len = 0;
+        Redactor zr(zcfg);
+        zr.add_secret_view("EMPTY", "");
+        CHECK(zr.scrub("hello") == "hello");
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1353,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_seat_auth_rekey_hijack_registry_corrupt_and_redactor_hex();
     return check::finish("vault_unit_test");
 }

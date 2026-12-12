@@ -86,7 +86,15 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         add_cand(std::move(b64_raw));
         add_cand(std::move(b64u));
     }
-    if (cfg_.expand_hex) add_cand(crypto::hex_encode(value.data(), value.size()));
+    if (cfg_.expand_hex) {
+        std::string hx = crypto::hex_encode(value.data(), value.size());
+        std::string hx_upper = hx;
+        for (char& ch : hx_upper) {
+            if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        add_cand(std::move(hx));
+        add_cand(std::move(hx_upper));
+    }
     if (cfg_.expand_url_encoded) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
@@ -159,6 +167,7 @@ std::string Redactor::scrub(std::string_view input) const {
 std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const {
     std::size_t hold = 0;
     auto check_prefix = [&](std::string_view needle) {
+        if (needle.size() <= 1) return;
         for (std::size_t k = std::min(needle.size() - 1, tail.size()); k > hold; --k) {
             if (tail.substr(tail.size() - k) == needle.substr(0, k)) {
                 hold = k;
@@ -181,11 +190,13 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+    // Include preceding "Bearer " / "Basic " (with one or more spaces/tabs) even when chunk splits after whitespace
+    if (tok_tail > 0 && (tail[tok_tail - 1] == ' ' || tail[tok_tail - 1] == '\t')) {
+        std::size_t ws = tok_tail;
+        while (ws > 0 && (tail[ws - 1] == ' ' || tail[ws - 1] == '\t')) --ws;
         for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
+            if (ws >= scheme.size() && ci_match(tail, ws - scheme.size(), scheme)) {
+                tok_tail = ws - scheme.size();
                 break;
             }
         }
