@@ -5,8 +5,8 @@
 //                repository, its folders made, work/ kept out of the AI's repository, ais.json's working file
 //                pointing at it, the old home untouched byte for byte; `home moved`; a dry run that changes nothing.
 //                Runs git (a local clone only: no network). The exclude line make adds goes only into the home's
-//                own .git/info/exclude: a link planted at .git, .git/info or the exclude itself is refused, never
-//                followed, and what it points at is untouched.
+//                own .git/info/exclude: a link planted at the home, .git, .git/info or the exclude itself, or a hard
+//                link at the exclude, is refused, never followed or read, and what it points at is untouched.
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -394,6 +394,14 @@ void excludeNoFollow() {
     // .git itself a link to a directory outside: refused.
     CHECK(!makeOverCheckout("cd .. && mv .git \"$OUT/gitdir\" && ln -s \"$OUT/gitdir\" .git", &after, &before));
     CHECK(after == before);
+    // .git/info/exclude a hard link to a file of the person's (0600, one the AI could not read): refused, not read,
+    // so its bytes are never copied into an exclude file of the AI's; the file untouched.
+    CHECK(!makeOverCheckout("chmod 600 \"$OUT/precious\" && rm -f info/exclude && ln \"$OUT/precious\" info/exclude",
+                            &after, &before));
+    CHECK(after == before);
+    // The home itself a link to a checkout outside: refused, that checkout's exclude not written. (make still makes
+    // the home's folders through the link, so only the exclude is looked at here.)
+    CHECK(!makeOverCheckout("cd ../.. && mv emma \"$OUT/emmahome\" && ln -s \"$OUT/emmahome\" emma", &after, &before));
 }
 
 } // namespace
