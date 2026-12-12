@@ -910,6 +910,45 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                              dec.capability, repo, gh_args[0], dec.domain, dec.key_names};
 }
 
+// v1's one fixed error for a vault verb that did not succeed (tools/secrets/mcp.go).
+static const char* const kVaultOperationFailed = "vault operation failed";
+
+static bool ascii_iequals(const std::string& a, const char* b) {
+    std::size_t i = 0;
+    for (; i < a.size() && b[i] != '\0'; ++i) {
+        char c = a[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != b[i]) return false;
+    }
+    return i == a.size() && b[i] == '\0';
+}
+
+static bool lower_alnum(const std::string& s, std::size_t from) {
+    for (std::size_t i = from; i < s.size(); ++i) {
+        const char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    }
+    return true;
+}
+
+// v1's envName: ^[A-Za-z_][A-Za-z0-9_]*$
+static bool env_name(const std::string& s) {
+    if (s.empty()) return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+        if (!alpha && !(i > 0 && c >= '0' && c <= '9')) return false;
+    }
+    return true;
+}
+
+// v1's agePub: ^age1(pq1[0-9a-z]{1952}|[0-9a-z]{58})$
+static bool age_public_key(const std::string& s) {
+    if (s.rfind("age1", 0) != 0) return false;
+    if (s.size() == 4 + 3 + 1952 && s.compare(4, 3, "pq1") == 0) return lower_alnum(s, 7);
+    return s.size() == 4 + 58 && lower_alnum(s, 4);
+}
+
 // The public shape of one `nova-secrets seat list` line: "<seat> file=yes|no rule=yes|no", the seat as nova-secrets
 // names one (letters, digits, - and _). Anything else is dropped; "None." when nothing is left.
 static std::string seat_list_public_lines(const std::string& raw) {
@@ -1084,6 +1123,25 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         return make_refusal(action, target, dec.capability, dec.domain, {},
                             "refused: vault management host unavailable for '" + action + "'");
     }
+    // v1's own checks before it runs a verb, answered with its one fixed error (tools/secrets/mcp.go).
+    {
+        std::string seat_arg, pub_arg;
+        args.get_string("seat", seat_arg);
+        args.get_string("publicKey", pub_arg);
+        if (action == "seat remove" && ascii_iequals(seat_arg, "owner")) {
+            return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed);
+        }
+        if (action == "grant") {
+            const JsonValue* gv = args.find("names");
+            bool names_ok = gv != nullptr && gv->is_array() && !gv->array_val.empty() && gv->array_val.size() <= 64;
+            if (names_ok) {
+                for (const auto& n : gv->array_val) names_ok = names_ok && n.is_string() && env_name(n.string_val);
+            }
+            if (!names_ok || !age_public_key(pub_arg)) {
+                return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed);
+            }
+        }
+    }
     CommandSpec spec;
     spec.program = dir.nova_bin_dir + "/nova-secrets";
     spec.argv.push_back(spec.program);
@@ -1111,23 +1169,14 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     }
     spec.env = clean_nova_bridge_env(inherited_env, caller);
     const CommandOutput out = runner.run(spec, 60, {});
-    if (action == "seat list") {
-        // Vault audit L1: every AI may list seats, children too, so nova-secrets' own words (store paths, recovery
-        // instructions, stderr) never cross, as in v1 (tools/secrets/mcp.go): a fixed error, or only the lines of the
-        // fixed shape "<seat> file=yes|no rule=yes|no", or "None.".
-        if (!out.spawn_error.empty() || out.timed_out || out.exit_code != 0) {
-            return BrokerInfraResult{false, false, "nexus_secrets seat list: vault operation failed", dec.capability,
-                                     target, action, dec.domain, {}};
-        }
-        return BrokerInfraResult{true, false, seat_list_public_lines(out.stdout_text), dec.capability, target, action,
-                                 dec.domain, {}};
+    // Vault audit L1 + follow-up: nova-secrets' own words (store paths, recovery instructions, stderr, a spawn error)
+    // never cross, for any bridged verb, as in v1 (tools/secrets/mcp.go): one fixed error, "vault operation failed";
+    // seat list answers only the lines of the fixed shape "<seat> file=yes|no rule=yes|no", or "None."; init, seat add,
+    // seat remove and grant answer "Done.".
+    if (!out.spawn_error.empty() || out.timed_out || out.exit_code != 0) {
+        return BrokerInfraResult{false, false, kVaultOperationFailed, dec.capability, target, action, dec.domain, {}};
     }
-    if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SECRETS BRIDGE ERROR: " + out.spawn_error, dec.capability, target, action, dec.domain, {}};
-    }
-    std::string txt = out.stdout_text + (out.stderr_text.empty() ? "" : ("\n" + out.stderr_text));
-    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
-                             txt.empty() ? ("Exit " + std::to_string(out.exit_code)) : txt,
+    return BrokerInfraResult{true, false, action == "seat list" ? seat_list_public_lines(out.stdout_text) : "Done.",
                              dec.capability, target, action, dec.domain, {}};
 }
 
