@@ -10,7 +10,7 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
+	le "encoding/binary"
 	"io"
 	"net"
 	"os"
@@ -295,7 +295,7 @@ func i386Exit() []byte {
 	for _, v := range []any{uint16(2), uint16(3), uint32(1), uint32(base + ehsize + phsize), uint32(ehsize), uint32(0), uint32(0),
 		uint16(ehsize), uint16(phsize), uint16(1), uint16(0), uint16(0), uint16(0),
 		uint32(1), uint32(0), uint32(base), uint32(base), size, size, uint32(5), uint32(0x1000)} {
-		_ = binary.Write(&b, binary.LittleEndian, v)
+		_ = le.Write(&b, le.LittleEndian, v)
 	}
 	b.Write(code)
 	return b.Bytes()
