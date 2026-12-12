@@ -5696,7 +5696,9 @@ void Hub::refresh(SessionId id) {
             pipWhy = "a file job runs";
         } else if (waiting_.contains(id) && pendingShowsWork(stopped(stored->info.aiName), view.credits.out)) {
             view.activity = Activity::Working;
-            pipWhy = "pending work it waits on: a wake, a ledger declaration or a reply";
+            const std::string peer = awaitedPeer(id, goalClock_());
+            pipWhy = peer.empty() ? std::string("pending work it waits on: a wake or a ledger declaration")
+                                  : "pending work it waits on: a reply from " + peer;
         } else {
             pipWhy = stopped(stored->info.aiName) ? "stopped by the person; waiting for their prompt"
                                                   : "waiting for the person";
@@ -5963,18 +5965,20 @@ bool Hub::replyMayCome(const std::string& peer, std::uint64_t sentAt) const {
     return idle && settled < sentAt;
 }
 
-bool Hub::awaitsReply(SessionId id, std::uint64_t now) const {
+std::string Hub::awaitedPeer(SessionId id, std::uint64_t now) const {
     const StoredSession* stored = store_.find(id);
-    if (stored == nullptr) return false;
+    if (stored == nullptr) return {};
     const auto mine = awaiting_.find(stored->info.aiName);
-    if (mine == awaiting_.end()) return false;
+    if (mine == awaiting_.end()) return {};
     const std::uint64_t start = conversationStart(id);
     for (const auto& [peer, wait] : mine->second)
         if (wakeSession(stored->info.aiName, wait.session) == id && wait.since >= start &&
                 now < wait.since + kAwaitReplyMs && replyMayCome(peer, wait.since))
-            return true;
-    return false;
+            return peer;
+    return {};
 }
+
+bool Hub::awaitsReply(SessionId id, std::uint64_t now) const { return !awaitedPeer(id, now).empty(); }
 
 void Hub::markFresh(SessionId id) {
     const std::string key = freshPrefix(id) + std::to_string(goalClock_());

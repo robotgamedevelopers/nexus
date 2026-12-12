@@ -616,6 +616,9 @@ public:
     // (sendBus), and so does the AI's blank slate (blankSlate). Kept in memory only: a server that starts again holds
     // none, as the turn the message went in is gone too.
     bool awaitsReply(SessionId id, std::uint64_t now) const;
+    // The peer whose reply holds session `id` blue at `now` (awaitsReply), the first by name; empty for none. What
+    // who <name> says of the pip's why (pipWhy_).
+    std::string awaitedPeer(SessionId id, std::uint64_t now) const;
     // The bound on one wait: an hour. A peer that is stopped, down, off duty or done (idle since the message) ends a
     // wait at once, so this only ends one whose peer stays at work on other things; a longer wait is a nexus_own
     // declaration or a wake (docs/coming-back.md), and a forgotten conversation is never blue past it.

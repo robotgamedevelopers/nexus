@@ -2555,6 +2555,8 @@ void waitingOnAReplyIsBlue() {
     CHECK(g.shown("ada") == sync::Activity::Working);
     g.prompt("cy", "who is at work");
     CHECK(has(g.query("cy", driver::BusQuery{0, {}, "who"}), "ada\\tworking"));
+    // Its pip's why names the reply it waits on (who <name>, Hub::refresh pipWhy_).
+    CHECK(has(g.hub->busStatus(g.ids["cy"], "who ada"), ": pending work it waits on: a reply from bo"));
     g.done("cy");
 
     // 2. bo's reply ends the wait: it opens ada's turn, and once that is done ada is grey, bo still at work.
