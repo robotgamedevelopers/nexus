@@ -17,8 +17,12 @@
 #                  units, in half the CPU time at -O0 (PR #885's: 230 s to 114 s on hetzner1, 2026-12-04; server.cpp
 #                  10.0 s to 4.2 s). The optimised build (-O3, with LTO) is the nightly's linux-release, as macOS's is
 #                  (mac-debug per pull request, mac-release nightly)
-#   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
-#                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
+#   linux-window   linux-pr with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11), nexus's
+#                  own code at -O0 as linux-pr's, for ci.yml's linux-window and linux-window-program jobs (cache-warm.yml
+#                  warms it); the packages it needs come from nova-fleet runner-packages. At -O3 a header change cut
+#                  those jobs off at their 2 minutes: tests/window/test_input.cpp (16k lines, one translation unit) is
+#                  the build's last step and took 66 to 103 s alone on vision (7 of 78 linux-window jobs cut off,
+#                  2026-12-12, job 150661982856: 23 compiles, built in 99 s, test_input.cpp done 26 s after the rest)
 #   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
 # Warnings are errors: CMakeLists.txt sets the flags.
 name: nexus-build
@@ -160,6 +164,7 @@ runs:
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-window)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION=-O0 \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-asan)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${off[@]}" "${launch[@]}" \

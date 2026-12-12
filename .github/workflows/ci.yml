@@ -503,8 +503,8 @@ jobs:
 
   # Both window jobs run on the runners labelled nexus-build (vision's, 64 cores), where a build that touches a header
   # the server and the window share is not held back by other jobs' load as on a 16-core machine (#855).
-  # The Linux window (Wayland only, never X11: AGENTS.md "Platform targets"): a Release build with NEXUS_WINDOW=ON over
-  # Prax's Wayland and fontconfig backends, in the runner's own build directory (linux-window, warmed by cache-warm.yml),
+  # The Linux window (Wayland only, never X11: AGENTS.md "Platform targets"): a Release build with NEXUS_WINDOW=ON, nexus's
+  # own code at -O0 as the linux job's (nexus-build linux-window says why), over Prax's Wayland and fontconfig backends, in the runner's own build directory (linux-window, warmed by cache-warm.yml),
   # in two jobs at once: this one builds what the window's tier_pr tests run but for the nexus program
   # (tier_pr_build_window, cmake/tiers.cmake) and runs those tests, the window's unit tests; linux-window-program builds
   # the nexus program (the whole server with the window) and runs the tests that start it, the headless screenshots
