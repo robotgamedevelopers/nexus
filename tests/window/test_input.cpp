@@ -4312,7 +4312,7 @@ void personBubblesWrapFromTheRight() {
     for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.fullWidthMessages = mobile;
+        h.view.idiom = mobile ? "pad" : "desktop";
         const float share = mobile ? 1.f : 0.5f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
@@ -5073,8 +5073,11 @@ void sentBalanceMeasuresOnce() {
 }
 
 void workLinesClipAtReplyWidth() {
-    for (const float viewport : {650.f, 1000.f, 1600.f}) {
+    struct Case { const char* idiom; float viewport; };
+    for (const auto [idiom, viewport] : {Case{"desktop", 650.f}, Case{"desktop", 1000.f}, Case{"desktop", 1600.f},
+                                        Case{"phone", 402.f}, Case{"pad", 1024.f}}) {
         Harness h;
+        h.view.idiom = idiom;
         h.extent = h.view.extent = {viewport, 1400};
         std::string command;
         for (int i = 0; i < 100; ++i) command += "café 世界 ";
@@ -5087,7 +5090,10 @@ void workLinesClipAtReplyWidth() {
         // The panel's left inset is the prompt text's (leftEdgeInset in view.cpp), its right the bubble padding.
         const float inset = h.look.ui.prompt_border_width + h.look.prompt.paddingX * k;
         CHECK(near(bubble.left, column.left + inset));
-        CHECK((bubble.right - bubble.left) <= (column.right - column.left - inset - h.look.ui.bubble_padding_x * k) * 2.f / 3.f + 1);
+        const float room = column.right - column.left - inset - h.look.ui.bubble_padding_x * k;
+        const float limit = h.view.idiom == "desktop" ? room * 2.f / 3.f : room;
+        CHECK(bubble.right - bubble.left <= limit + 1);
+        CHECK(bubble.right - bubble.left > limit * .8f);
         auto leaf = prLayoutNodeFirstChild(h.tree, group);
         while (leaf && prLayoutNodeKind(h.tree, leaf) != PrLayoutNodeKind_Text)
             leaf = prLayoutNodeFirstChild(h.tree, leaf);
@@ -5111,14 +5117,39 @@ void workLinesClipAtReplyWidth() {
     }
 }
 
+void mobileWidthFollowsLivePolicy() {
+    for (const char* idiom : {"phone", "pad"}) {
+        Harness h;
+        h.view.idiom = idiom;
+        h.view.windowApp.transcriptStyle.replyWidth = 60;
+        h.view.windowApp.surface.ui.person_bubble_max_percent = 45;
+        const auto begin = [&] { return beginWindowFrame(h.view, h.kit, h.fonts); };
+        CHECK(begin());
+        CHECK(!begin());
+        for (bool full : {false, true}) {
+            h.view.windowApp.surface.flags.mobile_full_width_replies = full;
+            CHECK(windowWantsFrame(h.view));
+            CHECK(begin());
+            CHECK(!begin());
+            CHECK(h.look.transcriptStyle.replyWidth == (full ? 100 : 60));
+            CHECK(h.look.ui.person_bubble_max_percent == (full ? 100 : 45));
+            CHECK(!windowWantsFrame(h.view));
+            h.view.breathing = true;
+            CHECK(windowWantsFrame(h.view));
+            h.view.breathing = false;
+        }
+    }
+}
+
 void warningsUseReplyWidthFromTheLeft() {
     Harness h;
     const std::string warning = "WARNING: " + std::string(30, 'x') + " ";
     std::string text;
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
-    for (bool mobile : {false, true}) {
-        h.view.fullWidthMessages = mobile;
+    for (const char* idiom : {"desktop", "phone", "pad"}) {
+        h.view.idiom = idiom;
+        const bool mobile = h.view.idiom != "desktop";
         h.frame(); h.frame();
         const auto entry = h.entries().front();
         const auto row = h.bounds(entry);
@@ -10636,8 +10667,11 @@ void scrolledUpKeepsItsPlaceAsHeightsAreMeasured() {
 
 // With `queued` prompts in the tab's queue, drawn after the transcript: the column's last item is the newest queued
 // prompt if there is one, else the newest entry.
-void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued) {
+void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued, const char* idiom = "desktop") {
     Harness h;
+    h.view.idiom = idiom;
+    if (h.view.idiom == "phone") h.extent = h.view.extent = {402, 874};
+    if (h.view.idiom == "pad") h.extent = h.view.extent = {1024, 900};
     // Enough entries that only those in sight and a screen either side are declared, with a spacer above them.
     constexpr int kLines = 600;
     for (int i = 0; i < kLines; ++i)
@@ -13981,7 +14015,7 @@ void desktopRepliesWrapAtTwoThirds() {
              Case{true, 402.f}, Case{true, 1024.f}, Case{true, 1366.f}}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.fullWidthMessages = mobile;
+        h.view.idiom = mobile ? (viewport < 600 ? "phone" : "pad") : "desktop";
         std::string reply;
         for (int i = 0; i < 12; ++i) reply += "The nightly went red in the link walk when the window reconnected early. ";
         h.model.append(0, {EntryKind::AI, reply});
@@ -14060,7 +14094,7 @@ void compactWidthRepliesTakeTheWholeColumn() {
     float text = 0, column = 0;
     widths(&text, &column);
     CHECK(column > 100 && text < column * 0.7f);
-    h.view.fullWidthMessages = true;
+    h.view.idiom = "phone";
     h.frame();
     h.frame();
     float fullText = 0, fullColumn = 0;
@@ -15105,6 +15139,7 @@ const InputCase kInputCases[] = {
     {"sentBubblesBalanceShortWraps", [] { sentBubblesBalanceShortWraps(); }},
     {"sentBalanceMeasuresOnce", [] { sentBalanceMeasuresOnce(); }},
     {"workLinesClipAtReplyWidth", [] { workLinesClipAtReplyWidth(); }},
+    {"mobileWidthFollowsLivePolicy", [] { mobileWidthFollowsLivePolicy(); }},
     {"warningsUseReplyWidthFromTheLeft", [] { warningsUseReplyWidthFromTheLeft(); }},
     {"conversationBubblesAndSignInCard", [] { conversationBubblesAndSignInCard(); }},
     {"signInCardInTheShippedMenu", [] { signInCardInTheShippedMenu(); }},
@@ -15132,6 +15167,8 @@ const InputCase kInputCases[] = {
     {"cutLineStaysWithItsTabAndDraft", [] { cutLineStaysWithItsTabAndDraft(); }},
     {"scrollPastTheEndCountsTheLastItemOnce", [] { scrollPastTheEndCountsTheLastItemOnce(); }},
     {"scrolledUpKeepsItsPlaceAsHeightsAreMeasured", [] { scrolledUpKeepsItsPlaceAsHeightsAreMeasured(); }},
+    {"phoneScroll", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0, "phone"); }},
+    {"tabletScroll", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0, "pad"); }},
     {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(0)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0); }},
     {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(3)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(3); }},
     {"toolLinesAreOneCompactLine", [] { toolLinesAreOneCompactLine(); }},
@@ -15250,7 +15287,14 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--long-entries") { longEntriesLayOutAsWhole(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") {
+        personBubblesWrapFromTheRight();
+        desktopRepliesWrapAtTwoThirds();
+        mobileWidthFollowsLivePolicy();
+        warningsUseReplyWidthFromTheLeft();
+        workLinesClipAtReplyWidth();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); longRunsEndWell(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);

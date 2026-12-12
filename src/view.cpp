@@ -10023,7 +10023,7 @@ PrKitTheme windowTheme(PrFontSet* fonts, bool overlay, int steps, float opacity,
 namespace {
 
 // The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
-// prompt width this form factor takes (promptWidthFor). On iOS and iPadOS the AI's replies and the person's messages take
+// prompt width this form factor takes (promptWidthFor). On phones and tablets the AI's replies and the person's messages take
 // the column's whole width (View::fullWidthMessages); a desktop keeps the policy's shares (reply_width, two thirds;
 // person_bubble_max_percent, a half).
 PromptStyle askedPromptOf(const View& view) {
@@ -10033,12 +10033,12 @@ PromptStyle askedPromptOf(const View& view) {
 }
 TranscriptStyle askedTranscriptOf(const View& view) {
     TranscriptStyle transcript = view.windowApp.transcriptStyle;
-    if (view.fullWidthMessages) transcript.replyWidth = 100;
+    if (view.fullWidthMessages()) transcript.replyWidth = 100;
     return transcript;
 }
 UiMetrics askedUiOf(const View& view) {
     UiMetrics ui = view.windowApp.surface.ui;
-    if (view.fullWidthMessages) ui.person_bubble_max_percent = 100;
+    if (view.fullWidthMessages()) ui.person_bubble_max_percent = 100;
     return ui;
 }
 
