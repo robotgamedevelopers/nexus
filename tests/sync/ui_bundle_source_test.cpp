@@ -1,6 +1,6 @@
-// Unit tests of the server's client UI bundle (src/server/ui_bundle_source.h): the bundle applied on its machine,
-// else the packaged rules handed in; read again only when the file changed; a change of stamp said once. Its file is in
-// the test's own working directory; the packaged rules are the test's own text. No clock, no socket.
+// Unit tests of the server's client UI bundle (src/server/ui_bundle_source.h): the bundle applied on its machine, or
+// none; read again only when the file changed; a change of stamp said once. Its file is in the test's own working
+// directory. No clock, no socket.
 
 #include <cstdio>
 #include <filesystem>
@@ -32,22 +32,18 @@ void write(const std::string& path, const std::string& text) {
 int main() {
     const std::string path = "policy.bundle.json";
     std::filesystem::remove(path);
-    int packagedReads = 0;
-    nexus::server::UiBundleSource source(path, [&](std::string&) {
-        ++packagedReads;
-        return std::string("{\"packaged\":true}");
-    });
+    nexus::server::UiBundleSource source(path);
 
-    // No applied bundle: the packaged rules, said as a change once.
-    CHECK(source.refresh());
-    CHECK(source.stamp() == nexus::sync::uiBundleStamp("{\"packaged\":true}"));
+    // No applied bundle: none, never the packaged rules (which the window on this machine would write as applied).
     CHECK(!source.refresh());
-    CHECK(packagedReads == 1);
+    CHECK(source.bundle() == nullptr);
+    CHECK(!source.refresh());
 
     // A deploy writes the applied bundle: read, a change.
     write(path, "{\"applied\":1}");
     CHECK(source.refresh());
     CHECK(source.bundle()->bytes == "{\"applied\":1}");
+    CHECK(source.stamp() == nexus::sync::uiBundleStamp("{\"applied\":1}"));
     CHECK(!source.refresh());
 
     // Another apply of another size: a change again.
@@ -55,20 +51,16 @@ int main() {
     CHECK(source.refresh());
     CHECK(source.stamp() == nexus::sync::uiBundleStamp("{\"applied\":22}"));
 
-    // The file removed: the packaged rules again.
+    // The file removed: none from now, said once.
     std::filesystem::remove(path);
     CHECK(source.refresh());
-    CHECK(source.bundle()->bytes == "{\"packaged\":true}");
+    CHECK(source.bundle() == nullptr);
+    CHECK(!source.refresh());
 
-    // A server whose packaged rules cannot be made, and no file: no bundle, and why.
-    nexus::server::UiBundleSource none("", [](std::string& why) {
-        why = "the packaged rules lack client.star";
-        return std::string();
-    });
-    std::string why;
-    CHECK(!none.refresh(&why));
-    CHECK(none.bundle() == nullptr);
-    CHECK(why.find("client.star") != std::string::npos);
+    // A server with no home: none.
+    nexus::server::UiBundleSource homeless("");
+    CHECK(!homeless.refresh());
+    CHECK(homeless.bundle() == nullptr);
 
     if (failures != 0) {
         std::fprintf(stderr, "ui_bundle_source_test: %d failures\n", failures);

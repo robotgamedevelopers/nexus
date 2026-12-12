@@ -91,9 +91,12 @@ layer.
 Every window linked to a server runs that server's UI rules (Glenn, 2026-12-11: "we need to update the UI too when
 we deploy. the clients connecting to a server should all have the same UI"). The server holds one client bundle: the
 one applied on its own machine, `~/.nexus/client/policy.bundle.json` beside its home (which the deploy and
-`nexus-policy apply client` there write), else the client rules its build packages. It reads it at its start and
-again within a second of the file changing, and its log says `client UI bundle <stamp>, for every window that takes
-it`.
+`nexus-policy apply client` there write). It reads it at its start and again within a second of the file changing,
+and its log says `client UI bundle <stamp>, for every window that takes it`. A server with no applied bundle sends
+none, and each window runs its own rules as before: it never sends its packaged rules in their place, since the window
+on its own machine shares that file and would write them there as an applied bundle, which a later build would then
+run in place of its own packaged rules. Removing the server's bundle stops sending; a window keeps the last it took
+until its own file is removed.
 
 - **The handshake.** A window says the stamp of its own bundle in its Hello when it links (`Hello.ui_bundle`, with
   `ui-bundle` among its capabilities; the stamp is the one `policy.verdict.json` names). The server's state for that

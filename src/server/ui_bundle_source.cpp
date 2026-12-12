@@ -12,8 +12,7 @@ namespace {
 constexpr std::uintmax_t kMaxBundleBytes = 2 * 1024 * 1024;
 } // namespace
 
-UiBundleSource::UiBundleSource(std::string path, Packaged packaged)
-    : path_(std::move(path)), packaged_(std::move(packaged)) {}
+UiBundleSource::UiBundleSource(std::string path) : path_(std::move(path)) {}
 
 bool UiBundleSource::refresh(std::string* why) {
     std::error_code ec;
@@ -30,29 +29,24 @@ bool UiBundleSource::refresh(std::string* why) {
     size_ = size;
     time_ = time;
     const std::string before = stamp();
-    if (present) {
-        if (size > kMaxBundleBytes) {
-            if (why) *why = path_ + " is " + std::to_string(size) + " bytes, over the " +
-                std::to_string(kMaxBundleBytes) + " a policy bundle may be; the windows keep the bundle they have";
-            return false;
-        }
-        std::ifstream in(path_, std::ios::binary);
-        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (!in.good() && !in.eof()) {
-            if (why) *why = "could not read " + path_ + "; the windows keep the bundle they have";
-            return false;
-        }
-        if (!bytes.empty()) {
-            bundle_ = sync::makeUiBundle(std::move(bytes));
-            return bundle_->stamp != before;
-        }
+    if (!present) {
+        bundle_.reset();
+        return !before.empty();
     }
-    // No applied bundle: the client rules this build packages, as a window with no bundle file of its own runs.
-    std::string packagedWhy;
-    std::string bytes = packaged_ ? packaged_(packagedWhy) : std::string();
-    if (bytes.empty()) {
-        if (why && !packagedWhy.empty()) *why = "the packaged client rules: " + packagedWhy;
+    if (size > kMaxBundleBytes) {
+        if (why) *why = path_ + " is " + std::to_string(size) + " bytes, over the " + std::to_string(kMaxBundleBytes) +
+            " a policy bundle may be; the windows keep the bundle they have";
         return false;
+    }
+    std::ifstream in(path_, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (!in.good() && !in.eof()) {
+        if (why) *why = "could not read " + path_ + "; the windows keep the bundle they have";
+        return false;
+    }
+    if (bytes.empty()) {
+        bundle_.reset();
+        return !before.empty();
     }
     bundle_ = sync::makeUiBundle(std::move(bytes));
     return bundle_->stamp != before;

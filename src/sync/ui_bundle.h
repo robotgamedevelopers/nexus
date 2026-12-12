@@ -2,7 +2,7 @@
 // deploy. the clients connecting to a server should all have the same UI"; docs/ui-configuration.md, "The UI comes
 // from the server"). The server holds one client policy bundle: the one applied on its machine
 // (~/.nexus/client/policy.bundle.json beside its own home, which a deploy and `nexus-policy apply client` there write),
-// else the client rules its build packages. Every window that takes it is sent it, and checks and adopts it as it does
+// or none (server/ui_bundle_source.h says why never its packaged rules). Every window that takes it is sent it, and checks and adopts it as it does
 // a bundle applied on its own machine: validated by its own validator first, written atomically, adopted live with no
 // restart; a bundle it refuses leaves its own in place. The person's layer (ui-layer.json) stays the window's own, on
 // top. What rides here is UI policy alone, never a grant or an identity: those are bound at the transport.

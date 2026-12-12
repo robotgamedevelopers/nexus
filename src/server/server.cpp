@@ -878,12 +878,11 @@ bool Server::restoreAll(std::string* why) {
     hub_->adminWith([this](const sync::SessionInfo& info) { return drivers_ && drivers_->admin(info); });
     refreshLimits();   // the policy's timers and limits, before any driver starts
     // The client UI bundle every window that takes it is sent (sync/ui_bundle.h): the one applied on this machine,
-    // beside this server's home (~/.nexus/client/policy.bundle.json), else the client rules this build packages.
+    // beside this server's home (~/.nexus/client/policy.bundle.json); none when there is none.
     {
         const char* home = std::getenv("HOME");
         uiBundle_ = std::make_unique<UiBundleSource>(
-            home && *home ? std::string(home) + "/.nexus/client/policy.bundle.json" : std::string(),
-            [](std::string& why) { return policy::packagedBundle("client", why); });
+            home && *home ? std::string(home) + "/.nexus/client/policy.bundle.json" : std::string());
         refreshUiBundle();
     }
     hub_->placeNewAIs(machine, paths_.home);
@@ -2878,8 +2877,12 @@ void Server::refreshUiBundle() {
     const bool changed = uiBundle_->refresh(&why);
     if (!why.empty()) std::fprintf(stderr, "nexus-server: client UI bundle: %s\n", why.c_str());
     if (!changed) return;
-    std::fprintf(stderr, "nexus-server: client UI bundle %s, for every window that takes it\n",
-        uiBundle_->stamp().c_str());
+    if (uiBundle_->bundle()) {
+        std::fprintf(stderr, "nexus-server: client UI bundle %s, for every window that takes it\n",
+            uiBundle_->stamp().c_str());
+    } else {
+        std::fprintf(stderr, "nexus-server: no client UI bundle applied on this machine; the windows keep their own\n");
+    }
     for (Link& l : links_) l.link->setState(stateOf(l));
 }
 
