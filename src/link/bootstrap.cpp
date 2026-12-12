@@ -1,5 +1,7 @@
 #include "link/bootstrap.h"
 
+#include "prng.h"
+
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
@@ -7,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <sstream>
 
 namespace nexus::link {
@@ -57,15 +60,71 @@ std::string ended(const CommandResult& r) {
 
 } // namespace
 
+bool nonceUsable(std::string_view nonce) {
+    return nonce.size() == kNonceDigits &&
+        std::all_of(nonce.begin(), nonce.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+std::string makeNonce() {
+    unsigned char bytes[kNonceDigits / 2];
+    PRNG().fill(bytes, sizeof bytes);   // /dev/urandom, as the session key's own (mosh's crypto/prng.h); throws on failure
+    static const char kHex[] = "0123456789abcdef";
+    std::string nonce;
+    for (unsigned char b : bytes) {
+        nonce += kHex[b >> 4];
+        nonce += kHex[b & 15];
+    }
+    std::fill(std::begin(bytes), std::end(bytes), 0);
+    return nonce;
+}
+
+bool nonceFromInput(std::string_view input, std::string* nonce, std::string* why) {
+    nonce->clear();
+    std::string_view line = input.substr(0, std::min(input.size(), kNonceMaxInput));
+    const std::size_t newline = line.find('\n');
+    if (newline != std::string_view::npos) {
+        line = line.substr(0, newline);
+    } else if (input.size() > kNonceMaxInput) {
+        *why = "the nonce on standard input is longer than a nonce";
+        return false;
+    }
+    if (!line.empty() && line.back() == '\r')
+        line.remove_suffix(1);
+    if (line.empty()) {
+        *why = "no nonce came on standard input";
+        return false;
+    }
+    if (!nonceUsable(line)) {
+        *why = "the nonce on standard input is not " + std::to_string(kNonceDigits) + " lowercase hex digits";
+        return false;
+    }
+    *nonce = std::string(line);
+    return true;
+}
+
+std::string withNonce(const std::string& line, const std::string& nonce) {
+    return nonce.empty() ? line : line + " nonce " + nonce;
+}
+
 std::string connectLine(const std::string& port, const std::string& key, std::uint32_t format,
                         const std::string& hello) {
     return kConnect + port + " " + key + (format == 0 ? std::string() : " format " + std::to_string(format)) +
         (hello.empty() ? std::string() : " hello " + hello);
 }
 
-bool parseConnect(const std::string& line, Connect* out) {
-    if (line.compare(0, sizeof(kConnect) - 1, kConnect) != 0)
+bool parseConnect(const std::string& whole, Connect* out) {
+    if (whole.compare(0, sizeof(kConnect) - 1, kConnect) != 0)
         return false;
+    // The window's nonce, last when the line has one: no field before it holds a space or the word (a Hello is hex).
+    std::string line = whole;
+    std::string nonce;
+    const char kNonceWord[] = " nonce ";
+    if (const std::size_t at = line.rfind(kNonceWord); at != std::string::npos) {
+        nonce = line.substr(at + sizeof(kNonceWord) - 1);
+        if (!nonceUsable(nonce))
+            return false;
+        line.resize(at);
+    }
     const std::string rest = line.substr(sizeof(kConnect) - 1);
     const std::size_t space = rest.find(' ');
     if (space == std::string::npos)
@@ -120,7 +179,7 @@ bool parseConnect(const std::string& line, Connect* out) {
             return false;
     }
     if (out != nullptr)
-        *out = Connect{port, key, format, hello};
+        *out = Connect{port, key, format, hello, nonce};
     return true;
 }
 
@@ -173,6 +232,8 @@ Command bootstrapCommand(const Bootstrap& b) {
     if (!b.udpAddress.empty()) {
         variables.push_back(std::string(kUdpAddressVariable) + "=" + b.udpAddress);
     }
+    // Where the nonce is, never the nonce: it goes on standard input (bootstrap), which neither ps nor the line shows.
+    variables.push_back(std::string(kNonceVariable) + "=" + kNonceOnStdin);
     std::vector<std::string> command;
     if (!variables.empty()) {
         command = {"env"};
@@ -235,23 +296,84 @@ bool sshHostUsable(std::string_view host, std::string* why) {
 bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why) {
     if (!b.local && !sshHostUsable(b.host, why))
         return false;
-    const Command c = bootstrapCommand(b);
+    Command c = bootstrapCommand(b);
+    const std::string nonce = makeNonce();
+    c.input = nonce + "\n";
     const CommandResult r = run(c, b.timeoutSeconds);
+    c.input.assign(c.input.size(), '\0');
+    *out = Connect{};
+    // The line is taken only when it is bound to this request (audit r2, identity). The command runs through the login
+    // shell, so whatever a login file prints comes before nexus-server new's own line: such text can print a line of
+    // its own, or end without a newline so that the server's line is glued onto it and no longer parses, or stand alone
+    // when nexus-server is missing or fails. So: the command must have exited 0; its output must end with the CONNECT
+    // line, whole (from a line's start to the final newline, nothing after it), and hold no other; and the line must
+    // carry the nonce this window wrote on the command's standard input, which nothing printed before the server ran
+    // can know.
+    const bool exited = r.end == CommandResult::End::Exited && r.code == 0;
     std::istringstream lines(r.out);
     std::string line;
+    std::string last;
+    std::size_t found = 0;
+    Connect connect;
     while (std::getline(lines, line)) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
-        if (parseConnect(line, out))
-            return true;
+        if (Connect parsed; parseConnect(line, &parsed) && found++ == 0)
+            connect = std::move(parsed);
+        last = line;
     }
+    const bool lastIsConnect = !r.out.empty() && r.out.back() == '\n' && parseConnect(last, nullptr);
+    const std::string from = b.local ? std::string("this machine's") : b.host + "'s";
+    auto scrub = [&](std::string* text) {
+        text->assign(text->size(), '\0');
+    };
+    if (exited && found > 1) {
+        scrub(&connect.key);
+        // Neither line is quoted: each holds a key.
+        *why = "the server did not start: " + c.shown + " printed more than one CONNECT line, so which is the "
+            "server's cannot be told; a login file of " + from + " shell may print one: refused";
+        return false;
+    }
+    if (exited && found == 1 && !lastIsConnect) {
+        scrub(&connect.key);
+        *why = "the server did not start: " + c.shown + " printed its CONNECT line with more after it, or a line "
+            "before it with no newline at its end; nexus-server new prints its line last and whole, and a login file of " +
+            from + " shell may print the rest: refused";
+        return false;
+    }
+    if (exited && found == 1 && connect.nonce.empty()) {
+        scrub(&connect.key);
+        *why = "the server did not start: " + c.shown + " printed a CONNECT line without this window's nonce: "
+            "nexus-server on " + (b.local ? std::string("this machine") : b.host) + " is from before the nonce (update "
+            "it), or the line is not the server's: refused";
+        return false;
+    }
+    if (exited && found == 1) {
+        // Compared in full, whatever differs first: how far a wrong one matched says nothing.
+        unsigned char differs = 0;
+        for (std::size_t i = 0; i < kNonceDigits; ++i)
+            differs |= static_cast<unsigned char>(connect.nonce[i] ^ nonce[i]);
+        if (differs != 0) {
+            scrub(&connect.key);
+            *why = "the server did not start: " + c.shown + " printed a CONNECT line that does not carry this "
+                "window's nonce, so it is not the answer to this request; a login file of " + from + " shell may "
+                "print one: refused";
+            return false;
+        }
+        *out = std::move(connect);
+        return true;
+    }
+    scrub(&connect.key);
     // Standard output is quoted only when nothing in it looks like a CONNECT line, which could hold a key.
     const bool malformed = r.out.find("NEXUS CONNECT") != std::string::npos;
     std::string err = lastLine(r.err);
     if (err.empty() && !malformed)
         err = lastLine(r.out);
+    // A command that did not exit 0 is not taken, whatever it printed: a login file's line stands alone when
+    // nexus-server is missing or fails.
     *why = "the server did not start: " + c.shown + " " + ended(r) +
-        (malformed ? " with a CONNECT line that does not parse" : " without a CONNECT line") +
+        (found != 0 ? " (a CONNECT line from a command that did not succeed is not taken)" :
+         malformed ? " with a CONNECT line that does not parse" : " without a CONNECT line") +
         (err.empty() ? "" : ": " + err);
     if (r.end == CommandResult::End::Exited && (r.code == 127 || r.code == 126) && b.local)
         *why += "; start the window where SHELL names your login shell, and install nexus-server where that shell "
@@ -266,6 +388,8 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
         for (std::size_t at = 0; !stated.empty() && (at = why->find(stated, at)) != std::string::npos;)
             why->replace(at, stated.size(), "...");
     }
+    for (std::size_t at = 0; (at = why->find(nonce, at)) != std::string::npos;)
+        why->replace(at, nonce.size(), "...");
     return false;
 }
 

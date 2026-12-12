@@ -2558,7 +2558,8 @@ int run_ssp_server_loop(
     std::int64_t max_ms,
     const std::string& state_dir,
     bool key_is_new,
-    bool print_connect) {
+    bool print_connect,
+    const std::string& connect_nonce) {
     if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
         std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
         return 2;
@@ -2583,7 +2584,12 @@ int run_ssp_server_loop(
     }
 
     std::string connect_line = core::link::format_connect_line(udp.local_port(), key);
-    if (print_connect) std::printf("%s", connect_line.c_str());
+    if (print_connect) {
+        // The bootstrap's nonce on the printed line alone: it binds the line to that request (core/link/link.h).
+        std::string printed = core::link::format_connect_line(udp.local_port(), key, connect_nonce);
+        std::printf("%s", printed.c_str());
+        core::link::secure_zero(printed.data(), printed.size());
+    }
     else std::printf("nexus-engine ssp-server: listening on %s port %u\n", bind_host.c_str(), static_cast<unsigned>(udp.local_port()));
     std::fflush(stdout);
     if (!ready_file.empty()) {

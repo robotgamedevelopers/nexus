@@ -172,8 +172,27 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server: link key: %s\n", ks.what.c_str());
             return 1;
         }
+        // The bootstrap's nonce (core/link/link.h kConnectNonceVariable), on standard input, for the printed line.
+        std::string connect_nonce;
+        if (const char* where = std::getenv(nexus::core::link::kConnectNonceVariable); print_connect && where != nullptr) {
+            if (std::strcmp(where, nexus::core::link::kConnectNonceOnStdin) != 0) {
+                std::fprintf(stderr, "nexus-engine ssp-server: %s is not %s\n", nexus::core::link::kConnectNonceVariable,
+                             nexus::core::link::kConnectNonceOnStdin);
+                return 2;
+            }
+            std::string input;
+            char c = 0;
+            while (input.size() <= nexus::core::link::kConnectNonceMaxInput && std::fread(&c, 1, 1, stdin) == 1) {
+                input += c;
+                if (c == '\n') break;
+            }
+            if (const auto ns = nexus::core::link::read_connect_nonce(input, connect_nonce); !ns.ok()) {
+                std::fprintf(stderr, "nexus-engine ssp-server: %s\n", ns.what.c_str());
+                return 2;
+            }
+        }
         const int rc = run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir, key_is_new,
-                                           print_connect);
+                                           print_connect, connect_nonce);
         nexus::core::link::secure_zero(key.data(), key.size());
         return rc;
     }

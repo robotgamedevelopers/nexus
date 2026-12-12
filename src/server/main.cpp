@@ -311,7 +311,31 @@ int nexusServerMain(int argc, char** argv) {
         // reconnect.
         const char* askRunning = std::getenv(nexus::link::kAskRunningVariable);
         const bool start = askRunning == nullptr || std::strcmp(askRunning, "1") != 0;
-        return nexus::server::newSession(paths, start ? selfPath() : std::string(), client);
+        // The window's nonce (link/bootstrap.h kNonceVariable), read on standard input before anything else is done,
+        // and echoed at the end of the CONNECT line, so that the window can tell its answer from a line a login file
+        // printed. Asked for and not given, nothing is started: the window would refuse the line anyway.
+        std::string nonce;
+        if (const char* where = std::getenv(nexus::link::kNonceVariable)) {
+            if (std::strcmp(where, nexus::link::kNonceOnStdin) != 0) {
+                std::fprintf(stderr, "nexus-server: %s is not %s; the nonce comes only on standard input\n",
+                    nexus::link::kNonceVariable, nexus::link::kNonceOnStdin);
+                return 2;
+            }
+            std::string input;
+            char c = 0;
+            while (input.size() <= nexus::link::kNonceMaxInput && c != '\n') {
+                const ssize_t n = ::read(0, &c, 1);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+                input += c;
+            }
+            std::string nonceWhy;
+            if (!nexus::link::nonceFromInput(input, &nonce, &nonceWhy)) {
+                std::fprintf(stderr, "nexus-server: %s\n", nonceWhy.c_str());
+                return 2;
+            }
+        }
+        return nexus::server::newSession(paths, start ? selfPath() : std::string(), client, nonce);
     }
     if (command == "serve") {
         // The sandbox's bwrap and socat that the build made beside this program on Linux (cmake/sandbox.cmake), for

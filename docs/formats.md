@@ -212,6 +212,9 @@ its cause in the log.
    the window's `min_peer`. Otherwise it answers `NEXUS CONNECT <port> <key> format <m>[ hello <its Hello>]`, where `m`
    is the older of the two protos: versions that differ work together. It adds `format <m>` only when the window
    stated one, and its Hello only when the window stated one. With no `format` in the answer, the link is format 1.
+   `nexus-server new` itself, not the running server, ends the line with ` nonce <n>`, the window's nonce, which it reads
+   on standard input when the window's environment says `NEXUS_CONNECT_NONCE=stdin` (`src/link/bootstrap.h`); a window
+   from before the nonce states none and gets the line as before.
 4. The window decides the same on the server's Hello (a server from before Hello: its format, working with every
    older window). A refusal is one plain line, naming which end is too old and what to do: the window shows it
    centred over its dashboard and AI tabs in the "Disconnected" card's place (`LinkState::refused`), whether the

@@ -3765,7 +3765,7 @@ std::string formatRefusalReply(const Client& client, const sync::Hello& server) 
     return why.empty() ? std::string() : "ERROR " + why;
 }
 
-int newSession(const Paths& p, const std::string& self, const Client& client) {
+int newSession(const Paths& p, const std::string& self, const Client& client, const std::string& nonce) {
     umask(077);
     signal(SIGPIPE, SIG_IGN);
     std::string reply;
@@ -3798,7 +3798,8 @@ int newSession(const Paths& p, const std::string& self, const Client& client) {
             "the server's reply is not a CONNECT line");
         return 1;
     }
-    std::printf("%s\n", reply.c_str());
+    // The window's nonce goes on the line here, never to the running server: it is this request's alone.
+    std::printf("%s\n", link::withNonce(reply, nonce).c_str());
     std::fflush(stdout);
     return 0;
 }

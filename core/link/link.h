@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "crypto/crypto.h"
@@ -110,10 +111,14 @@ struct ConnectInfo {
     ~ConnectInfo() { secure_zero(key.data(), key.size()); }
 };
 
+// Runs argv with `input` written on its standard input, then closed (empty: nothing). The bootstrap's nonce goes there,
+// where neither ps nor the remote line can show it. `output` is the command's standard output alone: its standard
+// error is never in it (process_command_runner gives it this process's own), so what is written there after the
+// CONNECT line cannot refuse it.
 class CommandRunner {
 public: virtual ~CommandRunner() = default;
-    virtual Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms, Clock& clock, int& exit_code,
-                       std::string& output) = 0;
+    virtual Status run(const std::vector<std::string>& argv, const std::string& input, std::int64_t timeout_ms,
+                       Clock& clock, int& exit_code, std::string& output) = 0;
 };
 CommandRunner& process_command_runner();
 
@@ -131,8 +136,24 @@ bool ssh_host_usable(const std::string& target);
 std::string quote_shell_arg(const std::string& arg);
 std::string encode_key(const std::vector<std::uint8_t>& key);
 Status decode_key(const std::string& text, std::vector<std::uint8_t>& out);
-std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key);
+// The bootstrap binds the CONNECT line to its own request with a nonce: 16 random bytes, as 32 lowercase hex digits,
+// written with a newline on the remote command's standard input (never in its argv or environment), with
+// kConnectNonceVariable=kConnectNonceOnStdin in its environment to say so. The server reads it there and ends its line
+// with ` nonce <it>`. A login file's output comes before the server's line and cannot know the nonce.
+inline constexpr std::size_t kConnectNonceDigits = 32, kConnectNonceMaxInput = 64;
+inline constexpr const char* kConnectNonceVariable = "NEXUS_CONNECT_NONCE";
+inline constexpr const char* kConnectNonceOnStdin = "stdin";
+bool connect_nonce_usable(std::string_view nonce);
+Status make_connect_nonce(std::string& out);                              // platform::random_bytes
+Status read_connect_nonce(std::string_view input, std::string& nonce);     // the server's end: one nonce, then \n or end
+// `NEXUS CONNECT <port> <key>`, then ` nonce <nonce>` when one is given, then a newline.
+std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key, std::string_view nonce = {});
+// The CONNECT line of `output`: its last non-empty line, whole (a line's start to its end), and the only CONNECT line
+// in it. Text glued onto the line, or anything after it, is refused, as is a second line. A nonce on the line is read
+// and not checked (the line of a file the server wrote itself).
 Status parse_connect(const std::string& output, ConnectInfo& out);
+// The same, and the line must carry `expected_nonce` (the bootstrap's): a line without one, or with another, is refused.
+Status parse_connect(const std::string& output, std::string_view expected_nonce, ConnectInfo& out);
 std::vector<std::string> resolve_host_argv(const BootstrapOptions& opts);
 std::vector<std::string> bootstrap_argv(const BootstrapOptions& opts);
 Status resolve_host(const BootstrapOptions& opts, Clock& clock, CommandRunner& runner, std::string& out_host);

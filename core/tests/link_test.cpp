@@ -95,15 +95,21 @@ public:
     std::vector<link::Event> events;
 };
 
+// A response's "{NONCE}" is the nonce the command read on its input, as the server echoes it.
 class MockRunner final : public link::CommandRunner {
 public:
     std::vector<std::vector<std::string>> seen_argvs;
+    std::vector<std::string> seen_inputs;
     std::vector<std::pair<int, std::string>> responses;
-    link::Status run(const std::vector<std::string>& argv, std::int64_t, link::Clock&, int& code, std::string& out) override {
+    link::Status run(const std::vector<std::string>& argv, const std::string& input, std::int64_t, link::Clock&, int& code,
+                     std::string& out) override {
         seen_argvs.push_back(argv);
+        seen_inputs.push_back(input);
         if (responses.empty()) return link::Status{link::Code::os, 1, "no response"};
         code = responses.front().first;
         out = responses.front().second;
+        const std::string nonce = input.empty() ? std::string() : input.substr(0, input.size() - 1);
+        for (std::size_t at; (at = out.find("{NONCE}")) != std::string::npos;) out.replace(at, 7, nonce);
         responses.erase(responses.begin());
         return link::Status{};
     }
@@ -160,6 +166,49 @@ void test_post_quantum_keys_and_connect_parse() {
     CHECK(!link::parse_connect("NEXUS CONNECT 70000 " + e32 + "\n", ci).ok());
     CHECK(!link::parse_connect("NEXUS CONNECT 60001 " + e32 + "\nNEXUS CONNECT 60002 " + e32 + "\n", ci).ok());
     CHECK(!link::parse_connect("NEXUS CONNECT 60001 " + e32 + " extra\n", ci).ok());
+
+    // The line is the last non-empty one, whole (audit r2, identity): text a login file prints with no newline glues
+    // the server's line onto it, so that the line no longer starts its own; and nothing comes after the line.
+    const std::string forged = "NEXUS CONNECT 60500 " + link::encode_key(std::vector<std::uint8_t>(32, 0x66));
+    const std::string real = "NEXUS CONNECT 60001 " + e32;
+    CHECK(!link::parse_connect(forged + "\nx" + real + "\n", ci).ok());
+    CHECK(ci.port == 0 && ci.key.empty());
+    CHECK(!link::parse_connect(forged + "\n\x1b[0m" + real + "\n", ci).ok());
+    CHECK(!link::parse_connect(real + "\nbye\n", ci).ok());
+    CHECK(ci.port == 0 && ci.key.empty());
+    CHECK_LINK_OK(link::parse_connect("motd\n" + real + "\n\n  \r\n", ci));   // blank lines after it are nothing
+
+    // The nonce: the server's end reads it on standard input, and the line carries it; the bootstrap's parse takes only
+    // a line with its own.
+    const std::string n = "0123456789abcdef0123456789abcdef";
+    CHECK(link::connect_nonce_usable(n) && !link::connect_nonce_usable(n.substr(1)) &&
+          !link::connect_nonce_usable("0123456789ABCDEF0123456789ABCDEF") && !link::connect_nonce_usable(""));
+    std::string made, made2, read;
+    CHECK_LINK_OK(link::make_connect_nonce(made));
+    CHECK_LINK_OK(link::make_connect_nonce(made2));
+    CHECK(link::connect_nonce_usable(made) && made != made2);
+    CHECK_LINK_OK(link::read_connect_nonce(n + "\n", read));
+    CHECK(read == n);
+    CHECK_LINK_OK(link::read_connect_nonce(n, read));
+    CHECK(read == n);
+    for (const std::string& bad : {std::string(), std::string("\n"), n.substr(1) + "\n", n + "0\n", " " + n + "\n",
+                                   std::string(100, 'a')}) {
+        CHECK(!link::read_connect_nonce(bad, read).ok() && read.empty());
+    }
+    CHECK(link::format_connect_line(60004, k32, n) == "NEXUS CONNECT 60004 " + e32 + " nonce " + n + "\n");
+    CHECK(link::format_connect_line(60004, k32) == "NEXUS CONNECT 60004 " + e32 + "\n");
+    CHECK_LINK_OK(link::parse_connect("motd\n" + link::format_connect_line(60004, k32, n), n, ci));
+    CHECK(ci.port == 60004 && ci.key == k32);
+    CHECK_LINK_OK(link::parse_connect(link::format_connect_line(60004, k32, n), ci));     // read, not checked
+    CHECK(link::parse_connect(link::format_connect_line(60004, k32), n, ci).code == link::Code::protocol);   // none
+    CHECK(ci.port == 0 && ci.key.empty());
+    CHECK(link::parse_connect(link::format_connect_line(60004, k32, std::string(32, 'f')), n, ci).code ==
+          link::Code::protocol);                                                                   // another's
+    CHECK(ci.port == 0 && ci.key.empty());
+    for (const std::string& bad : {real + " nonce\n", real + " nonce " + n.substr(1) + "\n", real + " nonce " + n + " x\n",
+                                   real + " once " + n + "\n", real + " nonce 0123456789ABCDEF0123456789ABCDEF\n"}) {
+        CHECK(!link::parse_connect(bad, ci).ok());
+    }
 
     // Weak 16-byte PacketCipher refused inside Session::tick
     TestClock clock;
@@ -219,7 +268,7 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
     mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms sntrup761x25519-sha512,mlkem768x25519-sha256\n"
                           "ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com\n"},
-                      {0, "NEXUS CONNECT 61234 " + link::encode_key(std::vector<std::uint8_t>(32, 0x44)) + "\n"}};
+                      {0, "NEXUS CONNECT 61234 " + link::encode_key(std::vector<std::uint8_t>(32, 0x44)) + " nonce {NONCE}\n"}};
     CHECK_LINK_OK(link::bootstrap(opts, clock, mock, res));
 
     // #1082 M-03: a copy of ConnectInfo assigned over another leaves the copy's key, not a mix.
@@ -232,10 +281,44 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     // Valid PQ KEX + 256-bit ciphers + 256-bit session key succeeds
     std::vector<std::uint8_t> k32(32, 0x55);
     mock.responses = {{0, "user glenn\nhostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com\n"},
-                      {0, "NEXUS CONNECT 61234 " + link::encode_key(k32) + "\n"}};
+                      {0, "NEXUS CONNECT 61234 " + link::encode_key(k32) + " nonce {NONCE}\n"}};
     CHECK_LINK_OK(link::bootstrap(opts, clock, mock, res));
     CHECK(res.host == "127.0.0.1" && res.connect.port == 61234 && res.connect.key == k32);
     CHECK(mock.seen_argvs.back()[1] == "-T");
+    // The nonce went on standard input alone, never in argv (which ps shows); the line says only where it is. ssh -G
+    // was given none.
+    {
+        const std::string sent = mock.seen_inputs.back();
+        CHECK(sent.size() == link::kConnectNonceDigits + 1 && sent.back() == '\n');
+        CHECK(link::connect_nonce_usable(sent.substr(0, link::kConnectNonceDigits)));
+        for (const auto& a : mock.seen_argvs.back()) CHECK(a.find(sent.substr(0, link::kConnectNonceDigits)) == std::string::npos);
+        CHECK(mock.seen_argvs.back().back().rfind("env NEXUS_CONNECT_NONCE=stdin ", 0) == 0);
+        CHECK(mock.seen_inputs.front().empty());
+    }
+
+    // The line is taken only when bound to this request (audit r2, identity); each refused with nothing handed back.
+    {
+        const std::string g = "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com\n";
+        const std::string forged = "NEXUS CONNECT 60500 " + link::encode_key(std::vector<std::uint8_t>(32, 0x66));
+        const std::string real = "NEXUS CONNECT 61234 " + link::encode_key(k32) + " nonce {NONCE}";
+        const std::vector<std::pair<int, std::string>> refusals = {
+            {0, forged + "\n" + real + "\n"},                         // a forged line before the real one
+            {0, forged + " nonce " + std::string(32, 'a') + "\n" + real + "\n"},
+            {0, forged + "\nx" + real + "\n"},                        // glue: the real line no longer starts a line
+            {127, forged + "\n"},                                     // nexus-server missing: the forged line alone
+            {127, real + "\n"},                                       // a command that failed, whatever it printed
+            {0, forged + "\n"},                                       // exit 0, the forged line alone: no nonce
+            {0, "NEXUS CONNECT 61234 " + link::encode_key(k32) + "\n"},   // a server from before the nonce
+            {0, "NEXUS CONNECT 61234 " + link::encode_key(k32) + " nonce " + std::string(32, '0') + "\n"},   // wrong
+            {0, real + "\nbye\n"},                                     // more after the line
+        };
+        for (const auto& r : refusals) {
+            mock.responses = {{0, g}, r};
+            res.connect.port = 1;
+            CHECK(!link::bootstrap(opts, clock, mock, res).ok());
+            CHECK(res.connect.port == 0 && res.connect.key.empty());
+        }
+    }
 
     // Functional test via Layer 1 Process + local_pair (self re-exec)
     std::string self;
@@ -249,6 +332,14 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     link::BootstrapResult pres;
     CHECK_LINK_OK(link::bootstrap(p_opts, link::system_clock(), link::process_command_runner(), pres));
     CHECK(pres.host == "127.0.0.1" && pres.connect.port == 60077 && pres.connect.key.size() == 32);
+
+    // Standard error after the line is not output: the line is still the last of standard output, and is taken
+    // (#1759 review, Medium: v2 read both streams as one, so this refused a legitimate connection).
+    link::BootstrapOptions stderr_opts = p_opts;
+    stderr_opts.extra_remote_args = {"--fake-ssh-stderr-after"};
+    link::BootstrapResult sres;
+    CHECK_LINK_OK(link::bootstrap(stderr_opts, link::system_clock(), link::process_command_runner(), sres));
+    CHECK(sres.connect.port == 60078 && sres.connect.key.size() == 32);
 
     link::BootstrapOptions fail_opts = p_opts;
     fail_opts.extra_remote_args = {"--fake-ssh-fail"};
@@ -1036,9 +1127,33 @@ int main(int argc, char** argv) {
     if (argc > 1) {
         std::string arg = argv[argc - 1];
         if (arg.find("--fake-ssh-ok") != std::string::npos) {
+            // nexus-server's end: the window's nonce, read on standard input, ends the line.
+            std::string input, nonce;
+            char c = 0;
+            while (input.size() <= link::kConnectNonceMaxInput && std::fread(&c, 1, 1, stdin) == 1) {
+                input += c;
+                if (c == '\n') break;
+            }
+            if (!link::read_connect_nonce(input, nonce).ok()) return 3;
             std::vector<std::uint8_t> k(32, 0x1A);
-            std::printf("%s", link::format_connect_line(60077, k).c_str());
+            std::printf("%s", link::format_connect_line(60077, k, nonce).c_str());
             std::fflush(stdout);
+            return 0;
+        }
+        if (arg.find("--fake-ssh-stderr-after") != std::string::npos) {
+            // The server's line, then standard error after it: a logout file, ssh's late warning, a server that logs.
+            std::string input, nonce;
+            char c = 0;
+            while (input.size() <= link::kConnectNonceMaxInput && std::fread(&c, 1, 1, stdin) == 1) {
+                input += c;
+                if (c == '\n') break;
+            }
+            if (!link::read_connect_nonce(input, nonce).ok()) return 3;
+            std::vector<std::uint8_t> k(32, 0x1B);
+            std::printf("%s", link::format_connect_line(60078, k, nonce).c_str());
+            std::fflush(stdout);
+            std::fprintf(stderr, "link_test: standard error after the CONNECT line (expected here)\n");
+            std::fflush(stderr);
             return 0;
         }
         if (arg.find("--fake-ssh-fail") != std::string::npos) {

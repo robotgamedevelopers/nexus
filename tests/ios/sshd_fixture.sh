@@ -54,7 +54,10 @@ cat > "$dir/bin/nexus-server" <<'EOF'
 #!/bin/sh
 echo "fixture nexus-server: $*" >&2
 [ "${1:-}" = new ] || { echo "fixture nexus-server: only new here" >&2; exit 3; }
-echo "NEXUS CONNECT 60001 AbCdEfGhIjKlMnOpQrSt+/ format ${NEXUS_STATE_FORMAT:-1}"
+# The window's nonce comes on standard input (link/bootstrap.h), and the line ends with it, as nexus-server new's does.
+nonce=
+[ "${NEXUS_CONNECT_NONCE:-}" = stdin ] && { IFS= read -r nonce || :; }
+echo "NEXUS CONNECT 60001 AbCdEfGhIjKlMnOpQrSt+/ format ${NEXUS_STATE_FORMAT:-1}${nonce:+ nonce $nonce}"
 EOF
 chmod 755 "$dir/shell" "$dir/bin/nexus-server"
 printf 'restrict,command="env SHELL=%s %s" %s\n' "$dir/shell" "$gate" "$(cat "$dir/client/ssh-key.pub")" \
