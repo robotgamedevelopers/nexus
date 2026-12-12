@@ -69,6 +69,31 @@ type buildError struct{ out string }
 
 func (e *buildError) Error() string { return e.out }
 
+var (
+	relayOnce sync.Once
+	relayNo   bool
+)
+
+// relayRefused says whether this machine refuses --net-allow: a Linux kernel that gives
+// nova-sandbox no user namespace for the relay (check's note says so). macOS never does.
+func relayRefused(t *testing.T) bool {
+	t.Helper()
+	relayOnce.Do(func() {
+		_, out, _ := sandbox(t, os.TempDir(), "check")
+		relayNo = strings.Contains(out, "net-allow refused")
+	})
+	return relayNo
+}
+
+// skipIfNoRelay skips the rest of a test whose --net-allow run the wall refused, exit 125,
+// for want of a user namespace: functional_netns_linux_test.go proves that refusal.
+func skipIfNoRelay(t *testing.T, code int, stderr string) {
+	t.Helper()
+	if code == 125 && strings.Contains(stderr, "user namespace") {
+		t.Skip("--net-allow is refused on this machine (no user namespace for the relay): " + stderr)
+	}
+}
+
 // sandbox runs nova-sandbox with args from dir; returns exit code, stdout, stderr.
 func sandbox(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
@@ -109,11 +134,20 @@ func TestCheckAndProbe(t *testing.T) {
 	assert.Contains(t, out, "name=write_outside expect=deny got=deny")
 	assert.Contains(t, out, "name=read_named expect=allow got=allow")
 	assert.Contains(t, out, "name=unix_deny expect=deny got=deny")
-	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny", "tcp_allow expect=allow got=allow",
-		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny", "tcp_other_deny expect=deny got=deny",
-		"udp_deny_allowmode expect=deny got=deny"}
+	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny",
+		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny"}
+	allowMode := []string{"tcp_allow expect=allow got=allow", "tcp_other_deny expect=deny got=deny", "udp_deny_allowmode expect=deny got=deny"}
 	if runtime.GOOS == "linux" { // the macOS probe has no listen steps
-		steps = append(steps, "listen_control expect=allow got=allow", "listen_deny expect=deny got=deny")
+		steps = append(steps, "listen_control expect=allow got=allow")
+		allowMode = append(allowMode, "listen_deny expect=deny got=deny")
+	}
+	for _, step := range allowMode {
+		if relayRefused(t) { // every --net-allow step is the wall's refusal, said as such
+			step = step[:strings.LastIndex(step, "got=")] + "got=wall_refused note=--net-allow is not enforceable"
+			assert.Contains(t, out, "name="+step)
+			continue
+		}
+		steps = append(steps, step)
 	}
 	for _, step := range steps {
 		assert.Contains(t, out, "name="+step+"\n")
@@ -327,6 +361,7 @@ func TestNetDenyRefusesAConnect(t *testing.T) {
 	}
 	assert.Equal(t, 1, code, "the kernel refused the connect")
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", l.Addr().String())...)
+	skipIfNoRelay(t, code, stderr)
 	assert.Equal(t, 0, code, "--net-allow opens the named loopback port back up: "+stderr)
 }
 
@@ -361,6 +396,7 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	assert.Equal(t, 1, code, "socket(AF_INET, SOCK_DGRAM) is refused: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", addr)...)
+	skipIfNoRelay(t, code, stderr)
 	assert.Equal(t, 1, code, "--net-allow reopens TCP only, even on the datagram's own port: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
 }

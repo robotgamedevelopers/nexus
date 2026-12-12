@@ -1,0 +1,188 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"syscall"
+)
+
+// The --net-allow relay (Linux). Landlock names a TCP port and never an address, so a
+// port it opens is open on every address, remote hosts included. Under --net-allow the
+// command therefore runs in a user and network namespace of its own, whose only
+// interface is lo: nothing inside reaches out but through the relay. Before the wall is
+// applied, the hidden child (inside the namespace, with CAP_NET_ADMIN there and nothing
+// outside it) brings lo up and listens on each named pair (127.0.0.1:P, [::1]:P, or both
+// for localhost:P); it hands those listeners to the parent over a unix socket, closes its
+// own copies, drops every capability, and only then applies Landlock and seccomp and
+// execs the command. The parent, in the host's namespace, accepts on them and connects
+// each one to the same address and port outside. The command holds no listener, no
+// capability and no route out. The handshake is models/SandboxRelay.tla.
+//
+// A kernel that refuses an unprivileged user namespace (Ubuntu's
+// kernel.apparmor_restrict_unprivileged_userns=1 with no AppArmor profile allowing
+// userns for this program) makes --net-allow refuse, exit 125: the wall never falls back
+// to opening the port on every address.
+
+// relayFdEnv names, in the hidden child's environment, its end of the relay socket.
+const relayFdEnv = "NOVA_SANDBOX_RELAY_FD"
+
+// relayAddr is one address the wall's namespace listens on, and the address outside it
+// the relay connects to: the same loopback address and port, in the host's namespace.
+type relayAddr struct {
+	v6   bool
+	port uint16
+}
+
+func (a relayAddr) String() string {
+	if a.v6 {
+		return fmt.Sprintf("[::1]:%d", a.port)
+	}
+	return fmt.Sprintf("127.0.0.1:%d", a.port)
+}
+
+// relayAddrs is every address the namespace listens on for list, IPv4 first. optional
+// marks a localhost pair's IPv6 half, which a namespace with no ::1 skips; a pair that
+// names [::1] itself is never optional.
+func relayAddrs(list []loopbackPort) (addrs []relayAddr, optional []bool) {
+	for _, lp := range list {
+		if lp.family&loopV4 != 0 {
+			addrs, optional = append(addrs, relayAddr{false, lp.port}), append(optional, false)
+		}
+		if lp.family&loopV6 != 0 {
+			addrs, optional = append(addrs, relayAddr{true, lp.port}), append(optional, lp.family == loopBoth)
+		}
+	}
+	return
+}
+
+// The wire between child and parent: one message per listener, three bytes (4 or 6, then
+// the port, big-endian) carrying the listener's descriptor; then relayEnd, alone.
+var relayEnd = []byte{0}
+
+func encodeRelayAddr(a relayAddr) []byte {
+	fam := byte(4)
+	if a.v6 {
+		fam = 6
+	}
+	return []byte{fam, byte(a.port >> 8), byte(a.port)}
+}
+
+func decodeRelayAddr(b []byte) (relayAddr, error) {
+	if len(b) != 3 || (b[0] != 4 && b[0] != 6) {
+		return relayAddr{}, fmt.Errorf("a relay header of %d bytes is not one", len(b))
+	}
+	return relayAddr{b[0] == 6, uint16(b[1])<<8 | uint16(b[2])}, nil
+}
+
+// relayOps is what the child's setup does to the kernel; netns_linux.go's is the real
+// one, and the unit tests drive setupRelay with a recording one.
+type relayOps interface {
+	loUp() error                     // set lo up (SIOCSIFFLAGS)
+	interfaces() ([]string, error)   // the namespace's interface names
+	listen(a relayAddr) (int, error) // a listening TCP socket on a
+	send(hdr []byte, fd int) error   // one message, with fd attached when fd >= 0
+	closeFd(fd int)                  // close a descriptor of the child's
+	dropCaps() error                 // empty the bounding, ambient, effective, permitted and inheritable sets
+}
+
+// setupRelay is the child's side of the handshake, in order: lo up; the namespace holds
+// lo alone; each listener made, sent and closed; the end sent; every capability dropped.
+// A refusal leaves no command run: the child exits, the parent sees the end of the
+// socket and reports the child's status.
+func setupRelay(ops relayOps, list []loopbackPort) []refusal {
+	fail := func(format string, a ...any) []refusal {
+		return []refusal{refuse("sandbox_failed", "--net-allow: "+format, a...)}
+	}
+	if err := ops.loUp(); err != nil {
+		return fail("the wall's network namespace could not set lo up: %v", err)
+	}
+	names, err := ops.interfaces()
+	if err != nil {
+		return fail("the wall's network namespace could not list its interfaces: %v", err)
+	}
+	if !slices.Equal(names, []string{"lo"}) {
+		return fail("the command is not in a network namespace of its own (its interfaces are %s, not lo alone); run nova-sandbox itself, never its hidden child", strings.Join(names, " "))
+	}
+	addrs, optional := relayAddrs(list)
+	for i, a := range addrs {
+		fd, err := ops.listen(a)
+		if err != nil {
+			if optional[i] && errors.Is(err, syscall.EADDRNOTAVAIL) {
+				continue // localhost on a namespace with no ::1: its IPv4 half stands
+			}
+			return fail("the wall's network namespace could not listen on %s: %v", a, err)
+		}
+		err = ops.send(encodeRelayAddr(a), fd)
+		ops.closeFd(fd)
+		if err != nil {
+			return fail("the listener on %s could not be handed to the relay: %v", a, err)
+		}
+	}
+	if err := ops.send(relayEnd, -1); err != nil {
+		return fail("the relay could not be told the listeners are all sent: %v", err)
+	}
+	if err := ops.dropCaps(); err != nil {
+		return fail("the namespace's capabilities could not be dropped: %v", err)
+	}
+	return nil
+}
+
+// relayListener is one listener the parent received, with the address it relays to.
+type relayListener struct {
+	addr relayAddr
+	fd   int
+}
+
+// readRelay is the parent's side: it takes listeners until the end, and only for an
+// address it named itself (want), each at most once. recv gives one message and its
+// descriptor (-1 for none), and io.EOF when the child closed the socket. On any error
+// the listeners taken so far are returned with it, for the caller to close.
+func readRelay(recv func() ([]byte, int, error), want []relayAddr) ([]relayListener, error) {
+	var got []relayListener
+	for {
+		hdr, fd, err := recv()
+		switch {
+		case err == io.EOF:
+			return got, errors.New("the wall's child ended before it sent every listener")
+		case err != nil:
+			return got, err
+		case slices.Equal(hdr, relayEnd) && fd < 0:
+			return got, nil
+		}
+		a, err := decodeRelayAddr(hdr)
+		if err == nil && fd < 0 {
+			err = fmt.Errorf("the header for %s came with no listener", a)
+		}
+		if err == nil && !slices.Contains(want, a) {
+			err = fmt.Errorf("%s is no pair --net-allow named", a)
+		}
+		if err == nil && slices.ContainsFunc(got, func(l relayListener) bool { return l.addr == a }) {
+			err = fmt.Errorf("%s was sent twice", a)
+		}
+		if err != nil {
+			if fd >= 0 {
+				_ = syscall.Close(fd)
+			}
+			return got, err
+		}
+		got = append(got, relayListener{a, fd})
+	}
+}
+
+// usernsRefusal is the refusal when the kernel will not make the wall's namespace. restrict
+// is /proc/sys/kernel/apparmor_restrict_unprivileged_userns as read ("" when absent);
+// self is this program's path, which an AppArmor profile would name.
+func usernsRefusal(err error, restrict, self string) refusal {
+	why := fmt.Sprintf("this kernel refused it a user and network namespace (%v)", err)
+	if strings.TrimSpace(restrict) == "1" {
+		why = fmt.Sprintf("this kernel lets a program make a user namespace only when an AppArmor profile allows it "+
+			"(kernel.apparmor_restrict_unprivileged_userns=1), and none allows %s (%v); a profile attached to that path "+
+			"that allows userns, as the fleet's nexus-bwrap-apparmor writes for bubblewrap, lets it", self, err)
+	}
+	return refuse("net_unenforceable", "--net-allow on Linux runs the command in a network namespace of its own, "+
+		"where only the named loopback pairs are relayed out, and %s; the wall refuses rather than open the port on "+
+		"every address, which is all Landlock can name", why)
+}

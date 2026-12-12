@@ -20,10 +20,12 @@ import (
 //     LAN and tailnet addresses, not on ::1, and not on 127.0.0.2). That is macOS's
 //     one widening, and it never reaches another machine. Another port, the other
 //     family, another loopback address (127.0.0.2), UDP: refused.
-//   - Linux: Landlock checks a TCP connect by port alone, so an allowed port opens on
-//     every address, both families, loopback or not. That is the only widening: UDP,
-//     listen, accept and TCP Fast Open stay refused by seccomp (bpf.go), and every
-//     port not named stays closed.
+//   - Linux: Landlock checks a TCP connect by port alone, so on its own an allowed port
+//     would open on every address, remote hosts included. The command therefore runs in
+//     a network namespace of its own, lo alone, where nova-sandbox listens on each named
+//     pair and relays it to the same address and port outside (netns.go); Landlock still
+//     names the ports, and UDP, listen, accept and TCP Fast Open stay refused by seccomp
+//     (bpf.go). A kernel that will not make the namespace refuses --net-allow.
 //
 // So a host is one of localhost, 127.0.0.1 or [::1]: the only loopback names both
 // kernels can hold to. A wildcard, a range or a list is refused, as is port 0, which

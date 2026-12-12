@@ -74,6 +74,11 @@ func wallCheck() (abi string, netOK bool, note string, err error) {
 		return strconv.Itoa(h.abi), false, "", fmt.Errorf("landlock abi %d is below %d (kernel 6.12), so the command's signals cannot be kept inside the wall and every run is refused", h.abi, minABI)
 	}
 	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; signals and abstract unix sockets scoped to the wall"
+	if err := relayCheck(); err != nil {
+		note += "; net-allow refused: no user namespace for this program (" + err.Error() + ")"
+	} else {
+		note += "; net-allow relayed from a network namespace of its own"
+	}
 	return strconv.Itoa(h.abi), true, note, nil
 }
 
@@ -83,6 +88,14 @@ func execWall(w *wall, env []string) []refusal {
 	p, bad := planLinux(w, host())
 	if len(bad) > 0 {
 		return bad
+	}
+	// Capabilities are per thread: the relay drops the namespace's on this thread, which is the one that execs. It
+	// is never unlocked; the thread dies with the exec.
+	runtime.LockOSThread()
+	if w.netDeny && len(w.netAllow) > 0 {
+		if bad := enterRelay(w); len(bad) > 0 {
+			return bad
+		}
 	}
 	rs := p.rs
 	attr := rulesetAttr{rs.fs, rs.net, rs.scope}
