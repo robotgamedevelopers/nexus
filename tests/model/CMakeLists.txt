@@ -80,6 +80,12 @@ if(NEXUS_SERVER_PARTS)
         add_dependencies(model_checks label_walk)
     endif()
 
+    # The viewport holding the gesture (src/window_pan.h), for WindowPanTrace.tla.
+    add_executable(window_pan_walk window_pan_walk.cpp)
+    target_include_directories(window_pan_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(window_pan_walk PRIVATE ${warnings})
+    add_dependencies(model_checks window_pan_walk)
+
     # The board scroller's walk (src/scroll_glide.h), for GlideTrace.tla.
     add_executable(glide_walk glide_walk.cpp)
     target_link_libraries(glide_walk PRIVATE nexus_scroll)
@@ -825,6 +831,14 @@ tlc_test(tlc_glide_trace_faulty_keyup_rejected GlideTrace GlideTrace.cfg deadloc
          FAULTY keyup)
 tlc_test(tlc_glide_trace_faulty_pan_end_rejected GlideTrace GlideTrace.cfg deadlock SEED 1 STEPS 1000 GLIDEWALK
          FAULTY pan-end)
+
+# Native pages keep the pan they started, including while the system sends momentum.
+tlc_test(tlc_window_pan_spec WindowPan WindowPan.cfg pass)
+tlc_test(tlc_window_pan_witness WindowPan witnesses/WWindowPan.cfg invariant PROPERTY SamePage)
+tlc_test(tlc_window_pan_trace WindowPanTrace WindowPanTrace.cfg pass
+         SIMPLEWALK window_pan_walk DATA WindowPanTraceData SEED 1 STEPS 240)
+tlc_test(tlc_window_pan_trace_fault WindowPanTrace WindowPanTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK window_pan_walk DATA WindowPanTraceData SEED 1 STEPS 240 FAULTY tab)
 
 # Android's finger pan (src/touch_pan.h): TouchPan.tla with two fingers and a mouse, every property; its reversed
 # witnesses, a drag that pans without cancelling its press, a caught finger's lift passed on (a tap where a coast was

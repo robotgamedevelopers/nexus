@@ -2947,6 +2947,12 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    if (view->touchScreen && e.kind == PrAppEventKind_Scroll && e.scroll.unit == PrAppScrollUnit_Pixel) {
+        if (e.scroll.phase == PrAppScrollPhase_Begin) {
+            view->panTarget.begin(0, 0);
+            view->pagePan = {};
+        } else if (view->panTarget.discarded() && e.scroll.phase != PrAppScrollPhase_None) return true;
+    }
     // The open session menu (routeSessionMenu) takes its keys first: it is modal for keys while it shows (the arrows,
     // Command-Up/Down, Enter and Escape are its own; any other key, text, paste or composition is taken and does
     // nothing), so Escape there closes it and never hides the overlay.
@@ -2971,7 +2977,7 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
-    if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
+    if (view->help.open && isInputEvent(e)) return view->panPage(ui, view->help.scroller, e) || helpInput(*view, ui, e);
     // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter answers it, on its press, and it is
     // gone in the frame it is pressed in (Glenn, 2026-12-05: "enter archives, esc cancels"; Escape, above, dismissModal,
     // backs out). A press goes to Prax, which backs out of the modal on a press outside the card; the card has no buttons
@@ -3013,6 +3019,7 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
     }
+    if (view->selectorPort != kPrLayoutNodeNone && view->panPage(ui, view->selectorPort, e)) return true;
     // A modal of Prax's (the account dialogs, the server dialog, the limit offer's choices) takes every event itself.
     if (view->accounts.dialog != AccountMenuView::Dialog::None ||
             (view->serverChoice && view->serverChoice->asking()) ||
@@ -3060,6 +3067,10 @@ bool FrameHost::route(const PrAppEvent& e) {
                     outsideTap_.reset();
                 }
             }
+            // The pan recognizer cancels a touch it took from a pressed row. Let Prax release
+            // that row even when the drag has already left the card.
+            if (e.kind == PrAppEventKind_PointerCancel && e.pointer.type == PrAppPointerType_Touch &&
+                    view->selectorPort != kPrLayoutNodeNone) return false;
             return e.kind == PrAppEventKind_PointerCancel || away;
         }
         if (e.kind == PrAppEventKind_Scroll)
@@ -3165,6 +3176,7 @@ bool FrameHost::route(const PrAppEvent& e) {
                 return false; // Route an application shortcut to the window's capture ahead of the embedded page.
         }
     }
+    if (view->panPage(ui, view->transcript, e)) return true;
     if (board != nullptr && board->event(e)) {
         return true;
     }

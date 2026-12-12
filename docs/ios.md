@@ -172,5 +172,9 @@ What nexus works around on iOS, for Prax to take up (Prax stays pinned; nexus do
   FrameHost::buildAbove).
 - A button has no accessibility label: the back chevron on an AI's page should read "Back" to VoiceOver.
 - Text has no ellipsis: nexus shortens a long title from the last layout's measure (src/view.cpp fitPhoneTitle).
-- The UIKit backend sends touches as pointer events with no scrolling, so the menu's scroll is nexus's own
-  (src/finger_scroll.h).
+- The phone AI list takes raw touch pointers through `FingerScroll`. Elsewhere Prax asks UIKit for
+  direct-touch pans. UIKit supplies the drag and deceleration as phased pixel events. The Dashboard,
+  transcript, picker and help sheet use `GlideScroller` for the rubber band and spring at each edge.
+  A picker on a touch screen keeps every choice in a scrollable viewport, so the keyboard highlight
+  can stay where it was while a finger scrolls to another choice. Changing the page discards the
+  remaining momentum of the previous gesture.

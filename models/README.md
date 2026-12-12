@@ -484,7 +484,18 @@ What is bound and what is not (Johnny's read of #1338, 2026-12-10): the git inva
 
 What the model abstracts: a repository's grant is one level per repository, where the code's grants are `owner/name`, `owner/*` and `*` patterns, the highest that matches; an ssh identity list holds at most one identity per level; the file's strict reading (refused whole, naming the place) is unit-tested, not modelled.
 
-## Glide.tla: the sprint board's scrolling
+## WindowPan.tla and Glide.tla
+
+`WindowPan` models the native touch viewport selected at the beginning of a drag. Each page represents
+a viewport and its tab together. A switch drops the old stream even if its original tab returns.
+`WWindowPan.cfg` delivers a delta after a switch and violates `SamePage`. `WindowPanTrace`
+checks a 240-step seeded walk through `src/window_pan.h`. Passing the old tab to `leave`
+when two transcripts reuse one layout node violates `TraceMatches`. The headless
+`touchPagesFollowTheFinger` case feeds that sequence through the window when closing help.
+The picker, transcript and help use the same `GlideScroller` as the Dashboard. The separate phone
+AI list takes raw pointers through `FingerScroll`.
+
+### Glide.tla and the sprint board
 
 `Glide.tla` models `nexus::GlideScroller` (`src/scroll_glide.h`), which animates the board's scroll for the keys and the mouse wheel. The page's scroll is `pos` in `0..Max`; the band drawn past an end is `over`. The motion is `mode`: `idle`, a `coast` easing to `target` (exponential decay), a `hold` running while an arrow is down, or a `spring` taking the band back to an end (critically damped). Time is frames of `Dts` ticks; a coast or a spring that has not settled by its cap (`CoastTicks`, `SpringTicks`) lands where it was going. The curves are abstracted: each frame moves the page any amount the right way, up to the target, so a curve that overshoots or turns back is caught by the properties. The actions are an arrow pressed (`Press`), its OS repeat (ignored), its release (`Release`; the window losing focus is a release too, as Prax sends a key-up for every held key on resign), another key (`Key(d)`: a page, an end), a notch (`Wheel(d)`), a trackpad's scroll or a press of the pointer (`Interrupt`), the page's own script scrolling (`Page(y)`), the board leaving the screen (`Hide`), and `Frame(dt)`.
 

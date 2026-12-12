@@ -50,6 +50,8 @@
 #include "cursor.h"
 #include "device_facts.h"
 #include "finger_scroll.h"
+#include "scroll_glide.h"
+#include "window_pan.h"
 #include "hitch.h"
 #include "model.h"
 #include "prompt_quotes.h"
@@ -1118,6 +1120,11 @@ struct View {
     // The phone's list of AIs: its scroll under the finger, and its viewport and content from the last layout (their
     // heights give the scroll's range; the viewport's bounds which presses it takes).
     FingerScroll menuScroll;
+    // A phased touch pan belongs to its starting viewport, even as the finger leaves its bounds.
+    GlideScroller pagePan;
+    WindowPan panTarget;
+    PrLayoutNode selectorPort = kPrLayoutNodeNone;
+    bool panPage(PrUi* ui, PrLayoutNode port, const PrAppEvent& event);
     // The list drew this frame: a finger's drag over the window is the list's own (FingerScroll, by its pointer), so
     // the iOS window asks Prax for no touch pans (main_ios.cpp). Cleared before each frame's build.
     bool menuShown = false;
