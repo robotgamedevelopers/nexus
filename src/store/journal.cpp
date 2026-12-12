@@ -4,6 +4,7 @@
 #include "store/journal.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace nexus::store {
 
@@ -11,6 +12,8 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x4E53584E;  // "NXSN"
 constexpr std::uint32_t kFormat = 1;
+// The highest number a u64 holds: the run of records read at open ends there, as nothing can follow it.
+constexpr std::uint64_t kU64Max = std::numeric_limits<std::uint64_t>::max();
 
 Bytes record_bytes(std::uint64_t seq, std::span<const std::uint8_t> payload) {
     Bytes out(Journal::kRecordHeader + payload.size());
@@ -193,7 +196,8 @@ Status Journal::open(Recovery& out) {
         if (crc != get_u32(p + 4) && fault_ != Fault::AcceptTorn)
             break;
         std::uint64_t seq = get_u64(p + 8);
-        if (count > 0 && seq != prev + 1)
+        // One after another: nothing follows the highest u64 (prev + 1 would wrap to 0).
+        if (count > 0 && (prev == kU64Max || seq != prev + 1))
             break;
         spans.emplace_back(at, seq);
         prev = seq;
@@ -310,6 +314,11 @@ Status Journal::append(std::span<const std::uint8_t> payload) {
     if (payload.size() > max_payload_)
         return Status::refused("journal " + dir_ + ": a record of " + std::to_string(payload.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds");
+    // Record numbers never wrap: past the highest, the record is refused before anything changes, and the journal goes
+    // on, its records readable (Journal.tla AppendRec's seq < MaxSeq, RefuseAtMax).
+    if (last_ >= max_seq_)
+        return Status::refused("journal " + dir_ + ": record " + std::to_string(last_) + " is the highest record "
+                               "number, so no record can follow it; the journal holds what it has and takes no more");
     // The record waits in memory for the batch's one write (sync).
     Bytes rec = record_bytes(last_ + 1, payload);
     unwritten_.insert(unwritten_.end(), rec.begin(), rec.end());
@@ -364,6 +373,12 @@ Status Journal::compact(std::span<const std::uint8_t> snapshot) {
         return Status::refused("journal " + dir_ + ": a snapshot of " + std::to_string(snapshot.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds, so the "
                                "log is not compacted; the snapshot and the log stay as they are, and the log grows");
+    // At the highest record number the journal takes no more records, so a compaction gains nothing: refused, nothing
+    // changed (Journal.tla CreateSnapTmp's seq < MaxSeq, RefuseAtMax).
+    if (last_ >= max_seq_)
+        return Status::refused("journal " + dir_ + ": record " + std::to_string(last_) + " is the highest record "
+                               "number, and the journal takes no more records, so the log is not compacted; the "
+                               "snapshot and the log stay as they are, readable");
     Status s = sync();
     if (!s.is_ok())
         return s;

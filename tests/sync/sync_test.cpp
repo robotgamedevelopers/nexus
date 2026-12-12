@@ -1571,6 +1571,19 @@ void hub_ids_never_reused() {
     CHECK(store.size() == 4);
 }
 
+// Session ids never wrap: the one rule both stores apply (stepFits) refuses to make a session at the highest id, as
+// store::Store::commit does, since the next id after it would be 0; a session held at it still takes steps.
+void hub_ids_never_wrap() {
+    constexpr SessionId kMax = UINT64_MAX;
+    std::string why;
+    CHECK(!stepFits(kMax, nullptr, kMax, {infoChange(infoOf("cy"))}, &why));
+    CHECK(why.find("18446744073709551615 is the highest session id") != std::string::npos);
+    why.clear();
+    CHECK(stepFits(kMax - 1, nullptr, kMax - 1, {infoChange(infoOf("cy"))}, &why));
+    const StoredSession held;
+    CHECK(stepFits(kMax, &held, kMax, {infoChange(infoOf("cy"))}, &why));
+}
+
 // A send, queue, stop or set naming a session the server does not hold changes nothing and makes nothing: refused
 // and counted.
 void hub_unknown_session_refused() {
@@ -4721,6 +4734,7 @@ const Case kCases[] = {
     {"hub_ensure_makes_one", hub_ensure_makes_one},
     {"hub_create_copies_settings", hub_create_copies_settings},
     {"hub_ids_never_reused", hub_ids_never_reused},
+    {"hub_ids_never_wrap", hub_ids_never_wrap},
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},

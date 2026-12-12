@@ -22,6 +22,9 @@
 // byte of the log's durable bytes now and then (the spec's Rot); a walk that meets a disk its open refuses stops there.
 // --cut-fails makes the cut after each failed flush fail too (MemFs::fail_next_truncate: the step cutfail, the spec's
 // TruncFail); the machine then always crashes before the journal opens again, as the journal's message asks.
+// --max-seq N lowers the journal's highest record number to N (Journal::test_max_seq), so the walk reaches it: every
+// append and compaction there is Refused with nothing changed (the step refuse, the spec's RefuseAtMax), and the
+// journal opens at it, readable. The trace binds the spec's MaxSeq to N (TraceMaxSeq; 1000000 without it).
 
 #include "store/fs.h"
 #include "store/journal.h"
@@ -299,6 +302,18 @@ void exit_process(Walk& w) {
     w.push(std::move(st));
 }
 
+// An append or a compaction the journal refused (Refused: the highest record number), which changes nothing: the step
+// refuse, with the journal's last number. Recorded only with nothing appended since the last sync: the spec numbers a
+// record at its write (AppendRec), so while records wait in memory the code's last number is ahead of the spec's.
+void refused(Walk& w, Journal& j, const Status& s) {
+    if (s.code() == Status::Code::Refused && j.durable_seq() == j.last_seq()) {
+        Step st;
+        st.op = "refuse";
+        st.n = j.last_seq();
+        w.push(std::move(st));
+    }
+}
+
 void ack(Walk& w, Journal& j) {
     if (j.durable_seq() > w.acked) {
         w.acked = j.durable_seq();
@@ -361,7 +376,7 @@ std::string fmt_step(const Step& st) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--cut-fails] [--fault accept-torn|cut-too-far|no-truncate|"
+    const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--cut-fails] [--max-seq N] [--fault accept-torn|cut-too-far|no-truncate|"
                         "no-sync|no-open-sync|no-fail-cut|no-keep-aside|refuse-covered] <out.tla>\n";
     if (argc < 4) {
         std::fprintf(stderr, "%s", usage);
@@ -371,7 +386,12 @@ int main(int argc, char** argv) {
     std::uint64_t count = std::strtoull(argv[2], nullptr, 10);
     Journal::Fault fault = Journal::Fault::None;
     bool rot = false, cut_fails = false;
+    std::uint64_t max_seq = 0;
     for (int a = 3; a < argc - 1; ++a) {
+        if (std::strcmp(argv[a], "--max-seq") == 0 && a + 1 < argc - 1) {
+            max_seq = std::strtoull(argv[++a], nullptr, 10);
+            continue;
+        }
         if (std::strcmp(argv[a], "--rot") == 0) {
             rot = true;
             continue;
@@ -412,6 +432,8 @@ int main(int argc, char** argv) {
     RecordingFs fs(w);
     Recorder obs(w);
     Journal j(fs, kDir, fault, &obs);
+    if (max_seq != 0)
+        j.test_max_seq(max_seq);
     Rng rng(seed);
     Journal::Recovery rec;
     if (!j.open(rec).is_ok()) {
@@ -427,6 +449,7 @@ int main(int argc, char** argv) {
     // A faulty journal can leave a disk its own open refuses (a gap, a log behind its snapshot): the walk stops there
     // and the trace so far, which holds the faulty step, goes to TLC.
     bool stopped = false;
+    std::uint64_t refusals = 0;
     std::uint64_t rots = 0, crashes = 0, exits = 0, syncfails = 0, asides = 0, compactions = 0, torn = 0, longest = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
         // --rot: now and then one byte the log holds durably is damaged (a bad sector, a badly restored file;
@@ -467,14 +490,16 @@ int main(int argc, char** argv) {
             continue;
         }
         if (r < 50) {
-            j.append(payload(rng, 1, 8));
+            refused(w, j, j.append(payload(rng, 1, 8)));
             if (armed && j.sync().is_ok())
                 ack(w, j);
         } else if (r < 70) {
             if (j.sync().is_ok())
                 ack(w, j);
         } else if (r < 78) {
-            if (j.compact(payload(rng, 0, 8)).is_ok())
+            const Status c = j.compact(payload(rng, 0, 8));
+            refused(w, j, c);
+            if (c.is_ok())
                 ++compactions;
         } else {
             crash(w, rng);
@@ -519,6 +544,8 @@ int main(int argc, char** argv) {
             ++syncfails;
         if (st.op == "aside")
             ++asides;
+        if (st.op == "refuse")
+            ++refusals;
     }
 
     std::ofstream out(out_path);
@@ -527,6 +554,7 @@ int main(int argc, char** argv) {
     out << "EXTENDS TLC\n";
     out << "TraceRecLens == " << fmt_set(w.rec_lens) << "\n";
     out << "TraceSnapLens == " << fmt_set(w.snap_lens) << "\n";
+    out << "TraceMaxSeq == " << (max_seq != 0 ? max_seq : 1000000) << "\n";
     out << "Trace == <<\n";
     for (std::size_t i = 0; i < w.steps.size(); ++i)
         out << "    " << fmt_step(w.steps[i]) << (i + 1 < w.steps.size() ? ",\n" : "\n");
@@ -539,12 +567,12 @@ int main(int argc, char** argv) {
     }
     std::printf("journal_walk: %zu trace steps, %llu rots, %llu opened from the snapshot, %llu crashes, %llu exits, "
                 "%llu failed syncs, %llu failed cuts, %llu torn tails cut, %llu kept aside, %llu compactions, "
-                "last record %llu, longest log %llu bytes%s\n",
+                "%llu refused at the highest number, last record %llu, longest log %llu bytes%s\n",
                 w.steps.size(), (unsigned long long)rots, (unsigned long long)w.from_snapshot,
                 (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
                 (unsigned long long)w.cutfails,
                 (unsigned long long)torn, (unsigned long long)asides,
-                (unsigned long long)compactions, (unsigned long long)j.last_seq(), (unsigned long long)longest,
+                (unsigned long long)compactions, (unsigned long long)refusals, (unsigned long long)j.last_seq(), (unsigned long long)longest,
                 stopped ? "; stopped where the journal refused its own disk" : "");
     return 0;
 }

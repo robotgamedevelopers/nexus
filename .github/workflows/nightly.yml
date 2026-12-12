@@ -1558,11 +1558,15 @@ jobs:
 
 
 
-  # The macOS sanitizers job's programs and walks on Linux, with clang's AddressSanitizer and UndefinedBehaviorSanitizer,
-  # on amd-1's nexus-nightly runners. Three parts run in parallel: the unit programs, and the trace walks with their
-  # faults in two halves; each builds every program the parts run in its runner's own build directory outside the
-  # checkout (.github/actions/fleet-build; ccache keeps a second part on the same machine short). From ci.yml (the happy
-  # path per pull request leaves it here).
+  # Every test program on Linux under clang's AddressSanitizer and UndefinedBehaviorSanitizer (LeakSanitizer with them),
+  # on the nexus-nightly runners: every test that runs a program of the build, never a list kept here. The tests are
+  # the lines of test-targets.txt that name a target (cmake/tiers.cmake writes it at the configure), built with
+  # .github/build-tests.sh and run with .github/ctest.sh; .github/sanitizers.sh says how, and fails on any test that
+  # fails and on any sanitizer report, a child's too (each report goes to a file of its own, read after the run). The
+  # model's trace checks are among them (they run the walks, then TLC on the trace), and so are the Claude driver's
+  # conformance tests (its compiled fake). On hulk (32 threads), 2026-12-12: 1340 tests, 208 s to build from cold; 181 s
+  # to run at -j30, 2157 s at -j8 with other work holding hulk's load at 27 to 67; longer than a pull request's 2
+  # minutes, so it runs here (ci.yml journal-fuzz is the per-pull-request part).
   sanitizers-linux:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' sanitizers-linux '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
@@ -1570,17 +1574,6 @@ jobs:
     env:
       CC: clang
       CXX: clang++
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: units
-          # The walks in two halves (every other walk each): split so each half finishes sooner on its runner.
-          - part: walks
-            half: 1
-          - part: walks
-            half: 2
-    name: sanitizers-linux (${{ matrix.part }}${{ matrix.half && format(' {0} of 2', matrix.half) || '' }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1590,278 +1583,103 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-asan
-      - name: Configure and build the programs the parts run
+      # Configured, with one small program built (an empty list of targets would build all): .github/sanitizers.sh
+      # builds what its tests run.
+      - name: Configure
         uses: ./.github/actions/nexus-build
         with:
           config: linux-asan
           tlc-uncapped: "ON"
           dir: ${{ env.NEXUS_BUILD }}
-          targets: >-
-            model_test overlay_test nexus_terminal_watch_tests sync_test redial_test secrets_test signin_test
-            store_test durable_test driver_protocol_test supervisor_test server_pass_test wire_test
-            nexus_versions_test builds_test handover_test supervision_test takeover_test
-            overlay_walk watch_walk trace_walk strip_walk link_walk reconnect_walk relay_walk secrets_walk signin_walk
-            journal_walk store_lock_walk supervisor_walk pass_walk builds_walk handover_walk supervision_walk
-            rollback_walk takeover_walk steering_walk terminals_walk
-      # The parts below run the programs by their paths under build/.
-      - name: build/ is this runner's build directory
-        run: ln -sfn "$NEXUS_BUILD" build
-      # Every unit program here runs in memory (MemFs where it has files; no sockets, processes or shared paths), so
-      # they are independent: they run at once, at most TEST_JOBS at a time, each with its own output under units/.
-      - name: Unit tests under the sanitizers
-        if: matrix.part == 'units'
+          targets: journal_fuzz_seeds
+      # The trace checks' TLC, pinned as the model jobs pin it.
+      - name: Prepare the pinned TLC jar
         shell: bash
         run: |
           set -euo pipefail
-          launched=0
-          running=0
-          # Every program runs and is waited for, and the step fails at the end if any failed (a failed wait under
-          # set -e had ended the step at the first failure, the programs still running cut off with their output).
-          failed=0
-          unit() {
-            local dir="units/$launched"
-            mkdir -p "$dir"
-            ( "$@" >"$dir/output" 2>&1 || { echo "::error::unit failed: $*"; cat "$dir/output"; exit 1; } ) &
-            launched=$((launched + 1))
-            running=$((running + 1))
-            if [ "$running" -ge "$TEST_JOBS" ]; then
-              wait -n || failed=$((failed + 1))
-              running=$((running - 1))
-            fi
-          }
-          unit build/tests/model/model_test
-          unit build/tests/model/overlay_test
-          unit build/tests/window/nexus_terminal_watch_tests
-          unit build/tests/sync/sync_test
-          unit build/tests/sync/redial_test
-          # the secret dialog: every unit group, the leak test among them
-          unit build/tests/server/secrets_test
-          # in-app sign-in: every unit group, the leak test among them
-          unit build/tests/server/signin_test
-          # the store: every unit group (MemFs, crashes at every write and sync, the lock, the start-up order), and
-          # the server's tabs on it
-          unit build/tests/store/store_test
-          unit build/tests/store/durable_test
-          # the driver protocol: every group (the parser and the reader over every chunking)
-          unit build/tests/driver/driver_protocol_test
-          # the driver supervisor: every group
-          unit build/tests/server/supervisor_test
-          unit build/tests/server/server_pass_test
-          # placement: every group (the manifest, the hash, the evidence, the formats rule, the disk's formats, the names,
-          # prune's choice)
-          unit build/tests/server/builds_test
-          # handover: every group (drain, state, handover, rollback, MemFs crash sweep, refusals)
-          unit build/tests/server/handover_test
-          # supervision: every group (state, units, lifecycle, post-start rollback, dual-fail shunning, MemFs crashes)
-          unit build/tests/server/supervision_test
-          # layer 6 end-to-end takeover composition seams
-          unit build/tests/server/takeover_test
-          # the formats as schema's tables: every table read back, and two versions reading each other both ways, in
-          # schema's own tables and in nexus's state and actions
-          unit build/tests/wire/wire_test
-          unit build/tests/wire/nexus_versions_test
-          while [ "$running" -gt 0 ]; do
-            wait -n || failed=$((failed + 1))
-            running=$((running - 1))
-          done
-          if [ "$failed" -gt 0 ]; then
-            echo "::error::$failed of $launched failed, each above with its command and output"
-            exit 1
-          fi
-          echo "$launched unit programs passed"
-      # Each walk drives its code in memory (MemFs where it has files; the store lock's walk on real files in a store
-      # directory beside its own trace) and writes only the trace it is given, so they are independent: they run at
-      # once, at most TEST_JOBS at a time, each in a directory of its own under $RUNNER_TEMP/nexus-walks (outside
-      # $GITHUB_WORKSPACE, so a SIGKILLed 0555 build directory never breaks the next checkout) holding its trace and its
-      # output. Any failure fails the step, with that walk's command and output.
-      - name: Trace walks and their faults under the sanitizers
-        if: matrix.part == 'walks'
+          java="$HOME/sdk/bin/java"
+          [ -x "$java" ] || { echo "::error::no $java on $(hostname -s): the fleet's sdk-toolchain installs the JDK"; exit 1; }
+          "$java" -version
+          dirname "$java" >> "$GITHUB_PATH"
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
+          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Install the Claude driver's pinned packages
+        working-directory: drivers/claude
         shell: bash
-        env:
-          HALF: ${{ matrix.half }}
         run: |
           set -euo pipefail
-          walks_root="$RUNNER_TEMP/nexus-walks"
-          if [ -e "$walks_root" ]; then chmod -R u+w "$walks_root"; fi
-          rm -rf "$walks_root"
-          launched=0
-          running=0
-          # Every program runs and is waited for, and the step fails at the end if any failed (a failed wait under
-          # set -e had ended the step at the first failure, the programs still running cut off with their output).
-          failed=0
-          # This job runs every other walk: HALF 1 the first, third, ...; HALF 2 the second, fourth, ...
-          listed=0
-          walk() {
-            listed=$((listed + 1))
-            if [ $((listed % 2)) -ne $((HALF % 2)) ]; then return 0; fi
-            local dir="$walks_root/$launched"
-            mkdir -p "$dir"
-            ( "$@" "$dir/trace.tla" >"$dir/output" 2>&1 || { echo "::error::walk failed: $*"; cat "$dir/output"; exit 1; } ) &
-            launched=$((launched + 1))
-            running=$((running + 1))
-            if [ "$running" -ge "$TEST_JOBS" ]; then
-              wait -n || failed=$((failed + 1))
-              running=$((running - 1))
-            fi
-          }
-          for seed in 1 2 3; do
-            walk build/tests/model/overlay_walk "$seed" 1000
-            walk build/tests/model/watch_walk "$seed" 1000
-          done
-          for fault in --faulty-hide-unkeyed --faulty-hotkey-hides; do
-            walk build/tests/model/overlay_walk 1 1000 "$fault"
-          done
-          for fault in --faulty-aba --faulty-stale; do
-            walk build/tests/model/watch_walk 1 1000 "$fault"
-          done
-          for seed in 1 2 3; do
-            walk build/tests/model/terminals_walk "$seed" 600
-          done
-          for fault in --faulty-replay --faulty-fate --faulty-epoch; do
-            walk build/tests/model/terminals_walk 1 600 "$fault"
-          done
-          for ais in 0 1 2 3; do
-            for seed in 1 2 3 4 5 6 7 8; do
-              walk build/tests/model/trace_walk "$seed" 1000 "$ais"
-            done
-            walk build/tests/model/trace_walk 1 1000 "$ais" --boards 0
-          done
-          for fault in --faulty --faulty-queue --faulty-move --faulty-queue-cap --faulty-send-trim --faulty-send-dedup --faulty-close --faulty-board-move --faulty-board-close --faulty-close-fallback; do
-            walk build/tests/model/trace_walk 1 1000 3 "$fault"
-          done
-          # the AIs coming and going, and the AI strip's walks and faults
-          walk build/tests/model/trace_walk 10 1000 3 --ais-churn
-          walk build/tests/model/trace_walk 11 1000 0 --boards 0 --ais-churn
-          walk build/tests/model/trace_walk 1 300 3 --ais-churn --faulty-remove-ai
-          for seed in 1 2 3; do
-            walk build/tests/model/strip_walk "$seed" 400 2
-          done
-          walk build/tests/model/strip_walk 4 400 3
-          for fault in --faulty-forget --faulty-wait; do
-            walk build/tests/model/strip_walk 1 400 2 "$fault"
-          done
-          for windows in 1 2 3 4; do
-            for seed in 1 2 3 4; do
-              walk build/tests/sync/link_walk "$seed" 1000 "$windows"
-            done
-          done
-          for fault in --faulty-applier --faulty-mirror --faulty-tail; do
-            walk build/tests/sync/link_walk 1 1000 2 "$fault"
-          done
-          # the link making its session again: its walks and faults
-          for seed in 1 2 3 4; do
-            walk build/tests/sync/reconnect_walk "$seed" 1000
-          done
-          for fault in --faulty-cached --faulty-no-reset; do
-            walk build/tests/sync/reconnect_walk 1 1000 "$fault"
-          done
-          for seed in 1 2 3 4; do
-            walk build/tests/relay/relay_walk "$seed" 1000
-          done
-          for fault in --faulty-resend --faulty-early-end --faulty-ack-delivered; do
-            walk build/tests/relay/relay_walk 1 1000 "$fault"
-          done
-          # the secret dialog's walks, each failing if a value's bytes reach anything but the keeper
-          for seed in 1 2 3 4 5 6 7 8; do
-            walk build/tests/sync/secrets_walk "$seed" 2000
-          done
-          # Seed 7 has late answers in it (tests/sync/CMakeLists.txt); seed 9 had them until formats 1 to 5 were cut.
-          walk build/tests/sync/secrets_walk 7 2000 --faulty-store-late
-          for fault in --faulty-echo --faulty-driver --faulty-driver-echo --faulty-retire-silent; do
-            walk build/tests/sync/secrets_walk 1 2000 "$fault"
-          done
-          # in-app sign-in's walks, each failing if a log line holds a URL, a state, a code or a login
-          for seed in 1 2 3 4 5 6 7 8; do
-            walk build/tests/sync/signin_walk "$seed" 6000
-          done
-          # the journal's walks
-          for seed in 1 2 3 4 5 6 7 8; do
-            walk build/tests/store/journal_walk "$seed" 1000
-          done
-          for fault in accept-torn cut-too-far no-truncate no-sync; do
-            walk build/tests/store/journal_walk 1 1000 --fault "$fault"
-          done
-          # the store's lock and the start-up order: their walks and the faulty orders
-          for seed in 1 2 3 4 5; do
-            walk build/tests/store/store_lock_walk "$seed" 2000
-          done
-          for fault in --faulty-unlocked --faulty-restore-first --faulty-held-refused --faulty-reader-busy --faulty-no-gate; do
-            walk build/tests/store/store_lock_walk 1 2000 "$fault"
-          done
-          # the driver supervisor's walks and their faults
-          for seed in 1 2 3 4 5 6 7 8; do
-            walk build/tests/server/supervisor_walk "$seed" 1000
-          done
-          for fault in --faulty-turn --faulty-resume; do
-            walk build/tests/server/supervisor_walk 1 1000 "$fault"
-          done
-          # steering a turn: the supervisor and the driver's side, every feature set, and the planted faults
-          for seed in 1 2 3 4 5 6 7 8 1000 1001 1002 1003; do
-            walk build/tests/driver/steering_walk "$seed" 2000 ok
-          done
-          walk build/tests/driver/steering_walk 4 600 silent
-          walk build/tests/driver/steering_walk 4 600 early-follow
-          walk build/tests/driver/steering_walk 1 2000 write-settled
-          # the AI taken out of ais.json and put back, and a start holding no AIs list, and their faults
-          for seed in 13 14 15; do
-            walk build/tests/server/supervisor_walk "$seed" 600 --ais-churn
-          done
-          walk build/tests/server/supervisor_walk 13 600 --ais-churn --faulty-remove
-          walk build/tests/server/supervisor_walk 15 600 --ais-churn --faulty-unknown
-          # placement's walks on real files (each in walk-files beside its trace) and their faults, at the seeds the
-          # trace checks use (tests/server/CMakeLists.txt)
-          for seed in 1 2 3; do
-            walk build/tests/server/builds_walk "$seed" 800
-          done
-          for fault_seed in no-lock:1 no-sync:1 tested-program-only:1 reuse-tmp:1 prune-in-use:6 two-renames:1; do
-            walk build/tests/server/builds_walk "${fault_seed#*:}" 800 --fault "${fault_seed%%:*}"
-          done
-          # one pass of nexus-server's loop: its walks and their faults
-          for seed in 1 2 3 4 5 6 7 8; do
-            walk build/tests/server/pass_walk "$seed" 250
-          done
-          for fault in release-before-flush state-before-flush tick-before-flush no-hold release-on-fail; do
-            walk build/tests/server/pass_walk 1 80 --fault "$fault"
-          done
-          # handover's walks on real files and OS locks, and their faults
-          for seed in 1 2 3; do
-            walk build/tests/server/handover_walk "$seed" 600
-          done
-          for fault_seed in no-lock:1 no-sync:1 in-memory-only:1 overwrite-prev:2 no-rollback:1 stop-cuts:1 allow-untested:1 serve-broken:1; do
-            walk build/tests/server/handover_walk "${fault_seed#*:}" 600 --fault "${fault_seed%%:*}"
-          done
-          # supervision's walks on real files and OS locks, and their faults
-          for seed in 1 2 3; do
-            walk build/tests/server/supervision_walk "$seed" 350
-          done
-          for fault_seed in no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1 ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1; do
-            walk build/tests/server/supervision_walk "${fault_seed#*:}" 350 --fault "${fault_seed%%:*}"
-          done
-          # the store format against rollback: its walks on real files and their faults
-          for seed in 1 2 3; do
-            walk build/tests/server/rollback_walk "$seed" 300
-          done
-          for fault in blind-back multihop refuse-unknown-change; do
-            walk build/tests/server/rollback_walk 1 300 --fault "$fault"
-          done
-          # layer 6 end-to-end takeover walks across all five layers and their eight faults
-          for seed in 1 2 3 4; do
-            walk build/tests/server/takeover_walk "$seed" 120
-          done
-          for fault in serve-untested no-handover-lock blind-rollback drain-cuts-turn stop-restarts drain-stops version-only-rollback spin-on-format-refusal; do
-            walk build/tests/server/takeover_walk 1 120 --fault "$fault"
-          done
-          while [ "$running" -gt 0 ]; do
-            wait -n || failed=$((failed + 1))
-            running=$((running - 1))
-          done
-          if [ "$failed" -gt 0 ]; then
-            echo "::error::$failed of $launched failed, each above with its command and output"
-            exit 1
+          base="$HOME/.cache/nexus-ci/$RUNNER_NAME/claude-driver-packages"
+          kept="$base/$(sha256sum package-lock.json | cut -c1-16)"
+          if [ ! -d "$kept/node_modules" ]; then
+            npm ci --prefer-offline --no-audit --no-fund
+            rm -rf "$base"
+            mkdir -p "$kept"
+            mv node_modules "$kept/node_modules"
           fi
-          if [ -e "$walks_root" ]; then chmod -R u+w "$walks_root"; fi
-          rm -rf "$walks_root"
-          echo "$launched of $listed walks passed (half $HALF; the other job runs the rest)"
+          rm -rf node_modules
+          ln -s "$kept/node_modules" node_modules
+      - name: Compile the Claude driver (its conformance tests run its fake)
+        working-directory: drivers/claude
+        run: npm run build
+      # A quarter of the cores, not TEST_JOBS: the walks inside the trace checks and the functional tests keep time
+      # limits of their own, and under ASan with every core busy (hulk at -j30, load 72, 2026-12-12) 25 of them were
+      # stopped by those limits; timeouts that would hide a real failure among them. At -j8 on hulk with others' load at 27
+      # to 67, 10 still were (7 store-lock walks at their 30 s, 3 supervision and handover waits): PR #1960.
+      - name: Every test program under the sanitizers
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(( $(nproc) / 4 ))
+          if [ "$jobs" -lt 1 ]; then jobs=1; fi
+          bash .github/sanitizers.sh "$NEXUS_BUILD" -j "$jobs"
+      - name: The sanitizer reports
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sanitizer-reports
+          path: ${{ env.NEXUS_BUILD }}/sanitizer-reports
+          if-no-files-found: ignore
+
+  # The journal's fuzz target for long (tests/store/journal_fuzz.cpp, docs/ci-tiers.md, "Sanitizers and fuzzing"): 3 million inputs (about 40
+  # minutes at hulk's 1300 a second under the sanitizers without coverage; about twice that with the store built for
+  # coverage), a new seed each night, on a corpus this runner keeps under
+  # its nexus-ci cache and merges down after each night's run (--keep): one corpus per runner, never shared between
+  # them. libFuzzer's own per-input and memory limits are off (.github/journal-fuzz.sh). Counted in inputs, never in time. ci.yml's journal-fuzz runs
+  # 5000 with seed 1 on every pull request.
+  journal-fuzz:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' journal-fuzz '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64]
+    timeout-minutes: 7200
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: linux-asan
+      - name: Configure and build the fuzz target
+        uses: ./.github/actions/nexus-build
+        with:
+          config: linux-asan
+          tlc-uncapped: "ON"
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: journal_fuzz journal_fuzz_seeds
+      - name: Fuzz the journal's recovery, 3 million inputs
+        run: bash .github/journal-fuzz.sh --keep "$NEXUS_BUILD" "$HOME/.cache/nexus-ci/$RUNNER_NAME/journal-corpus" "$RUNNER_TEMP/journal-fuzz" 3000000
+      - name: The input that broke it
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: journal-fuzz
+          path: ${{ runner.temp }}/journal-fuzz
+          if-no-files-found: ignore
 
 
   # The Python tests that need a vendor's own CLI on a real Mac (.github/python-vendor-tests.txt: codex, which the fleet

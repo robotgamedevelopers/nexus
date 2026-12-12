@@ -163,6 +163,8 @@ std::vector<Action> Applier::apply(const std::vector<Action>& actions, std::stri
     std::vector<Action> fresh;
     if (actions.empty())
         return fresh;
+    // applied_ + 1 and ++applied_ would wrap only past 2^64 - 1 actions applied in one link's life, which no window
+    // reaches (an action a nanosecond for 584 years); the store refuses a client at that number (store::Store::commit).
     if (actions.front().num > applied_ + 1) {
         if (refused != nullptr)
             *refused = "actions " + std::to_string(actions.front().num) + " to " + std::to_string(actions.back().num) +

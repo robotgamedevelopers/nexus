@@ -46,7 +46,7 @@ endif()
 add_custom_target(store_checks DEPENDS store_test durable_test journal_walk store_lock_walk session_close_walk)
 add_dependencies(model_checks store_checks)
 
-foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats entry_time instance closed names archived clean ended_work lock
+foreach(group codec memfs journal journal_crash store ids at_max store_crash driver migrate dequeue formats entry_time instance closed names archived clean ended_work lock
               start_order turn_mail)
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
@@ -134,6 +134,8 @@ store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
 store_tlc_test(tlc_journal_large  Journal JournalLarge.cfg pass WORKERS 8 NIGHTLY)
+# Record numbers at their highest (MaxSeq 2): append and compaction refused there, a snapshot of it refused at open.
+store_tlc_test(tlc_journal_max    Journal JournalMax.cfg  pass)
 
 # Reversed witnesses: each broken variant must be rejected by the invariant named.
 store_tlc_test(tlc_journal_witness_accept_torn    Journal witnesses/JAcceptTorn.cfg       invariant PROPERTY NoTornAccepted)
@@ -157,10 +159,22 @@ store_tlc_test(tlc_journal_witness_no_aside       Journal witnesses/JNoAside.cfg
 store_tlc_test(tlc_journal_witness_cut_fails      Journal witnesses/JCutFails.cfg         invariant PROPERTY NoAckedLost)
 store_tlc_test(tlc_journal_witness_refuse_covered Journal witnesses/JRefuseCovered.cfg    invariant
                PROPERTY RefusesOnlyWithCause)
+# Record numbers that wrap past the highest (main before the bound: record 0 after 2^64 - 1), and a compaction at the
+# highest number, which the code refuses.
+store_tlc_test(tlc_journal_witness_wrap_seq       Journal witnesses/JWrapSeq.cfg          invariant PROPERTY NoWrap)
+store_tlc_test(tlc_journal_witness_wrap_seq_order Journal witnesses/JWrapSeqOrder.cfg     action
+               PROPERTY SeqNeverDecreases)
+store_tlc_test(tlc_journal_witness_compact_at_max Journal witnesses/JCompactAtMax.cfg     invariant PROPERTY NoWrap)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
 foreach(seed 1 2 3 4 5)
     store_tlc_test(tlc_journal_trace_seed_${seed} JournalTrace JournalTrace.cfg pass WALK ${seed} 1000)
+endforeach()
+# The same with the highest record number lowered (--max-seq; the trace binds MaxSeq to it), so each walk reaches it:
+# every append and compaction there refused (the step refuse, the spec's RefuseAtMax), and the journal opened at it.
+foreach(seed 1 2 3)
+    store_tlc_test(tlc_journal_trace_max_seq_seed_${seed} JournalTrace JournalTrace.cfg pass
+                   WALK ${seed} 1000 --max-seq 200)
 endforeach()
 # The same with damage to the log's durable bytes (--rot), checked without the two properties damage may break.
 # Seeds whose walk opens from the snapshot at least once (Recovery::from_snapshot).
@@ -279,3 +293,43 @@ foreach(fault count volatile vload stale dirty)
                    PROPERTY Matches WORKERS 1 MODELSDIR ${session_models} WALKER session_close_walk
                    WALK 1 300 --fault ${fault})
 endforeach()
+
+# The journal fuzz target's checks and seeds (journal_fuzz_check.h), in every build: journal_fuzz_seeds writes the seed
+# corpus from a real store's records, and journal_fuzz_selftest (a unit test) runs the checks over the seeds with the
+# journal as it is, where they must pass, and with each of Journal::open's parsing faults, each of which they must
+# catch.
+add_library(nexus_journal_fuzz_checks STATIC journal_fuzz_check.cpp journal_fuzz_corpus.cpp)
+target_link_libraries(nexus_journal_fuzz_checks PUBLIC nexus_store)
+target_compile_options(nexus_journal_fuzz_checks PRIVATE ${warnings})
+
+add_executable(journal_fuzz_seeds journal_fuzz_seeds.cpp)
+target_link_libraries(journal_fuzz_seeds PRIVATE nexus_journal_fuzz_checks)
+target_compile_options(journal_fuzz_seeds PRIVATE ${warnings})
+
+add_executable(journal_fuzz_selftest journal_fuzz_selftest.cpp)
+target_link_libraries(journal_fuzz_selftest PRIVATE nexus_journal_fuzz_checks)
+target_compile_options(journal_fuzz_selftest PRIVATE ${warnings})
+add_test(NAME store_unit_fuzz_checks COMMAND journal_fuzz_selftest)
+set_tests_properties(store_unit_fuzz_checks PROPERTIES LABELS unit TIMEOUT 60)
+
+# The journal's fuzz target (NEXUS_FUZZ, CMakeLists.txt; docs/ci-tiers.md, "Sanitizers and fuzzing"): the log and
+# snapshot a crash or a damaged disk could leave, through Journal::open and Store::open on a MemFs, under
+# AddressSanitizer and UndefinedBehaviorSanitizer. libFuzzer is led by coverage, so the code it reads is built again
+# here with SanitizerCoverage (-fsanitize=fuzzer-no-link): nexus_store's own sources (taken from that target, never
+# listed twice) and the checks, in nexus_store_fuzz, which only journal_fuzz links. No ctest entry: a fuzz run is the
+# CI's (.github/journal-fuzz.sh: ci.yml's journal-fuzz briefly, the nightly's journal-fuzz for long).
+if(NEXUS_FUZZ)
+    get_target_property(store_sources nexus_store SOURCES)
+    get_target_property(store_source_dir nexus_store SOURCE_DIR)
+    list(TRANSFORM store_sources PREPEND "${store_source_dir}/")
+    add_library(nexus_store_fuzz STATIC ${store_sources} journal_fuzz_check.cpp journal_fuzz_corpus.cpp)
+    get_target_property(store_includes nexus_store INCLUDE_DIRECTORIES)
+    target_include_directories(nexus_store_fuzz PUBLIC ${store_includes})
+    target_compile_options(nexus_store_fuzz PRIVATE ${warnings} -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=all)
+
+    add_executable(journal_fuzz journal_fuzz.cpp)
+    target_link_libraries(journal_fuzz PRIVATE nexus_store_fuzz)
+    target_compile_options(journal_fuzz PRIVATE ${warnings} -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    target_link_options(journal_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+endif()

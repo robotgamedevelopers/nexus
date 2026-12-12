@@ -332,6 +332,15 @@ endif()
 # nexus's built-in Tailscale (docs/tailscale.md): the Go shim over tsnet (src/tailscale), built with the pinned Go
 # toolchain, and its tests. Layer 0 builds it and nothing links it yet, so it is off by default and needs Go when on;
 # src/tailscale/CMakeLists.txt builds it on its own, without Prax, as CI does.
+# libFuzzer targets for the hand-written parsers (docs/ci-tiers.md, "Sanitizers and fuzzing"): tests/store's journal_fuzz, with
+# AddressSanitizer and UndefinedBehaviorSanitizer, and the program that writes its seed corpus. Clang only (libFuzzer is
+# clang's); off by default, so no other build changes. The CI's sanitizer jobs turn it on.
+option(NEXUS_FUZZ "Build the libFuzzer targets (clang) and their seed programs" OFF)
+if(NEXUS_FUZZ AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "nexus: NEXUS_FUZZ needs clang's libFuzzer; ${CMAKE_CXX_COMPILER_ID} has none. Configure with "
+        "CXX=clang++, or without -DNEXUS_FUZZ=ON")
+endif()
+
 option(NEXUS_TAILSCALE "Build the Tailscale shim (src/tailscale) and its tests (needs Go)" OFF)
 if(NEXUS_TAILSCALE)
     include(cmake/tailscale.cmake)
@@ -1483,6 +1492,8 @@ if(NOT WIN32 AND NOT NEXUS_IOS AND NOT NEXUS_ANDROID)
 endif()
 # Every program this configure makes is the one program, a test, or on the shrinking list (cmake/one_program.cmake).
 include(cmake/one_program.cmake)
+# A sanitizer build's report directory, built into every program (cmake/sanitizer_reports.cmake).
+include(cmake/sanitizer_reports.cmake)
 # Each test's tier (tier_pr or tier_nightly, cmake/tiers.cmake and tests/tiers.txt), given once every test above is
 # registered.
 include(cmake/tiers.cmake)

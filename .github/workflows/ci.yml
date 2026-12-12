@@ -506,6 +506,44 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
+  # The journal's fuzz target (tests/store/journal_fuzz.cpp, docs/ci-tiers.md, "Sanitizers and fuzzing"), briefly: the store's recovery (Journal::open
+  # and Store::open on a MemFs) fed 5000 inputs grown from a real store's records, under AddressSanitizer and
+  # UndefinedBehaviorSanitizer, with seed 1 so a pull request's result is its own code's. Only the store's library and the
+  # two programs are built (linux-asan, in this runner's own build directory). The fuzzing that finds what this does not
+  # runs in the nightly (nightly.yml journal-fuzz), with every test program under the sanitizers (sanitizers-linux): they
+  # take longer than a pull request's 2 minutes. With the store built for coverage, 10000 inputs took 29 s on hulk at load 72 (2026-12-12): 5000 keep the job near a minute.
+  journal-fuzz:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: linux-asan
+      - name: Configure and build the fuzz target
+        uses: ./.github/actions/nexus-build
+        with:
+          config: linux-asan
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: journal_fuzz journal_fuzz_seeds
+          load-limit: "false"
+      - name: Fuzz the journal's recovery, 5000 inputs
+        run: bash .github/journal-fuzz.sh "$NEXUS_BUILD" "$RUNNER_TEMP/journal-corpus" "$RUNNER_TEMP/journal-fuzz" 5000 1
+      - name: The input that broke it
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: journal-fuzz
+          path: ${{ runner.temp }}/journal-fuzz
+          if-no-files-found: ignore
+
   # Both window jobs run on the runners labelled nexus-build (vision's, 64 cores), where a build that touches a header
   # the server and the window share is not held back by other jobs' load as on a 16-core machine (#855).
   # The Linux window (Wayland only, never X11: AGENTS.md "Platform targets"): a Release build with NEXUS_WINDOW=ON over
@@ -871,7 +909,7 @@ jobs:
   ci-everywhere-legs:
     name: ci-everywhere-legs
     needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
-            claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
+            claude-driver, tool-schemas, linux, journal-fuzz, linux-window, linux-window-program, android, roadmap, fleet-pin,
             schema-generated, tailscale]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
