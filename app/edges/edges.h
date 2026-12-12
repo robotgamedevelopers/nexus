@@ -485,7 +485,6 @@ struct WorkDealRequest {
     std::string deal_id;
     std::string card_id;
     CallerIdentity caller;  // optional claim: empty, or exactly the channel's caller; anything else is refused
-    TlsHandshakeInfo channel_tls;
     RepoRef repo;
     std::string source_repo_dir;
     std::string mirror_path;

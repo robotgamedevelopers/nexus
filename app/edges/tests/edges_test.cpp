@@ -2083,7 +2083,6 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     bad_tls.deal_id = "d0";
     bad_tls.card_id = "c0";
     bad_tls.caller = emma;
-    bad_tls.channel_tls = pq_tls;
     bad_tls.repo = mas_repo;
     bad_tls.source_repo_dir = repo_dir;
     bad_tls.mirror_path = mirror_mas;
@@ -2252,7 +2251,6 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
         d.deal_id = id;
         d.caller = claim;
         d.card_id = "c-" + id;
-        d.channel_tls = pq_tls;
         d.repo = repo;
         d.source_repo_dir = src;
         d.base_ref = "main";
