@@ -861,6 +861,39 @@ void test_walled_job_and_driver_enforcement() {
         }
     }
 
+#if defined(__linux__)
+    // Live walled-child per-seat TMPDIR isolation: seat "emma" must NOT be granted write access to shared
+    // state_dir/tmp or sibling state_dir/tmp/rowan, while its own TMPDIR (state_dir/tmp/emma) is writable.
+    {
+        const fs::path shared_tmp = state_dir / "tmp";
+        const fs::path sibling_tmp = shared_tmp / "rowan";
+        const fs::path own_tmp = shared_tmp / "emma";
+        fs::create_directories(sibling_tmp, ec);
+        jobs::ManualClock clock(1700000100);
+        jobs::WallSpec ws;
+        ws.admin_unwalled = false;
+        ws.profile_id = "emma";
+        ws.rw_paths = {allowed_dir.string()};
+        nexus::app::edges::CommandResult cr;
+        const auto st = nexus::app::edges::run_walled_command(
+            eng.jobs(), clock, "emma", "wall-tmp-isolation", "s-wall",
+            {"/bin/sh", "-c",
+             "echo x > \"$1/leak\" 2>/dev/null && echo SHARED_TMP_OPEN || echo SHARED_TMP_BLOCKED; "
+             "echo y > \"$2/leak\" 2>/dev/null && echo SIBLING_TMP_OPEN || echo SIBLING_TMP_BLOCKED; "
+             "echo z > \"$3/own_ok\" 2>/dev/null && echo OWN_TMP_OK || echo OWN_TMP_FAIL",
+             "sh", shared_tmp.string(), sibling_tmp.string(), own_tmp.string()},
+            allowed_dir.string(), ws, {}, 30, nullptr, cr);
+        CHECK(st.ok());
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(cr.output.find("SHARED_TMP_BLOCKED") != std::string::npos);
+        CHECK(cr.output.find("SIBLING_TMP_BLOCKED") != std::string::npos);
+        CHECK(cr.output.find("OWN_TMP_OK") != std::string::npos);
+        CHECK(cr.output.find("SHARED_TMP_OPEN") == std::string::npos);
+        CHECK(cr.output.find("SIBLING_TMP_OPEN") == std::string::npos);
+    }
+#endif
+
     eng.close();
     fs::remove_all(root, ec);
 }

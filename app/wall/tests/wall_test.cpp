@@ -31,6 +31,7 @@
 #include <linux/netlink.h>
 #include <sys/ipc.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #endif
 #endif
 
@@ -197,6 +198,18 @@ int probe_child_main(int argc, char** argv) {
         errno = 0; check_blocked("KCMP", ::syscall(SYS_kcmp, ::getpid(), ::getpid(), 0, 0, 0), EPERM);
         errno = 0; check_blocked("PIDFD_GETFD", ::syscall(SYS_pidfd_getfd, -1, 0, 0), EPERM);
         errno = 0; check_blocked("OPEN_BY_HANDLE", ::syscall(SYS_open_by_handle_at, -1, nullptr, 0), EPERM);
+        {
+            char dst = 0, src = 42;
+            struct iovec liov{&dst, 1}, riov{&src, 1};
+            errno = 0;
+            check_blocked("PROCESS_VM_READV", ::syscall(SYS_process_vm_readv, ::getpid(), &liov, 1, &riov, 1, 0), EPERM);
+        }
+        {
+            char dst = 0, src = 42;
+            struct iovec liov{&src, 1}, riov{&dst, 1};
+            errno = 0;
+            check_blocked("PROCESS_VM_WRITEV", ::syscall(SYS_process_vm_writev, ::getpid(), &liov, 1, &riov, 1, 0), EPERM);
+        }
         {
             errno = 0;
             const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1472,6 +1485,7 @@ int main(int argc, char** argv) {
                      "DEV_SHM=BLOCKED", "SHMGET=BLOCKED", "MSGGET=BLOCKED", "SEMGET=BLOCKED",
                      "MQ_OPEN=BLOCKED", "UFFD=BLOCKED", "PERF=BLOCKED", "BPF=BLOCKED",
                      "KCMP=BLOCKED", "PIDFD_GETFD=BLOCKED", "OPEN_BY_HANDLE=BLOCKED",
+                     "PROCESS_VM_READV=BLOCKED", "PROCESS_VM_WRITEV=BLOCKED",
                      "AF_UNIX=BLOCKED", "AF_PACKET=BLOCKED", "AF_VSOCK=BLOCKED", "NETLINK_DIAG=BLOCKED"}) {
                 CHECK(rr.stdout_text.find(tok) != std::string::npos);
             }

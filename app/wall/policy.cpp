@@ -825,15 +825,16 @@ struct ArchNums {
     // Cross-seat IPC (SysV shm/msg/sem + POSIX mqueue) and kernel/fd-theft escape primitives:
     std::uint32_t shmget, shmat, semget, msgget, mq_open;
     std::uint32_t perf_event_open, name_to_handle_at, open_by_handle_at, kcmp, bpf, userfaultfd, pidfd_getfd;
+    std::uint32_t process_vm_readv, process_vm_writev;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
         return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242,
-                194, 196, 190, 186, 180, 241, 264, 265, 272, 280, 282, 438};
+                194, 196, 190, 186, 180, 241, 264, 265, 272, 280, 282, 438, 270, 271};
     }
     return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288,
-            29, 30, 64, 68, 240, 298, 303, 304, 312, 321, 323, 438};
+            29, 30, 64, 68, 240, 298, 303, 304, 312, 321, 323, 438, 310, 311};
 }
 
 struct SymInsn {
@@ -890,7 +891,8 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register,
                              a.shmget, a.shmat, a.semget, a.msgget, a.mq_open,
                              a.perf_event_open, a.name_to_handle_at, a.open_by_handle_at,
-                             a.kcmp, a.bpf, a.userfaultfd, a.pidfd_getfd}) {
+                             a.kcmp, a.bpf, a.userfaultfd, a.pidfd_getfd,
+                             a.process_vm_readv, a.process_vm_writev}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back(
