@@ -372,7 +372,16 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
 std::string venvRecordScript() {
     // With -S, site never runs, and it is site that makes sys.prefix the venv: so the venv is found from the
     // interpreter as invoked (<venv>/bin/python) and its pyvenv.cfg, and its site-packages from the venv scheme.
-    return "import base64, hashlib, importlib.metadata as md, os, sys, sysconfig\n"
+    // Every file under site-packages must be vouched for (review la3: a dropped .pth passed, then ran at import):
+    //  - named in a RECORD with a hash, and matching it;
+    //  - or a distribution's own RECORD (it cannot hash itself);
+    //  - or a pyc in __pycache__ of a source named in a RECORD with a hash, tagged for this interpreter, or one a
+    //    RECORD names without a hash (pip's): what Python writes on import or install. Python loads such a pyc on its
+    //    header alone (the source's mtime and size), never its code, so none is trusted: each is removed, and the
+    //    first import compiles from the source just checked.
+    // Anything else (a .pth, .py, sitecustomize, .so, a sourceless or unmatched pyc, another unhashed entry, a
+    // symlinked directory) is refused. Nothing is removed unless all of it passes.
+    return "import base64, hashlib, importlib.metadata as md, os, re, sys, sysconfig\n"
            "venv = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))\n"
            "prefix = os.path.realpath(venv) + os.sep\n"
            "bad = []\n"
@@ -382,13 +391,18 @@ std::string venvRecordScript() {
            "where = sorted({paths['purelib'], paths['platlib']})\n"
            "if not all(os.path.realpath(w).startswith(prefix) for w in where):\n"
            "    bad.append('site-packages is outside the venv: %s' % where)\n"
+           "pyc = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\\.' + re.escape(sys.implementation.cache_tag) +\n"
+           "                 r'(\\.opt-[12])?\\.pyc$')\n"
+           "hashed, unhashed, stale = set(), set(), []\n"
            "seen = 0\n"
            "for d in md.distributions(path=where):\n"
            "    seen += 1\n"
            "    for f in d.files or ():\n"
+           "        p = os.path.normpath(str(d.locate_file(f)))\n"
            "        if not f.hash:\n"
+           "            unhashed.add(p)\n"
            "            continue\n"
-           "        p = d.locate_file(f)\n"
+           "        hashed.add(p)\n"
            "        try:\n"
            "            data = open(p, 'rb').read()\n"
            "        except OSError as e:\n"
@@ -399,8 +413,32 @@ std::string venvRecordScript() {
            "            bad.append('%s does not match its RECORD' % p)\n"
            "if not seen:\n"
            "    bad.append('no installed distribution in %s' % where)\n"
+           "for sp in where:\n"
+           "    for root, dirs, files in os.walk(sp):\n"
+           "        for n in dirs:\n"
+           "            if os.path.islink(os.path.join(root, n)):\n"
+           "                bad.append('%s is a symlinked directory, which no install makes' % os.path.join(root, n))\n"
+           "        for n in files:\n"
+           "            p = os.path.normpath(os.path.join(root, n))\n"
+           "            if p in hashed:\n"
+           "                continue\n"
+           "            if os.path.basename(root) == '__pycache__' and n.endswith('.pyc'):\n"
+           "                m = pyc.match(n)\n"
+           "                source = m and os.path.normpath(os.path.join(os.path.dirname(root), m.group(1) + '.py'))\n"
+           "                if p in unhashed or source in hashed:\n"
+           "                    stale.append(p)\n"
+           "                    continue\n"
+           "            if p in unhashed and n == 'RECORD' and os.path.basename(root).endswith('.dist-info'):\n"
+           "                continue\n"
+           "            if p in unhashed:\n"
+           "                bad.append('%s has no hash in its RECORD' % p)\n"
+           "            else:\n"
+           "                bad.append('%s is not named in any RECORD' % p)\n"
            "for line in bad:\n"
            "    print('venv check: ' + line, file=sys.stderr)\n"
+           "if not bad:\n"
+           "    for p in stale:\n"
+           "        os.remove(p)\n"
            "sys.exit(1 if bad else 0)\n";
 }
 
