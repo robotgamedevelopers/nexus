@@ -15,18 +15,22 @@
 #include "supervisor/peer.h"
 #include "supervisor/supervisor.h"
 
+// Match app/runtime/abi.h's global C-linkage struct type so Clang UBSan (-fsanitize=function) accepts
+// dlsym calls across both the core stub DSO and the real app layer while keeping core standalone.
+extern "C" {
+struct NexusAppRunOptions {
+    std::uint32_t struct_size;
+    std::uint32_t abi_version;
+    std::intptr_t connection_handle;
+    std::uint32_t flags;
+    std::uint32_t expected_held;
+    std::uint64_t heartbeat_timeout_ms;
+    char error_buf[512];
+};
+}
+
 namespace {
 using namespace nexus::core;
-
-struct NexusAppRunOptsRaw {
-    std::uint32_t struct_size = sizeof(NexusAppRunOptsRaw);
-    std::uint32_t abi_version = 1u;
-    std::intptr_t connection_handle = 0;
-    std::uint32_t flags = 0;
-    std::uint32_t expected_held = 0;
-    std::uint64_t heartbeat_timeout_ms = 0;
-    char error_buf[512]{};
-};
 
 void set_env_var(const char* k, const std::string& v) {
 #if defined(_WIN32)
@@ -66,7 +70,9 @@ int run_app_host(int argc, char** argv) {
     set_env_var("NEXUS_APP_ROOT", root);
     set_env_var("NEXUS_APP_DIR", app_dir);
     set_env_var("NEXUS_APP_BUILD_ID", build_id);
-    NexusAppRunOptsRaw opts{};
+    NexusAppRunOptions opts{};
+    opts.struct_size = static_cast<std::uint32_t>(sizeof(opts));
+    opts.abi_version = 1u;
     opts.connection_handle = static_cast<std::intptr_t>(platform::standard_handle(0));
     for (int i = 5; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect-handover") == 0) {
@@ -75,7 +81,7 @@ int run_app_host(int argc, char** argv) {
     }
     std::fprintf(stdout, "IFACE\n");
     std::fflush(stdout);
-    using AbiFn = int (*)(NexusAppRunOptsRaw*);
+    using AbiFn = int (*)(NexusAppRunOptions*);
     AbiFn fn = nullptr;
     static_assert(sizeof fn == sizeof sym, "fn ptr");
     std::memcpy(&fn, &sym, sizeof fn);

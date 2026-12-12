@@ -181,7 +181,7 @@ void corruption_and_versions(const std::string& root) {
     const std::string cdir = root + "-corrupt";
     fs::create_directories(cdir);
     std::string damaged = good_bytes;
-    damaged[damaged.size() - 1] ^= 0x55;
+    damaged[damaged.size() - 1] = static_cast<char>(static_cast<unsigned char>(damaged[damaged.size() - 1]) ^ 0x55u);
     write_raw(cdir + "/record", damaged);
     CHECK_REFUSED(record::load(cdir, out, nullptr, true), Code::invalid);
     CHECK_REFUSED(record::update(cdir, [](record::CoreRecord& r) { r.last_good.id = "clobber"; return Status{}; }),
@@ -522,7 +522,7 @@ void good_ring_and_ping_pong_slots(const std::string& root) {
 
     // Corrupting slot.b (gen=2) leaves intact slot.a (gen=1) readable!
     std::string raw_b = read_raw(dir + "/record.slot.b");
-    raw_b[33] ^= 0xff;
+    raw_b[33] = static_cast<char>(static_cast<unsigned char>(raw_b[33]) ^ 0xffu);
     write_raw(dir + "/record.slot.b", raw_b);
     CHECK_OK(record::load(dir, loaded, &linfo));
     CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g1");
