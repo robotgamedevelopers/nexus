@@ -5,9 +5,12 @@ use serde_json::{Map, Number, Value as JsonValue};
 use starlark::any::ProvidesStaticType;
 use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder};
 use starlark::values::dict::DictRef;
+use starlark::values::float::StarlarkFloat;
 use starlark::values::list::ListRef;
 use starlark::values::none::NoneType;
+use starlark::values::record::Record;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
+use starlark::values::structs::StructRef;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{starlark_value, Heap, NoSerialize, StarlarkValue, Value, ValueLike};
 use starlark::{methods_static, starlark_module, starlark_simple_value};
@@ -81,13 +84,65 @@ pub fn register_secret_ref_type(globals: &mut GlobalsBuilder) {
     const SecretRef: StarlarkValueAsType<crate::value::SecretRef> = StarlarkValueAsType::new();
 }
 
+/// Shared node and output-byte budget preventing exponential DAG ("billion laughs")
+/// and aliased-string amplification DoS when walking Starlark or JSON containers.
+pub const MAX_SERIALIZE_NODES: usize = 65_536;
+pub const MAX_SERIALIZE_BYTES: usize = 16 * 1024 * 1024;
+
+pub struct SerializeBudget {
+    pub nodes_left: usize,
+    pub bytes_left: usize,
+}
+
+impl Default for SerializeBudget {
+    fn default() -> Self {
+        Self {
+            nodes_left: MAX_SERIALIZE_NODES,
+            bytes_left: MAX_SERIALIZE_BYTES,
+        }
+    }
+}
+
+impl SerializeBudget {
+    pub fn charge_node(&mut self, ctx: &str) -> anyhow::Result<()> {
+        if self.nodes_left == 0 {
+            anyhow::bail!("{}: value exceeds maximum serialized node budget ({})", ctx, MAX_SERIALIZE_NODES);
+        }
+        self.nodes_left -= 1;
+        Ok(())
+    }
+
+    pub fn charge_bytes(&mut self, n: usize, ctx: &str) -> anyhow::Result<()> {
+        if n > self.bytes_left {
+            anyhow::bail!("{}: value exceeds maximum serialized byte budget ({})", ctx, MAX_SERIALIZE_BYTES);
+        }
+        self.bytes_left -= n;
+        Ok(())
+    }
+}
+
 /// Convert a Starlark runtime value into JSON for passing to host capabilities.
 /// Translates opaque `SecretRef` values into `{"$secret_ref": handle}` so C++ host
 /// capability handlers can resolve them without exposing secret bytes to Starlark.
-pub fn starlark_to_host_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Result<JsonValue> {
+pub fn starlark_to_host_json_with_heap<'v>(
+    value: Value<'v>,
+    depth: usize,
+    heap: Option<Heap<'v>>,
+) -> anyhow::Result<JsonValue> {
+    let mut budget = SerializeBudget::default();
+    starlark_to_host_json_with_heap_budgeted(value, depth, heap, &mut budget)
+}
+
+pub fn starlark_to_host_json_with_heap_budgeted<'v>(
+    value: Value<'v>,
+    depth: usize,
+    heap: Option<Heap<'v>>,
+    budget: &mut SerializeBudget,
+) -> anyhow::Result<JsonValue> {
     if depth > 64 {
         anyhow::bail!("value exceeds maximum JSON nesting depth (64)");
     }
+    budget.charge_node("host json")?;
     if value.is_none() {
         return Ok(JsonValue::Null);
     }
@@ -97,10 +152,27 @@ pub fn starlark_to_host_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Resu
     if let Some(i) = value.unpack_i32() {
         return Ok(JsonValue::Number(Number::from(i)));
     }
+    if value.get_type() == "int" {
+        let s = value.to_str();
+        if let Ok(n) = s.parse::<i64>() {
+            return Ok(JsonValue::Number(Number::from(n)));
+        }
+        if let Ok(u) = s.parse::<u64>() {
+            return Ok(JsonValue::Number(Number::from(u)));
+        }
+        anyhow::bail!("host json: integer out of 64-bit JSON range");
+    }
+    if let Some(f) = value.downcast_ref::<StarlarkFloat>() {
+        let num = Number::from_f64(f.0)
+            .ok_or_else(|| anyhow::anyhow!("host json: non-finite float cannot be serialized"))?;
+        return Ok(JsonValue::Number(num));
+    }
     if let Some(s) = value.unpack_str() {
+        budget.charge_bytes(s.len(), "host json")?;
         return Ok(JsonValue::String(s.to_owned()));
     }
     if let Some(secret_ref) = value.downcast_ref::<SecretRef>() {
+        budget.charge_bytes(secret_ref.handle().len(), "host json")?;
         let mut obj = Map::new();
         obj.insert(
             "$secret_ref".to_owned(),
@@ -109,16 +181,16 @@ pub fn starlark_to_host_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Resu
         return Ok(JsonValue::Object(obj));
     }
     if let Some(list) = ListRef::from_value(value) {
-        let mut out = Vec::with_capacity(list.len());
+        let mut out = Vec::with_capacity(list.len().min(budget.nodes_left));
         for item in list.iter() {
-            out.push(starlark_to_host_json(item, depth + 1)?);
+            out.push(starlark_to_host_json_with_heap_budgeted(item, depth + 1, heap, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
     if let Some(tuple) = TupleRef::from_value(value) {
-        let mut out = Vec::with_capacity(tuple.len());
+        let mut out = Vec::with_capacity(tuple.len().min(budget.nodes_left));
         for item in tuple.iter() {
-            out.push(starlark_to_host_json(item, depth + 1)?);
+            out.push(starlark_to_host_json_with_heap_budgeted(item, depth + 1, heap, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -128,13 +200,43 @@ pub fn starlark_to_host_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Resu
             let key = k.unpack_str().ok_or_else(|| {
                 anyhow::anyhow!("host dict keys must be strings, got {}", k.get_type())
             })?;
-            out.insert(key.to_owned(), starlark_to_host_json(v, depth + 1)?);
+            budget.charge_bytes(key.len(), "host json")?;
+            out.insert(key.to_owned(), starlark_to_host_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
         }
         return Ok(JsonValue::Object(out));
     }
-    if let Ok(json_str) = value.to_json() {
-        let parsed: JsonValue = serde_json::from_str(&json_str)?;
-        return Ok(parsed);
+    if let Some(st) = StructRef::from_value(value) {
+        let mut out = Map::new();
+        for (k, v) in st.iter() {
+            budget.charge_bytes(k.as_str().len(), "host json")?;
+            out.insert(k.as_str().to_owned(), starlark_to_host_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if let Some(rec) = Record::from_value(value) {
+        let mut out = Map::new();
+        for (k, v) in rec.iter() {
+            budget.charge_bytes(k.len(), "host json")?;
+            out.insert(k.to_owned(), starlark_to_host_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if value.get_type() == "enum" {
+        let h = heap.ok_or_else(|| anyhow::anyhow!("host json: enum requires heap for budgeted serialization"))?;
+        if let Ok(Some(inner)) = value.get_attr("value", h) {
+            return starlark_to_host_json_with_heap_budgeted(inner, depth + 1, heap, budget);
+        }
+    }
+    if value.get_type() == "namespace" {
+        let h = heap.ok_or_else(|| anyhow::anyhow!("host json: namespace requires heap for budgeted serialization"))?;
+        let mut out = Map::new();
+        for k in value.dir_attr() {
+            budget.charge_bytes(k.len(), "host json")?;
+            if let Ok(Some(v)) = value.get_attr(&k, h) {
+                out.insert(k, starlark_to_host_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
+            }
+        }
+        return Ok(JsonValue::Object(out));
     }
     anyhow::bail!(
         "unsupported Starlark value type '{}' for host boundary",
@@ -193,9 +295,28 @@ pub fn json_to_starlark<'v>(
 
 /// Convert a Starlark value to plain JSON (rejecting non-serializable values like `SecretRef`).
 pub fn starlark_to_plain_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Result<JsonValue> {
+    starlark_to_plain_json_with_heap(value, depth, None)
+}
+
+pub fn starlark_to_plain_json_with_heap<'v>(
+    value: Value<'v>,
+    depth: usize,
+    heap: Option<Heap<'v>>,
+) -> anyhow::Result<JsonValue> {
+    let mut budget = SerializeBudget::default();
+    starlark_to_plain_json_with_heap_budgeted(value, depth, heap, &mut budget)
+}
+
+pub fn starlark_to_plain_json_with_heap_budgeted<'v>(
+    value: Value<'v>,
+    depth: usize,
+    heap: Option<Heap<'v>>,
+    budget: &mut SerializeBudget,
+) -> anyhow::Result<JsonValue> {
     if depth > 64 {
         anyhow::bail!("value exceeds maximum JSON nesting depth (64)");
     }
+    budget.charge_node("plain json")?;
     if value.is_none() || value.downcast_ref::<NoneType>().is_some() {
         return Ok(JsonValue::Null);
     }
@@ -205,23 +326,39 @@ pub fn starlark_to_plain_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Res
     if let Some(i) = value.unpack_i32() {
         return Ok(JsonValue::Number(Number::from(i)));
     }
+    if value.get_type() == "int" {
+        let s = value.to_str();
+        if let Ok(n) = s.parse::<i64>() {
+            return Ok(JsonValue::Number(Number::from(n)));
+        }
+        if let Ok(u) = s.parse::<u64>() {
+            return Ok(JsonValue::Number(Number::from(u)));
+        }
+        anyhow::bail!("plain json: integer out of 64-bit JSON range");
+    }
+    if let Some(f) = value.downcast_ref::<StarlarkFloat>() {
+        let num = Number::from_f64(f.0)
+            .ok_or_else(|| anyhow::anyhow!("plain json: non-finite float cannot be serialized"))?;
+        return Ok(JsonValue::Number(num));
+    }
     if let Some(s) = value.unpack_str() {
+        budget.charge_bytes(s.len(), "plain json")?;
         return Ok(JsonValue::String(s.to_owned()));
     }
     if value.downcast_ref::<SecretRef>().is_some() {
         anyhow::bail!("SecretRef is opaque and cannot be serialized to plain JSON");
     }
     if let Some(list) = ListRef::from_value(value) {
-        let mut out = Vec::with_capacity(list.len());
+        let mut out = Vec::with_capacity(list.len().min(budget.nodes_left));
         for item in list.iter() {
-            out.push(starlark_to_plain_json(item, depth + 1)?);
+            out.push(starlark_to_plain_json_with_heap_budgeted(item, depth + 1, heap, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
     if let Some(tuple) = TupleRef::from_value(value) {
-        let mut out = Vec::with_capacity(tuple.len());
+        let mut out = Vec::with_capacity(tuple.len().min(budget.nodes_left));
         for item in tuple.iter() {
-            out.push(starlark_to_plain_json(item, depth + 1)?);
+            out.push(starlark_to_plain_json_with_heap_budgeted(item, depth + 1, heap, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -231,13 +368,43 @@ pub fn starlark_to_plain_json<'v>(value: Value<'v>, depth: usize) -> anyhow::Res
             let key = k
                 .unpack_str()
                 .ok_or_else(|| anyhow::anyhow!("dict keys must be strings, got {}", k.get_type()))?;
-            out.insert(key.to_owned(), starlark_to_plain_json(v, depth + 1)?);
+            budget.charge_bytes(key.len(), "plain json")?;
+            out.insert(key.to_owned(), starlark_to_plain_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
         }
         return Ok(JsonValue::Object(out));
     }
-    if let Ok(json_str) = value.to_json() {
-        let parsed: JsonValue = serde_json::from_str(&json_str)?;
-        return Ok(parsed);
+    if let Some(st) = StructRef::from_value(value) {
+        let mut out = Map::new();
+        for (k, v) in st.iter() {
+            budget.charge_bytes(k.as_str().len(), "plain json")?;
+            out.insert(k.as_str().to_owned(), starlark_to_plain_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if let Some(rec) = Record::from_value(value) {
+        let mut out = Map::new();
+        for (k, v) in rec.iter() {
+            budget.charge_bytes(k.len(), "plain json")?;
+            out.insert(k.to_owned(), starlark_to_plain_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if value.get_type() == "enum" {
+        let h = heap.ok_or_else(|| anyhow::anyhow!("plain json: enum requires heap for budgeted serialization"))?;
+        if let Ok(Some(inner)) = value.get_attr("value", h) {
+            return starlark_to_plain_json_with_heap_budgeted(inner, depth + 1, heap, budget);
+        }
+    }
+    if value.get_type() == "namespace" {
+        let h = heap.ok_or_else(|| anyhow::anyhow!("plain json: namespace requires heap for budgeted serialization"))?;
+        let mut out = Map::new();
+        for k in value.dir_attr() {
+            budget.charge_bytes(k.len(), "plain json")?;
+            if let Ok(Some(v)) = value.get_attr(&k, h) {
+                out.insert(k, starlark_to_plain_json_with_heap_budgeted(v, depth + 1, heap, budget)?);
+            }
+        }
+        return Ok(JsonValue::Object(out));
     }
     anyhow::bail!("value of type '{}' is not JSON-serializable", value.get_type())
 }

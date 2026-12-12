@@ -8,9 +8,9 @@ use starlark::values::float::StarlarkFloat;
 use starlark::values::list::ListRef;
 use starlark::values::none::NoneType;
 use starlark::values::tuple::TupleRef;
-use starlark::values::{Value, ValueLike};
+use starlark::values::{Heap, Value, ValueLike};
 
-use crate::value::{starlark_to_plain_json, SecretRef};
+use crate::value::{starlark_to_plain_json_with_heap_budgeted, SecretRef, SerializeBudget};
 
 pub const NXUI_MAGIC: u32 = 0x4955_584E; // "NXUI" LE
 pub const NXUI_VERSION: u32 = 1;
@@ -214,6 +214,7 @@ struct ArenaBuilder {
     spans: Vec<(u32, u32)>,
     utf8: Vec<u8>,
     scratch_json: String,
+    budget: SerializeBudget,
 }
 
 impl ArenaBuilder {
@@ -272,10 +273,17 @@ fn reject_forbidden_value<'v>(value: Value<'v>, where_ctx: &str) -> anyhow::Resu
     Ok(())
 }
 
-fn validate_plain_json<'v>(value: Value<'v>, depth: usize, where_ctx: &str) -> anyhow::Result<JsonValue> {
+fn validate_plain_json_budgeted<'v>(
+    value: Value<'v>,
+    depth: usize,
+    where_ctx: &str,
+    heap: Option<Heap<'v>>,
+    budget: &mut SerializeBudget,
+) -> anyhow::Result<JsonValue> {
     if depth > MAX_UI_DEPTH {
         anyhow::bail!("UI value nesting depth exceeds {} ({})", MAX_UI_DEPTH, where_ctx);
     }
+    budget.charge_node(where_ctx)?;
     reject_forbidden_value(value, where_ctx)?;
     if value.is_none() || value.downcast_ref::<NoneType>().is_some() {
         return Ok(JsonValue::Null);
@@ -295,19 +303,20 @@ fn validate_plain_json<'v>(value: Value<'v>, depth: usize, where_ctx: &str) -> a
         return Ok(JsonValue::Number(num));
     }
     if let Some(s) = value.unpack_str() {
+        budget.charge_bytes(s.len(), where_ctx)?;
         return Ok(JsonValue::String(s.to_owned()));
     }
     if let Some(list) = ListRef::from_value(value) {
-        let mut out = Vec::with_capacity(list.len());
+        let mut out = Vec::with_capacity(list.len().min(budget.nodes_left));
         for item in list.iter() {
-            out.push(validate_plain_json(item, depth + 1, where_ctx)?);
+            out.push(validate_plain_json_budgeted(item, depth + 1, where_ctx, heap, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
     if let Some(tuple) = TupleRef::from_value(value) {
-        let mut out = Vec::with_capacity(tuple.len());
+        let mut out = Vec::with_capacity(tuple.len().min(budget.nodes_left));
         for item in tuple.iter() {
-            out.push(validate_plain_json(item, depth + 1, where_ctx)?);
+            out.push(validate_plain_json_budgeted(item, depth + 1, where_ctx, heap, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -318,12 +327,13 @@ fn validate_plain_json<'v>(value: Value<'v>, depth: usize, where_ctx: &str) -> a
             let ks = k
                 .unpack_str()
                 .ok_or_else(|| anyhow::anyhow!("dict keys must be strings ({})", where_ctx))?;
-            map.insert(ks.to_owned(), validate_plain_json(v, depth + 1, where_ctx)?);
+            budget.charge_bytes(ks.len(), where_ctx)?;
+            map.insert(ks.to_owned(), validate_plain_json_budgeted(v, depth + 1, where_ctx, heap, budget)?);
         }
         return Ok(JsonValue::Object(map));
     }
-    // Handles big Starlark integers safely; rejects arbitrary opaque objects cleanly.
-    starlark_to_plain_json(value, depth).with_context(|| format!("in {}", where_ctx))
+    // Handles big Starlark integers, structs, and records safely; rejects arbitrary opaque objects cleanly.
+    starlark_to_plain_json_with_heap_budgeted(value, depth, heap, budget).with_context(|| format!("in {}", where_ctx))
 }
 
 use std::cell::RefCell;
@@ -344,6 +354,7 @@ impl ArenaBuilder {
         self.spans.clear();
         self.utf8.clear();
         self.scratch_json.clear();
+        self.budget = SerializeBudget::default();
     }
 }
 
@@ -363,7 +374,7 @@ fn parse_bool<'v>(v: Value<'v>, field: &str, default_val: bool) -> anyhow::Resul
     })
 }
 
-fn parse_f32<'v>(v: Value<'v>, field: &str, default_val: f32) -> anyhow::Result<f32> {
+fn parse_f32<'v>(builder: &mut ArenaBuilder, v: Value<'v>, field: &str, default_val: f32, heap: Option<Heap<'v>>) -> anyhow::Result<f32> {
     if v.is_none() {
         return Ok(default_val);
     }
@@ -377,7 +388,7 @@ fn parse_f32<'v>(v: Value<'v>, field: &str, default_val: f32) -> anyhow::Result<
         }
         return Ok(f.0 as f32);
     }
-    let parsed = validate_plain_json(v, 0, field)?;
+    let parsed = validate_plain_json_budgeted(v, 0, field, heap, &mut builder.budget)?;
     if let Some(f) = parsed.as_f64() {
         if !f.is_finite() {
             anyhow::bail!("non-finite number for '{}'", field);
@@ -387,7 +398,7 @@ fn parse_f32<'v>(v: Value<'v>, field: &str, default_val: f32) -> anyhow::Result<
     anyhow::bail!("expected number for '{}', got {}", field, v.get_type())
 }
 
-fn scalar_to_opt_string<'v>(v: Value<'v>, field: &str) -> anyhow::Result<Option<String>> {
+fn scalar_to_opt_string<'v>(builder: &mut ArenaBuilder, v: Value<'v>, field: &str, heap: Option<Heap<'v>>) -> anyhow::Result<Option<String>> {
     if v.is_none() {
         return Ok(None);
     }
@@ -415,11 +426,11 @@ fn scalar_to_opt_string<'v>(v: Value<'v>, field: &str) -> anyhow::Result<Option<
         let _ = write!(&mut s, "{}", f.0);
         return Ok(Some(s));
     }
-    let json = validate_plain_json(v, 0, field)?;
+    let json = validate_plain_json_budgeted(v, 0, field, heap, &mut builder.budget)?;
     Ok(Some(json.to_string()))
 }
 
-fn encode_action<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Result<u32> {
+fn encode_action<'v>(builder: &mut ArenaBuilder, val: Value<'v>, heap: Option<Heap<'v>>) -> anyhow::Result<u32> {
     reject_forbidden_value(val, "action")?;
     let dict = DictRef::from_value(val)
         .ok_or_else(|| anyhow::anyhow!("action must be a dict, got {}", val.get_type()))?;
@@ -462,7 +473,7 @@ fn encode_action<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Resu
         None => INVALID_IDX,
         Some(v) if v.is_none() => INVALID_IDX,
         Some(v) => {
-            let j = validate_plain_json(v, 0, "action.payload")?;
+            let j = validate_plain_json_budgeted(v, 0, "action.payload", heap, &mut builder.budget)?;
             builder.intern_json(&j)?
         }
     };
@@ -512,6 +523,7 @@ fn encode_prop<'v>(
     builder: &mut ArenaBuilder,
     key: &str,
     v: Value<'v>,
+    heap: Option<Heap<'v>>,
 ) -> anyhow::Result<EncodedProp> {
     if builder.props.len() >= MAX_UI_PROPS {
         anyhow::bail!("UI property count exceeded limit ({})", MAX_UI_PROPS);
@@ -559,7 +571,7 @@ fn encode_prop<'v>(
         });
     }
 
-    let j = validate_plain_json(v, 0, key)?;
+    let j = validate_plain_json_budgeted(v, 0, key, heap, &mut builder.budget)?;
     match &j {
         JsonValue::Null => Ok(EncodedProp {
             key_str,
@@ -620,6 +632,7 @@ fn encode_node<'v>(
     val: Value<'v>,
     parent_idx: u32,
     depth: usize,
+    heap: Option<Heap<'v>>,
 ) -> anyhow::Result<u32> {
     if depth > MAX_UI_DEPTH {
         anyhow::bail!("UI tree depth exceeded limit ({})", MAX_UI_DEPTH);
@@ -691,8 +704,8 @@ fn encode_node<'v>(
                         flags |= FLAG_MULTILINE;
                     }
                 }
-                "metric_a" => metric_a = parse_f32(v, "node.metric_a", 0.0)?,
-                "metric_b" => metric_b = parse_f32(v, "node.metric_b", 0.0)?,
+                "metric_a" => metric_a = parse_f32(builder, v, "node.metric_a", 0.0, heap)?,
+                "metric_b" => metric_b = parse_f32(builder, v, "node.metric_b", 0.0, heap)?,
                 _ => {}
             }
         }
@@ -750,7 +763,7 @@ fn encode_node<'v>(
             if let Some(s) = v.unpack_str() {
                 builder.intern_opt_str(Some(s))?
             } else {
-                let opt = scalar_to_opt_string(v, "node.value")?;
+                let opt = scalar_to_opt_string(builder, v, "node.value", heap)?;
                 builder.intern_opt_str(opt.as_deref())?
             }
         }
@@ -758,7 +771,7 @@ fn encode_node<'v>(
 
     let action_idx = match action_val {
         None => INVALID_IDX,
-        Some(v) => encode_action(builder, v)?,
+        Some(v) => encode_action(builder, v, heap)?,
     };
 
     let node_idx = u32::try_from(builder.nodes.len()).context("node count exceeds u32")?;
@@ -788,7 +801,7 @@ fn encode_node<'v>(
             let pk_str = pk.unpack_str().ok_or_else(|| {
                 anyhow::anyhow!("node.props keys must be strings, got {}", pk.get_type())
             })?;
-            let encoded = encode_prop(builder, pk_str, pv)?;
+            let encoded = encode_prop(builder, pk_str, pv, heap)?;
             builder.props.push(encoded);
             prop_count += 1;
         }
@@ -822,7 +835,7 @@ fn encode_node<'v>(
                     if ch.is_none() {
                         continue;
                     }
-                    let child_idx = encode_node(builder, ch, node_idx, depth + 1)?;
+                    let child_idx = encode_node(builder, ch, node_idx, depth + 1, heap)?;
                     direct_children.push(child_idx);
                 }
             }
@@ -833,7 +846,7 @@ fn encode_node<'v>(
                     if ch.is_none() {
                         continue;
                     }
-                    let child_idx = encode_node(builder, ch, node_idx, depth + 1)?;
+                    let child_idx = encode_node(builder, ch, node_idx, depth + 1, heap)?;
                     direct_children.push(child_idx);
                 }
             }
@@ -859,7 +872,7 @@ fn encode_node<'v>(
     Ok(node_idx)
 }
 
-fn encode_command<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Result<EncodedCommand> {
+fn encode_command<'v>(builder: &mut ArenaBuilder, val: Value<'v>, heap: Option<Heap<'v>>) -> anyhow::Result<EncodedCommand> {
     reject_forbidden_value(val, "command")?;
     let dict = DictRef::from_value(val)
         .ok_or_else(|| anyhow::anyhow!("command entry must be a dict, got {}", val.get_type()))?;
@@ -905,7 +918,7 @@ fn encode_command<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Res
             if let Some(s) = v.unpack_str() {
                 builder.intern_opt_str(Some(s))?
             } else {
-                let j = validate_plain_json(v, 0, "command.confirm")?;
+                let j = validate_plain_json_budgeted(v, 0, "command.confirm", heap, &mut builder.budget)?;
                 builder.intern_json(&j)?
             }
         }
@@ -924,7 +937,7 @@ fn encode_command<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Res
     })
 }
 
-pub fn encode_surface_to_bytes<'v>(surface: Value<'v>, out: &mut Vec<u8>) -> anyhow::Result<()> {
+pub fn encode_surface_to_bytes_with_heap<'v>(surface: Value<'v>, out: &mut Vec<u8>, heap: Option<Heap<'v>>) -> anyhow::Result<()> {
     out.clear();
     reject_forbidden_value(surface, "surface")?;
     let dict = DictRef::from_value(surface)
@@ -983,7 +996,7 @@ pub fn encode_surface_to_bytes<'v>(surface: Value<'v>, out: &mut Vec<u8>) -> any
         let local_defaults_str = match local_defaults_val {
             None => INVALID_IDX,
             Some(v) => {
-                let j = validate_plain_json(v, 0, "surface.local_defaults")?;
+                let j = validate_plain_json_budgeted(v, 0, "surface.local_defaults", heap, &mut builder.budget)?;
                 if !j.is_object() {
                     anyhow::bail!("surface.local_defaults must be a dict");
                 }
@@ -994,7 +1007,7 @@ pub fn encode_surface_to_bytes<'v>(surface: Value<'v>, out: &mut Vec<u8>) -> any
         let tokens_json_str = match tokens_val {
             None => INVALID_IDX,
             Some(v) => {
-                let j = validate_plain_json(v, 0, "surface.tokens")?;
+                let j = validate_plain_json_budgeted(v, 0, "surface.tokens", heap, &mut builder.budget)?;
                 if !j.is_object() {
                     anyhow::bail!("surface.tokens must be a dict");
                 }
@@ -1031,12 +1044,12 @@ pub fn encode_surface_to_bytes<'v>(surface: Value<'v>, out: &mut Vec<u8>) -> any
             reject_forbidden_value(cv, "surface.commands")?;
             if let Some(list) = ListRef::from_value(cv) {
                 for c in list.iter() {
-                    let cmd = encode_command(&mut builder, c)?;
+                    let cmd = encode_command(&mut builder, c, heap)?;
                     builder.commands.push(cmd);
                 }
             } else if let Some(tuple) = TupleRef::from_value(cv) {
                 for c in tuple.iter() {
-                    let cmd = encode_command(&mut builder, c)?;
+                    let cmd = encode_command(&mut builder, c, heap)?;
                     builder.commands.push(cmd);
                 }
             } else {
@@ -1045,7 +1058,7 @@ pub fn encode_surface_to_bytes<'v>(surface: Value<'v>, out: &mut Vec<u8>) -> any
         }
 
         let rval = root_val.ok_or_else(|| anyhow::anyhow!("surface missing 'root' widget"))?;
-        let root_node_idx = encode_node(&mut builder, rval, INVALID_IDX, 0)?;
+        let root_node_idx = encode_node(&mut builder, rval, INVALID_IDX, 0, heap)?;
 
         let total_bytes = 60usize
             + builder.nodes.len() * 52
@@ -1219,7 +1232,7 @@ build()
             let val = eval.eval_module(ast, &globals).unwrap();
 
             let mut buf = Vec::new();
-            encode_surface_to_bytes(val, &mut buf).unwrap();
+            encode_surface_to_bytes_with_heap(val, &mut buf, None).unwrap();
             assert_eq!(read_u32(&buf, 0), NXUI_MAGIC);
             assert_eq!(read_u32(&buf, 4), NXUI_VERSION);
             assert_eq!(read_u32(&buf, 28), 3); // node_count
@@ -1261,7 +1274,7 @@ def mk(sec):
             let mk_fn = m1.get("mk").unwrap();
             let tree = eval.eval_function(mk_fn, &[sref_val], &[]).unwrap();
             let mut buf = Vec::new();
-            let err = encode_surface_to_bytes(tree, &mut buf).unwrap_err();
+            let err = encode_surface_to_bytes_with_heap(tree, &mut buf, None).unwrap_err();
             assert!(err.to_string().contains("SecretRef"), "got {}", err);
         });
 
@@ -1283,7 +1296,7 @@ mk()
             let mut eval2 = Evaluator::new(&m2);
             let tree2 = eval2.eval_module(ast2, &globals).unwrap();
             let mut buf2 = Vec::new();
-            let err2 = encode_surface_to_bytes(tree2, &mut buf2).unwrap_err();
+            let err2 = encode_surface_to_bytes_with_heap(tree2, &mut buf2, None).unwrap_err();
             assert!(
                 err2.to_string().contains("closure") || err2.to_string().contains("function"),
                 "got {}",
