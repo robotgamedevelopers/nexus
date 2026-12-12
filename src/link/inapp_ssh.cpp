@@ -248,7 +248,7 @@ int dial(const std::string& host, int port, int timeoutMs, std::string* why) {
     return fd;
 }
 
-CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeoutSeconds) {
+CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeoutSeconds, const std::string& input) {
     initLibssh2();
     const std::string where = call.user + "@" + call.host;
     if (call.user.empty())
@@ -324,6 +324,15 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         return finish(failed(255, "ssh to " + where + ": no session channel: " + sshError(session)));
     if (libssh2_channel_exec(channel, call.line.c_str()) != 0)
         return finish(failed(255, "ssh to " + where + ": the command did not start: " + sshError(session)));
+    // The command's standard input (Command::input: the bootstrap's nonce), then its end, as ssh gives a piped input.
+    for (std::size_t sent = 0; sent < input.size();) {
+        const ssize_t n = libssh2_channel_write(channel, input.data() + sent, input.size() - sent);
+        if (n < 0)
+            return finish(failed(255, "ssh to " + where + ": writing the command's input failed: " + sshError(session)));
+        sent += std::size_t(n);
+    }
+    if (libssh2_channel_send_eof(channel) != 0)
+        return finish(failed(255, "ssh to " + where + ": ending the command's input failed: " + sshError(session)));
 
     // Both streams until the end, without blocking on one while the other fills.
     libssh2_session_set_blocking(session, 0);
@@ -498,7 +507,7 @@ CommandRunner inAppSsh(InAppSshOptions options) {
             r.out = "hostname " + call.host + "\n";
             return r;
         }
-        return runOver(options, call, timeoutSeconds);
+        return runOver(options, call, timeoutSeconds, c.input);
     };
 }
 

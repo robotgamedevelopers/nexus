@@ -115,7 +115,8 @@ int historyCommand(const Paths& p, const std::vector<std::string>& args);
 int replyImageCommand(const Paths& p, const std::vector<std::string>& args);
 int storeCommand(const Paths& p, const std::vector<std::string>& args);
 // Asks the running server for a session, starting one (`self` serve) if none answers; prints its CONNECT line.
-int newSession(const Paths& p, const std::string& self, const Client& client = {});
+// With `nonce` (the window's, link/bootstrap.h), the line ends with it: ` nonce <nonce>`.
+int newSession(const Paths& p, const std::string& self, const Client& client = {}, const std::string& nonce = {});
 // Asks the running server to stop.
 int stop(const Paths& p);
 // Asks the running server to finish its open turns and exit with kDrainExit (server/drain.h).

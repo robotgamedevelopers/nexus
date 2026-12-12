@@ -145,7 +145,7 @@ std::string commandProblem(const Command& command, const CommandResult& r, int t
 }
 
 CommandResult runCommand(const Command& command, int timeoutSeconds) {
-    return runCommandWithInput(command, timeoutSeconds, {});
+    return runCommandWithInput(command, timeoutSeconds, command.input);
 }
 
 CommandResult runCommandWithInput(const Command& command, int timeoutSeconds, std::string_view input) {

@@ -24,7 +24,12 @@ With the default local server, the desktop window runs the bootstrap on the same
 hands back a UDP port and session key; mosh then carries the link encrypted and authenticated with that key
 (AES-128-OCB). The session's UDP port is bound on the one address the window sends to (the server's address ssh
 resolves for it, which the bootstrap states as `NEXUS_UDP_ADDRESS`), not on every interface; an address that is not
-the server's own, behind a NAT, falls back to every interface. The server authenticates the machine and account that can connect over SSH. It does not depend on a
+the server's own, behind a NAT, falls back to every interface. The bootstrap's command runs through the login shell
+there, so text a login file prints comes before the server's line; the window therefore takes the line only when it is
+bound to its request: the command exited 0, the line is the last of its output and the only CONNECT line in it, and it
+ends with the nonce the window made for this bootstrap (16 random bytes) and wrote on the command's standard input,
+never in its arguments or environment (`NEXUS_CONNECT_NONCE=stdin` says only where it is). A nexus-server from before
+the nonce is refused with a line saying to update it (`src/link/bootstrap.h`). The server authenticates the machine and account that can connect over SSH. It does not depend on a
 client-side unlock claim. Provider credentials and SSH authentication are unchanged by the client access decision.
 
 ## Links the window opens
