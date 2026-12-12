@@ -195,9 +195,10 @@ void testModes() {
 
 struct Vterm {
     PrVterm* v;
-    explicit Vterm(std::uint32_t columns = 20, std::uint32_t rows = 4) {
+    explicit Vterm(std::uint32_t columns = 20, std::uint32_t rows = 4, std::uint32_t history = 0) {
         PrVtermDesc desc{};
         desc.extent = PrUVec2{columns, rows};
+        desc.scrollback = history;
         v = prVtermCreate(&desc);
     }
     ~Vterm() { prVtermDestroy(v); }
@@ -251,7 +252,56 @@ sync::TerminalRef view(sync::TerminalId id, std::vector<std::string> rows, std::
     return v;
 }
 
+void testHistory() {
+    TerminalBook book(5);
+    const auto id = book.apply(create("mine"), true).effect.id;
+    Action page = on(ActionKind::TerminalScroll, id);
+    page.request = (std::uint64_t(1) << 33) + 1;
+    CHECK(!book.apply(page, false).refused.empty());
+    CHECK(book.apply(page, true).refused.empty());
+    sync::Actions sent, read;
+    sent.add(page);
+    read.apply_string(sent.init_diff());
+    CHECK(read == sent);
+
+    // Four rows left a two-line screen, only the last three stay available.
+    Vterm t(20, 2, 3);
+    t.write("a\r\n\x1b[31mb\x1b[0m\r\nc\r\nd\r\ne\r\nf");
+    auto live = std::make_shared<sync::TerminalView>(*view(id, {"e", "f"}));
+    live->oldestLine = prVtermScrollbackDropped(t.v);
+    live->viewport = live->liveLine = live->oldestLine + prVtermScrollbackCount(t.v);
+    CHECK(live->oldestLine == 1 && live->liveLine == 4);
+    const auto old = server::terminalPage(t.v, live, 0);
+    CHECK(old->viewport == 1 && old->cursorHidden);
+    CHECK(*old->lines[0] == "\x1b[0;31mb\x1b[0m" && *old->lines[1] == "c");
+    CHECK(sync::cleanRow(*old->lines[0]));
+    const auto partial = server::terminalPage(t.v, live, 3);
+    CHECK(*partial->lines[0] == "d" && partial->lines[1] == live->lines[0]);
+    CHECK(server::terminalPage(t.v, live, 4) == live);
+    CHECK(live->viewport == 4 && !live->cursorHidden && *live->lines[0] == "e");
+
+    sync::Sessions sessions, window;
+    sessions.setTerminals(true, 5, {old});
+    window.apply_string(sessions.init_diff());
+    CHECK(window == sessions);
+    sessions.setTerminals(true, 5, {partial});
+    window.apply_string(sessions.diff_from(window));
+    CHECK(window == sessions);
+    // New output leaves the same line at the top for the reader. Another window follows live.
+    t.write("\r\ng");
+    const auto following = std::make_shared<sync::TerminalView>(*view(id, {"f", "g"}));
+    following->oldestLine = prVtermScrollbackDropped(t.v);
+    following->viewport = following->liveLine = following->oldestLine + prVtermScrollbackCount(t.v);
+    const auto anchored = server::terminalPage(t.v, following, 3);
+    CHECK(*anchored->lines[0] == "d" && *anchored->lines[1] == "e");
+    CHECK(*following->lines[1] == "g");
+    sessions.setTerminals(true, 5, {anchored});
+    window.apply_string(sessions.diff_from(window));
+    CHECK(window == sessions && window.findTerminal(id)->liveLine == 5);
+}
+
 void testState() {
+    testHistory();
     const sync::TerminalId id = (sync::TerminalId(5) << 32) | 1;
     sync::Sessions server;
     server.setTerminals(true, 5, {view(id, {"one", "two", "three"})});
@@ -302,6 +352,10 @@ void testState() {
     auto wide = std::make_shared<sync::TerminalView>(*view(id, {"x"}));
     wide->columns = sync::kMaxTerminalColumns + 1;
     zero.setTerminals(true, 5, {wide});
+    CHECK(refused(sync::Sessions(), zero, sync::Sessions()));
+    auto invalid = std::make_shared<sync::TerminalView>(*view(id, {"x"}));
+    invalid->viewport = 1;
+    zero.setTerminals(true, 5, {invalid});
     CHECK(refused(sync::Sessions(), zero, sync::Sessions()));
     bool threw = false;
     try {

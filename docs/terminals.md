@@ -17,7 +17,7 @@ desktop windows" below).
 | The host | `src/server/terminal_host.h` | Does what the book decides: starts each shell (`forkpty`), writes input, resizes, ends; reads each shell's output into its own screen (Prax's `lib/vterm`), and gives the screens to the state. |
 | The modes | `src/server/terminal_screen.h` | The input modes a program sets (cursor keys, keypad, mouse and focus reports, bracketed paste), read from the program's output, so that a window's keys follow them. And each screen row as printable text with SGR runs. |
 | The state | `src/sync/terminal_state.h` | `TerminalView`, a terminal as the state carries it; `terminalFate`, what a window's tab makes of the state; the paint of a view onto a window's own screen (`sync/terminal_paint.h`). |
-| The wire | `schema/Nexus.schema` | `SessionsDiff.terminals_served`, `terminal_epoch`, `terminals`; the action kinds `TerminalCreate`, `TerminalInput`, `TerminalResize`, `TerminalClose`; `Action.terminal`, `columns`, `rows` (`docs/formats.md`). |
+| The wire | `schema/Nexus.schema` | `SessionsDiff.terminals_served`, `terminal_epoch`, `terminals`; the action kinds `TerminalCreate`, `TerminalInput`, `TerminalResize`, `TerminalClose`, `TerminalScroll`; `Action.terminal`, `columns`, `rows` (`docs/formats.md`). |
 | The iOS tab | `src/remote_terminals.h` | A terminal tab whose shell is the server's: Prax's terminal view with no program behind it, painted from the state, its keys sent as input. |
 | The model | `models/ServerTerminals.tla` | The lifecycle, its invariants and liveness, reversed witnesses, and a trace check of the real code (below). |
 
@@ -31,6 +31,23 @@ environment is the server's, less every `NEXUS_` variable (the server's own sett
 The server runs at most 16 terminals (`kMaxTerminals`); a create past that is refused, and the window's tab says why. A
 screen is at most 500 columns by 300 rows; a create or resize past that is cut to it. One action carries at most 64 KiB
 of input; a window sends more as several, in order.
+
+## Scrollback
+
+The server keeps up to 4,096 rows of primary screen history per terminal in memory. Each window starts at the
+live screen. Dragging or scrolling above it requests one screenful on that link. A second window can follow the
+shell or read another page independently. New output preserves the top line until it leaves history. A request
+for an evicted line starts at the oldest remaining line. A resize that rewraps lines can also retire them.
+Input or a scroll to the bottom follows live output again. The cursor stays hidden while reading history.
+An ended terminal keeps its history until closed. Reconnecting opens at the live screen.
+
+A program on the alternate screen shows only its live screen. With mouse reporting enabled, Shift and the
+wheel scroll history. Older servers and windows show the live screen alone. The server sends only changed
+rows of the requested screen, using the same printable text and SGR filter as live output.
+
+`models/TerminalScroll.tla` checks the row range and eviction at capacity three. `tests/model/scroll_walk.cpp`
+drives two readers over Prax at capacities three and four. A shared anchor changes the other reader's page
+and fails `TraceMatches`. The model tests run with the other `tlc_terminals_` cases.
 
 ## Lifecycle
 
@@ -146,16 +163,13 @@ machine, as before. To move them to server terminals:
    or one older than terminals, keeps starting local shells.
 2. The tab's label: the server's terminal has the title its program set; the desktop's label also names the machine an
    ssh in the tab reaches (`remote.h`), which the server would read off its own foreground process and send.
-3. Scrollback: the desktop's terminal keeps 10,000 lines; the server would keep a bounded scrollback and a window ask for
-   what it scrolls to, as it asks for a transcript's history (`server-terminal-scrollback`).
-4. The pointer: mouse reports to the program (`server-terminal-pointer`).
-5. The local niceties the desktop's terminal has from Prax (shell integration's prompt marks, images, notifications)
+3. The pointer: mouse reports to the program (`server-terminal-pointer`).
+4. The local niceties the desktop's terminal has from Prax (shell integration's prompt marks, images, notifications)
    would come from the server's emulator, or stay local-only.
 
 Windows' WSL2 terminal and a window with no server keep the local terminal in every case.
 
 ## What a window does not get yet
 
-- Scrollback: the window shows the screen; what scrolled off is the server's emulator's, which keeps none.
 - Mouse reports to the program: the pointer selects and scrolls in the window's copy.
 - Images and notifications from the program.

@@ -97,7 +97,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // sync/ui_bundle.h) read through: an older server skips the window's stamp and sends no bundle, and an older window
 // states no "ui-bundle" capability, so its link carries none (and would skip both fields if it got them); each keeps
 // the window on its own file.
-constexpr std::uint64_t kSchemaBuild = 0x78739ca66cbf0969ull;
+// TerminalChange.oldest_line, viewport and live_line read through. Old servers supply
+// zeroes, so no window sends TerminalScroll to one. Old windows follow live output.
+constexpr std::uint64_t kSchemaBuild = 0x15f7d3420e80d818ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before

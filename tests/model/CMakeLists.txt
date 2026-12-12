@@ -1730,6 +1730,20 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(terminals_walk PRIVATE ${warnings})
     add_dependencies(model_checks terminals_walk)
 
+    # A link's private view of retained rows. Exercise both ends of a bounded Prax history.
+    add_executable(scroll_walk scroll_walk.cpp)
+    target_link_libraries(scroll_walk PRIVATE nexus_terminal_host)
+    target_compile_options(scroll_walk PRIVATE ${warnings})
+    add_dependencies(model_checks scroll_walk)
+    tlc_test(tlc_terminals_scroll_spec TerminalScroll TerminalScroll.cfg pass)
+    tlc_test(tlc_terminals_scroll_expired TerminalScroll TerminalScrollFault.cfg invariant PROPERTY PageCorrect)
+    foreach(seed 1 2)
+        tlc_test(tlc_terminals_scroll_trace_${seed} TerminalScrollTrace TerminalScrollTrace.cfg pass
+                 SIMPLEWALK scroll_walk DATA TerminalScrollTraceData SEED ${seed} STEPS 80)
+    endforeach()
+    tlc_test(tlc_terminals_scroll_shared TerminalScrollTrace TerminalScrollTrace.cfg invariant PROPERTY TraceMatches
+             SIMPLEWALK scroll_walk DATA TerminalScrollTraceData SEED 1 STEPS 80 FAULTY shared)
+
     # The server's terminals (docs/terminals.md, ServerTerminals.tla): the bounded state space with liveness, a reversed
     # witness per property, code traces of TerminalBook, sync::Applier and sync::terminalFate, and faulty traces
     # rejected.

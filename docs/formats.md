@@ -172,6 +172,12 @@ later field goes after them.
   refuses each, counted (rule 1), and a window sends none to a server whose state does not say it serves them, so
   no terminal action of a window is dropped (`models/Hello.tla` `NoSilentDrop`). A state file holds `terminals_served` and
   the epoch, never a screen (`terminals_unit_state`, `wire_unit_roundtrip`).
+* `TerminalChange.oldest_line`, `viewport` and `live_line` are unsigned 64-bit line numbers. They name the
+  oldest retained row, the first row displayed on this link, and the top live row, in nondecreasing order.
+  A reader rejects any other order. Each defaults to zero. Only a window that sees history can request it
+  with `TerminalScroll`, naming the terminal in `Action.terminal` and the desired top row plus one in
+  `Action.request` (zero follows live output). Older servers advertise no history. Older clients ignore the
+  new fields and continue following live output. Neither the protocol nor the reader floor changes.
 
 Text in format 4 is schema's text: well-formed UTF-8 with no NUL, or the whole diff would not load. The server writes
 what it holds with each malformed byte, and each NUL, shown as U+FFFD (the replacement character), so an AI's
