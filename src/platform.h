@@ -180,10 +180,8 @@ std::vector<std::uint64_t> takeNotificationClicks();
 #endif
 
 #if !NEXUS_PROCESSES
-// Lets the UIKit view behind `surface` go as the first responder, so that Prax, raising the keyboard at the end of this
-// frame, makes it the first responder afresh and the system presents its keyboard whole (keyboard_start.h). Nothing
-// for any other surface.
-void releaseFirstResponder(const PrSurface& surface);
+// On the UIKit surface, retain hardware key delivery or resign to dismiss the empty input view.
+void setKeyboardResponder(const PrSurface& surface, bool hold);
 // Lets the window's sounds (ui_sounds.h) mix with what other apps play and keep to the Ring/Silent switch, as a
 // keyboard's clicks do (AVAudioSessionCategoryAmbient). Without it the app's audio session is the system's default, solo
 // ambient, and the first cue would stop the person's music. Called once at launch; the voice (voice/speech_apple.mm)

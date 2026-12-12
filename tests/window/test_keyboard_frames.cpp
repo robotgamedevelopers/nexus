@@ -180,7 +180,7 @@ struct Window {
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
             .display = prAppDisplayDefault(), .preferences = {}};
-        struct Round { Window* w; PrVec2 box; } round{this, contentBox(extent, safe, room)};
+        struct Round { Window* w; PrVec2 box; } round{this, contentBox(extent, safe, tabKeyboardRoom(view, room))};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Round& r = *static_cast<Round*>(context);
             Window& w = *r.w;
@@ -359,6 +359,63 @@ void openOnPrompt(Window& w, const char* draft = nullptr) {
         w.type(draft);
         for (int i = 0; i < 5; ++i) w.frame(kNextFrame);
     }
+}
+
+void dashboardFillsSafeArea(const Device& d, const char* idiom) {
+    struct Page final : Board {
+        bool show(PrLayoutNode, PrVec2, std::string*) override { return true; }
+        void hidden() override {}
+        void setTextScale(float) override {}
+        void home() override {}
+        void reload() override {}
+        void hold(bool) override {}
+    } page;
+    Window w(d);
+    w.view.board = &page;
+    w.view.idiom = idiom;
+    w.view.phoneMenu = false;   // the page selected from the phone menu
+    const Arrival bar{"lingering shortcut bar", -1, false, false, 55};
+    for (int i = 0; i < 10; ++i) w.frame(bar, true);
+    CHECK(dashboardPage(w.view));
+    const auto board = w.model.active();
+    w.view.help.open = true;
+    CHECK(tabKeyboardRoom(w.view, 400) == 0);
+    w.view.help.open = false;
+    w.view.accounts.dialog = AccountMenuView::Dialog::Account;
+    CHECK(tabKeyboardRoom(w.view, 400) == 0);
+    w.view.accounts.dialog = AccountMenuView::Dialog::None;
+    w.view.serverShown = true;
+    CHECK(tabKeyboardRoom(w.view, 400) == 400);
+    w.view.serverShown = false;
+    w.view.secretField = w.view.boardBox; // a field node was built
+    CHECK(tabKeyboardRoom(w.view, 400) == 400);
+    w.view.secretField = kPrLayoutNodeNone;
+    const auto enterPrompt = [&] {
+        w.model.select_tab(w.tabOf("rowan"));
+        for (int i = 0; i < 5; ++i) w.frame(bar, true);
+        // The phone policy waits for a tap before focusing a prompt.
+        if (!w.view.windowApp.surface.focusPrompt) w.tap(w.promptPoint());
+        for (int i = 0; i < 5; ++i) w.frame(bar, true);
+        CHECK(w.editing && prUiFocus(w.ui) == w.view.prompt);
+    };
+    enterPrompt();
+    w.type("kept");
+    w.frame(bar, true);
+    w.model.select_tab(board);
+    for (int i = 0; i < 2; ++i) {
+        w.frame(bar, true);
+        CHECK(!w.editing && prUiFocus(w.ui) == kPrLayoutNodeNone);
+        CHECK(w.rect.top > 0 && w.rect.top < w.extent.y - w.safe.bottom);
+        CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);
+        const auto bottom = w.boundsOf(w.view.boardBox).bottom;
+        CHECK(bottom >= w.extent.y - w.safe.bottom - 0.5f && bottom <= w.extent.y - w.safe.bottom + 0.5f);
+        if (i == 0) w.turn();
+    }
+    enterPrompt();
+    CHECK(w.promptInsideSafeArea());
+    CHECK(w.view.extent.y == w.rect.top - w.safe.top);
+    CHECK(w.boundsOf(w.view.promptBox).bottom <= w.rect.top + 0.5f);
+    CHECK(w.model.tab(w.model.active()).draft == "kept");
 }
 
 // What 300 frames do after a moment: how often the focus and the keyboard changed, how many frames from the settled one on
@@ -562,6 +619,8 @@ int main() {
         firstSwitch(kIPad, a);
         firstSwitch(kIPhone, a);
     }
+    dashboardFillsSafeArea(kIPad, "pad");
+    dashboardFillsSafeArea(kIPhone, "phone");
     for (const Device& d : {kIPad, kIPhone}) {
         keyboardDown(d);
         tapOutside(d);

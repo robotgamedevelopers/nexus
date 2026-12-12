@@ -35,12 +35,13 @@ void mixSoundsWithOthers() {
             "what another app plays\n", error.localizedDescription.UTF8String);
 }
 
-void releaseFirstResponder(const PrSurface& surface) {
+void setKeyboardResponder(const PrSurface& surface, bool hold) {
     if (surface.kind != PrSurfaceKind_UiView || surface.handle == nullptr)
         return;
     UIView* view = (__bridge UIView*)surface.handle;
-    if (view.isFirstResponder)
-        [view resignFirstResponder];
+    if (hold == bool(view.isFirstResponder)) return;
+    if (hold) [view becomeFirstResponder];
+    else [view resignFirstResponder];
 }
 
 std::string deviceIdiom() {

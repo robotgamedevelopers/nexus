@@ -481,7 +481,7 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
     a.view.menuShown = false;
-    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
+    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, tabKeyboardRoom(a.view, a.keyboardRoom)));
 }
 
 // The frame is laid out, and Prax will raise or lower the keyboard by what it edits once it is drawn. A frame that starts
@@ -491,12 +491,12 @@ bool laidOut(void* context, PrStudioWindow* window) {
     // A finger's drag pans (Prax's touch pans: Scroll events with UIKit's coast, which the transcript and the
     // Dashboard scroll by; scroll_glide.h pan), unless the phone's list of AIs shows, which a finger scrolls itself.
     prUiSetTouchPans(prStudioWindowUi(window), a.view.touchPans());
-    if (a.textInput.frameEnds(prUiOutput(prStudioWindowUi(window)).hasTextInput) == KeyboardStart::Present) {
-        PrSurface surface{};
-        if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
-            releaseFirstResponder(surface);
-    }
-    return windowWantsFrame(a.view);
+    return a.textInput.laidOut(prUiOutput(prStudioWindowUi(window)).hasTextInput, dashboardPage(a.view),
+        a.view.device.hardwareKeyboard, [window](bool hold) {
+            PrSurface surface{};
+            if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
+                setKeyboardResponder(surface, hold);
+        }, [&a] { return windowWantsFrame(a.view); });
 }
 
 void trace(void* context, const PrStudioWindowFrameTimes* t) {

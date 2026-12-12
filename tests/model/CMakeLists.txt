@@ -206,6 +206,11 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(notice_tray_walk PRIVATE ${warnings})
     add_dependencies(model_checks notice_tray_walk)
 
+    add_executable(dashboard_input_walk dashboard_input_walk.cpp)
+    target_include_directories(dashboard_input_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(dashboard_input_walk PRIVATE ${warnings})
+    add_dependencies(model_checks dashboard_input_walk)
+
     # The prompt's history (src/prompt_history.h, header only), for PromptHistoryTrace.tla.
     add_executable(prompt_history_walk prompt_history_walk.cpp)
     target_include_directories(prompt_history_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -1620,6 +1625,17 @@ foreach(fault stale keepicon)
     tlc_test(tlc_notice_tray_trace_faulty_${fault} NoticeTrayTrace NoticeTrayTrace.cfg invariant PROPERTY TraceMatches
              SIMPLEWALK notice_tray_walk DATA NoticeTrayTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+
+# UIKit first responder after the Dashboard takes the place of a prompt (src/keyboard_start.h).
+tlc_test(tlc_dashboard_input_spec DashboardInput DashboardInput.cfg pass)
+foreach(fault keep skip)
+    tlc_test(tlc_dashboard_input_${fault} DashboardInput witnesses/WDashboardInput-${fault}.cfg invariant PROPERTY PageReleased)
+endforeach()
+tlc_test(tlc_dashboard_input_drop DashboardInput witnesses/WDashboardInput-drop.cfg invariant PROPERTY HardwareKeys)
+tlc_test(tlc_dashboard_input_trace DashboardInputTrace DashboardInputTrace.cfg pass
+         SIMPLEWALK dashboard_input_walk DATA DashboardInputTraceData SEED 1 STEPS 128)
+tlc_test(tlc_dashboard_input_trace_faulty DashboardInputTrace DashboardInputTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK dashboard_input_walk DATA DashboardInputTraceData SEED 1 STEPS 128 FAULTY keep)
 
 # The prompt's history (src/prompt_history.h, models/PromptHistory.tla): the spec, its four reversed witnesses (a recall
 # over a draft, Up past the oldest, a browse kept through an edit, the oldest wrapping to the newest), the code's walks

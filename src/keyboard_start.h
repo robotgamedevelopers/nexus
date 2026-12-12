@@ -10,21 +10,30 @@
 
 namespace nexus {
 
-// What the end of a frame does about the keyboard.
-enum class KeyboardStart {
-    Keep,       // nothing: the frame edits text as the last did, or edits none
-    Present,    // the frame starts editing text: let the view go as the first responder, so Prax presents the keyboard
-};
-
-// Whether the frames edit text, as Prax's view takes it from each frame's output (PrAppOutput::hasTextInput).
+// Runs before Prax calls setEditing. The callbacks set UIKit first responder and ask whether the
+// window already wants another frame. The headless unit and the model walk drive this same ordering.
 struct TextInputStart {
     bool editing = false;
 
-    // The end of a frame whose output edits text if `hasTextInput`.
-    KeyboardStart frameEnds(bool hasTextInput) {
-        const bool starts = hasTextInput && !editing;
-        editing = hasTextInput;
-        return starts ? KeyboardStart::Present : KeyboardStart::Keep;
+    template<class Responder, class WantsFrame>
+    bool laidOut(bool text, bool page, bool hardware, Responder setResponder, WantsFrame wantsFrame) {
+        const bool wasEditing = editing;
+        editing = text;
+        if (editing) {
+            if (!wasEditing) setResponder(false); // present the keyboard whole
+        } else if (page) {
+            if (hardware) {
+                // Prax hides the shortcuts bar with hardware keys. Keep delivery of pressesBegan,
+                // including when a keyboard is attached after a touch-only frame resigned.
+                setResponder(true);
+            } else if (wasEditing) {
+                // setEditing would take first responder straight back. Resign on the next frame.
+                return true;
+            } else {
+                setResponder(false);
+            }
+        }
+        return wantsFrame();
     }
 };
 
