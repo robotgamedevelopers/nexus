@@ -18,7 +18,7 @@ from .catalog import (account_lock, account_path, acp_models, acp_option, acp_va
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
 from . import image_fit
-from .codex_account import PERSONAL_PAID_PLANS
+from .quota_rules import DISALLOWED_PLANS, PAID_PLANS, RULES
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
 from pathlib import Path
@@ -53,7 +53,7 @@ def now():
 
 # The longest wait a harness's "resets in" can name: a subscription's windows are hours to a month. A wait further off
 # is a misreading, never a time to show.
-LATEST_RESET_SECONDS = 32 * 24 * 3600
+LATEST_RESET_SECONDS = RULES["antigravity"]["maxResetDays"] * 24 * 3600
 _UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
 
@@ -92,7 +92,7 @@ def quota_reset(provider, error, at=None):
 
 def grok_quota_kind(fields):
     kind = fields.get("errorKind") or fields.get("kind") or fields.get("code")
-    return kind in ("usage_limit_reached", "usage_pool_exhausted") if isinstance(kind, str) else None
+    return kind in RULES["grok"]["quotaCodes"] if isinstance(kind, str) else None
 
 
 def rate_limit(provider):
@@ -129,9 +129,9 @@ def turn_quota(provider, error):
     if provider == "muse":
         # MSP attaches this typed detail only to an exhausted quota.
         quota = fields.get("quota")
-        return isinstance(quota, dict) and quota.get("limitKind") == "tierLimit"
+        return isinstance(quota, dict) and quota.get("limitKind") == RULES["muse"]["quotaCode"]
     if provider == "codex" and fields.get("codexErrorInfo") is not None:
-        return fields["codexErrorInfo"] == "usageLimitExceeded"
+        return fields["codexErrorInfo"] == RULES["codex"]["quotaCode"]
     if provider == "grok":
         kind = grok_quota_kind(fields)
         if kind is not None:
@@ -149,10 +149,8 @@ def turn_quota(provider, error):
 # Each harness's own words for its account's exhausted usage at the start of a failure's message (never of reply
 # text: turn_quota). Antigravity's account quota reads "Individual quota reached. ..." (agy 1.5.x).
 QUOTA_PHRASES = {
-    "antigravity": r"individual quota reached|out of (?:ai )?credits|your ai credits balance is too low to continue",
-    "grok": r"usage limit reached|usage balance exhausted|out of credits",
-    "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
-    "muse": r"out of credits",
+    name: "|".join(re.escape(phrase) for phrase in row["failurePrefixes"])
+    for name, row in RULES.items() if "failurePrefixes" in row
 }
 
 # A harness that says its account's limit as the turn's reply text rather than as a failure, and the whole of that
@@ -160,10 +158,7 @@ QUOTA_PHRASES = {
 # Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
 # Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
 # ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
-_ANTIGRAVITY_NOTICES = (
-    "individual quota reached. please upgrade your subscription to increase your limits.",
-    "your ai credits balance is too low to continue.",
-)
+_ANTIGRAVITY_NOTICES = RULES["antigravity"]["wholeNotices"]
 QUOTA_NOTICES = {
     "antigravity": (r"(?:" + "|".join(re.escape(text) for text in _ANTIGRAVITY_NOTICES) +
                     r")(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
@@ -323,22 +318,12 @@ async def tell_verification(turn, failure):
 
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
-PAID_PLANS = {
-    "codex": PERSONAL_PAID_PLANS | {"team", "selfservebusinessprolite", "business",
-              "enterprise", "edu", "eduplus", "edupro"},
-    "antigravity": {"googleaipro", "googleaiultra"},
-    "grok": {"supergrok", "supergrokheavy", "supergrokpro", "premium", "xpremium+"},
-}
-
-
 def subscription(provider, *candidates):
     plans = {
         "".join(c for c in plan.lower() if c not in " _-"): plan
         for plan in candidates if isinstance(plan, str)
     }
-    disallowed = {"free", "freetier", "googleaifree", "none", "api", "apikey",
-                  "selfservebusinessusagebased", "enterprisecbpusagebased"}
-    if disallowed.intersection(plans):
+    if DISALLOWED_PLANS.intersection(plans):
         raise Failure("This account does not report subscription billing for chat.", "no-credential", revoked=True)
     for name, plan in plans.items():
         if name in PAID_PLANS[provider]:
@@ -640,7 +625,8 @@ def grok_quota(turn, billing):
     if start is None or end is None or end <= start:
         return
     days = (end - start) / 86400
-    minutes = 10080 if 6.5 <= days <= 7.5 else 43200 if 27.5 <= days <= 31.5 else round(days * 1440)
+    minutes = next((p["minutes"] for p in RULES["grok"]["periods"]
+                    if p["minDays"] <= days <= p["maxDays"]), round(days * 1440))
     turn.quota(minutes, used)
     # The period used up resets when it ends: that is when the credits come back. Nothing else is read as a reset.
     turn.resets_at = int(end) if used >= 100 and 0 < end <= 2**53 else None
@@ -652,7 +638,7 @@ def grok_quota(turn, billing):
 def codex_quota(turn, limits):
     if isinstance(limits, dict) and limits.get("limitId") in (None, "codex"):
         resets = None
-        for key in ("primary", "secondary"):
+        for key in RULES["codex"]["windows"]:
             window = limits.get(key)
             if isinstance(window, dict):
                 turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
@@ -2549,7 +2535,7 @@ def muse_quota(turn, usage):
         turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
     weekly = usage.get("weekly")
     if isinstance(weekly, dict):
-        turn.quota(10080, weekly.get("usedPercent"))
+        turn.quota(RULES["muse"]["weekMinutes"], weekly.get("usedPercent"))
     for row in (window, weekly):
         if isinstance(row, dict):
             used, at = row.get("usedPercent"), _ms_reset(row.get("resetsAtMs"))

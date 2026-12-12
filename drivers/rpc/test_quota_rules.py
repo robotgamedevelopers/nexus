@@ -1,0 +1,61 @@
+"""Billing and quota decisions from the packaged table. No provider, account or clock."""
+import unittest
+from unittest.mock import Mock, patch
+
+from nexus_rpc import backends, codex_account, usage
+from nexus_rpc.quota_rules import DISALLOWED_PLANS, PAID_PLANS, RULES
+
+
+class QuotaRules(unittest.TestCase):
+    def test_plan_classes_are_disjoint_and_normalized(self):
+        self.assertEqual(set(RULES), {"claude", "codex", "grok", "muse", "antigravity"})
+        self.assertEqual(set(PAID_PLANS), {"codex", "grok", "antigravity"})
+        for harness, plans in PAID_PLANS.items():
+            self.assertTrue(plans.isdisjoint(DISALLOWED_PLANS))
+            for plan in plans:
+                self.assertEqual(backends.subscription(harness, plan.upper()), plan.upper())
+        self.assertEqual(backends.subscription("grok", "Super Grok-Pro"), "Super Grok-Pro")
+        self.assertEqual(backends.subscription("antigravity", "Google_AI Ultra"), "Google_AI Ultra")
+        for name in ("go", "plus", "pro", "ProLite", "ProMax"):
+            self.assertTrue(codex_account.matches_personal("a", "A", name))
+        self.assertFalse(codex_account.matches_personal("a", "A", "team"))
+        self.assertFalse(codex_account.matches_personal("a", "B", "pro"))
+
+    def test_disallowed_candidate_beats_a_paid_one_but_unknown_is_not_revoked(self):
+        for name in ("free tier", "Google AI Free", "API_key", "selfservebusinessusagebased",
+                     "enterprise_cbp_usage_based"):
+            with self.assertRaises(backends.Failure) as caught:
+                backends.subscription("codex", "plus", name)
+            self.assertTrue(caught.exception.revoked)
+        with self.assertRaises(backends.Failure) as caught:
+            backends.subscription("codex", "new-tier")
+        self.assertFalse(caught.exception.revoked)
+
+    def test_typed_errors_take_precedence_over_text(self):
+        for provider, field, value in (("codex", "codexErrorInfo", "usageLimitExceeded"),
+                                       ("grok", "kind", "usage_pool_exhausted")):
+            error = {"message": "Usage limit reached.", "data": {field: value}}
+            self.assertTrue(backends.turn_quota(provider, error))
+            self.assertFalse(backends.turn_quota(provider, dict(error, code=403)))
+            error["data"][field] = "different"
+            self.assertFalse(backends.turn_quota(provider, error))
+        self.assertTrue(backends.turn_quota("muse", {"quota": {"limitKind": "tierLimit"}}))
+        self.assertFalse(backends.turn_quota("muse", {"message": "Out of credits."}))
+        for prefix in ("You've hit", "You have hit", "You've reached", "You have reached"):
+            self.assertTrue(backends.turn_quota("codex", {"message": prefix + " your usage limit!"}))
+        self.assertFalse(backends.turn_quota("codex", {"message": "Usage limit reached elsewhere."}))
+
+    def test_the_same_window_list_drives_lookup_and_turn(self):
+        snapshot = {"third": {"usedPercent": 93, "windowDurationMins": 300}}
+        with patch.dict(RULES["codex"], windows=["third"]):
+            self.assertEqual(usage.codex_reading({"rateLimits": snapshot})[2], 93)
+            turn = Mock()
+            backends.codex_quota(turn, snapshot)
+            turn.quota.assert_called_once_with(300, 93)
+
+    def test_grok_period_cutoffs_and_unclassified_period(self):
+        for days, minutes in ((6.5, 10080), (7.5, 10080), (27.5, 43200), (31.5, 43200), (10, 14400)):
+            turn = Mock()
+            period = {"start": 0, "end": days * 86400}
+            backends.grok_quota(turn, {"config": {"currentPeriod": period, "creditUsagePercent": 80}})
+            turn.quota.assert_called_once_with(minutes, 80)

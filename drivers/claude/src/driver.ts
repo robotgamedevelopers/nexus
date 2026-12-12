@@ -89,6 +89,16 @@ import {
     type Usage,
 } from './protocol.js';
 
+// Both SDK snapshots and rate limit events use the same windows. Only a rejected
+// model window limits one model. An unknown rejection remains a generic throttle.
+type QuotaWindow = { type: 'five_hour' | 'seven_day'; minutes: number; model?: never }
+    | { type: string; minutes: number; model: string };
+interface QuotaRules { windows: QuotaWindow[]; modelLimitPattern: string; accountLimitPattern: string }
+const quotaRules = (JSON.parse(readFileSync(new URL('quota.json', import.meta.url), 'utf8')) as
+    { harnesses: { claude: QuotaRules } }).harnesses.claude;
+const modelLimit = new RegExp(quotaRules.modelLimitPattern, 'i');
+const accountLimit = new RegExp(quotaRules.accountLimitPattern, 'i');
+
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
     Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask' | 'mcpServerStatus' | 'reconnectMcpServer'>> & AsyncIterable<SDKMessage> & {refreshCatalog?: () => Promise<unknown>};
@@ -1355,15 +1365,16 @@ export class Driver {
         }
         void harness.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({skipBehaviors: true}).then(usage => {
             if (!current()) return;
-            for (const [minutes, percent] of [[300, usage.rate_limits?.five_hour?.utilization],
-                [10080, usage.rate_limits?.seven_day?.utilization]] as const) {
-                if (typeof percent === 'number') this.recordQuota(minutes, percent);
-            }
-            for (const bucket of usage.rate_limits?.model_scoped ?? []) {
-                const percent = bucket.utilization;
-                if (bucket.display_name.trim().toLowerCase().startsWith('fable') &&
-                    typeof percent === 'number') {
-                    this.recordQuota(10080, percent, 'Fable');
+            for (const rule of quotaRules.windows) {
+                if (rule.model === undefined) {
+                    const percent = usage.rate_limits?.[rule.type]?.utilization;
+                    if (typeof percent === 'number') this.recordQuota(rule.minutes, percent);
+                    continue;
+                }
+                for (const bucket of usage.rate_limits?.model_scoped ?? []) {
+                    const percent = bucket.utilization;
+                    if (bucket.display_name.trim().toLowerCase().startsWith(rule.model.toLowerCase()) &&
+                        typeof percent === 'number') this.recordQuota(rule.minutes, percent, rule.model);
                 }
             }
         }).catch(() => process.stderr.write('Claude subscription usage is unavailable.\n'));
@@ -2192,18 +2203,15 @@ export class Driver {
             }
             case 'rate_limit_event': {
                 const info = m.rate_limit_info;
-                const fable = String(info.rateLimitType) === 'seven_day_fable';
-                const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' || fable ? 10080 : 0;
-                if (minutes && typeof info.utilization === 'number') {
-                    this.recordQuota(minutes, info.utilization * 100, fable ? 'Fable' : undefined);
+                const window = quotaRules.windows.find((rule) => rule.type === info.rateLimitType);
+                if (window && typeof info.utilization === 'number') {
+                    this.recordQuota(window.minutes, info.utilization * 100, window.model);
                 }
                 const turn = this.current();
                 if (turn && info.status === 'rejected') {
                     // Only turn failures consume this observation. Service throttling and quota warnings do not move accounts.
-                    const window: string = info.rateLimitType ?? '';
-                    if (window === 'seven_day_fable') turn.rejectedLimit = 'model-limit';
-                    else if (window === 'five_hour' || window === 'seven_day') turn.rejectedLimit = 'usage-limit';
-                    else if (window) turn.rejectedLimit = 'rate-limit';
+                    if (window) turn.rejectedLimit = window.model === undefined ? 'usage-limit' : 'model-limit';
+                    else if (info.rateLimitType) turn.rejectedLimit = 'rate-limit';
                     // When the credits come back, only as Claude says it: the window's own reset time, or none.
                     const resets = info.resetsAt;
                     if (typeof resets === 'number' && Number.isSafeInteger(resets) && resets > 0) turn.rejectedResetsAt = resets;
@@ -2649,13 +2657,8 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
                 fix: tokenFix(args) };
         case 'rate_limit': {
             // Older SDKs only give the scope in the provider's typed error message.
-            const fable = /\bfable(?:['’]s)?(?: usage| weekly| credit)? limits?\b|\bout of fable\b|\blimit (?:reached )?for (?:claude[- ])?fable\b/i.test(said);
-            // "You're out of usage credits. Switch to another model to continue." (Claude, 2026-12-02, on an account
-            // with credits left on other models): the credits of the model in use ran out, not the account's. Another
-            // model goes on, so it is a model limit (Glenn, 2026-12-02: "YOU ARE THE SAME ACCOUNT").
-            const otherModel = /\bswitch to (?:another|a different) model\b/i.test(said);
-            const accountQuota = /\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\b|\bout of (?:subscription |usage )?credits\b/i.test(said);
-            const limit = fable || otherModel ? 'model-limit' : accountQuota ? 'usage-limit' : 'rate-limit';
+            // A suggestion to switch to another model is model-scoped even when it mentions usage credits.
+            const limit = modelLimit.test(said) ? 'model-limit' : accountLimit.test(said) ? 'usage-limit' : 'rate-limit';
             const resetsAt = limit === 'usage-limit' ? resetFromText(said, nowMs, zone) : undefined;
             return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true, code: limit,
                 fix: 'check the reported limit and reset time', ...(resetsAt === undefined ? {} : { resetsAt }) };
