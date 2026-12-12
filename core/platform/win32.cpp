@@ -354,6 +354,49 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
 }  // namespace internal
 
+Status internal::durable_append_until(const std::string& path, const std::string& bytes, std::uint64_t prefix,
+                                      bool repair_tail, AppendProgress& progress, AppendStop stop) {
+    progress = AppendProgress::unchanged;
+    const std::string call = "durable_append " + path;
+    std::wstring wpath;
+    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
+    // The engine is the sole appender. Permit readers and handles opened
+    // for deletion without admitting a concurrent writer during tail repair.
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, owner.get(),
+                                      prefix == 0 ? OPEN_ALWAYS : OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+    if (!file.valid()) return from_last(call + ": open");
+    HANDLE h = as_handle(file.get());
+    if (!is_regular_non_reparse(h)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    LARGE_INTEGER end{};
+    if (!GetFileSizeEx(h, &end)) return from_last(call + ": size");
+    const auto size = static_cast<std::uint64_t>(end.QuadPart);
+    if (size < prefix || (!repair_tail && size != prefix)) return refuse(Code::invalid, 0, call + ": size changed");
+    LARGE_INTEGER offset{};
+    offset.QuadPart = static_cast<LONGLONG>(prefix);
+    if (!SetFilePointerEx(h, offset, nullptr, FILE_BEGIN)) return from_last(call + ": seek");
+    if (size > prefix && (!SetEndOfFile(h) || !FlushFileBuffers(h))) return from_last(call + ": repair tail");
+    auto stopped = [&] { return refuse(Code::os, 0, call + ": simulated interruption"); };
+    if (stop == AppendStop::before_write) return stopped();
+    const std::size_t limit = stop == AppendStop::partial ? bytes.size() / 2 : bytes.size();
+    for (std::size_t done = 0; done < limit;) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(limit - done, 1u << 30));
+        DWORD wrote = 0;
+        if (!WriteFile(h, bytes.data() + done, chunk, &wrote, nullptr)) return from_last(call + ": write");
+        if (wrote == 0) return refuse(Code::os, 0, call + ": short write");
+        done += wrote;
+        progress = AppendProgress::partial;
+    }
+    if (stop == AppendStop::partial) return stopped();
+    progress = AppendProgress::complete;
+    if (stop == AppendStop::file_sync) return stopped();
+    if (!FlushFileBuffers(h)) return from_last(call + ": flush");
+    if (stop == AppendStop::parent_sync) return stopped();
+    return internal::flush_parent(call, wpath);
+}
+
 Status durable_make_directory(const std::string& path) {
     const std::string call = "durable_make_directory " + path;
     std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
@@ -397,6 +440,10 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
         bytes.append(buffer, got);
     }
     out = std::move(bytes); return Status{};
+}
+
+Status read_owned_file(const std::string& path, std::string& out) {
+    return read_file(path, out.max_size(), out);
 }
 
 Status read_file_tail(const std::string& path, std::size_t limit, std::string& out) {

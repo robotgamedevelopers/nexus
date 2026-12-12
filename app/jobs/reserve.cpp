@@ -155,9 +155,9 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         if (!req.has_slots || req.slots < 1 || req.slots > kMaxReserveCapacity) {
             return Status{Code::invalid, 0, "reserve set: capacity must be between 1 and 1024"};
         }
-        capacity_ = req.slots;
-        Status ss = store_->save(capacity_, leases_);
+        Status ss = store_->save(req.slots, leases_);
         if (!ss.ok()) return ss;
+        capacity_ = req.slots;
         reply.state = "configured";
         reply.capacity = capacity_;
         reply.available = free_slots();
@@ -191,6 +191,13 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         return Status{};
     }
 
+    // Never expose a rejected save to status or let it turn a retry into a no-op.
+    const auto commit_leases = [&](std::vector<ReserveLease>& next) {
+        Status s = store_->save(capacity_, next);
+        if (s.ok()) leases_.swap(next);
+        return s;
+    };
+
     if (req.action == "acquire") {
         const bool want_excl = req.has_exclusive && req.exclusive;
         if (mine != nullptr) {
@@ -202,10 +209,10 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
                 (void)audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy");
                 return Status{};
             }
-            if (req.has_exclusive && want_excl != mine->exclusive) {
+            if ((req.has_exclusive || req.has_slots) && want_excl != mine->exclusive) {
                 return Status{Code::invalid, 0, "reserve: release your current reservation before changing its mode"};
             }
-            if (req.has_slots && !mine->exclusive && want != lease_taken(*mine, capacity_)) {
+            if (req.has_slots && want != lease_taken(*mine, capacity_)) {
                 return Status{Code::invalid, 0, "reserve: release your current reservation before changing its slots"};
             }
             reply.state.assign("held");
@@ -231,8 +238,9 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         created.exclusive = want_excl;
         created.slots = want_excl ? capacity_ : want;
         created.job = req.job;
-        leases_.push_back(created);
-        Status ss = store_->save(capacity_, leases_);
+        auto next = leases_;
+        next.push_back(created);
+        Status ss = commit_leases(next);
         if (!ss.ok()) return ss;
         reply.state = "held";
         reply.available = free_slots();
@@ -258,10 +266,11 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         }
         if (req.action == "release") {
             const std::string tok = mine->token;
-            leases_.erase(std::remove_if(leases_.begin(), leases_.end(),
-                                         [&](const ReserveLease& l) { return l.owner == req.owner; }),
-                          leases_.end());
-            Status ss = store_->save(capacity_, leases_);
+            auto next = leases_;
+            next.erase(std::remove_if(next.begin(), next.end(),
+                                      [&](const ReserveLease& l) { return l.owner == req.owner; }),
+                       next.end());
+            Status ss = commit_leases(next);
             if (!ss.ok()) return ss;
             reply.state = "released";
             reply.available = free_slots();
@@ -271,9 +280,10 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
             return Status{Code::invalid, 0, "reserve: timestamp overflow"};
         }
-        mine->expires_unix = now + ttl;
-        ReserveLease updated = *mine;
-        Status ss = store_->save(capacity_, leases_);
+        auto next = leases_;
+        ReserveLease& updated = next[static_cast<std::size_t>(mine - leases_.data())];
+        updated.expires_unix = now + ttl;
+        Status ss = commit_leases(next);
         if (!ss.ok()) return ss;
         reply.state = "held";
         reply.has_lease = true;

@@ -463,7 +463,8 @@ void submit_writes_starting_row_before_spawn() {
     JobSpec spec;
     spec.principal = "emma";
     spec.name = "write-first-job";
-    spec.argv = {self, "child", "exit", "0"};
+    // Keep the child live through the running-row assertion even under a loaded scheduler.
+    spec.argv = {self, "job-echo"};
     spec.wall.profile_id = "sandbox-default";
     JobRecord out;
     CHECK_OK(mgr.submit(spec, out));
@@ -471,6 +472,10 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(spy.saw_pre_spawn_row);
     CHECK(spy.saw_starting_with_pid);
     CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
+    const auto lent = mgr.lent_handles(out.id);
+    CHECK(!lent.empty() && lent[0]->valid());
+    if (lent.empty() || !lent[0]->valid()) return;
+    CHECK_OK(nexus::core::platform::write_all(*lent[0], "quit\n", 5));
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);
 
@@ -1003,34 +1008,217 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
-int main(int argc, char** argv) {
-    int ch = children::run(argc, argv);
-    if (ch >= 0) return ch;
-    int hr = run_jobs_helper(argc, argv);
-    if (hr >= 0) return hr;
+void fast_exit_before_lend_records_exit_and_ends_session() {
+    phase("fast_exit_before_lend_records_exit_and_ends_session");
+    ManualClock clock(1700096000);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    TagWallEnforcer wall;
+    MemoryEndedWorkStore ended_store;
+    EndedWorkTracker ended(clock, audit, &ended_store);
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
 
-    CHECK_OK(nexus::core::platform::self_path(self));
-    fs::remove_all("work");
-    fs::create_directories("work");
+    // A) Deterministic fast-exit before lend_into(): WaitBeforeLendJobStore waits on the 2nd upsert
+    // (after spawn, before lend_into) until the ungated child exits, forcing submit() into its exited branch.
+    {
+        struct WaitBeforeLendJobStore final : public JobStore {
+            nexus::core::held::Manager& held;
+            MemoryJobStore inner;
+            int upsert_calls = 0;
+            bool waited = false;
+            explicit WaitBeforeLendJobStore(nexus::core::held::Manager& h) : held(h) {}
+            Status load(std::uint64_t& next_id, std::vector<JobRecord>& records) override {
+                return inner.load(next_id, records);
+            }
+            Status save_next_id(std::uint64_t next_id) override { return inner.save_next_id(next_id); }
+            Status upsert(const JobRecord& record) override {
+                ++upsert_calls;
+                if (upsert_calls == 2 && record.state == JobState::starting && record.held_id != 0) {
+                    nexus::core::held::HeldInfo hi;
+                    for (;;) {
+                        if (Status s = held.poll(record.held_id, hi); !s.ok()) return s;
+                        if (hi.record.state == nexus::core::held::State::exited) {
+                            waited = true;
+                            break;
+                        }
+                    }
+                }
+                return inner.upsert(record);
+            }
+        } wait_store(held);
+
+        JobManager mgr(held, clock, audit, &wait_store, &caps, &wall, &ended);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "fast-exit-det";
+        sp.session_id = "sess-fast-det";
+        sp.argv = {self, "job-noise"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 4096;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+        CHECK(wait_store.waited);
+        CHECK(rec.state == JobState::exited);
+        CHECK(rec.has_exit_status && !rec.exit_status.signaled && rec.exit_status.code == 7);
+        CHECK(mgr.lent_handles(rec.id).empty());
+        CHECK(mgr.output_handles(rec.id).empty());
+        const std::string tail = mgr.tail_log(rec.id);
+        CHECK(tail.find("out-alpha") != std::string::npos);
+        CHECK(tail.find("err-beta") != std::string::npos);
+
+        const std::string subj = "job-" + std::to_string(rec.id);
+        std::uint64_t spawn_seq = 0;
+        std::uint64_t exit_seq = 0;
+        int exit_count = 0;
+        for (const AuditRecord& ar : sink.all()) {
+            if (ar.subject == subj && ar.kind == AuditKind::job_spawn && ar.outcome == "ok") {
+                spawn_seq = ar.seq;
+            }
+            if (ar.subject == subj && ar.kind == AuditKind::job_exit && ar.outcome == "exited" &&
+                ar.detail == "code=7") {
+                exit_seq = ar.seq;
+                ++exit_count;
+            }
+        }
+        CHECK(spawn_seq > 0 && exit_seq > spawn_seq && exit_count == 1);
+
+        EndedSessionState es;
+        CHECK(ended.inspect("sess-fast-det", es));
+        CHECK(!es.live);
+        CHECK(es.pending_lines.size() == 1);
+        CHECK(es.pending_lines.size() == 1 && es.pending_lines[0].outcome == EndedOutcome::finished_on_own);
+        CHECK(es.pending_lines.size() == 1 && es.pending_lines[0].pid == rec.pid);
+
+        // Subsequent poll_all() must not emit duplicate exit audits or ended-work lines.
+        CHECK_OK(mgr.poll_all());
+        CHECK(ended.inspect("sess-fast-det", es));
+        CHECK(!es.live && es.pending_lines.size() == 1);
+    }
+
+    // B) Natural ungated fast-exit without store wait hook.
+    {
+        const std::size_t audits_before = sink.all().size();
+        MemoryJobStore plain_store;
+        JobManager mgr(held, clock, audit, &plain_store, &caps, &wall, &ended);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "fast-exit-natural";
+        sp.session_id = "sess-fast-natural";
+        sp.argv = {self, "job-noise"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 4096;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+        while (rec.state == JobState::running) CHECK_OK(mgr.poll(rec.id, rec));
+        CHECK(rec.state == JobState::exited);
+        CHECK(rec.has_exit_status && !rec.exit_status.signaled && rec.exit_status.code == 7);
+        CHECK(mgr.lent_handles(rec.id).empty());
+        CHECK(mgr.output_handles(rec.id).empty());
+        const std::string tail = mgr.tail_log(rec.id);
+        CHECK(tail.find("out-alpha") != std::string::npos);
+        CHECK(tail.find("err-beta") != std::string::npos);
+
+        const std::string subj = "job-" + std::to_string(rec.id);
+        const auto all_audits = sink.all();
+        int exit_count = 0;
+        for (std::size_t i = audits_before; i < all_audits.size(); ++i) {
+            const AuditRecord& ar = all_audits[i];
+            if (ar.subject == subj && ar.kind == AuditKind::job_exit && ar.outcome == "exited" &&
+                ar.detail == "code=7") {
+                ++exit_count;
+            }
+        }
+        CHECK(exit_count == 1);
+
+        EndedSessionState es;
+        CHECK(ended.inspect("sess-fast-natural", es));
+        CHECK(!es.live);
+        CHECK(es.pending_lines.size() == 1);
+        CHECK(es.pending_lines.size() == 1 && es.pending_lines[0].outcome == EndedOutcome::finished_on_own);
+    }
+
+    CHECK_OK(held.shutdown());
+}
+
 #if !defined(_WIN32)
-    const int before = open_descriptors();
+void starting_adoption_after_child_exit() {
+    ManualClock clock;
+    AuditLog audit(clock);
+    {
+        nexus::core::held::Manager held;
+        CHECK_OK(held.open());
+        nexus::core::held::Epoch ep1 = 0;
+        CHECK_OK(held.begin_app(ep1));
+
+        nexus::core::held::SpawnRequest hreq;
+        hreq.kind = "exited-during-starting";
+        hreq.argv = {self, "job-noise"};
+        hreq.channels.push_back({{0}, std::string(kStdinChannel), {}, {}});
+        hreq.channels.push_back({{1}, std::string(kStdoutChannel), {}, {}});
+        hreq.channels.push_back({{2}, std::string(kStderrChannel), {}, {}});
+        nexus::core::held::HeldInfo hinfo;
+        const Status spawned = held.spawn(hreq, hinfo);
+        CHECK_OK(spawned);
+        if (!spawned.ok()) return;
+
+        // Wait until the held child exits before Engine swap!
+        while (hinfo.record.state != nexus::core::held::State::exited) {
+            const Status polled = held.poll(hinfo.record.id, hinfo);
+            CHECK_OK(polled);
+            if (!polled.ok()) return;
+        }
+
+        MemoryJobStore jstore;
+        JobRecord starting_rec;
+        starting_rec.id = 1;
+        starting_rec.held_id = hinfo.record.id;
+        starting_rec.held_token = hinfo.record.token;
+        starting_rec.pid = hinfo.record.pid;
+        starting_rec.principal = "emma";
+        starting_rec.name = "exited-during-starting";
+        starting_rec.wall.profile_id = "ai-sandbox";
+        starting_rec.state = JobState::starting;
+        starting_rec.session_id = "early-adopt";
+        CHECK_OK(jstore.save_next_id(2));
+        CHECK_OK(jstore.upsert(starting_rec));
+
+        nexus::core::held::Epoch ep2 = 0;
+        CHECK_OK(held.begin_app(ep2));
+        MemoryEndedWorkStore ended_store;
+        EndedWorkTracker ended(clock, audit, &ended_store);
+        JobManager mgr(held, clock, audit, &jstore, nullptr, nullptr, &ended);
+        CHECK_OK(mgr.adopt_swap());
+
+        JobRecord adopted;
+        CHECK_OK(mgr.get(1, adopted));
+        CHECK(adopted.state == JobState::exited && adopted.has_exit_status &&
+              !adopted.exit_status.signaled && adopted.exit_status.code == 7);
+        const std::string tlog = mgr.tail_log(1);
+        CHECK(tlog.find("out-alpha") != std::string::npos && tlog.find("err-beta") != std::string::npos);
+        CHECK_OK(mgr.adopt_swap());
+        CHECK_OK(mgr.poll_all());
+        EndedSessionState ended_session;
+        CHECK(ended.inspect("early-adopt", ended_session));
+        CHECK(!ended_session.live && ended_session.pending_lines.size() == 1);
+        int exits = 0;
+        for (const auto& r : audit.entries()) {
+            if (r.kind == AuditKind::job_exit && r.outcome == "exited" && r.subject == "job-1") ++exits;
+        }
+        CHECK(exits == 1);
+        CHECK_OK(held.shutdown());
+    }
+}
 #endif
-    audit_append_and_file_persistence();
-    walled_job_runner_and_swap_adoption();
-    submit_writes_starting_row_before_spawn();
-    exit_redaction_before_log_ring_and_disk();
-#if !defined(_WIN32)
-    wall_plan_channel_never_drained();
-#endif
+
+static void unit_tests() {
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
-    housekeeping_safe_posix_and_bug10();
-#if !defined(_WIN32)
-    CHECK(open_descriptors() == before);
-#endif
-    fs::remove_all("work");
     {
         ManualClock clk(1700000000);
         AuditLog audit(clk);
@@ -1042,6 +1230,58 @@ int main(int argc, char** argv) {
         CHECK(avail == 1 && !held);
         std::int64_t out_ts = 0;
         CHECK(!parse_until_spec("+100h", std::numeric_limits<std::int64_t>::max() - 10, out_ts).ok());
+    }
+}
+
+static void functional_tests() {
+    CHECK_OK(nexus::core::platform::self_path(self));
+    fs::remove_all("work");
+    fs::create_directories("work");
+#if !defined(_WIN32)
+    const int before = open_descriptors();
+#endif
+    audit_append_and_file_persistence();
+    walled_job_runner_and_swap_adoption();
+    submit_writes_starting_row_before_spawn();
+    exit_redaction_before_log_ring_and_disk();
+    fast_exit_before_lend_records_exit_and_ends_session();
+#if !defined(_WIN32)
+    starting_adoption_after_child_exit();
+    wall_plan_channel_never_drained();
+#endif
+    housekeeping_safe_posix_and_bug10();
+#if !defined(_WIN32)
+    CHECK(open_descriptors() == before);
+#endif
+    fs::remove_all("work");
+}
+
+int main(int argc, char** argv) {
+    int ch = children::run(argc, argv);
+    if (ch >= 0) return ch;
+    int hr = run_jobs_helper(argc, argv);
+    if (hr >= 0) return hr;
+
+    if (argc == 2 && std::string(argv[1]) == "--runner-recovery") {
+        CHECK_OK(nexus::core::platform::self_path(self));
+        fast_exit_before_lend_records_exit_and_ends_session();
+#if !defined(_WIN32)
+        starting_adoption_after_child_exit();
+#endif
+        return check::finish("app_jobs_runner_recovery");
+    }
+
+    // No selector runs the whole suite for direct invocations.
+    if (argc == 1) {
+        unit_tests();
+        functional_tests();
+    } else if (argc == 2 && std::strcmp(argv[1], "--unit") == 0) {
+        unit_tests();
+    } else if (argc == 2 && std::strcmp(argv[1], "--functional") == 0) {
+        functional_tests();
+    } else {
+        std::fprintf(stderr, "usage: app_jobs_test [--unit|--functional|--runner-recovery]\n");
+        return 2;
     }
     return check::finish("app_jobs_test");
 }
