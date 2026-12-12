@@ -24,6 +24,7 @@ import android.app.NativeActivity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Insets;
+import android.os.BadParcelableException;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowInsets;
@@ -65,13 +66,21 @@ public class NexusActivity extends NativeActivity {
     // The activity's own launch extras (above). A value it does not know is left to nexus, which refuses it.
     private void launchExtras(Intent intent) {
         if (intent == null) return;
-        String orientation = intent.getStringExtra("orientation");
+        final String orientation;
+        final String hide;
+        try {
+            orientation = intent.getStringExtra("orientation");
+            hide = intent.getStringExtra("hide-bars");
+        } catch (BadParcelableException | IllegalArgumentException ignored) {
+            // An untrusted external Intent with an unparcelable Bundle must not crash onCreate; native readIntentExtras
+            // refuses malformed launch bundles cleanly.
+            return;
+        }
         if ("portrait".equals(orientation)) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
         } else if ("landscape".equals(orientation)) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         }
-        final String hide = intent.getStringExtra("hide-bars");
         if ("navigation".equals(hide) || "all".equals(hide)) {
             getWindow().getDecorView().post(new Runnable() {
                 @Override

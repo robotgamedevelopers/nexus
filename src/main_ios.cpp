@@ -79,6 +79,7 @@
 #include "frame_host.h"
 #include "hitch.h"
 #include "frame_trace.h"
+#include "ios_launch.h"
 #include "ios_lock.h"
 #include "keyboard_room.h"
 #include "keyboard_start.h"
@@ -119,7 +120,7 @@ struct App {
     PrStudioWindow* window = nullptr;
     std::unique_ptr<UrlOpener> urls;
     FrameHost host;
-    std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
+    std::shared_ptr<std::atomic<PrApp*>> wakeApp = std::make_shared<std::atomic<PrApp*>>(nullptr);   // while the window is open: for the link's thread and notification delegate to wake it
     std::unique_ptr<link::ClientPort> link;
     bool linked = false;                    // the window reaches a server (not a state file): it has the sprint tab
     std::string home;                       // the client home, for the board's storage
@@ -363,7 +364,7 @@ bool open(void* context, PrStudioWindow* window) {
     updateLocalCalendar(a.view.calendar);
     prAppTimerSet(prStudioWindowApp(window), 5, 1, 1);
     a.window = window;
-    a.wakeApp = prStudioWindowApp(window);
+    a.wakeApp->store(prStudioWindowApp(window));
     startLock(a, window);
     PrKitTheme theme = windowTheme(a.fonts, false);
     prKitSetTheme(prStudioWindowKit(window), &theme);
@@ -381,8 +382,8 @@ bool open(void* context, PrStudioWindow* window) {
         return a.window != nullptr && a.iosLock != nullptr &&
             touchAttending(prAppLifecycle(prStudioWindowApp(a.window)) == PrAppLifecycle_Active, a.iosLock->drawsContent());
     };
-    notificationsStart([&a] {
-        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    notificationsStart([wake = a.wakeApp] {
+        if (PrApp* app = wake->load()) prAppWake(app);
     });
     a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body, n.sound, n.whenActive); };
     a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
@@ -420,8 +421,9 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     keepNow(a);
     a.frameTrace.flush();
     stopLock(a);
+    notificationsStart({});
     a.window = nullptr;
-    a.wakeApp = nullptr;
+    a.wakeApp->store(nullptr);
     a.view.openLink = nullptr;
     a.view.copy = nullptr;
     a.host.signIn.openUrl = nullptr;
@@ -698,7 +700,8 @@ int main(int argc, char** argv) {
     const char* voiceFile = nullptr;
     const char* recognize = nullptr;
     const char* ais = "";
-    long tab = -1;
+    bool hasTab = false;
+    std::size_t tab = 0;
     int sshPort = 22;
     bool lost = false;
     for (int i = 1; i < argc; ++i) {
@@ -709,8 +712,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--server-command") == 0 && i + 1 < argc) {
             serverCommand = argv[++i];
         } else if (std::strcmp(argv[i], "--ssh-port") == 0 && i + 1 < argc) {
-            sshPort = std::atoi(argv[++i]);
-            if (sshPort < 1 || sshPort > 65535) {
+            if (!ios::parsePort(argv[++i], &sshPort)) {
                 std::fprintf(stderr, "nexus: --ssh-port is a port from 1 to 65535, not `%s`\n", argv[i]);
                 return 2;
             }
@@ -720,7 +722,11 @@ int main(int argc, char** argv) {
                    (std::strcmp(argv[i + 1], "phone") == 0 || std::strcmp(argv[i + 1], "pad") == 0)) {
             idiom = argv[++i];
         } else if (std::strcmp(argv[i], "--tab") == 0 && i + 1 < argc) {
-            tab = std::strtol(argv[++i], nullptr, 10);
+            if (!ios::parseTabIndex(argv[++i], &tab)) {
+                std::fprintf(stderr, "nexus: --tab takes a non-negative integer, not `%s`\n", argv[i]);
+                return 2;
+            }
+            hasTab = true;
         } else if (std::strcmp(argv[i], "--voice-file") == 0 && i + 1 < argc) {
             voiceFile = argv[++i];
         } else if (std::strcmp(argv[i], "--recognize") == 0 && i + 1 < argc) {
@@ -775,7 +781,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (tab >= 0 && model.select_tab(std::size_t(tab))) a.view.phoneMenu = false;
+    if (hasTab && model.select_tab(tab)) a.view.phoneMenu = false;
     // The link, unless the window shows a state file: to --server, the client config's server, or the server the
     // person gave the window (server_choice.h), which it asks for when none is kept.
     static AskedServer asked;
@@ -794,8 +800,8 @@ int main(int argc, char** argv) {
             options.bootstrap.host = serverHost;
             if (!serverWords.empty()) options.bootstrap.command = serverWords;
             options.run = link::inAppSsh(ssh);
-            options.wake = [&a] {
-                if (PrApp* app = a.wakeApp.load())
+            options.wake = [wake = a.wakeApp] {
+                if (PrApp* app = wake->load())
                     prAppWake(app);
             };
             a.link = std::make_unique<link::ClientPort>(std::move(options));
@@ -873,6 +879,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();
     prFontSetDestroy(a.fonts);
-    prFontSystemDestroy(system);
+    if (system != nullptr) prFontSystemDestroy(system);
     return status == PrStatus_Ok ? 0 : 1;
 }

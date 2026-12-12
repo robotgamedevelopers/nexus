@@ -11,12 +11,37 @@
 #include <atomic>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 
 using nexus::voice::SpeechEvent;
 using nexus::voice::SpeechInbox;
 
-@interface NexusSpeechVoice : NSObject <AVSpeechSynthesizerDelegate>
-@property(nonatomic, assign) SpeechInbox* inbox;
+namespace nexus::voice::detail {
+
+struct InboxSink {
+    std::mutex mutex;
+    std::weak_ptr<SpeechInbox::Queue> queue;
+    bool active = true;
+
+    explicit InboxSink(std::weak_ptr<SpeechInbox::Queue> q) : queue(std::move(q)) {}
+
+    void post(SpeechEvent event) {
+        std::lock_guard lock(mutex);
+        if (active) SpeechInbox::postTo(queue, std::move(event));
+    }
+
+    void detach() {
+        std::lock_guard lock(mutex);
+        active = false;
+    }
+};
+
+} // namespace nexus::voice::detail
+
+@interface NexusSpeechVoice : NSObject <AVSpeechSynthesizerDelegate> {
+@public
+    std::shared_ptr<nexus::voice::detail::InboxSink> _sink;
+}
 @property(nonatomic, strong) AVSpeechSynthesizer* synthesizer;
 @property(nonatomic, strong) AVSpeechUtterance* current;
 @property(nonatomic, copy) void (^finished)(AVSpeechUtterance* utterance);   // on the delegate's thread
@@ -27,7 +52,7 @@ using nexus::voice::SpeechInbox;
     (void)synthesizer;
     // Only the utterance last asked for: one stopped (stopSpeaking) is the turn's own doing, and one replaced since
     // must not end the next early.
-    if (utterance == self.current) self.inbox->post({SpeechEvent::Kind::Spoken, true});
+    if (utterance == self.current && _sink) _sink->post({SpeechEvent::Kind::Spoken, true});
     if (self.finished) self.finished(utterance);
 }
 @end
@@ -78,10 +103,11 @@ std::string failure(NSError* error) {
 
 class AppleSpeech final : public Speech {
 public:
-    AppleSpeech(SpeechInbox& inbox, std::string locale) : inbox_(inbox), locale_(std::move(locale)) {
+    AppleSpeech(SpeechInbox& inbox, std::string locale)
+        : sink_(std::make_shared<detail::InboxSink>(inbox.weak())), locale_(std::move(locale)) {
         queue_ = dispatch_queue_create("nexus.speech", DISPATCH_QUEUE_SERIAL);
         voice_ = [[NexusSpeechVoice alloc] init];
-        voice_.inbox = &inbox_;
+        voice_->_sink = sink_;
         voice_.synthesizer = [[AVSpeechSynthesizer alloc] init];
         voice_.synthesizer.delegate = voice_;
         engine_ = [[AVAudioEngine alloc] init];
@@ -105,6 +131,8 @@ public:
     // OS hundreds of milliseconds, and no frame waits on audio (speech.h). The destructor waits for what is queued.
     ~AppleSpeech() override {
         voice_.finished = nil;
+        voice_.synthesizer.delegate = nil;
+        sink_->detach();
         dispatch_sync(queue_, ^{
             stopAudio();
             [task_ cancel];
@@ -128,10 +156,10 @@ public:
 private:
 
     void askNow() {
-        SpeechInbox* inbox = &inbox_;
+        auto sink = sink_;
         [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
             if (status != SFSpeechRecognizerAuthorizationStatusAuthorized) {
-                inbox->post({SpeechEvent::Kind::Permission, false,
+                sink->post({SpeechEvent::Kind::Permission, false,
                     status == SFSpeechRecognizerAuthorizationStatusRestricted
                         ? "Speech recognition is restricted on this device (Screen Time or a profile). Lift the "
                           "restriction in Settings > Screen Time, then tap the microphone again."
@@ -140,7 +168,7 @@ private:
                 return;
             }
             auto microphone = ^(BOOL granted) {
-                inbox->post({SpeechEvent::Kind::Permission, bool(granted), granted ? std::string() :
+                sink->post({SpeechEvent::Kind::Permission, bool(granted), granted ? std::string() :
                     "The microphone is not allowed for nexus. Allow it in Settings > Privacy & Security > Microphone, "
                     "then tap the microphone again."});
             };
@@ -157,7 +185,7 @@ private:
         SFSpeechRecognizer* recognizer = recognizerFor(locale_);
         if (auto why = unavailable(recognizer, locale_); !why.empty()) {
             settle();
-            inbox_.post({SpeechEvent::Kind::Failed, false, why});
+            sink_->post({SpeechEvent::Kind::Failed, false, why});
             return;
         }
         listening_ = true;
@@ -170,7 +198,7 @@ private:
                 ![session setActive:YES withOptions:0 error:&error]) {
             listening_ = false;
             settle();
-            inbox_.post({SpeechEvent::Kind::Failed, false, "The microphone could not start: " +
+            sink_->post({SpeechEvent::Kind::Failed, false, "The microphone could not start: " +
                 utf8(error.localizedDescription) + ". Close any app recording audio, then tap the microphone again."});
             return;
         }
@@ -184,7 +212,7 @@ private:
         if (format.sampleRate <= 0 || format.channelCount == 0) {
             listening_ = false;
             settle();
-            inbox_.post({SpeechEvent::Kind::Failed, false,
+            sink_->post({SpeechEvent::Kind::Failed, false,
                 "No microphone is available. Connect one (or allow it in Settings), then tap the microphone again."});
             return;
         }
@@ -198,11 +226,11 @@ private:
             stopAudio();
             listening_ = false;
             settle();
-            inbox_.post({SpeechEvent::Kind::Failed, false, "The microphone could not start: " +
+            sink_->post({SpeechEvent::Kind::Failed, false, "The microphone could not start: " +
                 utf8(error.localizedDescription) + ". Tap the microphone to try again."});
             return;
         }
-        SpeechInbox* inbox = &inbox_;
+        auto sink = sink_;
         std::shared_ptr<std::atomic<unsigned>> current = generation_;   // shared: the handler may outlive this
         dispatch_queue_t queue = queue_;
         AppleSpeech* self_ = this;
@@ -221,13 +249,13 @@ private:
                                          resultHandler:^(SFSpeechRecognitionResult* result, NSError* failed) {
             if (current->load() != generation) return; // a listen since replaced this one
             if (result != nil) {
-                inbox->post({SpeechEvent::Kind::Heard, bool(result.isFinal),
+                sink->post({SpeechEvent::Kind::Heard, bool(result.isFinal),
                     utf8(result.bestTranscription.formattedString)});
                 if (result.isFinal) return ended();
             }
             if (failed != nil) {
-                if (silence(failed)) inbox->post({SpeechEvent::Kind::Heard, true, std::string()});
-                else inbox->post({SpeechEvent::Kind::Failed, false, failure(failed)});
+                if (silence(failed)) sink->post({SpeechEvent::Kind::Heard, true, std::string()});
+                else sink->post({SpeechEvent::Kind::Failed, false, failure(failed)});
                 ended();
             }
         }];
@@ -286,7 +314,7 @@ private:
         tapped_ = false;
     }
 
-    SpeechInbox& inbox_;
+    std::shared_ptr<detail::InboxSink> sink_;
     std::string locale_;
     NexusSpeechVoice* voice_ = nil;
     AVAudioEngine* engine_ = nil;
@@ -304,7 +332,7 @@ private:
 } // namespace
 
 namespace {
-void recognizeFileNow(SpeechInbox& inbox, const std::string& path, const std::string& locale);
+void recognizeFileNow(std::weak_ptr<SpeechInbox::Queue> target, const std::string& path, const std::string& locale);
 }
 
 std::unique_ptr<Speech> makeAppleSpeech(SpeechInbox& inbox, std::string locale) {
@@ -313,36 +341,36 @@ std::unique_ptr<Speech> makeAppleSpeech(SpeechInbox& inbox, std::string locale) 
 
 void recognizeFile(SpeechInbox& inbox, const std::string& path, std::string locale) {
     // Off the caller's thread, as the microphone's listen is: making the recognizer can take the OS a while.
-    SpeechInbox* into = &inbox;
+    std::weak_ptr<SpeechInbox::Queue> into = inbox.weak();
     std::string file = path;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ recognizeFileNow(*into, file, locale); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ recognizeFileNow(into, file, locale); });
 }
 
 namespace {
-void recognizeFileNow(SpeechInbox& inbox, const std::string& path, const std::string& locale) {
+void recognizeFileNow(std::weak_ptr<SpeechInbox::Queue> target, const std::string& path, const std::string& locale) {
     SFSpeechRecognizer* recognizer = recognizerFor(locale);
     if (auto why = unavailable(recognizer, locale); !why.empty()) {
-        inbox.post({SpeechEvent::Kind::Failed, false, why});
+        SpeechInbox::postTo(target, {SpeechEvent::Kind::Failed, false, why});
         return;
     }
     NSURL* url = [NSURL fileURLWithPath:text(path)];
     if (![[NSFileManager defaultManager] isReadableFileAtPath:url.path]) {
-        inbox.post({SpeechEvent::Kind::Failed, false, "No readable audio file at " + path + "."});
+        SpeechInbox::postTo(target, {SpeechEvent::Kind::Failed, false, "No readable audio file at " + path + "."});
         return;
     }
     SFSpeechURLRecognitionRequest* request = [[SFSpeechURLRecognitionRequest alloc] initWithURL:url];
     request.requiresOnDeviceRecognition = YES;
     request.shouldReportPartialResults = YES;
     request.addsPunctuation = YES;
-    SpeechInbox* target = &inbox;
     [recognizer recognitionTaskWithRequest:request resultHandler:^(SFSpeechRecognitionResult* result, NSError* failed) {
         if (result != nil) {
-            target->post({SpeechEvent::Kind::Heard, bool(result.isFinal), utf8(result.bestTranscription.formattedString)});
+            SpeechInbox::postTo(target, {SpeechEvent::Kind::Heard, bool(result.isFinal),
+                utf8(result.bestTranscription.formattedString)});
             if (result.isFinal) return;
         }
         if (failed != nil) {
-            if (silence(failed)) target->post({SpeechEvent::Kind::Heard, true, std::string()});
-            else target->post({SpeechEvent::Kind::Failed, false, failure(failed)});
+            if (silence(failed)) SpeechInbox::postTo(target, {SpeechEvent::Kind::Heard, true, std::string()});
+            else SpeechInbox::postTo(target, {SpeechEvent::Kind::Failed, false, failure(failed)});
         }
     }];
 }
