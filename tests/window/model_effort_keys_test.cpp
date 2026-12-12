@@ -16,6 +16,7 @@
 
 #include "policy/application.h"
 #include "policy/host.h"
+#include "style.h"
 #include "window_app.h"
 
 namespace {
@@ -161,13 +162,15 @@ int main() {
         CHECK(!showsBracket(window));
     }
     // The window's names stay strict: a catalog name with a bracket, a space or a shell metacharacter is no choice it
-    // takes, so a description that lists one is refused whole (it keeps none of its keys).
+    // takes, so a description that lists one is refused whole (it keeps none of its keys but the one no rules remove:
+    // Command-Escape, the person's stop, window_app.cpp lockStopKey).
     for (const char* bad : {"a b", "x[$(id)]", "x;y", "claude-fable-5-2[1m]"}) {
         const std::string catalog = std::string(R"("catalog":{"order":[")") + bad + R"("],"models":{")" + bad +
             R"(":[]}},"model":"opus","effort":"")";
         nexus::WindowApplication window;
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, catalog.c_str());
-        CHECK(window.shortcuts.empty());
+        CHECK(window.shortcuts.size() == 1 && window.shortcuts[0].command == WindowCommand::Stop &&
+              window.shortcuts[0].key == PrAppKey_Escape && window.shortcuts[0].modifiers == style::kCommand);
     }
     // The effort picker open on sonnet's high: Command+E wraps to low; Command+M changes to the model picker.
     {
