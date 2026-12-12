@@ -171,6 +171,64 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
     return "null";
 }
 
+// The grant for coordinator work in the sprint game: setting the commit identity, adding streams and cards,
+// taking the coordinator seat, acting on another seat, and running the dealer (run_tick). admin implies it.
+constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
+
+// The Starlark functions a client may call over RPC (op starlark.call, JSON-RPC nexus_game_call). Nothing
+// else is callable: test_* functions, _private helpers, walk_* model seeds and internal state-machine steps
+// (card_machine.star) are reachable only through these verbs. caller_arg is the argument the engine fills
+// with the transport-bound caller (a request may name only that same caller there); grant is one the caller
+// must hold to call the function at all.
+struct StarlarkRpcExport {
+    std::string_view module;
+    std::string_view fn;
+    int caller_arg;
+    std::string_view grant;
+};
+constexpr int kNoCallerArg = -1;
+constexpr StarlarkRpcExport kStarlarkRpcExports[] = {
+    {"game/sprint/mcp_verbs.star", "dispatch", 2, ""},
+    {"game/sprint/mcp_verbs.star", "verb_next", 0, ""},
+    {"game/sprint/mcp_verbs.star", "verb_show", kNoCallerArg, ""},
+    {"game/sprint/mcp_verbs.star", "verb_queue", kNoCallerArg, ""},
+    {"game/sprint/mcp_verbs.star", "verb_check", kNoCallerArg, ""},
+    {"game/sprint/run.star", "run_tick", kNoCallerArg, kSprintCoordinateGrant},
+    {"game/fleet/records.star", "api_list", kNoCallerArg, ""},
+    {"game/fleet/records.star", "api_show", kNoCallerArg, ""},
+    {"game/fleet/records.star", "api_history", kNoCallerArg, ""},
+    {"game/fleet/records.star", "api_write", kNoCallerArg, ""},
+    {"game/fleet/orchestrator.star", "api_read_verb", kNoCallerArg, ""},
+    {"game/fleet/orchestrator.star", "api_apply", kNoCallerArg, ""},
+    {"game/fleet/orchestrator.star", "api_status", kNoCallerArg, ""},
+    {"game/fleet/orchestrator.star", "api_cancel", kNoCallerArg, ""},
+    {"game/fleet/orchestrator.star", "api_teardown", kNoCallerArg, ""},
+    {"game/policy/credentials.star", "classify_domain", kNoCallerArg, ""},
+    {"game/policy/ssh_github.star", "decide_ssh_call", kNoCallerArg, ""},
+    {"game/policy/ssh_github.star", "decide_github_call", kNoCallerArg, ""},
+    {"game/policy/ssh_github.star", "decide_git_push", kNoCallerArg, ""},
+    {"game/tools/bus_routing.star", "route_bus_message", kNoCallerArg, ""},
+    {"game/tools/bus_routing.star", "finish_turn_visibility", kNoCallerArg, ""},
+};
+
+// Sprint verbs (mcp_verbs.star dispatch actions) that are coordinator work whatever their arguments.
+constexpr std::string_view kSprintCoordinatorVerbs[] = {
+    "stream add", "add", "judge", "retry", "replace", "hold", "unhold", "land",
+};
+
+// Whether a caller without kSprintCoordinateGrant may write this sprint store key: its own seat's row, and
+// the card, consumer and judge records its own verbs move. The sprint's meta (commit identity, coordinator),
+// streams, other seats' rows and any other key are the coordinator's.
+bool sprint_key_writable_without_grant(const std::string& caller, const std::string& key) {
+    constexpr std::string_view kRow = "sprint/row/";
+    if (key.rfind(kRow, 0) == 0) return key.size() > kRow.size() && key.compare(kRow.size(), std::string::npos, caller) == 0;
+    for (const std::string_view p : {std::string_view("sprint/card/"), std::string_view("sprint/consumer/"),
+                                     std::string_view("sprint/judge/")}) {
+        if (key.size() > p.size() && key.rfind(p, 0) == 0) return true;
+    }
+    return false;
+}
+
 std::optional<int64_t> jv_int(const nexus::starlark::detail::JsonValue& v) {
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return *i;
     if (const double* d = std::get_if<double>(&v.data)) return static_cast<int64_t>(*d);
@@ -1233,6 +1291,94 @@ bool UnifiedServerEngine::caller_holds_grant(const std::string& caller, const st
     return rec != nullptr && rec->ai_name == caller && rec->is_admin;
 }
 
+bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
+                                                 const std::string& fn, std::string& args_json,
+                                                 std::string& why) const {
+    namespace jl = nexus::starlark::detail;
+    auto refuse = [&](std::string reason) {
+        if (jobs_audit_ != nullptr) {
+            (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai.empty() ? "-" : caller_ai,
+                                      "starlark.call", "refused", mod + ":" + fn + ": " + reason);
+        }
+        why = "forbidden: " + std::move(reason);
+        return false;
+    };
+    // Test functions, private helpers and model seeds are never callable over RPC, listed or not.
+    if (fn.empty() || fn.rfind("test_", 0) == 0 || fn[0] == '_' || fn.rfind("walk_", 0) == 0) {
+        return refuse("'" + fn + "' is not exported for RPC");
+    }
+    const StarlarkRpcExport* entry_def = nullptr;
+    for (const auto& e : kStarlarkRpcExports) {
+        if (e.module == mod && e.fn == fn) {
+            entry_def = &e;
+            break;
+        }
+    }
+    bool extra = false;
+    if (entry_def == nullptr) {
+        for (const auto& e : cfg_.starlark_rpc_exports_extra) {
+            if (e.first == mod && e.second == fn) {
+                extra = true;
+                break;
+            }
+        }
+        if (!extra) return refuse("'" + mod + ":" + fn + "' is not exported for RPC");
+        return true;
+    }
+    if (!entry_def->grant.empty() && !caller_holds_grant(caller_ai, std::string(entry_def->grant))) {
+        return refuse("'" + fn + "' needs " + std::string(entry_def->grant));
+    }
+    if (entry_def->caller_arg == kNoCallerArg) return true;
+
+    // The acting seat is the transport-bound caller. A request may leave the argument out or name that same
+    // caller; any other value is refused, never used.
+    if (caller_ai.empty()) return refuse("'" + fn + "' needs a bound caller");
+    jl::JsonValue parsed;
+    std::string perr;
+    if (!jl::parse_json(args_json, parsed, perr) || !parsed.is_array()) {
+        return refuse("'" + fn + "' takes a JSON array of arguments");
+    }
+    jl::JsonArray args = *parsed.as_array();
+    const auto idx = static_cast<std::size_t>(entry_def->caller_arg);
+    if (args.size() < idx) return refuse("'" + fn + "' is missing arguments before the caller");
+    if (args.size() > idx) {
+        const std::string* named = args[idx].as_string();
+        if (named == nullptr || *named != caller_ai) {
+            return refuse("the caller is bound by the transport; a request may not name another seat");
+        }
+    } else {
+        args.emplace_back(caller_ai);
+    }
+
+    // Sprint verbs: coordinator work needs the coordinator grant, and so does acting on another seat.
+    if (mod == "game/sprint/mcp_verbs.star" && fn == "dispatch") {
+        const std::string* action = args.empty() ? nullptr : args[0].as_string();
+        const jl::JsonObject* params = args.size() > 1 ? args[1].as_object() : nullptr;
+        if (action == nullptr) return refuse("sprint dispatch needs an action");
+        auto param_str = [&](const char* k) -> std::string {
+            if (params == nullptr) return "";
+            const auto it = params->find(k);
+            const std::string* v = (it != params->end()) ? it->second.as_string() : nullptr;
+            return v ? *v : "";
+        };
+        auto has_param = [&](const char* k) { return params != nullptr && params->count(k) > 0; };
+        bool coordinator_work = false;
+        for (const auto v : kSprintCoordinatorVerbs) {
+            if (*action == v) coordinator_work = true;
+        }
+        if (*action == "identity" && (has_param("name") || has_param("email"))) coordinator_work = true;
+        if (*action == "hook" && param_str("role") == "coordinator") coordinator_work = true;
+        if ((*action == "rehook" || *action == "unhook") && has_param("seat") && param_str("seat") != caller_ai) {
+            coordinator_work = true;
+        }
+        if (coordinator_work && !caller_holds_grant(caller_ai, std::string(kSprintCoordinateGrant))) {
+            return refuse("sprint '" + *action + "' needs " + std::string(kSprintCoordinateGrant));
+        }
+    }
+    args_json = dump_jv(jl::JsonValue(std::move(args)));
+    return true;
+}
+
 bool UnifiedServerEngine::dispatch_starlark_capability(
     const std::string& cap,
     const std::string& args_json,
@@ -1315,6 +1461,23 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const auto* exp_map = (exp_it != obj.end()) ? exp_it->second.as_object() : nullptr;
         const auto* wr_map = (wr_it != obj.end()) ? wr_it->second.as_object() : nullptr;
         if (!exp_map || !wr_map) { out_json = "expected/writes must be dicts"; return false; }
+        // Every sprint write is the bound caller's: none without one, and without the coordinator grant only
+        // the caller's own row and the card, consumer and judge records its verbs move.
+        if (caller.empty()) {
+            refuse_identity(cap, "no bound caller");
+            out_json = "forbidden: sprint writes need a bound caller";
+            return false;
+        }
+        if (!caller_holds_grant(caller, std::string(kSprintCoordinateGrant))) {
+            for (const auto& kv : *wr_map) {
+                if (!sprint_key_writable_without_grant(caller, kv.first)) {
+                    refuse_identity(cap, "write to " + kv.first + " needs " + std::string(kSprintCoordinateGrant));
+                    out_json = "forbidden: " + caller + " lacks " + std::string(kSprintCoordinateGrant) +
+                               " to write " + kv.first;
+                    return false;
+                }
+            }
+        }
 
         std::string conflict_key;
         std::map<std::string, std::uint64_t> new_versions;
@@ -1560,8 +1723,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "jobs_reserve_claim") {
         handled = true;
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        // A seat claims or releases its own reservation; another seat's only the admin may (the sprint dealer).
-        if (caller.empty() || seat.empty() || (seat != caller && !caller_holds_grant(caller, "admin"))) {
+        // A seat claims or releases its own reservation; another seat's only the sprint dealer may (the
+        // coordinator grant, which admin implies).
+        if (caller.empty() || seat.empty() ||
+            (seat != caller && !caller_holds_grant(caller, std::string(kSprintCoordinateGrant)))) {
             refuse_identity(cap, caller.empty() ? "no bound caller" : "seat '" + seat + "' is not the caller");
             out_json = "forbidden: reservation seat '" + seat + "' is not the caller";
             return false;
@@ -1578,8 +1743,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "jobs_reserve_release") {
         handled = true;
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        // A seat claims or releases its own reservation; another seat's only the admin may (the sprint dealer).
-        if (caller.empty() || seat.empty() || (seat != caller && !caller_holds_grant(caller, "admin"))) {
+        // A seat claims or releases its own reservation; another seat's only the sprint dealer may (the
+        // coordinator grant, which admin implies).
+        if (caller.empty() || seat.empty() ||
+            (seat != caller && !caller_holds_grant(caller, std::string(kSprintCoordinateGrant)))) {
             refuse_identity(cap, caller.empty() ? "no bound caller" : "seat '" + seat + "' is not the caller");
             out_json = "forbidden: reservation seat '" + seat + "' is not the caller";
             return false;
@@ -1722,7 +1889,12 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                 const auto& a = *params.at("arguments").as_object();
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
-                const std::string fargs = a.count("args") ? dump_jv(a.at("args")) : "[]";
+                std::string fargs = a.count("args") ? dump_jv(a.at("args")) : "[]";
+                std::string why;
+                if (!authorize_starlark_rpc(caller_ai, mod, fn, fargs, why)) {
+                    return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
+                           scrub_escape(why) + "}}";
+                }
                 (void)reload_starlark_if_changed();
                 const auto call_res = starlark_->call_as(caller_ai, mod, fn, fargs);
                 pump_sync();
@@ -1769,7 +1941,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         (void)reload_starlark_if_changed();
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
         const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
-        const std::string fargs = obj.count("args") ? dump_jv(obj.at("args")) : "[]";
+        std::string fargs = obj.count("args") ? dump_jv(obj.at("args")) : "[]";
+        std::string why;
+        if (!authorize_starlark_rpc(caller_ai, mod, fn, fargs, why)) {
+            return "{\"ok\":false,\"error\":" + scrub_escape(why) + "}";
+        }
         const auto res = starlark_->call_as(caller_ai, mod, fn, fargs);
         pump_sync();
         if (!res.ok) {
@@ -2811,7 +2987,7 @@ Status run_ssp_client_e2e(
     // 1. S2 Policy check over A7 -> A13 -> game/policy/ssh_github.star
     std::string r_pol;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/policy/ssh_github.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"game/policy/credentials.star\","
             "\"fn\":\"classify_domain\",\"args\":[\"github.com/robotgamedevelopers/nexus\"]}",
             r_pol)) {
         return Status{Code::busy, 0, "SSP S2 policy RPC timed out"};
@@ -2829,28 +3005,31 @@ Status run_ssp_client_e2e(
         return Status{Code::busy, 0, "SSP S5 fleet RPC timed out"};
     }
 
-    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> game/sprint/card_machine.star -> A2 Store + A9 Bus
+    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> game/sprint/mcp_verbs.star -> A2 Store + A9 Bus.
+    //    These are coordinator verbs: they act for the link's bound caller and need its sprint.coordinate grant.
     std::string r_init;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-            "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}",
+            "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+            "\"args\":[\"identity\",{\"name\":\"Emma Antigravity\",\"email\":\"emma@mas-bandwidth.com\",\"reason\":\"e2e\"}]}",
             r_init)) {
         return Status{Code::busy, 0, "SSP S7 set_identity timed out"};
     }
     std::string r_stream;
     (void)rpc_roundtrip(
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-        "\"fn\":\"add_stream\",\"args\":[\"v2-cutover\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}",
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"stream add\",{\"stream\":\"v2-cutover\",\"repo\":\"robotgamedevelopers/nexus\",\"base\":\"v2\","
+        "\"base_sha\":\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"}]}",
         r_stream);
     std::string r_card;
     (void)rpc_roundtrip(
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-        "\"fn\":\"add_card\",\"args\":[\"v2-cutover\",\"c-unified\",[\"app/\"],[\"ctest --output-on-failure\"]]}",
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"add\",{\"stream\":\"v2-cutover\",\"card\":\"c-unified\",\"paths\":[\"app/\"],"
+        "\"done_when\":[\"ctest --output-on-failure\"]}]}",
         r_card);
     std::string r_cursor;
     (void)rpc_roundtrip("{\"op\":\"cursor.set_working\",\"session_id\":1,\"open_turn\":true,\"agents\":3}", r_cursor);
 
-    out_report.sprint_landed = r_card.find("\"ok\":true") != std::string::npos;
+    out_report.sprint_landed = r_card.find("\"ok\":true,\"result\":{\"ok\":true") != std::string::npos;
     out_report.server_reply_summary = r_card;
 
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
@@ -2933,6 +3112,7 @@ Status run_ssp_client_e2e(
         c3_scfg.state_dir = (c3_base / "srv_data").string();
         c3_scfg.repo_root = c3_root.string();
         c3_scfg.server_guid = "c3-srv";
+        c3_scfg.starlark_rpc_exports_extra.emplace_back("game/tools/ping.star", "ping");
         UnifiedServerEngine c3_srv(c3_scfg);
         if (Status os = c3_srv.open(); !os.ok()) return os;
         if (c3_srv.starlark_last_error().empty()) {

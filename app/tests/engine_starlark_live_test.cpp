@@ -17,12 +17,13 @@
     } while (0)
 
 namespace {
-// emma may add and set machines: the live writes below are authorised for the caller handle_rpc is given,
-// never for the payload's actor (audit r2, identity).
+// emma may add and set machines and run the sprint dealer: the live calls below are authorised for the caller
+// handle_rpc is given, never for the payload's actor (audit r2, identity).
 class FleetCaps final : public nexus::app::jobs::CapabilityChecker {
 public:
     bool granted(const std::string& principal, const std::string& capability) const override {
-        return principal == "emma" && (capability == "registry.machine.add" || capability == "registry.machine.set");
+        return principal == "emma" && (capability == "registry.machine.add" || capability == "registry.machine.set" ||
+                                       capability == "sprint.coordinate");
     }
 };
 }  // namespace

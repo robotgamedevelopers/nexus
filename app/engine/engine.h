@@ -185,6 +185,12 @@ private:
     // Whether the bound caller holds grant (or admin): the configured CapabilityChecker, else only the vault's
     // admin seat. Empty caller or grant: false.
     [[nodiscard]] bool caller_holds_grant(const std::string& caller, const std::string& grant) const;
+    // Gate for a Starlark call over RPC: only the exported list is callable (never test_*, _private or walk_*),
+    // an export's grant is checked, and an export's caller argument is set to caller_ai (args_json is
+    // rewritten; a request naming any other seat there is refused). False with why when refused.
+    [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
+                                              const std::string& fn, std::string& args_json,
+                                              std::string& why) const;
 
     EngineConfig cfg_;
     bool open_ = false;
