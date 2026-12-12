@@ -87,6 +87,7 @@ Status VaultStore::load() {
     std::string loaded_rec;
     std::set<std::string> seen_ai;
     std::set<std::string> seen_recipients;
+    bool saw_recovery = false;
 
     std::istringstream iss(raw);
     std::string line;
@@ -105,14 +106,24 @@ Status VaultStore::load() {
             start = tab + 1;
         }
         if (f[0] == "R" && f.size() == 2) {
+            if (saw_recovery) {
+                return Status::fail(ErrorCode::tampered_or_corrupt, "duplicate recovery recipient entry in registry");
+            }
+            saw_recovery = true;
             if (!f[1].empty()) {
                 Status vs = validate_pq_recipient(f[1], nullptr, "recovery");
                 if (!vs.ok()) return vs;
                 loaded_rec = f[1];
             }
         } else if (f[0] == "S" && f.size() == 7) {
-            if (!is_valid_seat_name(f[1]) || f[2].empty()) {
+            const Owner parsed_owner = parse_owner(f[3]);
+            if (!is_valid_seat_name(f[1]) || f[2].empty() ||
+                (parsed_owner == Owner::unknown && f[3] != "unknown") ||
+                (f[4] != "0" && f[4] != "1") || (f[5] != "0" && f[5] != "1")) {
                 return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt seat entry in registry");
+            }
+            if (loaded_seats.find(f[1]) != loaded_seats.end()) {
+                return Status::fail(ErrorCode::duplicate_seat, "duplicate seat name in registry: " + f[1], f[1]);
             }
             Status vs = validate_pq_recipient(f[6], nullptr, f[1]);
             if (!vs.ok()) return vs;
@@ -135,6 +146,9 @@ Status VaultStore::load() {
             auto it = loaded_seats.find(f[1]);
             if (it == loaded_seats.end()) {
                 return Status::fail(ErrorCode::tampered_or_corrupt, "minted key references unknown seat " + f[1]);
+            }
+            if (f[3] != "mas" && f[3] != "primary") {
+                return Status::fail(ErrorCode::tampered_or_corrupt, "invalid minted key scope in registry: " + f[3], f[1]);
             }
             MintedKeyPublic mk;
             mk.key_name = f[2];
@@ -792,6 +806,16 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
         return Status::fail(ErrorCode::invalid_argument, "update_local_key requires matching new_identity",
                             std::string(seat));
     }
+    const bool matches_seat_key = (old_or_recovery_identity.pub.bech32 == rec->pq_recipient);
+    const bool matches_recovery_key =
+        (!recovery_recipient_.empty() && old_or_recovery_identity.pub.bech32 == recovery_recipient_);
+    if (!matches_seat_key && !matches_recovery_key) {
+        return Status::fail(ErrorCode::seat_mismatch,
+                            "rekey refused: presented PQ identity matches neither seat '" + std::string(seat) +
+                                "' nor recovery recipient",
+                            std::string(seat), rec->pq_recipient, old_or_recovery_identity.pub.bech32,
+                            "present the current seat PQ identity or the configured recovery PQ identity");
+    }
 
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
@@ -1142,11 +1166,18 @@ Status VaultStore::acquire_broker_lease(std::string_view broker_name, const Secr
 
 Status VaultStore::authorize_secrets_exec(std::string_view caller_seat, AuditEvent* audit_out) {
     const SeatRecord* rec = find_seat(caller_seat);
-    const bool ok = (rec != nullptr && rec->is_admin);
+    const Status usable = check_seat_usable(caller_seat);
+    const bool ok = (rec != nullptr && rec->is_admin && usable.ok());
+    const std::string outcome = !usable.ok() ? "refused_unusable" : (ok ? "granted" : "refused_non_admin");
     AuditEvent ev{"secrets.exec", rec ? rec->ai_name : std::string(caller_seat), std::string(caller_seat),
-                  rec ? owner_name(rec->owner) : "unknown", {}, ok ? "granted" : "refused_non_admin", ""};
+                  rec ? owner_name(rec->owner) : "unknown", {}, outcome, usable.ok() ? "" : usable.message};
     record_audit(ev);
     if (audit_out) *audit_out = ev;
+    if (!usable.ok()) {
+        return Status::fail(ErrorCode::exec_denied,
+                            "secrets.exec denied for unusable seat '" + std::string(caller_seat) + "': " + usable.message,
+                            std::string(caller_seat));
+    }
     if (!rec) {
         return Status::fail(ErrorCode::exec_denied,
                             "secrets.exec denied for unknown seat '" + std::string(caller_seat) + "'",
@@ -1171,26 +1202,75 @@ bool extract_json_string_array(std::string_view doc, std::string_view key, std::
     const std::string needle = "\"" + std::string(key) + "\"";
     const auto kpos = doc.find(needle);
     if (kpos == std::string_view::npos) return false;
-    const auto br_open = doc.find('[', kpos + needle.size());
-    const auto br_close = doc.find(']', br_open);
-    if (br_open == std::string_view::npos || br_close == std::string_view::npos) return false;
-    std::string_view body = doc.substr(br_open + 1, br_close - br_open - 1);
-    std::size_t pos = 0;
-    while (pos < body.size()) {
-        while (pos < body.size() && (body[pos] == ' ' || body[pos] == ',' || body[pos] == '\n' || body[pos] == '\r' || body[pos] == '\t')) ++pos;
-        if (pos >= body.size()) break;
-        if (body[pos] != '"') return false;
-        ++pos;
-        std::string item;
-        while (pos < body.size() && body[pos] != '"') {
-            if (body[pos] == '\\' && pos + 1 < body.size()) ++pos;
-            item.push_back(body[pos++]);
+    std::size_t p = kpos + needle.size();
+    while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t' || doc[p] == '\r' || doc[p] == '\n')) ++p;
+    if (p >= doc.size() || doc[p] != ':') return false;
+    ++p;
+    while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t' || doc[p] == '\r' || doc[p] == '\n')) ++p;
+    if (p >= doc.size() || doc[p] != '[') return false;
+    ++p;
+    bool need_comma = false;
+    while (p < doc.size()) {
+        while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t' || doc[p] == '\r' || doc[p] == '\n')) ++p;
+        if (p >= doc.size()) return false;
+        if (doc[p] == ']') return !out.empty();
+        if (need_comma) {
+            if (doc[p] != ',') return false;
+            ++p;
+            while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t' || doc[p] == '\r' || doc[p] == '\n')) ++p;
+            if (p >= doc.size()) return false;
         }
-        if (pos >= body.size() || body[pos] != '"') return false;
-        ++pos;
+        if (doc[p] != '"') return false;
+        ++p;
+        std::string item;
+        while (p < doc.size() && doc[p] != '"') {
+            if (doc[p] == '\\') {
+                ++p;
+                if (p >= doc.size()) return false;
+                const char esc = doc[p++];
+                switch (esc) {
+                    case '"': item.push_back('"'); break;
+                    case '\\': item.push_back('\\'); break;
+                    case '/': item.push_back('/'); break;
+                    case 'b': item.push_back('\b'); break;
+                    case 'f': item.push_back('\f'); break;
+                    case 'n': item.push_back('\n'); break;
+                    case 'r': item.push_back('\r'); break;
+                    case 't': item.push_back('\t'); break;
+                    case 'u': {
+                        if (p + 4 > doc.size()) return false;
+                        std::uint32_t cp = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            const char hx = doc[p++];
+                            cp <<= 4;
+                            if (hx >= '0' && hx <= '9') cp |= static_cast<std::uint32_t>(hx - '0');
+                            else if (hx >= 'a' && hx <= 'f') cp |= static_cast<std::uint32_t>(hx - 'a' + 10);
+                            else if (hx >= 'A' && hx <= 'F') cp |= static_cast<std::uint32_t>(hx - 'A' + 10);
+                            else return false;
+                        }
+                        if (cp < 0x80u) item.push_back(static_cast<char>(cp));
+                        else if (cp < 0x800u) {
+                            item.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                            item.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        } else {
+                            item.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                            item.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                            item.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        }
+                        break;
+                    }
+                    default: return false;
+                }
+                continue;
+            }
+            item.push_back(doc[p++]);
+        }
+        if (p >= doc.size() || doc[p] != '"') return false;
+        ++p;
         out.push_back(std::move(item));
+        need_comma = true;
     }
-    return !out.empty();
+    return false;
 }
 
 } // namespace
@@ -1220,6 +1300,13 @@ Status VaultStore::validate_operator_job_file(const std::string& path, VaultJobS
 #endif
     if (!is_abs) {
         return Status::fail(ErrorCode::invalid_argument, "vault job argv[0] must be an absolute path: " + exe);
+    }
+    for (const auto& arg : out.argv) {
+        for (unsigned char c : arg) {
+            if (c < 0x20u || c == 0x7Fu) {
+                return Status::fail(ErrorCode::invalid_argument, "vault job argv contains control character");
+            }
+        }
     }
     for (const auto& k : out.keys) {
         if (!is_valid_secret_name(k)) {
