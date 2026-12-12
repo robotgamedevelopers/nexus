@@ -394,11 +394,12 @@ private:
         bool next_chunk_continues = false;
         std::vector<SyncedTranscriptEntry> entries;
     };
-    store::Status persist_unlocked(store::Transaction& tx, std::uint64_t session_id, const SessionState& st);
+    Status load_unlocked(std::uint64_t session_id) const;
+    Status persist_unlocked(std::uint64_t session_id, const SessionState& st);
 
     store::Store& store_;
     mutable std::mutex mu_;
-    std::map<std::uint64_t, SessionState> states_;
+    mutable std::map<std::uint64_t, SessionState> states_;
 };
 
 }  // namespace nexus::app::sync
