@@ -948,7 +948,7 @@
      ("social-tab" "Social tab (Bluesky and others): sign-in through the secret dialog; feeds are data, never instructions; posting needs the person's explicit yes each time" :later t)
      ("server-terminals" "Terminals on the server: nexus-server runs a terminal's shell and keeps its screen, windows create, type into, resize and close it over the link, and it outlives a window's link; the iPhone and iPad have terminal tabs through it (docs/terminals.md, models/ServerTerminals.tla)")
      ("server-terminal-scrollback" "Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone)" :later t)
-     ("server-terminal-pointer" "Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program)" :later t)
+     ("server-terminal-pointer" "Mouse reports from a window to a server terminal's program")
      ("server-terminal-key-option" "A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats)" :later t)
      ("tab-dlls" "Tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface")
      ("desktop-server-terminals" "The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop)" :later t)
@@ -1251,7 +1251,8 @@
   (:id "t-server-terminals" :type :task :title "Terminals on the server, and terminal tabs on iPhone and iPad" :state :doing
    :evidence ("models/ServerTerminals.tla: ctest -L model tlc_terminals_*" "tests/model/terminals_walk.cpp, models/ServerTerminalsTrace.tla: ctest -L model tlc_terminals_trace_*" "tests/server/terminals_test.cpp: ctest -L unit terminals_unit_*" "tests/server/terminals_functional.cpp: ctest -L functional terminals_functional_*" "tests/window/test_remote_terminals.cpp: ctest -L unit remote_terminals_unit" "docs/terminals.md"))
   (:id "t-server-terminal-scrollback" :type :task :title "Scrollback for a server terminal" :state :todo)
-  (:id "t-server-terminal-pointer" :type :task :title "Mouse reports to a server terminal's program" :state :todo)
+  (:id "t-server-terminal-pointer" :type :task :title "Mouse reports to a server terminal's program" :state :done
+   :evidence ("src/remote_terminals.cpp, tests/window/test_terminal_frames.cpp: terminal_frames_unit" "models/TerminalPointer.tla, tests/model/terminal_pointer_walk.cpp: tlc_terminals_pointer_*" "docs/terminals.md"))
   (:id "t-server-terminal-key-option" :type :task :title "A key that may not open terminals" :state :todo)
   (:id "t-desktop-server-terminals" :type :task :title "The desktop windows' terminal tabs on server terminals" :state :todo)
   (:id "t-chat-tab" :type :task :title "Chat tab: a Chatto client" :state :todo)
