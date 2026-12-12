@@ -48,11 +48,12 @@ int failures = 0;
 constexpr std::uint64_t kEpoch = 7;
 constexpr float kKeyboard = 320;    // the on-screen keyboard's height over the window's foot, points
 
-sync::TerminalRef term(std::uint64_t n, std::string opener, std::string title) {
+sync::TerminalRef term(std::uint64_t n, std::string opener, std::string title, std::string modes) {
     auto v = std::make_shared<sync::TerminalView>();
     v->id = (kEpoch << 32) | n;
     v->opener = std::move(opener);
     v->title = std::move(title);
+    v->modes = std::move(modes);
     v->columns = 80;
     v->rows = 24;
     v->lines.assign(24, std::make_shared<const std::string>());
@@ -112,10 +113,10 @@ struct Window {
     }
 
     // The server's state: one terminal, opened by another window, which this window takes into a tab of its own.
-    void serve() {
+    void serve(std::string modes = {}) {
         LinkState s;
         s.phase = sync::LinkPhase::Connected;
-        s.sessions.setTerminals(true, kEpoch, {term(1, "ipad/1", "demo")});
+        s.sessions.setTerminals(true, kEpoch, {term(1, "ipad/1", "demo", std::move(modes))});
         s.sessions.setNextAction(1);
         link.state = std::move(s);
         link.changed = true;
@@ -191,9 +192,67 @@ void stillWithNoInput(PrVec2 size, const char* what) {
     CHECK(asked == 0);
 }
 
+// Events enter at the same gate as in main_ios.cpp. The fake link sees the terminal's encoded input only.
+void mouseReports() {
+    Window w({1032, 1376});
+    w.serve("1002,1006");
+    w.frame();
+    for (std::size_t i = 0; i < w.model.tab_count(); ++i)
+        if (w.model.tab(i).kind == TabKind::Terminal) w.model.select_tab(i);
+    for (int i = 0; i < 8; ++i) w.frame();
+    const PrRect box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, prUiFocus(w.ui), PrLayoutCoordinates_Viewport));
+    const PrVec2 at{box.left + 50, box.top + 6};
+    w.link.sent.clear();
+    auto pointer = [&](PrAppEventKind kind, PrVec2 point, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent e{};
+        e.kind = kind;
+        e.time = w.time;
+        e.modifiers = modifiers;
+        e.pointer.position = point;
+        e.pointer.primary = true;
+        e.pointer.type = PrAppPointerType_Mouse;
+        return w.host.event(e);
+    };
+    auto report = [&](const char* prefix, char end) {
+        CHECK(w.link.sent.size() == 1);
+        if (w.link.sent.empty()) return;
+        const auto& a = w.link.sent.front();
+        CHECK(a.kind == sync::ActionKind::TerminalInput);
+        CHECK(a.terminal == (kEpoch << 32 | 1));
+        CHECK(a.secret.bytes().starts_with(prefix));
+        CHECK(!a.secret.empty() && a.secret.bytes().back() == end);
+        w.link.sent.clear();
+    };
+    pointer(PrAppEventKind_PointerDown, {at.x, box.bottom + 5});
+    pointer(PrAppEventKind_PointerUp, at);
+    pointer(PrAppEventKind_PointerDown, at, PrAppModifierFlag_Shift);
+    pointer(PrAppEventKind_PointerUp, at);
+    CHECK(w.link.sent.empty());
+    CHECK(pointer(PrAppEventKind_PointerDown, at));
+    report("\x1b[<0;", 'M');
+    CHECK(pointer(PrAppEventKind_PointerMove, {at.x + 40, at.y}));
+    report("\x1b[<32;", 'M');
+    CHECK(pointer(PrAppEventKind_PointerUp, {box.right + 1, at.y}));
+    report("\x1b[<0;", 'm');
+    PrAppEvent wheel{};
+    wheel.kind = PrAppEventKind_Scroll;
+    wheel.scroll.position = at;
+    wheel.scroll.unit = PrAppScrollUnit_Line;
+    wheel.scroll.delta.y = -1;
+    CHECK(w.host.event(wheel));
+    report("\x1b[<64;", 'M');
+    w.serve();
+    w.frame();
+    w.link.sent.clear();
+    CHECK(!pointer(PrAppEventKind_PointerDown, at));
+    CHECK(!w.host.event(wheel));
+    CHECK(w.link.sent.empty());
+}
+
 } // namespace
 
 int main() {
+    mouseReports();
     stillWithNoInput(PrVec2{1032, 1376}, "iPad 13-inch");
     stillWithNoInput(PrVec2{402, 874}, "iPhone 17 Pro");
     if (failures != 0) {
