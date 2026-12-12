@@ -473,6 +473,45 @@ void signInSentencesAreThePolicys() {
     CHECK(w.view.signInFeedback(tab) == "Only on the server's machine (fixture).");
 }
 
+// Opening a page already claimed elsewhere must use the same profile words as reopening it.
+// Change the words between the card and Enter so stale feedback cannot satisfy the next check.
+void signInOwnerSentencesFollowTheProfile() {
+    Window w("chat");
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 10;
+    session->info = {"chat", "claude", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.sessions = sync::Sessions({session});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    auto offer = sync::SignInOffer{.id = 41, .account = "personal", .provider = "claude", .opener = "elsewhere"};
+    w.link.state.sessions.setOffers({offer});
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto tab = w.model.tab(w.model.active()).id;
+    auto& words = w.view.windowApp.surface.words;
+    CHECK(words.sign_in_other_window == "This sign-in is open in another nexus window.");
+    CHECK(words.sign_in_other_tab == "Continue this sign-in in the tab that started it.");
+    w.link.sent.clear();
+    words.sign_in_other_window = "Another window (card).";
+    w.view.accountAction("sign_in:personal");
+    CHECK(w.view.signInFeedback(tab) == "Another window (card).");
+    words.sign_in_other_window = "Another window (Enter).";
+    CHECK(w.view.activateSignIn());
+    CHECK(w.view.signInFeedback(tab) == "Another window (Enter).");
+    CHECK(w.link.sent.empty());
+
+    offer.opener = w.host.signIn.opener.token();
+    w.link.state.sessions.setOffers({offer});
+    w.link.changed = true;
+    w.host.pollLink();
+    w.host.signIn.claimSessions["personal"] = 11;
+    words.sign_in_other_tab = "Another tab (Enter).";
+    CHECK(w.view.activateSignIn());
+    CHECK(w.view.signInFeedback(tab) == "Another tab (Enter).");
+    CHECK(w.link.sent.empty());
+}
+
 void remoteSignInCardClaimsTheSelectedAccount() {
     for (const std::string harness : {"codex", "antigravity"}) {
         Window w("chat");
@@ -1811,6 +1850,7 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
 
 int main() {
     signInSentencesAreThePolicys();
+    signInOwnerSentencesFollowTheProfile();
     accountSwitchShowsOnThePress();
     modelShowsOnThePress();
     signInShowsOnThePress();

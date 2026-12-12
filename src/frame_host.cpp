@@ -1431,11 +1431,11 @@ bool FrameHost::activateSignIn() {
     }
     if (offer && !offer->opener.empty()) {
         if (offer->opener != signIn.opener.token()) {
-            signInFeedback_.outcome(selectedSession(), "This sign-in is open in another nexus window.");
+            signInFeedback_.outcome(selectedSession(), view->windowApp.surface.words.sign_in_other_window);
             return true;
         }
         if (!signIn.ownsActiveSession(choice->name)) {
-            signInFeedback_.outcome(session, "Continue this sign-in in the tab that started it.");
+            signInFeedback_.outcome(session, view->windowApp.surface.words.sign_in_other_tab);
             return true;
         }
         signIn.choose(choice->name);
@@ -1637,7 +1637,7 @@ void FrameHost::startSessionLogin(sync::SessionId session, const std::string& ac
     }
     const auto* offer = offerFor(account);
     if (offer && !offer->opener.empty() && offer->opener != signIn.opener.token()) {
-        signInFeedback_.outcome(session, "This sign-in is open in another nexus window.");
+        signInFeedback_.outcome(session, view->windowApp.surface.words.sign_in_other_window);
         return;
     }
     if (pendingClaims_.contains(account)) {
