@@ -1249,7 +1249,8 @@ void test_l1_seat_list_answers_fixed_messages() {
     cfg.process_runner = &runner;
     cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=/tmp"};
     McpServer srv(std::move(cfg));
-    CallerContext child{"emma", "glenn", "mas-bandwidth", false, "sess-l1", true, {}, {}, ""};
+    // seat list reads the server login's store, so only the non-child admin AI may call it (until n2-fold-sops-age).
+    CallerContext child{"emma", "glenn", "mas-bandwidth", true, "sess-l1", false, {}, {}, ""};
     bool is_err = false;
     int id = 1;
 
@@ -1290,6 +1291,21 @@ void test_l1_seat_list_answers_fixed_messages() {
     CHECK(out.find("vault operation failed") != std::string::npos);
     CHECK(out.find("SENSITIVE") == std::string::npos);
     CHECK(out.find("/opt/nova") == std::string::npos);
+
+    // Anyone but the non-child admin AI: v1's fixed error, and nova-secrets never runs, whatever it would print.
+    runner.next_output = CommandOutput{};
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ada file=yes rule=yes\n";
+    for (const CallerContext& who : {CallerContext{"emma", "glenn", "mas-bandwidth", false, "sess-l1-ai", false, {}, {}, ""},
+                                     CallerContext{"emma", "glenn", "mas-bandwidth", false, "sess-l1-kid", true, {}, {}, ""},
+                                     CallerContext{"emma", "glenn", "mas-bandwidth", true, "sess-l1-akid", true, {}, {}, ""}}) {
+        runner.specs.clear();
+        out = extract_text(call_tool_json(srv, who, id++, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+        CHECK(is_err);
+        CHECK(out.find("vault operation failed") != std::string::npos);
+        CHECK(out.find("ada") == std::string::npos);
+        CHECK(runner.specs.empty());
+    }
 }
 
 
