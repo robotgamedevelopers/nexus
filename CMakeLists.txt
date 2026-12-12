@@ -379,6 +379,12 @@ target_include_directories(nexus_accounts PUBLIC src)
 target_compile_options(nexus_accounts PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 
+# Template stamps are read on all clients, including builds without a server or store.
+add_library(nexus_template_codec STATIC src/server/template_codec.cpp)
+target_include_directories(nexus_template_codec PUBLIC src)
+target_compile_options(nexus_template_codec PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_template_codec PRIVATE prax::json)
+
 # The two states mosh's transport keeps in step between the window and nexus-server (the person's actions up, the tabs
 # down), what the server does with an action, and what the window shows of the tabs. No OS, no time.
 # From state format 4 the bytes are schema's tables (nexus_wire, cmake/schema.cmake); before it the hand-written codecs.
@@ -402,6 +408,10 @@ if(NEXUS_SERVER_PARTS)
         src/store/posix_fs.cpp)
     target_include_directories(nexus_store PUBLIC src)
     target_compile_options(nexus_store PRIVATE ${NEXUS_WARNINGS})
+
+    add_library(nexus_client_template_source STATIC src/server/client_template.cpp)
+    target_compile_options(nexus_client_template_source PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_client_template_source PUBLIC nexus_template_codec nexus_store PRIVATE prax::json)
 
     # nexus-server's tabs on the store: the Hub's TabStore over src/store (no mosh, so its tests build without the
     # link), the secret dialog's account files over the same filesystem seam (src/server/secret_files.h), and where its

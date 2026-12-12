@@ -67,6 +67,12 @@ target_include_directories(peer_talk_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..
 target_compile_options(peer_talk_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk peer_talk_walk)
 
+add_executable(template_source_test template_source_test.cpp)
+target_link_libraries(template_source_test PRIVATE nexus_client_template_source)
+target_compile_options(template_source_test PRIVATE ${warnings})
+add_test(NAME server_unit_template_source COMMAND template_source_test)
+set_tests_properties(server_unit_template_source PROPERTIES LABELS unit TIMEOUT 30)
+
 # The accounts out of credits kept across a start (src/server/credits_book.h): its text, its expiry and its file.
 add_executable(credits_book_test credits_book_test.cpp)
 target_link_libraries(credits_book_test PRIVATE nexus_supervisor)
