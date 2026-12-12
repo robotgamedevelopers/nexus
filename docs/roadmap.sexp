@@ -1041,9 +1041,8 @@
      ("ios-link-line" "done" "t-ios-link-line")
      ("ios-account-dialog-overflow" "done" "t-ios-account-dialog-overflow")
      ))
-  (:id "t-ios-header-strip" :type :task :title "Keep header tabs inside the window and reveal the selection beside the clock" :state :done
-   :note "The phone now uses the AI menu and back bar. No mobile device draws a second clock (t-ios-no-header-clock). Where the header shows tabs, their groups share a horizontal scroll lane, leaving the desktop clock outside it."
-   :evidence ("src/view.cpp strips" "tests/window/test_input.cpp narrowHeader, notchAwareHeader and noClockWhereTheSystemShowsIt (window_functional_notch and window_functional_system_clock)"))
+  (:id "t-ios-header-strip" :type :task :title "Keep header tabs inside the window and reveal the selection beside the clock" :state :todo
+   :note "The phone now uses the AI menu and back bar. No mobile device draws a second clock (t-ios-no-header-clock). Where the header shows tabs, their groups share a horizontal scroll lane, leaving the desktop clock outside it. Check narrow selection, dragging past the last tab and the divider on CI before closing.")
   (:id "t-ios-no-header-clock" :type :task :title "No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs" :state :done
    :evidence ("tests/window: window_functional_system_clock (DeviceFacts::systemShowsClock); PR 817"))
   (:id "t-ios-ipad-edges" :type :task :title "iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9)" :state :done

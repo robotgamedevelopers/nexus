@@ -796,6 +796,7 @@ struct View {
     struct TabWidth { std::string title; float advance = 0; };
     PrTextShaper* windowShaper = nullptr; // borrowed from the window for measuring tab titles
     std::vector<TabWidth> tabWidths;
+    TabWidth clockMeasure;
     std::vector<PrLayoutNode> tabNodes;
     bool keyboardTabSelection = false; // suppress the stationary pointer highlight until it moves
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;

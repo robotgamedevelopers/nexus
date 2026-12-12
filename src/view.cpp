@@ -2125,8 +2125,14 @@ struct Builder {
         }
     }
 
+    struct HeaderSpan {
+        float left = 0;
+        float right = 0;
+        bool measured = true;
+    };
+
     void strip(PrLayoutNode parent, PrKitTabs* tabs, std::size_t first, std::size_t end, const std::string& group,
-            bool exchanges) {
+            bool exchanges, bool fill, HeaderSpan& span) {
         syncTabs(tabs, first, end);
         PrLayoutNode row = prKitTabStrip(kit, parent, PrKitTabStrip{.key = prHashString(sv(group), 0), .tabs = tabs,
             .group = exchanges ? 0x4e78546162477270ull : 0, .reorderable = view.windowApp.surface.reorderTabs, .collapsesSingle = false, .disabled = false},
@@ -2135,6 +2141,15 @@ struct Builder {
         rowPlace.height = prKitPx(look.tabs.height * k() + look.ui.strip_border_height);
         rowPlace.flex = PrKitFlex_Fixed;
         prKitPlace(kit, row, rowPlace);
+        if (fill) {
+            // The empty tail is a drop target. Grow from the group's own width, never shrink it:
+            // the lane scrolls when the groups do not fit. A trailing + stays beside the last tab.
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+            auto flex = prLayoutFlexStyleRecord(tree, record.groups[PrLayoutGroup_Flex]);
+            flex.grow = 1;
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+            prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+        }
         PrKitTabMove moved{};
         if (prKitTabMoved(kit, row, &moved) && moved.kind == PrKitTabMoveKind_Received && moved.id == view.draggingTab)
             drop = Drop{moved.id, group, moved.index};
@@ -2183,6 +2198,11 @@ struct Builder {
                 };
                 tabPlace.width = prKitPx(tabAdvance(i, titleText) + inset(PrRectSide_Left) +
                     inset(PrRectSide_Right));
+            }
+            if (i <= model.active()) {
+                span.measured = span.measured && tabPlace.width.kind == PrKitSizeKind_Px;
+                span.left = span.right + tabPlace.margin.left;
+                span.right = span.left + tabPlace.width.value;
             }
             prKitPlace(kit, tab, tabPlace);
             const auto title = current.empty() ? tab :
@@ -2285,6 +2305,7 @@ struct Builder {
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, tabsParent, prLayoutStyleIntern(tree, &record));
         }
+        HeaderSpan span;
         for (std::size_t first = 0; first < model.tab_count();) {
             const auto& group = model.tab(first).group;
             auto end = first + 1;
@@ -2295,8 +2316,11 @@ struct Builder {
             }
             auto& tabs = view.groupStrips[group];
             if (!tabs) tabs.reset(prKitTabsCreate());
-            if (many && extensions) caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
-            strip(tabsParent, tabs.get(), first, end, group, exchanges);
+            if (many && extensions) {
+                caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
+                if (first <= model.active()) span.measured = false;
+            }
+            strip(tabsParent, tabs.get(), first, end, group, exchanges, !plus && end == model.tab_count(), span);
             first = end;
         }
         if (plus) {
@@ -2313,20 +2337,7 @@ struct Builder {
                 }
             }
         }
-        if (model.tab_count()) {
-            const auto selected = kitId(model.tab(model.active()));
-            // Reveal uses the last completed layout. Follow its measured lane too, so a simultaneous
-            // selection and resize (or a wider clock) is reconciled once the new layout is available.
-            const auto lane = prLayoutRectToPx(prLayoutNodeBounds(tree, tabsParent, PrLayoutCoordinates_Viewport));
-            const float width = (lane.right - lane.left) / k();
-            if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth)
-                prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
-            view.revealedHeaderTab = selected;
-            view.revealedHeaderWidth = width;
-        } else {
-            view.revealedHeaderTab = 0;
-            view.revealedHeaderWidth = 0;
-        }
+        float laneWidth = lanes ? leftWidth : view.extent.x;
         PrLayoutNode clockParent = row;
         if (lanes) {
             prKitBox(kit, row, {}, {.place = {.width = prKitPx(rightStart - leftWidth), .flex = PrKitFlex_Fixed}});
@@ -2334,9 +2345,9 @@ struct Builder {
                 .overflow = PrKitOverflow_Clip, .place = {.minWidth = prKitPx(0), .flex = PrKitFlex_Fill}});
         }
         if (clock) {
-            if (!obstructed && model.tab_count() == 0)
+            if (!obstructed && !hasStrip)
                 prKitPlace(kit, prKitBox(kit, row, {}, {}), {.flex = PrKitFlex_Fill});
-            auto clockStyle = textStyle(PrKitTextRole_Meta, kStatusTone);
+            auto clockStyle = textStyle(PrKitTextRole_Meta, kStatusTone, PrKitTextAlign_End);
             clockStyle.wrap = PrKitWrap_Clip;
             const auto node = label(clockParent, view.windowApp.surface.clockText, clockStyle);
             ink(node, look.colors.clock_ink);
@@ -2346,7 +2357,6 @@ struct Builder {
             place.margin.left = look.ui.clock_margin_left * k();
             place.margin.right = look.ui.clock_margin_right * k();
             place.margin.top = look.ui.clock_offset_y * k();
-            prKitPlace(kit, node, place);
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
             auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
             auto face = prTextFontStyle(font.font);
@@ -2355,10 +2365,49 @@ struct Builder {
                 const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui,
                     .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
                 view.clockFont.reset(prTextFontCreate(&desc));
+                view.clockMeasure.title.clear();
             }
             font.font = view.clockFont.get();
             record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
             prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            if (!lanes && hasStrip) {
+                // The clock and selection may change in the same frame as a resize. Use this frame's
+                // text and extent. Give a wide selected pill priority over the date on a narrow window.
+                auto& cached = view.clockMeasure;
+                if (cached.title != view.windowApp.surface.clockText) {
+                    cached.title = view.windowApp.surface.clockText;
+                    cached.advance = std::ceil(shapedAdvance(cached.title, font.font));
+                }
+                const float reserve = span.measured ? span.right - span.left : 0;
+                const float room = std::max(0.f, laneWidth - reserve);
+                place.margin.right = std::min(place.margin.right, room);
+                place.margin.left = std::min(place.margin.left, room - place.margin.right);
+                const float margins = place.margin.left + place.margin.right;
+                const float width = std::min(cached.advance, std::max(0.f, room - margins));
+                place.width = prKitPx(width);
+                laneWidth -= margins + width;
+            }
+            prKitPlace(kit, node, place);
+        }
+        if (model.tab_count()) {
+            const auto selected = kitId(model.tab(model.active()));
+            const float width = laneWidth / k();
+            if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth) {
+                // Prax reveal uses the preceding layout. For reserved tab widths we already know the
+                // selected interval and the current port, even before the very first layout.
+                if (span.measured) {
+                    const float previous = prLayoutUnitToPx(prLayoutNodeScroll(tree, tabsParent).x);
+                    const float offset = std::min(span.left, std::max(previous, span.right - laneWidth));
+                    prLayoutNodeSetScroll(tree, tabsParent, {prLayoutUnitFromPx(offset), {}});
+                } else {
+                    prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
+                }
+            }
+            view.revealedHeaderTab = selected;
+            view.revealedHeaderWidth = width;
+        } else {
+            view.revealedHeaderTab = 0;
+            view.revealedHeaderWidth = 0;
         }
         if (model.tab_count() > 0 || clock || obstructed) {
             const auto divider = element(window, Part::TabDivider);

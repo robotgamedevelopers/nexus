@@ -14330,26 +14330,31 @@ PrRect clockBounds(const Harness& h, PrLayoutNode clock) {
 
 // A narrow unnotched header must scroll only its tab lane. Phones use the AI list instead.
 void narrowHeader() {
-    for (const bool tablet : {false, true}) {
-        Harness h(aisNamed(18), true, true);
+    // The single AI group without clock or + needs the same full-width row and divider.
+    for (const auto form : {"desktop", "pad", "single"}) {
+        const bool single = std::string_view(form) == "single";
+        const bool tablet = std::string_view(form) == "pad";
+        Harness h(aisNamed(18), true, !single);
         h.view.idiom = tablet ? "pad" : "desktop";
         h.view.device.systemShowsClock = tablet;
-        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, !single};
         for (const float width : {520.f, 390.f}) {
             h.extent = h.view.extent = {width, 780};
-            for (const auto selected : {h.model.tab_count() - 1, std::size_t(0)}) {
+            for (const auto selected : {h.model.tab_count() - 1, std::size_t(8), std::size_t(0)}) {
                 h.model.select_tab(selected);
-                h.frame(); h.frame();
+                h.frame();    // no second frame to repair a reveal based on the old width
                 const auto tab = h.bounds(h.view.tabNodes[selected]);
                 const auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
-                CHECK((clock == kPrLayoutNodeNone) == tablet);
-                const float end = clock == kPrLayoutNodeNone ? width : clockBounds(h, clock).left;
+                CHECK((clock == kPrLayoutNodeNone) == (tablet || single));
+                // The date can clip inside its label. The label itself cannot cover the selected tab.
+                const float end = clock == kPrLayoutNodeNone ? width : h.bounds(prLayoutNodeParent(h.tree, clock)).left;
                 CHECK(end <= width);
                 CHECK(tab.left >= -1 && tab.right <= end + 1);
                 CHECK(h.bounds(h.window()).right <= width + 1);
                 CHECK(h.view.headerTabs != kPrLayoutNodeNone);
                 if (h.view.headerTabs == kPrLayoutNodeNone) continue;
                 const auto lane = h.bounds(h.view.headerTabs);
+                CHECK(near(h.bounds(prLayoutNodeParent(h.tree, h.view.headerTabs)).right, width));
                 CHECK(lane.left >= -1 && lane.right <= end + 1);
                 CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
                 PrLayoutScrollInfo info{};
