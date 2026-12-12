@@ -298,6 +298,23 @@ void testHistory() {
     sessions.setTerminals(true, 5, {anchored});
     window.apply_string(sessions.diff_from(window));
     CHECK(window == sessions && window.findTerminal(id)->liveLine == 5);
+
+    server::TerminalPages reader, other;
+    page.request = 4;
+    reader.accepted(page);
+    CHECK(reader.project(t.v, following)->viewport == 3);
+    CHECK(other.project(t.v, following) == following);
+    reader.accepted(on(ActionKind::TerminalInput, id, "x"));
+    CHECK(reader.empty());
+    reader.accepted(page);
+    reader.retain({});
+    CHECK(reader.empty());
+    reader.accepted(page);
+    prVtermReset(t.v);
+    // The published view still names history. Indexing the now-empty history against
+    // those bounds used to read past the last cached screen row.
+    CHECK(reader.project(t.v, following) == following);
+    CHECK(reader.empty());
 }
 
 void testState() {

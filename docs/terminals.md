@@ -47,7 +47,8 @@ rows of the requested screen, using the same printable text and SGR filter as li
 
 `models/TerminalScroll.tla` checks the row range and eviction at capacity three. `tests/model/scroll_walk.cpp`
 drives two readers over Prax at capacities three and four. A shared anchor changes the other reader's page
-and fails `TraceMatches`. The model tests run with the other `tlc_terminals_` cases.
+and fails `TraceMatches`. A separate witness build of the same decoder omits the one-based offset correction.
+The model tests run with the other `tlc_terminals_` cases.
 
 ## Lifecycle
 

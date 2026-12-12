@@ -439,14 +439,11 @@ std::vector<sync::TerminalRef> TerminalHost::views() {
     return out;
 }
 
-void TerminalHost::project(Pages& pages, std::vector<sync::TerminalRef>& screens) const {
-    std::erase_if(pages, [&](const auto& item) { return !running_.contains(item.first); });
+void TerminalHost::project(TerminalPages& pages, std::vector<sync::TerminalRef>& screens) const {
+    pages.retain(screens);
     for (auto& screen : screens) {
-        const auto it = pages.find(screen->id);
-        if (it == pages.end()) continue;
-        const auto& t = *running_.at(screen->id);
-        screen = terminalPage(t.vterm, screen, it->second);
-        if (screen->viewport == screen->liveLine) pages.erase(it);
+        const auto it = running_.find(screen->id);
+        if (it != running_.end()) screen = pages.project(it->second->vterm, screen);
     }
 }
 

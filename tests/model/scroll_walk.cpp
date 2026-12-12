@@ -26,7 +26,9 @@ int main(int argc, char** argv) {
     };
     write("0\r\n1");
     std::minstd_rand rng(seed);
-    std::array<unsigned, 2> anchors{limit, limit};
+    std::array<nexus::server::TerminalPages, 2> links;
+    const auto link = [&](unsigned index) -> nexus::server::TerminalPages& { return links[faulty ? 0 : index]; };
+    constexpr nexus::sync::TerminalId id = 1;
     unsigned top = 0;
     out << "---- MODULE TerminalScrollTraceData ----\nCapacity == " << desc.scrollback
         << "\nLimit == " << limit << "\nWalk == <<\n";
@@ -41,20 +43,25 @@ int main(int argc, char** argv) {
                 write("\r\n" + std::to_string(top + 1));
             } else {
                 anchor = i == 2 ? 0 : rng() % 4 == 0 ? limit : rng() % top;
-                anchors[reader - 1] = anchor;
-                if (faulty) anchors.fill(anchor);
+                nexus::sync::Action action;
+                action.kind = nexus::sync::ActionKind::TerminalScroll;
+                action.terminal = id;
+                action.request = anchor == limit ? 0 : anchor + 1;
+                link(reader - 1).accepted(action);
             }
         }
         auto live = std::make_shared<nexus::sync::TerminalView>();
+        live->id = id;
         live->oldestLine = prVtermScrollbackDropped(vt);
         live->viewport = live->liveLine = live->oldestLine + prVtermScrollbackCount(vt);
-        live->rows = 2;
+        live->columns = desc.extent.x;
+        live->rows = desc.extent.y;
         for (unsigned r = 0; r < 2; ++r)
             live->lines.push_back(std::make_shared<const std::string>(nexus::server::paintRow(vt, r)));
         out << "[reader |-> " << reader << ", anchor |-> " << anchor << ", oldest |-> " << live->oldestLine
             << ", pages |-> <<";
         for (unsigned j = 0; j < 2; ++j) {
-            const auto page = nexus::server::terminalPage(vt, live, anchors[j]);
+            const auto page = link(j).project(vt, live);
             if (j) out << ", ";
             out << "<<" << *page->lines[0] << ", " << *page->lines[1] << ">>";
         }

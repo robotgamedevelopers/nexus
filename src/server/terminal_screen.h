@@ -5,11 +5,14 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "pr/vterm.h"
+#include "sync/actions.h"
 #include "sync/terminal_state.h"
 
 namespace nexus::server {
@@ -43,5 +46,17 @@ std::string paintRow(const PrVterm* vterm, std::uint32_t row);
 // A page of the same height as the screen. Clamp a request overtaken by eviction, and
 // paint retained rows with the same text and SGR filter as live output.
 sync::TerminalRef terminalPage(const PrVterm* vterm, const sync::TerminalRef& live, std::uint64_t top);
+
+// One instance per link. Only actions accepted by TerminalBook reach this map.
+class TerminalPages {
+public:
+    bool empty() const { return anchors_.empty(); }
+    void accepted(const sync::Action& action);
+    sync::TerminalRef project(const PrVterm* vterm, const sync::TerminalRef& live);
+    void retain(const std::vector<sync::TerminalRef>& screens);
+
+private:
+    std::map<sync::TerminalId, std::uint64_t> anchors_;
+};
 
 } // namespace nexus::server

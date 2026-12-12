@@ -429,7 +429,7 @@ struct Link {
     // Whether its state carries the server's client UI bundle (sync/ui_bundle.h): its window's Hello said it takes
     // one and which it has, and once the two differ it is carried for the life of the link (models/UiBundle.tla).
     sync::UiBundleLink ui{};
-    TerminalHost::Pages terminalPages{};
+    TerminalPages terminalPages{};
 };
 
 class Server : private StartSteps, private PassSteps {
@@ -3150,12 +3150,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
             if (sync::isTerminal(a.kind)) {
                 if (hub_->countAction(a, &refused, s.client)) {
                     refused = terminals_->apply(a, s.owner);
-                    if (refused.empty() && a.kind == sync::ActionKind::TerminalScroll) {
-                        if (a.request) s.terminalPages[a.terminal] = a.request - 1;
-                        else s.terminalPages.erase(a.terminal);
-                    }
-                    if (refused.empty() && a.kind == sync::ActionKind::TerminalInput)
-                        s.terminalPages.erase(a.terminal);
+                    if (refused.empty()) s.terminalPages.accepted(a);
                     terminalsChanged = true;
                 }
                 changed = true;
