@@ -107,12 +107,12 @@ std::vector<Emitted> emitted() {
     return out;
 }
 
-void every_driver_string_is_mapped() {
+void every_driver_string_is_mapped(DriverMessages& messages) {
     const auto all = emitted();
     // The scan finds the drivers' errors: if it found few, the sources moved and this test must follow them.
     CHECK(all.size() >= 80);
     for (const Emitted& e : all) {
-        const auto id = driverMessageId(e.code, e.cause);
+        const auto id = messages.id(e.code, e.cause);
         if (id == kUnrecognized) {
             std::fprintf(stderr, "unmapped driver error (%s, code %s): %s\n", e.where.c_str(), e.code.c_str(),
                          e.cause.c_str());
@@ -121,7 +121,7 @@ void every_driver_string_is_mapped() {
     }
 }
 
-void the_servers_reports_are_mapped() {
+void the_servers_reports_are_mapped(DriverMessages& messages) {
     // What Supervisor says of a driver that failed (code "server"), and the held starts' last causes.
     const std::vector<std::pair<std::string, std::string>> reports = {
         {"server", "ada's driver did not say hello within 10 s, so it was ended. Check that \"x\" is a nexus driver "
@@ -144,7 +144,7 @@ void the_servers_reports_are_mapped() {
         {"starts-held", "ada's driver exited with status 1."},
     };
     for (const auto& [code, text] : reports) {
-        const auto id = driverMessageId(code, text);
+        const auto id = messages.id(code, text);
         if (id == kUnrecognized) {
             std::fprintf(stderr, "unmapped server report: %s\n", text.c_str());
             ++failures;
@@ -152,90 +152,111 @@ void the_servers_reports_are_mapped() {
     }
 }
 
-void the_ids_are_the_right_ones() {
+void the_active_policy_classifies_driver_failures(DriverMessages& messages) {
+    sync::MemoryStore store;
+    sync::Hub hub(store, {}, nullptr, [] {
+        return (std::filesystem::path(NEXUS_SOURCE_DIR) / "tests/server/driver_failure.bundle.json").string();
+    });
+    std::string why;
+    CHECK(hub.driverFailure("Custom", "FoRK Failure", why) == "model_unavailable");
+    CHECK(why.empty());
+    CHECK(hub.driverFailure("malformed", "anything", why).empty());
+    CHECK(!why.empty());
+    // Older bundles have no driver_failure decision. The packaged interpreter
+    // remains independent, so a refused answer cannot replace its rules.
+    CHECK(hub.driverFailure("rate-limit", "RPC", why).empty());
+    CHECK(!why.empty());
+    CHECK(messages.id("rate-limit", "RPC") == "rate_limited");
+    CHECK(messages.id("Custom", "FoRK Failure") == kUnrecognized);
+    CHECK(messages.id("starts-held", "CAN'T REACH host: RPC") == "provider_unreachable");
+    CHECK(messages.id("other", "API KEY and RPC") == "subscription_required");
+    CHECK(messages.id("RATE-LIMIT", "ordinary") == kUnrecognized);
+}
+
+void the_ids_are_the_right_ones(DriverMessages& messages) {
     // The person's own claude the Claude driver runs: none named, not runnable, or older than measured.
-    CHECK(driverMessageId("other", "no Claude executable is named: the driver runs only the one --claude names") ==
+    CHECK(messages.id("other", "no Claude executable is named: the driver runs only the one --claude names") ==
           "claude_not_usable");
-    CHECK(driverMessageId("other", "the Claude executable /u/claude is Claude Code 2.1.289, older than 2.1.322") ==
+    CHECK(messages.id("other", "the Claude executable /u/claude is Claude Code 2.1.289, older than 2.1.322") ==
           "claude_not_usable");
-    CHECK(driverMessageId("other", "the Claude executable /u/claude could not be started (No such file)") ==
+    CHECK(messages.id("other", "the Claude executable /u/claude could not be started (No such file)") ==
           "claude_not_usable");
     CHECK(driverMessageShown("claude_not_usable") == MessageShown::Broken);
     // The coordinator's two live cases, and the common ones.
-    CHECK(driverMessageId("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
+    CHECK(messages.id("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
           "harness_unresponsive");
-    CHECK(driverMessageId("other", "nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
+    CHECK(messages.id("other", "nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
                                    "macOS hasn't given nexus-server access to that drive or folder.") ==
           "home_unreadable");
-    CHECK(driverMessageId("other", "nexus driver policy: no_sandbox must be boolean") == "launcher_setup");
-    CHECK(driverMessageId("no-credential", "Codex requires a ChatGPT subscription login.") == "sign_in_needed");
+    CHECK(messages.id("other", "nexus driver policy: no_sandbox must be boolean") == "launcher_setup");
+    CHECK(messages.id("no-credential", "Codex requires a ChatGPT subscription login.") == "sign_in_needed");
     // A provider not reached is never a sign-in (reach.py, reach.ts), whatever the cause quotes of the refusal.
-    CHECK(driverMessageId("unreachable", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
+    CHECK(messages.id("unreachable", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
                                          "could not be checked.") == "provider_unreachable");
-    CHECK(driverMessageId("starts-held", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
+    CHECK(messages.id("starts-held", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
                                          "could not be checked.") == "provider_unreachable");
-    CHECK(driverMessageId("harness", "Codex reported that application network permission was revoked.") ==
+    CHECK(messages.id("harness", "Codex reported that application network permission was revoked.") ==
           "provider_access_denied");
     for (const auto cause : {"Codex could not load the nexus toolbox: RPC handshake failed",
                              "Antigravity failed the turn: it refused the nexus tool nexus_sprint",
                              "Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed",
                              "The harness refused session/new: building toolbox: tools/list failed"}) {
-        CHECK(driverMessageId("harness", cause) == "toolbox_failed");
+        CHECK(messages.id("harness", cause) == "toolbox_failed");
     }
     CHECK(driverMessageShown("toolbox_failed") == MessageShown::Shown);
     CHECK(driverMessageShown("provider_access_denied") == MessageShown::Broken);
     CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
-    CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
-    CHECK(driverMessageId("account-verification", "anything") == "account_verification");
-    CHECK(driverMessageId("harness", "Google requires this Antigravity account to be verified before it answers.") ==
+    CHECK(messages.id("usage-limit", "anything") == "usage_limit");
+    CHECK(messages.id("account-verification", "anything") == "account_verification");
+    CHECK(messages.id("harness", "Google requires this Antigravity account to be verified before it answers.") ==
           "account_verification");
     CHECK(driverMessageShown("account_verification") == MessageShown::Broken);
-    CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
+    CHECK(messages.id("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
           == "conversation_too_long");
-    CHECK(driverMessageId("session-not-found", "The harness could not find the saved conversation.") ==
+    CHECK(messages.id("session-not-found", "The harness could not find the saved conversation.") ==
           "conversation_not_resumed");
-    CHECK(driverMessageId("starts-held", "ada's driver did not say hello within 10 s") == "driver_keeps_failing");
+    CHECK(messages.id("starts-held", "ada's driver did not say hello within 10 s") == "driver_keeps_failing");
     // A held start whose last cause was the launcher's unreadable home says that, not that it kept failing.
-    CHECK(driverMessageId("starts-held", "nexus driver policy: cy's home folder (/x) can't be read") ==
+    CHECK(messages.id("starts-held", "nexus driver policy: cy's home folder (/x) can't be read") ==
           "home_unreadable");
-    CHECK(driverMessageId("server", "ada's driver exited with status 1.") == "driver_crashed");
-    CHECK(driverMessageId("other", "something nobody wrote yet") == kUnrecognized);
+    CHECK(messages.id("server", "ada's driver exited with status 1.") == "driver_crashed");
+    CHECK(messages.id("other", "something nobody wrote yet") == kUnrecognized);
     // Paid extra usage is the person's choice (Glenn, 2026-12-03): one plain notice, never a failure or a sign-in.
-    CHECK(driverMessageId("other", "claude-main is now using paid extra usage") == "extra_usage");
+    CHECK(messages.id("other", "claude-main is now using paid extra usage") == "extra_usage");
     CHECK(driverMessageShown("extra_usage") == MessageShown::Shown);
-    CHECK(driverMessageId("no-credential", "claude-main is now using paid extra usage") == "sign_in_needed");
+    CHECK(messages.id("no-credential", "claude-main is now using paid extra usage") == "sign_in_needed");
     CHECK(causeInWords("nexus driver policy: cy's home folder") == "Cy's home folder");
     CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");
 }
 
 // Which ids stay a notice and which only mark the session (Glenn, 2026-11-29: "Hide these..." and "if the session is
 // broken, just make the cursor red. the end.").
-void the_failures_are_quiet_and_the_answers_stay() {
+void the_failures_are_quiet_and_the_answers_stay(DriverMessages& messages) {
     CHECK(driverMessageShown("model_unavailable") == MessageShown::Shown);
     CHECK(driverMessageShown("effort_unavailable") == MessageShown::Shown);
     CHECK(driverMessageShown("server_stopping") == MessageShown::Quiet);
-    CHECK(driverMessageShown(driverMessageId("session-fresh", "x")) == MessageShown::Quiet);
+    CHECK(driverMessageShown(messages.id("session-fresh", "x")) == MessageShown::Quiet);
     for (const std::string_view id : {"sign_in_needed", "usage_limit", "driver_crashed", "harness_unresponsive",
                                       "driver_keeps_failing", "turn_failed", "unrecognized"}) {
         CHECK(driverMessageShown(id) == MessageShown::Broken);
     }
-    CHECK(driverMessageShown(driverMessageId("no-credential", "x")) == MessageShown::Broken);
-    CHECK(driverMessageShown(driverMessageId("server", "nexus-server is stopping, so ada's driver was ended.")) ==
+    CHECK(driverMessageShown(messages.id("no-credential", "x")) == MessageShown::Broken);
+    CHECK(driverMessageShown(messages.id("server", "nexus-server is stopping, so ada's driver was ended.")) ==
           MessageShown::Quiet);
 }
 
-void the_policy_words_every_shown_id() {
+void the_policy_words_every_shown_id(DriverMessages& messages) {
     const std::string config = read(std::filesystem::path(NEXUS_SOURCE_DIR) / "policy/rules/config.json");
     const auto block = config.find("\"driver_messages\"");
     CHECK(block != std::string::npos);
     const std::string words = config.substr(block, config.find("\n  }", block) - block);
     // Only an id that is still a transcript notice is worded: the failures are in the log and the cursor.
-    std::vector<std::string_view> shown;
-    for (const auto id : driverMessageIds()) {
+    std::vector<std::string> shown;
+    for (const auto& id : messages.ids()) {
         if (driverMessageShown(id) == MessageShown::Shown) shown.push_back(id);
     }
     CHECK(shown.size() == 7);
-    for (const auto id : shown) {
+    for (const auto& id : shown) {
         if (words.find("\"" + std::string(id) + "\":") == std::string::npos) {
             std::fprintf(stderr, "policy/rules/config.json driver_messages words no %.*s\n", int(id.size()), id.data());
             ++failures;
@@ -253,7 +274,7 @@ void the_policy_words_every_shown_id() {
     CHECK(said("extra_usage", "rowan", "claude") == "Rowan's Claude account is now using paid extra usage. Rowan carries on.");
     CHECK(said("model_unavailable", "ada", "codex") ==
           "Ada's Codex doesn't offer that model, so it keeps the one it had. /model lists the choices.");
-    for (const auto id : shown) {
+    for (const auto& id : shown) {
         const std::string text = said(id, "ada", "claude", "a cause");
         CHECK(!text.empty() && text.rfind("Notice policy", 0) != 0);
         CHECK(text.find("{") == std::string::npos);
@@ -263,11 +284,13 @@ void the_policy_words_every_shown_id() {
 } // namespace
 
 int main() {
-    every_driver_string_is_mapped();
-    the_servers_reports_are_mapped();
-    the_ids_are_the_right_ones();
-    the_failures_are_quiet_and_the_answers_stay();
-    the_policy_words_every_shown_id();
+    DriverMessages messages;
+    every_driver_string_is_mapped(messages);
+    the_servers_reports_are_mapped(messages);
+    the_active_policy_classifies_driver_failures(messages);
+    the_ids_are_the_right_ones(messages);
+    the_failures_are_quiet_and_the_answers_stay(messages);
+    the_policy_words_every_shown_id(messages);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -1558,8 +1558,9 @@
    :evidence ("src/launch_mode.h, tests/build/launch_mode_test.cpp: ctest build_unit_launch_mode" "src/server/build_manifest.h programProblem, folderOfProgram: ctest builds_unit_program builds_unit_names builds_functional_one_program" "src/server/supervision.cpp launchdPlist, systemdUnit: ctest supervision_unit_units supervision_functional" "src/server/launch_agent.cpp runsServerFor: ctest launch_agent_unit"))
   (:id "t-mn-1" :type :task :title "Tool schemas defined once, served to every harness" :state :todo
    :note "2026-11-30, origin/main fd007082: the schema is written more than once: nova_tool.py:20-49, sprint_tool.py:11, driver.ts:455-472. Emma's hang on 2026-11-30 came from a duplicated schema. One definition (data), served to every harness; the schema check against RE2 (t-fn-schema-re2) runs on that one source.")
-  (:id "t-mn-2" :type :task :title "Failure classification table in server Starlark" :state :todo
-   :note "2026-11-30, origin/main fd007082: src/server/driver_messages.cpp:22-58 holds the table that classifies a harness failure in C++. Move it to server Starlark.")
+  (:id "t-mn-2" :type :task :title "Failure classification table in server Starlark" :state :done
+   :evidence ("tests/server/driver_messages_test.cpp: server_unit_driver_messages checks the shipped table and an applied fork")
+   :note "The active server policy classifies each driver problem once. Older applied bundles use the packaged rules in server/failures.star.")
   (:id "t-mn-3" :type :task :title "Quota and plan rules per harness as data" :state :todo
    :note "2026-11-30, origin/main fd007082: backends.py:36-70 and codex_account.py:14. One per-harness table of quota and plan rules in data.")
   (:id "t-mn-4" :type :task :title "Wake prompt text from one source" :state :todo

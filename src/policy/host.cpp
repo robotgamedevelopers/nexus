@@ -364,6 +364,52 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
     return true;
 }
 
+std::string driverFailure(Host& host, const std::string& path, std::string_view code,
+                          std::string_view cause, std::string& why) {
+    // Preserve the driver's ASCII-only case folding, including for non-ASCII text.
+    std::string lower(cause);
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    prJsonWriterKey(w.get(), pr("code"));
+    prJsonWriterString(w.get(), pr(code));
+    prJsonWriterKey(w.get(), pr("cause"));
+    prJsonWriterString(w.get(), pr(lower));
+    prJsonWriterEndObject(w.get());
+    const auto context = prJsonWriterText(w.get());
+    const auto answer = host.decide(path, "driver_failure", std::string(context.data, context.size), why);
+    if (!why.empty()) return {};
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (prJsonParse(doc.get(), pr(answer), nullptr)) {
+        const auto id = prJsonString(doc.get(), 0);
+        if (id.data && id.size > 0 && id.size <= 64) {
+            const std::string value(id.data, id.size);
+            if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos)
+                return value;
+        }
+    }
+    why = "driver_failure must return a message id. Check server/failures.star in the server policy.";
+    return {};
+}
+
+std::vector<std::string> driverFailureIds(Host& host) {
+    std::string why;
+    const auto answer = host.decide({}, "driver_failure_ids", "{}", why);
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!why.empty() || !prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Array)
+        return {};
+    std::vector<std::string> ids;
+    for (uint32_t i = 0; i < prJsonCount(d, 0); ++i) {
+        const auto id = prJsonString(d, prJsonElement(d, 0, i));
+        if (!id.data) return {};
+        ids.emplace_back(id.data, id.size);
+    }
+    return ids;
+}
+
 std::string noticeText(Host& host, const std::string& path, const std::string& kind,
         const std::map<std::string, std::string>& fields) {
     std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);

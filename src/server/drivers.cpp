@@ -2081,7 +2081,17 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         changes.push_back(sync::takeQueued());
     }
     for (const Effect& e : out.effects) {
-        if (hiddenFailure(id, e)) {
+        // Classify once, so a policy reload cannot split visibility from wording.
+        std::string messageId;
+        if (!e.problemCode.empty()) {
+            if (hub_ != nullptr) {
+                std::string why;
+                messageId = hub_->driverFailure(e.problemCode, e.problemCause, why);
+                if (!why.empty()) log(id, "Using packaged failure rules: " + why);
+            }
+            if (messageId.empty()) messageId = packagedMessages_.id(e.problemCode, e.problemCause);
+        }
+        if (hiddenFailure(id, e, messageId)) {
             continue;
         }
         if (e.what == Effect::What::Compacted) {
@@ -2091,7 +2101,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             changes.push_back(sync::SessionChange{std::move(compacted), {}});
             continue;
         }
-        sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
+        sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e, messageId) : nullptr;
         if (!plain && e.peer) {
             // Peer talk: the AI's text or tool line in a turn another AI's message opened (models/PeerTalk.tla).
             auto made = std::make_shared<sync::SessionEntry>(sync::SessionEntry{entryKind(e.what), e.text, true, 0, 0,
@@ -2119,12 +2129,12 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
 // server's own marked logOnly, and driver failures except toolbox failures and answers to the person's ask. Each goes
 // to the server log with its cause, so nothing fails silently; a failure that breaks the session shows in the state
 // cursor, red until it works again (showOpen).
-bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
-    if (shownInTranscript(e)) {
+bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e, const std::string& messageId) const {
+    if (shownInTranscript(e, messageId)) {
         return false;
     }
     const MessageShown how = e.problemCode.empty() ? MessageShown::Quiet :
-        driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
+        driverMessageShown(messageId);
     const std::string cause = e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]";
     if (how == MessageShown::Broken) log(id, "failure (session broken): " + e.text + cause);
     else if (e.what == Effect::What::Stopped) log(id, "turn stopped");
@@ -2136,12 +2146,11 @@ bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
 // A failure told in plain words (server/driver_messages.h): the policy's sentence for its message id, naming the AI and
 // its harness, then a blank line and the technical text, which the window shows one click away (detailStart). Null,
 // and the text goes as it is, when the session is not held or the policy gives nothing usable.
-sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
+sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e, const std::string& messageId) const {
     const sync::StoredSession* stored = store_.find(id);
     if (stored == nullptr || hub_ == nullptr) return nullptr;
-    const std::string_view messageId = driverMessageId(e.problemCode, e.problemCause);
     const std::string plain = hub_->policyNotice("driver_error", {
-        {"id", std::string(messageId)},
+        {"id", messageId},
         {"ai", stored->info.aiName},
         {"harness", harnessName(stored->info.harness)},
         {"harness_id", stored->info.harness},

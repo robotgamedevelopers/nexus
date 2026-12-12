@@ -16,6 +16,7 @@
 #include "accounts/registry.h"
 #include "driver/protocol.h"
 #include "server/supervisor.h"
+#include "server/driver_messages.h"
 #include "sync/bus_peer.h"
 #include "sync/hub.h"
 
@@ -36,6 +37,12 @@ int failures = 0;
             ++failures;                                                                   \
         }                                                                                 \
     } while (0)
+
+bool shownInTranscript(const Effect& e) {
+    if (e.problemCode.empty()) return shownInTranscript(e, {});
+    DriverMessages messages;
+    return shownInTranscript(e, messages.id(e.problemCode, e.problemCause));
+}
 
 constexpr Millis kStart = 1000;
 
