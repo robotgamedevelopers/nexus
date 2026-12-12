@@ -14321,6 +14321,38 @@ void promptReturnsToLatest() {
     }
 }
 
+// A narrow unnotched header must scroll only its tab lane. Phones use the AI list instead.
+void narrowHeader() {
+    for (const bool tablet : {false, true}) {
+        Harness h(aisNamed(18), true, true);
+        h.view.idiom = tablet ? "pad" : "desktop";
+        h.view.device.systemShowsClock = tablet;
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+        for (const float width : {520.f, 390.f}) {
+            h.extent = h.view.extent = {width, 780};
+            for (const auto selected : {h.model.tab_count() - 1, std::size_t(0)}) {
+                h.model.select_tab(selected);
+                h.frame(); h.frame();
+                const auto tab = h.bounds(h.view.tabNodes[selected]);
+                const auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
+                CHECK((clock == kPrLayoutNodeNone) == tablet);
+                const float end = clock == kPrLayoutNodeNone ? width : h.bounds(clock).left;
+                CHECK(end <= width);
+                CHECK(tab.left >= -1 && tab.right <= end + 1);
+                CHECK(h.bounds(h.window()).right <= width + 1);
+                CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+                if (h.view.headerTabs == kPrLayoutNodeNone) continue;
+                const auto lane = h.bounds(h.view.headerTabs);
+                CHECK(lane.left >= -1 && lane.right <= end + 1);
+                CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
+                PrLayoutScrollInfo info{};
+                CHECK(prLayoutNodeScrollInfo(h.tree, h.view.headerTabs, &info));
+                CHECK(info.range.right.raw > 0);
+            }
+        }
+    }
+}
+
 void notchAwareHeader() {
     Harness h(aisNamed(18), true, true);
     h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
@@ -15436,7 +15468,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-band") { longReplyFirstLineSitsOnTheBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); narrowHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--problem-tab") { problemStaysWithItsTab(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
