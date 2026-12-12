@@ -84,6 +84,7 @@
 #include "idiom.h"
 #include "link/client_port.h"
 #include "link/inapp_ssh.h"
+#include "link/keychain_store.h"
 #include "model.h"
 #include "platform.h"
 #include "touch_attention.h"
@@ -700,6 +701,9 @@ int main(int argc, char** argv) {
             link::InAppSshOptions ssh;
             ssh.dir = home;
             ssh.port = sshPort;
+            // The device's key in the Keychain, this device only; a key file an older build left is moved there, the
+            // same key (link/device_key_store.h).
+            ssh.keyStore = std::make_shared<link::KeychainStore>(link::kDeviceKeyService, link::kDeviceKeyAccount);
             if (const char* h = std::getenv("HOME"))
                 ssh.publicCopy = std::string(h) + "/Documents/nexus-ssh-key.pub";
             link::ClientLink::Options options;
