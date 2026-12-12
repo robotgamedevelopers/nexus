@@ -249,8 +249,11 @@ func (h *relayHook) pipe(in net.Conn, target string) {
 		return
 	}
 	defer h.untrack(out)
+	// A plain buffered copy, not io.Copy's splice: splice takes a pipe pair per direction from a pool that only the
+	// garbage collector shrinks, so the parent's descriptors would not stay at two per connection.
 	half := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
+		buf := make([]byte, 32<<10)
+		_, _ = io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, buf)
 		if t, ok := dst.(*net.TCPConn); ok {
 			_ = t.CloseWrite()
 		}

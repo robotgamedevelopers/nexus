@@ -375,7 +375,7 @@ print("held", len(held), flush=True)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	require.NoError(t, cmd.Start())
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	baseFds, baseRSS := procStat(cmd.Process.Pid)
 	maxFds, maxRSS := baseFds, baseRSS
 	done := make(chan error, 1)
@@ -395,7 +395,7 @@ sample:
 	assert.Contains(t, out.String(), "loop done")
 	assert.Contains(t, out.String(), "held 300")
 	t.Logf("relay parent: fds %d at start, %d at most; RSS %d KiB at start, %d KiB at most", baseFds, maxFds, baseRSS, maxRSS)
-	assert.LessOrEqual(t, maxFds, baseFds+2*relayMaxConns+8, "descriptors stay under the cap")
+	assert.LessOrEqual(t, maxFds, 2*relayMaxConns+32, "descriptors stay under the cap: two per connection, and the process's own")
 	assert.Less(t, maxRSS-baseRSS, 64*1024, "the resident set grows by less than 64 MiB")
 }
 
