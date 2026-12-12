@@ -57,6 +57,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
     o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
     o["growing_text"] = s.growing_text;
+    if (s.growing_continuing) o["growing_continuing"] = true;
     JsonValue::Array ta;
     for (const auto& ti : s.transcript) {
         JsonValue::Object to;
@@ -163,6 +164,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.mcp_preempt_count = static_cast<std::uint32_t>(doc.get_u64("mcp_preempt_count").value_or(0));
     out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
     out.growing_text = doc.get_str("growing_text").value_or("");
+    out.growing_continuing = doc.get_bool("growing_continuing").value_or(false);
     if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
         for (const auto& item : *ta->as_array()) {
             const auto ks = item.get_str("kind").value_or("notice");
