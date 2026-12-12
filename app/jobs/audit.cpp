@@ -58,6 +58,14 @@ const char* audit_kind_name(AuditKind kind) {
     return "unknown";
 }
 
+std::uint64_t AuditSink::highest_sequence() const {
+    std::uint64_t high = 0;
+    for (const AuditRecord& row : all()) {
+        if (row.seq > high && row.seq < std::numeric_limits<std::uint64_t>::max()) high = row.seq;
+    }
+    return high;
+}
+
 Status MemoryAuditSink::append(const AuditRecord& record) {
     if (!records_.empty() && record.seq <= records_.back().seq) {
         return Status{Code::invalid, 0, "audit: non-monotonic sequence"};
@@ -94,14 +102,18 @@ FileAuditSink::FileAuditSink(std::string path, Writer writer) : path_(std::move(
     }
     std::istringstream in(std::move(raw));
     std::string line;
+    std::size_t skipped = 0;
+    std::size_t tail_bytes = 0;
     while (std::getline(in, line)) {
         // The terminating LF commits a row. Even six parseable columns can be
         // a partial write. Count raw bytes before stripping CR or skipping rows.
         if (in.eof()) {
+            tail_bytes = line.size();
             repair_tail_ = true;
             break;
         }
         complete_bytes_ += line.size() + 1;
+        ++skipped;
         if (line.empty()) continue;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::vector<std::string> cols;
@@ -113,13 +125,16 @@ FileAuditSink::FileAuditSink(std::string path, Writer writer) : path_(std::move(
             pos = tab + 1;
         }
         cols.push_back(line.substr(pos));
-        if (cols.size() < 6) continue;
         AuditRecord rec;
         const auto seq = std::from_chars(cols[0].data(), cols[0].data() + cols[0].size(), rec.seq);
-        const auto ts = std::from_chars(cols[1].data(), cols[1].data() + cols[1].size(), rec.timestamp);
         if (seq.ec != std::errc{} || seq.ptr != cols[0].data() + cols[0].size() ||
-            ts.ec != std::errc{} || ts.ptr != cols[1].data() + cols[1].size() ||
             rec.seq == 0 || rec.seq == std::numeric_limits<std::uint64_t>::max()) continue;
+        // Reserve a numeric sequence before validating the rest of the row.
+        // Its bytes stay in the file even when its fields cannot be replayed.
+        if (rec.seq > highest_sequence_) highest_sequence_ = rec.seq;
+        if (cols.size() < 6 || line.find('\0') != std::string::npos) continue;
+        const auto ts = std::from_chars(cols[1].data(), cols[1].data() + cols[1].size(), rec.timestamp);
+        if (ts.ec != std::errc{} || ts.ptr != cols[1].data() + cols[1].size()) continue;
         if (!audit_kind_from_name(cols[2], rec.kind)) continue;
         rec.actor = cols[3];
         rec.subject = cols[4];
@@ -127,15 +142,21 @@ FileAuditSink::FileAuditSink(std::string path, Writer writer) : path_(std::move(
         if (cols.size() >= 7) rec.detail = cols[6];
         if (cache_.empty() || rec.seq > cache_.back().seq) {
             cache_.push_back(std::move(rec));
+            --skipped;
         }
     }
-    if (in.bad() || !in.eof()) load_status_ = Status{Code::os, 0, "audit: read failed on " + path_};
+    if (in.bad() || !in.eof()) {
+        load_status_ = Status{Code::os, 0, "audit: read failed on " + path_};
+    } else if (skipped || tail_bytes) {
+        load_status_.what = "audit recovery: " + std::to_string(skipped) + " skipped complete rows, " +
+                            std::to_string(tail_bytes) + " incomplete bytes awaiting repair";
+    }
 }
 
 Status FileAuditSink::append(const AuditRecord& record) {
     if (!load_status_.ok()) return load_status_;
-    if (record.seq == 0 || record.seq == std::numeric_limits<std::uint64_t>::max() ||
-        (!cache_.empty() && record.seq <= cache_.back().seq)) {
+    if (!write_failure_.ok()) return write_failure_;
+    if (record.seq <= highest_sequence_ || record.seq == std::numeric_limits<std::uint64_t>::max()) {
         return Status{Code::invalid, 0, "audit: invalid or non-monotonic sequence"};
     }
     const std::string bytes = std::to_string(record.seq) + '\t' + std::to_string(record.timestamp) + '\t' +
@@ -145,13 +166,22 @@ Status FileAuditSink::append(const AuditRecord& record) {
     using core::platform::AppendProgress;
     AppendProgress progress = AppendProgress::unchanged;
     Status s = writer_(path_, bytes, complete_bytes_, repair_tail_, progress);
-    if (progress == AppendProgress::partial) repair_tail_ = true;
+    // Failed writes may have transferred bytes even when the OS did not
+    // report progress. Inspect and repair the suffix on the next attempt.
+    if (!s.ok() && progress != AppendProgress::complete) repair_tail_ = true;
     if (progress == AppendProgress::complete) {
         // A failed flush leaves durability uncertain, but a complete row is
         // visible to a fresh reader. Never truncate it or reuse its sequence.
         complete_bytes_ += bytes.size();
         repair_tail_ = false;
         cache_.push_back(record);
+        highest_sequence_ = record.seq;
+        if (!s.ok()) {
+            // A later sync on a fresh descriptor can miss a previous writeback
+            // error. Require a new sink to replay the file before continuing.
+            write_failure_ = s;
+            write_failure_.what += " (audit append suspended until reopen)";
+        }
     }
     return s;
 }
@@ -160,9 +190,7 @@ std::vector<AuditRecord> FileAuditSink::all() const { return cache_; }
 
 AuditLog::AuditLog(Clock& clock, AuditSink* sink)
     : clock_(clock), sink_(sink != nullptr ? sink : &fallback_sink_) {
-    for (const AuditRecord& r : sink_->all()) {
-        if (r.seq >= next_seq_ && r.seq < std::numeric_limits<std::uint64_t>::max()) next_seq_ = r.seq + 1;
-    }
+    next_seq_ = sink_->highest_sequence() + 1;
 }
 
 void AuditLog::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
@@ -185,9 +213,8 @@ Status AuditLog::record(AuditKind kind, const std::string& actor, const std::str
         ++next_seq_;
     } else {
         // An append can fail either before or after publishing the full row.
-        for (const AuditRecord& r : sink_->all()) {
-            if (r.seq >= next_seq_ && r.seq < std::numeric_limits<std::uint64_t>::max()) next_seq_ = r.seq + 1;
-        }
+        const std::uint64_t high = sink_->highest_sequence();
+        if (high >= next_seq_) next_seq_ = high + 1;
     }
     return s;
 }
