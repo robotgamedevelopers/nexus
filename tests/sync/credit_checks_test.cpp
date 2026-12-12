@@ -407,6 +407,38 @@ void hub_switch_to_an_out_account_shows_its_bubble() {
     CHECK(w.hub.takeUsageAsked() == Names{"one"});
 }
 
+// The switch bubble stays on the wire. A friend sees where the reading came from, and a later
+// refusal is new information even when the percentage and reset time have not changed.
+void hub_friends_distinguish_lookup_and_turn_limit() {
+    World w;
+    CHECK(w.to(1, "two"));
+    const auto before = w.hub.friends();
+    CHECK(w.hub.usageLooked("two", UsageReading{40, -1, 100, false, kReset}));
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    const auto meter = w.hub.friends();
+    CHECK(!meter[0].outOfCredits && meter[0].offline.empty());
+    const auto who = w.hub.busStatus(2, "who ada");
+    CHECK(who.find("usage lookup") != std::string::npos);
+    CHECK(who.find("out of credits") == std::string::npos && who.find("offline") == std::string::npos);
+    CHECK(friendUnavailableLine(meter[0]).find("usage lookup") != std::string::npos);
+    FriendNotes notes;
+    const auto notice = [](const auto& events) {
+        for (const auto& event : events)
+            if (event.kind == NoteKind::Credits && event.about == "ada") return event.line;
+        return std::string{};
+    };
+    CHECK(notice(notes.changes(before, meter)).find("usage lookup") != std::string::npos);
+    w.hub.reportLimit("two", kReset);
+    const auto refused = w.hub.friends();
+    CHECK(refused[0].outOfCredits);
+    CHECK(w.hub.busStatus(2, "who ada").find("out of credits") != std::string::npos);
+    CHECK(notice(notes.changes(meter, refused)).find("offline for credits") != std::string::npos);
+    // A supervisor's own hold also stands on its own, including after restoring a session.
+    w.hub.reportAnswered(1, "two");
+    w.hub.setCredits(1, Credits{true, kReset, "two"});
+    CHECK(w.hub.friends()[0].outOfCredits);
+}
+
 // Unknown, and every harness with no lookup: no claim either way, the ready state, never a false "Out of credits".
 void hub_unknown_is_ready() {
     World w;
@@ -814,6 +846,7 @@ const Case kCases[] = {
     {"a_lookups_line_reads_as_numbers_only", a_lookups_line_reads_as_numbers_only},
     {"hub_switch_with_credits_is_ready", hub_switch_with_credits_is_ready},
     {"hub_switch_to_an_out_account_shows_its_bubble", hub_switch_to_an_out_account_shows_its_bubble},
+    {"hub_friends_distinguish_lookup_and_turn_limit", hub_friends_distinguish_lookup_and_turn_limit},
     {"hub_unknown_is_ready", hub_unknown_is_ready},
     {"hub_scrubbing_shows_only_the_current_accounts_bubble", hub_scrubbing_shows_only_the_current_accounts_bubble},
     {"hub_reset_time_ends_the_answer", hub_reset_time_ends_the_answer},
