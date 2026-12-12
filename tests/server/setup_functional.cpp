@@ -410,7 +410,10 @@ int first(const std::string& program, const std::string& root) {
         facts.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         CHECK(has(facts, "commit " + std::string(40, 'a')) && has(facts, "changes none") && has(facts, "files 3"));
         CHECK(fs::exists(ctx.serverDir + "/current/drivers/source/drivers/claude/bin/bus"));
-        CHECK(access((ctx.serverDir + "/current/drivers/source/CMakeLists.txt").c_str(), W_OK) != 0);
+        // The staged copy is read-only: by its mode bits (access(W_OK) says yes to root, which would pass any file).
+        struct stat staged{};
+        CHECK(::stat((ctx.serverDir + "/current/drivers/source/CMakeLists.txt").c_str(), &staged) == 0 &&
+              (staged.st_mode & 0222) == 0);
     }
     CHECK(has(read(ctx.serverDir + "/builds/" + rec.build + "/manifest"), "tested " + rec.build + " pass"));
     // Nothing outside the test's directory: no PATH links for a directory that is not the default.
@@ -1042,7 +1045,7 @@ int window(const std::string& program, const std::string& root) {
                              "Icon=nexus\nTerminal=false\nX-Nexus-Setup=1\n");
     CHECK(read(share + "/icons/hicolor/48x48/apps/nexus.png") == std::string("\x89PNG\0\1", 6));
     CHECK(has(read(share + "/icons/hicolor/scalable/apps/nexus.svg"), "<svg"));
-    CHECK(cacheRuns.size() == 2);
+    CHECK(cacheRuns.size() == 1);   // update-desktop-database; no icon-theme.cache of the person's, so no gtk-update-icon-cache
     CHECK(has(read(unitFile), "ConditionEnvironment=WAYLAND_DISPLAY") &&
           has(read(unitFile), "WantedBy=graphical-session.target"));
     const std::string keySchema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:"
@@ -1091,7 +1094,7 @@ int window(const std::string& program, const std::string& root) {
     CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
     CHECK(snapshot(home + "/.config") == homeBefore);
     // Idempotent: nothing under ~/.local/share changed, no cache tool run, nothing said.
-    CHECK(snapshot(share) == shareBefore && cacheRuns.size() == 2);
+    CHECK(snapshot(share) == shareBefore && cacheRuns.size() == 1);
     CHECK(!has(joined(again.out), "desktop entry") && !has(joined(again.out), "icon files"));
 
     // A nexus.desktop of the person's own is left as it is, with the icons beside it, and said in one line.
@@ -1111,6 +1114,42 @@ int window(const std::string& program, const std::string& root) {
         CHECK(has(read(entryFile), "Exec=" + home + "/.local/bin/nexus\n") && fs::exists(share + "/icons/hicolor/48x48/apps/nexus.png"));
         CHECK(cacheRuns.empty() && has(joined(theirs.out), "updated the desktop entry"));
         hasCaches = true;
+        // A user-level icon cache that exists is refreshed, and one that does not is not made.
+        write(share + "/icons/hicolor/icon-theme.cache", "cache");
+        write(entryFile, "[Desktop Entry]\nExec=/old\nX-Nexus-Setup=1\n");
+        cacheRuns.clear();
+        Result cached;
+        CHECK(run(ctx, o, ports, cached) == kExitOk);
+        CHECK(cacheRuns.size() == 2);
+        // The person's own icon and a symlinked one (stow) are kept, and said; setup's own, listed, is upgraded.
+        const std::string own = share + "/icons/hicolor/48x48/apps/nexus.png";
+        const std::string svg = share + "/icons/hicolor/scalable/apps/nexus.svg";
+        write(root + "/stow/nexus.svg", "stowed\n");
+        fs::remove(svg);
+        fs::create_symlink(root + "/stow/nexus.svg", svg);
+        write(entryFile, "[Desktop Entry]\nExec=/old\nX-Nexus-Setup=1\n");
+        write(own, "setup's, from an older build");   // listed in the manifest: replaced
+        Result upgraded;
+        CHECK(run(ctx, o, ports, upgraded) == kExitOk);
+        CHECK(read(own) == std::string("\x89PNG\0\1", 6) && fs::is_symlink(svg) && read(root + "/stow/nexus.svg") == "stowed\n");
+        CHECK(has(joined(upgraded.out), "1 icon file(s)") && has(joined(upgraded.out), "are not setup's"));
+        fs::remove_all(share + "/nexus");   // no manifest: nothing there is setup's
+        write(own, "mine");
+        write(entryFile, "[Desktop Entry]\nExec=/old\nX-Nexus-Setup=1\n");
+        Result mineIcon;
+        CHECK(run(ctx, o, ports, mineIcon) == kExitOk);
+        CHECK(read(own) == "mine" && fs::is_symlink(svg));
+        // A symlink planted at the temporary name is not written through.
+        write(root + "/victim", "untouched");
+        fs::create_symlink(root + "/victim", entryFile + ".setup-tmp");
+        write(entryFile, "[Desktop Entry]\nExec=/older\nX-Nexus-Setup=1\n");
+        Result planted;
+        CHECK(run(ctx, o, ports, planted) == kExitOk);
+        CHECK(read(root + "/victim") == "untouched" && has(read(entryFile), "Exec=" + home + "/.local/bin/nexus\n"));
+        fs::remove(svg);
+        fs::remove(own);
+        Result restore;
+        CHECK(run(ctx, o, ports, restore) == kExitOk);
     }
 
     // A shortcut list that holds others keeps them.

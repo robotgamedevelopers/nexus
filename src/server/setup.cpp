@@ -28,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <tuple>
@@ -81,7 +82,9 @@ bool writeFile(const std::string& path, const std::string& text, mode_t mode, st
         return false;
     }
     const std::string tmp = path + ".setup-tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    // A file planted at the temporary name (a symlink to somewhere else) is removed, never written through.
+    ::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) {
         *why = "cannot write " + tmp + ": " + std::strerror(errno);
         return false;
@@ -683,15 +686,23 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
 }
 
 std::string desktopEntryText(const std::string& tmpl, const std::string& program) {
-    // Exec= takes a double-quoted program when it has a space or a reserved character (\ and the quote, $ and ` escaped).
-    std::string exec = program;
-    if (program.find_first_of(" \t\"'\\><~|&;$*?#()`") != std::string::npos) {
-        exec = "\"";
+    // Exec= (Desktop Entry spec): a program with a space or a reserved character is a double-quoted argument, in which
+    // the quote, backtick, $ and \ take a backslash; a % is %% (field codes); and the whole value, as a string value,
+    // takes a second backslash for each backslash.
+    std::string arg = program;
+    if (program.find_first_of(" \t\n\"'\\><~|&;$*?#()`") != std::string::npos) {
+        arg = "\"";
         for (char c : program) {
-            if (c == '"' || c == '`' || c == '$' || c == '\\') exec += '\\';
-            exec += c;
+            if (c == '"' || c == '`' || c == '$' || c == '\\') arg += '\\';
+            arg += c;
         }
-        exec += "\"";
+        arg += "\"";
+    }
+    std::string exec;
+    for (char c : arg) {
+        if (c == '%') exec += "%%";
+        else if (c == '\\') exec += "\\\\";
+        else exec += c;
     }
     std::string out;
     std::istringstream in(tmpl);
@@ -840,16 +851,36 @@ void installDesktopEntry(const Ports& ports, Step& s, const std::string& source,
             it->path().parent_path().filename() == "apps")
             icons.push_back(it->path());
     std::sort(icons.begin(), icons.end());
-    int placed = 0;
+    // The icons setup wrote are listed in a small manifest: one of them that differs is replaced (an upgrade), and a file
+    // setup did not write (a person's own icon, a stow symlink) is never touched.
+    const std::string manifestFile = data + "/nexus/setup-icons";
+    std::string manifest;
+    readFile(manifestFile, &manifest);
+    std::set<std::string> ours;
+    {
+        std::istringstream list(manifest);
+        for (std::string line; std::getline(list, line);) ours.insert(line);
+    }
+    int placed = 0, kept = 0;
     for (const fs::path& from : icons) {
-        const std::string to = data + "/icons/hicolor/" + fs::relative(from, tree, ec).string();
+        const std::string rel = fs::relative(from, tree, ec).string(), to = data + "/icons/hicolor/" + rel;
         std::string want, have;
         if (!readFile(from.string(), &want)) continue;
-        if (readFile(to, &have) && have == want) continue;
+        struct stat st{};
+        if (::lstat(to.c_str(), &st) == 0) {
+            if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) { ++kept; continue; }
+            if (readFile(to, &have) && have == want) continue;
+            if (!ours.count(rel)) { ++kept; continue; }
+        }
         if (!s.o.dryRun && !writeFile(to, want, 0644, &why)) { s.note("desktop icon: " + why); continue; }
+        ours.insert(rel);
         ++placed;
     }
+    if (kept) s.note(std::to_string(kept) + " icon file(s) under " + data + "/icons/hicolor are not setup's: left as they are");
     if (placed) {
+        std::string list;
+        for (const std::string& rel : ours) list += rel + "\n";
+        if (!s.o.dryRun && !writeFile(manifestFile, list, 0644, &why)) s.note("desktop icon list: " + why);
         s.did((s.o.dryRun ? "install " : "installed ") + std::to_string(placed) + " icon files under " + data +
               "/icons/hicolor");
         changed = true;
@@ -858,7 +889,9 @@ void installDesktopEntry(const Ports& ports, Step& s, const std::string& source,
     if (changed && !s.o.dryRun) {
         if (const std::string t = ports.which("update-desktop-database"); !t.empty())
             ports.run({t, data + "/applications"}, "/", true);
-        if (const std::string t = ports.which("gtk-update-icon-cache"); !t.empty())
+        // Only where a cache is already there: making one hides the icons other applications add later.
+        if (const std::string t = ports.which("gtk-update-icon-cache");
+            !t.empty() && exists(data + "/icons/hicolor/icon-theme.cache"))
             ports.run({t, "-f", "-t", data + "/icons/hicolor"}, "/", true);
     }
 }

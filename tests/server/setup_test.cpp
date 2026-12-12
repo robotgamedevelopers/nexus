@@ -771,6 +771,9 @@ void desktopentry() {
     CHECK(desktopEntryText("[Desktop Entry]\nExec=nexus", "/h/.local/bin/nexus") ==
           "[Desktop Entry]\nExec=/h/.local/bin/nexus\nX-Nexus-Setup=1\n");
     CHECK(has(desktopEntryText(tmpl, "/Users/a b/.local/bin/nexus"), "Exec=\"/Users/a b/.local/bin/nexus\"\n"));
+    // A % is %%, and a backslash in a quoted argument is escaped for the argument and again for the string value.
+    CHECK(has(desktopEntryText(tmpl, "/h/50%/nexus"), "Exec=/h/50%%/nexus\n"));
+    CHECK(has(desktopEntryText(tmpl, "/h/a b%c\\d/nexus"), "Exec=\"/h/a b%%c\\\\\\\\d/nexus\"\n"));
     // Running it again over its own text changes nothing.
     CHECK(desktopEntryText(desktopEntryText(tmpl, "/x/nexus"), "/x/nexus") == desktopEntryText(tmpl, "/x/nexus"));
 }
