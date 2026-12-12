@@ -947,6 +947,8 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     }
     a.host.keepTerminals();
     a.host.keepComposers();     // the last keys typed before a quit
+    if (a.host.uploadCleanupPending())
+        std::fprintf(stderr, "nexus: quitting with cancelled attachment cleanup pending. Files may remain in incoming/.\n");
 #if NEXUS_MACOS
     stopForwarding(a.keyForward);
     a.keyForward = nullptr;

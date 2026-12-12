@@ -284,6 +284,7 @@ inline std::function<void()> appWake(AppHandle app) {
 struct FrameHost {
     // Omit only for an AI-wide stop. Archiving one session leaves siblings intact.
     void cancelUploads(const std::string& ai, sync::SessionId only = 0);
+    bool uploadCleanupPending() const { return !parked_.empty() || !discards_.empty(); }
     void finishUpload(); // also runs on wake when the overlay is hidden
     std::function<void()> uploadWake;   // any thread: a frame soon, or pollBackground while the overlay is hidden
     // A paste of this many bytes or more becomes an attachment (pasted.txt) above the prompt; less goes into the

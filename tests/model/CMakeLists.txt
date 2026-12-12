@@ -995,6 +995,7 @@ foreach(fault stale draw idle)
              PROPERTY TraceMatches IOSLOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
+tlc_test(tlc_upload_order_queue_after_stop UploadOrder witnesses/WUploadQueueAfterStop.cfg invariant PROPERTY NoLateSend)
 tlc_test(tlc_upload_order_spec UploadOrder UploadOrder.cfg pass)
 tlc_test(tlc_upload_order_after_stop UploadOrder witnesses/WUploadAfterStop.cfg invariant PROPERTY NoLateSend)
 tlc_test(tlc_upload_order_blocked UploadOrder witnesses/WUploadBlocks.cfg invariant PROPERTY ReadyAfterStop)
