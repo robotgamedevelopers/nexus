@@ -50,6 +50,10 @@ hello=$(printf '%01024d' 0)
 accept longest_hello env NEXUS_STATE_FORMAT=4 NEXUS_HELLO="$hello" nexus-server new
 reject long_hello env NEXUS_STATE_FORMAT=4 NEXUS_HELLO="${hello}00" nexus-server new
 reject legacy_hello env NEXUS_STATE_FORMAT=3 NEXUS_HELLO=aa nexus-server new
+accept format_10 env NEXUS_STATE_FORMAT=10 NEXUS_HELLO=aa nexus-server new
+accept format_39 env NEXUS_STATE_FORMAT=39 NEXUS_HELLO=aa nexus-server new
+reject leading_colon env NEXUS_UDP_ADDRESS=:1::2 nexus-server new
+reject trailing_colon env NEXUS_UDP_ADDRESS=1::2: nexus-server new
 accept loopback env NEXUS_UDP_ADDRESS=::1 nexus-server new
 accept full env NEXUS_UDP_ADDRESS=2001:db8:1:2:3:4:5:6 nexus-server new
 reject incomplete env NEXUS_UDP_ADDRESS=2001:db8:1:2:3:4:5 nexus-server new
