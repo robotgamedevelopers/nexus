@@ -174,7 +174,7 @@ jobs:
   # and cancelled at 2 minutes on a vision runner at load 45, still in drivers/rpc after 61 s (policy took 29 s there).
   server-policy:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -204,6 +204,18 @@ jobs:
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+      # The push guard's hooks as packaged (tools/fleet/stage.py, over the pinned nova-tools role) never run a hook of
+      # the repository's own.
+      - name: The packaged push guard runs no repository hook
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^REV = "\([0-9a-f]\{40\}\)"$/\1/p' tools/fleet/stage.py)
+          src=$(mktemp -d "$RUNNER_TEMP/nova-tools.XXXXXX")
+          trap 'rm -rf "$src"' EXIT
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/mas-bandwidth/nova-tools.git "$rev"
+          python3 -I tools/fleet/test_push_guard_hooks.py --source "$src"
 
   # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
   # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
