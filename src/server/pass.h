@@ -2,15 +2,15 @@
 // models/LoopPass.tla step for step:
 //
 //   Tick     at the top of the pass, every link ticks (ServerSession::tick): the state set at the end of the pass
-//            before leaves on the wire, and mosh's acknowledgement goes out only for actions whose batch's flush has
-//            already returned
+//            before leaves on the wire. An application receipt always refers to a completed flush.
 //   Wait     poll for the control socket, the links, the drivers and any background config push
 //   Hold     the pass's batch begins (DurableStore::beginBatch) and the drivers are held (Drivers::hold): commits
 //            append to the journal in memory without syncing, and commands told to a driver wait until Release
 //   Apply    the batch's steps (Drivers::serve, deadlines, and each readable link's receive, take and Hub::apply); a
 //            store failure ends the pass Failed before Flush, Release, State or another Tick
-//   Flush    the batch's one sync (DurableStore::flush); a failed flush ends the pass Failed with neither Release nor
-//            State, and the loop stops so no later Tick acknowledges the batch
+//   Flush    the writer syncs the batch. Only durable-ack links may tick on the last staged state while
+//            it writes (LinkWriter.tla). They cannot retire a new action. A failure stops the loop
+//            without Release, State or an application receipt for this batch.
 //   Release  Drivers::release carries out what the batch told the drivers, in order
 //   State    when the pass changed anything, ServerSession::setState stages the new state on every link for the next
 //            pass's Tick

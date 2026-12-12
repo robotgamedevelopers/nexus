@@ -13,6 +13,11 @@
 (* server has: Deliver takes any range. The server's Applier applies each  *)
 (* number once, in order, and refuses a range that would skip one.         *)
 (*                                                                         *)
+(* LinkWriter.tla refines one window's action stream across a write. Its  *)
+(* durable prefix corresponds to the effects committed here. It checks    *)
+(* which suffix the window must keep when a transport acknowledgement     *)
+(* overtakes the write, and replays that suffix through this range rule.   *)
+(*                                                                         *)
 (* The server's sessions (src/sync/hub.h), each by its id: the AI it   *)
 (* is with (an attribute only), the transcript, the queue, and the         *)
 (* AI's entry still growing, the open entry, kept in memory only       *)
@@ -72,7 +77,7 @@
 (* entries not shown [k |-> "N", text |-> <<m>>]. A queued prompt is        *)
 (* <<c, n>>.                                                               *)
 (***************************************************************************)
-EXTENDS Integers, Sequences, TLC
+EXTENDS Integers, Sequences, TLC, LinkRange
 
 CONSTANTS
     Clients,      \* the windows, 1..N
@@ -241,7 +246,7 @@ ApplyRange(c, from, to) ==
     /\ Took(ApplyAll(c, from, to, Server))
 
 Applier(c, first, lst) ==
-    IF first > applied[c] + 1 \/ lst <= applied[c]
+    IF ~AcceptRange(applied[c], first, lst)
     THEN UNCHANGED <<applied, done, server>>
     ELSE ApplyRange(c, applied[c] + 1, lst)
 

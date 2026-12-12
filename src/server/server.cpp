@@ -17,6 +17,8 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
+#include <system_error>
 #include <charconv>
 #include <ctime>
 #include <chrono>
@@ -102,7 +104,9 @@ constexpr int kLinkShutdownMs = 500;
 constexpr std::uint64_t kWaitProgressMs = 1000;    // how often a start waiting for the store's lock says so
 constexpr const char* kSocketName = "server.sock";  // the control socket, in the server's directory
 
-volatile sig_atomic_t gStop = 0;
+// Keep the handler lock free if shutdown arrives on another server thread.
+static_assert(std::atomic<sig_atomic_t>::is_always_lock_free);
+std::atomic<sig_atomic_t> gStop{0};
 
 void onSignal(int) {
     gStop = 1;
@@ -429,6 +433,7 @@ struct Link {
     // Whether its state carries the server's client UI bundle (sync/ui_bundle.h): its window's Hello said it takes
     // one and which it has, and once the two differ it is carried for the life of the link (models/UiBundle.tla).
     sync::UiBundleLink ui{};
+    bool takesDurable = false;  // only these peers keep actions beyond a transport acknowledgement
 };
 
 class Server : private StartSteps, private PassSteps {
@@ -1804,6 +1809,8 @@ void Server::control(int fd) {
             std::string(), uid == getuid()};
         s.ui.takes = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapUiBundle);
         s.ui.hello = client.hello.uiBundle;
+        s.takesDurable = !s.client.empty() && client.hasHello &&
+            sync::takesDurableAck(format, client.hello, sync::kHello);
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
             client.format == 0 && !client.hasHello ? 0 : format,
             client.hasHello ? sync::helloText(sync::kHello) : std::string());
@@ -2890,6 +2897,7 @@ void Server::refreshUiBundle() {
 // when the link carries it.
 sync::Sessions Server::stateOf(Link& l) {
     sync::Sessions state = hub_->stateFor(l.signIn, l.client);
+    if (l.takesDurable) state.setNextAction(l.link->durable() + 1);
     if (uiBundle_ && l.ui.carries(uiBundle_->stamp())) state.setUiBundle(uiBundle_->bundle());
     return state;
 }
@@ -3042,8 +3050,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
 
 // One batch per pass (group commit): every step this pass makes, from the drivers and from every window's actions, is
 // applied and appended, then made durable by one flush. Nothing of the batch leaves the server before that flush has
-// returned: no driver is told anything (Drivers::hold), no state is set on a link, and no link ticks (mosh's
-// acknowledgement of a window's actions goes out on its next tick).
+// returned: no driver is told anything (Drivers::hold), no state is set on a link, and a transport tick
+// while writing can send only the previously staged state to a window that keeps actions until durable.
 PassOrder::Outcome Server::hold(bool holdDrivers, std::string* why) {
     if (!holdDrivers) {
         *why = "an unheld pass is the trace binding's fault, never the server's";
@@ -3127,8 +3135,8 @@ PassOrder::Outcome Server::apply(std::string* why) {
             continue;
         }
         std::string problem;
-        // Each action is durable (with the client's counter), by the flush below, before the next tick can
-        // acknowledge it.
+        // A transport acknowledgement can now precede the flush. A window that can receive one
+        // early retains these actions until its durable nextAction advances.
         for (const sync::Action& a : s.link->take(&problem)) {
             std::string refused;
 #ifdef NEXUS_LEAKY_SIGNIN_WITNESS
@@ -3207,6 +3215,9 @@ PassOrder::Outcome Server::flush(std::string* why) {
         // The batch's flush failed: what reached the disk is unknown, so nothing of it is told to anyone.
         *why = "the store failed (" + flushWhy + "); stopping without acknowledging the actions since";
         return PassOrder::Outcome::Failed;
+    }
+    for (Link& s : links_) {
+        if (s.takesDurable) s.link->commit(store_.applied(s.client));
     }
     return PassOrder::Outcome::Ok;
 }
@@ -3334,6 +3345,23 @@ int Server::run() {
             }
             return kFailedExit;
         }
+    }
+    // The worker owns the store until the write completes. Keep mosh on this thread.
+    // Do not call Server::tick here: it also expires links and reads the changing hub.
+    // Clients that trim on transport ack must never see an in-flight batch's ack.
+    try {
+        store_.serveWithWriter([this] {
+            link::freezeClock();
+            std::string problem;
+            for (Link& s : links_) {
+                if (s.takesDurable && !s.link->tick(&problem))
+                    std::fprintf(stderr, "nexus-server: link %llu: %s\n", static_cast<unsigned long long>(s.id),
+                                 problem.c_str());
+            }
+        });
+    } catch (const std::system_error& error) {
+        // Resource exhaustion at thread creation leaves the original synchronous ordering intact.
+        std::fprintf(stderr, "nexus-server: using synchronous store writes: %s\n", error.what());
     }
     if (const std::optional<std::uint64_t> ms = seams::drainMs()) drain_ = Drain(*ms);   // the test build alone
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
@@ -3480,7 +3508,7 @@ int Server::run() {
     else services_->stop();
     // On a clean stop or drain, each window is told the session ended (mosh's shutdown), so it makes a session with
     // the next server at once rather than after kQuietMs of silence (sync/redial.h). Skipped when the store failed: a
-    // failed pass broke out before ticking its links so unflushed actions stay unacknowledged. Bounded: a window that
+    // failed pass published no durable receipt for the batch, even if mosh received the actions. Bounded: a window that
     // does not acknowledge within kLinkShutdownMs learns by the silence instead.
     const std::size_t told = status == 0 ? shutDownLinks() : 0;
     std::fprintf(stderr, "nexus-server: %s, %zu link%s open, %zu acknowledged its end\n",

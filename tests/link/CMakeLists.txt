@@ -54,6 +54,7 @@ add_test(NAME link_e2e_silent_window COMMAND link_e2e ${server} ${e2e_dir}-silen
 add_test(NAME link_e2e_soak COMMAND link_e2e ${server} ${e2e_dir}-soak soak 6 300)
 add_test(NAME link_e2e_restart COMMAND link_e2e ${server} ${e2e_dir}-restart restart)
 add_test(NAME link_e2e_older_server COMMAND link_e2e ${server} ${e2e_dir}-older older_server)
+add_test(NAME link_e2e_flush_writer COMMAND link_e2e ${seams} ${e2e_dir}-flush-writer flush-writer $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_flush COMMAND link_e2e ${seams} ${e2e_dir}-flush flush $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_secret COMMAND link_e2e ${server} ${e2e_dir}-secret secret $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_ais COMMAND link_e2e ${server} ${e2e_dir}-ais ais $<TARGET_FILE:nexus_fake_driver>)
@@ -102,12 +103,12 @@ if(APPLE)
     add_test(NAME link_e2e_install_rollback_supervised COMMAND link_e2e ${server} ${e2e_dir}-install-rollback
              install_rollback_supervised $<TARGET_FILE:nexus_fake_driver>)
 endif()
-set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
+set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush link_e2e_flush_writer
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
     link_e2e_takeover link_e2e_install_swap link_e2e_install_swap_idle link_e2e_install_stale_supervisor
     link_e2e_install_interrupt link_e2e_silent_window link_e2e_ui_bundle)
 set(e2e_dirs -loopback -outage -soak -restart -older
-    -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
+    -flush -flush-writer -secret -ais -signin -leaky -verified-claude -account-switch -takeover
     -install -install-idle -install-stale -install-interrupt -silent -ui-bundle)
 if(APPLE)
     list(APPEND e2e_tests link_e2e_install_rollback_supervised)

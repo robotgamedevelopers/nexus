@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "server/batch_writer.h"
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/hub.h"
@@ -61,6 +62,11 @@ public:
     // Group commit (store::Store::begin_batch, flush): every commit until flush() is applied here and appended, and
     // all of them are made durable by flush()'s one sync. Nothing made by a step of the batch may leave the server
     // until flush() has returned true. False, with why, when the sync failed: then nothing of the batch may be told.
+    // Enable once serving begins. The callback can only tick already staged links and must
+    // never access the store, the hub, or anything that can call back into the writer.
+    void serveWithWriter(std::function<void()> pump) {
+        writer_ = std::make_unique<BatchWriter>(std::move(pump));
+    }
     void beginBatch();
     bool flush(std::string* why);
     bool batching() const { return store_ != nullptr && store_->batching(); }
@@ -80,6 +86,7 @@ private:
     std::set<sync::SessionId> closed_;
     std::set<sync::SessionId> archived_;     // the closed sessions that were archived: a load may open them again
     TestFault fault_ = TestFault::None;
+    std::unique_ptr<BatchWriter> writer_;
 };
 
 } // namespace nexus::server

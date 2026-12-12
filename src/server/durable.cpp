@@ -242,7 +242,10 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         }
         out.push_back(std::move(sc));
     }
-    store::Status s = store_->commit(id, out, client, num);
+    // In a batch commit only stages bytes in memory. A standalone step (e.g. a
+    // control request) includes its own write and sync, so it goes to the writer.
+    const auto commitStep = [&] { return store_->commit(id, out, client, num); };
+    const store::Status s = writer_ && !store_->batching() ? writer_->run(commitStep) : commitStep();
     sayNote();
     if (!s.is_ok()) {
         if (why != nullptr) {
@@ -290,7 +293,8 @@ bool DurableStore::flush(std::string* why) {
         }
         return false;
     }
-    const store::Status s = store_->flush();
+    const auto syncBatch = [this] { return store_->flush(); };
+    const store::Status s = writer_ ? writer_->run(syncBatch) : syncBatch();
     sayNote();
     if (!s.is_ok()) {
         if (why != nullptr) {

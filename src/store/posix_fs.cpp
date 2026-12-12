@@ -1,6 +1,7 @@
 // The real filesystem behind the store's seam (fs.h).
 
 #include "store/fs.h"
+#include "store/sync_retry.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -63,7 +64,7 @@ private:
 
 Status full_sync(int fd, const std::string& path) {
 #ifdef F_FULLFSYNC
-    if (::fcntl(fd, F_FULLFSYNC) == 0) {
+    if (sync_retry([fd] { return ::fcntl(fd, F_FULLFSYNC); }) == 0) {
         return Status::ok();
     }
     // Some filesystems (network, FUSE) have no F_FULLFSYNC; fsync is the most they offer.
@@ -71,7 +72,7 @@ Status full_sync(int fd, const std::string& path) {
         return os_error("F_FULLFSYNC", path);
     }
 #endif
-    if (::fsync(fd) != 0) {
+    if (sync_retry([fd] { return ::fsync(fd); }) != 0) {
         return os_error("fsync", path);
     }
     return Status::ok();

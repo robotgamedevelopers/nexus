@@ -72,6 +72,8 @@ public:
     bool shutdownDone() const;  // acknowledged, or given up on
     bool shutdownAcknowledged() const;
     std::uint64_t applied() const;
+    void commit(std::uint64_t through);
+    std::uint64_t durable() const;
     std::uint32_t format() const;   // the state format the link agreed
 
 private:
@@ -85,8 +87,10 @@ public:
     // `ip` is numeric. Throws std::runtime_error, saying why, for a bad key, address or port. `next` is the number the
     // first action added gets (the server's session must be made with the same), and `format` the state format the
     // server answered with (sync/formats.h), in which every diff from it is read.
+    // durableAck is true only when both Hellos opt in. Transport receipts alone then never trim
+    // the suffix used for reconnect.
     ClientSession(const std::string& key, const std::string& ip, const std::string& port, std::uint64_t next = 1,
-                  std::uint32_t format = sync::kStateFormat);
+                  std::uint32_t format = sync::kStateFormat, bool durableAck = false);
     ~ClientSession();
     ClientSession(const ClientSession&) = delete;
     ClientSession& operator=(const ClientSession&) = delete;
@@ -98,6 +102,7 @@ public:
     std::uint64_t stateNum() const;         // its number: 0 until the server is first heard
     std::uint64_t heardAtMs() const;        // clockMs() when the latest state arrived, or 0 before the first
     std::uint64_t heardMsAgo() const;       // since the server's latest state arrived
+    bool transportAcknowledged() const;     // receipt only, for the link tests
     bool allAcknowledged() const;           // the server has acknowledged every action added
     // The number of the oldest action the server has not acknowledged (the next one's when it has acknowledged every
     // one), and those actions, in number order: what a session made again starts from and sends again.

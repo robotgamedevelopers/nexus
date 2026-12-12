@@ -81,6 +81,9 @@ struct Bootstrap {
     // nexus-link-relay's --local, for the window on Windows whose server is the one in WSL2, beside the relay. The host
     // is then only a name for messages.
     bool local = false;
+    // Only ClientLink retains actions independently of transport receipts. Other bootstraps keep
+    // their original flush-before-tick contract, even when they state the current format.
+    bool durableAck = false;
 };
 
 // The variable that tells nexus-server new to ask only a running server.

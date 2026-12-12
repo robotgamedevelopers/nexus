@@ -315,6 +315,63 @@ void applier_exactly_once() {
     CHECK(ap.apply({}).empty());
 }
 
+// Transport receipt can precede completion of the store write. Losing the server at that point
+// must leave the window able to retry every action after the durable prefix, at its old number.
+void actions_wait_for_flush() {
+    Actions transport(8);
+    ActionOutbox outbox(8);
+    Applier server(7);
+    for (const char* text : {"a", "b", "c"}) {
+        transport.add(Action{0, ActionKind::Send, sid("ada"), "", text, {}});
+        outbox.retain(transport.held().back());
+    }
+    CHECK(server.apply(transport.held()).size() == 3);
+    transport.subtract(&transport);
+    CHECK(transport.held().empty());
+    CHECK(server.applied() == 10 && server.durable() == 7);
+    Sessions published;
+    auto observe = [&](std::uint64_t next) {
+        Sessions state;
+        state.setNextAction(next);
+        published.apply_string(state.diff_from(published));
+        outbox.observe(published);
+    };
+    observe(server.durable() + 1);
+    CHECK(outbox.first() == 8 && outbox.held().size() == 3);
+    server.commit(8);
+    server.commit(7);   // old completion
+    CHECK(server.durable() == 8);
+    // A second link naming the same client applied only action 8. The store's
+    // counter reflects both links. The slower one can still retire its prefix.
+    Applier slower(7);
+    CHECK(slower.apply({outbox.held().front()}).size() == 1);
+    Applier faster = server;
+    faster.commit(faster.applied());
+    slower.commit(faster.durable());
+    CHECK(slower.durable() == 8 && slower.applied() == 8);
+    slower.commit(7);
+    CHECK(slower.durable() == 8);
+    observe(server.durable() + 1);
+    observe(0);
+    observe(8);
+    observe(12);
+    CHECK(outbox.first() == 9 && outbox.held().size() == 2);
+    // The second flush never completed. Rebuild the two ends as ClientLink::dial does.
+    Actions retry(outbox.first());
+    for (const Action& a : outbox.held()) CHECK(retry.add(a) == a.num);
+    Applier restarted(server.durable());
+    const auto applied = restarted.apply(Actions::parse(retry.init_diff()));
+    CHECK(applied == outbox.held());
+    CHECK(applied.size() == 2 && applied[0].text == "b" && applied[1].text == "c");
+    CHECK(restarted.apply(applied).empty());
+    restarted.commit(restarted.applied());
+    observe(restarted.durable() + 1);
+    CHECK(outbox.first() == 11 && outbox.held().empty());
+    // A reconnect after a lost durable receipt may resend the same prefix, which must be skipped.
+    Applier again(restarted.durable());
+    CHECK(again.apply(applied).empty());
+}
+
 // The up direction through mosh's bookkeeping (fake_mosh.h) under loss, duplication and reordering: the server
 // applies the client's actions exactly once, in order, never sees a gap, and every action arrives.
 void actions_through_mosh_bookkeeping() {
@@ -4667,6 +4724,7 @@ const Case kCases[] = {
     {"actions_diff_from_misuse_throws", actions_diff_from_misuse_throws},
     {"actions_malformed_refused_unchanged", actions_malformed_refused_unchanged},
     {"applier_exactly_once", applier_exactly_once},
+    {"actions_wait_for_flush", actions_wait_for_flush},
     {"actions_through_mosh_bookkeeping", actions_through_mosh_bookkeeping, kSlow},     // 0.5 s macOS Debug
     {"sessions_diff_apply_random_pairs", sessions_diff_apply_random_pairs, kSlow},     // 1.3 s macOS Debug
     {"sessions_open_entry_sends_only_growth", sessions_open_entry_sends_only_growth},

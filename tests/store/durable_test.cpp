@@ -10,6 +10,7 @@
 #include "store/codec.h"
 #include "store/fs.h"
 #include "store/journal.h"
+#include "store/sync_retry.h"
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/bus_peer.h"
@@ -21,7 +22,9 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <memory>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -367,6 +370,109 @@ void test_batch_flush() {
     server::DurableStore ds;
     CHECK(openOn(fs, ds));
     CHECK(ds.applied("a") == 2 && ds.size() == 1);
+}
+
+// Keep the real journal and memory disk. Record the threads at the write and sync themselves,
+// holding a sync until the loop has serviced a previously staged state. No timing assertions.
+class WriterFs : public store::MemFs {
+    class File : public store::AppendFile {
+    public:
+        File(WriterFs& owner, std::unique_ptr<store::AppendFile> file)
+            : owner_(owner), file_(std::move(file)) {}
+        store::Status append(std::span<const std::uint8_t> data) override {
+            owner_.wrote = std::this_thread::get_id();
+            return file_->append(data);
+        }
+        store::Status sync() override {
+            owner_.synced = std::this_thread::get_id();
+            sigset_t mask;
+            owner_.masked = ::pthread_sigmask(SIG_SETMASK, nullptr, &mask) == 0 &&
+                sigismember(&mask, SIGINT) == 1 && sigismember(&mask, SIGTERM) == 1;
+            if (owner_.hold && owner_.synced != owner_.loop) {
+                owner_.hold = false;
+                owner_.entered.set_value();
+                owner_.release.get_future().wait();
+            }
+            return file_->sync();
+        }
+    private:
+        WriterFs& owner_;
+        std::unique_ptr<store::AppendFile> file_;
+    };
+
+public:
+    store::Status open_append(const std::string& path, std::unique_ptr<store::AppendFile>& out) override {
+        auto status = MemFs::open_append(path, out);
+        if (status.is_ok()) out = std::make_unique<File>(*this, std::move(out));
+        return status;
+    }
+    std::thread::id loop = std::this_thread::get_id(), wrote, synced;
+    std::promise<void> entered, release;
+    bool hold = false;
+    bool masked = false;
+};
+
+void test_batch_writer() {
+    for (const bool fail : {false, true}) {
+        int calls = 0;
+        const int result = store::sync_retry([&] {
+            if (++calls <= 2) { errno = EINTR; return -1; }
+            if (calls == 3 && fail) { errno = EIO; return -1; }
+            return 0;
+        });
+        CHECK(calls == 3);
+        CHECK(fail ? result == -1 && errno == EIO : result == 0);
+    }
+    for (const bool fail : {false, true}) {
+        WriterFs fs;
+        {
+            server::DurableStore ds;
+            CHECK(openOn(fs, ds));
+            Hub hub(ds);
+            // Begin with one stop signal masked. Blindly unblocking both after
+            // thread creation would change the caller's original mask.
+            const int blocked = fail ? SIGTERM : SIGINT;
+            const int unblocked = fail ? SIGINT : SIGTERM;
+            sigset_t before{}, after{};
+            CHECK(::pthread_sigmask(SIG_SETMASK, nullptr, &before) == 0);
+            sigset_t mixed = before;
+            sigaddset(&mixed, blocked);
+            sigdelset(&mixed, unblocked);
+            CHECK(::pthread_sigmask(SIG_SETMASK, &mixed, nullptr) == 0);
+            bool gate = false;
+            auto entered = fs.entered.get_future();
+            ds.serveWithWriter([&] {
+                CHECK(std::this_thread::get_id() == fs.loop);
+                if (gate) {
+                    entered.wait();
+                    gate = false;
+                    fs.release.set_value();
+                }
+            });
+            CHECK(::pthread_sigmask(SIG_SETMASK, &before, &after) == 0);
+            CHECK(sigismember(&after, blocked) == 1 && sigismember(&after, unblocked) == 0);
+            CHECK(hub.apply(ensure(1, "ada"), nullptr, "a"));
+            CHECK(fs.masked && fs.wrote != fs.loop && fs.synced == fs.wrote);
+            const auto writer = fs.wrote;
+            fs.wrote = fs.synced = {};
+            ds.beginBatch();
+            CHECK(hub.apply(act(2, ActionKind::Send, 1, "one"), nullptr, "a"));
+            CHECK(fs.wrote == std::thread::id{} && fs.synced == std::thread::id{});
+            CHECK(ds.applied("a") == 2);
+            if (fail) fs.fail_sync_at(2);
+            fs.hold = gate = true;
+            std::string why;
+            CHECK(ds.flush(&why) == !fail);
+            CHECK(!gate);
+            CHECK(fs.masked && fs.wrote == writer && fs.synced == writer);
+            CHECK(ds.failed() == fail);
+            if (fail) CHECK(!why.empty() && !ds.flush(&why));
+        }
+        fs.crash(fs.plan_all(false));
+        server::DurableStore reopened;
+        CHECK(openOn(fs, reopened));
+        CHECK(reopened.applied("a") == (fail ? 1u : 2u));
+    }
 }
 
 EntryRef entry(EntryKind kind, const std::string& text) {
@@ -3113,7 +3219,7 @@ void test_several_sessions() {
 }
 
 const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"crash", test_crash},
-                         {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
+                         {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"batch_writer", test_batch_writer}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"compaction_reconnect", test_compaction_reconnect},

@@ -169,8 +169,9 @@ mosh transport (encrypted with the session's key). Nothing else on the wire, in 
   format agreed the same way: the actions become framed with state format 3, and a window sends these two only for a
   request it received, which no older server ever sends. Should one ever be written in format 2, it is written as a stop
   naming session 0, which every server refuses and counts: the value never leaves the window.
-- **The value in the window.** It is held in the action until mosh's transport has the server's acknowledgement, and
-  then the subtract that drops acknowledged actions drops it; the window overwrites its own copy. Actions are never
+- **The value in the window.** The window retains the action for replay until the server acknowledges it.
+  On a durable-ack link only the published next action advances that receipt. The transport can drop its
+  own copy earlier. On an older link the server waits to acknowledge receipt until the write completes. Actions are never
   written to disk, and their debug description gives a secret answer's kind and request id only.
 - **The value in the server.** The applier hands a secret answer to the request's handler, which writes
   `accounts/<name>/<what>`: the directory made 0700 if missing, the value written to a temporary 0600 file beside it,

@@ -105,6 +105,10 @@ target_compile_options(wire_bench PRIVATE ${warnings})
 
 # The walks TLC checks, on Linux and macOS only (NEXUS_SERVER_PARTS in CMakeLists.txt).
 if(NEXUS_SERVER_PARTS)
+    add_executable(link_writer_walk link_writer_walk.cpp)
+    target_link_libraries(link_writer_walk PRIVATE nexus_sync)
+    target_compile_options(link_writer_walk PRIVATE ${warnings})
+
     add_executable(link_walk link_walk.cpp)
     target_link_libraries(link_walk PRIVATE nexus_sync)
     target_compile_options(link_walk PRIVATE ${warnings})
@@ -163,7 +167,7 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(secrets_ended_walk PRIVATE nexus_sync)
     target_compile_options(secrets_ended_walk PRIVATE ${warnings})
 
-    add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk
+    add_dependencies(model_checks link_writer_walk link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk
         problem_lines_walk hello_walk queue_frames_walk secrets_ended_walk)
 endif()
 
@@ -367,6 +371,19 @@ tlc_test(tlc_link_witness_stop_twice     WLinkStopTwice      WLinkStopTwice.cfg 
 tlc_test(tlc_link_witness_id_reuse       WLinkIdReuse        WLinkIdReuse.cfg        invariant PROPERTY IdsNeverReused)
 tlc_test(tlc_link_witness_ensure_again   WLinkEnsureAgain    WLinkEnsureAgain.cfg    invariant PROPERTY EnsureMakesOne)
 tlc_test(tlc_link_witness_show_newest    WLinkShowNewest     WLinkShowNewest.cfg     invariant PROPERTY ShowsFirst)
+
+# The two acknowledgements on a durable-ack link. Keep these beside the
+# other Link checks in the link-rest shard, including the reversed rule.
+tlc_test(tlc_link_writer LinkWriter LinkWriter.cfg pass)
+tlc_test(tlc_link_writer_transport_rejected LinkWriter LinkWriterEarly.cfg invariant PROPERTY CanReplay)
+foreach(seed 1 2)
+    tlc_test(tlc_link_writer_trace_${seed} LinkWriterTrace LinkWriterTrace.cfg pass
+             SIMPLEWALK link_writer_walk DATA LinkWriterTraceData SEED ${seed} STEPS 12)
+endforeach()
+foreach(fault transport early)
+    tlc_test(tlc_link_writer_trace_${fault}_rejected LinkWriterTrace LinkWriterTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK link_writer_walk DATA LinkWriterTraceData SEED 1 STEPS 12 FAULTY ${fault})
+endforeach()
 
 # Trace binding: the link code's random walks (link_walk), each a behaviour of Link.tla that ends settled. A walk of
 # 400 steps records about 130 and takes TLC about a second; 1000 steps over three windows record 345 and take 8.

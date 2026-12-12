@@ -159,6 +159,20 @@ void Actions::subtract(const Actions* prefix) {
     first_ = upto;
 }
 
+void ActionOutbox::retain(const Action& numbered) {
+    if (numbered.num != first_ + held_.size())
+        throw std::logic_error("ActionOutbox: non-consecutive action");
+    held_.push_back(numbered);
+}
+
+void ActionOutbox::observe(const Sessions& durableState) {
+    // Ignore old states, a missing counter (zero), or a claim past anything sent.
+    const auto next = durableState.nextAction();
+    if (next <= first_ || next - first_ > held_.size()) return;
+    held_.erase(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(next - first_));
+    first_ = next;
+}
+
 std::vector<Action> Applier::apply(const std::vector<Action>& actions, std::string* refused) {
     std::vector<Action> fresh;
     if (actions.empty())
