@@ -889,6 +889,20 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(full.find("# MEMORY.md") != std::string::npos);
     CHECK(full.find("invoke_subagent") != std::string::npos);
 
+#if !defined(_WIN32)
+    // The AI renames its home's .git aside and puts a gitfile, then a link, to it in its place: refused.
+    fs::rename(repo / ".git", tmp.path / "aside");
+    write_text_file(repo / ".git", "gitdir: " + (tmp.path / "aside").string() + "\n");
+    CommittedInstructionsResult swapped;
+    CHECK(!read_committed_instructions(req, swapped).is_ok());
+    fs::remove(repo / ".git");
+    fs::create_directory_symlink(tmp.path / "aside", repo / ".git");
+    CHECK(!read_committed_instructions(req, swapped).is_ok());
+    fs::remove(repo / ".git");
+    fs::rename(tmp.path / "aside", repo / ".git");
+    CHECK(read_committed_instructions(req, swapped).is_ok());
+#endif
+
     std::printf("  PASS test_committed_head_instructions_and_memory_md\n");
 }
 

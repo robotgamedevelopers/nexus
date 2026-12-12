@@ -160,6 +160,11 @@ Status posix_realpath(const std::string& path, std::string& real_out) {
 #endif
 }
 
+// What git reads in an AI's home as the server: no program any config there names (the AI writes the checkout).
+constexpr const char* kGitNoPrograms[] = {"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+    "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "core.editor=:", "-c", "core.askPass=",
+    "-c", "credential.helper="};
+
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out) {
 #if !defined(_WIN32)
     int out_pipe[2]{-1, -1};
@@ -188,6 +193,7 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         storage.push_back("git");
         storage.push_back("-C");
         storage.push_back(repo_dir);
+        for (const char* a : kGitNoPrograms) storage.push_back(a);
         for (const auto& a : git_args) storage.push_back(a);
         for (auto& s : storage) argv.push_back(s.data());
         argv.push_back(nullptr);
@@ -239,6 +245,7 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 
     std::vector<std::string> full_args = {"git", "-C", repo_dir};
+    for (const char* a : kGitNoPrograms) full_args.push_back(a);
     full_args.insert(full_args.end(), git_args.begin(), git_args.end());
     std::wstring cmdline;
     for (std::size_t i = 0; i < full_args.size(); ++i) {
@@ -326,6 +333,17 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
     std::string real_home;
     Status rs = realpath_fn(req.home_repo_dir, real_home);
     if (!rs.is_ok()) return rs;
+#if !defined(_WIN32)
+    // Git runs in the home only through a .git directory of the server's own user: a gitfile or a link would have it
+    // read a git directory, and its config, of the AI's making elsewhere (the sandbox lets it rename .git aside).
+    if (!git_arg) {
+        struct stat st{};
+        if (::lstat((real_home + "/.git").c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+            return Status::refused("AI '" + req.ai_name + "': its home has no .git directory of the server's own user "
+                                   "(a gitfile or a link is refused)");
+        }
+    }
+#endif
 
     GitExecResult top_res;
     Status ts = git(req.home_repo_dir, {"rev-parse", "--show-toplevel"}, top_res);
