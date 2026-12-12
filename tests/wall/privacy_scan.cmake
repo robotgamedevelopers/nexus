@@ -16,7 +16,11 @@ if(NOT ROOT)
     message(FATAL_ERROR "privacy_scan: give -DROOT=<the source directory>")
 endif()
 set(failures "")
-include("${CMAKE_CURRENT_LIST_DIR}/network_scan.cmake")
+# Parsing strings and comments together keeps a quoted URL from hiding the next call.
+find_program(NEXUS_PYTHON3 NAMES python3 python REQUIRED)
+execute_process(COMMAND "${NEXUS_PYTHON3}" -I "${CMAKE_CURRENT_LIST_DIR}/network_scan.py" "${ROOT}"
+    COMMAND_ERROR_IS_FATAL ANY)
+include("${CMAKE_CURRENT_LIST_DIR}/tailscale_link.cmake")
 
 # Info.plists: the usage descriptions each may declare.
 set(plists
@@ -82,8 +86,6 @@ foreach(f IN LISTS sources)
         continue()
     endif()
     file(READ "${f}" text)
-    check_native_network("${rel}" "${text}" network_issue)
-    string(APPEND failures "${network_issue}")
     string(REGEX MATCHALL "(${apis}|${folders})" hits "${text}")
     list(REMOVE_DUPLICATES hits)
     foreach(hit IN LISTS hits)

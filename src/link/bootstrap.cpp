@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstring>
 #include <sstream>
+#include <utility>
 
 namespace nexus::link {
 
@@ -276,6 +277,24 @@ bool localServerName(std::string_view name) {
     return name.size() == localhost.size() &&
         std::equal(name.begin(), name.end(), localhost.begin(),
                    [](unsigned char c, char expected) { return std::tolower(c) == expected; });
+}
+
+bool desktopBootstrap(const std::string& host, bool defaultServer, bool macOS, const std::string& command,
+                      Bootstrap* out, std::string* why) {
+    if (!sshHostUsable(host, why)) {
+        *why = "the server: " + *why;
+        return false;
+    }
+    Bootstrap selected;
+    selected.host = host;
+    // Even an explicit localhost on Mac stays here. An ssh alias could point it at the LAN.
+    selected.local = defaultServer || (macOS && localServerName(host));
+    if (!command.empty() && !serverCommandWords(command, &selected.command, why)) {
+        *why = "--server-command: " + *why;
+        return false;
+    }
+    *out = std::move(selected);
+    return true;
 }
 
 bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why,

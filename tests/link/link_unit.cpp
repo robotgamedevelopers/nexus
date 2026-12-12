@@ -366,12 +366,25 @@ void bootstrap_failures_never_show_the_environment() {
 // Even a custom command and a stale remote preset must not resolve the local label or
 // let the server listen on the LAN. A fake ssh would map localhost to a different host.
 void local_server_stays_on_loopback() {
-    for (const auto* name : {"localhost", "LOCALHOST.", "LocalHost", "127.0.0.1", "::1", "[::1]"}) CHECK(localServerName(name));
-    for (const auto* name : {"me@localhost", "localhost.example", "studio"}) CHECK(!localServerName(name));
     Bootstrap b;
-    b.local = true;
-    b.host = "localhost";
-    b.command = {"mock-server", "new"};
+    std::string problem;
+    for (const auto* name : {"localhost", "LOCALHOST.", "LocalHost", "127.0.0.1", "::1", "[::1]"}) {
+        for (const auto* command : {"", "mock-server new"}) {
+            CHECK(desktopBootstrap(name, false, true, command, &b, &problem));
+            CHECK(b.local && b.host == name);
+            CHECK(bootstrapCommand(b).program == "/bin/sh");
+            CHECK(b.command.front() == (*command ? "mock-server" : "nexus-server"));
+        }
+    }
+    for (const auto* name : {"me@localhost", "localhost.example", "studio"}) {
+        CHECK(desktopBootstrap(name, false, true, "mock-server new", &b, &problem));
+        CHECK(!b.local && bootstrapCommand(b).program == b.ssh);
+    }
+    CHECK(!desktopBootstrap("-bad", false, true, "", &b, &problem));
+    CHECK(!desktopBootstrap("localhost", false, true, "  ", &b, &problem));
+    CHECK(desktopBootstrap("localhost", false, false, "", &b, &problem) && !b.local);
+    CHECK(desktopBootstrap("localhost", true, false, "mock-server new", &b, &problem) && b.local);
+    CHECK(desktopBootstrap("localhost", false, true, "mock-server new", &b, &problem));
     int calls = 0;
     auto ssh = [&](const Command&, int) {
         ++calls;
