@@ -2,7 +2,7 @@
 // (ClientLockTraceData.tla) for models/ClientLockTrace.tla, under which TLC checks that the trace is a behaviour of
 // models/ClientLock.tla.
 //
-//   lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle] <out.tla>
+//   lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle | --faulty-input] <out.tla>
 //
 // Around the lock stands a stand-in for the system: the authenticator, which answers each attempt it was given (the
 // current one or one a relock overtook) at a time drawn from the seed, granting, failing, cancelled or unavailable;
@@ -21,6 +21,11 @@
 
 #include "client_lock.h"
 
+#ifdef NEXUS_WINDOW_LOCK_WALK
+#include "frame_host.h"
+#include "window_lock.h"
+#endif
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,8 +43,69 @@ using nexus::LockState;
 
 constexpr int kTimeout = 3;     // ClientLockTrace.cfg's Timeout
 
-enum class Fault { None, Stale, Draw, Idle };
+enum class Fault { None, Stale, Draw, Idle, Input };
 
+#ifdef NEXUS_WINDOW_LOCK_WALK
+// The window gives the system an attempt number. The walk keeps even cancelled requests in its pending
+// list, so a delayed answer still travels through WindowLock::notices after a relock.
+struct Authenticator final : nexus::LockAuthenticator {
+    std::uint64_t& requested;
+    explicit Authenticator(std::uint64_t& n) : requested(n) {}
+    std::string method(const nexus::UiText&) const override { return "test"; }
+    void request(std::uint64_t n, const PrSurface&, nexus::LockPost) override { requested = n; }
+    void cancel() override {}
+};
+
+// The headless window. Observe what the view would draw and which ordinary keys the host lets through,
+// independently of the lock state we also record. No OS prompt, display, clock or transport.
+struct Lock {
+    nexus::Model model{{}};
+    nexus::View view;
+    nexus::FrameHost host;
+    std::uint64_t requested = 0;
+    Fault fault = Fault::None;
+    nexus::WindowLock window;
+    const ClientLock& real = window.lock();
+
+    nexus::WindowLock::Hooks hooks() {
+        nexus::WindowLock::Hooks h;
+        h.screen = [this](std::optional<nexus::View::LockScreen> screen) {
+            view.lockScreen = std::move(screen);
+        };
+        return h;
+    }
+
+    Lock() : window(kTimeout, std::make_unique<Authenticator>(requested), hooks()) {
+        view.model = &model;
+        host.model = &model;
+        host.view = &view;
+    }
+
+    std::uint64_t prompt() {
+        requested = 0;
+        window.ask();
+        return requested;
+    }
+    void answer(std::uint64_t n, LockAnswer a, double now) {
+        window.notices({nexus::LockNotice{nexus::LockNotice::Kind::Answer, n, a, LockReason::None, ""}}, now);
+    }
+    void relock(LockReason why) { window.relock(why); }
+    void tick(double now) { window.tick(now); }
+    bool input(double now) {
+        // main.cpp calls the idle gate before FrameHost::event. An unmodified letter is consumed
+        // by a locked host and otherwise goes on to the UI (unlike Return, which can ask to unlock).
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey('a');
+        window.input(e, now);
+        const bool consumed = host.event(e);
+        return !consumed || fault == Fault::Input;
+    }
+    bool draws() const {
+        return !view.lockScreen || (fault == Fault::Draw && real.state() == LockState::Prompting);
+    }
+};
+#else
 // The lock under test, with a fault laid over the real one when one is asked for.
 struct Lock {
     ClientLock real{kTimeout};
@@ -61,12 +127,14 @@ struct Lock {
     }
     bool input(double now) {
         if (fault == Fault::Idle) return real.state() == LockState::Unlocked;
-        return real.input(now);
+        return real.input(now) || fault == Fault::Input;
     }
     bool draws() const {
         return real.drawsContent() || (fault == Fault::Draw && real.state() == LockState::Prompting);
     }
 };
+
+#endif
 
 struct Rng {
     std::uint64_t state;
@@ -220,12 +288,16 @@ int main(int argc, char** argv) {
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stale") == 0) fault = Fault::Stale;
+        else if (std::strcmp(argv[i], "--faulty-input") == 0) fault = Fault::Input;
         else if (std::strcmp(argv[i], "--faulty-draw") == 0) fault = Fault::Draw;
         else if (std::strcmp(argv[i], "--faulty-idle") == 0) fault = Fault::Idle;
         else args.push_back(argv[i]);
     }
+#ifdef NEXUS_WINDOW_LOCK_WALK
+    if (fault == Fault::Idle || fault == Fault::Stale) return 2; // core-only faults
+#endif
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle] "
+        std::fprintf(stderr, "usage: lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle | --faulty-input] "
             "<out.tla>\n");
         return 2;
     }

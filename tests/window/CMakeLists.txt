@@ -814,6 +814,21 @@ if(NEXUS_WINDOW)
             tlc_test(tlc_window_login_trace_seed_${seed} WindowLoginTrace WindowLoginTrace.cfg pass
                      SIMPLEWALK window_login_walk DATA WindowLoginTraceData SEED ${seed} STEPS 400)
         endforeach()
+        # Repeat the model-only walk over the actual window lock, view and event gate. This target needs
+        # nexus_frame, so only the nightly model-window job runs it, alongside window_login_walk.
+        add_executable(window_lock_walk ../model/lock_walk.cpp)
+        target_compile_definitions(window_lock_walk PRIVATE NEXUS_WINDOW_LOCK_WALK=1)
+        target_compile_options(window_lock_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(window_lock_walk PRIVATE nexus_frame)
+        add_dependencies(model_checks window_lock_walk)
+        foreach(seed 1 2 3)
+            tlc_test(tlc_window_lock_trace_seed_${seed} ClientLockTrace ClientLockTrace.cfg pass
+                     SIMPLEWALK window_lock_walk DATA ClientLockTraceData SEED ${seed} STEPS 1000)
+        endforeach()
+        foreach(fault draw input)
+            tlc_test(tlc_window_lock_trace_faulty_${fault}_rejected ClientLockTrace ClientLockTrace.cfg invariant
+                     PROPERTY TraceMatches SIMPLEWALK window_lock_walk DATA ClientLockTraceData SEED 1 STEPS 1000 FAULTY ${fault})
+        endforeach()
         # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
         # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
         # (a stop shown idle from the press: grey ahead of the server) rejected. Command-N is walked too: its page shows
