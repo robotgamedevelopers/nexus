@@ -167,6 +167,11 @@ void findMakesUnitsOverFrames() {
     g.setQuery("apple");
     g.refresh(t, 1, units);
     CHECK(!g.pending() && g.count() == 10 && g.current()->entry == 9);
+    TranscriptFind oldest;
+    oldest.configure({false, true, true});
+    oldest.setQuery("apple");
+    oldest.refresh(t, 1, units, false, 3);
+    CHECK(oldest.pending() && oldest.count() == 1 && oldest.current()->entry == 0);
 }
 
 } // namespace

@@ -6153,6 +6153,8 @@ void hideModeClassificationIsPolicy() {
     CHECK(!style.hideModeHides(EntryKind::Notice, "quiet", false));
     CHECK(style.hideModeHides(EntryKind::Tool, "", false));
     CHECK(!style.hideModeHides(EntryKind::Tool, "", true));
+    CHECK(!style.hideModeHides(EntryKind::AI, "", false));
+    CHECK(!style.hideModeHides(EntryKind::Person, "", false));
     CHECK(style.attachmentMarker("a{id}.txt", 3, 7) == "[#7 a{id}.txt 3 B]");
     CHECK(TranscriptStyle{}.attachmentMarker("pasted.txt", 3, 7) == "[Pasted (3 bytes) #7]");
     for (const char* bad : {R"({"find":{"case":"unicode"}})", R"({"find":{"start":"first"}})",
@@ -12145,6 +12147,22 @@ void sendCarriesTheLoadingOnesOver() {
         CHECK(link.sent.back().kind == sync::ActionKind::TakeQueue && link.sent.back().session == 17);
     }
     CHECK(host.attachments().of(h.active().id).empty());
+
+    // The same marker in the person's text survives literally.
+    CHECK(host.stageFile("sample.txt", "abc"));
+    loader.run(host, 0);
+    list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1);
+    if (list.size() != 1) return;
+    const auto literal = h.view.windowApp.transcriptStyle.attachmentMarker("sample.txt", 3, list[0]->id);
+    h.type(literal.c_str());
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    loader.run(host, 0);
+    host.finishUpload();
+    CHECK(link.sent.size() == sentBeforeUpload + 6);
+    if (link.sent.size() == sentBeforeUpload + 6)
+        CHECK(link.sent[sentBeforeUpload + 4].text == "incoming/u4/sample.txt\n" + literal);
 }
 
 // A PNG of `width` by `height` grey pixels, as a pasted image is encoded (main.cpp encodePng).

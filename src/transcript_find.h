@@ -72,8 +72,8 @@ public:
     // or the bar moved to another tab, whose entries are others.
     void forget() { kept_.clear(); }
 
-    void next();        // the next match, newer, wrapping to the oldest
-    void previous();    // the previous match, older, wrapping to the newest
+    void next();        // the next match, newer, optionally wrapping to the oldest
+    void previous();    // the previous match, older, optionally wrapping to the newest
 
     std::size_t count() const { return matches_.size(); }
     bool capped() const { return capped_; }

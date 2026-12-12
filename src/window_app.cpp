@@ -1449,24 +1449,8 @@ std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle& style, Entry
 
 // Substitute only in the template. A filename can itself contain braces.
 std::string TranscriptStyle::attachmentMarker(std::string_view name, std::size_t bytes, std::uint64_t id) const {
-    std::string result;
-    std::string_view rest = attachmentReference;
-    while (!rest.empty()) {
-        if (rest.starts_with("{name}")) {
-            result += name == "pasted.txt" ? "Pasted" : name;
-            rest.remove_prefix(6);
-        } else if (rest.starts_with("{bytes}")) {
-            result += std::to_string(bytes);
-            rest.remove_prefix(7);
-        } else if (rest.starts_with("{id}")) {
-            result += std::to_string(id);
-            rest.remove_prefix(4);
-        } else {
-            result += rest.front();
-            rest.remove_prefix(1);
-        }
-    }
-    return result;
+    return uiFormat(attachmentReference, {{"name", name == "pasted.txt" ? "Pasted" : name},
+                                          {"bytes", std::to_string(bytes)}, {"id", std::to_string(id)}});
 }
 
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why) {
