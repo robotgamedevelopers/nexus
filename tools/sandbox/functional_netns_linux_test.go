@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -355,12 +356,16 @@ func TestNetAllowRelayStaysBounded(t *testing.T) {
 	script := `
 import socket, sys, time
 host, port = sys.argv[1].rsplit(":", 1); port = int(port)
+start, failed = time.time(), 0
 for i in range(10000):
-    s = socket.socket(); s.settimeout(5)
+    if time.time() - start > 60:
+        print("loop stopped at", i, "after 60 s;", failed, "connects failed", flush=True); break
+    s = socket.socket(); s.settimeout(1)
     try: s.connect((host, port))
-    except OSError: pass
+    except OSError: failed += 1
     s.close()
-print("loop done", flush=True)
+else:
+    print("loop done;", failed, "connects failed", flush=True)
 held = []
 for i in range(300):
     s = socket.socket(); s.settimeout(0.05)
@@ -372,9 +377,11 @@ print("held", len(held), flush=True)
 `
 	cmd := exec.Command(bin(t), "--read", filepath.Dir(bin(t)), "--write", job, "--net-deny", "--net-allow", srv.addr, "--", "/usr/bin/python3", "-c", script, srv.addr)
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "TMPDIR=" + job}, job
+	cmd.SysProcAttr = testProcAttr()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	require.NoError(t, cmd.Start())
+	deadline := time.After(90 * time.Second) // the loop stops itself at 60 s: past this the relay is stuck
 	time.Sleep(50 * time.Millisecond)
 	baseFds, baseRSS := procStat(cmd.Process.Pid)
 	maxFds, maxRSS := baseFds, baseRSS
@@ -388,6 +395,16 @@ sample:
 		select {
 		case waitErr = <-done:
 			break sample
+		case <-deadline:
+			// A stuck relay shows where: SIGQUIT makes the Go parent print every goroutine to its stderr.
+			_ = cmd.Process.Signal(syscall.SIGQUIT)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+			}
+			t.Fatalf("the relay run was still going after 90 s (stdout %q); its goroutines:\n%s", out.String(), errb.String())
 		case <-time.After(50 * time.Millisecond):
 			f, r := procStat(cmd.Process.Pid)
 			maxFds, maxRSS = max(maxFds, f), max(maxRSS, r)
@@ -398,7 +415,7 @@ sample:
 	}
 	t.Logf("relay parent every 2 s, fds/RSS KiB: %s", strings.Join(series, " "))
 	require.NoError(t, waitErr, errb.String())
-	assert.Contains(t, out.String(), "loop done")
+	assert.Contains(t, out.String(), "loop done; 0 connects failed", "every relayed connect succeeded, within 60 s")
 	assert.Contains(t, out.String(), "held 300")
 	t.Logf("relay parent: fds %d at start, %d at most; RSS %d KiB at start, %d KiB at most", baseFds, maxFds, baseRSS, maxRSS)
 	assert.LessOrEqual(t, maxFds, 2*relayMaxConns+32, "descriptors stay under the cap: two per connection, and the process's own")
