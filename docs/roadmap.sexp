@@ -209,7 +209,7 @@
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"
    :rows (
-     ("pl-throttle" "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery: today a harness error is retried at 5 s, 30 s and 120 s. Built and parked on branch rowan/throttle-no-retry (driver code rate-limit, Supervisor.tla NoRecoveryForThrottle with witness WSupThrottleRecovers)")
+     ("pl-throttle" "After the vendor program finishes retrying a rate limit or overload, nexus leaves the turn for the person to retry.")
      ("pl-muse-check" "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and at a start, whether or not a session uses the account; making the check local conflicts with the locked rule that an AI that cannot run says so before any prompt, so it needs the owner's word, or a session probe run only on a change (a sign-in, the drivers file, check-ais)")
      ("pl-muse-mint" "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn instead, and mint only at sign-in or after an auth failure")
      ("pl-muse-grant" "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s")
@@ -230,7 +230,8 @@
      ("pl-antigravity-usage" "done" "t-pl-antigravity-usage")
      ))
   (:id "t-pl-antigravity-usage" :type :task :title "Antigravity's per-model quota on a person's /usage, through agy's print mode, checked offline first" :state :todo)
-  (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :todo)
+  (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :done
+   :evidence ("models/Supervisor.tla NoRecoveryForThrottle with witness WSupThrottleRecovers" "tests/server/supervisor_test.cpp testThrottleNotRecovered" "drivers/rpc/test_throttle.py" "drivers/claude/test/unit/driver.test.ts"))
   (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :done
    :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))
   (:id "t-pl-muse-mint" :type :task :title "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn" :state :todo)

@@ -102,7 +102,7 @@ def rate_limit(provider):
 
 # HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
 # retries (docs/driver-protocol.md rate-limit).
-THROTTLE_STATUSES = {429, 503, 529}
+THROTTLE_STATUSES = (429, 503, 529)
 
 
 def turn_throttle(error):
@@ -114,10 +114,19 @@ def turn_throttle(error):
     data = error.get("data", error)
     fields = data if isinstance(data, dict) else {}
     info = fields.get("codexErrorInfo")
-    if info in ("rateLimitExceeded", "serverOverloaded") or fields.get("kind") == "global_rate_limit":
+    if (info in ("rateLimitExceeded", "serverOverloaded")
+            or "global_rate_limit" in (fields.get("errorKind"), fields.get("kind"), fields.get("code"))):
         return True
     return isinstance(info, dict) and any(
         isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
+
+
+def grok_completion_limit(fields):
+    # A prompt can be refused in the completion notice or the result's _meta after session/prompt succeeded.
+    if grok_quota_kind(fields):
+        raise usage_limit()
+    if turn_throttle(fields):
+        raise rate_limit("grok")
 
 
 def turn_quota(provider, error):
@@ -2371,8 +2380,8 @@ def acp_update(turn):
         if turn.harness == "grok" and method == "_x.ai/models/update":
             grok_models(turn, params, prefer_current=True)
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
-                and params.get("sessionId") == sid and grok_quota_kind(params)):
-            raise usage_limit()
+                and params.get("sessionId") == sid):
+            grok_completion_limit(params)
         report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
         if report:
             turn.goal(report["state"], report.get("text", ""))
@@ -2528,8 +2537,8 @@ async def _acp_prompt(rpc, turn):
         if turn.harness == "antigravity":
             await antigravity_quota(turn)
     turn.emit_meter()
-    if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
-        raise usage_limit()
+    if turn.harness == "grok" and isinstance(metadata, dict):
+        grok_completion_limit(metadata)
     if result.get("stopReason") != "end_turn":
         raise Failure("The ACP harness ended the turn before completion.")
 
@@ -2716,8 +2725,12 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
                 turn.block(item["text"])
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)
-            if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
-                raise usage_limit(quota_reset("muse", params.get("error")))
+            if params["terminal"] == "failed":
+                error = params.get("error")
+                if turn_quota("muse", error):
+                    raise usage_limit(quota_reset("muse", error))
+                if turn_throttle(error):
+                    raise rate_limit("muse")
             if params["terminal"] != "completed":
                 raise Failure("Muse did not complete the turn.")
             return

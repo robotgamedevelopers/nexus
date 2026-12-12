@@ -1,9 +1,10 @@
 """Provider throttles must reach Supervisor.NoRecoveryForThrottle, including asynchronous turn failures."""
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
-from nexus_rpc import backends
+from nexus_rpc import backends, driver
 
 
 class Throttle(unittest.TestCase):
@@ -12,6 +13,21 @@ class Throttle(unittest.TestCase):
         with self.assertRaises(backends.Failure) as result:
             operation.send(None)
         self.assertEqual(result.exception.code, code)
+
+    def test_single_prompt_request_for_each_rpc_throttle(self):
+        for provider, method, error in (
+            ("codex", "turn/start", {"data": {"codexErrorInfo": "serverOverloaded"}}),
+            ("codex", "turn/start", {"data": {"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 429}}}}),
+            ("antigravity", "session/prompt", {"code": 503}),
+            ("muse", "turn/start", {"code": 529}),
+            ("grok", "session/prompt", {"data": {"errorKind": "global_rate_limit"}}),
+        ):
+            with self.subTest(provider=provider, error=error):
+                rpc = SimpleNamespace(seq=0, write=AsyncMock(), read=AsyncMock(return_value={"id": 1, "error": error}))
+                with patch.object(driver.asyncio, "timeout", return_value=nullcontext()):
+                    self.fails_as("rate-limit", driver.Rpc.call(rpc, method, {}, quota_provider=provider))
+                rpc.write.assert_awaited_once()
+                rpc.read.assert_awaited_once()
 
     def test_muse_failed_completion(self):
         for error, code in (
