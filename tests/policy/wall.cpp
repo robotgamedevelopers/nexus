@@ -58,7 +58,13 @@ nexus::policy::ProcessWall limitedWith(const nexus::policy::ProcessWall& wall, c
 void configuredDirs() {
 #ifndef _WIN32
     namespace fs = std::filesystem;
-    char tmpl[] = "/tmp/nexus-wall-test-XXXXXX";
+    // In the temporary directory the environment names (TMPDIR), as a walled run has it.
+    std::error_code tmpEc;
+    std::string tmplText = (fs::temp_directory_path(tmpEc) / "nexus-wall-test-XXXXXX").string();
+    if (tmpEc) tmplText = "/tmp/nexus-wall-test-XXXXXX";
+    std::vector<char> tmplBuf(tmplText.begin(), tmplText.end());
+    tmplBuf.push_back('\0');
+    char* tmpl = tmplBuf.data();
     if (mkdtemp(tmpl) == nullptr) {
         check(false, "a temporary directory for the configured-directory cases");
         return;
