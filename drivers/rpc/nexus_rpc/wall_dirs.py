@@ -111,10 +111,12 @@ def _refusal(item, home, environ, for_write):
             return (f"is not granted to write: no list of the directories other AIs write was handed on "
                     f"({OTHERS_VARIABLE}), so none can be checked")
         # Its own drivers-file line's directories (NEXUS_AI_OWN_WRITERS, from the server) it may be, never hold.
-        own_line = {fold(f) for w in (writers(environ, OWN_VARIABLE, empty_ok=True) or []) for f in _forms(w)}
+        # The very same path, never one that only folds to it: on Linux two names differing in Unicode normalization or
+        # case are two directories. Folding is for refusing only.
+        own_line = {f for w in (writers(environ, OWN_VARIABLE, empty_ok=True) or []) for f in _forms(w)}
         for w in others:
             for form in _forms(w):
-                if under(form, real) and not (fold(form) == fold(real) and fold(form) in own_line):
+                if under(form, real) and not (form == real and form in own_line):
                     return (f"{'is' if fold(form) == fold(real) else 'holds'} {form}, a directory another AI writes, "
                             "which this AI could then rename and put a link in its place")
     return ""

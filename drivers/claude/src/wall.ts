@@ -336,9 +336,10 @@ export function configuredDirRefusal(dir: string, home: string, env: Readonly<Re
             return 'is not granted to write: no list of the directories other AIs write was handed on (NEXUS_AI_OTHER_WRITERS)';
         }
         // Its own drivers-file line's directories (NEXUS_AI_OWN_WRITERS, from the server) it may be, never hold.
-        const ownLine = new Set((writerList(env, 'NEXUS_AI_OWN_WRITERS', true) ?? []).flatMap(forms).map(fold));
+        // The very same path, never one that only folds to it (folding is for refusing only).
+        const ownLine = new Set((writerList(env, 'NEXUS_AI_OWN_WRITERS', true) ?? []).flatMap(forms));
         for (const w of others.flatMap(forms)) {
-            if (under(w, real) && !(fold(w) === fold(real) && ownLine.has(fold(w)))) {
+            if (under(w, real) && !(w === real && ownLine.has(w))) {
                 return `${fold(w) === fold(real) ? 'is' : 'holds'} ${w}, a directory another AI writes, which this AI could `
                     + 'then rename and put a link in its place';
             }

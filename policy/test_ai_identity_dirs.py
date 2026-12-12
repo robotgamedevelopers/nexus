@@ -232,6 +232,22 @@ class ConfiguredDirectories(unittest.TestCase):
         self.patch_env("NEXUS_AI_OWN_WRITERS", json.dumps([str(d)]))
         self.refused("writable_dirs", d, re.escape(f"is {d}"), str(d))
 
+    def test_own_ness_is_granted_on_the_very_same_path_only(self):
+        # Two names that differ only in Unicode normalization or case are two directories on Linux: the server's own
+        # (NFC) never makes another AI's (NFD, or another case) its own too. Paths that are not there, so no file system
+        # folds them here either.
+        base = self.root / "nowhere"
+        nfc = str(base / unicodedata.normalize("NFC", "caf\u00e9"))
+        nfd = str(base / unicodedata.normalize("NFD", "caf\u00e9"))
+        upper = str(base / "CAF\u00c9")
+        self.resolve("readable_dirs", [])
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps([nfc, nfd, upper]))
+        self.patch_env("NEXUS_AI_OWN_DIRS", json.dumps([nfc]))
+        grants = ai_identity.write_grants(self.config, name="review")
+        self.assertIn(nfd, grants.others)
+        self.assertIn(upper, grants.others)
+        self.assertNotIn(nfc, grants.others)
+
     @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
     def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):
         nfc = self.root / "work" / unicodedata.normalize("NFC", "caf\u00e9")

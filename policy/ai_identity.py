@@ -234,8 +234,11 @@ def write_grants(config, environ=None, name=None, cwd=None):
             return {os.path.normpath(path), os.path.realpath(path), real_path(path)}
         return set()
     def keys(paths):
-        """Each path as compared: normalized and folded (case on macOS, Unicode NFC)."""
+        """Each path folded (case on macOS, Unicode NFC): for denying own-ness, which only ever refuses more."""
         return {_fold(os.path.normpath(p)) for p in paths}
+    def exact(paths):
+        """Each path as it is, normalized but never folded: for granting own-ness, which must not widen."""
+        return {os.path.normpath(p) for p in paths}
     # What the server names as this driver's own (NEXUS_AI_OWN_DIRS: its directory and temporary one, only where no
     # other AI names them) and its own line's directories (NEXUS_AI_OWN_WRITERS).
     own_dirs, own_line = set(), set()
@@ -262,7 +265,9 @@ def write_grants(config, environ=None, name=None, cwd=None):
     for p in server or ():
         f = forms(p)
         out |= f
-        if not keys(f) & keys(own_dirs):
+        # Own only by the very same path (unfolded): on Linux two directories differing in Unicode normalization or
+        # case are two, and folding here would take another AI's for this one's. Folding is for refusing only.
+        if not exact(f) & exact(own_dirs):
             server_others |= f
     # Its own, which a directory it writes may be or hold, only where no other AI or source names the same directory
     # (models/ConfiguredDirs.tla, OwnDirRule "unique"): the server's own directories, and its registry home unless
@@ -272,7 +277,7 @@ def write_grants(config, environ=None, name=None, cwd=None):
     mine = {d for d in own_dirs if _fold(os.path.normpath(d)) not in keys(other_rows)}
     if not keys(my_home) & keys(other_rows | server_others):
         mine |= my_home
-    others = {o for o in other_rows | server_others if _fold(os.path.normpath(o)) not in keys(mine)}
+    others = {o for o in other_rows | server_others if os.path.normpath(o) not in exact(mine)}
     # Its own line's directories, less any another AI's registry row names: those it may be, never hold.
     own_line = {o for o in own_line if _fold(os.path.normpath(o)) not in keys(other_rows)}
     out.discard("/")
@@ -337,9 +342,10 @@ def directory_refusal(path, grants, home=None, for_write=False):
                     "give a directory no AI writes the parent of")
     # A directory written is never another AI's writer, nor holds one: this AI could rename that one and put a link in
     # its place (the work root holding another AI's directory, a volume holding its registry home).
-    own_line = {_fold(o) for o in getattr(grants, "own_line", ())}
+    # Its own line's directory it may be: the very same path, never one that only folds to it.
+    own_line = {os.path.normpath(o) for o in getattr(grants, "own_line", ())}
     for g in sorted(getattr(grants, "others", grants)) if for_write else ():
-        if _under(g, real) and not (_fold(g) == _fold(real) and _fold(g) in own_line):
+        if _under(g, real) and not (os.path.normpath(g) == real and real in own_line):
             return (f"{'is' if _fold(g) == _fold(real) else 'holds'} {g}, a directory another AI writes, which this AI "
                     "could then rename and put a link in its place")
     return ""
