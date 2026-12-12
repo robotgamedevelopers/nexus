@@ -1233,6 +1233,150 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_no_env_print_and_key_shapes() {
+    Redactor red;
+    red.add_secret_view("REGISTERED_BUS_PW", "exact_registered_pw_9988");
+
+    // 1. Additional key shapes (secrets/no-env-print)
+    const std::string key_shapes =
+        "stripe_live=sk_live_fictional1234567890 "
+        "openai_svc=sk-svcacct-fictional1234567890 "
+        "stripe_wh=whsec_fictional1234567890abcd "
+        "slack_app=xapp-1-A0123456789-fictional "
+        "npm_tok=npm_fictional1234567890abcdef "
+        "pypi_tok=pypi-fictional1234567890abcdef "
+        "hf_tok=hf_fictional1234567890abcdef "
+        "do_pat=dop_v1_fictional1234567890abcdef "
+        "do_oauth=doo_v1_fictional1234567890abcdef";
+    const std::string scrubbed_keys = red.scrub(key_shapes);
+    CHECK(!contains(scrubbed_keys, "fictional1234567890"));
+    CHECK(!contains(scrubbed_keys, "A0123456789"));
+    CHECK(contains(scrubbed_keys, "[REDACTED:API_KEY]"));
+    CHECK(contains(scrubbed_keys, "[REDACTED:SLACK_TOKEN]"));
+    CHECK(contains(scrubbed_keys, "[REDACTED:NPM_TOKEN]"));
+    CHECK(contains(scrubbed_keys, "[REDACTED:PYPI_TOKEN]"));
+    CHECK(contains(scrubbed_keys, "[REDACTED:HF_TOKEN]"));
+    CHECK(contains(scrubbed_keys, "[REDACTED:DO_TOKEN]"));
+
+    // 2. Plain env / printenv / export / declare -x dump: secret vars redacted, non-secret vars preserved
+    const std::string env_dump =
+        "PATH=/usr/local/bin:/usr/bin:/bin\n"
+        "HOME=/tmp/example-home\n"
+        "USER=exampleuser\n"
+        "SSH_AUTH_SOCK=/tmp/ssh-agent.sock\n"
+        "SSH_PUBLIC_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKeyMaterial\n"
+        "TOKEN_COUNT=42\n"
+        "API_KEY_PATH=/etc/example/key.path\n"
+        "PASSWORD_FILE=/etc/example/pw.file\n"
+        "HAS_KEY=1\n"
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYFICTIONALKEY\n"
+        "NOVA_BUS_PASSWORD=raw_bus_password_12345\n"
+        "export ANTHROPIC_API_KEY=\"quoted raw secret with spaces 7788\"\n"
+        "declare -x MOX_MAIL_PASSWD='single_quoted_secret_4455'\n"
+        "GH_GATE_TOKEN=raw_gate_token_6677\n"
+        "GITHUB_PAT=raw_pat_value_8899\n"
+        "SSH_PRIVATE_KEY=base64_private_key_material_1122\n"
+        "CLIENT_SECRET=exact_registered_pw_9988\n";
+    const std::string scrubbed_env = red.scrub(env_dump);
+    CHECK(contains(scrubbed_env, "PATH=/usr/local/bin:/usr/bin:/bin"));
+    CHECK(contains(scrubbed_env, "HOME=/tmp/example-home"));
+    CHECK(contains(scrubbed_env, "SSH_AUTH_SOCK=/tmp/ssh-agent.sock"));
+    CHECK(contains(scrubbed_env, "SSH_PUBLIC_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKeyMaterial"));
+    CHECK(contains(scrubbed_env, "TOKEN_COUNT=42"));
+    CHECK(contains(scrubbed_env, "API_KEY_PATH=/etc/example/key.path"));
+    CHECK(contains(scrubbed_env, "PASSWORD_FILE=/etc/example/pw.file"));
+    CHECK(contains(scrubbed_env, "HAS_KEY=1"));
+    CHECK(!contains(scrubbed_env, "wJalrXUtnFEMI"));
+    CHECK(!contains(scrubbed_env, "raw_bus_password_12345"));
+    CHECK(!contains(scrubbed_env, "quoted raw secret with spaces 7788"));
+    CHECK(!contains(scrubbed_env, "single_quoted_secret_4455"));
+    CHECK(!contains(scrubbed_env, "raw_gate_token_6677"));
+    CHECK(!contains(scrubbed_env, "raw_pat_value_8899"));
+    CHECK(!contains(scrubbed_env, "base64_private_key_material_1122"));
+    CHECK(!contains(scrubbed_env, "exact_registered_pw_9988"));
+    CHECK(contains(scrubbed_env, "AWS_SECRET_ACCESS_KEY=[REDACTED:ENV_SECRET]"));
+    CHECK(contains(scrubbed_env, "NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]"));
+    CHECK(contains(scrubbed_env, "export ANTHROPIC_API_KEY=[REDACTED:ENV_SECRET]"));
+    CHECK(contains(scrubbed_env, "declare -x MOX_MAIL_PASSWD=[REDACTED:ENV_SECRET]"));
+    CHECK(contains(scrubbed_env, "GH_GATE_TOKEN=[REDACTED:ENV_SECRET]"));
+    CHECK(contains(scrubbed_env, "GITHUB_PAT=[REDACTED:ENV_SECRET]"));
+    CHECK(contains(scrubbed_env, "SSH_PRIVATE_KEY=[REDACTED:ENV_SECRET]"));
+    // Pass 1 registered exact-secret <NAME> label must not be clobbered by Pass 2
+    CHECK(contains(scrubbed_env, "CLIENT_SECRET=<REGISTERED_BUS_PW>"));
+
+    // 3. JSON-escaped stdout and JSON object env dumps preserve valid JSON framing
+    const std::string json_stdout =
+        "{\"stdout\":\"PATH=/usr/bin\\nNOVA_BUS_PASSWORD=json_stdout_secret_3344\\nHOME=/tmp\",\"exit\":0}";
+    const std::string scrubbed_json_stdout = red.scrub(json_stdout);
+    CHECK(!contains(scrubbed_json_stdout, "json_stdout_secret_3344"));
+    CHECK(scrubbed_json_stdout ==
+          "{\"stdout\":\"PATH=/usr/bin\\nNOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]\\nHOME=/tmp\",\"exit\":0}");
+
+    const std::string json_env_obj =
+        "{\"PATH\": \"/usr/bin\", \"AWS_SECRET_ACCESS_KEY\": \"json_obj_secret_5566\", \"TOKEN_COUNT\": \"42\"}";
+    const std::string scrubbed_json_obj = red.scrub(json_env_obj);
+    CHECK(!contains(scrubbed_json_obj, "json_obj_secret_5566"));
+    CHECK(scrubbed_json_obj ==
+          "{\"PATH\": \"/usr/bin\", \"AWS_SECRET_ACCESS_KEY\": \"[REDACTED:ENV_SECRET]\", \"TOKEN_COUNT\": \"42\"}");
+
+    // 4. Streaming holdback across odd chunk boundaries (quoted spaces + JSON object env dump)
+    const std::string stream_input =
+        "PATH=/bin\nexport NOVA_BUS_PASSWORD=\"split secret with spaces 9900\"\n"
+        "{\"CLIENT_SECRET\": \"split_json_env_secret_1122\", \"USER\": \"alice\"}\n";
+    for (std::size_t step : {std::size_t{1}, std::size_t{3}, std::size_t{7}, std::size_t{13}}) {
+        StreamRedactor sr(red);
+        std::string streamed;
+        for (std::size_t i = 0; i < stream_input.size(); i += step) {
+            streamed += sr.feed(std::string_view(stream_input).substr(i, std::min(step, stream_input.size() - i)));
+        }
+        streamed += sr.finish();
+        CHECK(!contains(streamed, "split secret with spaces 9900"));
+        CHECK(!contains(streamed, "split_json_env_secret_1122"));
+        CHECK(contains(streamed, "PATH=/bin"));
+        CHECK(contains(streamed, "export NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]"));
+        CHECK(contains(streamed, "\"CLIENT_SECRET\": \"[REDACTED:ENV_SECRET]\""));
+        CHECK(contains(streamed, "\"USER\": \"alice\""));
+    }
+
+    // 5. Streaming holdback when JSON secret value starts with uppercase [A-Z0-9_]
+    {
+        const std::string upper_json =
+            "{\"PATH\": \"/bin\", \"OPENAI_API_KEY\": \"MY_UPPER_SECRET_7788\", \"USER\": \"alice\"}\n";
+        const std::size_t split_at = upper_json.find("_7788");
+        CHECK(split_at != std::string::npos);
+        StreamRedactor sr(red);
+        std::string streamed = sr.feed(std::string_view(upper_json).substr(0, split_at));
+        streamed += sr.feed(std::string_view(upper_json).substr(split_at));
+        streamed += sr.finish();
+        CHECK(!contains(streamed, "MY_UPPER_SECRET_7788"));
+        CHECK(contains(streamed, "\"OPENAI_API_KEY\": \"[REDACTED:ENV_SECRET]\""));
+    }
+
+    // 6. Streaming holdback when an earlier '=' appears on the same line (e.g. URL query before quoted env secret)
+    {
+        const std::string eq_line =
+            "{\"url\":\"https://example.com?a=1\",\"stdout\":\"export NOVA_BUS_PASSWORD=\\\"url mate secret 4455\\\"\"}\n";
+        const std::size_t split_at = eq_line.find("4455");
+        CHECK(split_at != std::string::npos);
+        StreamRedactor sr(red);
+        std::string streamed = sr.feed(std::string_view(eq_line).substr(0, split_at));
+        streamed += sr.feed(std::string_view(eq_line).substr(split_at));
+        streamed += sr.finish();
+        CHECK(!contains(streamed, "url mate"));
+        CHECK(!contains(streamed, "4455"));
+        CHECK(contains(streamed, "export NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]"));
+    }
+
+    // 7. CRLF line endings preserve \r\n cleanly without swallowing \r into unquoted secret values
+    {
+        const std::string crlf = "NOVA_BUS_PASSWORD=crlf_secret_1122\r\nOK=1\r\n";
+        const std::string out = red.scrub(crlf);
+        CHECK(!contains(out, "crlf_secret_1122"));
+        CHECK(out == "NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]\r\nOK=1\r\n");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1241,6 +1385,7 @@ int main() {
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
     test_stream_redactor_long_tokens_h14();
+    test_no_env_print_and_key_shapes();
     test_concurrent_redactor_and_lock();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();

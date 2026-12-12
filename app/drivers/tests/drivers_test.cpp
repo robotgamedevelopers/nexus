@@ -1088,6 +1088,54 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
         CHECK(saw_after);
     }
 
+    // Env-dump streaming redaction (secrets/no-env-print) in StructuralTurnRedactor fallback
+    {
+        const std::string env_secret = "fictional_env_dump_secret_7744";
+        const std::string json_env_secret = "fictional_json_env_secret_8855";
+        CHECK(mgr->submit_prompt("s-nf", "env-dump-split", nullptr, false).is_ok());
+        proto::Text e1;
+        e1.turn = 4;
+        e1.delta = "PATH=/usr/bin\nAWS_SECRET_ACCESS_KEY=\"fictional_env_";
+        proto::Text e2;
+        e2.turn = 4;
+        e2.delta = "dump_secret_7744\"\n{\"ANTHROPIC_API_KEY\": \"fictional_json_";
+        proto::Text e3;
+        e3.turn = 4;
+        e3.delta = "env_secret_8855\"}\n{\"OPENAI_API_KEY\": \"UPPER_JSON_";
+        proto::Text e4;
+        e4.turn = 4;
+        e4.delta = "ENV_9900\"}\n{\"url\":\"https://x?a=1\",\"stdout\":\"export NOVA_BUS_PASSWORD=\\\"url eq ";
+        proto::Text e5;
+        e5.turn = 4;
+        e5.delta = "secret_6611\\\"\"}\nok_env_tail";
+        proto::Done dn4;
+        dn4.turn = 4;
+        host.enqueue_stdout_all(proto::encode_driver_message(e1));
+        CHECK(mgr->poll_session("s-nf", 0, 4000ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(e2));
+        CHECK(mgr->poll_session("s-nf", 0, 4001ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(e3));
+        CHECK(mgr->poll_session("s-nf", 0, 4002ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(e4));
+        CHECK(mgr->poll_session("s-nf", 0, 4003ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(e5));
+        host.enqueue_stdout_all(proto::encode_driver_message(dn4));
+        CHECK(mgr->poll_session("s-nf", 0, 4004ULL).is_ok());
+
+        const auto* snap4 = mgr->session("s-nf");
+        CHECK(snap4 != nullptr);
+        bool saw_ok_env_tail = false;
+        for (const auto& ti : snap4->transcript) {
+            CHECK(ti.text.find(env_secret) == std::string::npos);
+            CHECK(ti.text.find(json_env_secret) == std::string::npos);
+            CHECK(ti.text.find("UPPER_JSON_ENV_9900") == std::string::npos);
+            CHECK(ti.text.find("ENV_9900") == std::string::npos);
+            CHECK(ti.text.find("secret_6611") == std::string::npos);
+            if (ti.text.find("ok_env_tail") != std::string::npos) saw_ok_env_tail = true;
+        }
+        CHECK(saw_ok_env_tail);
+    }
+
     std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
 }
 void test_claude_steer_emits_stream_json() {
