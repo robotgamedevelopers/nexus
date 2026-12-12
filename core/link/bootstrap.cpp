@@ -56,9 +56,32 @@ public: Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms
         if (ps.ok()) ps = platform::local_pair(out_a, out_b);
         if (!ps.ok()) return Status{Code::os, ps.os_error, ps.what};
 
+        auto is_dangerous_env = [](std::string_view entry) -> bool {
+            const std::size_t eq = entry.find('=');
+            if (eq == std::string_view::npos) return true;
+            const std::string_view key = entry.substr(0, eq);
+            auto ci_eq = [](std::string_view a, std::string_view b) -> bool {
+                if (a.size() != b.size()) return false;
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+                    const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+                    if (ca != cb) return false;
+                }
+                return true;
+            };
+            auto ci_pfx = [&](std::string_view pfx) -> bool {
+                return key.size() >= pfx.size() && ci_eq(key.substr(0, pfx.size()), pfx);
+            };
+            return ci_pfx("LD_") || ci_pfx("DYLD_") || ci_pfx("BASH_FUNC_") ||
+                   ci_eq(key, "SSH_ASKPASS") || ci_eq(key, "SSH_ASKPASS_REQUIRE");
+        };
         platform::SpawnOptions spawn_opts;
         spawn_opts.argv = argv;
         spawn_opts.argv[0] = resolved;
+        spawn_opts.inherit_environment = false;
+        for (const std::string& e : platform::environment_entries()) {
+            if (!is_dangerous_env(e)) spawn_opts.environment.push_back(e);
+        }
         spawn_opts.handles = {{0, in_b.get()}, {1, out_b.get()}, {2, out_b.get()}};
         platform::Process child;
         ps = platform::Process::spawn(spawn_opts, child);
