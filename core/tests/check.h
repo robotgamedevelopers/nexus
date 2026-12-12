@@ -7,12 +7,6 @@
 #include <filesystem>
 #include <string>
 
-#if defined(_WIN32)
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
-
 #include "platform/platform.h"
 
 namespace check {
@@ -58,11 +52,7 @@ public:
     ScopedWorkDir() {
         namespace fs = std::filesystem;
         orig_ = fs::current_path();
-#if defined(_WIN32)
-        const auto pid = static_cast<unsigned long>(::_getpid());
-#else
-        const auto pid = static_cast<unsigned long>(::getpid());
-#endif
+        const auto pid = static_cast<unsigned long long>(nexus::core::platform::current_process_id());
         const auto tick = static_cast<unsigned long long>(
             std::chrono::steady_clock::now().time_since_epoch().count());
         dir_ = orig_ / ("run-" + std::to_string(pid) + "-" + std::to_string(tick));
