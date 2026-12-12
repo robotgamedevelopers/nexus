@@ -18,6 +18,10 @@ constexpr const char* kBundleFile = "/policy.bundle.json";
 constexpr const char* kIncomingFile = "/policy.bundle.json.server";
 
 bool readAll(const std::string& path, std::string* out) {
+    // The locked comparison in publish_bundle accepts regular files only. Never
+    // announce a stamp obtained by following a link that publication will refuse.
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) return false;
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     out->assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

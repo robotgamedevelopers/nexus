@@ -55,8 +55,45 @@ fn verdict_text(stamp: &str, applied: bool, why: &str) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&json!({"bundle": stamp, "applied": applied, "why": why}))?)
 }
 
-// Writes the verdict on the bundle stamped `stamp` into `dir`, whole or not at all (a rename).
+// A command registers before the rename. Keep its stamped answer until the command exits,
+// even if the worker refuses a server bundle between two polls of the latest verdict.
+// A private directory per invocation lets two commands wait for identical bytes, and dropping
+// it removes the reply too. The writer never recreates a departed command's directory.
+pub fn await_verdict(dir: &Path, stamp: &str) -> Result<tempfile::TempDir> {
+    Ok(tempfile::Builder::new().prefix(&reply_prefix(stamp)).tempdir_in(dir)?)
+}
+
+fn reply_prefix(stamp: &str) -> String {
+    format!(".policy-wait-{stamp}-")
+}
+
 fn write_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()> {
+    publish_verdict(dir, stamp, applied, why)?;
+    let prefix = reply_prefix(stamp);
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_name().as_encoded_bytes().starts_with(prefix.as_bytes()) {
+            continue;
+        }
+        // Skip links. A waiter may already have received the latest verdict and exited.
+        let path = entry.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+        if let Err(e) = publish_verdict(&path, stamp, applied, why)
+            && path.try_exists()?
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+// Writes the verdict whole or not at all (a rename).
+fn publish_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()> {
     let tmp = stage_verdict(dir, stamp, applied, why)?;
     tmp.persist(dir.join(VERDICT_FILE)).context("publishing the policy verdict")?;
     Ok(())
@@ -1032,6 +1069,31 @@ mod publication_tests {
         assert_eq!(verdict_for(dir, "server"), None);
         assert_eq!(std::fs::read(occupied)?, b"pending");
         assert_eq!(std::fs::read_dir(dir)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_waiter_keeps_its_answer_across_unrelated_verdicts() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        let mine = stamp(b"local");
+        let server = stamp(b"server");
+        let first = await_verdict(dir, &mine)?;
+        let second = await_verdict(dir, &mine)?;
+        let other = await_verdict(dir, &server)?;
+        assert_eq!(verdict_for(first.path(), &mine), None);
+        write_verdict(dir, &mine, true, "")?;
+        assert_eq!(verdict_for(other.path(), &mine), None);
+        write_verdict(dir, &server, false, "bad setting")?;
+        assert_eq!(verdict_for(dir, &mine), None);
+        assert_eq!(verdict_for(other.path(), &server), Some((false, "bad setting".into())));
+        assert_eq!(verdict_for(first.path(), &mine), Some((true, String::new())));
+        drop(first);
+        write_verdict(dir, &server, true, "")?;
+        assert_eq!(verdict_for(second.path(), &mine), Some((true, String::new())));
+        drop(second);
+        drop(other);
+        assert_eq!(std::fs::read_dir(dir)?.count(), 1);
         Ok(())
     }
 
