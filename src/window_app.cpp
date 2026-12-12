@@ -14,6 +14,7 @@
 #include "help_sheet.h"
 #include "pr/json.h"
 #include "style.h"
+#include "sync/dashboards.h"
 
 namespace nexus {
 namespace {
@@ -772,6 +773,41 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             !percentOrMs({"repeat_percent", 14}, mix.repeatPercent, 0) ||
             !percentOrMs({"floor_percent", 13}, mix.floorPercent, 0)) return fail();
     }
+
+    const auto dashboards = prJsonMember(doc, 0, {"dashboards", 10});
+    if (dashboards != kPrJsonMissing) {
+        whereIs("dashboards must map tab names to objects");
+        if (prJsonKind(doc, dashboards) != PrJsonKind_Object) return fail();
+        for (auto i = prJsonFirst(doc, dashboards); i != kPrJsonMissing; i = prJsonAfter(doc, dashboards, i)) {
+            const std::string name(stringAt(doc, i));
+            const auto entry = prJsonMember(doc, dashboards, {name.data(), name.size()});
+            whereIs("dashboards needs a valid tab name and an object for each dashboard");
+            if (name.empty() || name.size() > sync::kDashboardNameMax || prJsonKind(doc, entry) != PrJsonKind_Object ||
+                std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return fail();
+            whereIs("dashboards needs unique names");
+            auto [it, added] = surface.dashboards.try_emplace(name);
+            if (!added) return fail();
+            DashboardStyle& look = it->second;
+            for (auto j = prJsonFirst(doc, entry); j != kPrJsonMissing; j = prJsonAfter(doc, entry, j)) {
+                const auto key = stringAt(doc, j);
+                const auto value = prJsonMember(doc, entry, {key.data(), key.size()});
+                whereIs("dashboards." + name + "." + std::string(key) + " must be style, script, fit_selector or origin (strings)");
+                if (prJsonKind(doc, value) != PrJsonKind_String) return fail();
+                const auto text = stringAt(doc, value);
+                if (key == "style") look.style = text;
+                else if (key == "script") look.script = text;
+                else if (key == "fit_selector") look.fitSelector = text;
+                else if (key == "origin") {
+                    whereIs("dashboards." + name + ".origin needs an HTTP(S) origin without a path");
+                    if (!(text.starts_with("http://") || text.starts_with("https://"))) return fail();
+                    const auto host = text.substr(text.find("://") + 3);
+                    if (host.empty() || host.find_first_of("/?#@ \t\r\n") != std::string_view::npos) return fail();
+                    look.origin = text;
+                }
+                else return fail();
+            }
+        }
+    }
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6}); whereIs("sounds");
     if (sounds != kPrJsonMissing) {
         // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.
@@ -1128,8 +1164,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             !readPoints(doc, box, {"text_peak", 9}, prompt.textPeak, 1, 8) ||
             !readPoints(doc, box, {"caret_peak", 10}, prompt.caretPeak, 1, 8) ||
             !readFlag(doc, box, {"bold", 4}, prompt.bold))) return fail();
-    whereIs("prompt_command, show_tabs, reorder_tabs, draft_commands_only, focus_prompt and voice_mic must each be true or false");
-    if (!readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
+    whereIs("prompt_query, prompt_command, show_tabs, reorder_tabs, draft_commands_only, focus_prompt and voice_mic must each be true or false");
+    if (!readFlag(doc, 0, {"prompt_query", 12}, surface.promptQuery) ||
+        !readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
             !readFlag(doc, 0, {"show_tabs", 9}, surface.showTabs) ||
             !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs) ||
             !readFlag(doc, 0, {"draft_commands_only", 19}, surface.draftCommandsOnly) ||
