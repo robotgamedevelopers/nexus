@@ -354,7 +354,6 @@ void schedule() {
 void args() {
     Settings s = settings();
     s.keep = {"/k"};
-    s.hostRoots = {kRoot + "/mirrors"};
     s.cache = false;
     s.spill = false;
     s.clones = true;
@@ -368,7 +367,7 @@ void args() {
     back.enabled = s.enabled;
     back.dryRun = s.dryRun;
     check(back.roots == s.roots && back.temps == s.temps && back.jobsDir == s.jobsDir && back.keep == s.keep &&
-        back.tempPrefixes == s.tempPrefixes && back.hostRoots == s.hostRoots && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
+        back.tempPrefixes == s.tempPrefixes && back.hostRoots.empty() && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
         "the same settings");
     check(dryRun && reason == "pressure: x" && busy == std::vector<std::string>{"/busy"}, "dry run, reason, busy");
     check(!parseArgs({"--home", "/h", "--quiet", "-1"}, &back, &dryRun, &reason, &busy, &why) &&
@@ -376,6 +375,9 @@ void args() {
     check(!parseArgs({"--home", "/h", "--off", "src"}, &back, &dryRun, &reason, &busy, &why) &&
         why.find("no class src") != std::string::npos, "an unknown class is refused", why);
     check(!parseArgs({"--root", "/r"}, &back, &dryRun, &reason, &busy, &why), "the home is needed");
+    // Host roots are refused at load until their guards are in (kHostRootsRefused): the run will not take one.
+    check(!parseArgs({"--home", "/h", "--root", "/r", "--host-root", "/r"}, &back, &dryRun, &reason, &busy, &why) &&
+        why == kHostRootsRefused, "a host root is refused by the run", why);
 }
 
 void rootFloors() {
@@ -679,8 +681,11 @@ void policy() {
     check(fromPolicy("{\"remove\": {\"spill\": false}}", kHome, &s, &why) && !s.spill && s.temp,
         "spilled tool answers can be listed only", why);
     check(s.hostRoots.empty(), "no host roots by default: housekeeping runs git in no clone");
-    check(fromPolicy("{\"roots\": [\"/srv/m\"], \"host_roots\": [\"/srv/m\"]}", kHome, &s, &why) &&
-        s.hostRoots == std::vector<std::string>{"/srv/m"}, "host roots read", why);
+    // Refused at load until their guards are in: the server then keeps no house, and says why.
+    why.clear();
+    check(!fromPolicy("{\"roots\": [\"/srv/m\"], \"host_roots\": [\"/srv/m\"]}", kHome, &s, &why) &&
+        why == kHostRootsRefused, "a non-empty host_roots is refused at load", why);
+    check(fromPolicy("{\"host_roots\": []}", kHome, &s, &why) && s.hostRoots.empty(), "an empty one loads", why);
     check(!fromPolicy("{\"host_roots\": \"/srv/m\"}", kHome, &s, &why), "host roots must be a list");
 }
 

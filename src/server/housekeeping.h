@@ -170,6 +170,15 @@ Judgement judge(Kind kind, const Facts& facts, const Settings& settings, std::in
 
 // Whether housekeeping may run git in a clone at `path`: it is under one of the settings' host roots.
 bool hostOnly(const std::string& path, const Settings& settings);
+// Host roots are refused at load (the policy's answer, fromPolicy, and the run's --host-root, parseArgs) until the
+// guards they need are in: the .git walk covering include.path, includeIf and .git/commondir; signatures never shown
+// (log.showSignature, gpg.program); and each host root checked against the AIs' directories and the temporary
+// directories on resolved, case-folded paths. A non-empty host_roots then turns housekeeping off, saying so.
+inline constexpr std::string_view kHostRootsRefused =
+    "housekeeping's host_roots is refused by this build: git in a host root waits for the .git walk to cover "
+    "include.path, includeIf and .git/commondir, for signatures never to be shown, and for host roots to be checked "
+    "against the AI and temporary directories on resolved, case-folded paths; leave host_roots empty";
+
 // Why a clone outside every host root is kept (Facts::gitRefused).
 inline constexpr std::string_view kNotHostRoot =
     "it is not under a host root (housekeeping.host_roots), so an AI may write it";
