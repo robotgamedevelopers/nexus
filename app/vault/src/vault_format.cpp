@@ -14,6 +14,13 @@ constexpr std::uint8_t kKemMlKem768X25519 = 1;
 constexpr std::size_t kMaxSeatBytes = 64;
 constexpr std::size_t kMaxRecipients = 16;
 constexpr std::size_t kMaxPayloadBytes = 8u * 1024u * 1024u;
+// Payload encoding limits. parse_payload refuses anything past these, so seal_vault_v2 must refuse the same
+// payloads up front: a vault sealed past them could never be opened again (whole-seat lockout).
+constexpr std::size_t kMaxSecrets = 4096;
+constexpr std::size_t kMaxKeySeeds = 256;
+constexpr std::size_t kMaxEntryNameBytes = 0xFFFFu; // u16 length prefix
+constexpr std::size_t kMaxSecretValueBytes = 65536;
+constexpr std::size_t kMaxKeySeedBytes = 4096;
 
 bool starts_with(std::string_view s, std::string_view p) {
     return s.size() >= p.size() && s.substr(0, p.size()) == p;
@@ -73,6 +80,41 @@ std::array<std::uint8_t, 32> hybrid_wrap_key(const std::uint8_t ss_kem[32], cons
     return key;
 }
 
+// The one statement of what parse_payload can read back; seal_vault_v2 refuses everything else.
+bool payload_within_format_limits(const VaultPayload& payload, std::string& why) {
+    if (payload.secrets.size() > kMaxSecrets) {
+        why = "too many secrets for one seat vault (" + std::to_string(payload.secrets.size()) + " > " +
+              std::to_string(kMaxSecrets) + ")";
+        return false;
+    }
+    if (payload.key_seeds.size() > kMaxKeySeeds) {
+        why = "too many minted key seeds for one seat vault (" + std::to_string(payload.key_seeds.size()) + " > " +
+              std::to_string(kMaxKeySeeds) + ")";
+        return false;
+    }
+    for (const auto& [name, val] : payload.secrets) {
+        if (name.empty() || name.size() > kMaxEntryNameBytes) {
+            why = "secret name length out of range";
+            return false;
+        }
+        if (val.size() > kMaxSecretValueBytes) {
+            why = "secret value exceeds " + std::to_string(kMaxSecretValueBytes) + " bytes";
+            return false;
+        }
+    }
+    for (const auto& [kname, seed] : payload.key_seeds) {
+        if (kname.empty() || kname.size() > kMaxEntryNameBytes) {
+            why = "key seed name length out of range";
+            return false;
+        }
+        if (seed.size() > kMaxKeySeedBytes) {
+            why = "key seed exceeds " + std::to_string(kMaxKeySeedBytes) + " bytes";
+            return false;
+        }
+    }
+    return true;
+}
+
 void serialize_payload(const VaultPayload& payload, SecretBytes& out) {
     std::vector<std::uint8_t> raw;
     raw.reserve(512);
@@ -101,27 +143,27 @@ bool parse_payload(const SecretBytes& pt, VaultPayload& out) {
     if (!read_u64(p, end, out.generation)) return false;
 
     std::uint32_t n_sec = 0;
-    if (!read_u32(p, end, n_sec) || n_sec > 4096) return false;
+    if (!read_u32(p, end, n_sec) || n_sec > kMaxSecrets) return false;
     for (std::uint32_t i = 0; i < n_sec; ++i) {
         std::uint16_t nlen = 0;
         if (!read_u16(p, end, nlen) || nlen == 0 || end - p < nlen) return false;
         std::string name(reinterpret_cast<const char*>(p), nlen);
         p += nlen;
         std::uint32_t vlen = 0;
-        if (!read_u32(p, end, vlen) || vlen > 65536 || static_cast<std::size_t>(end - p) < vlen) return false;
+        if (!read_u32(p, end, vlen) || vlen > kMaxSecretValueBytes || static_cast<std::size_t>(end - p) < vlen) return false;
         out.secrets.emplace(std::move(name), SecretBytes(p, vlen));
         p += vlen;
     }
 
     std::uint32_t n_keys = 0;
-    if (!read_u32(p, end, n_keys) || n_keys > 256) return false;
+    if (!read_u32(p, end, n_keys) || n_keys > kMaxKeySeeds) return false;
     for (std::uint32_t i = 0; i < n_keys; ++i) {
         std::uint16_t klen = 0;
         if (!read_u16(p, end, klen) || klen == 0 || end - p < klen) return false;
         std::string kname(reinterpret_cast<const char*>(p), klen);
         p += klen;
         std::uint32_t slen = 0;
-        if (!read_u32(p, end, slen) || slen > 4096 || static_cast<std::size_t>(end - p) < slen) return false;
+        if (!read_u32(p, end, slen) || slen > kMaxKeySeedBytes || static_cast<std::size_t>(end - p) < slen) return false;
         out.key_seeds.emplace(std::move(kname), SecretBytes(p, slen));
         p += slen;
     }
@@ -426,6 +468,11 @@ Status seal_vault_v2(std::string_view seat, const std::vector<PqPublicKey>& reci
     for (const auto& r : recipients) raw_recs.push_back(r.bech32);
     Status vs = validate_pq_recipients(raw_recs, nullptr, seat);
     if (!vs.ok()) return vs;
+    if (std::string why; !payload_within_format_limits(payload, why)) {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "refusing to seal a vault payload that could not be opened again: " + why,
+                            std::string(seat), {}, {}, "remove unused secrets or minted keys from this seat first");
+    }
 
     SecretBytes dek(crypto::kAeadKeyBytes);
     if (!crypto::random_bytes(dek.data(), dek.size())) {
@@ -721,6 +768,7 @@ Status open_vault_v2(const std::vector<std::uint8_t>& blob, std::string_view exp
                             "restore vault from verified backup or recovery identity");
     }
     if (!parse_payload(pt, out)) {
+        out = VaultPayload{};
         return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt decrypted vault payload encoding", hdr.seat);
     }
     return Status::success();

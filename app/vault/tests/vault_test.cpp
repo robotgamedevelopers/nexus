@@ -1235,6 +1235,44 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
 
 } // namespace
 
+void test_seal_refuses_payload_open_cannot_read() {
+    phase("audit r1: seal refuses any payload open would refuse (no self-inflicted seat lockout)");
+    PqIdentity id;
+    CHECK_OK(generate_pq_identity(id));
+    auto seal_then_open = [&](const VaultPayload& vp, VaultPayload& out) -> Status {
+        std::vector<std::uint8_t> blob;
+        Status s = seal_vault_v2("emma", {id.pub}, vp, blob, 256);
+        if (!s.ok()) return s;
+        return open_vault_v2(blob, "emma", id, out);
+    };
+    // At every limit: seals and opens.
+    {
+        VaultPayload vp;
+        for (int i = 0; i < 4096; ++i) vp.secrets.emplace("S" + std::to_string(i), SecretBytes("SYNTH-SECRET-lim"));
+        for (int i = 0; i < 256; ++i) vp.key_seeds.emplace("k" + std::to_string(i), SecretBytes(std::vector<std::uint8_t>(64, 7)));
+        vp.secrets["S0"] = SecretBytes(std::vector<std::uint8_t>(65536, 'v'));
+        VaultPayload out;
+        CHECK_OK(seal_then_open(vp, out));
+        CHECK(out.secrets.size() == 4096 && out.key_seeds.size() == 256);
+    }
+    // One past each limit: refused at seal, so nothing unreadable is ever written.
+    VaultPayload too_many;
+    for (int i = 0; i < 4097; ++i) too_many.secrets.emplace("S" + std::to_string(i), SecretBytes("SYNTH-SECRET-lim"));
+    VaultPayload too_many_seeds;
+    for (int i = 0; i < 257; ++i) too_many_seeds.key_seeds.emplace("k" + std::to_string(i), SecretBytes(std::vector<std::uint8_t>(64, 7)));
+    VaultPayload empty_name;
+    empty_name.secrets.emplace("", SecretBytes("SYNTH-SECRET-empty"));
+    VaultPayload big_value;
+    big_value.secrets.emplace("BIG", SecretBytes(std::vector<std::uint8_t>(65537, 'v')));
+    VaultPayload big_seed;
+    big_seed.key_seeds.emplace("k", SecretBytes(std::vector<std::uint8_t>(4097, 7)));
+    for (const VaultPayload* vp : {&too_many, &too_many_seeds, &empty_name, &big_value, &big_seed}) {
+        VaultPayload out;
+        CHECK_REFUSED(seal_then_open(*vp, out), ErrorCode::invalid_argument);
+        CHECK(out.secrets.empty() && out.key_seeds.empty());
+    }
+}
+
 int main() {
     test_crypto_kats();
     test_pq_envelope_and_refusals();
@@ -1245,5 +1283,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_seal_refuses_payload_open_cannot_read();
     return check::finish("vault_unit_test");
 }
