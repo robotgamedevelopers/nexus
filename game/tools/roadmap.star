@@ -346,24 +346,25 @@ def parse_roadmap(sexp_text, overlay_texts = []):
 
 def _cell_done(nodes, node_id):
     stack = [node_id]
-    seen = {}
-    for _ in range(len(nodes) + 8):
+    seen = {node_id: True}
+    for _ in range(len(nodes) + 1):
         if not stack:
             break
         cur = stack.pop()
-        if cur in seen:
-            continue
-        seen[cur] = True
         nd = nodes[cur]
         if nd["type"] == "task":
             if nd["state"] != "done":
                 return False
         elif nd["type"] == "work-set":
             for c in nd["children"]:
-                stack.append(c)
+                if c not in seen:
+                    seen[c] = True
+                    stack.append(c)
         elif nd["type"] == "roadmap":
             for c in nd["cells"].values():
-                stack.append(c)
+                if c not in seen:
+                    seen[c] = True
+                    stack.append(c)
     return True
 
 def _safe_md_cell(s):
@@ -506,3 +507,23 @@ def test_roadmap_tool():
         fail("non-ASCII digit must parse as sym instead of crashing int()")
     if render_markdown(parsed["roadmap"], out, "docs/roadmap.sexp\n<!-- nova-work:core:end -->")["ok"]:
         fail("source_link marker injection must refuse")
+    # Regression: shared :done subtree in diamond DAG must never saturate _cell_done and hide a :todo child
+    dag_nodes = (
+        "(:schema 1 :root \"root\" :page (:roadmaps (\"a1\")) :nodes ("
+        + "(:id \"t_done\" :type :task :title \"Done\" :state :done :evidence (\"PR #1\")) "
+        + "(:id \"t_todo\" :type :task :title \"Todo\" :state :todo) "
+        + "(:id \"w_shared\" :type :work-set :children (\"t_done\")) "
+        + "(:id \"root\" :type :work-set :children (\"t_todo\" "
+        + " ".join(["\"w_shared\"" for _ in range(15)])
+        + ")) "
+        + "(:id \"a1\" :type :roadmap :rows ((\"r\" \"R\")) :columns ((\"c\" \"C\")) :cells ((\"r\" \"c\" \"root\")))))"
+    )
+    dag = parse_roadmap(dag_nodes)
+    if not dag["ok"]:
+        fail("diamond DAG must parse cleanly: " + dag.get("reason", ""))
+    dag_page = "<!-- nova-work:a1:start -->\n<!-- nova-work:a1:end -->\n"
+    dag_md = render_markdown(dag["roadmap"], dag_page, "docs/roadmap.sexp")
+    if not dag_md["ok"]:
+        fail("diamond DAG render failed: " + dag_md.get("reason", ""))
+    if "❌" not in dag_md["markdown"] or "✅" in dag_md["markdown"]:
+        fail("diamond DAG with :todo child must render as pending, never saturate to done")

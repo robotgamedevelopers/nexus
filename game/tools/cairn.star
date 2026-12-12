@@ -27,10 +27,17 @@ def valid_entry_id(s):
     return base not in RESERVED_WIN
 
 def _clone_store(store):
+    if type(store) != "dict":
+        return None
+    sessions = store.get("sessions", {})
+    entries = store.get("entries", {})
+    log = store.get("log", [])
+    if type(sessions) != "dict" or type(entries) != "dict" or type(log) != "list":
+        return None
     return {
-        "sessions": dict(store.get("sessions", {})),
-        "entries": dict(store.get("entries", {})),
-        "log": list(store.get("log", [])),
+        "sessions": dict(sessions),
+        "entries": dict(entries),
+        "log": list(log),
     }
 
 def cairn_open(store, session, source, stamp, publish = "never"):
@@ -43,6 +50,8 @@ def cairn_open(store, session, source, stamp, publish = "never"):
     if type(source) != "string" or type(stamp) != "string":
         return {"outcome": "refused", "reason": "invalid source or stamp"}
     st = _clone_store(store)
+    if st == None:
+        return {"outcome": "refused", "reason": "invalid store"}
     existing = st["sessions"].get(session)
     if existing != None:
         if (publish and existing["publish"] != publish) or (source and source != existing["source"]):
@@ -65,6 +74,8 @@ def cairn_append(store, session, entry_id, text, source, stamp, publish = ""):
     if publish != "" and publish not in POLICIES:
         return {"outcome": "refused", "reason": "invalid publish policy '" + publish + "'"}
     st = _clone_store(store)
+    if st == None:
+        return {"outcome": "refused", "reason": "invalid store"}
     sess = st["sessions"].get(session)
     if sess == None:
         pol = publish if publish else "manual"
@@ -96,15 +107,25 @@ def cairn_append(store, session, entry_id, text, source, stamp, publish = ""):
     return {"outcome": "ok", "duplicate": False, "store": st, "entry": entry}
 
 def cairn_receipt(store, session):
+    if type(store) != "dict" or type(session) != "string":
+        return []
+    entries = store.get("entries", {})
+    if type(entries) != "dict":
+        return []
     rows = []
-    for _, e in store.get("entries", {}).items():
-        if e["session"] == session:
+    for _, e in entries.items():
+        if type(e) == "dict" and e.get("session") == session:
             rows.append(e)
-    return sorted(rows, key = lambda r: (r["stamp"], r["id"]))
+    return sorted(rows, key = lambda r: (str(r.get("stamp", "")), str(r.get("id", ""))))
 
 def cairn_index(store):
-    rows = list(store.get("entries", {}).values())
-    return sorted(rows, key = lambda r: (r["stamp"], r["session"], r["id"]))
+    if type(store) != "dict":
+        return []
+    entries = store.get("entries", {})
+    if type(entries) != "dict":
+        return []
+    rows = [e for e in entries.values() if type(e) == "dict"]
+    return sorted(rows, key = lambda r: (str(r.get("stamp", "")), str(r.get("session", "")), str(r.get("id", ""))))
 
 def _normalize_text(s):
     strip_chars = "*_`>#|[]()"
@@ -315,8 +336,9 @@ def cairn_verify(files_dict):
         if type(raw) != "string":
             issues.append({"file": str(fname), "kind": "invalid", "detail": "file contents must be a string"})
             continue
-        meta, _ = _strip_frontmatter(raw.replace("\r\n", "\n"))
-        if raw.startswith("---\n") and not meta:
+        norm = raw.replace("\r\n", "\n")
+        meta, _ = _strip_frontmatter(norm)
+        if norm.startswith("---\n") and not meta:
             issues.append({"file": fname, "kind": "frontmatter", "detail": "unclosed YAML frontmatter"})
         masked = _mask_markdown_code(raw)
         base_dir = _rel_dir(fname)
@@ -453,3 +475,10 @@ def test_cairn_tool():
     st_ok = cairn_self_talk("2026-12-06: the check: build failed because hash missed; fix: recompute digest.")
     if not st_bad["flagged"] or st_ok["flagged"]:
         fail("self_talk detection mismatch")
+    # Regression: unclosed CRLF frontmatter must fail verify; malformed store shapes must refuse without panic
+    if cairn_verify({"crlf.md": "---\r\ntitle: unclosed\r\nbody without fence"})["ok"]:
+        fail("unclosed CRLF YAML frontmatter must fail cairn_verify")
+    if cairn_open({"sessions": "bad", "entries": {}, "log": []}, "s-x", "antigravity", "2026-12-06T10:00:00Z", "manual")["outcome"] != "refused":
+        fail("malformed sessions field must refuse cleanly")
+    if cairn_receipt("bad", "s-x") != [] or cairn_index({"entries": "bad"}) != []:
+        fail("malformed cairn_receipt / cairn_index inputs must return empty list without panic")

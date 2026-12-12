@@ -15,13 +15,16 @@ def decide_reserve(req, ledger, capacity = 8, is_child = False):
 
     action = req.get("action", "acquire")
     raw_slots = req.get("slots", 1)
-    exclusive = bool(req.get("exclusive", False))
+    raw_exclusive = req.get("exclusive", False)
     raw_mins = req.get("minutes", 30)
     raw_wait = req.get("waitSeconds", 0)
     lease_id = req.get("lease", "")
 
     if type(action) != "string" or type(lease_id) != "string":
         return {"ok": False, "reason": "invalid action or lease type"}
+    if type(raw_exclusive) != "bool":
+        return {"ok": False, "reason": "exclusive must be boolean"}
+    exclusive = raw_exclusive
     if type(raw_slots) != "int" or type(raw_mins) != "int" or type(raw_wait) != "int":
         return {"ok": False, "reason": "slots, minutes, and waitSeconds must be integers"}
 
@@ -57,7 +60,7 @@ def decide_reserve(req, ledger, capacity = 8, is_child = False):
 
     need = capacity if exclusive else slots
     if used + need > capacity:
-        return {"ok": False, "code": 75, "reason": "no slot: want " + str(need) + " of " + str(capacity) + ", " + str(capacity - used) + " free"}
+        return {"ok": False, "code": 75, "reason": "no slot: want " + str(need) + " of " + str(capacity) + ", " + str(max(0, capacity - used)) + " free"}
 
     token = lease_id if action == "renew" else _next_lease_token(ledger)
     new_l = dict(ledger)
@@ -93,3 +96,5 @@ def test_reserve_policy_tool():
     r_ex2 = decide_reserve({"action": "acquire", "exclusive": True, "minutes": 30}, r_rel["ledger"], 8, False)
     if not r_ex2["ok"] or r_ex2["lease"]["slots"] != 8:
         fail("exclusive after release must take full capacity")
+    if decide_reserve({"action": "acquire", "slots": 1, "exclusive": "false", "minutes": 10}, {}, 8, False)["ok"]:
+        fail("string exclusive flag must refuse cleanly")
