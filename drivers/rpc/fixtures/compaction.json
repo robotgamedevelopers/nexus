@@ -1,0 +1,18 @@
+{
+  "muse": {
+    "source": "Muse 1.4.7-R6101.1 binary, tbh_protocol item/started, item/completed and CompactionOutcome",
+    "basis": "Synthetic root-turn items. The outcome enum distinguishes compacted from noop.",
+    "messages": [
+      ["item/started", {"sessionId":"root","item":{"kind":"compaction","itemId":"c1","turnId":"turn","status":"inProgress"}}],
+      ["item/completed", {"sessionId":"root","item":{"kind":"compaction","itemId":"c1","turnId":"turn","status":"completed","outcome":"compacted"}}]
+    ]
+  },
+  "grok": {
+    "source": "Grok 1.0.106 binary, SessionUpdate auto_compact_started/completed/failed/cancelled, x.ai/session_notification and _meta.eventId",
+    "basis": "Synthetic updates using the direct ACP notification envelope present in the Grok 1.0.88 fixtures. Each event has a separate ID.",
+    "messages": [
+      ["_x.ai/session_notification", {"sessionId":"root","_meta":{"eventId":"begin"},"update":{"sessionUpdate":"auto_compact_started","tokens_used":96000,"context_window":100000,"percentage":96,"no_estimate":false}}],
+      ["_x.ai/session_notification", {"sessionId":"root","_meta":{"eventId":"end"},"update":{"sessionUpdate":"auto_compact_completed","tokens_before":96000,"tokens_after":31000,"summary_preview":null,"compaction_recorded":true}}]
+    ]
+  }
+}
