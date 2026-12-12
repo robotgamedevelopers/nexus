@@ -5,7 +5,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -740,6 +744,69 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+
+void test_host_security_path_traversal_symlink_oversize_and_json_nan() {
+    // 1. json_lite: NaN/Inf serialize to valid JSON "null", and 1e400 overflow is rejected.
+    {
+        double qnan = std::numeric_limits<double>::quiet_NaN();
+        double pinf = std::numeric_limits<double>::infinity();
+        check_str(detail::json_dump(detail::JsonValue(qnan)) == "null", "NaN must dump as null");
+        check_str(detail::json_dump(detail::JsonValue(pinf)) == "null", "+Inf must dump as null");
+        check_str(detail::json_dump(detail::JsonValue(-pinf)) == "null", "-Inf must dump as null");
+        detail::JsonValue parsed;
+        std::string jerr;
+        check_str(!detail::parse_json("1e400", parsed, jerr), "1e400 must fail finite parse");
+    }
+
+    // 2. Path traversal and absolute paths in extra_rel_paths must be rejected without hurting live bundle.
+    ViewsHost host;
+    CompileReport ok_rep = host.load_from_directory(g_repo_root, true);
+    check_str(ok_rep.ok, "initial load failed: " + ok_rep.error);
+    uint64_t live_gen = host.live_generation();
+
+    CompileReport trav = host.load_from_directory(g_repo_root, true, {"../outside.star"});
+    check_str(!trav.ok && trav.error.find("traversal") != std::string::npos,
+              "path traversal must be rejected, got: " + trav.error);
+    check(host.live_generation() == live_gen, "live generation must remain intact after traversal refusal");
+
+    CompileReport abs_rep = host.load_from_directory(g_repo_root, true, {"/etc/passwd"});
+    check_str(!abs_rep.ok && abs_rep.error.find("absolute") != std::string::npos,
+              "absolute path must be rejected, got: " + abs_rep.error);
+
+    // 3. Symlink escape and >4 MiB file inside a temp dir must be rejected.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path tmp_base = fs::temp_directory_path(ec) / "nexus_views_sec_test";
+    fs::remove_all(tmp_base, ec);
+    fs::path tmp_root = tmp_base / "root";
+    fs::create_directories(tmp_root / "game" / "views", ec);
+    fs::path outside = tmp_base / "secret.star";
+    {
+        std::ofstream f(outside, std::ios::binary);
+        f << "SECRET = 1\n";
+    }
+    fs::path first_mod = tmp_root / "game" / "views" / "ui_dsl.star";
+    fs::create_symlink(outside, first_mod, ec);
+    if (!ec) {
+        CompileReport sym_rep = host.load_from_directory(tmp_root.string(), false);
+        check_str(!sym_rep.ok && sym_rep.error.find("escapes") != std::string::npos,
+                  "symlink escape must be rejected, got: " + sym_rep.error);
+        fs::remove(first_mod, ec);
+    }
+
+    {
+        std::ofstream f(first_mod, std::ios::binary);
+        std::string chunk(65536, ' ');
+        for (int i = 0; i < 66; ++i) {
+            f.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+    }
+    CompileReport big_rep = host.load_from_directory(tmp_root.string(), false);
+    check_str(!big_rep.ok && big_rep.error.find("4 MiB") != std::string::npos,
+              "oversized module file must be rejected, got: " + big_rep.error);
+    fs::remove_all(tmp_base, ec);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -760,6 +827,7 @@ int main(int argc, char** argv) {
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
     test_concurrent_reader_reload_contention();
+    test_host_security_path_traversal_symlink_oversize_and_json_nan();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
     return 0;

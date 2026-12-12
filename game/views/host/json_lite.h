@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -87,11 +88,13 @@ inline std::string json_escape(const std::string& in) {
     return out;
 }
 
-inline std::string json_dump(const JsonValue& v) {
+inline std::string json_dump_depth(const JsonValue& v, int depth) {
+    if (depth > 64) return "null";
     if (v.is_null()) return "null";
     if (const auto* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const auto* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
     if (const auto* d = std::get_if<double>(&v.data)) {
+        if (!std::isfinite(*d)) return "null";
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.17g", *d);
         return buf;
@@ -101,7 +104,7 @@ inline std::string json_dump(const JsonValue& v) {
         std::string out = "[";
         for (size_t idx = 0; idx < a->size(); ++idx) {
             if (idx > 0) out.push_back(',');
-            out += json_dump((*a)[idx]);
+            out += json_dump_depth((*a)[idx], depth + 1);
         }
         out.push_back(']');
         return out;
@@ -114,12 +117,16 @@ inline std::string json_dump(const JsonValue& v) {
             first = false;
             out += json_escape(kv.first);
             out.push_back(':');
-            out += json_dump(kv.second);
+            out += json_dump_depth(kv.second, depth + 1);
         }
         out.push_back('}');
         return out;
     }
     return "null";
+}
+
+inline std::string json_dump(const JsonValue& v) {
+    return json_dump_depth(v, 0);
 }
 
 class JsonParser {
@@ -307,6 +314,10 @@ private:
         }
         try {
             double dv = std::stod(token);
+            if (!std::isfinite(dv)) {
+                err = "non-finite JSON number";
+                return false;
+            }
             out = JsonValue(dv);
             return true;
         } catch (...) {
@@ -388,6 +399,11 @@ private:
 };
 
 inline bool parse_json(const std::string& input, JsonValue& out, std::string& err) {
+    constexpr size_t kMaxJsonBytes = 16u * 1024u * 1024u;
+    if (input.size() > kMaxJsonBytes) {
+        err = "JSON input exceeds maximum size (16 MiB)";
+        return false;
+    }
     JsonParser parser(input);
     return parser.parse(out, err);
 }
