@@ -72,17 +72,10 @@ ServerBundleOutcome takeServerBundle(const std::string& home, const sync::UiBund
         decision.checked(bundle.stamp, false);
         return out;
     }
-    // The person applied a bundle on this machine while it was checked: theirs stands (models/UiBundle.tla
-    // WritesOnlyOverBase).
-    if (localBundleStamp(home) != local) {
+    // The last stamp check and rename share the local apply's lock (UiBundle.tla WritesOnlyOverBase).
+    if (!policy::publishServerBundle(home, local, out.why)) {
         std::filesystem::remove(incoming, ec);
-        out.step = sync::UiBundleWindow::Step::Kept;
-        return out;
-    }
-    std::filesystem::rename(incoming, home + kBundleFile, ec);
-    if (ec) {
-        out.why = "could not put it in place of " + home + kBundleFile + ": " + ec.message();
-        std::filesystem::remove(incoming, ec);
+        if (out.why.empty()) out.step = sync::UiBundleWindow::Step::Kept;
         return out;
     }
     decision.checked(bundle.stamp, true);

@@ -12,6 +12,9 @@ struct NexusPolicyHost;
 
 namespace nexus::policy {
 
+// True when installed, false with no error when a local apply won the race.
+bool publishServerBundle(const std::string& home, const std::string& expected, std::string& why);
+
 class Host {
 public:
     explicit Host(const char* side);

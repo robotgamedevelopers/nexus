@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
-use nexus_policy_runtime::{Bundle, LIMIT, Program, read, stamp, verdict_for};
+use nexus_policy_runtime::{Bundle, LIMIT, Program, apply_bundle, read, stamp, verdict_for};
 use std::{
     collections::BTreeMap,
     env,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -107,12 +107,7 @@ fn run() -> Result<()> {
         );
     }
     let path = dir.join("policy.bundle.json");
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    tmp.write_all(&bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&path)?;
-    #[cfg(unix)]
-    std::fs::File::open(&dir)?.sync_all()?;
+    apply_bundle(&dir, &bytes)?;
     if side == "client" {
         // The running window reads the bundle within a quarter second and says whether it took it (VERDICT_FILE): a
         // refusal is told here with the window's reason, so the edit can be fixed and applied again; the last good
