@@ -1766,6 +1766,12 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     if (tabs.empty()) tabs.push_back(target);
     for (const SessionId tab : tabs)
         if (!deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, tab, true)) return {};
+    // Waiting on a reply (awaitsReply): the sender now waits on `to`, and `to`'s wait on the sender, if any, is
+    // answered by this message. Another tab of the sender's own is no peer.
+    if (sender != to) {
+        awaiting_[sender][to] = AwaitedReply{from, goalClock_()};
+        if (const auto theirs = awaiting_.find(to); theirs != awaiting_.end()) theirs->second.erase(sender);
+    }
     return id;
 }
 
@@ -5690,7 +5696,9 @@ void Hub::refresh(SessionId id) {
             pipWhy = "a file job runs";
         } else if (waiting_.contains(id) && pendingShowsWork(stopped(stored->info.aiName), view.credits.out)) {
             view.activity = Activity::Working;
-            pipWhy = "pending work it waits on: a wake, a ledger declaration or a reply";
+            const std::string peer = awaitedPeer(id, goalClock_());
+            pipWhy = peer.empty() ? std::string("pending work it waits on: a wake or a ledger declaration")
+                                  : "pending work it waits on: a reply from " + peer;
         } else {
             pipWhy = stopped(stored->info.aiName) ? "stopped by the person; waiting for their prompt"
                                                   : "waiting for the person";
@@ -5939,6 +5947,56 @@ std::uint64_t Hub::conversationStart(SessionId id) const {
     return start;
 }
 
+bool Hub::replyMayCome(const std::string& peer, AwaitedReply& wait, std::uint64_t now) {
+    if (now >= wait.since + kAwaitReplyMs) return false;
+    if (stopped(peer) || presenceOf(peer).duty == Duty::Off) return false;
+    // The peer as its supervisor says it runs (sessionWorking: a turn open, its harness's or children's work, a prompt
+    // about to open one) or a file job runs, never its shown pip: what is only pending there (its declarations, its
+    // wakes, its own waits on replies) sends nobody a reply, and would hold a cycle of waits blue (review of #1793).
+    bool any = false, runs = false, up = false, creditsOut = false;
+    for (const auto& s : state_.sessions()) {
+        if (s->info.aiName != peer || store_.closed(s->id)) continue;
+        any = true;
+        if (sessionWorking(s->id) || running_.contains(s->id)) runs = true;
+        if (s->activity != Activity::Down) up = true;
+        if (rawCredits(s->id, s->info.account).out) creditsOut = true;
+    }
+    // No session yet: the message makes one, and starts it.
+    if (!any) return true;
+    if (runs) {
+        wait.seenRun = true;
+        return true;
+    }
+    // Every session down, or out of credits with nothing running: nothing will come. At rest once it has run since the
+    // message: it took it and finished with no reply. At rest and not yet run: it is still to take it.
+    if (!up || creditsOut) return false;
+    return !wait.seenRun;
+}
+
+std::string Hub::awaitedPeer(SessionId id, std::uint64_t now) {
+    const StoredSession* stored = store_.find(id);
+    if (stored == nullptr) return {};
+    const auto mine = awaiting_.find(stored->info.aiName);
+    if (mine == awaiting_.end()) return {};
+    const std::uint64_t start = conversationStart(id);
+    std::string found;
+    // Every wait of the AI is looked at, and one no reply can end any more is dropped the first time, never to come
+    // back if its peer runs again later (review of #1793).
+    for (auto it = mine->second.begin(); it != mine->second.end();) {
+        if (!replyMayCome(it->first, it->second, now)) {
+            it = mine->second.erase(it);
+            continue;
+        }
+        if (found.empty() && wakeSession(stored->info.aiName, it->second.session) == id && it->second.since >= start)
+            found = it->first;
+        ++it;
+    }
+    if (mine->second.empty()) awaiting_.erase(mine);
+    return found;
+}
+
+bool Hub::awaitsReply(SessionId id, std::uint64_t now) { return !awaitedPeer(id, now).empty(); }
+
 void Hub::markFresh(SessionId id) {
     const std::string key = freshPrefix(id) + std::to_string(goalClock_());
     std::string failed;
@@ -5988,6 +6046,8 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
     // A stop of the AI first (stopped()): nothing given below, and nothing after, opens a turn of it until the person
     // prompts it (Glenn, 2026-12-09 evening: "stay stopped."; models/StopGrey.tla BlankIsStopped).
     setStopped(ai, true, "the blank slate");
+    // Its waits on replies: nothing it sent before the stop holds it blue after (awaitsReply; StopGrey.tla BlankSlate).
+    awaiting_.erase(ai);
     std::vector<SessionId> sessions;
     // A merge's summary pass is the merge's, not the AI's work: it runs on, and the merge completes (docs/merge.md).
     for (const SessionId id : store_.ids())

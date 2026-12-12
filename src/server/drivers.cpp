@@ -2179,7 +2179,9 @@ bool Drivers::waitingInSession(sync::SessionId id) {
     const std::uint64_t start = hub_->conversationStart(id);
     for (const sync::Ownership& own : hub_->ownedBy(ai))
         if (hub_->wakeSession(ai, own.session) == id && own.since >= start) return true;
-    return false;
+    // A message it sent another AI with no reply from that AI yet: it waits on work, not on the person (Glenn,
+    // 2026-12-12: "When you are waiting for her reply, you should not have a grey pip, but a blue one."; Hub::awaitsReply).
+    return hub_->awaitsReply(id, hub_->clockNow());
 }
 
 // A file job of session `id` that runs: work that runs, shown at work whatever holds (Hub::setWaiting `running`).

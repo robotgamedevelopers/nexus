@@ -2519,6 +2519,165 @@ void blankSlateBy(std::string_view text, const char* dir) {
     fs::remove_all(root);
 }
 
+// Waiting on a reply (Glenn, 2026-12-12: "When you are waiting for her reply, you should not have a grey pip, but a blue
+// one." / "This is a nexus bug."; models/StopGrey.tla Await): an AI that sent another AI a message and has had none back
+// from it waits on work, not on the person, so its pip is blue with nothing declared, until the peer's message comes,
+// the peer takes it and finishes with none, the peer is stopped, an hour passes (Hub::kAwaitReplyMs), or the person's
+// stop makes the blank slate. Time is the hub's clock, set here.
+void waitingOnAReplyIsBlue() {
+    const fs::path root = fs::current_path() / "await-reply";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::uint64_t wall = kT0;
+    Rig g(shared, root, num);
+    g.hub->goalsWith([&wall] { return wall; });
+    // An AI's turns all done: a message written into a turn and not taken in opens the next one (Supervisor::giveBack).
+    const auto rest = [&](const std::string& ai) {
+        for (int turns = 0; turns < 4 && g.turnOf(ai) != 0; ++turns) {
+            g.done(ai);
+            g.serve();
+        }
+        CHECK(g.turnOf(ai) == 0);
+    };
+    const auto ask = [&](const std::string& to) {
+        wall += kMin;
+        g.prompt("ada", "ask " + to);
+        CHECK(has(g.sendTimed("ada", to, "", "", "Question", "what broke?"), "nx-"));
+        g.done("ada");
+        g.serve();
+        CHECK(g.turnOf("ada") == 0);
+    };
+
+    // 1. bo at work on its own; ada asks it and ends its turn: blue, waiting on bo, not on the person.
+    g.prompt("bo", "long work of its own");
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    g.prompt("cy", "who is at work");
+    CHECK(has(g.query("cy", driver::BusQuery{0, {}, "who"}), "ada\\tworking"));
+    // Its pip's why names the reply it waits on (who <name>, Hub::refresh pipWhy_).
+    CHECK(has(g.hub->busStatus(g.ids["cy"], "who ada"), ": pending work it waits on: a reply from bo"));
+    g.done("cy");
+
+    // 2. bo's reply ends the wait: it opens ada's turn, and once that is done ada is grey, bo still at work.
+    wall += kMin;
+    CHECK(has(g.sendTimed("bo", "ada", "", "", "Answer", "the store was full"), "nx-"));
+    g.opened("ada");
+    CHECK(g.turnOf("ada") != 0);
+    g.done("ada");
+    g.serve();
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(g.shown("bo") != sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    rest("bo");
+
+    // 3. bo, idle, takes ada's next message and finishes with no reply: nothing will come, so grey.
+    ask("bo");
+    g.opened("bo");
+    CHECK(g.turnOf("bo") != 0);
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += kMin;
+    rest("bo");
+    CHECK(g.shown("bo") == sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    // A wait that ended is gone: bo at work again within the hour does not bring it back (review of #1793).
+    wall += kMin;
+    g.prompt("bo", "another long job");
+    CHECK(g.turnOf("bo") != 0);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 4. The bound: bo at work on its own for over an hour, no reply; past an hour of waiting ada is grey.
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += sync::Hub::kAwaitReplyMs - kMin;
+    g.serve();
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += kMin;
+    g.serve();
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 5. The peer stopped by the person: nothing will come, so grey.
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    std::string why;
+    const std::uint64_t boTurn = g.turnOf("bo");
+    CHECK(blank::stopIn(g, g.ids["bo"], "", num, &why));
+    blank::stoppedDone(g, "bo", boTurn);
+    g.serve();
+    CHECK(g.hub->stopped("bo"));
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 6. ada's own stop is the blank slate: its wait is dropped, and its next turn does not bring it back.
+    g.prompt("cy", "cy at work");
+    ask("cy");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    wall += kMin;
+    g.prompt("ada", "something else");
+    g.done("ada");
+    g.serve();
+    CHECK(g.shown("cy") != sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    rest("cy");
+
+    // 7. A peer held blue only by what is pending (its declaration) sends no reply: judged by what it runs, never its
+    // pip, so once it took the message and came to rest, ada is grey though cy still shows blue (review of #1793).
+    wall += kMin;
+    g.prompt("cy", "start a long job");
+    CHECK(has(g.askLedger("cy", "declare", "bench on vision", {}, "+4h", "ssh vision pkill bench"), "Declared own-"));
+    rest("cy");
+    CHECK(g.shown("cy") == sync::Activity::Working);
+    ask("cy");
+    g.opened("cy");
+    CHECK(g.turnOf("cy") != 0);
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += kMin;
+    rest("cy");
+    CHECK(g.shown("cy") == sync::Activity::Working);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 8. A cycle of waits: ada waits on bo, bo on cy, cy on ada, each having taken its message and come to rest. None of
+    // their waits holds another blue (review of #1793: each was blue for the hour on the others' pending pips).
+    wall += kMin;
+    g.prompt("bo", "the person ends bo's stop (5)");
+    rest("bo");
+    g.prompt("ada", "ask bo");
+    CHECK(has(g.sendTimed("ada", "bo", "", "", "Q", "ada asks bo"), "nx-"));
+    rest("ada");
+    g.opened("bo");
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q", "bo asks cy"), "nx-"));
+    wall += kMin;
+    rest("bo");
+    g.opened("cy");
+    CHECK(has(g.sendTimed("cy", "ada", "", "", "Q", "cy asks ada"), "nx-"));
+    wall += kMin;
+    rest("cy");
+    g.opened("ada");
+    wall += kMin;
+    rest("ada");
+    g.serve();
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    CHECK(g.shown("bo") == sync::Activity::Idle);
+    CHECK(g.shown("cy") == sync::Activity::Working);   // its declaration (7), not a wait
+
+    // 9. A peer out of credits cannot reply: the wait ends at once (review of #1793).
+    wall += kMin;
+    g.prompt("bo", "one more");
+    const std::uint64_t limited = g.turnOf("bo");
+    CHECK(limited != 0);
+    g.says("bo", driver::Error{"Claude reported a rate limit (rate_limit: You've hit your weekly limit)",
+                               "check the reported limit and reset time", limited, driver::ErrorCode::UsageLimit,
+                               (wall + 6 * 60 * kMin) / 1000});
+    g.says("bo", driver::Settled{limited, false});
+    g.says("bo", driver::Done{limited, driver::Outcome::Error, std::nullopt, std::nullopt});
+    CHECK(g.turnOf("bo") == 0);
+    CHECK(g.hub->state().find(g.ids["bo"])->credits.out);
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    fs::remove_all(root);
+}
+
 void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-slate"); }
 
 // Plain /stop and Command-Escape: the same blank slate (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts" /
@@ -3352,6 +3511,7 @@ int main(int argc, char** argv) {
     stopKeepsLiveWorkBlue();
     closingOneTabOfSeveralStopsNoAI();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
+    waitingOnAReplyIsBlue();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

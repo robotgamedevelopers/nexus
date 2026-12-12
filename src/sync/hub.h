@@ -606,6 +606,27 @@ public:
     // ("nexus:fresh:<id>:<ms>"); 0 when never. A declaration made before it holds that conversation blue no more
     // (docs/coming-back.md: a fresh conversation gets none of it; Glenn, 2026-12-09: stop means grey).
     std::uint64_t conversationStart(SessionId id) const;
+    // Waiting on a reply (docs/coming-back.md; models/StopGrey.tla Await; Glenn, 2026-12-12: "When you are waiting for
+    // her reply, you should not have a grey pip, but a blue one."): an AI that sent another AI of this nexus a message
+    // (sendBus) and has had none back from it since is waiting on work, not on the person. Whether one of those waits
+    // holds session `id` blue at `now` (ms of the hub's clock): the session it was sent from (wakeSession: its AI's
+    // continuing one once that is closed), sent in its current conversation (conversationStart), younger than
+    // kAwaitReplyMs, and to a peer a reply may still come from (replyMayCome). Only pending work: refresh shows it
+    // as the one rule allows (sync::pendingShowsWork), never while the AI is stopped. A message from the peer ends it
+    // (sendBus), and so does the AI's blank slate (blankSlate); once replyMayCome says no, the wait is erased and never
+    // comes back. Kept in memory only: a server that starts again holds
+    // none, as the turn the message went in is gone too.
+    bool awaitsReply(SessionId id, std::uint64_t now);
+    // The peer whose reply holds session `id` blue at `now` (awaitsReply), the first by name; empty for none. What
+    // who <name> says of the pip's why (pipWhy_).
+    std::string awaitedPeer(SessionId id, std::uint64_t now);
+    // The bound on one wait: an hour. A peer that is stopped, down, off duty, out of credits or done (at rest after it
+    // ran since the message) ends a wait at once, so this only ends one whose peer stays at work on other things; a
+    // longer wait is a nexus_own declaration or a wake (docs/coming-back.md), and a forgotten conversation is never blue
+    // past it.
+    static constexpr std::uint64_t kAwaitReplyMs = 60 * 60 * 1000;
+    // The hub's clock now (goalsWith), in ms: what awaitsReply is asked at.
+    std::uint64_t clockNow() const { return goalClock_(); }
     // The blank slate of AI `ai` (Glenn, 2026-12-09, 15:15 ET, "Yes fine"; his words: "I want to get it back to a
     // blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate
     // after all tabs are closed."): the one server action every stop of the person's runs: /stop all (a stop that says
@@ -1303,6 +1324,18 @@ private:
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
     std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake or ledger own (pending)
     std::set<SessionId> running_;            // sessions with a file job running (live)
+    // Each AI's waits on a reply (awaitsReply): by peer, the session it last sent that peer a message from, and when.
+    struct AwaitedReply {
+        SessionId session = 0;
+        std::uint64_t since = 0;
+        bool seenRun = false;   // the peer has been seen at work since the message (replyMayCome)
+    };
+    std::map<std::string, std::map<std::string, AwaitedReply>> awaiting_;
+    // Whether a reply may still come from AI `peer` for `wait` at `now`: not past the hour, nor while it is stopped, off
+    // duty, down or out of credits with nothing running, nor once it has run since the message and come to rest (it took
+    // it and finished with no reply). Judged by what its supervisor runs (sessionWorking), never by its shown pip.
+    // Marks `wait` when it sees the peer run. A false ends the wait for good (awaitedPeer erases it).
+    bool replyMayCome(const std::string& peer, AwaitedReply& wait, std::uint64_t now);
     std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
     std::map<std::string, std::uint64_t> stopSince_;  // when this run stopped each AI it holds stopped (who's for Ns)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
