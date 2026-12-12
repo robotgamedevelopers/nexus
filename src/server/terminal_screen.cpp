@@ -1,5 +1,6 @@
 #include "server/terminal_screen.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "sync/terminal_state.h"
@@ -184,12 +185,9 @@ std::string TerminalModes::text() const {
     return out;
 }
 
-std::string paintRow(const PrVterm* vterm, std::uint32_t row) {
+static std::string paintLine(const PrVterm* vterm, std::uint32_t index) {
     const PrUVec2 extent = prVtermExtent(vterm);
-    if (row >= extent.y) {
-        return {};
-    }
-    const PrVtermLine line = prVtermLine(vterm, prVtermScrollbackCount(vterm) + row);
+    const PrVtermLine line = prVtermLine(vterm, index);
     std::uint32_t count = std::min(line.cellCount, extent.x);
     while (count > 0 && blank(line.cells[count - 1])) {
         --count;
@@ -215,6 +213,26 @@ std::string paintRow(const PrVterm* vterm, std::uint32_t row) {
         out += "\x1b[0m";
     }
     return out;
+}
+
+std::string paintRow(const PrVterm* vterm, std::uint32_t row) {
+    if (row >= prVtermExtent(vterm).y) return {};
+    return paintLine(vterm, prVtermScrollbackCount(vterm) + row);
+}
+
+sync::TerminalRef terminalPage(const PrVterm* vterm, const sync::TerminalRef& live, std::uint64_t top) {
+    if (top >= live->liveLine || live->oldestLine == live->liveLine) return live;
+    auto page = std::make_shared<sync::TerminalView>(*live);
+    page->viewport = std::max(top, live->oldestLine);
+    page->cursorHidden = true;
+    const auto index = static_cast<std::uint32_t>(page->viewport - live->oldestLine);
+    const auto history = prVtermScrollbackCount(vterm);
+    for (std::uint32_t r = 0; r < page->rows; ++r) {
+        const auto line = index + r;
+        page->lines[r] = line < history ? std::make_shared<const std::string>(paintLine(vterm, line))
+                                        : live->lines[line - history];
+    }
+    return page;
 }
 
 } // namespace nexus::server

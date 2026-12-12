@@ -295,6 +295,10 @@ table TerminalChange
     modes         *string
     ended         *string
     lines         []TerminalLine
+    // Stable line numbers, oldest retained <= requested viewport <= live screen. All zero before scrollback.
+    oldest_line   uint64
+    viewport      uint64
+    live_line     uint64
 }
 
 // A sessions diff (Sessions::diff_from): every session in the state, in id order. A session the state diffed from
@@ -368,7 +372,8 @@ enum ActionKind
     TerminalInput,
     TerminalResize,
     TerminalClose,
-    Load
+    Load,
+    TerminalScroll
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,

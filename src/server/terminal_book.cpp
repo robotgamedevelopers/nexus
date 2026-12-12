@@ -66,6 +66,9 @@ TerminalOutcome TerminalBook::apply(const sync::Action& action, bool owner) {
     }
     Entry& e = it->second;
     switch (action.kind) {
+        case sync::ActionKind::TerminalScroll:
+            // Reading a retained page is allowed after exit. Only the requesting link moves.
+            return out;
         case sync::ActionKind::TerminalInput:
             if (e.state != State::Running) {
                 out.refused = named(action.terminal) + "'s shell has ended; its input was not sent";

@@ -198,6 +198,9 @@ codec::TerminalChange terminalChange(const TerminalView& b, const TerminalView* 
     c.cursorColumn = b.cursorColumn;
     c.cursorRow = b.cursorRow;
     c.cursorHidden = b.cursorHidden;
+    c.oldestLine = b.oldestLine;
+    c.viewport = b.viewport;
+    c.liveLine = b.liveLine;
     c.modes = b.modes;
     c.ended = b.ended;
     const bool same = a != nullptr && a->lines.size() == b.lines.size();
@@ -227,6 +230,12 @@ TerminalRef applyTerminal(codec::TerminalChange&& c, const TerminalView* a) {
     t->cursorColumn = c.cursorColumn;
     t->cursorRow = c.cursorRow;
     t->cursorHidden = c.cursorHidden;
+    if (c.viewport < c.oldestLine || c.viewport > c.liveLine) {
+        throw BadDiff("sessions diff gives " + name + " a viewport outside its history");
+    }
+    t->oldestLine = c.oldestLine;
+    t->viewport = c.viewport;
+    t->liveLine = c.liveLine;
     t->modes = std::move(c.modes);
     t->ended = std::move(c.ended);
     t->lines.resize(c.rows);

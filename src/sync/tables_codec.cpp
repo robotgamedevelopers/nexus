@@ -268,6 +268,9 @@ std::string writeTables(const SessionsChange& change) {
         x->cursor_column = t.cursorColumn;
         x->cursor_row = t.cursorRow;
         x->cursor_hidden = t.cursorHidden;
+        x->oldest_line = t.oldestLine;
+        x->viewport = t.viewport;
+        x->live_line = t.liveLine;
         putText(b.main, x->modes, t.modes, scratch);
         putText(b.main, x->ended, t.ended, scratch);
         for (const auto& [row, text] : t.lines) {
@@ -448,6 +451,9 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             t.cursorColumn = x.cursor_column;
             t.cursorRow = x.cursor_row;
             t.cursorHidden = x.cursor_hidden;
+            t.oldestLine = x.oldest_line;
+            t.viewport = x.viewport;
+            t.liveLine = x.live_line;
             t.modes = textOf(x.modes);
             t.ended = textOf(x.ended);
             t.lines.reserve(static_cast<std::size_t>(x.lines.size()));

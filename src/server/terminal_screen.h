@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "pr/vterm.h"
+#include "sync/terminal_state.h"
 
 namespace nexus::server {
 
@@ -38,5 +39,9 @@ private:
 // a spacer as nothing, trailing blank cells with the default pen left out, and nothing but printable UTF-8 and SGR
 // (sync::cleanRow). A code point that is a control or not a scalar value is written as U+FFFD.
 std::string paintRow(const PrVterm* vterm, std::uint32_t row);
+
+// A page of the same height as the screen. Clamp a request overtaken by eviction, and
+// paint retained rows with the same text and SGR filter as live output.
+sync::TerminalRef terminalPage(const PrVterm* vterm, const sync::TerminalRef& live, std::uint64_t top);
 
 } // namespace nexus::server
