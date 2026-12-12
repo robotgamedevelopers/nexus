@@ -199,6 +199,14 @@ jobs:
           fi
           npm ci --omit=optional --no-audit --no-fund
           npm run build
+      - name: Starlark for the Git route walk
+        if: contains(matrix.rows, '^tlc_git_routes')
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/git-routes-venv"
+          "$RUNNER_TEMP/git-routes-venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
+          echo "$RUNNER_TEMP/git-routes-venv/bin" >> "$GITHUB_PATH"
       # Without the window, its logic and the link's transport, which no check program uses. NEXUS_TLC_UNCAPPED is ON
       # for the nightly (no TLC cap, no ctest TIMEOUT) and OFF for a pull request (the caps tests/model sets).
       # The build job's configure (the same options, so its programs land where these tests look), compiling nothing.

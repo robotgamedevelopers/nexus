@@ -15,6 +15,20 @@ describing its current state. Starlark returns a JSON-compatible value. Each hoo
 engine can apply. Modules can load other files from the same bundle. Scripts receive their inputs through the
 function arguments and have no host filesystem, environment, network or process API. Keep credentials out of the fork.
 
+## Launcher rules
+
+The policy wheel ships four Starlark modules in `policy/launcher/`. The host
+`nexus_policy.py` asks `nexus_policy.star` to validate profile answers and assemble
+driver arguments. `git_policy.star` selects routes. `ai_identity.star` validates
+registry rows and the facts the host reads from the committed home checkout.
+`nova_steer.star` supplies the command table, instructions and stand-in scripts.
+Python still owns files, subprocesses, environment, descriptors and byte budgets.
+
+A person's profile runs separately in the resource-limited child. Its `policy.star`
+receives only the original context and config. It cannot load the packaged rules
+or call their formatting helper. The launcher's synthetic compatibility tests
+in `policy/test_*_port.py` replay results from db87c4c8.
+
 ## Edit, preview and apply
 
 Build the window or server once with Cargo available. CMake also produces `build/nexus-policy`.
@@ -446,7 +460,7 @@ reservation taken inside the wall opens its `gate`, `all` and slot locks there t
 grants it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
 (`drivers/claude/src/wall.ts` `novaReserveDir`); a machine without one gets nothing more, since making it would need
 `/var/tmp` itself. Codex's profile does not grant it (2026-12-03): a Codex AI's own commands write its work dir and
-nothing of `/var/tmp`, and it reserves through its project shell. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
+nothing of `/var/tmp`, and it reserves through its project shell. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/launcher/nova_steer.star`): `run` and
 `status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside nexus takes a
 slot in the host's one ledger, counted with every other build on the machine, and runs inside the same wall.
 
@@ -686,7 +700,7 @@ The rules, each with a test and a model behind it (`models/Credentials.tla`):
 
 Two readers take the list, in the same form, and answer the same cases (`tests/policy/git_host_cases.json`):
 
-- **The drivers' grant, which carries every AI's git today.** The launcher (`policy/nexus_policy.py` `git_route`)
+- **The drivers' grant, which carries every AI's git today.** The launcher (`policy/launcher/git_policy.star` `git_route`)
   reads `git_hosts` from its profile's `config.json` (the directory the `drivers` file names after `ai-driver`, beside
   `identities.json`). For an AI whose home is on a listed host and who has an alias of its own there, it gives the
   driver one route (`--git-host`: the host's address, user, port and pinned key name, the alias, the repository);

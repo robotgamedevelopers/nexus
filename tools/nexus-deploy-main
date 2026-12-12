@@ -183,7 +183,11 @@ BK="$WORK/policy-runtime-bak-$SHA"; mkdir -p "$BK"
 for V in "$DIR/policy-runtime"; do
   SP="$V/lib/python3.13/site-packages"; [ -d "$SP" ] || continue
   tag=$(basename "$V"); mkdir -p "$BK/$tag"
-  cp -p "$SP"/nexus_policy.py "$BK/$tag/" 2>/dev/null || true; [ -d "$SP/nexus_rpc" ] && cp -Rp "$SP/nexus_rpc" "$BK/$tag/" || true
+  for module in nexus_policy.py ai_identity.py nova_steer.py launcher; do
+    if [ -e "$SP/$module" ]; then cp -Rp "$SP/$module" "$BK/$tag/"; fi
+  done
+  rsync -a --exclude __pycache__ policy/launcher/ "$SP/launcher/"
+  [ -d "$SP/nexus_rpc" ] && cp -Rp "$SP/nexus_rpc" "$BK/$tag/" || true
   cp -p policy/nexus_policy.py policy/ai_identity.py policy/nova_steer.py "$SP/"
   [ -d "$SP/nexus_rpc" ] && rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"
   "$V/bin/python" -I -c 'import nexus_policy, nova_steer' || { echo "deploy: $V cannot import the new policy"; exit 1; }
