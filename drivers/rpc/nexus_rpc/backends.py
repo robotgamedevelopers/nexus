@@ -245,18 +245,39 @@ def _may_be_antigravity_notice(said):
     return False
 
 
+# Between two of a harness's notices said one after another: spaces and its warning sign.
+_NOTICE_GAP = r"[\s\u26a0\ufe0f]*"
+
+
 def quota_notice(harness, said, at):
     """The usage limit a harness said as reply text (QUOTA_NOTICES), or None: the text the harness gave at once (one
-    ACP chunk, one Codex or Muse message) must be the whole notice. It is never shown as text: it is the turn's
-    usage-limit, with the wait it names read against `at` (the time now, Unix seconds), so the server holds the account
-    until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md), as Claude's does."""
+    ACP chunk, one Codex or Muse message) must be the whole notice, or the same notice said again and again with
+    nothing else between (agy says one for every prompt written into its turn: Emma, 2026-12-12, ten "Your AI credits
+    balance is too low to continue." in one reply, each answering another AI's message). It is never shown as text: it
+    is the turn's usage-limit, with the wait it names read against `at` (the time now, Unix seconds), so the server
+    holds the account until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md), as
+    Claude's does."""
     notice = QUOTA_NOTICES.get(harness)
     if notice is None or not isinstance(said, str):
         return None
     words = _unmarked(said)
-    if not re.fullmatch(notice, words, re.I):
+    if not re.fullmatch(rf"(?:{notice})(?:{_NOTICE_GAP}(?:{notice}))*", words, re.I):
         return None
     return usage_limit(reset_in(words, at))
+
+
+def notice_then_more(harness, said, at):
+    """The usage limit when `said`, reply text held while it may be a notice, opens with one or more of the harness's
+    whole notices (QUOTA_NOTICES) and then its warning sign again: the notice before it is complete, and another
+    begins. None otherwise. agy says a notice for each prompt written into its turn, with no step between them, so
+    held text never ends on its own (Emma, 2026-12-12): the limit is the turn's as soon as the second one starts."""
+    notice = QUOTA_NOTICES.get(harness)
+    if notice is None or not isinstance(said, str):
+        return None
+    m = re.match(rf"\s*[\u26a0\ufe0f]*\s*((?:{notice})(?:{_NOTICE_GAP}(?:{notice}))*)\s*(?=[\u26a0])", said, re.I)
+    if m is None:
+        return None
+    return usage_limit(reset_in(m.group(1), at))
 
 
 def verification_notice(harness, said):
@@ -2376,6 +2397,8 @@ def acp_update(turn):
         if text.startswith(EXECUTOR_ERROR):
             if REFUSED_TOOL.search(text):
                 raise executor_failure(text)
+        elif (limit := notice_then_more(turn.harness, text, now())) is not None:
+            raise limit
         elif not EXECUTOR_ERROR.startswith(text) and not _may_be_antigravity_notice(text):
             release()
 
