@@ -167,7 +167,10 @@ std::array<std::uint8_t, 32> sha256_digest(const std::uint8_t* data, std::size_t
     std::uint32_t h[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
     };
-    std::vector<std::uint8_t> msg(data, data + len);
+    const std::size_t padded_blocks = (len / 64u) + (((len % 64u) >= 56u) ? 2u : 1u);
+    std::vector<std::uint8_t> msg;
+    msg.reserve(padded_blocks * 64u);
+    if (len > 0u && data) msg.insert(msg.end(), data, data + len);
     msg.push_back(0x80u);
     while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
     const std::uint64_t bit_len = static_cast<std::uint64_t>(len) * 8u;

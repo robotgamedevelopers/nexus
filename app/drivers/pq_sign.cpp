@@ -43,13 +43,13 @@ bool ed_point_is_small_order(const std::uint8_t p[32]) noexcept {
         {0xc7,0x17,0x6a,0x70,0x3d,0x4d,0xd8,0x4f,0xba,0x3c,0x0b,0x76,0x0d,0x10,0x67,0x0f,
          0x2a,0x20,0x53,0xfa,0x2c,0x39,0xcc,0xc6,0x4e,0xc7,0xfd,0x77,0x92,0xac,0x03,0x7a},
     };
-    bool hit = false;
+    std::uint32_t hit = 0u;
     for (const auto& t : kTorsion) {
-        std::uint8_t diff = 0;
+        std::uint8_t diff = 0u;
         for (std::size_t i = 0; i < 32; ++i) diff = static_cast<std::uint8_t>(diff | static_cast<std::uint8_t>(p[i] ^ t[i]));
-        hit = hit || (((static_cast<std::uint32_t>(diff) - 1u) >> 31) != 0u);
+        hit |= (static_cast<std::uint32_t>(diff) - 1u) >> 31;
     }
-    return hit;
+    return hit != 0u;
 }
 
 inline std::uint32_t load_le32(const std::uint8_t* p) {
@@ -1261,7 +1261,7 @@ Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKe
 
 bool ed25519_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
     if (sig.size() != 64 || pk.size() != 32) return false;
-    if (ed_point_is_small_order(pk.data())) return false;
+    if (ed_point_is_small_order(pk.data()) || ed_point_is_small_order(sig.data())) return false;
     if ((sig[63] & 224u) != 0 && !sc_is_canonical(sig.data() + 32)) return false;
     if (!sc_is_canonical(sig.data() + 32)) return false;
 

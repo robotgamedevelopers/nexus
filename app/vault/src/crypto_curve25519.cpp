@@ -190,13 +190,11 @@ void ed_scalarbase(gf p[4], const std::uint8_t* s) {
 }
 
 bool ed_point_canonical_ok(const std::uint8_t p[32]) noexcept {
-    if ((p[31] & 0x7fu) == 0x7fu) {
-        bool ff = true;
-        for (int i = 1; i < 31; ++i) {
-            if (p[i] != 0xffu) { ff = false; break; }
-        }
-        if (ff && p[0] >= 0xedu) return false;
+    unsigned eq_hi = ((static_cast<unsigned>(p[31] & 0x7fu) ^ 0x7fu) - 1u) >> 31;
+    for (int i = 1; i < 31; ++i) {
+        eq_hi &= ((static_cast<unsigned>(p[i]) ^ 0xffu) - 1u) >> 31;
     }
+    const unsigned ge_p = eq_hi & ((0xecu - static_cast<unsigned>(p[0])) >> 31);
     static constexpr std::uint8_t kNegZero[32] = {
         1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x80u
     };
@@ -204,7 +202,9 @@ bool ed_point_canonical_ok(const std::uint8_t p[32]) noexcept {
         0xecu,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
         0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
     };
-    return !ct_equal(p, kNegZero, 32) && !ct_equal(p, kNegM1, 32);
+    const unsigned is_neg0 = ct_equal(p, kNegZero, 32) ? 1u : 0u;
+    const unsigned is_negm1 = ct_equal(p, kNegM1, 32) ? 1u : 0u;
+    return (ge_p | is_neg0 | is_negm1) == 0u;
 }
 
 bool ed_point_is_small_order(const std::uint8_t p[32]) noexcept {
@@ -223,9 +223,9 @@ bool ed_point_is_small_order(const std::uint8_t p[32]) noexcept {
         {0xc7,0x17,0x6a,0x70,0x3d,0x4d,0xd8,0x4f,0xba,0x3c,0x0b,0x76,0x0d,0x10,0x67,0x0f,
          0x2a,0x20,0x53,0xfa,0x2c,0x39,0xcc,0xc6,0x4e,0xc7,0xfd,0x77,0x92,0xac,0x03,0x7a},
     };
-    bool hit = false;
-    for (const auto& t : kTorsion) hit = hit || ct_equal(p, t, 32);
-    return hit;
+    unsigned hit = 0u;
+    for (const auto& t : kTorsion) hit |= ct_equal(p, t, 32) ? 1u : 0u;
+    return hit != 0u;
 }
 
 int ed_unpackneg(gf r[4], const std::uint8_t p[32]) {
@@ -447,6 +447,7 @@ void ed25519_sign(const std::uint8_t seed[32], const std::uint8_t pk[32],
 bool ed25519_verify(const std::uint8_t pk[32], const void* msg, std::size_t msg_len,
                     const std::uint8_t sig[64]) {
     if (!sc_is_canonical(sig + 32)) return false;
+    if (!ed_point_canonical_ok(sig) || ed_point_is_small_order(sig)) return false;
     if (!ed_point_canonical_ok(pk) || ed_point_is_small_order(pk)) return false;
     gf p[4], q[4];
     if (ed_unpackneg(q, pk) != 0) return false;
