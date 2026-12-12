@@ -2580,9 +2580,13 @@ void waitingOnAReplyIsBlue() {
     rest("bo");
     CHECK(g.shown("bo") == sync::Activity::Idle);
     CHECK(g.shown("ada") == sync::Activity::Idle);
+    // A wait that ended is gone: bo at work again within the hour does not bring it back (review of #1793).
+    wall += kMin;
+    g.prompt("bo", "another long job");
+    CHECK(g.turnOf("bo") != 0);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
 
     // 4. The bound: bo at work on its own for over an hour, no reply; past an hour of waiting ada is grey.
-    g.prompt("bo", "another long job");
     ask("bo");
     CHECK(g.shown("ada") == sync::Activity::Working);
     wall += sync::Hub::kAwaitReplyMs - kMin;
@@ -2614,6 +2618,62 @@ void waitingOnAReplyIsBlue() {
     g.done("ada");
     g.serve();
     CHECK(g.shown("cy") != sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    rest("cy");
+
+    // 7. A peer held blue only by what is pending (its declaration) sends no reply: judged by what it runs, never its
+    // pip, so once it took the message and came to rest, ada is grey though cy still shows blue (review of #1793).
+    wall += kMin;
+    g.prompt("cy", "start a long job");
+    CHECK(has(g.askLedger("cy", "declare", "bench on vision", {}, "+4h", "ssh vision pkill bench"), "Declared own-"));
+    rest("cy");
+    CHECK(g.shown("cy") == sync::Activity::Working);
+    ask("cy");
+    g.opened("cy");
+    CHECK(g.turnOf("cy") != 0);
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += kMin;
+    rest("cy");
+    CHECK(g.shown("cy") == sync::Activity::Working);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 8. A cycle of waits: ada waits on bo, bo on cy, cy on ada, each having taken its message and come to rest. None of
+    // their waits holds another blue (review of #1793: each was blue for the hour on the others' pending pips).
+    wall += kMin;
+    g.prompt("bo", "the person ends bo's stop (5)");
+    rest("bo");
+    g.prompt("ada", "ask bo");
+    CHECK(has(g.sendTimed("ada", "bo", "", "", "Q", "ada asks bo"), "nx-"));
+    rest("ada");
+    g.opened("bo");
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q", "bo asks cy"), "nx-"));
+    wall += kMin;
+    rest("bo");
+    g.opened("cy");
+    CHECK(has(g.sendTimed("cy", "ada", "", "", "Q", "cy asks ada"), "nx-"));
+    wall += kMin;
+    rest("cy");
+    g.opened("ada");
+    wall += kMin;
+    rest("ada");
+    g.serve();
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    CHECK(g.shown("bo") == sync::Activity::Idle);
+    CHECK(g.shown("cy") == sync::Activity::Working);   // its declaration (7), not a wait
+
+    // 9. A peer out of credits cannot reply: the wait ends at once (review of #1793).
+    wall += kMin;
+    g.prompt("bo", "one more");
+    const std::uint64_t limited = g.turnOf("bo");
+    CHECK(limited != 0);
+    g.says("bo", driver::Error{"Claude reported a rate limit (rate_limit: You've hit your weekly limit)",
+                               "check the reported limit and reset time", limited, driver::ErrorCode::UsageLimit,
+                               (wall + 6 * 60 * kMin) / 1000});
+    g.says("bo", driver::Settled{limited, false});
+    g.says("bo", driver::Done{limited, driver::Outcome::Error, std::nullopt, std::nullopt});
+    CHECK(g.turnOf("bo") == 0);
+    CHECK(g.hub->state().find(g.ids["bo"])->credits.out);
+    ask("bo");
     CHECK(g.shown("ada") == sync::Activity::Idle);
     fs::remove_all(root);
 }

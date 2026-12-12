@@ -5947,38 +5947,55 @@ std::uint64_t Hub::conversationStart(SessionId id) const {
     return start;
 }
 
-bool Hub::replyMayCome(const std::string& peer, std::uint64_t sentAt) const {
+bool Hub::replyMayCome(const std::string& peer, AwaitedReply& wait, std::uint64_t now) {
+    if (now >= wait.since + kAwaitReplyMs) return false;
     if (stopped(peer) || presenceOf(peer).duty == Duty::Off) return false;
-    bool any = false, idle = false;
-    std::uint64_t settled = 0;
+    // The peer as its supervisor says it runs (sessionWorking: a turn open, its harness's or children's work, a prompt
+    // about to open one) or a file job runs, never its shown pip: what is only pending there (its declarations, its
+    // wakes, its own waits on replies) sends nobody a reply, and would hold a cycle of waits blue (review of #1793).
+    bool any = false, runs = false, up = false, creditsOut = false;
     for (const auto& s : state_.sessions()) {
         if (s->info.aiName != peer || store_.closed(s->id)) continue;
         any = true;
-        if (s->activity == Activity::Busy || s->activity == Activity::Working) return true;
-        if (s->activity == Activity::Idle) idle = true;
-        if (const auto it = activitySince_.find(s->id); it != activitySince_.end())
-            settled = std::max(settled, it->second.second);
+        if (sessionWorking(s->id) || running_.contains(s->id)) runs = true;
+        if (s->activity != Activity::Down) up = true;
+        if (rawCredits(s->id, s->info.account).out) creditsOut = true;
     }
-    // No session yet: the message makes one, and starts it. Every session down: nothing will come. Idle since before
-    // the message: it is still to take it. Idle since it (or after): it took it and finished with no reply.
+    // No session yet: the message makes one, and starts it.
     if (!any) return true;
-    return idle && settled < sentAt;
+    if (runs) {
+        wait.seenRun = true;
+        return true;
+    }
+    // Every session down, or out of credits with nothing running: nothing will come. At rest once it has run since the
+    // message: it took it and finished with no reply. At rest and not yet run: it is still to take it.
+    if (!up || creditsOut) return false;
+    return !wait.seenRun;
 }
 
-std::string Hub::awaitedPeer(SessionId id, std::uint64_t now) const {
+std::string Hub::awaitedPeer(SessionId id, std::uint64_t now) {
     const StoredSession* stored = store_.find(id);
     if (stored == nullptr) return {};
     const auto mine = awaiting_.find(stored->info.aiName);
     if (mine == awaiting_.end()) return {};
     const std::uint64_t start = conversationStart(id);
-    for (const auto& [peer, wait] : mine->second)
-        if (wakeSession(stored->info.aiName, wait.session) == id && wait.since >= start &&
-                now < wait.since + kAwaitReplyMs && replyMayCome(peer, wait.since))
-            return peer;
-    return {};
+    std::string found;
+    // Every wait of the AI is looked at, and one no reply can end any more is dropped the first time, never to come
+    // back if its peer runs again later (review of #1793).
+    for (auto it = mine->second.begin(); it != mine->second.end();) {
+        if (!replyMayCome(it->first, it->second, now)) {
+            it = mine->second.erase(it);
+            continue;
+        }
+        if (found.empty() && wakeSession(stored->info.aiName, it->second.session) == id && it->second.since >= start)
+            found = it->first;
+        ++it;
+    }
+    if (mine->second.empty()) awaiting_.erase(mine);
+    return found;
 }
 
-bool Hub::awaitsReply(SessionId id, std::uint64_t now) const { return !awaitedPeer(id, now).empty(); }
+bool Hub::awaitsReply(SessionId id, std::uint64_t now) { return !awaitedPeer(id, now).empty(); }
 
 void Hub::markFresh(SessionId id) {
     const std::string key = freshPrefix(id) + std::to_string(goalClock_());

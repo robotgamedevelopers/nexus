@@ -613,15 +613,17 @@ public:
     // continuing one once that is closed), sent in its current conversation (conversationStart), younger than
     // kAwaitReplyMs, and to a peer a reply may still come from (replyMayCome). Only pending work: refresh shows it
     // as the one rule allows (sync::pendingShowsWork), never while the AI is stopped. A message from the peer ends it
-    // (sendBus), and so does the AI's blank slate (blankSlate). Kept in memory only: a server that starts again holds
+    // (sendBus), and so does the AI's blank slate (blankSlate); once replyMayCome says no, the wait is erased and never
+    // comes back. Kept in memory only: a server that starts again holds
     // none, as the turn the message went in is gone too.
-    bool awaitsReply(SessionId id, std::uint64_t now) const;
+    bool awaitsReply(SessionId id, std::uint64_t now);
     // The peer whose reply holds session `id` blue at `now` (awaitsReply), the first by name; empty for none. What
     // who <name> says of the pip's why (pipWhy_).
-    std::string awaitedPeer(SessionId id, std::uint64_t now) const;
-    // The bound on one wait: an hour. A peer that is stopped, down, off duty or done (idle since the message) ends a
-    // wait at once, so this only ends one whose peer stays at work on other things; a longer wait is a nexus_own
-    // declaration or a wake (docs/coming-back.md), and a forgotten conversation is never blue past it.
+    std::string awaitedPeer(SessionId id, std::uint64_t now);
+    // The bound on one wait: an hour. A peer that is stopped, down, off duty, out of credits or done (at rest after it
+    // ran since the message) ends a wait at once, so this only ends one whose peer stays at work on other things; a
+    // longer wait is a nexus_own declaration or a wake (docs/coming-back.md), and a forgotten conversation is never blue
+    // past it.
     static constexpr std::uint64_t kAwaitReplyMs = 60 * 60 * 1000;
     // The hub's clock now (goalsWith), in ms: what awaitsReply is asked at.
     std::uint64_t clockNow() const { return goalClock_(); }
@@ -1326,11 +1328,14 @@ private:
     struct AwaitedReply {
         SessionId session = 0;
         std::uint64_t since = 0;
+        bool seenRun = false;   // the peer has been seen at work since the message (replyMayCome)
     };
     std::map<std::string, std::map<std::string, AwaitedReply>> awaiting_;
-    // Whether a reply may still come from AI `peer` to a message sent at `sentAt`: not while it is stopped, off duty or
-    // down, nor once it has been idle since after the message (it took it and finished without one).
-    bool replyMayCome(const std::string& peer, std::uint64_t sentAt) const;
+    // Whether a reply may still come from AI `peer` for `wait` at `now`: not past the hour, nor while it is stopped, off
+    // duty, down or out of credits with nothing running, nor once it has run since the message and come to rest (it took
+    // it and finished with no reply). Judged by what its supervisor runs (sessionWorking), never by its shown pip.
+    // Marks `wait` when it sees the peer run. A false ends the wait for good (awaitedPeer erases it).
+    bool replyMayCome(const std::string& peer, AwaitedReply& wait, std::uint64_t now);
     std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
     std::map<std::string, std::uint64_t> stopSince_;  // when this run stopped each AI it holds stopped (who's for Ns)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
