@@ -540,7 +540,10 @@ tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesse
 # held while stopped is given once the person prompts (HeldMailGiven, on one session).
 # A wait on another AI's reply is pending work and shows blue (AwaitShowsBlue; Glenn, 2026-12-12: "When you are waiting
 # for her reply, you should not have a grey pip, but a blue one."), rejected when it shows grey; the blank slate drops it
-# (BlankSlateEmpty, the await row above).
+# (BlankSlateEmpty, the await row above). With the peer modelled (StopGreyPeer.cfg; review of #1793) a wait is held only
+# while a reply may truly come (AwaitHeldOnlyIfLive), rejected when an ended wait comes back, when the peer is judged by
+# its shown pip, and when a peer out of credits is read as one that may reply.
+tlc_test(tlc_stop_grey_peer StopGrey StopGreyPeer.cfg pass)
 tlc_test(tlc_stop_grey_mail_live StopGrey StopGreyMailLive.cfg pass)
 foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_opens;PeerOpens;action;NoTurnWhileStopped"
         "decl_holds_blue;DeclHoldsBlue;invariant;StoppedGreyIffNotLive"
@@ -548,7 +551,10 @@ foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_open
         "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped"
         "harness_timer_fires;HarnessTimerFires;action;NoTurnWhileStopped"
         "who_idle;WhoIdle;invariant;WhoSaysStopped"
-        "await_grey;AwaitGrey;invariant;AwaitShowsBlue")
+        "await_grey;AwaitGrey;invariant;AwaitShowsBlue"
+        "await_comes_back;AwaitComesBack;invariant;AwaitHeldOnlyIfLive"
+        "await_by_peer_pip;AwaitByPeerPip;invariant;AwaitHeldOnlyIfLive"
+        "await_out_of_credits;AwaitOutOfCredits;invariant;AwaitHeldOnlyIfLive")
     list(GET row 0 slug)
     list(GET row 1 part)
     list(GET row 2 kind)

@@ -171,22 +171,44 @@
 (*                      showed nothing, grey as if the AI waited on the   *)
 (*                      person: GreyMeansStopped, AwaitShowsBlue          *)
 (*   "blankKeepsAwait"  the blank slate kept a wait: BlankSlateEmpty      *)
+(*                                                                         *)
+(* The peer (Peer, its own cfg StopGreyPeer.cfg; review of #1793): the AI *)
+(* the wait is on, one for all sessions. `prun` is what its supervisor    *)
+(* runs (Hub::sessionWorking), `pdecl` what it has only pending (a        *)
+(* declaration, a wake, its own waits: its pip blue with nothing running),*)
+(* `pout` out of credits. `pseen[s]` is the wait having seen the peer run  *)
+(* since its message (AwaitedReply::seenRun); `ended[s]` a wait that ended *)
+(* and was left in the server's map. A reply may truly come while the peer *)
+(* runs, or has not yet run since the message and is not out of credits   *)
+(* (AwaitLive); the server holds the wait while Hub::replyMayCome says so *)
+(* (AwaitHeld), and erases it the first time it says no (AwaitObserved).  *)
+(* The model sees every run of the peer; the server, each pass's.          *)
+(* Faults of the peer, each with its reversed witness, all                *)
+(* AwaitHeldOnlyIfLive:                                                   *)
+(*   "awaitComesBack"   an ended wait not erased, recomputed each pass,   *)
+(*                      so the peer at work again brought it back          *)
+(*   "awaitByPeerPip"   the peer judged by its shown pip: its declaration  *)
+(*                      (or a cycle of waits) held the sender blue         *)
+(*   "awaitOutOfCredits" a peer out of credits read as one that may reply *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS S, Fault, MaxMail, HarnessTimers
+CONSTANTS S, Fault, MaxMail, HarnessTimers, Peer
 
 ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
                   "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue", "blankKeepsHarnessTimer",
                   "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
-                  "peerGivenBackOpens", "whoIdle", "awaitGrey", "blankKeepsAwait"} /\
-       S # {} /\ MaxMail \in Nat /\ HarnessTimers \in BOOLEAN
+                  "peerGivenBackOpens", "whoIdle", "awaitGrey", "blankKeepsAwait",
+                  "awaitComesBack", "awaitByPeerPip", "awaitOutOfCredits"} /\
+       S # {} /\ MaxMail \in Nat /\ HarnessTimers \in BOOLEAN /\ Peer \in BOOLEAN
 
 VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-          psteer, htimer, await
+          psteer, htimer, await, prun, pdecl, pout, pseen, ended
+
+peerVars == <<prun, pdecl, pout, pseen, ended>>
 
 vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-          psteer, htimer, await>>
+          psteer, htimer, await, prun, pdecl, pout, pseen, ended>>
 
 \* The messages waiting in each session of `f`, summed over T.
 RECURSIVE Sum(_, _)
@@ -209,6 +231,8 @@ TypeOK ==
     /\ stoppedAI \in BOOLEAN /\ out \in BOOLEAN /\ steered \in [S -> BOOLEAN] /\ psteer \in [S -> BOOLEAN]
     /\ htimer \in [S -> BOOLEAN]
     /\ await \in [S -> BOOLEAN]
+    /\ prun \in BOOLEAN /\ pdecl \in BOOLEAN /\ pout \in BOOLEAN
+    /\ pseen \in [S -> BOOLEAN] /\ ended \in [S -> BOOLEAN]
 
 Init ==
     /\ turn = [s \in S |-> "none"] /\ agents = [s \in S |-> FALSE] /\ wake = [s \in S |-> FALSE]
@@ -220,16 +244,31 @@ Init ==
     /\ stoppedAI = FALSE /\ out = FALSE /\ steered = [s \in S |-> FALSE] /\ psteer = [s \in S |-> FALSE]
     /\ htimer = [s \in S |-> FALSE]
     /\ await = [s \in S |-> FALSE]
+    \* Without Peer, a peer that runs for ever: every wait is live, as before the peer was modelled.
+    /\ prun = ~Peer /\ pdecl = FALSE /\ pout = FALSE
+    /\ pseen = [s \in S |-> FALSE] /\ ended = [s \in S |-> FALSE]
+
+\* A reply may truly come for session s's wait: the peer runs, or has not run since the message and can.
+AwaitLive(s) == await[s] /\ (prun \/ (~pseen[s] /\ ~pout))
+
+\* What the server reads of the peer (Hub::replyMayCome): it runs (by its supervisor; with "awaitByPeerPip", by its
+\* shown pip, which what is only pending turns blue), and whether a reply may come.
+PeerReadRuns == prun \/ (Fault = "awaitByPeerPip" /\ pdecl)
+ReplyMayCome(s) == (PeerReadRuns \/ ~pseen[s]) /\ (PeerReadRuns \/ ~pout \/ Fault = "awaitOutOfCredits")
+
+\* The wait the server holds for session s (Hub::awaitedPeer): its own while a reply may come, and, with
+\* "awaitComesBack", an ended one left in the map, recomputed.
+AwaitHeld(s) == (await[s] \/ (Fault = "awaitComesBack" /\ ended[s])) /\ ReplyMayCome(s)
 
 \* Work that runs in session s: its turn (open, or being stopped), its sub-agents or background programs. Always shown.
 LiveRun(s) == turn[s] # "none" \/ agents[s]
 
 \* Work only pending: a self-wake, a declaration of the current conversation, a wait on another AI's reply. It is no
 \* running work.
-Pending(s) == wake[s] \/ cur[s] \/ await[s]
+Pending(s) == wake[s] \/ cur[s] \/ AwaitLive(s)
 
 \* What the server reads as pending: with "awaitGrey", a wait on a reply is not read.
-PendingRead(s) == wake[s] \/ cur[s] \/ (await[s] /\ Fault # "awaitGrey")
+PendingRead(s) == wake[s] \/ cur[s] \/ (AwaitHeld(s) /\ Fault # "awaitGrey")
 
 \* The one rule (sync::opensByItself): something other than the person opens a turn only while the AI is not stopped.
 OpensByItself == ~stoppedAI
@@ -532,8 +571,11 @@ Credits ==
 AwaitSent(s) ==
     /\ turn[s] = "open" /\ ~await[s]
     /\ await' = [await EXCEPT ![s] = TRUE]
+    \* A new message: the peer is yet to take it (a new AwaitedReply over any old one).
+    /\ pseen' = [pseen EXCEPT ![s] = FALSE]
+    /\ ended' = [ended EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out,
-                   steered, psteer, htimer>>
+                   steered, psteer, htimer, prun, pdecl, pout>>
 
 \* The wait ends without the person: the peer's message (sendBus), the peer stopped, down, off duty or idle since the
 \* message (Hub::replyMayCome), or an hour gone (Hub::kAwaitReplyMs).
@@ -541,9 +583,39 @@ AwaitEnds(s) ==
     /\ await[s]
     /\ await' = [await EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out,
-                   steered, psteer, htimer>>
+                   steered, psteer, htimer, peerVars>>
 
-Next ==
+\* The server looks at a wait no reply can end any more (Hub::awaitedPeer): erased; with "awaitComesBack", left in its
+\* map (ended).
+AwaitObserved(s) ==
+    /\ await[s] /\ ~ReplyMayCome(s)
+    /\ await' = [await EXCEPT ![s] = FALSE]
+    /\ ended' = [ended EXCEPT ![s] = Fault = "awaitComesBack"]
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out,
+                   steered, psteer, htimer, prun, pdecl, pout, pseen>>
+
+OtherVars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out,
+               steered, psteer, htimer, await>>
+
+\* The peer starts to run (a turn, its children), seen by every wait on it; or comes to rest.
+PeerRuns ==
+    /\ Peer /\ ~prun /\ ~pout
+    /\ prun' = TRUE
+    /\ pseen' = [s \in S |-> pseen[s] \/ await[s]]
+    /\ UNCHANGED <<pdecl, pout, ended>> /\ UNCHANGED OtherVars
+PeerRests ==
+    /\ Peer /\ prun
+    /\ prun' = FALSE
+    /\ UNCHANGED <<pdecl, pout, pseen, ended>> /\ UNCHANGED OtherVars
+\* What it has only pending (a declaration, a wake, its own wait) comes or goes; it runs out of credits, or has them.
+PeerPends ==
+    /\ Peer /\ pdecl' = ~pdecl
+    /\ UNCHANGED <<prun, pout, pseen, ended>> /\ UNCHANGED OtherVars
+PeerCredits ==
+    /\ Peer /\ ~prun /\ pout' = ~pout
+    /\ UNCHANGED <<prun, pdecl, pseen, ended>> /\ UNCHANGED OtherVars
+
+OldNext ==
     \/ \E s \in S:
         \/ /\ \/ Prompt(s) \/ Queue(s) \/ WakeFires(s)
            /\ UNCHANGED <<job, mail, pending, out, steered, psteer, htimer, await>>
@@ -558,19 +630,24 @@ Next ==
         \/ MailOpens(s) \/ MailGiven(s)
         \/ (PersonSteer(s) \/ PersonTakeIn(s)) /\ UNCHANGED <<htimer, await>>
         \/ (SetHarnessTimer(s) \/ HarnessFires(s)) /\ UNCHANGED await
-        \/ AwaitSent(s) \/ AwaitEnds(s)
     \/ CloseEvery /\ UNCHANGED <<job, out>>
     \/ Credits /\ UNCHANGED <<psteer, htimer, await>>
+
+Next ==
+    \/ OldNext /\ UNCHANGED peerVars
+    \/ \E s \in S: AwaitSent(s) \/ AwaitEnds(s) \/ AwaitObserved(s)
+    \/ PeerRuns \/ PeerRests \/ PeerPends \/ PeerCredits
 
 Spec == Init /\ [][Next]_vars
 
 \* The sweep runs at each turn's start and end and every 10 minutes while any declaration is held; a stopped turn's
 \* done comes (or the stop's deadline ends the driver).
-FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s)) /\ WF_vars(StopDone(s))
+FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s) /\ UNCHANGED peerVars) /\ WF_vars(StopDone(s) /\ UNCHANGED peerVars)
 
 \* And what waits for a session is given at each chance it has (Hub::deliverHeld, run every pass of the server's loop):
 \* strongly fair, since a turn opens and ends around it.
-MailFairSpec == FairSpec /\ \A s \in S: SF_vars(MailGiven(s)) /\ SF_vars(MailOpens(s))
+MailFairSpec == FairSpec /\ \A s \in S: SF_vars(MailGiven(s) /\ UNCHANGED peerVars) /\
+                                        SF_vars(MailOpens(s) /\ UNCHANGED peerVars)
 
 \* After the person's stop completes, no turn is live in the session until something opens one again.
 StopEndsTurn == \A s \in S: stopped[s] => turn[s] = "none"
@@ -639,7 +716,11 @@ KeptOnLedger ==
 FinishedReleased == \A s \in S: ((cur[s] \/ old[s]) /\ job[s] # "running") ~> ~(cur[s] \/ old[s])
 \* Waiting on a reply shows blue while what is pending may show (Glenn, 2026-12-12: "When you are waiting for her reply,
 \* you should not have a grey pip, but a blue one.").
-AwaitShowsBlue == \A s \in S: (await[s] /\ PendingShows) => Blue(s)
+AwaitShowsBlue == \A s \in S: (AwaitLive(s) /\ PendingShows) => Blue(s)
+
+\* The server holds a wait only while a reply may truly come (review of #1793): never one that ended and came back,
+\* never on a peer blue only with what is pending, never on a peer out of credits with nothing running.
+AwaitHeldOnlyIfLive == \A s \in S: AwaitHeld(s) => AwaitLive(s)
 
 \* Blue iff some source of work is live: a turn, a sub-agent or background program, or, as the one rule allows, a
 \* self-wake, a declaration of the current conversation or a wait on a reply.
