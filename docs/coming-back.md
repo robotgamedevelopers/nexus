@@ -69,6 +69,16 @@ conversation on the ledger, but it no longer holds the pip blue: the AI is stopp
 work that runs. (This supersedes the earlier "holding it blue, as before"; once the person prompts the AI again, the
 declaration holds its conversation blue as before.)
 
+Waiting on a reply holds the pip blue too, with nothing to declare (Glenn, 2026-12-12: "When you are waiting for her
+reply, you should not have a grey pip, but a blue one."). An AI that sends another AI of this nexus a message
+(`nexus_bus_send`, not a timed one) and has had no message back from that AI since shows waiting in the session it sent
+from, as a declaration does, until the first of: a message from that AI to it; that AI stopped by the person, off duty or
+down; that AI idle since the message came (it took it and finished with no reply); or an hour since the message
+(`Hub::kAwaitReplyMs`, so a forgotten conversation is never blue for long; for a longer wait, declare it or set a
+wake). It is pending work under the one rule: a stopped AI or one out of credits shows grey whatever it waits on, the
+blank slate drops every wait, and a conversation the person started fresh is held by none from before it. Nexus keeps
+these waits in memory: a server that starts again holds none (models/StopGrey.tla `AwaitShowsBlue`).
+
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs
 are closed."). When the person types `/stop all`, or closes every session tab of an AI (its last open session closed

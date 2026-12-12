@@ -297,7 +297,7 @@ Sweep(s) ==
     /\ cur' = [cur EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-                   psteer, htimer>>
+                   psteer, htimer, await>>
 
 \* Only the AI's release takes a declaration off the ledger (docs/coming-back.md), besides the blank slate.
 Release(s) ==
@@ -326,7 +326,7 @@ Finish(s) ==
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ psteer' = [psteer EXCEPT ![s] = FALSE]
     /\ GiveBack(s)
-    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank, pending, htimer>>
+    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank, pending, htimer, await>>
 
 AgentEnds(s) ==
     /\ agents[s]
@@ -371,7 +371,7 @@ StopDone(s) ==
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ psteer' = [psteer EXCEPT ![s] = FALSE]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank, stoppedAI, out, htimer>>
+    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank, stoppedAI, out, htimer, await>>
 
 \* The blank slate's own part, one server action for every caller (Hub::blankSlate): the AI's queued prompts and the
 \* person's words written into its turns dropped, its self-wakes cancelled, its declarations dropped, of every
@@ -461,7 +461,7 @@ MailOpens(s) ==
     /\ stopAllAsked' = FALSE
     /\ blank' = FALSE
     /\ UNCHANGED <<agents, wake, cur, old, job, queue, stoppedAI, out, steered>>
-    /\ UNCHANGED <<psteer, htimer>>
+    /\ UNCHANGED <<psteer, htimer, await>>
 
 \* What waits is given into a turn that runs (or the one after it): once the person's prompt has ended the stop.
 MailGiven(s) ==
@@ -469,7 +469,7 @@ MailGiven(s) ==
     /\ mail' = [mail EXCEPT ![s] = 0]
     /\ pending' = pending - mail[s]
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
-    /\ UNCHANGED <<psteer, htimer>>
+    /\ UNCHANGED <<psteer, htimer, await>>
 
 \* Another AI's message written into the turn that runs (Supervisor::bus, steered): not yet taken in.
 MailSteer(s) ==
@@ -552,9 +552,10 @@ Next ==
            /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered, htimer, await>>
         \/ Clear(s) /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered>>
         \/ /\ \/ Finish(s) \/ StopDone(s)
-           /\ UNCHANGED <<job, out, stoppedAI, await>>
+           /\ UNCHANGED <<job, out, stoppedAI>>
         \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending, out, stoppedAI, steered, psteer, htimer, await>>
-        \/ (MailSent(s) \/ MailOpens(s) \/ MailGiven(s) \/ MailSteer(s) \/ TakeIn(s)) /\ UNCHANGED await
+        \/ (MailSent(s) \/ MailSteer(s) \/ TakeIn(s)) /\ UNCHANGED await
+        \/ MailOpens(s) \/ MailGiven(s)
         \/ (PersonSteer(s) \/ PersonTakeIn(s)) /\ UNCHANGED <<htimer, await>>
         \/ (SetHarnessTimer(s) \/ HarnessFires(s)) /\ UNCHANGED await
         \/ AwaitSent(s) \/ AwaitEnds(s)

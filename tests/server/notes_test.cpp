@@ -2532,6 +2532,14 @@ void waitingOnAReplyIsBlue() {
     std::uint64_t wall = kT0;
     Rig g(shared, root, num);
     g.hub->goalsWith([&wall] { return wall; });
+    // An AI's turns all done: a message written into a turn and not taken in opens the next one (Supervisor::giveBack).
+    const auto rest = [&](const std::string& ai) {
+        for (int turns = 0; turns < 4 && g.turnOf(ai) != 0; ++turns) {
+            g.done(ai);
+            g.serve();
+        }
+        CHECK(g.turnOf(ai) == 0);
+    };
     const auto ask = [&](const std::string& to) {
         wall += kMin;
         g.prompt("ada", "ask " + to);
@@ -2559,8 +2567,7 @@ void waitingOnAReplyIsBlue() {
     CHECK(g.turnOf("ada") == 0);
     CHECK(g.shown("bo") != sync::Activity::Idle);
     CHECK(g.shown("ada") == sync::Activity::Idle);
-    g.done("bo");
-    g.serve();
+    rest("bo");
 
     // 3. bo, idle, takes ada's next message and finishes with no reply: nothing will come, so grey.
     ask("bo");
@@ -2568,8 +2575,7 @@ void waitingOnAReplyIsBlue() {
     CHECK(g.turnOf("bo") != 0);
     CHECK(g.shown("ada") == sync::Activity::Working);
     wall += kMin;
-    g.done("bo");
-    g.serve();
+    rest("bo");
     CHECK(g.shown("bo") == sync::Activity::Idle);
     CHECK(g.shown("ada") == sync::Activity::Idle);
 
