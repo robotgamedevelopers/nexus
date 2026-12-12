@@ -52,8 +52,6 @@ namespace nexus::server::health {
 // ready. A judgement, not measured: a driver and the AI launcher start in a second or two, and the harness's own
 // no-model start (`--version`) has ten seconds inside the driver; past twenty, a person would be waiting on it.
 constexpr Millis kProbeMs = policy::kDefaultTimers.probeMs;
-// The most checks that run at once: each is one short process.
-constexpr std::size_t kProbesAtOnce = policy::kDefaultTimers.probesAtOnce;
 // The most of a probe's output kept (its hello and one error are far smaller); the rest is read and dropped.
 constexpr std::size_t kProbeOutputBytes = 64 * 1024;
 

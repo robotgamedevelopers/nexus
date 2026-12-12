@@ -1124,13 +1124,15 @@ in `bus-filtered/`. The sprint's mail is the one exception: the server reads its
 whose name has characters a bus name does not, an unescaped carriage return, or a subject over 1 MiB (it goes to the
 AI on one driver line). The model is `models/BusBodyStaging.tla`.
 
-nova-bus gives each delivery 8 seconds (its `--exec` deadline). A delivery cut before the server took it (that deadline,
-a hook's end, a disk too full to stage the body) stays on the bus and comes again whole, and is never delivered twice.
-A body is not split to fit: one too large to cross from the bus and be put in place within those 8 seconds on that
-machine (hundreds of MiB, at the speed of nova-bus and the disk) is tried again and again and never delivered, and the
-server log says so, once for each run of cuts (`a delivery was not taken within the listener's 8 s deadline`, or
-`a delivery ended before its whole message arrived`). The bus's Redis holds at most 512 MiB in one
-field unless it is configured otherwise.
+The server starts its delivery timer when it accepts the connection. The
+[`bus_delivery_timeout_ms` policy](policy.md#server-timers-and-limits) defaults to 8 seconds. Changing it affects
+the next delivery. The external nova-bus helper has its own 8-second `--exec` deadline.
+
+If either deadline expires before the server takes a message, the bus retries the whole message. The same applies
+if the hook ends early or the disk fills during staging. A retry cannot deliver a message twice. A body that
+cannot fit within both deadlines keeps retrying.
+The server logs the listener's actual deadline or an incomplete delivery once per run of cuts.
+The bus's Redis holds at most 512 MiB in one field unless it is configured otherwise.
 
 Messages that wait for an AI are given to it together, in one turn, oldest first, each with its own header and send
 time, under a line that says how many there are. nexus does not decide whether a later message replaces an earlier
