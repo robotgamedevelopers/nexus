@@ -1577,11 +1577,31 @@ void hub_model_is_an_identifier() {
     };
     // A stored session kept from before settings were checked: its model is dropped in the store, so every window shows
     // the default that runs, and the session says which value was dropped.
+    // Swept once the server's clock is set (goalsWith), so the notice has its time.
     MemoryStore old;
     CHECK(old.commit(1, {infoChange(SessionInfo{"ada", "harness-ada", "acct", "--no-sandbox", "high"})}, "", 0, &why));
     Hub reopened(old, Limits{}, &r);
+    reopened.goalsWith([] { return std::uint64_t(1234); });
     CHECK(reopened.state().find(1)->info.model.empty() && reopened.state().find(1)->info.effort == "high");
     CHECK(said(old, 1, "model \"--no-sandbox\" is not an identifier"));
+    CHECK(!old.find(1)->entryMs.empty() && old.find(1)->entryMs.back() == 1234);
+    // The value is quoted with its control characters and quotes escaped, and cut at 64 bytes.
+    MemoryStore odd;
+    CHECK(odd.commit(1, {infoChange(SessionInfo{"ada", "harness-ada", "acct", "x\nfake line \"" + std::string(100, 'y'),
+        ""})}, "", 0, &why));
+    Hub oddHub(odd, Limits{}, &r);
+    oddHub.goalsWith([] { return std::uint64_t(1); });
+    CHECK(said(odd, 1, "model \"x\\x0afake line \\\"yyy"));
+    CHECK(said(odd, 1, "...\" is not an identifier") && !said(odd, 1, std::string(70, 'y')));
+    // An archived session kept from before: swept as it is loaded.
+    MemoryStore kept;
+    CHECK(kept.commit(1, {infoChange(SessionInfo{"ada", "harness-ada", "acct", "opus", ""})}, "", 0, &why));
+    CHECK(kept.commit(2, {infoChange(SessionInfo{"ada", "harness-ada", "acct", "-x", ""})}, "", 0, &why));
+    Hub archive(kept, Limits{}, &r);
+    CHECK(archive.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));
+    CHECK(archive.apply(act(ActionKind::Load, 2, ""), &why));
+    CHECK(archive.state().find(2) != nullptr && archive.state().find(2)->info.model.empty());
+    CHECK(said(kept, 2, "model \"-x\" is not an identifier"));
     // A new session that would copy one (here the AI's defaults hold it): the bad value is dropped and said, never a
     // refusal with words about something else.
     struct BadDefaults : RecordingResponder {

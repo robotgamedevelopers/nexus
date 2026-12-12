@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 
 namespace nexus::sync {
@@ -21,6 +22,32 @@ inline bool settingIdentifier(std::string_view text) {
 // `text` when it is empty or an identifier (settingIdentifier), else empty: a setting no driver is given.
 inline std::string_view settingOrNone(std::string_view text) {
     return text.empty() || settingIdentifier(text) ? text : std::string_view();
+}
+
+// A value as a notice quotes it: at most 64 bytes (then "..."), each control character, quote and backslash written
+// as an escape, so a dropped setting can never put a newline, a forged line or a wall of text in the session.
+inline std::string quotedSetting(std::string_view text) {
+    static const char* const hex = "0123456789abcdef";
+    std::string out = "\"";
+    std::size_t n = 0;
+    for (const char c : text) {
+        if (n++ == 64) {
+            out += "...";
+            break;
+        }
+        const auto u = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (u < 0x20 || u == 0x7f) {
+            out += "\\x";
+            out += hex[u >> 4];
+            out += hex[u & 15];
+        } else {
+            out += c;
+        }
+    }
+    return out + "\"";
 }
 
 } // namespace nexus::sync

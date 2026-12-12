@@ -297,7 +297,6 @@ Hub::Hub(SessionStore& store, Limits limits, Responder* responder, std::function
     for (SessionId id : store_.ids()) {
         refresh(id);
     }
-    dropInvalidSettings();
     carryNotifyKinds(false);
 }
 
@@ -305,22 +304,26 @@ namespace {
 // The words that say a model or effort was dropped (Hub::dropInvalidSettings, prepareSessionInfo).
 std::string droppedSettingWords(const std::string& model, const std::string& effort) {
     std::string what;
-    if (!model.empty()) what = "model \"" + model + "\"";
-    if (!effort.empty()) what += (what.empty() ? "" : " and ") + std::string("effort \"") + effort + "\"";
+    if (!model.empty()) what = "model " + quotedSetting(model);
+    if (!effort.empty()) what += (what.empty() ? "" : " and ") + std::string("effort ") + quotedSetting(effort);
     return "The " + what + " is not an identifier (letters, digits and . _ : / @ + - [ ], not starting with -), so it "
         "was dropped and the harness's default runs in its place. Choose one with /model or /effort.";
 }
 } // namespace
 
 void Hub::dropInvalidSettings() {
-    for (SessionId id : store_.ids()) {
+    for (SessionId id : store_.ids()) dropInvalidSettings(id);
+}
+
+void Hub::dropInvalidSettings(SessionId id) {
+    {
         const StoredSession* session = store_.find(id);
-        if (session == nullptr) continue;
+        if (session == nullptr) return;
         const std::string badModel = !session->info.model.empty() && !settingIdentifier(session->info.model)
             ? session->info.model : std::string();
         const std::string badEffort = !session->info.effort.empty() && !settingIdentifier(session->info.effort)
             ? session->info.effort : std::string();
-        if (badModel.empty() && badEffort.empty()) continue;
+        if (badModel.empty() && badEffort.empty()) return;
         SessionInfo info = session->info;
         if (!badModel.empty()) info.model.clear();
         if (!badEffort.empty()) info.effort.clear();
@@ -866,6 +869,9 @@ bool Hub::loadSession(const Action& action, std::string* why, const std::string&
         return false;
     }
     refresh(id);
+    // An archived session kept from before settings were checked: its model or effort is dropped as it comes back,
+    // as every open one's was at the start (dropInvalidSettings).
+    dropInvalidSettings(id);
     if (responder_ != nullptr) responder_->loaded(id);
     mergeNoteLoaded(id);
     return true;

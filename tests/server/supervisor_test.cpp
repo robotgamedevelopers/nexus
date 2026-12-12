@@ -1189,6 +1189,9 @@ void testSettingIsNoFlag() {
     Output first;
     Supervisor u(stored, {}, kStart, &first);
     CHECK(says(first, "model \"--no-sandbox\" is not an identifier"));
+    // Quoted with its control characters escaped and cut at 64 bytes.
+    Supervisor q = make();
+    CHECK(says(q.setOptions("a\nb" + std::string(100, 'z'), "", kStart), "model \"a\\x0ab" + std::string(61, 'z') + "...\""));
     o = u.prompt("p", kStart + 1);
     CHECK(start(o) != nullptr && !start(o)->admin && !hasArgs(o, {"--no-sandbox"}));
     // Identifiers as models are named: through.

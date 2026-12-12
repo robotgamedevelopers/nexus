@@ -457,7 +457,12 @@ public:
     bool apply(const Action& action, std::string* why = nullptr, const std::string& client = std::string());
 
     static constexpr std::uint64_t kGoalIntervalMs = 5 * 60 * 1000;
-    void goalsWith(std::function<std::uint64_t()> clock) { goalClock_ = std::move(clock); }
+    // The server's clock; with it, every open session's invalid model or effort is dropped (dropInvalidSettings), so
+    // its notice has a real time.
+    void goalsWith(std::function<std::uint64_t()> clock) {
+        goalClock_ = std::move(clock);
+        dropInvalidSettings();
+    }
     // Where a goal's life is told (server.log): set, a reminder sent or passed over, stopped. Each line names the session
     // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
     void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
@@ -1250,8 +1255,11 @@ private:
     bool prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
                             SessionInfo& info, std::string* why, std::string* dropped = nullptr);
     // A stored session whose model or effort is not an identifier (one kept from before they were checked): the
-    // setting is dropped in the store, so every window shows what the driver runs, and the session says which.
+    // setting is dropped in the store, so every window shows what the driver runs, and the session says which, its
+    // notice stamped by the server's clock (goalsWith, which sweeps every open session once it is set; an archived
+    // one is swept as it is loaded).
     void dropInvalidSettings();
+    void dropInvalidSettings(SessionId id);
     bool enqueueSecretAsk(const SecretAsker& asker, const std::string& account, const std::string& what,
                           const std::string& why, bool vault, std::string* refused);
     // `notice`: a Notice entry the new session starts with (empty: none).

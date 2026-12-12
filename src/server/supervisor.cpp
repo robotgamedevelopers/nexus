@@ -503,8 +503,8 @@ void Supervisor::dropInvalidSettings() {
     std::string dropped;
     for (std::string* field : {&config_.model, &config_.effort}) {
         if (field->empty() || sync::settingIdentifier(*field)) continue;
-        dropped += (dropped.empty() ? "" : " and ") + std::string(field == &config_.model ? "model" : "effort") + " \"" +
-            *field + "\"";
+        dropped += (dropped.empty() ? "" : " and ") + std::string(field == &config_.model ? "model " : "effort ") +
+            sync::quotedSetting(*field);
         field->clear();
     }
     if (dropped.empty()) return;
