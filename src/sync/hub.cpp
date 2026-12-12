@@ -1373,7 +1373,7 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
                 if (!f.lookupOnly && !zeroQuotaWindow(shown->info.account, f.harness, f.model).empty() &&
                         f.offline.find("0% credits") == f.offline.npos &&
                         f.offline.find("out of credits") == f.offline.npos)
-                    f.offline += " (0% credits left)";
+                    f.offline += kDownCreditSuffix;
             }
             // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
             else if (account && signedOutOf(account->name))

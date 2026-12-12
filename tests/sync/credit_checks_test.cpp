@@ -484,6 +484,10 @@ void hub_watchers_only_get_unmuted_hard_reasons() {
     CHECK(watch(0).find("offline for credits") != std::string::npos);
     CHECK(watch(bit(NoteKind::Credits)).find("signed out") != std::string::npos);
     CHECK(watch(bit(NoteKind::Credits) | bit(NoteKind::SessionBroke) | bit(NoteKind::Blocked)).empty());
+    f.state = "down";
+    f.offline = "driver down: stopped (0% credits left)";
+    const auto down = watch(bit(NoteKind::Credits));
+    CHECK(down.find("stopped") != std::string::npos && down.find("credits") == std::string::npos);
 }
 
 // Unknown, and every harness with no lookup: no claim either way, the ready state, never a false "Out of credits".

@@ -125,6 +125,7 @@ struct Undelivered {
 // Shared collaborator availability helpers (used by FriendNotes and Ledger/returnSummary).
 std::string displayAiName(std::string_view name);
 std::string childrenCountText(std::size_t count);
+inline constexpr std::string_view kDownCreditSuffix = " (0% credits left)";
 bool friendSignedOut(const FriendStatus& f);
 bool friendDownOrSignedOut(const FriendStatus& f);
 bool friendZeroCredits(const FriendStatus& f);

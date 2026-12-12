@@ -148,7 +148,9 @@ std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyTe
             back(f.resetAt) + ".";
     }
     if (visible(NoteKind::SessionBroke) && f.state == "down") {
-        return name + " offline (driver down); " + kids + (f.offline.empty() ? "" : " (" + f.offline + ")") + ".";
+        auto detail = f.offline;
+        if (!credits && detail.ends_with(kDownCreditSuffix)) detail.resize(detail.size() - kDownCreditSuffix.size());
+        return name + " offline (driver down); " + kids + (detail.empty() ? "" : " (" + detail + ")") + ".";
     }
     if (visible(NoteKind::SessionBroke) && friendSignedOut(f)) {
         return name + " offline (" + f.offline + "); " + kids + ".";
