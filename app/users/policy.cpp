@@ -750,9 +750,26 @@ LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabiliti
 
 namespace {
 
+bool starts_with(std::string_view s, std::string_view prefix) noexcept {
+    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool ends_with(std::string_view s, std::string_view suffix) noexcept {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// Powers only the admin seat holds, and no grant widens (Glenn, 2026-12-11): only the admin AI administers the fleet
+// (plays, renting, teardown) and gets root; secrets exec is the admin's. Every AI may still use the fleet read-only,
+// which needs no grant. Prefix rules, so a new fleet play (fleet.<p>.<p>), secrets verb or registry kind is covered
+// without being listed here.
 bool is_admin_only_capability(std::string_view cap) noexcept {
-    return cap == "admin" || cap == "users.launch_as_owner" || cap == "users.root" ||
-           cap == "users.manage" || cap == "jobs.unwalled";
+    if (cap == "admin" || cap == "jobs.unwalled" || cap == "reserve.set") return true;
+    if (starts_with(cap, "users.") || starts_with(cap, "fleet.") || starts_with(cap, "secrets.")) return true;
+    // registry.<kind>.<op>: writes (add, set, remove) are the admin's; reads stay grantable.
+    if (starts_with(cap, "registry.")) {
+        return ends_with(cap, ".add") || ends_with(cap, ".set") || ends_with(cap, ".remove");
+    }
+    return false;
 }
 
 bool valid_cap_token(std::string_view s) noexcept {

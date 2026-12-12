@@ -517,6 +517,66 @@ void test_drop_sequence_and_wall_launch(const std::string& base) {
 
 }  // namespace
 
+// Audit r2 (identity, HIGH): a non-admin seat can never be granted the admin's fleet, reservation, secrets, registry
+// write, root or unwalled powers; only the admin AI administers the fleet, holds root and runs secrets exec.
+void test_admin_only_capabilities_refused_for_non_admin() {
+    std::printf("-- admin-only capabilities: refused at configure and denied at granted() for a non-admin seat\n");
+    SeatSpec s0;
+    s0.ai_name = "rowan";
+    s0.owner_user = "glenn";
+    s0.owner_uid = 501;
+    s0.owner_home = "/Users/glenn";
+    s0.home_dir = "/Volumes/nova/ai/rowan";
+    s0.tmp_dir = "/Volumes/nova/tmp/rowan";
+    SeatSpec s1;
+    s1.ai_name = "bob";
+    s1.unix_slug = "bob";
+    s1.owner_user = "glenn";
+    s1.owner_uid = 501;
+    s1.owner_home = "/Users/glenn";
+    s1.home_dir = "/Volumes/nova/ai/bob";
+    s1.tmp_dir = "/Volumes/nova/tmp/bob";
+    const RosterPlan rp = plan_roster({s0, s1});
+    CHECK(rp.ok());
+
+    const char* const kAdminOnly[] = {
+        "admin",          "users.root",        "users.manage",          "users.launch_as_owner", "users.anything",
+        "jobs.unwalled",  "fleet.run",         "fleet.up.up",           "fleet.teardown_expired", "reserve.set",
+        "secrets.exec",   "secrets.grant",     "registry.rented.add",   "registry.rented.set",   "registry.rented.remove",
+        "registry.machine.add", "registry.friend.set", "registry.machine.remove",
+    };
+    for (const char* cap : kAdminOnly) {
+        SeatCapabilityGate gate;
+        std::vector<Refusal> refs;
+        const Status st = gate.configure(rp, {{"bob", cap}}, &refs);
+        CHECK(!st.ok && st.code == "non_admin_escalation");
+        CHECK(has_code(refs, "non_admin_escalation"));
+        CHECK(!gate.granted("bob", cap));
+        // Also refused when named by slug, and denied on a gate that configured cleanly with other grants.
+        SeatCapabilityGate ok_gate;
+        CHECK(ok_gate.configure(rp, {{"bob", "bus.send"}}).ok);
+        CHECK(!ok_gate.granted("bob", cap));
+    }
+
+    // Grants that are not admin powers stay grantable to a non-admin seat (registry reads included).
+    SeatCapabilityGate g;
+    CHECK(g.configure(rp, {{"bob", "bus.send"}, {"bob", "registry.machine.list"}, {"bob", "registry.rented.show"},
+                           {"bob", "jobs.network"}, {"rowan", "registry.rented.set"}, {"rowan", "secrets.exec"},
+                           {"rowan", "fleet.up.up"}})
+              .ok);
+    CHECK(g.granted("bob", "bus.send"));
+    CHECK(g.granted("bob", "registry.machine.list"));
+    CHECK(g.granted("bob", "registry.rented.show"));
+    CHECK(g.granted("bob", "jobs.network"));
+    // The admin seat still holds its own powers.
+    CHECK(g.granted("rowan", "admin"));
+    CHECK(g.granted("rowan", "fleet.run"));
+    CHECK(g.granted("rowan", "reserve.set"));
+    CHECK(g.granted("rowan", "registry.rented.set"));
+    CHECK(g.granted("rowan", "secrets.exec"));
+    CHECK(g.granted("rowan", "fleet.up.up"));
+}
+
 int main() {
     std::error_code ec;
     const std::string base = (fs::temp_directory_path() / "nexus_app_users_test").string();
@@ -536,6 +596,7 @@ int main() {
     test_ensure_user_plans_and_execution();
     test_real_posix_nofollow_0700(base);
     test_drop_sequence_and_wall_launch(base);
+    test_admin_only_capabilities_refused_for_non_admin();
 
     fs::remove_all(base, ec);
     {
