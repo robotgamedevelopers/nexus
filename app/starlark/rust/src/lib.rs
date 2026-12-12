@@ -29,7 +29,7 @@ use starlark::values::Value;
 use starlark::ErrorKind;
 
 use crate::value::{
-    json_to_starlark, register_secret_ref_type, starlark_to_host_json, starlark_to_plain_json,
+    json_to_starlark, register_secret_ref_type, starlark_to_host_json_with_heap, starlark_to_plain_json, starlark_to_plain_json_with_heap,
     SecretRef,
 };
 
@@ -593,7 +593,7 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
         ops: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
-        let ops_json = starlark_to_host_json(ops, 0).map_err(starlark::Error::new_other)?;
+        let ops_json = starlark_to_host_json_with_heap(ops, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?;
         invoke_capability(eval, "store_txn", serde_json::json!({ "ops": ops_json }))
     }
 
@@ -610,7 +610,7 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
         let payload_json =
-            starlark_to_host_json(payload, 0).map_err(starlark::Error::new_other)?;
+            starlark_to_host_json_with_heap(payload, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?;
         invoke_capability(
             eval,
             "job_request",
@@ -627,7 +627,7 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
             let fields_json = if fields.is_none() {
                 serde_json::json!({})
             } else {
-                starlark_to_host_json(fields, 0).map_err(starlark::Error::new_other)?
+                starlark_to_host_json_with_heap(fields, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?
             };
             return invoke_capability(
                 eval,
@@ -635,7 +635,7 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
                 serde_json::json!({ "action": action, "fields": fields_json }),
             );
         }
-        let rec_json = starlark_to_plain_json(action_or_rec, 0).map_err(starlark::Error::new_other)?;
+        let rec_json = starlark_to_plain_json_with_heap(action_or_rec, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?;
         {
             let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
             if ctx.is_test_mode {
@@ -712,7 +712,7 @@ fn register_store_ns(globals: &mut GlobalsBuilder) {
     }
 
     fn txn<'v>(ops: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
-        let ops_json = starlark_to_host_json(ops, 0).map_err(starlark::Error::new_other)?;
+        let ops_json = starlark_to_host_json_with_heap(ops, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?;
         invoke_capability(eval, "store_txn", serde_json::json!({ "ops": ops_json }))
     }
 }
@@ -735,7 +735,7 @@ fn register_job_ns(globals: &mut GlobalsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
         let payload_json =
-            starlark_to_host_json(payload, 0).map_err(starlark::Error::new_other)?;
+            starlark_to_host_json_with_heap(payload, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?;
         invoke_capability(
             eval,
             "job_request",
@@ -754,7 +754,7 @@ fn register_trace_ns(globals: &mut GlobalsBuilder) {
         let fields_json = if fields.is_none() {
             serde_json::json!({})
         } else {
-            starlark_to_host_json(fields, 0).map_err(starlark::Error::new_other)?
+            starlark_to_host_json_with_heap(fields, 0, Some(eval.heap())).map_err(starlark::Error::new_other)?
         };
         invoke_capability(
             eval,
@@ -1120,11 +1120,13 @@ fn check_value_depth<'v>(root: Value<'v>, heap: starlark::values::Heap<'v>, max_
                 stack.push((v, depth + 1));
             }
         } else if let Some(st) = starlark::values::structs::StructRef::from_value(val) {
-            for (_, v) in st.iter() {
+            for (k, v) in st.iter() {
+                budget.charge_bytes(k.as_str().len(), "str/repr")?;
                 stack.push((v, depth + 1));
             }
         } else if let Some(rec) = starlark::values::record::Record::from_value(val) {
-            for (_, v) in rec.iter() {
+            for (k, v) in rec.iter() {
+                budget.charge_bytes(k.len(), "str/repr")?;
                 stack.push((v, depth + 1));
             }
         } else if val.get_type() == "set" {
@@ -1139,6 +1141,7 @@ fn check_value_depth<'v>(root: Value<'v>, heap: starlark::values::Heap<'v>, max_
             }
         } else if val.get_type() == "namespace" {
             for k in val.dir_attr() {
+                budget.charge_bytes(k.len(), "str/repr")?;
                 if let Ok(Some(v)) = val.get_attr(&k, heap) {
                     stack.push((v, depth + 1));
                 }
@@ -2322,7 +2325,7 @@ fn bundle_call_impl_inner(
             let ret = eval
                 .eval_function(func, &pos_vals, &[])
                 .map_err(|e| limiter.format_err(&e, module_name))?;
-            let out_json = starlark_to_plain_json(ret, 0)
+            let out_json = starlark_to_plain_json_with_heap(ret, 0, Some(eval_mod.heap()))
                 .map_err(|e| format_located_error(None, module_name, e))?;
             serde_json::to_string(&out_json).map_err(|e| e.to_string())
         })
@@ -2432,7 +2435,7 @@ fn bundle_eval_ui_impl_inner(
 
             UI_ENCODE_BUF.with(|cell| -> Result<(), (String, String, u32, u32)> {
                 let mut buf = cell.borrow_mut();
-                ui_arena::encode_surface_to_bytes(ret, &mut buf)
+                ui_arena::encode_surface_to_bytes_with_heap(ret, &mut buf, Some(eval_mod.heap()))
                     .map_err(|e| (format_located_error(None, module_name, e), module_name.to_owned(), 1, 1))?;
                 unsafe {
                     bytes_sink(sink_ctx, buf.as_ptr(), buf.len());
@@ -3275,6 +3278,20 @@ def str_amp_json():
     s = "A" * 100000
     return json.encode([s] * 300)
 
+def str_struct_key_amp():
+    s = struct(**{"A" * 100000: 1})
+    return str([s] * 300)
+
+def repr_struct_key_amp():
+    s = struct(**{"A" * 100000: 1})
+    return repr([s] * 300)
+
+def ns_dag_return():
+    x = [1, 1]
+    for _ in range(18):
+        x = [x, x]
+    return namespace(boom=x)
+
 def dag_ui(ctx):
     x = [1, 1]
     for _ in range(30):
@@ -3287,12 +3304,24 @@ def dag_ui(ctx):
             "value": "hi",
         },
     }
+
+def dedup_ui_prop_amp(ctx):
+    s = "A" * 100000
+    payload = [s] * 100
+    return {
+        "id": "dos.dedup",
+        "root": {
+            "kind": "column",
+            "children": [{"kind": "text", "value": "hi", "props": {"data": payload}} for _ in range(4)],
+        },
+    }
 "#;
         let (bundle, _, _, _) =
             compile_bundle_impl(&[("dos.star", src)], default_limits(), callbacks, None, None)
                 .expect("compile dos.star");
         let limits = NexusA13EvalLimits {
             max_duration_ms: 5000,
+            max_heap_bytes: 64 * 1024 * 1024,
             ..default_limits()
         };
         for fn_name in [
@@ -3303,6 +3332,9 @@ def dag_ui(ctx):
             "dag_repr",
             "str_amp_return",
             "str_amp_json",
+            "str_struct_key_amp",
+            "repr_struct_key_amp",
+            "ns_dag_return",
         ] {
             let (res, _) = bundle_call_impl(&bundle, "dos.star", fn_name, None, limits, callbacks);
             let err = res.expect_err(&format!(
@@ -3334,6 +3366,24 @@ def dag_ui(ctx):
             ui_err.contains("budget"),
             "dag_ui error should mention budget, got: {}",
             ui_err
+        );
+
+        let (dedup_ui_res, _) = bundle_eval_ui_impl(
+            &bundle,
+            "dos.star",
+            "dedup_ui_prop_amp",
+            Some("{}"),
+            limits,
+            callbacks,
+            noop_sink,
+            std::ptr::null_mut(),
+        );
+        let (dedup_err, _, _, _) =
+            dedup_ui_res.expect_err("dedup_ui_prop_amp must be rejected by shared UI SerializeBudget");
+        assert!(
+            dedup_err.contains("budget"),
+            "dedup_ui_prop_amp error should mention budget, got: {}",
+            dedup_err
         );
 
         // Also verify json.decode rejects oversized inputs (> 16 MiB) before parsing.
