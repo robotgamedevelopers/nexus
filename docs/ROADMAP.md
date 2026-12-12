@@ -137,3 +137,10 @@ Talk with your AIs while you are about: from the wrist, pick one of the AIs the 
 
 <!-- nova-work:watch-voice:start -->
 <!-- nova-work:watch-voice:end -->
+
+## Stopped 2026-12-12 and written down
+
+Work that was in flight in one of Rowan's tabs when Glenn said to stop work and add it to the roadmap (2026-12-12): what exists, where it is, and what it waits for.
+
+<!-- nova-work:paused-1212:start -->
+<!-- nova-work:paused-1212:end -->

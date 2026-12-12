@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice" "paused-1212"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice" "paused-1212"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -465,6 +465,28 @@
    :evidence (".github/workflows/ci.yml: no job starts TLC" ".github/workflows/nightly.yml: model, model-large, model-window"))
   ; What the 2026-11-30 audit left of the swap's low findings once SWAP-13, -16, -20, -22 and -23 were fixed: each
   ; checked on main, each real or not yet settled, none small.
+  ; Glenn, 2026-12-12, live: "if you have any sessions that are doing work, stop donig the work now and add to
+  ; roadmap (excluding finding work, audits etc...)". What Rowan's tab 153 had running on nexus when he said it.
+  (:id "paused-1212" :type :roadmap :title "Stopped 2026-12-12 and written down: work that was in flight"
+   :rows (
+     ("pz-quiet-extra-usage" "No paid-usage notice in the window: the turn goes on and nothing is shown")
+     ("pz-main-reds" "main is red for two reasons no open change caused: the prefix budget test and session_settings_functional")
+     ("pz-merge-pass" "The merge pass over approved pull requests is stopped: 213 approved and waiting, 12 of them conflicting")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("pz-quiet-extra-usage" "done" "t-pz-quiet-extra-usage")
+     ("pz-main-reds" "done" "t-pz-main-reds")
+     ("pz-merge-pass" "done" "t-pz-merge-pass")
+     ))
+  (:id "t-pz-quiet-extra-usage" :type :task :title "Paid extra usage: no notice is shown" :state :todo
+   :said "I don't even want to see this in nexus OK?"
+   :note "Glenn, 2026-12-12, of the window notice \"Rowan's Claude account is now using paid extra usage. Rowan carries on.\": \"I don't even want to see this in nexus OK?\" and \"don't show me shit like that. I know.\" The earlier rule stands (2026-12-03: paid extra usage is the account owner's choice, the turn goes on); only the notice goes. Written and waiting: pull request #2038, branch quiet-extra-usage (8492516e3): the Claude driver writes one line to its own log and sends nothing to the server; the server keeps the extra_usage id but shows nothing (an older driver during an upgrade must not fall through to unrecognized); the text is gone from policy/rules/config.json; tests assert the turn completes and nothing shown mentions extra usage; no other harness shows such a notice. Not merged: main is red (pz-main-reds). Then it needs a release and an install on the Studio and the MacBook before the notice is gone from his window.")
+  (:id "t-pz-main-reds" :type :task :title "main green again: the prefix budget and session_settings_functional" :state :todo
+   :note "Found 2026-12-12 on #2038's checks, the same on main: claude-driver and server-policy-rpc fail the prompt prefix budget (\"codex's tools prefix is 8259 tokens, past 8250\"), from the tools.json growth in c51d389de (#1919); pull request #2016 (\"tools.json: back inside the Claude prefix budget\") fixes it and is open. The linux job fails session_settings_functional: the test cannot find the line for nexus-ada-1 in the output of who <name>, whose format changed in #1919; pull request #2039 (\"session_settings_functional: who <name>'s session line ends with its pip\") is open, its macOS jobs were still running when the work was stopped. Order when resumed: #2039, then #2016 rebased, then #2038 rebased.")
+  (:id "t-pz-merge-pass" :type :task :title "The merge pass over approved pull requests" :state :todo
+   :note "A timer in Rowan's tabs ran a merge pass every 20 minutes over the approved list (a pull request merges only at its approved head, mergeable, every check green, ci-everywhere green on main). Passes 5 to 8 on 2026-12-12 merged 26 pull requests. Stopped at Glenn's word the same day; the timer is cancelled. Left: 229 lines for 216 pull requests in the list, 3 on hold and 213 not. Twelve are green but conflict with main and need a rebase by their authors: #1718 #1736 #1737 #1749 #1785 #1789 #1816 #1817 #1798 #1802 #1756 #1734. Stacked on unmerged branches: #1790 #1863 #1807 #1782 #1827 #1812 #1854. Head moved past the approved revision: #1887 #1933 #2032. The reruns asked for #1969 #1970 #1975 #1819 were still queued. The list and the pass's rules and logs are kept on the Studio in the admin working directory, merge-pass-1212/ (approved.tsv, merge-pairs.txt, mp/), copied out of /tmp the same day.")
+
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"
    :rows (
      ("sw-hash-off-loop" "SWAP-9: hash the target on a worker so the server can answer the swap request and keep serving while it checks the build")
