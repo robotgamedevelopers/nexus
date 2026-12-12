@@ -84,9 +84,10 @@ std::vector<std::string> showHomes(const accounts::Registry& registry, const std
                                    const std::function<std::string(const std::string&)>& doneText);
 
 // Adds line (one line, no line break) to home/.git/info/exclude, after what is there, unless it is there already.
-// The AI can write its own .git, so nothing on that path is followed: home/.git and .git/info are opened as directories
-// with O_NOFOLLOW (info is made, 0755, when missing), the exclude file with O_NOFOLLOW, each refused when it is a
-// link, not what it should be, or not owned by this process's user. The new text goes to a fresh file in .git/info and
+// The AI can write its own .git, so nothing on that path is followed: home, home/.git and .git/info are opened as
+// directories with O_NOFOLLOW (info is made, 0755, when missing), the exclude file with O_NOFOLLOW, each refused when
+// it is a link, not what it should be, or not owned by this process's user, and the exclude file when it has a second
+// hard link (st_nlink != 1: a hard link to another file of this user's, whose bytes would be copied in). The new text goes to a fresh file in .git/info and
 // is renamed over the exclude file, so a link put there between the read and the write is replaced, never written
 // through. True when the line is there after (or home has no .git, a home that is not a checkout); false, with why,
 // when refused or failed, having written nothing outside .git/info.
