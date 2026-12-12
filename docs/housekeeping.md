@@ -42,14 +42,16 @@ removed by default; any of them can be switched to listing only.
   (`housekeeping.host_roots`: roots the person names that no AI writes; the policy drops any that is, holds or sits
   in an AI's work root or directory) and its `.git` is provably the person's alone: the clone's directory and
   `.git` are the person's and writable by no one else, `.git` is a directory of its own (not a link, not a gitfile),
-  and nothing in it is a link, another user's, or group- or other-writable (the walk gives up, keeping the clone,
+  nothing in it is a link, another user's, or group- or other-writable, it has no `commondir`, and its `config`
+  (and `config.worktree`) has no `include` or `includeIf` section, since git would read those from outside the walk (the walk gives up, keeping the clone,
   past 200,000 entries or 64 levels). Every other clone is kept, never removed, whatever the settings, and each run
   logs it as `kept` with the reason. Build trees and the other classes inside such a clone are still cleaned: they
   are judged without git. With no host roots (the default), nexus runs git in no clone.
 - **Uncommitted, stashed or unpushed work.** A clone with any of these is kept, even with clone removal on. In a
   clone under a host root, nexus checks with `git status --porcelain`, `git stash list` and
   `git rev-list HEAD --branches --not --remotes`, with `GIT_OPTIONAL_LOCKS=0` so the check writes nothing, no
-  system or global config, no hooks and no fsmonitor.
+  system or global config, no hooks, no fsmonitor, and no signature shown or checked (`log.showSignature=false`,
+  `gpg.program=`).
 - **Anything in use.** nexus keeps a directory when any process has its working directory, its program or an open
   file inside it (libproc on macOS, `/proc` on Linux). It also keeps anything touched within the quiet time
   (`quiet_hours`, default 24; `clone_quiet_days`, default 7, for clones). The newest file's time counts, not the
@@ -135,7 +137,7 @@ into the run's settings, so a fork changes them as it changes any other policy (
 | `job_keep_hours` | 24 | How long a finished ssh job's folder stays |
 | `remove` | all `true` except `clones` | Per class: remove (`true`) or only list (`false`) |
 | `roots`, `keep` | `[]` | More roots; paths never touched |
-| `host_roots` | `[]` | Roots no AI writes, the only places nexus runs git to judge a clone (each also a root). **Refused at load for now**: a non-empty list turns housekeeping off, saying why, until the .git walk covers include.path, includeIf and commondir, signatures are never shown, and host roots are checked against the AI and temp dirs on resolved, case-folded paths |
+| `host_roots` | `[]` | Roots no AI writes, the only places nexus runs git to judge a clone (each also a root). One that is, holds or sits in an AI's work root or directory or a temporary directory is dropped: by the policy on its words, case-folded, and by the server and the run again on resolved, case-folded paths |
 | `temp_prefixes` | the four above | Which temp directories are nexus's |
 
 ## The model
