@@ -31,8 +31,10 @@ const rootRule = "nexus forbids any command that acts on the root directory, the
 var (
 	searchTools = map[string]bool{"grep": true, "egrep": true, "fgrep": true, "rg": true, "ag": true}
 	shells      = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true}
-	pathLike    = regexp.MustCompile(`^(/|~|\.|\$HOME|\$\{HOME\})`)
+	cmdWrappers = map[string]bool{"env": true, "command": true, "exec": true, "nohup": true, "nice": true, "time": true, "builtin": true}
+	pathLike    = regexp.MustCompile(`^(/|~|\.|\$HOME|\$\{HOME)`)
 	heredocAt   = regexp.MustCompile(`^<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+	envAssign   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 )
 
 // simpleCommands is the words of each simple command in a shell line: quotes kept together, a here-document's body
@@ -72,12 +74,19 @@ func simpleCommands(line string) [][]string {
 			continue
 		}
 		switch {
+		case c == '#' && !inWord:
+			nl := strings.IndexByte(line[i:], '\n')
+			if nl < 0 {
+				i = len(line)
+			} else {
+				i += nl - 1
+			}
 		case c == '\\' && i+1 < len(line):
 			i++
 			word.WriteByte(line[i])
 			inWord = true
-		case c == '\'' || c == '"':
-			stop := strings.IndexByte(line[i+1:], c)
+		case c == '\'':
+			stop := strings.IndexByte(line[i+1:], '\'')
 			if stop < 0 {
 				stop = len(line)
 			} else {
@@ -86,6 +95,22 @@ func simpleCommands(line string) [][]string {
 			word.WriteString(line[i+1 : stop])
 			inWord = true
 			i = stop
+		case c == '"':
+			inWord = true
+			j := i + 1
+			for j < len(line) {
+				if line[j] == '\\' && j+1 < len(line) && strings.IndexByte("\"\\$`", line[j+1]) >= 0 {
+					word.WriteByte(line[j+1])
+					j += 2
+					continue
+				}
+				if line[j] == '"' {
+					break
+				}
+				word.WriteByte(line[j])
+				j++
+			}
+			i = j
 		case c == '<' && i+1 < len(line) && line[i+1] == '<' && (i+2 >= len(line) || line[i+2] != '<'):
 			flush()
 			if m := heredocAt.FindStringSubmatch(line[i:]); m != nil {
@@ -94,7 +119,7 @@ func simpleCommands(line string) [][]string {
 			} else {
 				i++
 			}
-		case strings.IndexByte(";&|()\n", c) >= 0:
+		case strings.IndexByte(";&|()`\n", c) >= 0:
 			end()
 		case c == ' ' || c == '\t':
 			flush()
@@ -121,10 +146,21 @@ func diskRealpath(p string) (string, bool) {
 // landing is where a path spelling lands from cwd: ~ and $HOME expanded, .. taken, the firmlink folded, a link resolved.
 func landing(raw, cwd, home string, realpath realpathFunc) string {
 	p := raw
-	for _, h := range []string{"${HOME}", "$HOME", "~"} {
-		if p == h || strings.HasPrefix(p, h+"/") {
-			p = home + p[len(h):]
-			break
+	if strings.HasPrefix(p, "${HOME") && len(p) > len("${HOME") {
+		if p == "${HOME}" || strings.HasPrefix(p, "${HOME}/") {
+			p = home + p[len("${HOME}"):]
+		} else if c := p[len("${HOME")]; c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			p = home
+		}
+	} else {
+		for _, h := range []string{"$HOME", "~"} {
+			if p == h || strings.HasPrefix(p, h+"/") {
+				p = home + p[len(h):]
+				break
+			}
+		}
+		if strings.HasPrefix(p, "~") && p != "~" && !strings.HasPrefix(p, "~/") {
+			p = home
 		}
 	}
 	if !path.IsAbs(p) {
@@ -151,7 +187,14 @@ func pathOf(word string) (string, bool) {
 	if !pathLike.MatchString(w) {
 		return "", false
 	}
-	if g := strings.IndexAny(w, "*?["); g >= 0 {
+	g := -1
+	for idx := 0; idx < len(w); idx++ {
+		if w[idx] == '*' || w[idx] == '?' || w[idx] == '[' || (w[idx] == '{' && (idx == 0 || w[idx-1] != '$')) {
+			g = idx
+			break
+		}
+	}
+	if g >= 0 {
 		fixed := w[:g]
 		switch {
 		case fixed == "/":
@@ -167,8 +210,66 @@ func pathOf(word string) (string, bool) {
 	return w, true
 }
 
+func unwrapCommand(words []string) []string {
+	i := 0
+	for i < len(words) {
+		if envAssign.MatchString(words[i]) {
+			i++
+			continue
+		}
+		base := path.Base(words[i])
+		if !cmdWrappers[base] {
+			break
+		}
+		i++
+		for i < len(words) {
+			if words[i] == "--" {
+				i++
+				break
+			}
+			if base == "env" && envAssign.MatchString(words[i]) {
+				i++
+				continue
+			}
+			if strings.HasPrefix(words[i], "-") {
+				flag := words[i]
+				i++
+				if (flag == "-u" || flag == "-C" || flag == "-S" || flag == "-n") && i < len(words) {
+					i++
+				}
+				continue
+			}
+			break
+		}
+	}
+	return words[i:]
+}
+
+func hasExplicitSearchPatternFlag(args []string) bool {
+	for _, w := range args {
+		if w == "--" {
+			break
+		}
+		if strings.HasPrefix(w, "-e") || strings.HasPrefix(w, "-f") ||
+			w == "--regexp" || strings.HasPrefix(w, "--regexp=") ||
+			w == "--file" || strings.HasPrefix(w, "--file=") {
+			return true
+		}
+	}
+	return false
+}
+
 // rootRefusal says why the rule refuses a shell line run in cwd by the AI whose directory is aiDir, or "".
 func rootRefusal(line, cwd, aiDir, home string, realpath realpathFunc) string {
+	return rootRefusalDepth(line, cwd, aiDir, home, realpath, 0)
+}
+
+func rootRefusalDepth(line, cwd, aiDir, home string, realpath realpathFunc, depth int) string {
+	refuse := func(what string) string { return rootRule + " (refused: " + what + ")" }
+	if strings.ContainsRune(line, '\x00') || strings.ContainsRune(cwd, '\x00') ||
+		strings.ContainsRune(aiDir, '\x00') || strings.ContainsRune(home, '\x00') {
+		return refuse("command or path contains embedded NUL byte")
+	}
 	resolve := func(p string) string {
 		if r, ok := realpath(p); ok {
 			return r
@@ -182,15 +283,31 @@ func rootRefusal(line, cwd, aiDir, home string, realpath realpathFunc) string {
 		}
 		return at != own && (at == "/" || strings.HasPrefix(own, at+"/"))
 	}
-	refuse := func(what string) string { return rootRule + " (refused: " + what + ")" }
 	here := landing(cwd, "/", home, realpath)
 	if forbidden(here) {
 		return refuse("the command would run in " + here)
 	}
-	for _, words := range simpleCommands(line) {
+	for _, rawWords := range simpleCommands(line) {
+		words := unwrapCommand(rawWords)
+		if len(words) == 0 {
+			continue
+		}
 		name := path.Base(words[0])
 		if name == "mdfind" {
 			return refuse("mdfind searches the whole machine")
+		}
+		if shells[name] && depth < 8 {
+			for k := 1; k+1 < len(words); k++ {
+				if words[k] == "--" {
+					break
+				}
+				if strings.HasPrefix(words[k], "-") && !strings.HasPrefix(words[k], "--") && strings.Contains(words[k], "c") {
+					if why := rootRefusalDepth(words[k+1], here, aiDir, home, realpath, depth+1); why != "" {
+						return why
+					}
+					break
+				}
+			}
 		}
 		if name == "cd" || name == "pushd" {
 			target := "~"
@@ -208,7 +325,7 @@ func rootRefusal(line, cwd, aiDir, home string, realpath realpathFunc) string {
 			continue
 		}
 		args := slices.Clone(words[1:])
-		if searchTools[name] && !slices.Contains(args, "-e") {
+		if searchTools[name] && !hasExplicitSearchPatternFlag(args) {
 			for k, w := range args {
 				if !strings.HasPrefix(w, "-") {
 					args = slices.Delete(args, k, k+1)
@@ -240,10 +357,19 @@ func argvRefusal(argv []string, cwd, aiDir, home string, realpath realpathFunc) 
 	if len(argv) == 0 {
 		return ""
 	}
-	if shells[path.Base(argv[0])] {
-		for i := 1; i+1 < len(argv); i++ {
-			if strings.HasPrefix(argv[i], "-") && strings.Contains(argv[i], "c") && !strings.HasPrefix(argv[i], "--") {
-				return rootRefusal(argv[i+1], cwd, aiDir, home, realpath)
+	for _, w := range argv {
+		if strings.ContainsRune(w, '\x00') {
+			return rootRule + " (refused: command or path contains embedded NUL byte)"
+		}
+	}
+	unwrapped := unwrapCommand(argv)
+	if len(unwrapped) > 0 && shells[path.Base(unwrapped[0])] {
+		for i := 1; i+1 < len(unwrapped); i++ {
+			if unwrapped[i] == "--" {
+				break
+			}
+			if strings.HasPrefix(unwrapped[i], "-") && strings.Contains(unwrapped[i], "c") && !strings.HasPrefix(unwrapped[i], "--") {
+				return rootRefusal(unwrapped[i+1], cwd, aiDir, home, realpath)
 			}
 		}
 	}
