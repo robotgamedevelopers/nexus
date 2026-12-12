@@ -1415,7 +1415,9 @@
   (:id "t-watch-model-extend" :type :task :title "Extend Relay.tla and relay_walk to the lock, events and replies, audio, a watch switch and an unknown AI; three review plants escaped (relay.cpp:452, 360, 272)" :state :todo)
   (:id "t-watch-audio" :type :task :title "Speak recorder failures aloud, and validate the audio format; the model tests are too slow under load" :state :todo)
   (:id "t-watch-mac-xcode" :type :task :title "A fleet Mac with Xcode (mini-m5) for the nightly speech test" :state :todo)
-  (:id "t-lock-trace-real-view" :type :task :title "Bind the lock trace check to the view's real lock screen and input gate: the walk drives WindowLock and FrameHost::event, not ClientLock alone." :state :todo)
+  (:id "t-lock-trace-real-view" :type :task :title "Bind the lock trace check to the view's real lock screen and input gate: the walk drives WindowLock and FrameHost::event, not ClientLock alone." :state :done
+   :evidence ("tests/model/lock_walk.cpp" "tests/window/CMakeLists.txt" ".github/workflows/nightly.yml")
+   :note "The nightly window job runs three seeded walks and two reversed checks against ClientLockTrace.")
   (:id "t-login-switch-trace" :type :task :title "Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses" :state :todo)
   (:id "t-place-refuses-lock-stand-in" :type :task :title "builds place refuses a nexus.app holding the client lock's stand-in authenticator (the strings cmake/no_test_authenticator.cmake looks for), so a Debug NEXUS_TEST_AUTHENTICATOR build cannot be placed and handed out; today only CMake stops it" :state :done :evidence ("cmake/stand_in_markers.cmake" "robotgamedevelopers/nexus#680")
    :note "Found by the cold reader of #97's landing, 2026-11-26 (src/server/builds.cpp place).")

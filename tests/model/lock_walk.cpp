@@ -3,6 +3,7 @@
 // models/ClientLock.tla.
 //
 //   lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle] <out.tla>
+//   window_lock_walk <seed> <steps> [--faulty-draw | --faulty-input] <out.tla>
 //
 // Around the lock stands a stand-in for the system: the authenticator, which answers each attempt it was given (the
 // current one or one a relock overtook) at a time drawn from the seed, granting, failing, cancelled or unavailable;
@@ -16,10 +17,17 @@
 //
 // --faulty-stale walks a lock that takes a grant for any attempt still unanswered (an answer that came after the Mac
 // slept unlocks it). --faulty-draw walks one whose frame draws the content while the system's prompt is up.
-// --faulty-idle walks one whose idle timeout never fires. TLC must reject each one's traces; that is the negative check
-// that shows the binding can fail.
+// --faulty-idle walks one whose idle timeout never fires. In the window walk the screen hook loses the
+// prompt screen (--faulty-draw) or the first relock after a grant (--faulty-input). TLC must reject both.
 
 #include "client_lock.h"
+
+#ifdef NEXUS_WINDOW_LOCK_WALK
+#include <utility>
+
+#include "frame_host.h"
+#include "window_lock.h"
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -38,8 +46,104 @@ using nexus::LockState;
 
 constexpr int kTimeout = 3;     // ClientLockTrace.cfg's Timeout
 
-enum class Fault { None, Stale, Draw, Idle };
+enum class Fault { None, Stale, Draw, Idle, Input };
 
+#ifdef NEXUS_WINDOW_LOCK_WALK
+// The window gives the system an attempt number. The walk keeps even cancelled requests in its pending
+// list, so a delayed answer still travels through WindowLock::notices after a relock.
+struct Authenticator final : nexus::LockAuthenticator {
+    std::uint64_t& requested;
+    explicit Authenticator(std::uint64_t& n) : requested(n) {}
+    std::string method(const nexus::UiText&) const override { return "test"; }
+    void request(std::uint64_t n, const PrSurface&, nexus::LockPost) override { requested = n; }
+    void cancel() override {}
+};
+
+// The headless window. Observe what the view would draw and which ordinary keys the host lets through,
+// independently of the lock state we also record. No OS prompt, display, clock or transport.
+struct Lock {
+    nexus::Model model{{}};
+    nexus::View view;
+    nexus::FrameHost host;
+    std::uint64_t requested = 0;
+    Fault fault = Fault::None;
+    bool keyBlocked = false, keyPassed = false, screenShown = false, contentShown = false;
+    bool afterGrant = false, droppedScreen = false, routingOk = true;
+    // Construct last. WindowLock already publishes its first screen from its constructor.
+    nexus::WindowLock window;
+    const ClientLock& real = window.lock();
+
+    nexus::WindowLock::Hooks hooks() {
+        nexus::WindowLock::Hooks h;
+        h.screen = [this](std::optional<nexus::View::LockScreen> screen) {
+            // Plant one missed screen update in the fixture. The resulting observations still come
+            // from View and FrameHost. Seed 1 sees a frame after asking, and input after an idle lock.
+            if (!droppedScreen && screen && ((fault == Fault::Draw && requested != 0) ||
+                                             (fault == Fault::Input && afterGrant))) {
+                droppedScreen = true;
+                screen.reset();
+            }
+            afterGrant = !screen;
+            view.lockScreen = std::move(screen);
+        };
+        return h;
+    }
+
+    Lock() : window(kTimeout, std::make_unique<Authenticator>(requested), hooks()) {
+        view.model = &model;
+        host.model = &model;
+        host.view = &view;
+    }
+
+    std::uint64_t prompt() {
+        requested = 0;
+        window.ask();
+        return std::exchange(requested, 0);
+    }
+    void answer(std::uint64_t n, LockAnswer a, double now) {
+        window.notices({nexus::LockNotice{nexus::LockNotice::Kind::Answer, n, a, LockReason::None, ""}}, now);
+    }
+    void relock(LockReason why) { window.relock(why); }
+    void tick(double now) { window.tick(now); }
+    bool input(double now) {
+        // One model input is a burst at one instant. A deliberate key resets idle, so composition
+        // events (which do not reset idle) in the same burst leave the model's clock unchanged.
+        const auto passed = [&](PrAppEventKind kind, PrAppKey key = 0) {
+            PrAppEvent e{};
+            e.kind = kind;
+            if (kind == PrAppEventKind_KeyDown) e.keyboard.key = key;
+            window.input(e, now);
+            return !host.event(e);
+        };
+        const bool delivered = passed(PrAppEventKind_KeyDown, PrAppKey('a'));
+        for (const auto kind : {PrAppEventKind_Text, PrAppEventKind_Paste, PrAppEventKind_Drop,
+                                PrAppEventKind_CompositionUpdate, PrAppEventKind_CompositionEnd, PrAppEventKind_Scroll}) {
+            if (passed(kind) != delivered) {
+                std::fprintf(stderr, "window_lock_walk: event %d disagreed with ordinary key routing\n", int(kind));
+                routingOk = false;
+            }
+        }
+        if (view.lockScreen) {
+            // The locked view takes Return, Escape and pointer input itself. Wake and timer are
+            // not user input. None should be consumed by the host or reported as content delivery.
+            if (!passed(PrAppEventKind_KeyDown, PrAppKey_Enter) ||
+                !passed(PrAppEventKind_KeyDown, PrAppKey_Escape) || !passed(PrAppEventKind_PointerDown) ||
+                !passed(PrAppEventKind_Wake) || !passed(PrAppEventKind_Timer)) {
+                std::fprintf(stderr, "window_lock_walk: host consumed a lock-screen or system event\n");
+                routingOk = false;
+            }
+        }
+        if (delivered) keyPassed = true;
+        else keyBlocked = true;
+        return delivered;
+    }
+    bool draws() {
+        if (view.lockScreen) screenShown = true;
+        else contentShown = true;
+        return !view.lockScreen;
+    }
+};
+#else
 // The lock under test, with a fault laid over the real one when one is asked for.
 struct Lock {
     ClientLock real{kTimeout};
@@ -67,6 +171,8 @@ struct Lock {
         return real.drawsContent() || (fault == Fault::Draw && real.state() == LockState::Prompting);
     }
 };
+
+#endif
 
 struct Rng {
     std::uint64_t state;
@@ -208,6 +314,17 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
             "idle locks %zu): use more steps\n", static_cast<unsigned long long>(seed), unlocks, stale, relocks, idles);
         return 1;
     }
+#ifdef NEXUS_WINDOW_LOCK_WALK
+    if (!lock.routingOk) return 1;
+    if (fault != Fault::None && !lock.droppedScreen) {
+        std::fprintf(stderr, "window_lock_walk: missed-screen fixture did not fire\n");
+        return 1;
+    }
+    if (!lock.keyBlocked || !lock.keyPassed || !lock.screenShown || !lock.contentShown) {
+        std::fprintf(stderr, "window_lock_walk: need both key outcomes and both screen states, use more steps\n");
+        return 1;
+    }
+#endif
     std::printf("lock_walk: %zu steps; unlocks %zu, stale answers %zu, relocks %zu, idle locks %zu\n",
         records.size() - 1, unlocks, stale, relocks, idles);
     return 0;
@@ -220,13 +337,19 @@ int main(int argc, char** argv) {
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stale") == 0) fault = Fault::Stale;
+        else if (std::strcmp(argv[i], "--faulty-input") == 0) fault = Fault::Input;
         else if (std::strcmp(argv[i], "--faulty-draw") == 0) fault = Fault::Draw;
         else if (std::strcmp(argv[i], "--faulty-idle") == 0) fault = Fault::Idle;
         else args.push_back(argv[i]);
     }
-    if (args.size() != 3) {
+#ifdef NEXUS_WINDOW_LOCK_WALK
+    if (args.size() != 3 || fault == Fault::Idle || fault == Fault::Stale) {
+        std::fprintf(stderr, "usage: window_lock_walk <seed> <steps> [--faulty-draw | --faulty-input] <out.tla>\n");
+#else
+    if (args.size() != 3 || fault == Fault::Input) {
         std::fprintf(stderr, "usage: lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle] "
             "<out.tla>\n");
+#endif
         return 2;
     }
     char* end = nullptr;
