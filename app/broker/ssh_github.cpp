@@ -169,10 +169,6 @@ std::string join_strings(const std::vector<std::string>& items, const char* sep)
     return out;
 }
 
-std::string ssh_job_key(const std::string& ai, const std::string& host, const std::string& job) {
-    return ai + "|" + host + "|" + job;
-}
-
 std::string extract_job_id(std::string_view out_text) {
     const std::size_t at = out_text.find("JOB_ID:");
     if (at == std::string_view::npos) return {};
@@ -530,7 +526,7 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
     if (how_to_stop.size() > 400) { why = "how_to_stop must be at most 400 bytes"; return false; }
     std::lock_guard<std::mutex> lock(mu_);
     out_id = "own-" + std::to_string(++next_id_);
-    items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
+    items_.push_back({{out_id, ai_name, what, until, how_to_stop}, {}, {}});
     return true;
 }
 
@@ -539,8 +535,8 @@ bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id,
     if (id.rfind("own-", 0) != 0) { why = "id must match own-<n>"; return false; }
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
-        if (it->id == id) {
-            if (it->ai_name != ai_name) { why = "REFUSED: work item " + id + " is owned by another AI"; return false; }
+        if (it->item.id == id) {
+            if (it->item.ai_name != ai_name) { why = "REFUSED: work item " + id + " is owned by another AI"; return false; }
             items_.erase(it);
             return true;
         }
@@ -552,27 +548,47 @@ bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id,
 std::vector<OwnedWorkItem> OwnedWorkLedger::list(const std::string& ai_name) const {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<OwnedWorkItem> out;
-    for (const auto& item : items_) if (item.ai_name == ai_name) out.push_back(item);
+    for (const auto& row : items_) if (row.item.ai_name == ai_name) out.push_back(row.item);
     return out;
 }
 
-void OwnedWorkLedger::link_ssh_job(const std::string& ai_name, const std::string& host, const std::string& job_id,
-                                   const std::string& own_id) {
+bool OwnedWorkLedger::started(const std::string& owner, const std::string& host, const std::string& job,
+                              std::string& id, std::string& why) {
     std::lock_guard<std::mutex> lock(mu_);
-    ssh_jobs_[ssh_job_key(ai_name, host, job_id)] = own_id;
-}
-
-bool OwnedWorkLedger::take_ssh_job_own_id(const std::string& ai_name, const std::string& host, const std::string& job_id,
-                                          std::string& out_own_id) {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = ssh_jobs_.find(ssh_job_key(ai_name, host, job_id));
-    if (it == ssh_jobs_.end()) return false;
-    out_own_id = it->second;
-    ssh_jobs_.erase(it);
+    why.clear();
+    id.clear();
+    if (owner.empty() || host.empty() || job.empty()) {
+        why = "missing job identity";
+        return false;
+    }
+    for (const auto& row : items_) {
+        if (row.item.ai_name == owner && row.host == host && row.job == job) {
+            id = row.item.id;
+            return true;
+        }
+    }
+    id = "own-" + std::to_string(++next_id_);
+    items_.push_back({{id, owner, "ssh job " + job + " on " + host, "+2h",
+                       "nexus_ssh wait/stop on " + host + " job " + job}, host, job});
     return true;
 }
 
-BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger) {
+bool OwnedWorkLedger::finished(const std::string& owner, const std::string& host, const std::string& job,
+                               std::string& id, std::string& why) {
+    std::lock_guard<std::mutex> lock(mu_);
+    why.clear();
+    id.clear();
+    for (auto it = items_.begin(); it != items_.end(); ++it) {
+        if (!job.empty() && it->item.ai_name == owner && it->host == host && it->job == job) {
+            id = it->item.id;
+            items_.erase(it);
+            break;
+        }
+    }
+    return true;
+}
+
+BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, WorkLedger& ledger) {
     static const std::set<std::string_view> allowed = {"action", "id", "what", "until", "how_to_stop"};
     static const std::set<std::string_view> spoof = {"ai", "owner", "as"};
     std::string why;
@@ -584,6 +600,10 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         args.get_string("what", what);
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
+        if (!valid_until(until)) {
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {},
+                                "REFUSED: until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ");
+        }
         if (!ledger.declare(caller.ai_name, what, until, how, id, why)) {
             return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
         }
@@ -689,7 +709,7 @@ bool create_scp_stage(ScpStageGuard& stage, std::string& err) {
 #endif
 
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                             const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
+                             const BrokerDirectory& dir, ProcessRunner& runner, WorkLedger& ledger,
                              const std::vector<std::string>& inherited_env) {
     static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path", "remote"};
     static const std::set<std::string_view> spoof = {"ai", "user", "login", "key", "identity", "identity_file",
@@ -818,25 +838,31 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
         body += out.stderr_text;
     }
 
+    std::string id, issue, notice;
     if (action == "run") {
-        std::string detected_job = extract_job_id(body);
-        if (out.timed_out && detected_job.empty()) detected_job = "ssh-" + host + "-bg";
-        if (!detected_job.empty()) {
-            std::string own_id, own_err;
-            if (ledger.declare(caller.ai_name, "ssh " + host + ": " + command.substr(0, 120), "+2h",
-                               "nexus_ssh wait/stop on " + host + " job " + detected_job, own_id, own_err)) {
-                ledger.link_ssh_job(caller.ai_name, host, detected_job, own_id);
-                if (!body.empty() && body.back() != '\n') body.push_back('\n');
-                body += "[nexus_own declared: " + own_id + " for ssh job " + detected_job + "]";
+        const std::string job_id = extract_job_id(body);
+        if (!job_id.empty()) {
+            if (ledger.started(caller.ai_name, host, job_id, id, issue)) {
+                notice = "declared: " + id + " for ssh job " + job_id;
+            }
+        } else if (out.timed_out) {
+            // A timeout without an observed identity is a separate manual
+            // follow-up. Different jobs on a host must not share a fake key.
+            if (ledger.declare(caller.ai_name, "unconfirmed job on " + host, "+2h",
+                               "check status on " + host + " before releasing", id, issue)) {
+                notice = "declared: " + id + " (no job id, check status before retrying)";
             }
         }
     } else if (action == "wait" && !out.timed_out && out.exit_code == 0) {
-        std::string linked_own, rel_err;
-        if (ledger.take_ssh_job_own_id(caller.ai_name, host, job, linked_own) &&
-            ledger.release(caller.ai_name, linked_own, rel_err)) {
-            if (!body.empty() && body.back() != '\n') body.push_back('\n');
-            body += "[nexus_own released: " + linked_own + "]";
-        }
+        if (ledger.finished(caller.ai_name, host, job, id, issue) && !id.empty()) notice = "released: " + id;
+    }
+
+    // The external operation has already happened. A bookkeeping failure
+    // must not invite automatic re-execution of the original command.
+    if (!issue.empty()) notice = "bookkeeping error: " + issue + ". Check the ledger before retrying.";
+    if (!notice.empty()) {
+        if (!body.empty() && body.back() != '\n') body.push_back('\n');
+        body += "[nexus_own " + notice + "]";
     }
 
     std::string text = body + (body.empty() || body.back() == '\n' ? "" : "\n") +

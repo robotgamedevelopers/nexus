@@ -352,6 +352,14 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_copy_roots_test)
         set_tests_properties(app_engine_copy_roots_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_broker_ledger_test tests/engine_broker_ledger_test.cpp engine/jobs_store.cpp)
+        target_link_libraries(app_engine_broker_ledger_test PRIVATE nexus_app_broker nexus_app_jobs nexus_app_store)
+        target_include_directories(app_engine_broker_ledger_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_broker_ledger_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_broker_ledger_test COMMAND app_engine_broker_ledger_test)
+        set_tests_properties(app_engine_broker_ledger_test PROPERTIES LABELS unit TIMEOUT 30)
+
         add_executable(app_engine_jobs_persist_test tests/engine_jobs_persist_test.cpp)
         target_link_libraries(app_engine_jobs_persist_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_jobs_persist_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)

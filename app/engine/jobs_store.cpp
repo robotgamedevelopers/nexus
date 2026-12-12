@@ -340,6 +340,7 @@ Status A2OwnedStore::load(std::uint64_t& next_id, std::vector<jobs::OwnedEntry>&
         e.what = get_str(o, "what");
         e.declared_unix = get_i64(o, "declared_unix", 0);
         e.until_unix = get_i64(o, "until_unix", 0);
+        e.until_spec = get_str(o, "until_spec");
         e.how_to_stop = get_str(o, "how_to_stop");
         e.ssh_host = get_str(o, "ssh_host");
         e.ssh_job = get_str(o, "ssh_job");
@@ -360,6 +361,7 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
     o["what"] = jl::JsonValue(e.what);
     o["declared_unix"] = jl::JsonValue(e.declared_unix);
     o["until_unix"] = jl::JsonValue(e.until_unix);
+    o["until_spec"] = jl::JsonValue(e.until_spec);
     o["how_to_stop"] = jl::JsonValue(e.how_to_stop);
     o["ssh_host"] = jl::JsonValue(e.ssh_host);
     o["ssh_job"] = jl::JsonValue(e.ssh_job);

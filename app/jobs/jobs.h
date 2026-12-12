@@ -500,6 +500,7 @@ struct OwnedEntry {
     std::string ssh_host;
     std::string ssh_job;
     bool past_until = false;
+    std::string until_spec;  // Original display text. until_unix remains the absolute deadline.
 };
 
 class OwnedStore {
@@ -536,7 +537,8 @@ public:
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
-                                const std::string& command_preview, OwnedEntry& out);
+                                const std::string& command_preview, OwnedEntry& out,
+                                const std::string& until_spec = "");
     Status note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id);
     std::string format_summary_section(const std::string& owner) const;
 

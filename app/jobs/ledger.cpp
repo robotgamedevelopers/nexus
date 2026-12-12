@@ -161,6 +161,7 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     entry.what = what;
     entry.declared_unix = now;
     entry.until_unix = until_unix;
+    entry.until_spec = until_spec;
     entry.how_to_stop = how_to_stop;
     entry.ssh_host = host;
     entry.ssh_job = job_id;
@@ -206,7 +207,8 @@ std::vector<OwnedEntry> OwnedLedger::list(const std::string& owner) const {
 }
 
 Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
-                                         const std::string& command_preview, OwnedEntry& out) {
+                                         const std::string& command_preview, OwnedEntry& out,
+                                         const std::string& until_spec) {
     if (host.empty() || job_id.empty()) {
         return Status{Code::invalid, 0, "ssh job hook: host and job_id are required"};
     }
@@ -217,7 +219,8 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
             return Status{};
         }
     }
-    std::string what = "nexus_ssh job " + job_id + " on " + host + ": " + command_preview;
+    std::string what = "nexus_ssh job " + job_id + " on " + host;
+    if (!command_preview.empty()) what += ": " + command_preview;
     for (char& c : what) {
         if (c == '\n' || c == '\r' || c == '\0') c = ' ';
     }
@@ -225,7 +228,7 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
     // A restart immediately after the first row write must still let a retry find this job.
-    return declare_entry(owner, what, "", stop, host, job_id, out);
+    return declare_entry(owner, what, until_spec, stop, host, job_id, out);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {

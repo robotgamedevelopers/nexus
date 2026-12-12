@@ -355,12 +355,12 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_version") {
         result = handle_version(caller);
     } else if (tool_name == "nexus_own") {
-        result = handle_own(caller, tool_args, ledger_);
+        result = handle_own(caller, tool_args, ledger());
     } else if (tool_name == "nexus_secrets") {
         result = handle_secrets(caller, tool_args, policy, config_.directory, runner, config_.inherited_env,
                                 config_.vault_prompt_host, config_.vault_store, &red);
     } else if (tool_name == "nexus_ssh") {
-        result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger_, config_.inherited_env);
+        result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger(), config_.inherited_env);
     } else if (tool_name == "nexus_github") {
         result = handle_github(caller, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else if (tool_name == "nexus_bsky") {

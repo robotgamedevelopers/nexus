@@ -225,6 +225,7 @@ private:
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
+    std::unique_ptr<broker::WorkLedger> broker_ledger_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;
