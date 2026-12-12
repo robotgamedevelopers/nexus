@@ -1571,8 +1571,9 @@
    :note "2026-11-30, origin/main fd007082: driver.py:33, 43, 49 and 504-596; backends.py:694-860. Each branch on the harness name becomes a row in a per-AI table.")
   (:id "t-mn-8" :type :task :title "Sign-in per provider as data" :state :todo
    :note "2026-11-30, origin/main fd007082: enroll.py:43-56 and refresh_catalog.py:67-69. How each provider signs in is a row of data.")
-  (:id "t-mn-9" :type :task :title "Check fixes and deadlines as data" :state :todo
-   :note "2026-11-30, origin/main fd007082: driver.py:46-60. The fixes a check offers and its deadlines are data.")
+  (:id "t-mn-9" :type :task :title "Check fixes and deadlines as data" :state :done
+   :note "The RPC driver's packaged check.json supplies check fixes and separate deadlines for command probes and session startup. Check order and actions stay in driver.py."
+   :evidence ("drivers/rpc/nexus_rpc/check.json" "drivers/rpc/nexus_rpc/driver.py" "drivers/rpc/test_check_policy.py" "drivers/rpc/test_check.py"))
   (:id "t-mn-10" :type :task :title "Server timers moved to policy" :state :todo
    :note "2026-11-30, origin/main fd007082: server.cpp:68 and 71; ai_health.h:53; signin_runner.cpp:33; sync/signin.h:42; bus_listener.cpp:39-42. Every timer value is policy; the C++ keeps the timer primitive.")
   (:id "t-mn-11" :type :task :title "Tool timeouts from one source" :state :todo

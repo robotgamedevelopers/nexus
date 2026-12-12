@@ -141,19 +141,12 @@ ENDED_SIGNED_OUT = "its account was signed out"
 ENDED_TOOLS = "its connection to your nexus tools closed and could not be reconnected"
 # Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
 HEALTH_WAIT = 5
-# How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
-CHECK_DEADLINE = 10
+# RPC startup check policy. Command probes share a deadline, session startup has its own.
+_CHECK = json.loads(Path(__file__).with_name("check.json").read_text(encoding="utf-8"))
+CHECK_DEADLINE = _CHECK["deadlineSeconds"]["command"]
+SESSION_CHECK_DEADLINE = _CHECK["deadlineSeconds"]["session"]
+CHECK_FIXES = _CHECK["fixes"]
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
-# The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
-CHECK_FIXES = {
-    "arguments": "Correct this AI's line in the server's drivers file.",
-    "definition": "Start the driver through the nexus AI launcher named in the drivers file, which supplies the AI's "
-                  "instructions on a private descriptor.",
-    "account": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private "
-               "(mode 0700).",
-    "limit": "Run this AI on a Mac, where this harness can enforce the limit, or set its \"limit\" to false in ais.json "
-             "(refused for an AI with an API-billed account).",
-}
 
 
 def emit(kind, **fields):
@@ -161,7 +154,7 @@ def emit(kind, **fields):
 
 
 def sign_in_fix(account):
-    return f"Complete the sign-in prompt in nexus. To open it for this account, run nexus-server config sign-in {account}."
+    return CHECK_FIXES["signIn"].format(account=account)
 
 
 def error(code, cause, *, account=None, fix=None, **fields):
@@ -171,7 +164,7 @@ def error(code, cause, *, account=None, fix=None, **fields):
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
         "rate-limit": "Send the prompt again once the provider has recovered; nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
-        "unreachable": "Nothing to do: the login is kept, and nexus tries again once the provider answers.",
+        "unreachable": CHECK_FIXES["unreachable"],
     }
     emit(
         "error",
@@ -2012,13 +2005,13 @@ def check_cwd(cwd):
         reason = exc.strerror or str(exc)
         if sys.platform == "darwin" and exc.errno == errno.EPERM:
             cause = f"macOS privacy refused listing the working directory {cwd} ({reason})."
-            fix = "Allow nexus-server to read this folder in macOS privacy settings."
+            fix = CHECK_FIXES["cwdPrivacy"]
         elif exc.errno == errno.ENOENT:
             cause = f"The working directory {cwd} does not exist."
-            fix = "Create the directory, or correct the instance's dir in ais.json."
+            fix = CHECK_FIXES["cwdMissing"]
         else:
             cause = f"The working directory {cwd} cannot be listed ({reason})."
-            fix = "Let the server's user list the directory, or correct the instance's dir in ais.json."
+            fix = CHECK_FIXES["cwdUnreadable"]
         raise CheckFailure("cwd", cause, fix, **os_fields(exc, cwd)) from exc
 
 
@@ -2039,11 +2032,11 @@ def check_sandbox(args, provider, supports_limit, platform=None, env=None):
         if walled_on_linux:
             cause = (f"{name} conversations run only inside the macOS sandbox or, on Linux, nexus-sandbox, and this "
                      "machine has neither.")
-            fix = "Run this AI's nexus-server on a Mac, or on Linux (on Windows, inside WSL2)."
+            fix = CHECK_FIXES["platform"]
         else:
             cause = (f"{name} conversations run only inside the macOS sandbox, and this machine has no "
                      "/usr/bin/sandbox-exec.")
-            fix = f"Run this AI on a Mac, where the sandbox {name} needs is available."
+            fix = CHECK_FIXES["macSandbox"].format(name=name)
         raise CheckFailure("harness", cause, fix, path="/usr/bin/sandbox-exec", errno="ENOENT")
     wall = linux_wall(env)
     variable = (os.environ if env is None else env).get("NEXUS_SANDBOX_BIN", "")
@@ -2051,24 +2044,23 @@ def check_sandbox(args, provider, supports_limit, platform=None, env=None):
         where = str(Path(variable).parent / "nexus-sandbox") if os.path.isabs(variable) else "nexus-sandbox"
         raise CheckFailure(
             "harness", f"{name} conversations on Linux run only inside nexus-sandbox, and this server's build has none "
-            f"at {where}.", "Install a complete nexus-server build (nexus-sandbox is staged beside nexus-server).",
+            f"at {where}.", CHECK_FIXES["sandboxMissing"],
             path=where, errno="ENOENT")
     try:
         run = subprocess.run([str(wall), "check"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              timeout=CHECK_DEADLINE, start_new_session=True)
     except subprocess.TimeoutExpired:
         raise CheckFailure("harness", f"nexus-sandbox did not say within {CHECK_DEADLINE:g} seconds whether this "
-                           f"machine can hold {name}'s wall.", "Run nexus-sandbox check on this machine.",
+                           f"machine can hold {name}'s wall.", CHECK_FIXES["sandboxTimeout"],
                            path=str(wall), errno="ETIMEDOUT") from None
     except OSError as exc:
         raise CheckFailure("harness", f"nexus-sandbox {wall} could not be started ({exc.strerror or exc}).",
-                           "Install a complete nexus-server build.", **os_fields(exc, str(wall))) from exc
+                           CHECK_FIXES["sandboxStart"], **os_fields(exc, str(wall))) from exc
     if run.returncode:
         said = (run.stdout.strip() or run.stderr.strip() or f"exit status {run.returncode}").splitlines()[0]
         raise CheckFailure(
             "harness", f"{name} conversations on Linux run only inside nexus-sandbox, and this machine cannot hold "
-            f"its wall: {said}.", "nexus-sandbox needs Landlock ABI 6 or newer (Linux 6.12; on WSL2, wsl --update "
-            "brings a kernel that has it), with Landlock among the kernel's security modules.",
+            f"its wall: {said}.", CHECK_FIXES["sandboxKernel"],
             path=str(wall), status=run.returncode)
 
 
@@ -2076,7 +2068,7 @@ def check_harness(args, provider, supports_limit):
     """The harness program starts and answers --version, offline and with no model, within CHECK_DEADLINE."""
     binary = args.binary
     name = NAMES[args.harness]
-    fix = f"Install a working {name} at {binary}, or correct --binary in this AI's line in the server's drivers file."
+    fix = CHECK_FIXES["harness"].format(name=name, binary=binary)
     try:
         proc = subprocess.Popen(
             [binary, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -2103,9 +2095,8 @@ def check_harness(args, provider, supports_limit):
                            "asked for its version.", fix, path=binary, status=proc.returncode)
     if args.harness == "grok" and not provider.audited(output):
         raise CheckFailure("harness", f"The Grok program {binary} is not the release verified for isolated "
-                           "conversations.", "Install the verified Grok release (" +
-                           provider.AUDITED_VERSION.decode() + "), or correct --binary in this AI's line in the "
-                           "server's drivers file.", path=binary)
+                           "conversations.", CHECK_FIXES["grokVersion"].format(version=provider.AUDITED_VERSION.decode()),
+                           path=binary)
 
 
 def check_commit(args, provider):
@@ -2119,8 +2110,7 @@ def check_commit(args, provider):
     if command is None:
         return
     name = NAMES[args.harness]
-    fix = ("Install the drivers of this nexus-server's build, whose sandbox profile lets an AI write its checkout's "
-           ".git (~/.nexus/server/current/drivers).")
+    fix = CHECK_FIXES["commit"]
     git = str(Path(args.cwd) / ".git")
     try:
         run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=args.cwd,
@@ -2147,8 +2137,7 @@ def check_tools():
     if found:
         raise CheckFailure("tools", "This driver lists a tool its harness refuses, so no session can start: " +
                            "; ".join(found) + ".",
-                           "Install a build whose drivers pass this check (nexus-server install rolls back to the "
-                           "build before when its drivers fail it), or fix the tool's schema.")
+                           CHECK_FIXES["tools"])
 
 
 def check_session(args, provider):
@@ -2160,8 +2149,7 @@ def check_session(args, provider):
         return
     name = NAMES[args.harness]
     home = args.account_home
-    fix = (f"Read {name}'s reason above; when it names its sign-in, sign the account in again from the AI's tab, "
-           "else install the drivers of this nexus-server's build (~/.nexus/server/current/drivers).")
+    fix = CHECK_FIXES["session"].format(name=name)
 
     async def probe():
         command = provider.chat_command(args.binary, home, args.cwd)
@@ -2196,13 +2184,13 @@ def check_session(args, provider):
             tail.close()
 
     try:
-        asyncio.run(asyncio.wait_for(probe(), 2 * CHECK_DEADLINE))
+        asyncio.run(asyncio.wait_for(probe(), SESSION_CHECK_DEADLINE))
     except Failure as exc:
         if exc.code in {"no-credential", "unreachable"}:
             raise
         raise CheckFailure("session", f"{name} refused to start a session: {exc}", fix) from None
     except (TimeoutError, asyncio.TimeoutError):
-        raise CheckFailure("session", f"{name} did not start a session within {2 * CHECK_DEADLINE:g} seconds.", fix,
+        raise CheckFailure("session", f"{name} did not start a session within {SESSION_CHECK_DEADLINE:g} seconds.", fix,
                            errno="ETIMEDOUT") from None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CheckFailure("session", f"{name} could not start a session ({exc}).", fix) from None

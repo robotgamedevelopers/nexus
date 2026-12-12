@@ -128,6 +128,10 @@ the driver `/dev/null` as its standard input. A driver that supports it lists `"
 hello is still the first line. A driver started through the AI launcher has the launcher do the same: with `--check`
 among the arguments it resolves the AI's definition and home as a start does, publishes nothing, and starts the driver.
 
+The RPC drivers read the suggested fixes and deadlines from `drivers/rpc/nexus_rpc/check.json`. The command deadline
+applies separately to the sandbox, harness version and checkout checks. Session startup has its own deadline.
+The driver supplies the harness name, binary path, version or account to the fix text where needed.
+
 With `--check` the driver does everything its start does that reaches no model, no network service and nothing
 shared, and stops at the first step that fails (a driver takes them in the order its start does):
 

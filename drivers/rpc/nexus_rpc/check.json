@@ -1,0 +1,28 @@
+{
+  "deadlineSeconds": {
+    "command": 10,
+    "session": 20
+  },
+  "fixes": {
+    "arguments": "Correct this AI's line in the server's drivers file.",
+    "definition": "Start the driver through the nexus AI launcher named in the drivers file, which supplies the AI's instructions on a private descriptor.",
+    "account": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private (mode 0700).",
+    "limit": "Run this AI on a Mac, where this harness can enforce the limit, or set its \"limit\" to false in ais.json (refused for an AI with an API-billed account).",
+    "cwdPrivacy": "Allow nexus-server to read this folder in macOS privacy settings.",
+    "cwdMissing": "Create the directory, or correct the instance's dir in ais.json.",
+    "cwdUnreadable": "Let the server's user list the directory, or correct the instance's dir in ais.json.",
+    "platform": "Run this AI's nexus-server on a Mac, or on Linux (on Windows, inside WSL2).",
+    "macSandbox": "Run this AI on a Mac, where the sandbox {name} needs is available.",
+    "sandboxMissing": "Install a complete nexus-server build (nexus-sandbox is staged beside nexus-server).",
+    "sandboxTimeout": "Run nexus-sandbox check on this machine.",
+    "sandboxStart": "Install a complete nexus-server build.",
+    "sandboxKernel": "nexus-sandbox needs Landlock ABI 6 or newer (Linux 6.12; on WSL2, wsl --update brings a kernel that has it), with Landlock among the kernel's security modules.",
+    "harness": "Install a working {name} at {binary}, or correct --binary in this AI's line in the server's drivers file.",
+    "grokVersion": "Install the verified Grok release ({version}), or correct --binary in this AI's line in the server's drivers file.",
+    "commit": "Install the drivers of this nexus-server's build, whose sandbox profile lets an AI write its checkout's .git (~/.nexus/server/current/drivers).",
+    "tools": "Install a build whose drivers pass this check (nexus-server install rolls back to the build before when its drivers fail it), or fix the tool's schema.",
+    "session": "Read {name}'s reason above; when it names its sign-in, sign the account in again from the AI's tab, else install the drivers of this nexus-server's build (~/.nexus/server/current/drivers).",
+    "signIn": "Complete the sign-in prompt in nexus. To open it for this account, run nexus-server config sign-in {account}.",
+    "unreachable": "Nothing to do: the login is kept, and nexus tries again once the provider answers."
+  }
+}
