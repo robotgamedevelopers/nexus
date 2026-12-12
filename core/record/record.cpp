@@ -69,6 +69,15 @@ bool bad_str(std::initializer_list<std::string_view> ss, bool req = false) {
     for (auto s : ss) if ((req && s.empty()) || s.find('\0') != std::string_view::npos) return true;
     return false;
 }
+bool bad_utf8_str(std::initializer_list<std::string_view> ss, bool req = false) {
+    for (auto s : ss) {
+        if ((req && s.empty()) ||
+            !wire::TableUtf8Valid(reinterpret_cast<const std::uint8_t*>(s.data()), static_cast<std::uint64_t>(s.size()))) {
+            return true;
+        }
+    }
+    return false;
+}
 void put64(std::uint8_t* p, std::uint64_t v) {
     for (int i = 0; i < 8; ++i) p[i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xffu);
 }
@@ -81,7 +90,11 @@ struct RecEncoder {
     wire::TableWorker& w;
     bool ok = true;
     void str(wire::TableRef& slot, const std::string& s) {
-        if (!s.empty() && !wire::TableStringEmplace(w, slot, s.data(), static_cast<std::int64_t>(s.size()))) ok = false;
+        if (s.empty()) return;
+        if (!wire::TableUtf8Valid(reinterpret_cast<const std::uint8_t*>(s.data()), static_cast<std::uint64_t>(s.size())) ||
+            !wire::TableStringEmplace(w, slot, s.data(), static_cast<std::int64_t>(s.size()))) {
+            ok = false;
+        }
     }
     void bytes(wire::TableRef& slot, const std::vector<std::uint8_t>& b) {
         if (b.empty()) return;
@@ -126,7 +139,7 @@ void push_ring(CoreRecord& rec, const BuildInfo& b) {
     rec.last_good = b;
 }
 template <typename Vec> Status erase_id(Vec& v, const std::string& id, const char* what) {
-    if (bad_str({id}, true)) return refuse(Code::invalid, std::string(what) + ": invalid id");
+    if (bad_utf8_str({id}, true)) return refuse(Code::invalid, std::string(what) + ": invalid id");
     for (auto it = v.begin(); it != v.end(); ++it) if (it->id == id) { v.erase(it); return {}; }
     return refuse(Code::not_found, std::string(what) + ": '" + id + "' not found");
 }
@@ -330,9 +343,9 @@ Status validate_fields(const CoreRecord& rec, std::uint64_t slot_bytes) {
         return refuse(Code::invalid, "record: invalid slot_bytes");
     }
     if (rec.handover.size() > max_handover_bytes) return refuse(Code::too_long, "record: handover exceeds 2 MiB limit");
-    if (bad_str({rec.last_good.id, rec.last_good.path, rec.probation.previous_last_good,
-                 rec.probation.candidate.id, rec.probation.candidate.path, rec.rescue_build, rec.rescue_reason})) {
-        return refuse(Code::invalid, "record: NUL byte");
+    if (bad_utf8_str({rec.last_good.id, rec.last_good.path, rec.probation.previous_last_good,
+                      rec.probation.candidate.id, rec.probation.candidate.path, rec.rescue_build, rec.rescue_reason})) {
+        return refuse(Code::invalid, "record: invalid UTF-8 or NUL byte");
     }
     if (rec.good_ring.size() > max_good_ring) return refuse(Code::invalid, "record: good_ring exceeds depth 3");
     if (has_dup_id(rec.good_ring) || has_dup_id(rec.shun) || has_dup_id(rec.held_processes)) {
@@ -341,7 +354,7 @@ Status validate_fields(const CoreRecord& rec, std::uint64_t slot_bytes) {
     std::uint64_t raw_payload = rec.has_handover ? rec.handover.size() : 0;
     raw_payload += rec.last_good.id.size() + rec.last_good.path.size() + rec.rescue_build.size() + rec.rescue_reason.size();
     for (const auto& g : rec.good_ring) {
-        if (bad_str({g.id}, true) || bad_str({g.path}) || is_shunned(rec, g.id)) {
+        if (bad_utf8_str({g.id}, true) || bad_utf8_str({g.path}) || is_shunned(rec, g.id)) {
             return refuse(Code::invalid, "record: invalid or shunned good_ring entry");
         }
         raw_payload += g.id.size() + g.path.size();
@@ -353,13 +366,13 @@ Status validate_fields(const CoreRecord& rec, std::uint64_t slot_bytes) {
         return refuse(Code::invalid, "record: good_ring[0] disagrees with last_good");
     }
     for (const auto& s : rec.shun) {
-        if (bad_str({s.id}, true) || bad_str({s.reason}) || s.id == rec.last_good.id) {
+        if (bad_utf8_str({s.id}, true) || bad_utf8_str({s.reason}) || s.id == rec.last_good.id) {
             return refuse(Code::invalid, "record: invalid or forbidden shun entry");
         }
         raw_payload += s.id.size() + s.reason.size();
     }
     for (const auto& h : rec.held_processes) {
-        if (bad_str({h.id}, true) || bad_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes)
+        if (bad_utf8_str({h.id}, true) || bad_utf8_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes)
             return refuse(h.metadata.size() > max_handover_bytes ? Code::too_long : Code::invalid, "record: invalid held_process");
         raw_payload += h.id.size() + h.kind.size() + h.tag.size() + h.metadata.size();
     }
@@ -624,7 +637,10 @@ Status reset_storage(const std::string& root, std::vector<std::string>& kept) {
     // The first <name>.bad-<n> not taken yet: an earlier reset's copies are kept too.
     int n = 1;
     std::string taken;
-    while (n < 1000 && platform::read_file(root + "/record.slot.a.bad-" + std::to_string(n), 0, taken).code != Code::not_found) {
+    while (n < 1000 &&
+           (platform::read_file(root + "/record.slot.a.bad-" + std::to_string(n), 0, taken).code != Code::not_found ||
+            platform::read_file(root + "/record.slot.b.bad-" + std::to_string(n), 0, taken).code != Code::not_found ||
+            platform::read_file(root + "/record.bad-" + std::to_string(n), 0, taken).code != Code::not_found)) {
         ++n;
     }
     for (const char* name : {"record.slot.a", "record.slot.b", "record"}) {

@@ -91,10 +91,12 @@ struct Decoder {
     template <typename E, typename W> void en(E& dst, W src) { ok = ok && enum_cast(src, dst, W{}); }
     void text(std::string& dst, const wire::TableRef& src) {
         const wire::TableStringView v = wire::TableStringAt(src);
+        if (v.length < 0) { ok = false; return; }
         if (v.data != nullptr && v.length > 0) dst.assign(v.data, static_cast<std::size_t>(v.length));
     }
     void bytes(std::vector<std::uint8_t>& dst, const wire::TableRef& src) {
         const wire::TableBytesView v = wire::TableBytesAt(src);
+        if (v.length < 0) { ok = false; return; }
         if (v.data != nullptr && v.length > 0) dst.assign(v.data, v.data + v.length);
     }
 
@@ -290,11 +292,21 @@ std::uint32_t read_u32(const std::uint8_t* p) {
 }
 
 Status pump_bytes(const Handle& c, std::vector<std::uint8_t>& buf, std::size_t want, int timeout_ms, const char* what) {
+    const bool bounded = timeout_ms > 0;
+    const auto deadline = bounded ? (std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms))
+                                  : std::chrono::steady_clock::time_point{};
     while (buf.size() < want) {
+        int step_ms = timeout_ms;
+        if (bounded) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) return refuse(Code::busy, std::string(what) + ": timed out");
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            step_ms = static_cast<int>(std::max<std::int64_t>(1, rem));
+        }
         std::uint8_t tmp[4096];
         const std::size_t chunk = std::min(sizeof tmp, want - buf.size());
         std::size_t got = 0;
-        if (Status s = read_some_timeout(c, tmp, chunk, timeout_ms, got); !s.ok()) return s;
+        if (Status s = read_some_timeout(c, tmp, chunk, step_ms, got); !s.ok()) return s;
         if (got == 0) return refuse(Code::closed, std::string(what) + (buf.empty() ? ": closed" : ": truncated"));
         buf.insert(buf.end(), tmp, tmp + got);
     }
