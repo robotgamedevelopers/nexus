@@ -1583,7 +1583,7 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # seeds, and the walks of the ways it can break rejected (a deadlock): a bubble per limit, a limit told in the
 # transcript while out, the bubble kept once answered, a turn the person did not type opened before the reset time, a
 # limit with no time writing over the known reset time (lost), a switch of account keeping the old account's credits
-# and hold (switch), a lookup's result given to the account the session is on by then (stale), no bubble drawn from
+# and hold (switch), a grey pip while out at rest (grey), a lookup's result given to the account the session is on by then (stale), no bubble drawn from
 # what is known (blind: the window before the check), an "out" answer kept past its reset time (reset), Fable's own
 # limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept),
 # and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
@@ -1593,7 +1593,7 @@ foreach(seed 2 107 198 240)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent forget trying)
+foreach(fault stack said stays sent lost switch grey stale blind reset modelout modelkept waitsent forget trying)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 2 STEPS 1000 FAULTY ${fault})
 endforeach()

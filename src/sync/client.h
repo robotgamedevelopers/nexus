@@ -40,7 +40,7 @@ bool linkLost(LinkPhase phase, std::uint64_t heardMsAgo);
 
 // The state cursor of an AI's tab (AGENTS.md "The state cursor"), from the server's state only: Lost while the link
 // is lost (never Busy or Idle then: what the window holds is stale), and while no state has held the session the tab
-// shows; otherwise the session's activity in the newest state the window applied (Mirror::activity).
+// shows; otherwise its activity and credits in the newest state the window applied.
 CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mirror, std::size_t tabId);
 
 // cursorOf, from the activity the window holds for the session (nullptr: no state has held it). A link quiet for less
@@ -48,12 +48,9 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 // kQuietMs on, or with no state held, it is Lost, drawn hollow (cursor.h CursorLook::Outline), never the idle grey.
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity);
 
-// The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): while stopped (Idle) out of credits,
-// Idle, the grey pip under the bubble (Glenn, 2026-12-10: "I always want to see the grey pip, even if out of
-// credits."; re-5627d95c, which supersedes 2026-11-30's "No cursor is fine." and its None here; red is still never
-// drawn for the credits alone: Supervisor::shownActivity). While a turn tries to run (Busy or Working, on the press or
-// on the server), it stays Busy or Working so the blue strip pulses at once (the owner, 2026-12-06); Down stays Down
-// for a break besides the credits, Lost stays Lost, and with credits nothing changes. So it is the cursor itself.
+// A confirmed limit colours an idle cursor and its session light red, without reporting a driver crash.
+// A turn in progress stays blue, even before the press reaches the server. Lost stays hollow.
+// See models/OutOfCredits.tla LookOf and sync::showsOutOfCredits for the separate bubble.
 CursorState withCredits(CursorState state, const Credits& credits);
 
 // Whether the "Out of credits" bubble is drawn for `state` and `credits` (models/OutOfCredits.tla ShowsOut): hidden as

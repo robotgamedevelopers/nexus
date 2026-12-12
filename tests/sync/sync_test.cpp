@@ -2709,9 +2709,7 @@ void out_of_credits_reaches_the_window() {
         CHECK(h.setCredits(id, Credits{false, 0, "second"}));
         CHECK(h.state().find(id)->credits == Credits{});
     }
-    // The window: one state, out, whatever arrives again; the transcript untouched; no cursor while out, the check
-    // included (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine."); a
-    // driver that is broken while out (the server says Down only then, Supervisor::shownActivity) stays red.
+    // Repeated limits leave one status. A trial is blue, a limit at rest red, and a broken driver still Down.
     Model m(ais2());
     Mirror mirror;
     const std::size_t id = m.tab(0).id;
@@ -2734,11 +2732,11 @@ void out_of_credits_reaches_the_window() {
         CHECK(!showsOutOfCredits(want, mirror.credits(id)));
         CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);    // lost stays lost
     }
-    // Idle while out: the grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey
-    // pip, even if out of credits."), never the working strip.
+    // Idle while out has its own state and the red pip under the bubble.
     v.activity = Activity::Idle;
     CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
-    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Grey);
+    CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::OutOfCredits);
+    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Red);
     CHECK(showsOutOfCredits(cursorOf(LinkPhase::Connected, 0, mirror, id), mirror.credits(id)));
     // The credits back: the bubble goes, and the cursor is as before.
     v.credits = Credits{};

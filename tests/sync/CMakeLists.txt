@@ -533,7 +533,7 @@ tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesse
          PROPERTY MailKept)
 # Stay stopped (Glenn, 2026-12-09: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
 # you."): while the AI is stopped no turn opens but by the person (NoTurnWhileStopped), rejected when its own self-wake
-# or another AI's message opens one; grey iff nothing runs while stopped or out of credits (StoppedGreyIffNotLive),
+# or another AI's message opens one; at rest, grey if stopped and red if out (StoppedGreyIffNotLive),
 # rejected when a held declaration or wake, or what is pending while out of credits, shows the AI at work, or when a
 # timer the AI set in its harness's own process outlives the stop and fires (Glenn, 2026-12-10); who reads a stopped AI
 # as stopped (WhoSaysStopped), rejected when it reads it as idle or working (2026-12-10, t-v1-stopped-state); and mail
@@ -552,7 +552,7 @@ foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_open
     tlc_test(tlc_stop_grey_witness_${slug} WStopGrey${part} witnesses/WStopGrey${part}.cfg ${kind} PROPERTY ${property})
 endforeach()
 
-# OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
+# OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing blue
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
 # (OneBubble), a limit told in the transcript while out (NothingSaidWhileOut), the bubble kept once a turn is answered
 # (BubbleOnlyWhileOut), a turn the person did not type opened before the reset time (NothingSentWhileHeld), a limit
