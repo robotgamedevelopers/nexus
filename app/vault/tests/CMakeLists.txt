@@ -33,6 +33,11 @@ target_compile_definitions(vault_fuzz_corpus_test PRIVATE
 target_compile_options(vault_fuzz_corpus_test PRIVATE ${vault_warnings})
 add_test(NAME vault_fuzz_corpus_test COMMAND vault_fuzz_corpus_test)
 set_tests_properties(vault_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+# A truncated corpus bundle must fail the replay, never pass as "0 inputs clean".
+set(truncated_corpus ${CMAKE_CURRENT_BINARY_DIR}/truncated_vault_envelope.corpus)
+file(WRITE ${truncated_corpus} "NXFCORP1")
+add_test(NAME vault_fuzz_corpus_truncated_refused COMMAND vault_fuzz_corpus_test ${truncated_corpus})
+set_tests_properties(vault_fuzz_corpus_truncated_refused PROPERTIES LABELS check TIMEOUT 30 WILL_FAIL TRUE)
 
 # Verify trace walk builds & passes sanity check even when NEXUS_VAULT_MODELS is OFF.
 set(walk_smoke_dir ${CMAKE_CURRENT_BINARY_DIR}/run/vault_walk_smoke)
