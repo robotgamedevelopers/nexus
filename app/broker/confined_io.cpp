@@ -38,6 +38,8 @@ namespace nexus::app::broker {
 
 #ifdef NEXUS_BROKER_COPY_TEST
 bool copy_interrupted(unsigned step);
+bool copy_skip_flush(bool publication);
+void copy_flushed(bool publication);
 #else
 static constexpr bool copy_interrupted(unsigned) { return false; }
 #endif
@@ -104,12 +106,26 @@ bool restore_copy_metadata(int fd, const struct stat& old) {
            (current.st_mode & 07777) == (old.st_mode & 07777);
 }
 
-bool sync_copy(int fd) {
+bool flush_copy_fd(int fd) {
 #ifdef F_FULLFSYNC
     if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
     if (errno != EINVAL && errno != ENOTSUP) return false;
 #endif
     return ::fsync(fd) == 0;
+}
+
+bool sync_copy(int fd) {
+#ifdef NEXUS_BROKER_COPY_TEST
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) return false;
+    const bool publication = S_ISDIR(st.st_mode);
+    if (copy_skip_flush(publication)) return true;
+    if (!flush_copy_fd(fd)) return false;
+    copy_flushed(publication);
+    return true;
+#else
+    return flush_copy_fd(fd);
+#endif
 }
 
 bool copy_fd_all(int src_fd, int dst_fd, bool publishing = false) {
@@ -208,6 +224,17 @@ struct Handle {
     }
     bool ok() const { return h != INVALID_HANDLE_VALUE && h != nullptr; }
 };
+
+bool win_sync_copy(HANDLE file, [[maybe_unused]] bool publication) {
+#ifdef NEXUS_BROKER_COPY_TEST
+    if (copy_skip_flush(publication)) return true;
+#endif
+    if (!FlushFileBuffers(file)) return false;
+#ifdef NEXUS_BROKER_COPY_TEST
+    copy_flushed(publication);
+#endif
+    return true;
+}
 
 bool win_copy_handle_all(HANDLE src, HANDLE dst, bool publishing = false) {
     char buf[16384];
@@ -655,7 +682,7 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         }
     }
     if (copy_interrupted(1)) return false;
-    if (!win_copy_handle_all(sh.h, pending.h, true) || !FlushFileBuffers(pending.h)) {
+    if (!win_copy_handle_all(sh.h, pending.h, true) || !win_sync_copy(pending.h, false)) {
         discard_copy(pending.h);
         why = "SSH REFUSED: cannot finish temporary copy_from file";
         return false;
@@ -669,7 +696,7 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     if (published) *published = true;
     if (copy_interrupted(4)) return false;
     // Windows has no POSIX directory fsync. Flush the renamed handle before reporting success.
-    if (!FlushFileBuffers(pending.h)) {
+    if (!win_sync_copy(pending.h, true)) {
         why = "copy_from published but final flush failed";
         return false;
     }

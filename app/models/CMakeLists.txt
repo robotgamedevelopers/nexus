@@ -74,3 +74,9 @@ app_tlc(app_tlc_broker_copy_trace BrokerCopyTrace BrokerCopyTrace.cfg pass
         WALK app_broker_copy_walk DATA BrokerCopyData SEED 1 STEPS 10)
 app_tlc(app_tlc_broker_copy_trace_faulty BrokerCopyTrace BrokerCopyTrace.cfg invariant PROPERTY Matches
         WALK app_broker_copy_walk DATA BrokerCopyData SEED 1 STEPS 10 FAULTY truncate)
+app_tlc(app_tlc_broker_copy_early_rename BrokerCopy witnesses/WBrokerCopyEarlyRename.cfg invariant PROPERTY Recovered)
+app_tlc(app_tlc_broker_copy_no_publication_sync BrokerCopy witnesses/WBrokerCopyNoPublicationSync.cfg invariant PROPERTY Recovered)
+foreach(fault early_rename no_publication_sync)
+    app_tlc(app_tlc_broker_copy_trace_${fault} BrokerCopyTrace BrokerCopyTrace.cfg invariant PROPERTY Matches
+            WALK app_broker_copy_walk DATA BrokerCopyData SEED 1 STEPS 10 FAULTY ${fault})
+endforeach()
