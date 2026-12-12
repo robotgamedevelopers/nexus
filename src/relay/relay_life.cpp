@@ -6,6 +6,10 @@
 namespace nexus::relay {
 
 std::uint64_t RelayLife::send(const sync::Action& action) {
+    if (stopped_) {
+        if (!failure_.empty()) client_.ended("Action not sent. " + failure_);
+        return 0;
+    }
     Out o;
     o.action = true;
     o.number = ++sent_;
@@ -15,6 +19,7 @@ std::uint64_t RelayLife::send(const sync::Action& action) {
 }
 
 void RelayLife::history(sync::SessionId id, std::uint64_t epoch, std::uint64_t before) {
+    if (stopped_) return;
     Out o;
     o.bytes = client_.history(id, epoch, before);
     out_.push_back(std::move(o));
@@ -22,7 +27,8 @@ void RelayLife::history(sync::SessionId id, std::uint64_t epoch, std::uint64_t b
 
 void RelayLife::archived(const std::string& ai, sync::SessionId before) {
     if (stopped_) {
-        answered_.push_back(ArchivedPage{ai, before, {}, true, "the window is closing"});
+        answered_.push_back(ArchivedPage{ai, before, {}, true,
+            failure_.empty() ? "the window is closing" : failure_});
         return;
     }
     Out o;
@@ -62,9 +68,14 @@ bool RelayLife::poll(LinkState* out) {
 }
 
 void RelayLife::stop() {
+    failure_.clear();
+    discardPending("the window is closing");
+}
+
+void RelayLife::discardPending(const std::string& why) {
     stopped_ = true;
     for (auto& [ai, before] : asks_)
-        answered_.push_back(ArchivedPage{ai, before, {}, true, "the window is closing"});
+        answered_.push_back(ArchivedPage{ai, before, {}, true, why});
     asks_.clear();
     asksWritten_ = 0;
     for (Out& o : out_) wipe(&o.bytes);
@@ -73,6 +84,7 @@ void RelayLife::stop() {
 }
 
 RelayLife::Phase RelayLife::phase() const {
+    if (!failure_.empty()) return Phase::Failed;
     if (stopped_) return Phase::Stopped;
     if (!live_) return Phase::Waiting;
     return client_.helloRead() ? Phase::Running : Phase::Hello;
@@ -144,29 +156,40 @@ bool RelayLife::feed(const char* data, std::size_t size, std::string* why) {
     return ok;
 }
 
-void RelayLife::ended(const std::string& why, LifeMs now) {
+void RelayLife::ended(const std::string& why, LifeMs now, bool retry) {
     if (!live_) return;
     live_ = false;
     helloOwed_ = false;
     if (stopped_) return;
-    for (std::uint64_t n = std::max(base_, acked_) + 1; n <= written_; ++n) {
+    // Without a retry the entire unwritten suffix is lost too. Keep written_ truthful.
+    const auto lastCut = retry ? written_ : sent_;
+    for (std::uint64_t n = std::max(base_, acked_) + 1; n <= lastCut; ++n) {
         cut_.push_back(n);
         untold_.push_back(n);
     }
     std::string problem = why;
+    if (!retry && why.empty()) problem = "Cannot confirm wsl.exe exited. Restart this window to reconnect";
     const std::size_t lost = written_ > std::max(base_, acked_) ? written_ - std::max(base_, acked_) : 0;
     if (lost > 0) {
         problem += "; " + std::to_string(lost) + (lost == 1 ? " action" : " actions") +
             " the server had not acknowledged went with it, not sent again";
     }
+    if (!retry) {
+        if (sent_ > written_) problem += ". Queued actions were not sent";
+        failure_ = problem;
+    }
     client_.ended(problem);
     changed_ = true;
-    // The asks written to it went with it: each is answered failed (asked again, it would go to the next relay). Those
-    // not yet written wait for the next relay, in order.
+    // Deliver completed replies first. Fail all remaining asks on terminal failure, or just
+    // those already written if the unsent asks can wait for another relay.
     for (auto pages = client_.takeArchived(); auto& page : pages) {
         if (!asks_.empty()) asks_.pop_front();
         if (asksWritten_ > 0) --asksWritten_;
         answered_.push_back(std::move(page));
+    }
+    if (!retry) {
+        discardPending(failure_);
+        return;
     }
     for (; asksWritten_ > 0; --asksWritten_) {
         answered_.push_back(ArchivedPage{asks_.front().first, asks_.front().second, {}, true,

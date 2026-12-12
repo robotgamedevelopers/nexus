@@ -16,7 +16,9 @@
 (* a relay that is missing (wsl.exe running a shell's "not found") or of   *)
 (* another build would take the actions, sign-in steps and secrets with it *)
 (* (HeldUntilHello, NoSwallow). One not yet written when a relay ends      *)
-(* waits for the next. The server applies what a relay's link delivered,   *)
+(* waits for the next. A failed wait cuts even unwritten actions and       *)
+(* disables retries and further sends while the window still polls.        *)
+(* The server applies what a relay's link delivered,                        *)
 (* per link in order, once per link (it skips a number its client sent     *)
 (* before: server/server.h); a relay that ended may still have delivered   *)
 (* what was in flight (Apply has no guard on the relay being live). The    *)
@@ -30,6 +32,7 @@
 (* State:                                                                  *)
 (*   phase    "wait": no relay, the next after the backoff; "hello": a     *)
 (*            relay live, its Hello not read; "running": its Hello read;   *)
+(*            "failed": exit unconfirmed, the port cannot retry;          *)
 (*            "stopped": the window is exiting                             *)
 (*   procs    wsl.exe children running for this port                        *)
 (*   gen      relays started; the live one is gen                          *)
@@ -55,8 +58,8 @@
 (*                  server applied                                         *)
 (*   HeldUntilHello no action is written to a relay before its Hello is    *)
 (*                  read: in "hello", written = base                       *)
-(*   NoSwallow      a relay that ends before its Hello is read cuts        *)
-(*                  nothing                                                *)
+(*   NoSwallow      a retryable end before Hello cuts nothing              *)
+(*   QueuedCovered  a failed wait cuts all unwritten actions               *)
 (*   Covered        while the window runs, every action written is         *)
 (*                  acknowledged, cut, or with the live relay: none lost   *)
 (*                  silently                                               *)
@@ -92,7 +95,7 @@ ToldSet == {told[i] : i \in DOMAIN told}
 Live == phase \in {"hello", "running"}
 
 TypeOK ==
-    /\ phase \in {"wait", "hello", "running", "stopped"}
+    /\ phase \in {"wait", "hello", "running", "failed", "stopped"}
     /\ procs \in 0 .. 2
     /\ gen \in 0 .. MaxRelays
     /\ age \in 0 .. RanWellSeconds
@@ -103,7 +106,7 @@ TypeOK ==
     /\ written \in 0 .. sent
     /\ base \in 0 .. written
     /\ ackHigh \in 0 .. written
-    /\ cut \subseteq 1 .. written
+    /\ cut \subseteq 1 .. sent
     /\ told \in Seq(cut)
     /\ wr \in [Actions -> SUBSET (1 .. MaxRelays)]
     /\ ap \in [Actions -> SUBSET (1 .. MaxRelays)]
@@ -126,7 +129,7 @@ Init ==
 
 \* The window hands an action over: the next number, whatever the relays are doing.
 Send ==
-    /\ phase # "stopped"
+    /\ phase \notin {"failed", "stopped"}
     /\ sent < MaxActions
     /\ sent' = sent + 1
     /\ UNCHANGED <<phase, procs, gen, age, left, backoff, written, base, ackHigh, cut, told, wr, ap>>
@@ -195,6 +198,16 @@ DeathWith(Cuts, Rewind, Grow(_)) ==
 Doubled(wait) == Min(2 * wait, Last)
 Death == DeathWith(Lost, written, Doubled)
 
+\* The OS wait failed. Continue to count the child and let the window poll, without another start.
+WaitFailedWith(Cuts) ==
+    /\ Live
+    /\ procs > 0
+    /\ phase' = "failed"
+    /\ age' = 0
+    /\ cut' = cut \cup Cuts
+    /\ UNCHANGED <<procs, gen, left, backoff, sent, written, base, ackHigh, told, wr, ap>>
+WaitFailed == WaitFailedWith(Lost \cup ((written + 1) .. sent))
+
 \* A live clock step may cross several second boundaries. Finer steps and time past the threshold stutter.
 Age ==
     /\ Live
@@ -209,7 +222,7 @@ Tick ==
     /\ UNCHANGED <<phase, procs, gen, age, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
 
 \* The window's poll takes the actions cut since the last.
-Pending == SelectSeq([i \in 1 .. written |-> i], LAMBDA i : i \in cut \ ToldSet)
+Pending == SelectSeq([i \in 1 .. sent |-> i], LAMBDA i : i \in cut \ ToldSet)
 TellWith(batch) ==
     /\ phase # "stopped"
     /\ ToldSet # cut
@@ -241,6 +254,7 @@ Next ==
     \/ \E n \in Actions, g \in 1 .. MaxRelays : Apply(n, g)
     \/ Ack
     \/ Death
+    \/ WaitFailed
     \/ Age
     \/ Tick
     \/ Tell
@@ -263,6 +277,8 @@ Acked == {n \in 1 .. ackHigh : n \notin cut}
 AckTrue == \A n \in Acked : ap[n] # {}
 
 Covered == phase # "stopped" => \A n \in 1 .. written : n \in Acked \/ n \in cut \/ (Live /\ n > base)
+
+QueuedCovered == phase = "failed" => ((written + 1) .. sent) \subseteq cut
 
 BackoffOK == backoff \in Backoffs /\ left \in 0 .. Last
 

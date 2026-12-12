@@ -23,8 +23,7 @@ public:
 
     // A failed launch permits retry. EOF, termination requested, or a failed wait cannot clear a running child.
     bool finish(RelayLife& life, const std::string& why, LifeMs now) const {
-        life.ended(why, now);
-        if (!clear_) life.stop();
+        life.ended(why, now, clear_);
         return clear_;
     }
 

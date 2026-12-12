@@ -42,6 +42,6 @@ std::string plainText(const std::string& bytes);
 // called a frame: it is wsl.exe speaking, and the line says so with its words; when they name a distribution, the line
 // says WSL has no Linux distribution and gives the fix.
 std::string relayEnded(const std::string& broken, unsigned long code, const std::string& lastLine,
-                       const std::string& beforeHello, bool helloRead);
+                       const std::string& beforeHello, bool helloRead, const std::string& waitFailure = {});
 
 } // namespace nexus::relay

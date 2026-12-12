@@ -75,7 +75,9 @@ TraceInit == l = 1 /\ R!Init /\ Is(1)
 TraceNext ==
     /\ l < Len(Trace)
     /\ l' = l + 1
-    /\ R!Next \/ UNCHANGED specVars
+    \* The simulated OS supplies this event independently of WslChild's interpretation.
+    /\ IF Trace[l + 1].waitFailed THEN R!WaitFailed
+       ELSE (R!Next /\ ~R!WaitFailed) \/ UNCHANGED specVars
     /\ Becomes(l + 1)
 
 \* the end of the trace: stutter, so that a trace read to its end is no deadlock
@@ -89,6 +91,7 @@ OneRelay == R!OneRelay
 AppliedOnce == R!AppliedOnce
 AckTrue == R!AckTrue
 Covered == R!Covered
+QueuedCovered == R!QueuedCovered
 BackoffOK == R!BackoffOK
 CutOnlyUnacked == R!CutOnlyUnacked
 WaitsBackoff == R!WaitsBackoff

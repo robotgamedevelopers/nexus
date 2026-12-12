@@ -2,7 +2,7 @@
 // drives it) with a seeded random walk and writes the trace as a TLA+ module (RelayLifeTraceData.tla) for
 // models/RelayLifeTrace.tla, under which TLC checks that the trace is a behaviour of models/RelayLife.tla.
 //
-//   relay_walk <seed> <steps> [--faulty-resend | --faulty-early-end | --faulty-ack-delivered | --faulty-age | --faulty-repeat] <out.tla>
+//   relay_walk <seed> <steps> [--faulty-resend | --faulty-early-end | --faulty-ack-delivered | --faulty-age | --faulty-repeat | --faulty-ignore-wait] <out.tla>
 //
 // The walk is a pure function of its arguments: its random numbers come from the seed (splitmix64) and its clock is
 // made up, never the system's. It plays the port and everything around RelayLife, as the port does: the window's
@@ -19,7 +19,8 @@
 // --faulty-resend writes again to the next relay the actions a relay that ended cut (a port that "loses nothing");
 // --faulty-early-end tells RelayLife a relay ended when its output closes, before wsl.exe exits; and
 // --faulty-ack-delivered has the relays report as applied what they delivered. The other two
-// faults start the relay on a stale clock, or deliver a poll batch twice. TLC must reject all five.
+// faults start the relay on a stale clock, or deliver a poll batch twice. Every ninth seed exercises a failed wait.
+// --faulty-ignore-wait ignores the returned status inside WslChild. TLC must reject all six.
 
 #include <algorithm>
 #include <cstdint>
@@ -89,6 +90,7 @@ const char* phaseName(RelayLife::Phase p) {
     case RelayLife::Phase::Waiting: return "wait";
     case RelayLife::Phase::Hello: return "hello";
     case RelayLife::Phase::Running: return "running";
+    case RelayLife::Phase::Failed: return "failed";
     case RelayLife::Phase::Stopped: return "stopped";
     }
     return "?";
@@ -115,12 +117,13 @@ std::string sets(const std::vector<std::set<std::uint64_t>>& all) {
     return o.str();
 }
 
-std::string record(const World& w, const RelayLife& life) {
+std::string record(const World& w, const RelayLife& life, bool waitFailed = false) {
     std::ostringstream o;
     // Independent of the code's threshold and start time. The model caps elapsed whole seconds at ten.
     const auto age = w.live && life.phase() != RelayLife::Phase::Stopped
         ? std::min<LifeMs>(10, (w.now - w.startedAt) / 1000) : 0;
-    o << "[phase |-> \"" << phaseName(life.phase()) << "\", procs |-> " << w.procs() << ", gen |-> " << life.relays()
+    o << "[waitFailed |-> " << (waitFailed ? "TRUE" : "FALSE")
+      << ", phase |-> \"" << phaseName(life.phase()) << "\", procs |-> " << w.procs() << ", gen |-> " << life.relays()
       << ", age |-> " << age << ", left |-> " << life.leftMs(w.now) / 1000 << ", backoff |-> " << life.backoffMs() / 1000 << ", sent |-> "
       << life.sent() << ", written |-> " << life.written() << ", base |-> " << life.base() << ", ackHigh |-> "
       << life.acked() << ", cut |-> " << set(std::set<std::uint64_t>(life.cut().begin(), life.cut().end()))
@@ -168,11 +171,32 @@ std::string stateOf(Relay* r, std::uint64_t next) {
     return r->end.state(s);
 }
 
+struct FailedWait {
+    bool& observed;
+    std::uint32_t operator()(Relay*, std::uint32_t) const {
+        observed = true;
+        return 0xffffffffu; // WAIT_FAILED
+    }
+};
+
+struct IgnoredWait : FailedWait {};
+
 } // namespace
+
+// Mutate only the faulty walk's instantiation. The simulated OS still returns WAIT_FAILED and
+// leaves the child running. Production finish() sees the erroneous decision and permits retry.
+namespace nexus::relay {
+template<>
+bool WslChild::waitForExit(Relay* child, IgnoredWait wait) {
+    wait(child, forever);
+    clear_ = true;
+    return clear_;
+}
+} // namespace nexus::relay
 
 int main(int argc, char** argv) {
     bool faultyResend = false, faultyEarlyEnd = false, faultyAckDelivered = false;
-    bool faultyRepeat = false, faultyAge = false;
+    bool faultyRepeat = false, faultyAge = false, faultyIgnoreWait = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-resend") == 0) {
@@ -185,13 +209,15 @@ int main(int argc, char** argv) {
             faultyRepeat = true;
         } else if (std::strcmp(argv[i], "--faulty-age") == 0) {
             faultyAge = true;
+        } else if (std::strcmp(argv[i], "--faulty-ignore-wait") == 0) {
+            faultyIgnoreWait = true;
         } else {
             args.push_back(argv[i]);
         }
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: relay_walk <seed> <steps> [--faulty-resend | --faulty-early-end | "
-            "--faulty-ack-delivered | --faulty-age | --faulty-repeat] <out.tla>\n");
+            "--faulty-ack-delivered | --faulty-age | --faulty-repeat | --faulty-ignore-wait] <out.tla>\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -206,10 +232,15 @@ int main(int argc, char** argv) {
     std::vector<std::string> trace{record(w, life)};
     int crashes = 0, refused = 0, mismatched = 0, starts = 0, applied = 0, acks = 0, polls = 0;
     bool stopped = false;
+    const bool exerciseFailure = seed % 9 == 0 || faultyIgnoreWait;
+    bool failedWait = false;
     // Only the simulated OS wait changes the process count. It is observed in the trace, never a start guard here.
     auto finish = [&](Relay* r, const std::string& why) {
         WslChild child(true);
-        child.waitForExit(r, [&](Relay* handle, std::uint32_t timeout) {
+        if (exerciseFailure && !stopped) {
+            if (faultyIgnoreWait) child.waitForExit(r, IgnoredWait{{failedWait}});
+            else child.waitForExit(r, FailedWait{failedWait});
+        } else child.waitForExit(r, [&](Relay* handle, std::uint32_t timeout) {
             if (timeout != WslChild::forever) return 258u;  // WAIT_TIMEOUT
             if (!faultyEarlyEnd) handle->process = false;
             return WslChild::signaled;
@@ -225,11 +256,18 @@ int main(int argc, char** argv) {
             trace.push_back(record(w, life));
             continue;
         }
-        switch (rng.below(12)) {
+        // Force a queued action, a start and a failed wait before the random tail. Poll the
+        // cut and attempt another send, whose refusal must leave the numbering unchanged.
+        constexpr int prefix[] = {0, 1, 8, 9, 0};
+        const bool scripted = exerciseFailure && k < 5;
+        const bool previouslyFailed = failedWait;
+        switch (scripted ? prefix[k] : static_cast<int>(rng.below(12))) {
             case 0: {   // the window hands an action over
                 if (!stopped && life.sent() < kMaxActions) {
                     const std::uint64_t n = life.sent() + 1;
-                    if (life.send(numbered(n)) != n) {
+                    const auto accepted = life.send(numbered(n));
+                    if (failedWait) break;  // trace records any change to sent
+                    if (accepted != n) {
                         std::fprintf(stderr, "relay_walk: send numbered other than %llu\n",
                             static_cast<unsigned long long>(n));
                         return 1;
@@ -306,7 +344,7 @@ int main(int argc, char** argv) {
                 break;
             }
             case 8: {   // the live relay ends: a crash, or bytes that are not the protocol (refused, then ended)
-                if (w.live == nullptr || rng.below(5) != 0) break;
+                if (w.live == nullptr || (!scripted && rng.below(5) != 0)) break;
                 Relay* r = w.live;
                 std::string why = "crashed";
                 if (!r->hello && rng.below(2) == 0) {
@@ -363,12 +401,16 @@ int main(int argc, char** argv) {
                 break;
             }
         }
-        trace.push_back(record(w, life));
+        trace.push_back(record(w, life, failedWait && !previouslyFailed));
         // After the window's exit, its relay ends by itself (its input closed).
         if (stopped && w.live != nullptr && rng.below(4) == 0) {
             finish(w.live, "stopped");
             trace.push_back(record(w, life));
         }
+    }
+    if (exerciseFailure && steps >= 3 && !failedWait) {
+        std::fprintf(stderr, "relay_walk: simulated failed wait never observed\n");
+        return 1;
     }
     std::ofstream out(args[2]);
     if (!out) {
@@ -378,6 +420,7 @@ int main(int argc, char** argv) {
     out << "---- MODULE RelayLifeTraceData ----\n";
     out << "\\* Written by tests/relay/relay_walk: seed " << seed << ", " << steps << " steps"
         << (faultyResend ? ", faulty-resend" : "") << (faultyEarlyEnd ? ", faulty-early-end" : "")
+        << (faultyIgnoreWait ? ", faulty-ignore-wait" : "")
         << (faultyAckDelivered ? ", faulty-ack-delivered" : "")
         << (faultyRepeat ? ", faulty-repeat" : "") << (faultyAge ? ", faulty-age" : "") << ".\n";
     out << "EXTENDS TLC\n";

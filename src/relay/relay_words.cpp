@@ -129,7 +129,16 @@ std::string plainText(const std::string& bytes) {
 }
 
 std::string relayEnded(const std::string& broken, unsigned long code, const std::string& lastLine,
-                       const std::string& beforeHello, bool helloRead) {
+                       const std::string& beforeHello, bool helloRead, const std::string& waitFailure) {
+    // An unconfirmed exit has no exit code. Keep all prior evidence with the recovery instruction.
+    if (!waitFailure.empty()) {
+        std::string why = waitFailure;
+        if (!broken.empty()) why += ". " + broken;
+        if (!lastLine.empty()) why += ". " + lastLine;
+        const auto text = helloRead ? std::string() : plainText(beforeHello);
+        if (!text.empty()) why += ". Before its hello its output was \"" + text + "\"";
+        return why;
+    }
     const std::string exit = " (exit " + std::to_string(code) + ")";
     const std::string install = code == 127 ? "; install nexus in WSL2 so that ~/.local/bin holds nexus-link-relay" : "";
     // Text where the first frame belongs: its first byte is no frame's kind (relay_wire.h FrameKind, 1 to 4).

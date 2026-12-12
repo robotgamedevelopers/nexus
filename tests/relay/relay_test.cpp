@@ -430,6 +430,44 @@ void life_one_relay() {
     CHECK(!life.mayStart(1000000) && !life.started(1000000) && life.relays() == 2);
 }
 
+void life_failed_wait() {
+    RelayLife life;
+    RelayServer relay;
+    std::string bytes, why;
+    CHECK(life.started(0));
+    CHECK(life.take(&bytes) && relay.feed(bytes.data(), bytes.size(), &why));
+    const auto hello = relay.open();
+    CHECK(life.feed(hello.data(), hello.size(), &why));
+    CHECK(life.send(action(sync::ActionKind::Send, 1, "applied")) == 1);
+    CHECK(life.send(action(sync::ActionKind::Send, 1, "in flight")) == 2);
+    life.archived("ada", 4);
+    while (life.take(&bytes)) CHECK(relay.feed(bytes.data(), bytes.size(), &why));
+    const auto state = stateWith(&relay, 2);
+    CHECK(life.feed(state.data(), state.size(), &why) && life.acked() == 1);
+    life.archived("bo", 2);
+    CHECK(life.send(action(sync::ActionKind::Send, 1, "queued")) == 3);
+
+    WslChild child(true);
+    CHECK(!child.waitForExit(1, [](int, std::uint32_t) { return 0xffffffffu; }));
+    const auto problem = relayEnded("bad frame", 0, "stderr", "startup", false, "wait failed");
+    CHECK(problem.find("bad frame") != std::string::npos && problem.find("stderr") != std::string::npos);
+    CHECK(problem.find("startup") != std::string::npos && problem.find("(exit") == std::string::npos);
+    CHECK(!child.finish(life, problem, 100));
+    CHECK(life.phase() == RelayLife::Phase::Failed && !life.mayStart(100000));
+    CHECK(life.written() == 2 && !life.take(&bytes));
+    LinkState shown;
+    CHECK(life.poll(&shown) && shown.phase == sync::LinkPhase::Failed);
+    CHECK(shown.cut == std::vector<std::uint64_t>({2, 3}) && !life.poll(&shown));
+    CHECK(life.send(action(sync::ActionKind::Send, 1, "refused")) == 0 && life.sent() == 3);
+    CHECK(life.poll(&shown) && shown.cut.empty() && shown.problem.find("Action not sent") != std::string::npos);
+    CHECK(shown.problem.find("wait failed") != std::string::npos);
+    life.archived("cy", 0);
+    const auto pages = life.takeArchived();
+    CHECK(pages.size() == 3 && pages[0].ai == "ada" && pages[1].ai == "bo" && pages[2].ai == "cy");
+    for (const auto& page : pages) CHECK(page.failed && page.why.find("wait failed") != std::string::npos);
+    CHECK(life.takeArchived().empty());
+}
+
 // Across relays: the window numbers its actions once, from 1; each relay is handed its Hello first and then what
 // waited, in order; the server's acknowledgement comes back in the window's numbers; a relay that ends cuts what it
 // had not had acknowledged, in one poll, never handing it to the next.
@@ -854,6 +892,7 @@ int main() {
     ends_refuse();
     life_backoff();
     life_one_relay();
+    life_failed_wait();
     life_across();
     life_recut();
     life_stale_and_stop();

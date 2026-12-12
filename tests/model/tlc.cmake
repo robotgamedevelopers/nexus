@@ -456,10 +456,10 @@ elseif(DEFINED RECONNECTWALK AND NOT "${RECONNECTWALK}" STREQUAL "")
 elseif(DEFINED RELAYWALK AND NOT "${RELAYWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
     if(FAULTY STREQUAL "resend" OR FAULTY STREQUAL "early-end" OR FAULTY STREQUAL "ack-delivered"
-       OR FAULTY STREQUAL "age" OR FAULTY STREQUAL "repeat")
+       OR FAULTY STREQUAL "age" OR FAULTY STREQUAL "repeat" OR FAULTY STREQUAL "ignore-wait")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not resend, early-end, ack-delivered, age or repeat")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not resend, early-end, ack-delivered, age, repeat or ignore-wait")
     endif()
     execute_process(COMMAND "${RELAYWALK}" ${walk_args} "${WORK}/RelayLifeTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

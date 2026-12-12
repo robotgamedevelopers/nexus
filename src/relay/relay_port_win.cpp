@@ -141,7 +141,7 @@ void RelayPort::requestArchived(const std::string& ai, sync::SessionId before) {
         life_.archived(ai, before);
         changed_.notify_all();
     }
-    if (options_.wake) options_.wake();     // a page answered at once (the window closing) is taken at the next frame
+    if (options_.wake) options_.wake();     // a page answered at once (the window closing or a failed wait) is taken at the next frame
 }
 
 std::vector<ArchivedPage> RelayPort::takeArchived() {
@@ -154,8 +154,9 @@ std::uint64_t RelayPort::send(sync::Action action) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         number = life_.send(action);
-        changed_.notify_all();
+        if (number) changed_.notify_all();
     }
+    if (!number && options_.wake) options_.wake();
     return number;
 }
 
@@ -279,7 +280,7 @@ void RelayPort::run() {
             std::lock_guard<std::mutex> lock(mutex_);
             // Every reason there is, none hiding another: the protocol's refusal, the exit code, the last line of its
             // standard error, and what it wrote before its Hello.
-            if (exited) why = relayEnded(broken, code, lastLine, beforeHello, helloRead);
+            why = relayEnded(broken, code, lastLine, beforeHello, helloRead, why);
         }
         bool retry;
         {

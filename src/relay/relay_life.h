@@ -20,7 +20,8 @@
 // client id, it would be applied twice). Each is cut: in LinkState::cut at the next poll, exactly once, for the window
 // to show. Actions not yet written wait for the next relay, in order, after its Hello: nothing but the window's Hello
 // is written to a relay before its own Hello is read and found this build's, so a relay that is missing or of another
-// build takes no action with it (no sign-in step, no secret), and its end cuts nothing. At the window's exit (stop)
+// build takes no action with it (no sign-in step, no secret), and its end normally cuts nothing. If the port cannot
+// confirm child exit, even unwritten actions are cut and the window can still poll them. At the window's exit (stop)
 // nothing more is written and no relay starts; what was not acknowledged is what a window that quits leaves, as on
 // macOS and Linux.
 
@@ -51,11 +52,13 @@ public:
         Waiting,    // no relay: the next starts when the backoff is over (mayStart)
         Hello,      // a relay is live and its Hello not yet read
         Running,    // its Hello read and found this build's
+        Failed,     // child exit unconfirmed: the window still polls cuts, but the port cannot retry
         Stopped,    // the window is exiting: no relay starts, nothing more is written
     };
 
     // The window's calls.
-    // An action for the server: queued for the relay, in order. Its number in the window's numbering.
+    // An action for the server: queued for the relay, in order. Returns its number, or zero if stopped.
+    // After a failed wait the next poll reports the reason for refusal.
     std::uint64_t send(const sync::Action& action);
     void history(sync::SessionId id, std::uint64_t epoch, std::uint64_t before);
     // Command-L: a page of AI `ai`'s archived sessions below `before`, asked of the relay in order with the actions;
@@ -85,7 +88,7 @@ public:
     // Bytes the live relay wrote. False, with why, once they are not the relay protocol: the port ends that relay.
     bool feed(const char* data, std::size_t size, std::string* why);
     // The current attempt ended for `why`. The actions written to it and not acknowledged are cut.
-    void ended(const std::string& why, LifeMs now);
+    void ended(const std::string& why, LifeMs now, bool retry = true);
 
     // Read by the walk and the tests.
     Phase phase() const;
@@ -107,7 +110,9 @@ private:
         std::string bytes;
     };
 
+    void discardPending(const std::string& why);
     RelayClient client_;
+    std::string failure_;
     std::deque<Out> out_;
     bool stopped_ = false;
     bool live_ = false;
