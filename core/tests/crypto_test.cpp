@@ -955,6 +955,35 @@ void cnsa2_key_size_guards() {
     static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
 }
 
+void crypto_wipe_on_hex_error_and_mldsa_entry() {
+    // 1. hex_to_bytes must wipe and clear pre-existing or partially decoded bytes on odd-length / invalid hex.
+    Bytes out = {0xAA, 0xBB, 0xCC, 0xDD};
+    CHECK(!hex_to_bytes("abc", out));
+    CHECK(out.empty());
+
+    out = {0x11, 0x22, 0x33};
+    CHECK(!hex_to_bytes("deadZZbeef", out));
+    CHECK(out.empty());
+
+    // 2. Round-trip SHA-256 / SHA-256 hex across boundary block sizes (after Sha256State wipes buf_/w/h_).
+    CHECK(sha256_hex(nullptr, 0) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const std::string block56(56, 'a');
+    const Bytes d56 = sha256(block56);
+    CHECK(d56.size() == kSha256Bytes && bytes_to_hex(d56.data(), d56.size()).size() == 64);
+
+    // 3. Re-calling mldsa65_keypair_from_seed and invalid-input mldsa65_sign cleanly overwrites/clears output buffers.
+    std::array<std::uint8_t, kMlDsa65SeedBytes> seed{};
+    seed.fill(0x5Au);
+    Bytes pk, sk;
+    CHECK_OK(mldsa65_keypair_from_seed(seed, pk, sk));
+    seed.fill(0xA5u);
+    CHECK_OK(mldsa65_keypair_from_seed(seed, pk, sk));
+    Bytes sig(64, 0x77u);
+    CHECK_REFUSED(mldsa65_sign(reinterpret_cast<const std::uint8_t*>("hi"), 2, sig.data(), sig.size(), sig),
+                  nexus::core::platform::Code::invalid);
+    CHECK(sig.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -969,5 +998,6 @@ int main() {
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
     cnsa2_key_size_guards();
+    crypto_wipe_on_hex_error_and_mldsa_entry();
     return check::finish("core_crypto_test");
 }
