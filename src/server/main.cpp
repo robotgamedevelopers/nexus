@@ -319,6 +319,7 @@ int nexusServerMain(int argc, char** argv) {
         return nexus::server::newSession(paths, start ? selfPath() : std::string(), client);
     }
     if (command == "serve") {
+        if (swapFd >= 0) nexus::server::logstamp::useInheritedRelay();
         // The sandbox's bwrap and socat that the build made beside this program on Linux (cmake/sandbox.cmake), for
         // the Claude driver to find (drivers/claude/src/tools.ts; on macOS it only keeps tools from writing there):
         // from this program's own path only, over any value it was started with (server/home.h sandboxBinOf).

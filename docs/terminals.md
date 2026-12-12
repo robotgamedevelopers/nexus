@@ -18,7 +18,7 @@ desktop windows" below).
 | The modes | `src/server/terminal_screen.h` | The input modes a program sets (cursor keys, keypad, mouse and focus reports, bracketed paste), read from the program's output, so that a window's keys follow them. And each screen row as printable text with SGR runs. |
 | The state | `src/sync/terminal_state.h` | `TerminalView`, a terminal as the state carries it; `terminalFate`, what a window's tab makes of the state; the paint of a view onto a window's own screen (`sync/terminal_paint.h`). |
 | The wire | `schema/Nexus.schema` | `SessionsDiff.terminals_served`, `terminal_epoch`, `terminals`; the action kinds `TerminalCreate`, `TerminalInput`, `TerminalResize`, `TerminalClose`; `Action.terminal`, `columns`, `rows` (`docs/formats.md`). |
-| The iOS tab | `src/remote_terminals.h` | A terminal tab whose shell is the server's: Prax's terminal view with no program behind it, painted from the state, its keys sent as input. |
+| The iOS tab | `src/remote_terminals.h` | A terminal tab whose shell is the server's: Prax's terminal view with no program behind it, painted from the state, its keys and requested mouse reports sent as input. |
 | The model | `models/ServerTerminals.tla` | The lifecycle, its invariants and liveness, reversed witnesses, and a trace check of the real code (below). |
 
 ## The shell
@@ -31,6 +31,19 @@ environment is the server's, less every `NEXUS_` variable (the server's own sett
 The server runs at most 16 terminals (`kMaxTerminals`); a create past that is refused, and the window's tab says why. A
 screen is at most 500 columns by 300 rows; a create or resize past that is cut to it. One action carries at most 64 KiB
 of input; a window sends more as several, in order.
+
+## Mouse input
+
+When a program enables mouse tracking, the window sends clicks and wheel events over the terminal grid. Mode 1002
+adds drags, and 1003 adds motion without a button held. Prax encodes the reports in cells, using SGR when mode 1006
+is set. They travel as ordinary `TerminalInput`. No new wire field is needed.
+
+Hold Shift while pressing to select text locally. A drag sent to the program stays with that terminal through release,
+even outside the grid. A cancelled drag or a switch to another tab releases the button at its last position. Only
+one pointer owns a drag at a time. With tracking off the view keeps its normal selection and scrolling.
+
+`terminal_frames_unit` checks the frame host through a fake link. The `tlc_terminals_pointer_` tests check
+`models/TerminalPointer.tla` against the capture code, including an unmatched release and a missing Shift override.
 
 ## Lifecycle
 
@@ -148,8 +161,7 @@ machine, as before. To move them to server terminals:
    ssh in the tab reaches (`remote.h`), which the server would read off its own foreground process and send.
 3. Scrollback: the desktop's terminal keeps 10,000 lines; the server would keep a bounded scrollback and a window ask for
    what it scrolls to, as it asks for a transcript's history (`server-terminal-scrollback`).
-4. The pointer: mouse reports to the program (`server-terminal-pointer`).
-5. The local niceties the desktop's terminal has from Prax (shell integration's prompt marks, images, notifications)
+4. The local niceties the desktop's terminal has from Prax (shell integration's prompt marks, images, notifications)
    would come from the server's emulator, or stay local-only.
 
 Windows' WSL2 terminal and a window with no server keep the local terminal in every case.
@@ -157,5 +169,4 @@ Windows' WSL2 terminal and a window with no server keep the local terminal in ev
 ## What a window does not get yet
 
 - Scrollback: the window shows the screen; what scrolled off is the server's emulator's, which keeps none.
-- Mouse reports to the program: the pointer selects and scrolls in the window's copy.
 - Images and notifications from the program.
