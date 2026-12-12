@@ -52,3 +52,7 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
 
 app_bus_tlc(app_bus_tlc_tick BusTick BusTick.cfg pass)
 app_bus_tlc(app_bus_tlc_tick_counts_retries BusTick witnesses/WBusTickCountsRetries.cfg invariant PROPERTY CountsOnlyCommitted)
+app_bus_tlc(app_bus_tlc_tick_trace BusTickTrace BusTickTrace.cfg pass
+            WALK app_bus_test DATA BusTickTraceData SEED 1 STEPS 1)
+app_bus_tlc(app_bus_tlc_tick_trace_counts_retries BusTickTrace BusTickTrace.cfg invariant PROPERTY TickMatches
+            WALK app_bus_test DATA BusTickTraceData SEED 1 STEPS 1 FAULTY countsretries)
