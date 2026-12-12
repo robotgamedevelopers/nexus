@@ -1560,6 +1560,32 @@ void Server::control(int fd) {
         }
         return;
     }
+    // `nexus-server restart-ai <ai>`: the person's /restart of that AI, for an admin AI or a shell with no window
+    // (Drivers::restartAI). Only the AI named, every live session of it; never refused: OK when it starts again, NO
+    // when the start failed, with why.
+    // `nexus-server restart-ai`'s wait for the start's result: PENDING, UP, or FAILED and why (Drivers::restartStatus).
+    if (request.starts_with("restart-ai-status ")) {
+        const std::string name = request.substr(18);
+        writeAll(fd, (drivers_ && accounts::isName(name) ? drivers_->restartStatus(name) : std::string("FAILED no drivers"))
+                     + "\n");
+        return;
+    }
+    if (request.starts_with("restart-ai ")) {
+        const std::string name = request.substr(11);
+        if (!accounts::isName(name)) {
+            writeAll(fd, "ERROR an AI's name is 1 to 64 letters, digits, -, _ or .: nexus_bus_status who lists them\n");
+        } else if (!drivers_) {
+            writeAll(fd, "NO Restarting " + name + ": the start failed: this server runs no drivers\n");
+        } else if (hub_ && hub_->accounts() != nullptr && !hub_->accounts()->aiNamed(name)) {
+            writeAll(fd, "NO Restarting " + name + ": the start failed: no AI named " + name +
+                         " is in this nexus's ais.json (nexus_bus_status who lists them)\n");
+        } else {
+            bool restarted = false;
+            const std::string answer = drivers_->restartAI(name, "nexus-server restart-ai", &restarted);
+            writeAll(fd, std::string(restarted ? "OK " : "NO ") + answer + "\n");
+        }
+        return;
+    }
     if (request == "stop") {
         supervision::noteIntentionalStopAt(dirNow(supervision::kSuperviseDir));
         writeAll(fd, "OK\n");
@@ -4334,6 +4360,58 @@ int stopTurn(const Paths& p, const std::vector<std::string>& args) {
     }
     std::printf("stop sent to %s; the server log says what it stopped\n", reply.substr(3).c_str());
     return 0;
+}
+
+// How long `nexus-server restart-ai` waits for the restarted driver to say hello or its start to fail: past the stop's
+// deadline and the end's grace, a driver's hello deadline, and some.
+constexpr int kRestartWaitSeconds = 90;
+
+int restartAI(const Paths& p, const std::vector<std::string>& args) {
+    signal(SIGPIPE, SIG_IGN);
+    if (args.size() != 1 || !accounts::isName(args[0])) {
+        std::fprintf(stderr, "usage: nexus-server restart-ai <AI name> [--dir DIR]\n"
+                             "  ends what that AI runs and starts its driver again on the files as they are now "
+                             "(what /restart does in its tab), and waits up to %d s for the start's result\n",
+                     kRestartWaitSeconds);
+        return 2;
+    }
+    std::string reply;
+    std::string why;
+    if (!ask(p, "restart-ai " + args[0], std::string(), &reply, &why)) {
+        std::fprintf(stderr, "nexus-server: %s; nothing was restarted\n", why.c_str());
+        return 1;
+    }
+    if (reply.starts_with("NO ")) {
+        std::printf("%s\n", reply.substr(3).c_str());
+        return 1;
+    }
+    if (!reply.starts_with("OK ")) {
+        std::fprintf(stderr, "nexus-server: %s\n", reply.starts_with("ERROR ") ? reply.substr(6).c_str() :
+                     ("the server answered `restart-ai` with: " + reply + " (a server built before the verb has none)").c_str());
+        return 1;
+    }
+    std::printf("%s\n", reply.substr(3).c_str());
+    std::fflush(stdout);
+    // The start's result: its driver up (it said hello), or its start failed and why.
+    for (int i = 0; i < kRestartWaitSeconds * 10; ++i) {
+        std::string status;
+        if (!ask(p, "restart-ai-status " + args[0], std::string(), &status, &why)) {
+            std::fprintf(stderr, "nexus-server: %s; the restart was asked, and its result is unknown\n", why.c_str());
+            return 1;
+        }
+        if (status == "UP") {
+            std::printf("%s is up again.\n", args[0].c_str());
+            return 0;
+        }
+        if (status.starts_with("FAILED")) {
+            std::printf("The start failed: %s\n", status.size() > 7 ? status.substr(7).c_str() : "no cause given");
+            return 1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    std::printf("Waited %d s, the limit, and the restart's start has not ended either way; the server log says what "
+                "became of it.\n", kRestartWaitSeconds);
+    return 1;
 }
 
 int housekeep(const Paths& p, const std::vector<std::string>& args) {

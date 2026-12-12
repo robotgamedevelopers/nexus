@@ -23,9 +23,12 @@
 
 namespace nexus::sync {
 
-// The one place that decides what of another AI's survives the person's stop: its messages and its wakes for the AI are
-// that AI's, and are held (not dropped) until the person prompts (Glenn's ruling pending; flip here alone).
-inline constexpr bool kStopHoldsPeerMail = true;
+// The one place that decides what of another AI's survives the person's stop: nothing (the owner, 2026-12-11, typed
+// "yes" to "both should clear everything", with the check "a queued prompt AND a queued bus message are both gone after
+// /restart"; /stop and /restart are one code path, Hub::blankSlate). Another AI's message waiting for the AI is dropped,
+// never silently: its sender is told, in a delivery note and in `nexus_bus_status delivery` (Hub::dropMail), so it
+// knows and can send it again. This supersedes "held (not dropped) until the person prompts" (2026-12-09).
+inline constexpr bool kStopHoldsPeerMail = false;
 
 // Whether a prompt waiting for the AI, or written into its stopped turn and given back, outlives the blank slate: only
 // another AI's message (`peerMessage`), and only while kStopHoldsPeerMail. The person's queued prompts and given-back
