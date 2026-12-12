@@ -740,6 +740,96 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_concurrent_reload_if_changed_digest_consistency() {
+    const fs::path scratch = fs::temp_directory_path() / "nexus_views_tsan_reload_test";
+    std::error_code ec;
+    fs::remove_all(scratch, ec);
+    auto base_sources = read_default_sources(g_repo_root);
+    for (const auto& m : base_sources) {
+        const fs::path dst = scratch / m.name;
+        fs::create_directories(dst.parent_path(), ec);
+        std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+        out.write(m.source.data(), static_cast<std::streamsize>(m.source.size()));
+    }
+
+    ViewsHost host;
+    seed_fleet_records(host.capabilities());
+    check(host.load_from_directory(scratch.string(), true).ok, "initial directory load ok");
+
+    // Direct load_from_sources must invalidate last_digest_ so reload_if_changed sees disk differs.
+    auto custom = base_sources;
+    for (auto& m : custom) {
+        if (m.name == "game/views/fleet_app.star") {
+            m.source += "\n# direct_source_override\n";
+        }
+    }
+    check(host.load_from_sources(custom).ok, "direct load_from_sources ok");
+    bool did_reload = false;
+    CompileReport after_custom = host.reload_if_changed(scratch.string(), true, &did_reload);
+    check(after_custom.ok && did_reload, "reload_if_changed must detect live != directory after load_from_sources");
+
+    // Concurrent reload_if_changed + load_from_sources + apply_ui_layer_op + snapshot readers under TSan.
+    std::atomic<bool> stop{false};
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 2; ++t) {
+        workers.emplace_back([&]() {
+            while (!stop.load(std::memory_order_acquire)) {
+                bool ch = false;
+                CompileReport r = host.reload_if_changed(scratch.string(), true, &ch);
+                if (!r.ok) {
+                    failures.fetch_add(1);
+                }
+            }
+        });
+    }
+    workers.emplace_back([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            auto snap = host.snapshot();
+            if (!snap || !snap->bundle) {
+                failures.fetch_add(1);
+                continue;
+            }
+            CallOutcome out = host.call_snapshot(*snap, "game/views/fleet_app.star", "build_fleet_surface", "[]");
+            if (!out.ok || out.generation != snap->generation) {
+                failures.fetch_add(1);
+            }
+        }
+    });
+    for (int i = 0; i < 6; ++i) {
+        LayerOpOutcome lo = host.apply_ui_layer_op(
+            (i % 2 == 0) ? "set" : "undo",
+            (i % 2 == 0) ? "theme_mode" : "",
+            (i % 2 == 0) ? detail::JsonValue("high_contrast") : detail::JsonValue(nullptr),
+            "emma",
+            "tsan_race_test",
+            1000 + i);
+        if (!lo.ok) {
+            failures.fetch_add(1);
+        }
+        CompileReport sr = host.load_from_sources(custom);
+        if (!sr.ok) {
+            failures.fetch_add(1);
+        }
+    }
+    stop.store(true, std::memory_order_release);
+    for (auto& w : workers) {
+        w.join();
+    }
+    check(failures.load() == 0, "concurrent reload_if_changed + load_from_sources + layer_op must be race-free");
+
+    // After threads join, direct load_from_sources must still invalidate last_digest_ so reload_if_changed reconciles disk.
+    check(host.load_from_sources(custom).ok, "post-join direct load_from_sources ok");
+    bool final_reload = false;
+    CompileReport final_rep = host.reload_if_changed(scratch.string(), true, &final_reload);
+    check(final_rep.ok && final_reload, "final reload_if_changed reconciles digest cleanly");
+    bool noop_reload = true;
+    CompileReport noop_rep = host.reload_if_changed(scratch.string(), true, &noop_reload);
+    check(noop_rep.ok && !noop_reload, "unchanged reload_if_changed is a no-op after reconciliation");
+
+    fs::remove_all(scratch, ec);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -760,6 +850,7 @@ int main(int argc, char** argv) {
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
     test_concurrent_reader_reload_contention();
+    test_concurrent_reload_if_changed_digest_consistency();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
     return 0;
