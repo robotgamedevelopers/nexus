@@ -15,6 +15,33 @@ namespace nexus::app::edges {
 
 namespace {
 
+
+bool has_dotdot_segment(const std::string& p) {
+    std::size_t i = 0;
+    while (i <= p.size()) {
+        std::size_t slash = p.find('/', i);
+        if (slash == std::string::npos) slash = p.size();
+        if (p.substr(i, slash - i) == "..") return true;
+        if (slash == p.size()) break;
+        i = slash + 1;
+    }
+    return false;
+}
+
+bool has_control_or_newline(const std::string& p) {
+    for (char ch : p) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f) return true;
+    }
+    return false;
+}
+
+bool is_null_known_hosts(const std::string& p) {
+    std::string lo = p;
+    for (char& c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lo == "/dev/null" || lo == "none" || lo == "nul";
+}
+
 bool contains_exact(const std::vector<std::string>& list, const std::string& value) {
     return std::find(list.begin(), list.end(), value) != list.end();
 }
@@ -225,11 +252,16 @@ Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identi
     out_opts.push_back("BatchMode=yes");
     out_opts.push_back(std::string("StrictHostKeyChecking=") + (policy.strict_host_key_checking ? "yes" : "no"));
     if (!policy.user_known_hosts_file.empty()) {
+        if (!is_absolute_executable_path(policy.user_known_hosts_file) ||
+            has_dotdot_segment(policy.user_known_hosts_file) ||
+            is_null_known_hosts(policy.user_known_hosts_file)) {
+            return Status{Code::invalid, 0, "pq-ssh: UserKnownHostsFile must be a clean absolute path (not /dev/null)"};
+        }
         out_opts.push_back("UserKnownHostsFile=" + policy.user_known_hosts_file);
     }
     if (!identity_file.empty()) {
-        if (!is_absolute_executable_path(identity_file)) {
-            return Status{Code::invalid, 0, "pq-ssh: identity file must be an exact absolute path"};
+        if (!is_absolute_executable_path(identity_file) || has_dotdot_segment(identity_file)) {
+            return Status{Code::invalid, 0, "pq-ssh: identity file must be a clean absolute path"};
         }
         out_opts.push_back("IdentityFile=" + identity_file);
     }
@@ -293,7 +325,7 @@ bool is_hex40(const std::string& s) {
 }
 
 bool is_absolute_executable_path(const std::string& path) {
-    if (path.empty() || path.find('\0') != std::string::npos) return false;
+    if (path.empty() || has_control_or_newline(path)) return false;
 #if defined(_WIN32)
     return path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':' &&
            (path[2] == '/' || path[2] == '\\');
@@ -314,7 +346,9 @@ bool is_safe_git_ref(const std::string& ref) {
 }
 
 bool is_safe_rel_path(const std::string& path) {
-    if (path.empty() || path[0] == '/' || path.find('\0') != std::string::npos) return false;
+    if (path.empty() || path[0] == '/' || path.find('\\') != std::string::npos || has_control_or_newline(path)) {
+        return false;
+    }
     if (path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') return false;
     std::size_t i = 0;
     while (i <= path.size()) {

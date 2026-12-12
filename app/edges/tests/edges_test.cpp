@@ -2337,6 +2337,41 @@ void runner_deadline_and_stderr_flood() {
 #endif
 }
 
+
+void pq_ssh_options_and_path_injection_hardening() {
+    phase("pq_ssh_options_and_path_injection_hardening");
+    PqSshPolicy pol;
+    std::vector<std::string> opts;
+
+    // 1. user_known_hosts_file rejects /dev/null, relative paths, .., and newline/option injection.
+    pol.user_known_hosts_file = "/dev/null";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "relative/known_hosts";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "/tmp/kh\nProxyCommand=sh";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "/tmp/../etc/known_hosts";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+
+    // Valid clean absolute known_hosts succeeds.
+    pol.user_known_hosts_file = "/etc/ssh/known_hosts";
+    CHECK_OK(build_pq_ssh_options(pol, "/tmp/id_key", opts));
+
+    // 2. identity_file rejects newline/control-char injection and .. traversal.
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key\nProxyCommand=sh", opts), Code::invalid);
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/../etc/shadow", opts), Code::invalid);
+
+    // 3. is_absolute_executable_path rejects control characters (\n, \r).
+    CHECK(!is_absolute_executable_path("/usr/bin/ssh\n-oProxyCommand=sh"));
+    CHECK(!is_absolute_executable_path("/usr/bin/ssh\r"));
+
+    // 4. is_safe_rel_path rejects backslashes and control characters.
+    CHECK(!is_safe_rel_path("..\\..\\etc\\passwd"));
+    CHECK(!is_safe_rel_path("dir\\file.txt"));
+    CHECK(!is_safe_rel_path("dir/file\n.txt"));
+    CHECK(is_safe_rel_path("app/edges/pq.cpp"));
+}
+
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -2353,6 +2388,7 @@ int main(int argc, char** argv) {
     CHECK(!ssh_bin.empty());
 
     pq_crypto_and_redactor();
+    pq_ssh_options_and_path_injection_hardening();
     allowed_paths_empty_and_edge_cases();
     runner_deadline_and_stderr_flood();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
