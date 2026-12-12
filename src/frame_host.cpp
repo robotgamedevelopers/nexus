@@ -692,12 +692,15 @@ void FrameHost::deliver(Submission submission) {
 // The worker can already be in receiveCommand or its result can be waiting in upload_.
 // Leave the budget charged until it returns, but remove the sending bubble on the press.
 void FrameHost::cancelUploads(const std::string& ai) {
+    bool droppedSetting = false;
     std::erase_if(afterUpload_, [&](const Submission& item) {
         if (item.ai != ai) return false;
         if (item.blipped) unblip(item.action.session);
+        else droppedSetting = true;
         attachments_.uploaded(item.files);
         return true;
     });
+    if (droppedSetting) view->problem = "Queued commands for " + ai + " were cancelled.";
     if (!activeUpload_ || activeUpload_->ai != ai || activeUpload_->cancelled->exchange(true)) return;
     const auto& upload = *activeUpload_;
     if (upload.blipped) unblip(upload.session);

@@ -42,13 +42,24 @@ Drain == /\ active = ""
                  /\ delivered' = Append(delivered, Head(waiting))
          /\ UNCHANGED <<submitted, queried, stopped>>
 
-Stop == /\ ~stopped
+\* Failure of the initial upload restores that prompt locally. It must not
+\* consume the next command or block the rest of the queue.
+FailFirst == /\ ~stopped /\ active = "prompt"
+             /\ active' = ""
+             /\ submitted' = Tail(submitted)
+             /\ UNCHANGED <<waiting, delivered, queried, stopped>>
+
+StopWith(remaining) ==
+        /\ ~stopped
         /\ stopped' = TRUE
-        /\ waiting' = <<>>
+        /\ waiting' = remaining
         /\ submitted' = delivered
         /\ UNCHANGED <<active, delivered, queried>>
 
-Next == Stop \/ Query \/ Finish \/ Drain \/ (\E c \in {"goal", "setting", "clear"} : Enter(c))
+Stop == StopWith(<<>>)
+KeepQueue == StopWith(waiting)
+
+Next == Stop \/ FailFirst \/ Query \/ Finish \/ Drain \/ (\E c \in {"goal", "setting", "clear"} : Enter(c))
         \/ ((stopped \/ Len(submitted) = 4) /\ active = "" /\ waiting = <<>> /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 NoLateSend == stopped => delivered = submitted /\ waiting = <<>>
