@@ -16,6 +16,12 @@
 \* One call at a time on a job: the AI's calls are each answered on their own (project_tools.answer_each), and two
 \* calls on one job only read its directory, so their order is all that matters.
 \*
+\* The output is capped (2026-12-12, job_out_cap.py): past JOB_OUT_CAP bytes the out file keeps its head and a rolling
+\* tail, and the exit is published (exit.code made exit) by the capper once all the command wrote is read, or by the
+\* wrapper when the capper could not. The cap is not modelled: it changes what the out file holds, never which of these
+\* states a job is in, and the exit written is still the command's own (ExitTruthful); job_out_cap.py's tests
+\* (drivers/rpc/test_job_out_cap.py) hold its bytes, the walk below runs the real script with it.
+\*
 \* Bound to the code by drivers/rpc/ssh_job_walk.py (SshJobTrace.tla), which runs the real script under /bin/sh.
 EXTENDS Naturals, FiniteSets
 
