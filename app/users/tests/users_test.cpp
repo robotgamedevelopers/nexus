@@ -251,6 +251,32 @@ void test_roster_and_shared_machine_isolation() {
     auto priv_grp = specs;
     priv_grp[1].extra_groups = {"docker"};
     CHECK(has_code(plan_roster(priv_grp).refusals, "privileged_group"));
+
+    // Audit r1 (identity): AI names, unix slugs and owner logins are one namespace, ignoring case.
+    auto slug_is_other_name = specs;
+    slug_is_other_name[1].unix_slug = "stella";  // emma's Unix user would be the name of the seat stella
+    slug_is_other_name[2].unix_slug = "stella2";
+    CHECK(has_code(plan_roster(slug_is_other_name).refusals, "name_collides_seat"));
+    auto case_twin = specs;
+    case_twin[2].ai_name = "Emma";
+    CHECK(has_code(plan_roster(case_twin).refusals, "name_collides_seat"));
+    auto ai_named_owner = specs;
+    ai_named_owner[1].ai_name = "Glenn";
+    CHECK(has_code(plan_roster(ai_named_owner).refusals, "name_collides_owner"));
+    auto admin_named_owner = specs;
+    admin_named_owner[0].ai_name = "glenn";
+    CHECK(has_code(plan_roster(admin_named_owner).refusals, "name_collides_owner"));
+    auto look_alike = specs;
+    look_alike[1].ai_name = "\xd0\xb5mma";  // Cyrillic small ie, then "mma"
+    CHECK(has_code(plan_roster(look_alike).refusals, "invalid_ai_name"));
+    CHECK(!is_valid_unix_slug("nova"));
+
+    // A RosterPlan built by hand still cannot make one principal name two seats in the gate.
+    RosterPlan hand = rp;
+    hand.seats[2].unix_slug = "emma";
+    SeatCapabilityGate amb;
+    const Status amb_st = amb.configure(hand, {{"stella", "bus.send"}});
+    CHECK(!amb_st.ok && amb_st.code == "ambiguous_principal");
 }
 
 void test_helper_verbs_and_sudoers() {
