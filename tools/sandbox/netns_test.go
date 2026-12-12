@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -276,4 +277,55 @@ func TestStartRefusal(t *testing.T) {
 		assert.Contains(t, r.text, name)
 		assert.NotContains(t, r.text, "AppArmor", "%v is not a namespace refusal", e)
 	}
+}
+
+// fakeConn stands in for an accepted connection: relayAccept only hands it on.
+type fakeConn struct{ net.Conn }
+
+// An accept that fails for a passing reason (descriptors spent, buffers short, a peer gone before the accept) is retried
+// after a pause that grows, and accepting resumes; only the listener's own close stops it. Every slot is given back.
+func TestRelayAcceptResumesAfterATransientError(t *testing.T) {
+	t.Parallel()
+	results := []error{nil, syscall.EMFILE, syscall.EMFILE, nil, syscall.ECONNABORTED, syscall.ENOBUFS, nil, net.ErrClosed}
+	i := 0
+	accept := func() (net.Conn, error) {
+		err := results[i]
+		i++
+		if err != nil {
+			return nil, err
+		}
+		return fakeConn{}, nil
+	}
+	var handled int
+	var pauses []time.Duration
+	slots := 0
+	relayAccept(accept,
+		func() bool { slots++; return true },
+		func() { slots-- },
+		func(net.Conn) { handled++ },
+		func(d time.Duration) { pauses = append(pauses, d) })
+	assert.Equal(t, len(results), i, "it accepted until the listener closed")
+	assert.Equal(t, 3, handled, "each accepted connection is handled, after each error too")
+	assert.Equal(t, []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond}, pauses,
+		"the pause doubles while errors run on, and starts again after a connection")
+	assert.Equal(t, 3, slots, "a slot is held only by a handled connection (its handler gives it back)")
+}
+
+// The pause stops growing at a second; a stop while waiting for a slot ends it at once.
+func TestRelayAcceptBacksOffToASecondAndStops(t *testing.T) {
+	t.Parallel()
+	n := 0
+	var pauses []time.Duration
+	relayAccept(func() (net.Conn, error) {
+		n++
+		if n > 12 {
+			return nil, net.ErrClosed
+		}
+		return nil, syscall.EMFILE
+	}, func() bool { return true }, func() {}, func(net.Conn) {}, func(d time.Duration) { pauses = append(pauses, d) })
+	assert.Equal(t, time.Second, pauses[len(pauses)-1])
+	called := false
+	relayAccept(func() (net.Conn, error) { called = true; return fakeConn{}, nil }, func() bool { return false }, func() {},
+		func(net.Conn) {}, func(time.Duration) {})
+	assert.False(t, called, "no slot (the relay is stopping): no accept")
 }
