@@ -141,6 +141,69 @@ def bus_grants(config):
     return [row for row in bus_roster(config) if row[2]]
 
 
+# The floor no configured directory reaches (src/policy/host.cpp wallFloor; drivers/claude/src/wall.ts
+# kCredentialStores): the ssh keys, nexus's own state (its logins, every session), nova-bus's settings (its mark says
+# the caller is nexus-server), the macOS keychains and the person's other credential files, each under HOME.
+FLOOR = (".ssh", ".nexus", ".config/nova-bus", "Library/Keychains", ".config/gh", ".git-credentials", ".netrc",
+         "_netrc", ".config/git/credentials", ".config/nova-secrets")
+
+
+def _under(path, root):
+    return path == root or root == "/" or path.startswith(root.rstrip("/") + "/")
+
+
+def write_grants(config):
+    """Every directory some AI's own tools may write, where a configured directory strictly inside one could be renamed
+    and a link put in its place by that AI: each AI's home checkout (its work directory) and writable_dirs, from every
+    row of the registry, and the temporary directories every process of the login writes (TMPDIR, /tmp). Each as
+    given and as it resolves."""
+    out = set()
+    def add(path):
+        if isinstance(path, str) and os.path.isabs(path) and path != "/":
+            out.add(os.path.normpath(path))
+            out.add(os.path.realpath(path))
+    for item in registry_items(config, "list"):
+        fields = item.get("fields") if isinstance(item, dict) else None
+        startup = fields.get("startup") if isinstance(fields, dict) else None
+        if not isinstance(startup, dict):
+            continue
+        add(startup.get("home"))
+        for d in startup.get("writable_dirs") or []:
+            add(d)
+    for t in (os.environ.get("TMPDIR"), "/tmp", "/private/tmp"):
+        add(t)
+    out.discard("/")
+    return out
+
+
+def directory_refusal(path, grants, home=None):
+    """Why a configured readable or writable directory is refused, or "" when it is not. The wall grants a directory by
+    its name and every layer under it resolves the name, so a link anywhere in it would grant the link's target (~/.ssh,
+    ~/Documents, another AI's directory): it must be a directory that is its own real path. Never the home directory
+    or above it, nor on the floor (FLOOR), as given or as it resolves. Never strictly inside a directory some AI writes
+    (write_grants), whose writer could swap it for a link after this check."""
+    if not os.path.isdir(path):
+        return "is not an existing directory"
+    real = os.path.realpath(path)
+    if real != path:
+        return (f"is not its own real path (it resolves to {real}): a link in it would grant whatever it names; "
+                "name the directory itself, by its real path")
+    home = home if home is not None else os.environ.get("HOME", "")
+    homes = {h for h in (os.path.normpath(home), os.path.realpath(home)) if os.path.isabs(home) and h != "/"}
+    for h in homes:
+        if _under(h, real):
+            return "is the home directory or holds it"
+        for store in FLOOR:
+            place = h + "/" + store
+            if _under(real, place) or _under(place, real):
+                return f"is, holds or is inside ~/{store}, which no AI's wall reaches"
+    for g in sorted(grants):
+        if real != g and _under(real, g):
+            return (f"is inside {g}, a directory an AI writes, which could rename it and put a link in its place; "
+                    "give a directory no AI writes the parent of")
+    return ""
+
+
 def resolve(config, name, harness=None):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("invalid AI name")
@@ -198,11 +261,19 @@ def resolve(config, name, harness=None):
         pieces.append(f"# {filename}\n\n{contents}")
         if sum(len(piece.encode()) + 2 for piece in pieces) > MAX_CONTEXT:
             raise ValueError(f"{name}'s startup context exceeds {MAX_CONTEXT} bytes")
+    grants = None
     def directories(key):
+        nonlocal grants
         roots = spec.get(key, [])
         if not isinstance(roots, list) or any(not isinstance(d, str) or not os.path.isabs(d) or
                 os.path.normpath(d) != d or d == "/" or any(c in d for c in "\x00\r\n*?[]") for d in roots):
             raise ValueError(f"{name}: {key} must be a list of absolute directories")
+        if roots and grants is None:
+            grants = write_grants(config)
+        for d in roots:
+            refused = directory_refusal(d, grants)
+            if refused:
+                raise ValueError(f"{name}: {key}: {d} {refused}")
         return roots
     prompt = "\n\n".join(pieces)
     return prompt, {"no_sandbox": no_sandbox, "ai": name, "harness": route, "model": model, "home": home,
