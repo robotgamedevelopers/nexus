@@ -13,6 +13,17 @@ int main(int argc, char** argv) {
     const bool faulty = argc == 5 && std::string(argv[4]) == "--faulty-join";
     if (argc != 1 && (!trace || (argc == 5 && !faulty))) return 2;
     const std::string path = "recovery.tsv";
+    if (!trace) {
+        // Create from scratch and append twice using one sink, then reload.
+        (void)std::remove(path.c_str());
+        ManualClock clock(0);
+        FileAuditSink fresh(path);
+        AuditLog log(clock, &fresh);
+        CHECK_OK(log.record(AuditKind::job_spawn, "a", "one", "ok"));
+        CHECK_OK(log.record(AuditKind::job_exit, "a", "two", "ok"));
+        const auto reopened = FileAuditSink(path).all();
+        CHECK(reopened.size() == 2 && reopened[0].subject == "one" && reopened[1].seq == 2);
+    }
     const std::string first = "1\t0\tjob_spawn\ta\tone\tok\r\n";  // old six-column row
     const std::string second = "2\t1\tjob_exit\ta\ttwo\tok\texit\n";
     std::ofstream data;

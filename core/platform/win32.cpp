@@ -354,6 +354,30 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
 }  // namespace internal
 
+Status durable_append(const std::string& path, const std::string& bytes) {
+    const std::string call = "durable_append " + path;
+    std::wstring wpath;
+    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, owner.get(), OPEN_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+    if (!file.valid()) return from_last(call + ": open");
+    HANDLE h = as_handle(file.get());
+    if (!is_regular_non_reparse(h)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(h, zero, nullptr, FILE_END)) return from_last(call + ": seek");
+    for (std::size_t done = 0; done < bytes.size();) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(bytes.size() - done, 1u << 30));
+        DWORD wrote = 0;
+        if (!WriteFile(h, bytes.data() + done, chunk, &wrote, nullptr)) return from_last(call + ": write");
+        if (wrote == 0) return refuse(Code::os, 0, call + ": short write");
+        done += wrote;
+    }
+    if (!FlushFileBuffers(h)) return from_last(call + ": flush");
+    return internal::flush_parent(call, wpath);
+}
+
 Status durable_make_directory(const std::string& path) {
     const std::string call = "durable_make_directory " + path;
     std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");

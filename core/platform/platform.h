@@ -71,6 +71,10 @@ private: native_handle h_ = invalid_handle;
 // `executable`: POSIX makes the file readable, writable and executable by its owner alone (Windows has no such bit).
 Status durable_replace(const std::string& path, const void* data, std::size_t size, bool executable = false);
 
+// Single-writer append. Flushes the writing handle and parent before returning success.
+// A failed call may have written a prefix. The caller owns record framing and tail repair.
+Status durable_append(const std::string& path, const std::string& bytes);
+
 // Makes the directory at `path` (its owner's alone), or finds one there, and flushes its parent, so that the entry
 // survives a power loss: a file then written into it with durable_replace is reachable after one. Refusals: invalid
 // (empty path, a NUL), not_found (no such parent), exists (something that is not a directory is there), os.

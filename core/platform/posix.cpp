@@ -172,6 +172,26 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
 }  // namespace internal
 
+Status durable_append(const std::string& path, const std::string& bytes) {
+    const std::string call = "durable_append " + path;
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
+    const int fd = open_eintr(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return from_errno(call);
+    Handle file(fd);
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
+    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    for (std::size_t done = 0; done < bytes.size();) {
+        const ssize_t n = ::write(fd, bytes.data() + done, std::min<std::size_t>(bytes.size() - done, 1u << 30));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return from_errno(call + ": write");
+        if (n == 0) return refuse(Code::os, 0, call + ": short write");
+        done += static_cast<std::size_t>(n);
+    }
+    if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
+    return sync_parent_dir(path, call, true);
+}
+
 Status durable_make_directory(const std::string& path) {
     const std::string call = "durable_make_directory " + path; if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a directory path");
     const std::string trimmed = trim_slashes(path);

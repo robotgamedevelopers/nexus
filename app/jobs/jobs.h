@@ -109,7 +109,10 @@ public:
 
 private:
     std::string path_;
-    mutable std::vector<AuditRecord> cache_;
+    std::vector<AuditRecord> cache_;
+    std::uint64_t complete_bytes_ = 0;
+    bool repair_tail_ = false;
+    Status load_status_;
 };
 
 class AuditLog {

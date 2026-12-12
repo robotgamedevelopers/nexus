@@ -86,9 +86,21 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
 
 FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
     std::ifstream in(path_, std::ios::binary);
-    if (!in) return;
+    if (!in) {
+        std::uint64_t size = 0;
+        Status s = core::platform::file_size(path_, size);
+        if (s.code != Code::not_found) load_status_ = Status{Code::os, s.os_error, "audit: cannot read " + path_};
+        return;
+    }
     std::string line;
     while (std::getline(in, line)) {
+        // The terminating LF commits a row. Even six parseable columns can be
+        // a partial write. Count raw bytes before stripping CR or skipping rows.
+        if (in.eof()) {
+            repair_tail_ = true;
+            break;
+        }
+        complete_bytes_ += line.size() + 1;
         if (line.empty()) continue;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::vector<std::string> cols;
@@ -117,19 +129,30 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
             cache_.push_back(std::move(rec));
         }
     }
+    if (in.bad() || !in.eof()) load_status_ = Status{Code::os, 0, "audit: read failed on " + path_};
 }
 
 Status FileAuditSink::append(const AuditRecord& record) {
+    if (!load_status_.ok()) return load_status_;
     if (!cache_.empty() && record.seq <= cache_.back().seq) {
         return Status{Code::invalid, 0, "audit: non-monotonic sequence"};
     }
-    std::ofstream out(path_, std::ios::app | std::ios::binary);
-    if (!out) return Status{Code::os, 0, "audit: cannot open " + path_};
-    out << record.seq << '\t' << record.timestamp << '\t' << audit_kind_name(record.kind) << '\t'
+    // Under the engine's single writer, a failed write or interrupted repair
+    // can always retry from the last complete boundary without rewriting history.
+    if (repair_tail_) {
+        Status s = core::platform::truncate_file(path_, complete_bytes_);
+        if (!s.ok() && !(s.code == Code::not_found && complete_bytes_ == 0)) return s;
+    }
+    std::ostringstream row;
+    row << record.seq << '\t' << record.timestamp << '\t' << audit_kind_name(record.kind) << '\t'
         << sanitize_field(record.actor) << '\t' << sanitize_field(record.subject) << '\t'
         << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
-    out.flush();
-    if (!out) return Status{Code::os, 0, "audit: write failed on " + path_};
+    const std::string bytes = row.str();
+    repair_tail_ = true;
+    Status s = core::platform::durable_append(path_, bytes);
+    if (!s.ok()) return s;
+    complete_bytes_ += bytes.size();
+    repair_tail_ = false;
     cache_.push_back(record);
     return Status{};
 }
