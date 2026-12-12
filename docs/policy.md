@@ -576,7 +576,7 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | Key | Default | Range | What it is |
 |---|---|---|---|
 | `new_limit_ms` | 30000 | 1000 to 3600000 | `nexus-server new`'s last-resort wait for a server to start and answer |
-| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before the AI shows not ready |
+| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before it is stopped and the AI shows unknown (a timeout is no verdict) |
 | `probes_at_once` | 3 | 1 to 32 | how many health checks run at once |
 | `not_ready_recheck_ms` | 30000 | 1000 to 86400000 | how often an AI shown not ready is checked again |
 | `ready_recheck_ms` | 900000 | 1000 to 86400000 | how often an AI shown ready is checked again |
@@ -1217,10 +1217,16 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
+While a prompt uploads, bare queries (`/info`, `/usage`, `/name`, `/model`, `/effort`, `/agents`) can pass it.
+Changes such as `/clear`, `/compact` and `/model opus medium` wait in submission order for the upload to finish.
+Commands leave ready files for the next prompt. `/goal <text>` is itself a prompt and takes the ready files
+with it, after the verb. A slash line Nexus does not recognize also travels as a prompt with its attachments.
+
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
 the harness's list), a full id, and an optional effort as a second word. One that takes, a change or a no-op, prints
 nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stuff printing"); the server logs it
-("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
+("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. The session selectors
+and `/info` confirm the resolved choice immediately after the server applies it. Input it does not know is refused
 in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
@@ -1263,7 +1269,9 @@ immediately. Plain `/stop` and Command–Escape are the blank slate (below), the
 live, ~05:05 ET: "stop clears queued prompts"; then "its a blank slate. tabula rasa." and "It means stop everything. The
 only thing not done is clearing the context." This supersedes "stop the session on screen only and keep its queue: the
 prompts queued go once the stopped turn is done" (models/TurnStop.tla `StopKeepsQueue`, now `StopClearsQueue`). Every
-stop also stops the AI until the person prompts it (stay stopped, below).
+stop also stops the AI until the person prompts it (stay stopped, below). In the window that issued the stop,
+a prompt still uploading and commands waiting behind it for that AI are cancelled. A late upload result can
+neither send a prompt nor restore a held bubble. An upload for a different AI continues.
 
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs
