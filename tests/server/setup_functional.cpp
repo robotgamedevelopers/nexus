@@ -294,7 +294,10 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             if (said("rev-parse")) return Run{0, std::string(40, 'a') + "\n"};
             if (said("status")) return Run{0, ""};
         }
-        // The check of a new venv (its python -I -c venvCheckScript()): counted, and passing unless told to fail.
+        // The checks of a new venv (its python -I -S -c venvRecordScript(), then -I -c venvCheckScript()): counted
+        // (the import check), and passing unless told to fail.
+        if (argv.size() == 5 && argv[1] == "-I" && argv[2] == "-S" && argv[4] == venvRecordScript())
+            return Run{f.checkFails ? 1 : 0, ""};
         if (argv.size() == 4 && argv[1] == "-I" && argv[2] == "-c" && argv[3] == venvCheckScript()) {
             ++f.checks;
             return Run{f.checkFails ? 1 : 0, ""};
