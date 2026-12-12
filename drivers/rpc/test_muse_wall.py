@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from nexus_rpc import account_runtime, backends, grok_account, muse_account
+from nexus_rpc import account_runtime, backends, grok_account, muse_account, refresh_catalog
 
 
 class MuseWall(unittest.TestCase):
@@ -65,7 +65,7 @@ class MuseWall(unittest.TestCase):
     def test_both_platforms_keep_the_same_private_write_roots(self):
         linux = self.command(True)
         mac = self.command(False)
-        env = account_runtime.process_env("muse", self.home, conversation=True)
+        env = account_runtime.process_env("muse", self.home)
         self.assertEqual(env["TMPDIR"], str(self.home / "tmp"))
         self.assertTrue(all(directory.is_dir() for directory in self.write))
         for roots in ([Path(linux[i+1]) for i, flag in enumerate(linux) if flag == "--write"],
@@ -76,6 +76,27 @@ class MuseWall(unittest.TestCase):
                                     (self.home / ".local/share/muse-other/item", False),
                                     (self.root / "other/item", False), (self.cwd / "item", False)):
                 self.assertEqual(any(target.is_relative_to(root) for root in roots), allowed, target)
+
+    def test_account_discovery_uses_the_same_private_scratch_as_a_turn(self):
+        class Captured(Exception):
+            pass
+
+        async def inline(fn, *args):
+            return fn(*args)
+
+        with patch.object(muse_account, "LINUX", True), patch.object(muse_account, "linux_wall", return_value=self.wall), \
+                patch.object(refresh_catalog.asyncio, "to_thread", new=inline), \
+                patch.object(refresh_catalog.asyncio, "create_subprocess_exec", new=AsyncMock(side_effect=Captured)) as start:
+            with self.assertRaises(Captured):
+                refresh_catalog.account_catalog("muse", self.exe, self.home).send(None)
+        args, kwargs = start.await_args
+        tmp = str(self.home / "tmp")
+        self.assertEqual(kwargs["env"].get("TMPDIR"), tmp)
+        self.assertEqual(kwargs["env"].get("PYTHONPYCACHEPREFIX"), tmp + "/pycache")
+        self.assertEqual(args[0], str(self.wall))
+        self.assertIn(("--write", tmp), list(zip(args, args[1:])))
+        self.assertIn(("--env", "TMPDIR"), list(zip(args, args[1:])))
+        self.assertTrue((self.home / "tmp").is_dir())
 
     def test_new_and_resumed_sessions_use_the_drivers_selected_transport(self):
         # Stop at dispatch. Every await completes synchronously, with no event loop, socket or provider.

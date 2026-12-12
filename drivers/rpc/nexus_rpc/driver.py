@@ -1319,7 +1319,7 @@ class Turn:
         if asker:
             asker.opened()   # RpcAskSecret.tla Open
         home = self.account_home
-        env = process_env(self.harness, home, conversation=True)
+        env = process_env(self.harness, home)
         if self.parked and not self.signed_in():
             # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
             await self.release(why=ENDED_SIGNED_OUT)
@@ -2168,7 +2168,7 @@ def check_session(args, provider):
         started = time.time()
         tail, stderr = await reach.Tail.open()
         try:
-            env = process_env(args.harness, home, conversation=True)
+            env = process_env(args.harness, home)
             proc = await asyncio.create_subprocess_exec(
                 *walled(command, env), env=env, cwd=str(home / "room"), stdin=-1, stdout=-1,
                 stderr=stderr, start_new_session=True, umask=0o077, limit=4 * LIMIT)

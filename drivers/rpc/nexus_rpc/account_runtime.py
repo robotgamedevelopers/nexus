@@ -210,7 +210,7 @@ def grok_mcp_output_bytes(environ=os.environ):
     return 2 * result_cap.limits_from(environ.get(result_cap.ENV), say=lambda _line: None)["answer"]
 
 
-def process_env(provider, home, *, conversation=False):
+def process_env(provider, home):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider.")
     stand_ins = nova_stand_ins()
@@ -230,8 +230,7 @@ def process_env(provider, home, *, conversation=False):
         env["TMPDIR"] = str(home / "tmp")
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     if provider == "muse":
-        if conversation:
-            env["TMPDIR"] = str(home / "tmp")
+        env["TMPDIR"] = str(home / "tmp")
         env["TBH_CREDENTIAL_BACKEND"] = "file"
     if provider == "grok":
         env["GROK_HOME"] = str(home / ".grok")

@@ -65,6 +65,8 @@ def subagent_instructions():
 
 
 def login_command(binary, home):
+    with _room_directory(home, ("tmp",)):
+        pass
     return [str(binary), "login"]
 
 
