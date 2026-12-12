@@ -1233,6 +1233,42 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_r2_redactor_encoded_variants() {
+    phase("audit r2 vault: redactor catches base64 at any byte offset or with data after it, upper hex, JSON \\/");
+    // Synthetic value (no real credential); 2 mod 3 bytes long so a trailing byte changes its last base64 group.
+    const std::string v = "synthetic/probe+value-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFGHI";
+    CHECK(v.size() % 3 == 2);
+    Redactor red;
+    red.add_secret_view("PROBE", v);
+    auto b64 = [](std::string_view s) { return crypto::base64_encode(s.data(), s.size(), true); };
+    auto survives = [&](const std::string& text, std::string_view piece) {
+        return red.scrub(text).find(piece) != std::string::npos;
+    };
+    // base64 of the value with more data after it ("value|tail"): its last partial group changes.
+    const std::string with_tail = b64(v + "|tail");
+    CHECK(!survives(with_tail, with_tail.substr(0, 48)));
+    // base64 of "user:" + value (Basic credentials outside an Authorization header): offset 2 mod 3.
+    const std::string user = b64("u:" + v);
+    CHECK(!survives("cred=" + user, user.substr(8, 40)));
+    // Offset 1 mod 3.
+    const std::string one = b64("x" + v);
+    CHECK(!survives("blob " + one, one.substr(8, 40)));
+    // The same through base64url.
+    std::string one_url = one;
+    for (char& c : one_url) c = (c == '+') ? '-' : (c == '/' ? '_' : c);
+    CHECK(!survives(one_url, one_url.substr(8, 40)));
+    // Upper-case hex (xxd -u, printf %X, Go %X).
+    std::string hex = crypto::hex_encode(v.data(), v.size());
+    for (char& c : hex) if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+    CHECK(!survives(hex, hex));
+    // JSON encoders that escape '/' as "\\/".
+    std::string json_slash;
+    for (char c : v) { if (c == '/') json_slash += "\\/"; else json_slash.push_back(c); }
+    CHECK(!survives("{\"k\":\"" + json_slash + "\"}", "probe+value-0123456789abcdefghijklmnopqrstuvwxyz"));
+    // Text that holds no part of the value is left as it was.
+    CHECK(red.scrub("plain text with no secret in it") == "plain text with no secret in it");
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1281,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_r2_redactor_encoded_variants();
     return check::finish("vault_unit_test");
 }
