@@ -475,7 +475,7 @@ def emit_demo():
     std::printf("[PASS] test_trace_emission_ndjson_and_tla\n");
 }
 
-// C++17 rendezvous. Let the writer race every participant once per round,
+// C++17 rendezvous. Let the writer race every participant in each round,
 // without depending on the scheduler to run readers during a fixed sleep.
 class ReloadRound {
 public:
@@ -532,14 +532,14 @@ def test_fail():
     constexpr int kReaders = 6;
     constexpr int kRounds = 16;
     ReloadRound round(kReaders + 1);
+    std::atomic<bool> published{false};
     std::atomic<uint64_t> reads{0};
     std::vector<std::thread> readers;
     for (int t = 0; t < kReaders; ++t) {
         readers.emplace_back([&]() {
             for (int i = 0; i < kRounds; ++i) {
                 round.meet();
-                for (int n = 0; n < 2; ++n) {
-                    if (n == 1) round.meet();
+                const auto read_version = [&] {
                     auto r = host.call("route.star", "eval_route", "[10]");
                     CHECK(r.ok);
                     const bool is_v1 = (r.result_json == "{\"out\":11,\"ver\":1}") ||
@@ -547,23 +547,34 @@ def test_fail():
                     const bool is_v2 = (r.result_json == "{\"out\":12,\"ver\":2}") ||
                                        (r.result_json == "{\"ver\":2,\"out\":12}");
                     CHECK(is_v1 || is_v2);
-                    if (n == 1) CHECK(i % 2 == 0 ? is_v2 : is_v1);
                     reads.fetch_add(1, std::memory_order_relaxed);
-                }
+                    return is_v2;
+                };
+                // Keep calling through both reloads. Even if the writer runs
+                // first, every reader makes at least two calls before meeting.
+                (void)read_version();
+                do {
+                    (void)read_version();
+                } while (!published.load());
+                round.meet();
+                CHECK(read_version() == (i % 2 == 0));
             }
         });
     }
 
     for (int i = 0; i < kRounds; ++i) {
+        // The previous end barrier released only after all loops saw true.
+        published.store(false);
         round.meet();
         CHECK(host.load_modules(with_user_module("route.star", (i % 2 == 0) ? v2 : v1)).ok);
         CHECK(!host.load_modules(with_user_module("route.star", broken)).ok);
+        published.store(true);
         round.meet();
     }
     for (auto& th : readers) {
         th.join();
     }
-    CHECK(reads.load() == kReaders * kRounds * 2);
+    CHECK(reads.load() >= kReaders * kRounds * 3);
     std::printf("[PASS] test_concurrent_readers_during_live_reload (reads=%llu)\n",
                 static_cast<unsigned long long>(reads.load()));
 }
@@ -1528,11 +1539,18 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     CHECK(host.reload_game_tree_if_changed(tmp.string()).ok);
 
     ReloadRound edits(3);
+    std::atomic<bool> published{false};
     auto worker = [&]() {
         for (int i = 2; i <= 12; ++i) {
             edits.meet();
-            (void)host.reload_game_tree_if_changed(tmp.string());
-            (void)host.last_error();
+            const auto poll = [&] {
+                (void)host.reload_game_tree_if_changed(tmp.string());
+                (void)host.last_error();
+            };
+            poll();
+            do {
+                poll();
+            } while (!published.load());
             edits.meet();
             // Both workers must observe this edit before the next publication.
             CHECK(host.reload_game_tree_if_changed(tmp.string()).ok == (i % 3 != 0));
@@ -1553,9 +1571,11 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
                 f << "def val():\n    return " << i << "\n";
             }
         }
+        published.store(false);
         edits.meet();
         fs::rename(staging, dst, ec);
         CHECK(!ec);
+        published.store(true);
         edits.meet();
     }
     t1.join();
