@@ -10,6 +10,8 @@
 #endif
 #include <windows.h>
 
+#include "relay/relay_start_win.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -27,8 +29,7 @@ std::wstring wide(const std::string& s) {
     return w;
 }
 
-std::string lastError(const char* what) {
-    const DWORD code = GetLastError();
+std::string lastError(const char* what, DWORD code = GetLastError()) {
     char text[512] = {};
     const DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0, text,
         sizeof text, nullptr);
@@ -69,37 +70,25 @@ struct RelayPort::Process {
             *why = missing;
             return false;
         }
-        SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        // Both ends start private. startRelayProcess makes just the three child ends inheritable.
         HANDLE childIn = nullptr, childOut = nullptr, childErr = nullptr;
-        if (!CreatePipe(&childIn, &input, &inherit, 0) || !CreatePipe(&output, &childOut, &inherit, 0) ||
-                !CreatePipe(&errors, &childErr, &inherit, 0)) {
+        if (!CreatePipe(&childIn, &input, nullptr, 0) || !CreatePipe(&output, &childOut, nullptr, 0) ||
+                !CreatePipe(&errors, &childErr, nullptr, 0)) {
             *why = lastError("cannot make the relay's pipes");
             for (HANDLE h : {childIn, childOut, childErr})
                 if (h != nullptr) CloseHandle(h);
             return false;
         }
-        // Only the child's ends are inherited.
-        SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(errors, HANDLE_FLAG_INHERIT, 0);
-        STARTUPINFOW si{};
-        si.cb = sizeof si;
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = childIn;
-        si.hStdOutput = childOut;
-        si.hStdError = childErr;
         std::vector<std::string> all = {wsl, "-e"};
         all.insert(all.end(), words.begin(), words.end());
         std::wstring line = wide(windowsCommandLine(all));
         const std::wstring program = wide(wsl);
-        const BOOL made = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-            nullptr, nullptr, &si, &info);
-        const std::string failed = made ? std::string() : lastError(("cannot start " + wsl).c_str());
+        const DWORD error = startRelayProcess(program.c_str(), line.data(), childIn, childOut, childErr, &info);
         CloseHandle(childIn);
         CloseHandle(childOut);
         CloseHandle(childErr);
-        if (!made) {
-            *why = failed;
+        if (error != ERROR_SUCCESS) {
+            *why = lastError(("cannot start " + wsl).c_str(), error);
             return false;
         }
         return true;

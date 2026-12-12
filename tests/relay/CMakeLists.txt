@@ -14,6 +14,13 @@ target_compile_options(relay_unit PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME relay_unit COMMAND relay_unit)
 set_tests_properties(relay_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# Exercise the actual Windows launch helper with an in-memory Win32 implementation on every host.
+add_executable(relay_start_unit relay_start_test.cpp)
+target_include_directories(relay_start_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(relay_start_unit PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME relay_start_unit COMMAND relay_start_unit)
+set_tests_properties(relay_start_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 if(WIN32)
     add_executable(nexus_wsl2_link_tests wsl2_link.cpp)
     target_link_libraries(nexus_wsl2_link_tests PRIVATE nexus_relay_port)
