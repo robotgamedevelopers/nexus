@@ -1,7 +1,9 @@
 #include "server/swap_record.h"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
+#include <cmath>
 #include <set>
 #include <utility>
 
@@ -415,6 +417,8 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     if (s.turnAnswered) w.flag("turn-answered", true);
     if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
     if (s.lastNow != 0) w.num("last-now", s.lastNow);
+    // Preserve the exact baseline, including a fresh session's known zero.
+    if (s.priorTurnCostUsd) w.num("turn-cost-bits", std::bit_cast<std::uint64_t>(*s.priorTurnCostUsd));
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -439,6 +443,18 @@ bool getStage(Reader& r, Stage* s) {
         }
     }
     return r.bad("stage", v, "a stage");
+}
+
+bool getTurnCost(Reader& r, std::optional<double>* prior) {
+    prior->reset();
+    if (!r.next("turn-cost-bits")) return true;
+    std::uint64_t bits = 0;
+    if (!r.num("turn-cost-bits", &bits)) return false;
+    const double cost = std::bit_cast<double>(bits);
+    if (!std::isfinite(cost) || cost < 0.0)
+        return r.bad("turn-cost-bits", std::to_string(bits), "a finite nonnegative cost");
+    *prior = cost;
+    return true;
 }
 
 bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
@@ -511,6 +527,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("turn-answered", &s->turnAnswered) &&
            (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
            (!r.next("last-now") || r.num("last-now", &s->lastNow)) &&
+           getTurnCost(r, &s->priorTurnCostUsd) &&
            // An older server's record may still carry the flags of the removed delivery notice: read and set aside
            // (docs/formats.md, "The removed delivery notice").
            r.flagIfThere("delivery-status-shown", &retired) && r.flagIfThere("person-waits", &retired);
