@@ -75,6 +75,20 @@ void lines() {
 // Each write is whole lines: a line's start is held until its end comes, so the other writer of server.log (the
 // relay, or the server) never puts its line in the middle of one.
 void whole() {
+    // A burst includes the size of the stamps. Drop through the end of the minute, once
+    // reported, and allow the same relay to log again without a new process.
+    {
+        RelayBudget budget;
+        const std::string full(RelayBudget::kBytes, 'x');
+        CHECK(budget.take(full, 100) == full);
+        const auto notice = budget.take("extra\n", 101);
+        CHECK(isStamped(notice));
+        CHECK(notice.find("limit reached") != std::string::npos);
+        CHECK(budget.take("extra again\n", 60099).empty());
+        CHECK(budget.take("after\n", 60100) == "after\n");
+        CHECK(budget.take(full, 60101).find("limit reached") != std::string::npos);
+        CHECK(budget.take("after clock reset\n", 0) == "after clock reset\n");
+    }
     {
         WholeLines w;
         CHECK(w.take("2026 nexus-server: process 4462").empty());

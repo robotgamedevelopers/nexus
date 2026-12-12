@@ -1,6 +1,7 @@
 // The time at the start of every line of server.log: see log_stamp.h.
 
 #include "server/log_stamp.h"
+#include "server/bounded_log.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -28,7 +29,8 @@ bool digit(char c) {
 }
 
 // Writes all of `bytes` to `fd`, retrying an interrupted or short write. False when the descriptor refuses.
-bool writeAll(int fd, const char* bytes, std::size_t size) {
+bool writeAll(int fd, const std::string& path, const char* bytes, std::size_t size) {
+    if (!path.empty()) return appendLog(path, std::string_view(bytes, size));
     while (size > 0) {
         const ssize_t n = ::write(fd, bytes, size);
         if (n < 0) {
@@ -48,11 +50,12 @@ struct Stream {
     LineStamper stamper;
     WholeLines whole;
     WallClock clock;
+    std::string path;
 };
 
 std::size_t writeStream(Stream* s, const char* bytes, std::size_t size) {
     const std::string out = s->whole.take(s->stamper.feed(std::string_view(bytes, size), s->clock()));
-    (void)writeAll(s->fd, out.data(), out.size());
+    (void)writeAll(s->fd, s->path, out.data(), out.size());
     return size;
 }
 
@@ -63,7 +66,7 @@ void writeHeld() {
     for (Stream* s : gStreams) {
         if (s == nullptr) continue;
         const std::string out = s->whole.rest();
-        (void)writeAll(s->fd, out.data(), out.size());
+        (void)writeAll(s->fd, s->path, out.data(), out.size());
     }
 }
 
@@ -79,8 +82,8 @@ ssize_t gnuWrite(void* cookie, const char* bytes, std::size_t size) {
 
 // A stdio stream that stamps what it is given and writes it to `fd`; null when stdio cannot make one. Kept for the
 // process's life, as stderr is.
-std::FILE* stampedStream(int fd, const WallClock& clock) {
-    auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock};
+std::FILE* stampedStream(int fd, const WallClock& clock, const std::string& path) {
+    auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock, path};
 #if defined(__APPLE__)
     std::FILE* f = ::funopen(s, nullptr, appleWrite, nullptr, nullptr);
 #else
@@ -111,7 +114,7 @@ bool sameFile(const struct stat& a, int fd) {
 
 // Starts the relay on the pipe's reading end `in`, writing to the log `out`, in a session of its own (a stop of the
 // server's group or its service does not end it: it ends when the last writer does). Its pid, or -1 with `why`.
-pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::string* why) {
+pid_t startRelay(const std::vector<std::string>& command, int in, int out, const std::string& path, std::string* why) {
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_adddup2(&files, in, 0);
@@ -130,11 +133,12 @@ pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::
 #endif
     std::vector<std::string> args = command;
     args.push_back("log-relay");
+    if (!path.empty()) args.push_back(path);
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
     pid_t pid = -1;
-    const int rc = args.size() < 2 ? EINVAL : ::posix_spawn(&pid, args[0].c_str(), &files, &attr, argv.data(), environ);
+    const int rc = command.empty() ? EINVAL : ::posix_spawn(&pid, args[0].c_str(), &files, &attr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     if (rc != 0) {
@@ -220,19 +224,28 @@ std::string WholeLines::rest() {
     return out;
 }
 
-Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock) {
+Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock, const std::string& logPath) {
     Installed done;
     struct stat err {};
     if (::fstat(2, &err) != 0 || !S_ISREG(err.st_mode)) return done;
     const bool outToo = sameFile(err, 1);
+    // Never rotate a caller's redirected stderr. Only the configured server.log qualifies.
+    std::string path;
+    if (sameLog(err, logPath)) {
+        // The relay changes directory to /. Resolve a relative --dir while still beside it.
+        if (char* absolute = ::realpath(logPath.c_str(), nullptr)) {
+            path = absolute;
+            std::free(absolute);
+        }
+    }
     // The file, for this process's own lines: never inherited (what it starts writes through the relay).
     const int file = ::fcntl(2, F_DUPFD_CLOEXEC, 3);
     if (file < 0) {
         done.note = std::string("server.log is not stamped: its descriptor could not be copied: ") + std::strerror(errno);
         return done;
     }
-    std::FILE* errStream = stampedStream(file, clock);
-    std::FILE* outStream = outToo ? stampedStream(file, clock) : nullptr;
+    std::FILE* errStream = stampedStream(file, clock, path);
+    std::FILE* outStream = outToo ? stampedStream(file, clock, path) : nullptr;
     if (errStream == nullptr || (outToo && outStream == nullptr)) {
         if (errStream != nullptr) std::fclose(errStream);
         ::close(file);
@@ -252,7 +265,7 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
     }
     for (int fd : ends) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
     std::string why;
-    if (startRelay(relayCommand, ends[0], file, &why) < 0) {
+    if (startRelay(relayCommand, ends[0], file, path, &why) < 0) {
         ::close(ends[0]);
         ::close(ends[1]);
         done.note = "the lines of what the server starts are not stamped: " + why;
@@ -271,34 +284,49 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
     return done;
 }
 
-int relay(int in, int out, const WallClock& clock) {
+std::string RelayBudget::take(std::string bytes, std::int64_t now) {
+    if (start_ < 0 || now < start_ || now - start_ >= 60'000) {
+        start_ = now;
+        left_ = kBytes;
+        warned_ = false;
+    }
+    if (bytes.size() <= left_) {
+        left_ -= bytes.size();
+        return bytes;
+    }
+    if (warned_) return {};
+    warned_ = true;
+    const auto end = bytes.substr(0, left_).rfind('\n');
+    left_ = 0;
+    bytes.resize(end == std::string::npos ? 0 : end + 1);
+    bytes += stamp(now) + "nexus-server: driver and helper log limit reached, dropping output for the rest of this minute\n";
+    return bytes;
+}
+
+int relay(int in, int out, const WallClock& clock, const std::string& path) {
+    RelayBudget budget;
     LineStamper stamper;
     WholeLines whole;
     char buf[65536];
     for (;;) {
         const ssize_t n = ::read(in, buf, sizeof buf);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            const std::string held = whole.rest();
-            (void)writeAll(out, held.data(), held.size());
-            return 1;
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            const std::string held = budget.take(whole.rest(), clock());
+            (void)writeAll(out, path, held.data(), held.size());
+            return n == 0 ? 0 : 1;
         }
-        if (n == 0) {
-            const std::string held = whole.rest();
-            (void)writeAll(out, held.data(), held.size());
-            return 0;
-        }
-        const std::string ready =
-            whole.take(stamper.feed(std::string_view(buf, static_cast<std::size_t>(n)), clock()));
-        (void)writeAll(out, ready.data(), ready.size());
+        const auto now = clock();
+        const auto ready = budget.take(whole.take(stamper.feed(std::string_view(buf, static_cast<std::size_t>(n)), now)), now);
+        (void)writeAll(out, path, ready.data(), ready.size());
     }
 }
 
-int relayMain() {
+int relayMain(const std::string& path) {
     // A service manager's stop of the server's group or session reaches the relay too: it ends when its writers do.
     for (int s : {SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGQUIT}) ::signal(s, SIG_IGN);
     (void)::chdir("/");
-    return relay(0, 1, systemWallMs);
+    return relay(0, 1, systemWallMs, path);
 }
 
 } // namespace nexus::server::logstamp

@@ -989,3 +989,19 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 
 Exit statuses of `nexus-server supervise`: `0` stopped cleanly; `1` failed; `2` usage; `3` refused (no current build or
 untested); `4` lock busy; `78` halted after exhausting rollback and restart bounds.
+
+## Server and managed service logs
+
+Nexus keeps up to 16 MiB in each active log and one previous generation at the same path
+with a `.1` suffix. This applies to `server.log` and the configured log of each managed
+service. A terminal or a different file you redirect standard error to remains yours.
+The server, supervisor and relay check the active file before appending, including when
+one of them has already rotated it during a handover. A service guard drains both output
+streams until shutdown. It can rotate the service log without restarting the service.
+
+Drivers and helpers share the relay inherited across a server swap. Its allowance is
+1 MiB of stamped output per minute, plus a single notice when the allowance runs out.
+It drains excess output without saving it. A noisy child can therefore suppress other
+relayed lines until the next minute. Direct stamped writes by the server and supervisor
+have a separate path. A server that has inherited the relay after a swap shares its
+allowance. These logs are best effort. The durable session store is unaffected.

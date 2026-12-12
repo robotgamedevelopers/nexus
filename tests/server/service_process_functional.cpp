@@ -176,6 +176,9 @@ void keepAlive(const std::string& self) {
     Temp temp;
     ServiceProcesses services(self, temp.leasePath());
     std::uint64_t now = 10000;
+    const auto path = temp.path / "service.log";
+    std::ofstream(path) << "old";
+    fs::resize_file(path, 16 * 1024 * 1024);
     services.configure({spec(self, temp.path, "quick")}, now);
     require(eventually([&] { services.tick(now); return starts(temp.path) == 1; }), "keepalive first start");
     for (int i = 0; i < 15; ++i) pump(services, now);
@@ -186,6 +189,7 @@ void keepAlive(const std::string& self) {
     require(eventually([&] {
         now += 100; services.tick(now); return contents(temp.path / "starts").find("holding") != std::string::npos;
     }), "changed argv did not replace old service");
+    require(fs::file_size(temp.path / "service.log.1") == 16 * 1024 * 1024, "previous log size changed");
     const auto log = contents(temp.path / "service.log");
     require(log.find("fixture stdout") != std::string::npos && log.find("fixture stderr") != std::string::npos,
             "missing child stdout or stderr");
