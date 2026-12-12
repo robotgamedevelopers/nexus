@@ -1122,6 +1122,7 @@ def handle(event, state, config):
             "sounds": config.get("sounds", {}),
             "ui_style": config.get("ui_style", {}),
             "ui_colors": config.get("ui_colors", {}),
+            "dashboards": config.get("dashboards", {}),
             "ui_palette": config.get("ui_palette", {}),
             "ui_text": config.get("ui_text", {}),
             "ui_keys": _ui_keys(config, state.get("platform", "macos")),

@@ -755,6 +755,28 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         return false;
     };
     surface = {};
+    const auto dashboards = prJsonMember(doc, 0, {"dashboards", 10});
+    if (dashboards != kPrJsonMissing) {
+        whereIs("dashboards must map tab names to objects");
+        if (prJsonKind(doc, dashboards) != PrJsonKind_Object) return fail();
+        for (auto i = prJsonFirst(doc, dashboards); i != kPrJsonMissing; i = prJsonAfter(doc, dashboards, i)) {
+            const std::string name(stringAt(doc, i));
+            const auto entry = prJsonMember(doc, dashboards, {name.data(), name.size()});
+            if (name.empty() || name.size() > 64 || prJsonKind(doc, entry) != PrJsonKind_Object) return fail();
+            DashboardStyle& look = surface.dashboards[name];
+            for (auto j = prJsonFirst(doc, entry); j != kPrJsonMissing; j = prJsonAfter(doc, entry, j)) {
+                const auto key = stringAt(doc, j);
+                const auto value = prJsonMember(doc, entry, {key.data(), key.size()});
+                whereIs("dashboards." + name + "." + std::string(key) + " must be style, script or fit_selector (strings)");
+                if (prJsonKind(doc, value) != PrJsonKind_String) return fail();
+                const auto text = stringAt(doc, value);
+                if (key == "style") look.style = text;
+                else if (key == "script") look.script = text;
+                else if (key == "fit_selector") look.fitSelector = text;
+                else return fail();
+            }
+        }
+    }
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6}); whereIs("sounds");
     if (sounds != kPrJsonMissing) {
         // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.
