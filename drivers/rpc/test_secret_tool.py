@@ -10,9 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from test_driver import HARNESSES
-
 from nexus_rpc import backends, driver, project_tools, secret_tool
-from nexus_rpc.codex_account import APPROVED_TOOLS
 
 
 class Lines:
@@ -49,12 +47,6 @@ class Listing(unittest.TestCase):
             self.assertNotIn("nexus_ask_secret", backends.served_methods(turn))
             turn.asker.features(["secrets"])
             self.assertIn("nexus_ask_secret", backends.served_methods(turn))
-        self.assertIn("nexus_ask_secret", APPROVED_TOOLS)
-        allowed = project_tools.permission(
-            {"sessionId": "s", "toolCall": {"name": "mcp_nexus_project_nexus_ask_secret"},
-             "options": [{"kind": "allow_once", "optionId": "y"}, {"kind": "reject_once", "optionId": "n"}]},
-            "s", {"nexus_ask_secret"})
-        self.assertEqual(allowed, {"outcome": "selected", "optionId": "y"})
 
 
 class Asking(unittest.IsolatedAsyncioTestCase):
@@ -72,19 +64,41 @@ class Asking(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(harness=harness, case=case["name"]):
                     lines = Lines()
                     asker = secret_tool.Asker(lines)
-                    asker.features(["secrets"])
+                    scenario = case.get("scenario")
+                    asker.features([] if scenario == "no-client" else ["secrets"])
                     asker.opened()
                     turn = SimpleNamespace(harness=harness, asker=asker)
-                    self.assertIn("nexus_ask_secret", backends.served_methods(turn))
-                    pending = asyncio.create_task(secret_tool.served(turn).ask(case["request"]))
+                    self.assertEqual("nexus_ask_secret" in backends.served_methods(turn), scenario != "no-client")
+                    # Also exercise the local refusal when there is no server feature to advertise.
+                    active = asker if scenario == "no-client" else secret_tool.served(turn)
+                    pending = asyncio.create_task(active.ask(case["request"]))
                     await asyncio.sleep(0)
-                    if "reply" in case:
-                        self.assertEqual(lines.lines, [{"kind": "ask-secret", "ask": 1, **case["request"]}])
+                    expected = []
+                    if "reply" in case or scenario == "turn-end":
+                        expected.append({"kind": "ask-secret", "ask": 1, **case["request"]})
+                    self.assertEqual(lines.lines, expected)
+                    output = io.StringIO()
+                    if scenario == "busy":
+                        second = asyncio.create_task(active.ask(case["request"]))
+                        await asyncio.sleep(0)
+                        self.assertTrue(second.done())
+                        result = second.result()
                         asker.answer({"kind": "secret", "ask": 1, **case["reply"]})
+                        self.assertEqual(text(await pending), "stored")
                     else:
-                        self.assertEqual(lines.lines, [])
-                    self.assertEqual(await pending, {"content": [{"type": "text", "text": case["result"]}],
-                                                     "isError": False})
+                        if scenario == "turn-end":
+                            asker.closed()
+                        elif "reply" in case:
+                            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                                asker.answer({"kind": "secret", "ask": 1, **case["reply"]})
+                                await asyncio.sleep(0)
+                        await asyncio.sleep(0)
+                        self.assertTrue(pending.done())
+                        result = pending.result()
+                    self.assertEqual(result, {"content": [{"type": "text", "text": case["result"]}], "isError": False})
+                    self.assertEqual(lines.lines, expected)
+                    if marker := case.get("reply", {}).get("extra"):
+                        self.assertNotIn(marker, json.dumps([result, lines.lines, output.getvalue()]))
 
     async def test_malformed_is_refused_locally(self):
         self.asker.features(["secrets"])

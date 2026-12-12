@@ -204,6 +204,8 @@ class Accounts(unittest.TestCase):
             cwd.mkdir()
             command = chat_command("/codex", Path(tmp) / "acct", str(cwd), project_socket=Path(tmp) / "mcp")
         approved = {m.group(1) for c in command if (m := re.fullmatch(r'mcp_servers\.nexus\.tools\.(\w+)\.approval_mode="approve"', c))}
+        # The shared dialog cases rely on the actual generated launch settings, not only the tool roster.
+        self.assertEqual(command.count('mcp_servers.nexus.tools.nexus_ask_secret.approval_mode="approve"'), 1)
         self.assertEqual(listed - approved, set())
 
     def test_personal_workspace_and_email_before_promotion(self):

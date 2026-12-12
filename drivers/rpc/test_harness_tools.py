@@ -9,9 +9,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from nexus_rpc import antigravity_account, grok_account, muse_account
+from nexus_rpc import antigravity_account, backends, grok_account, muse_account, secret_tool
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.driver import DECIDE, Rpc, project_enabled, refused_line
 from nexus_rpc.project_tools import COMMAND, muse_choice, permission
@@ -39,6 +40,32 @@ def muse_request(session, tool_name, kind="tool"):
     return {"sessionId": session, "approvalId": "ap-1", "toolName": tool_name, "rawArgs": '{"command":"date"}',
             "subject": {"kind": kind, "toolName": tool_name}, "availableChoices": CHOICES,
             "currentRequirementId": {"approvalId": "ap-1", "sourceIndex": 0}}
+
+
+class DialogApproval(unittest.TestCase):
+    def test_dialog_uses_the_normal_harness_decision(self):
+        request = {"account": "sample", "what": "example", "why": "Example request"}
+        grok = grok_use_tool("s", "nexus_project__nexus_ask_secret")
+        grok["toolCall"]["rawInput"]["tool_input"] = request
+        muse = muse_request("s", "mcp__nexus__nexus_ask_secret")
+        muse["rawArgs"] = json.dumps(request)
+        args = {"ServerName": "nexus_project", "ToolName": "nexus_ask_secret", "Arguments": request}
+        dispatch = {"name": "call_mcp_tool", "args": args, "rawInput": args.copy()}
+        direct = {"name": "mcp_nexus_project_nexus_ask_secret"}
+        for harness, params in (("grok", grok), ("muse", muse),
+                                ("antigravity", {"sessionId": "s", "options": OPTIONS, "toolCall": dispatch}),
+                                ("antigravity", {"sessionId": "s", "options": OPTIONS, "toolCall": direct})):
+            with self.subTest(harness=harness, params=params):
+                asker = secret_tool.Asker(self.fail)
+                turn = SimpleNamespace(harness=harness, asker=asker)
+                for features in ([], ["secrets"]):
+                    asker.features(features)
+                    tools = backends.served_methods(turn)
+                    if harness == "muse":
+                        self.assertEqual(muse_choice(params, "s", tools), "allow_once" if features else "abort")
+                    else:
+                        self.assertEqual(permission(params, "s", tools),
+                                         {"outcome": "selected", "optionId": "allow-once" if features else "reject-once"})
 
 
 class GrokPermission(unittest.TestCase):
