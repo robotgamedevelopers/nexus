@@ -40,8 +40,8 @@ the real link, and prints the command a client runs to reach it, which is also i
 
 ## Point a client at it
 
-A client runs the mock's command on the server's machine in place of `nexus-server new`, over ssh as always (to
-`localhost` when the client is on the same machine).
+A client runs the mock's command on the server's machine in place of `nexus-server new`. A Mac window runs
+the command directly for `localhost` and uses ssh for a remote destination.
 
 - **Mac window.** `--server-command`, with a HOME of the mock's own so that the window shares nothing with yours (its
   tab order, drafts and lock are under `<dir>/client`), and `NEXUS_SILENT=1`, so that it plays no cue and posts no

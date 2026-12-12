@@ -268,6 +268,11 @@ add_custom_target(nexus_tailscale_environment
 # manifest and the DLL beside the program.
 function(nexus_link_tailscale target)
     cmake_parse_arguments(PARSE_ARGV 1 arg "TESTHOOKS" "" "")
+    # At this pin tsnet can probe the LAN even when the selected peer is on the tailnet.
+    # Keep that stack out of the Mac application until a no-probe transport is verified.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT (arg_TESTHOOKS AND target STREQUAL "tailscale_test"))
+        message(FATAL_ERROR "Local Network: the embedded node is test-only on macOS (docs/tailscale.md)")
+    endif()
     set(variant nts)
     if(arg_TESTHOOKS)
         set(variant nts_test)

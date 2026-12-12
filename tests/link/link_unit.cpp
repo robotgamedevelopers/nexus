@@ -214,7 +214,8 @@ void bootstrap_command_local() {
     CHECK(c.program == "/bin/sh");
     const std::vector<std::string> want = {"-c",
         localLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
-                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new", "--client",
+                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "NEXUS_UDP_ADDRESS=127.0.0.1",
+                    "nexus-server", "new", "--client",
                     "window-0123456789abcdef", "--next", "1"})};
     CHECK(c.arguments == want);
     CHECK(c.shown.find("ssh") == std::string::npos);
@@ -399,6 +400,37 @@ void bootstrap_failures_never_show_the_environment() {
     CHECK(shown.shown.find("HOME=") == std::string::npos && shown.shown.find("env") == std::string::npos);
 }
 
+// Even a custom command and a stale remote preset must not resolve the local label or
+// let the server listen on the LAN. A fake ssh would map localhost to a different host.
+void local_server_stays_on_loopback() {
+    for (const auto* name : {"localhost", "LOCALHOST.", "LocalHost", "127.0.0.1", "::1", "[::1]"}) CHECK(localServerName(name));
+    for (const auto* name : {"me@localhost", "localhost.example", "studio"}) CHECK(!localServerName(name));
+    Bootstrap b;
+    b.local = true;
+    b.host = "localhost";
+    b.command = {"mock-server", "new"};
+    int calls = 0;
+    auto ssh = [&](const Command&, int) {
+        ++calls;
+        return result(CommandResult::End::Exited, 0, "hostname 192.168.1.20\n", "");
+    };
+    for (const auto* preset : {"", "0.0.0.0", "192.168.1.20", "fe80::1", "ff02::1"}) {
+        b.udpAddress = preset;
+        std::string ip, why;
+        CHECK(resolveHost(b, ssh, &ip, &why, preset));
+        CHECK(ip == "127.0.0.1");
+        const Command c = bootstrapCommand(b);
+        CHECK(c.program == "/bin/sh");
+        CHECK(c.arguments.back().find("NEXUS_UDP_ADDRESS=127.0.0.1") != std::string::npos);
+        CHECK(c.arguments.back().find("mock-server") != std::string::npos);
+    }
+    CHECK(calls == 0);
+    b.local = false;
+    std::string ip, why;
+    CHECK(resolveHost(b, ssh, &ip, &why, "100.76.29.55"));
+    CHECK(ip == "100.76.29.55" && calls == 0);
+}
+
 void resolve_host_uses_ssh_hostname() {
     Bootstrap b;
     b.host = "studio";
@@ -522,6 +554,7 @@ const Case kCases[] = {
     {"mobile_bootstrap_reports_the_step", mobile_bootstrap_reports_the_step},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
     {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
+    {"local_server_stays_on_loopback", local_server_stays_on_loopback},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
     {"a_host_is_never_an_ssh_option", a_host_is_never_an_ssh_option},
     {"server_logins_stay_under_home", server_logins_stay_under_home},

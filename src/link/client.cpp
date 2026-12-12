@@ -140,8 +140,8 @@ void ClientLink::run() {
     // One run of the bootstrap: a new session, which goes on from the first action the one it replaces has no
     // acknowledgement for, holding those again; or false, with why, and the session held kept.
     auto dial = [&](std::string* problem) -> bool {
-        std::string ip = options_.ip;
-        if (ip.empty() && !resolveHost(options_.bootstrap, run, &ip, problem)) {
+        std::string ip;
+        if (!resolveHost(options_.bootstrap, run, &ip, problem, options_.ip)) {
             if (!NEXUS_PROCESSES) *problem = "Check the server address.";
             return false;
         }

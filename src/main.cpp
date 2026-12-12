@@ -2067,15 +2067,19 @@ int nexusClientMain(int argc, char** argv) {
         // The server on this machine (no server named): `nexus-server new` run here, with no ssh, so a Mac needs no
         // Remote Login and no key to itself; the one `nexus server setup` placed, by its path, since a login shell's
         // PATH need not hold ~/.local/bin (docs/setup.md).
+        // A custom command changes what runs, never where it runs. On macOS even an explicit
+        // localhost must stay here: an ssh alias for it could otherwise point at the LAN.
+#if NEXUS_MACOS
+        localServer = localServer || link::localServerName(server);
+#endif
+        options.bootstrap.local = localServer;
+        a.host.localServer = localServer;
         if (localServer && command.empty()) {
-            options.bootstrap.local = true;
-            options.ip = "127.0.0.1";
             if (const char* homeVar = std::getenv("HOME"); homeVar != nullptr && *homeVar == '/') {
                 const std::string placed = std::string(homeVar) + "/.nexus/server/current/bin/nexus-server";
                 std::error_code ec;
                 if (std::filesystem::exists(placed, ec)) options.bootstrap.command = {placed, "new"};
             }
-            a.host.localServer = true;
         }
         if (!command.empty()) {
             std::string why;

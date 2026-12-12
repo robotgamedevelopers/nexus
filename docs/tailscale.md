@@ -364,6 +364,15 @@ linking `libnts.a` (+147,296 bytes in `libnts.a` itself, 61,737,980 to 61,885,27
 differs from what `notices` writes at the pins or when any module or file in `NOTICES.md` is missing or empty in
 `shim/licences.txt`, and `tailscale_functional_licences` checks `nts_licences` 1-to-1 against `NOTICES.md`.
 
+### Local Network on macOS
+
+The shipping Mac window uses numeric loopback for its local server. It does not start an embedded node.
+Peer selection in the shim cannot prevent the transport itself from discovering LAN paths.
+`nexus_link_tailscale` therefore rejects Mac targets except the test executable with test hooks.
+`privacy_unit_scan` also checks native sources for a new node startup, discovery API or socket.
+Before shipping an embedded Mac node, demonstrate that its transport sends no LAN probes. The
+test program can still trigger a prompt and is outside that guarantee.
+
 ### Not seen headless: the first-run OS prompts (a layer 2 check)
 
 Two prompts may show the first time a node runs, and only on a desktop session; from ssh neither can be seen, and
