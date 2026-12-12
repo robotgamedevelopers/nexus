@@ -373,6 +373,7 @@ public:
     std::vector<JobRecord> list() const;
 
 private:
+    friend struct JobRecoveryTestAccess;
     struct Entry {
         JobRecord record;
         LogRing ring;
@@ -382,6 +383,8 @@ private:
         std::size_t bytes_drained = 0;
         std::vector<std::string> lent_names;  // channel name of each lent handle
         std::vector<OutputChannel> outputs;   // output_channels(lent_names)
+        // Drained and stopped, but the terminal row has not committed. Never stop twice.
+        std::unique_ptr<JobRecord> pending_terminal{};
     };
 
     core::held::Manager& held_;
@@ -400,11 +403,13 @@ private:
     Entry* find(std::uint64_t id);
     const Entry* find(std::uint64_t id) const;
     Status lend_into(Entry& e);
+    Status save_terminal(Entry& e, JobState state, bool has_status, ExitStatus status);
     const vault::Redactor& active_redactor() const;
     void write_redacted_bytes(Entry& e, const std::string& bytes, std::size_t stream = 0);
     void flush_redactor(Entry& e);
     void drain_handles(Entry& e, bool final_drain = true);
-    void record_end_line(const Entry& e, EndedOutcome outcome);
+    Status retire_and_report(const Entry& e);
+    Status record_end_line(const Entry& e, EndedOutcome outcome);
 };
 
 // ---- Timers & Repeating Ticks (RepeatWakes.tla parity) ----
