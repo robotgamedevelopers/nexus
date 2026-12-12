@@ -13,10 +13,11 @@ Type `/update` once in any conversation to mark all harnesses due. The request s
 The next session on each harness requests a binary check and refreshes the models available to its account.
 Each harness shares a successful discovery for up to 24 hours across sessions on the same account.
 The next session refreshes sooner if the clock moved behind the last check or the driver changed how it
-records models (the catalog’s `format` stamp, `kCatalogFormat` for Claude and `CATALOG_FORMAT` for RPC).
+records models (the catalog’s `format` stamp, `kCatalogFormat` for Claude and one `CATALOG_FORMAT` entry per RPC provider).
 A session already starting when you request an update cannot consume that request. A failed discovery
 keeps the last good list and the next session can retry. Grok and Antigravity also accept changed offerings
-advertised when the session opens.
+advertised when the session opens. When an update supersedes a manual refresh, the command reports
+the refused write and asks for a retry. An unchanged list is only reported after a successful refresh.
 
 The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
 apply. Grok and Antigravity run their binary updaters at a safe moment. Muse reports its installed version and
