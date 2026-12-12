@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "voice/speech.h"
@@ -32,6 +33,8 @@ std::string readFile(const std::string& path) {
 int main() {
     using nexus::voice::SpeechEvent;
     using nexus::voice::SpeechInbox;
+    static_assert(!std::is_copy_constructible_v<SpeechInbox>);
+    static_assert(!std::is_copy_assignable_v<SpeechInbox>);
 
     // 1. Live inbox receives post() and weak postTo() in order; drain() empties the queue.
     std::weak_ptr<SpeechInbox::Queue> weakRef;

@@ -39,6 +39,10 @@ public:
         bool open = true;
     };
 
+    SpeechInbox() = default;
+    SpeechInbox(const SpeechInbox&) = delete;
+    SpeechInbox& operator=(const SpeechInbox&) = delete;
+
     ~SpeechInbox() {
         std::lock_guard lock(queue_->mutex);
         queue_->open = false;
