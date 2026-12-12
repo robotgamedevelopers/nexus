@@ -615,7 +615,7 @@ for (const fallback of [true, false]) {
                 supportedModels: () => Promise.resolve([{value: 'opus'}]),
             }), () => 1);
             const refresh = stream.refreshCatalog;
-            stream.refreshCatalog = () => refresh().finally(() => ready.resolve(undefined));
+            stream.refreshCatalog = () => refresh().finally(() => { ready.resolve(undefined); });
         };
         const driver = new Driver(host, {account: 'main', cwd: '/work', settingSources: [],
             ...(fallback ? {resume: 'gone-1'} : {})});
