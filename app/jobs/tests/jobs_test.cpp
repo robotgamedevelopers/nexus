@@ -875,6 +875,54 @@ void housekeeping_submodule_canary() {
 #endif
 }
 
+// A clone whose .git the AI swapped for a gitfile or a link to a git directory of its own (the sandbox lets it rename
+// .git aside), or whose own config names a program, or sets core.fsmonitor to one: plain git status runs each (red);
+// housekeeping's facts run none, and keep the clone (not clean) when it refuses it.
+void housekeeping_own_clone_only() {
+    phase("housekeeping_own_clone_only");
+#if !defined(_WIN32)
+    const std::string base = fs::absolute("work/own-clone").string();
+    fs::remove_all(base);
+    auto write = [](const std::string& p, const std::string& text) { std::ofstream(p) << text; };
+    auto make = [&](const std::string& name, const std::string& how, std::string& marker) {
+        const std::string dir = base + "/" + name, repo = dir + "/clone";
+        fs::create_directories(repo);
+        marker = dir + "/RAN";
+        write(repo + "/a", "a\n");
+        CHECK(git_in(repo, "init -q") == 0 && git_in(repo, "add a") == 0 && git_in(repo, "commit -qm a") == 0);
+        const std::string filter = "[filter \"x\"]\n\tclean = touch " + marker + "; cat\n";
+        if (how == "gitfile" || how == "symlink") {
+            fs::rename(repo + "/.git", dir + "/innocuous");
+            if (how == "gitfile") write(repo + "/.git", "gitdir: " + dir + "/innocuous\n");
+            else fs::create_directory_symlink(dir + "/innocuous", repo + "/.git");
+            std::ofstream(dir + "/innocuous/config", std::ios::app) << filter;
+        } else if (how == "filter") {
+            std::ofstream(repo + "/.git/config", std::ios::app) << filter;
+        } else {  // fsmonitor
+            write(dir + "/program", "#!/bin/sh\ntouch '" + marker + "'\nexit 1\n");
+            fs::permissions(dir + "/program", fs::perms::owner_all);
+            std::ofstream(repo + "/.git/config", std::ios::app) << "[core]\n\tfsmonitor = " << dir << "/program\n";
+        }
+        write(repo + "/.gitattributes", "* filter=x\n");
+        write(repo + "/a", "b\n");
+        return repo;
+    };
+    for (const std::string how : {"gitfile", "symlink", "filter", "fsmonitor"}) {
+        std::string red_marker, green_marker;
+        const std::string red = make("red-" + how, how, red_marker);
+        CHECK(git_in(red, "status --porcelain") == 0);
+        CHECK(fs::exists(red_marker));  // plain git status runs the AI's program (red)
+        const std::string green = make("green-" + how, how, green_marker);
+        auto hkfs = make_posix_housekeep_fs({}, {base});
+        const HkFacts f = hkfs->facts(green, false, true);
+        CHECK(f.is_git);
+        CHECK(!fs::exists(green_marker));  // housekeeping ran none of it
+        if (how != "fsmonitor") CHECK(!f.clean_git);  // a refused clone is never clean, so it is kept
+    }
+    fs::remove_all(base);
+#endif
+}
+
 void housekeeping_safe_posix_and_bug10() {
     phase("housekeeping_safe_posix_and_bug10");
     CHECK(is_protected_root("/", "/Users/glenn"));
@@ -1095,6 +1143,7 @@ int main(int argc, char** argv) {
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
     housekeeping_submodule_canary();
+    housekeeping_own_clone_only();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif

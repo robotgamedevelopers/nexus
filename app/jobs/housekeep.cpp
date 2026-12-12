@@ -352,19 +352,25 @@ std::string find_git_binary() {
     return {};
 }
 
-bool run_git(const std::string& dir, const std::vector<std::string>& args, std::string& stdout_out) {
+// git with `args` in `dir`: its exit code (-1 when it did not run or was killed), its output in stdout_out. Every
+// program git could take from a config (an AI may have written the clone's) is set to none on the command line, and
+// git looks up nothing on a PATH but the system's.
+int run_git_code(const std::string& dir, const std::vector<std::string>& args, std::string& stdout_out) {
     stdout_out.clear();
     const std::string git_bin = find_git_binary();
-    if (git_bin.empty()) return false;
+    if (git_bin.empty()) return -1;
     Handle a, b;
-    if (!core::platform::local_pair(a, b).ok()) return false;
+    if (!core::platform::local_pair(a, b).ok()) return -1;
     core::platform::SpawnOptions opts;
-    opts.argv = {git_bin, "-C", dir};
+    opts.argv = {git_bin, "-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                 "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "core.editor=:", "-c", "core.askPass=",
+                 "-c", "credential.helper="};
     opts.argv.insert(opts.argv.end(), args.begin(), args.end());
     opts.inherit_environment = false;
     for (const std::string& e : core::platform::environment_entries()) {
-        if (e.rfind("GIT_", 0) != 0) opts.environment.push_back(e);
+        if (e.rfind("GIT_", 0) != 0 && e.rfind("PATH=", 0) != 0) opts.environment.push_back(e);
     }
+    opts.environment.emplace_back("PATH=/usr/bin:/bin");
     opts.environment.emplace_back("GIT_OPTIONAL_LOCKS=0");
     opts.environment.emplace_back("GIT_TERMINAL_PROMPT=0");
     opts.handles = {{1, b.get()}};
@@ -376,8 +382,33 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     std::size_t got = 0;
     while (core::platform::read_some(a, buf, sizeof buf, got).ok() && got > 0) stdout_out.append(buf, got);
     core::platform::ExitStatus es;
-    if (!proc.wait(es).ok()) return false;
-    return !es.signaled && es.code == 0;
+    if (!proc.wait(es).ok() || es.signaled) return -1;
+    return es.code;
+}
+
+bool run_git(const std::string& dir, const std::vector<std::string>& args, std::string& stdout_out) {
+    return run_git_code(dir, args, stdout_out) == 0;
+}
+
+// Whether git may run in the clone at `dir` as the person: its .git a real directory they own (never a gitfile or a
+// link to a git directory elsewhere, whose config the AI made), and nothing in its own config (local or worktree,
+// includes too) naming a program git would run: a filter, diff or merge driver, a credential helper, a signing
+// program, a pager or an external diff. Read with --show-scope, which runs nothing.
+bool own_clone(const std::string& dir) {
+    struct stat st{};
+    if (::lstat((dir + "/.git").c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) return false;
+    std::string out;
+    const int code = run_git_code(dir, {"config", "--show-scope", "--name-only", "--get-regexp",
+        "^(filter\\..+\\.(clean|smudge|process)|diff\\..+\\.(textconv|command)|merge\\..+\\.driver|"
+        "credential\\.(.+\\.)?helper|gpg\\.(.+\\.)?program|pager\\..+|diff\\.external|interactive\\.difffilter|"
+        "remote\\..+\\.(uploadpack|receivepack)|core\\.gitproxy)$"}, out);
+    if (code == 1) return true;   // none found
+    if (code != 0) return false;  // unread: keep the clone
+    std::istringstream lines(out);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("local\t", 0) == 0 || line.rfind("worktree\t", 0) == 0) return false;
+    }
+    return true;
 }
 
 void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid_t uid,
@@ -540,7 +571,7 @@ public:
         };
         f.busy = std::any_of(active.begin(), active.end(), inside) || std::any_of(busy_.begin(), busy_.end(), inside);
 
-        if (with_git && f.is_git) {
+        if (with_git && f.is_git && own_clone(resolved.empty() ? path : resolved)) {
             const std::string& gd = resolved.empty() ? path : resolved;
             std::string st_out, stash_out, rev_out;
             // --ignore-submodules=dirty on the command line, where nothing in the AI's clone overrides it: no git runs
