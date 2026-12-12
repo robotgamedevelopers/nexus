@@ -148,7 +148,7 @@ export interface Changes {
 /** The driver's state as models/ClaudeDriver.tla names it, recorded after each of its steps for the trace check. */
 export interface DriverState {
     phase: 'checking' | 'ready' | 'ended';
-    resume: 'given' | 'none';           // the harness was started with a --resume id
+    resume: 'given' | 'none';           // the query has yet to answer its --resume id
     open: number;                       // the open turn, 0 for none
     stage: 'none' | 'waiting' | 'applying' | 'pushed' | 'taken';
     stopping: boolean;
@@ -2558,6 +2558,9 @@ export class Driver {
     }
 
     private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage): void {
+        // Only the unanswered launch can lose its --resume id. A later failure must never replay the
+        // prompt in a fresh conversation. A stop before the query took the prompt has no result.
+        if (r !== undefined) delete this.args.resume;
         this.cancelAsk();
         // A /goal steer the query never read goes back to the server, which sends it again as the next turn's prompt.
         const again = t.steers.some((st) => !st.pushed && isGoalCommand(st.text));
