@@ -94,3 +94,6 @@ def test_default_policy_excludes_held_coord_and_author():
     ]
     assert_eq(select_worker_seat(rows_stopped, card), None, "stopped and out-of-credits seats excluded from work")
     assert_eq(select_reader_seat(rows_stopped, card, []), None, "stopped and out-of-credits seats excluded from read")
+    rows_stopped.append({"name": "w_ok", "role": "worker", "kind": "ai", "held": False, "retired": False, "online": True, "stopped": False, "credits_out": False, "session": "s6", "hand": [], "tiers": ["pro"]})
+    assert_eq(select_worker_seat(rows_stopped, card), "w_ok", "live seat still selected past stopped/ooc seats")
+    assert_eq(select_reader_seat(rows_stopped, card, []), "w_ok", "live seat still selected for read past stopped/ooc seats")
