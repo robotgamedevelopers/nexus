@@ -313,6 +313,11 @@ struct Harness {
         return true;
     }
 
+    void conversationOn(const char* idiom) {
+        view.idiom = idiom;
+        view.phoneMenu = false;    // a phone opens on its list of AIs until a conversation is selected
+    }
+
     void frame() {
         beginWindowFrame(view, kit, fonts);
         time += 1.0 / 60;
@@ -4312,7 +4317,7 @@ void personBubblesWrapFromTheRight() {
     for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.fullWidthMessages = mobile;
+        h.conversationOn(mobile ? "pad" : "desktop");
         const float share = mobile ? 1.f : 0.5f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
@@ -5073,8 +5078,11 @@ void sentBalanceMeasuresOnce() {
 }
 
 void workLinesClipAtReplyWidth() {
-    for (const float viewport : {650.f, 1000.f, 1600.f}) {
+    struct Case { const char* idiom; float viewport; };
+    for (const auto [idiom, viewport] : {Case{"desktop", 650.f}, Case{"desktop", 1000.f}, Case{"desktop", 1600.f},
+                                        Case{"phone", 402.f}, Case{"pad", 1024.f}}) {
         Harness h;
+        h.conversationOn(idiom);
         h.extent = h.view.extent = {viewport, 1400};
         std::string command;
         for (int i = 0; i < 100; ++i) command += "café 世界 ";
@@ -5087,7 +5095,10 @@ void workLinesClipAtReplyWidth() {
         // The panel's left inset is the prompt text's (leftEdgeInset in view.cpp), its right the bubble padding.
         const float inset = h.look.ui.prompt_border_width + h.look.prompt.paddingX * k;
         CHECK(near(bubble.left, column.left + inset));
-        CHECK((bubble.right - bubble.left) <= (column.right - column.left - inset - h.look.ui.bubble_padding_x * k) * 2.f / 3.f + 1);
+        const float room = column.right - column.left - inset - h.look.ui.bubble_padding_x * k;
+        const float limit = h.view.idiom == "desktop" ? room * 2.f / 3.f : room;
+        CHECK(bubble.right - bubble.left <= limit + 1);
+        CHECK(bubble.right - bubble.left > limit * .8f);
         auto leaf = prLayoutNodeFirstChild(h.tree, group);
         while (leaf && prLayoutNodeKind(h.tree, leaf) != PrLayoutNodeKind_Text)
             leaf = prLayoutNodeFirstChild(h.tree, leaf);
@@ -5111,14 +5122,45 @@ void workLinesClipAtReplyWidth() {
     }
 }
 
+void mobileWidthFollowsLivePolicy() {
+    for (const char* idiom : {"phone", "pad"}) {
+        Harness h;
+        // Isolate scheduling from animations already started by the harness's first frames.
+        Look look;
+        View view;
+        view.look = &look;
+        view.extent = h.extent;
+        view.idiom = idiom;
+        view.phoneMenu = false;
+        view.windowApp.transcriptStyle.replyWidth = 60;
+        view.windowApp.surface.ui.person_bubble_max_percent = 45;
+        const auto begin = [&] { return beginWindowFrame(view, h.kit, h.fonts); };
+        CHECK(begin());
+        CHECK(!begin());
+        for (bool full : {false, true}) {
+            view.windowApp.surface.flags.mobile_full_width_replies = full;
+            CHECK(windowWantsFrame(view));
+            CHECK(begin());
+            CHECK(!begin());
+            CHECK(look.transcriptStyle.replyWidth == (full ? 100 : 60));
+            CHECK(look.ui.person_bubble_max_percent == (full ? 100 : 45));
+            CHECK(!windowWantsFrame(view));
+            view.breathing = true;
+            CHECK(windowWantsFrame(view));
+            view.breathing = false;
+        }
+    }
+}
+
 void warningsUseReplyWidthFromTheLeft() {
     Harness h;
     const std::string warning = "WARNING: " + std::string(30, 'x') + " ";
     std::string text;
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
-    for (bool mobile : {false, true}) {
-        h.view.fullWidthMessages = mobile;
+    for (const char* idiom : {"desktop", "phone", "pad"}) {
+        h.conversationOn(idiom);
+        const bool mobile = h.view.idiom != "desktop";
         h.frame(); h.frame();
         const auto entry = h.entries().front();
         const auto row = h.bounds(entry);
@@ -10636,8 +10678,11 @@ void scrolledUpKeepsItsPlaceAsHeightsAreMeasured() {
 
 // With `queued` prompts in the tab's queue, drawn after the transcript: the column's last item is the newest queued
 // prompt if there is one, else the newest entry.
-void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued) {
+void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued, const char* idiom = "desktop") {
     Harness h;
+    h.conversationOn(idiom);
+    if (h.view.idiom == "phone") h.extent = h.view.extent = {402, 874};
+    if (h.view.idiom == "pad") h.extent = h.view.extent = {1024, 900};
     // Enough entries that only those in sight and a screen either side are declared, with a spacer above them.
     constexpr int kLines = 600;
     for (int i = 0; i < kLines; ++i)
@@ -14216,7 +14261,7 @@ void desktopRepliesWrapAtTwoThirds() {
              Case{true, 402.f}, Case{true, 1024.f}, Case{true, 1366.f}}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.fullWidthMessages = mobile;
+        h.conversationOn(mobile ? (viewport < 600 ? "phone" : "pad") : "desktop");
         std::string reply;
         for (int i = 0; i < 12; ++i) reply += "The nightly went red in the link walk when the window reconnected early. ";
         h.model.append(0, {EntryKind::AI, reply});
@@ -14295,7 +14340,7 @@ void compactWidthRepliesTakeTheWholeColumn() {
     float text = 0, column = 0;
     widths(&text, &column);
     CHECK(column > 100 && text < column * 0.7f);
-    h.view.fullWidthMessages = true;
+    h.conversationOn("phone");
     h.frame();
     h.frame();
     float fullText = 0, fullColumn = 0;
@@ -14556,6 +14601,78 @@ void promptReturnsToLatest() {
     }
 }
 
+// With no system fonts available Prax lays out the label but the text leaf has no glyph bounds.
+// Check the reserved clock box in that case and the actual text wherever it is measured.
+PrRect clockBounds(const Harness& h, PrLayoutNode clock) {
+    const auto text = h.bounds(clock);
+    return text.right > text.left ? text : h.bounds(prLayoutNodeParent(h.tree, clock));
+}
+
+// Keep the selection still while only the viewport changes. A reveal using the previous layout
+// sees an already-visible tab and leaves the selected end of the strip off screen after shrinking.
+void resizeKeepingHeaderSelection(Harness& h, bool captioned) {
+    const auto selected = h.model.tab_count() - 1;
+    h.model.select_tab(selected);
+    h.extent = h.view.extent = {740, 780};
+    h.frame(); h.frame();
+    h.extent = h.view.extent = {360, 780};
+    h.frame();
+    if (!h.look.tabs.reserveWidth) h.frame();
+    CHECK(h.model.active() == selected);
+    CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+    if (h.view.headerTabs == kPrLayoutNodeNone) return;
+    const auto lane = h.bounds(h.view.headerTabs);
+    const auto tab = h.bounds(h.view.tabNodes[selected]);
+    CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
+    CHECK(lane.right <= h.extent.x + 1);
+    if (captioned) {
+        CHECK(h.view.accountAnchor != kPrLayoutNodeNone);
+        if (h.view.accountAnchor == kPrLayoutNodeNone) return;
+        CHECK(h.hasText(h.view.accountAnchor, "Work"));
+        const auto button = h.bounds(h.view.accountAnchor);
+        CHECK(button.left >= tab.left - 1 && button.right <= tab.right + 1);
+    }
+}
+
+// A narrow unnotched header must scroll only its tab lane. Phones use the AI list instead.
+void narrowHeader() {
+    Harness held(aisNamed(18), true);
+    resizeKeepingHeaderSelection(held, false);
+    // The single AI group without clock or + needs the same full-width row and divider.
+    for (const auto form : {"desktop", "pad", "single"}) {
+        const bool single = std::string_view(form) == "single";
+        const bool tablet = std::string_view(form) == "pad";
+        Harness h(aisNamed(18), true, !single);
+        h.view.idiom = tablet ? "pad" : "desktop";
+        h.view.device.systemShowsClock = tablet;
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, !single};
+        for (const float width : {520.f, 390.f}) {
+            h.extent = h.view.extent = {width, 780};
+            for (const auto selected : {h.model.tab_count() - 1, std::size_t(8), std::size_t(0)}) {
+                h.model.select_tab(selected);
+                h.frame();    // no second frame to repair a reveal based on the old width
+                const auto tab = h.bounds(h.view.tabNodes[selected]);
+                const auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
+                CHECK((clock == kPrLayoutNodeNone) == (tablet || single));
+                // The date can clip inside its label. The label itself cannot cover the selected tab.
+                const float end = clock == kPrLayoutNodeNone ? width : h.bounds(prLayoutNodeParent(h.tree, clock)).left;
+                CHECK(end <= width);
+                CHECK(tab.left >= -1 && tab.right <= end + 1);
+                CHECK(h.bounds(h.window()).right <= width + 1);
+                CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+                if (h.view.headerTabs == kPrLayoutNodeNone) continue;
+                const auto lane = h.bounds(h.view.headerTabs);
+                CHECK(near(h.bounds(prLayoutNodeParent(h.tree, h.view.headerTabs)).right, width));
+                CHECK(lane.left >= -1 && lane.right <= end + 1);
+                CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
+                PrLayoutScrollInfo info{};
+                CHECK(prLayoutNodeScrollInfo(h.tree, h.view.headerTabs, &info));
+                CHECK(info.range.right.raw > 0);
+            }
+        }
+    }
+}
+
 void notchAwareHeader() {
     Harness h(aisNamed(18), true, true);
     h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
@@ -14566,7 +14683,7 @@ void notchAwareHeader() {
     CHECK(near(lane.left, 0) && near(lane.right, 428));
     auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
     CHECK(clock != kPrLayoutNodeNone);
-    CHECK(h.bounds(clock).left >= 572 && h.bounds(clock).right <= h.extent.x);
+    CHECK(clockBounds(h, clock).left >= 572 && clockBounds(h, clock).right <= h.extent.x);
     const auto header = prLayoutNodeParent(h.tree, h.view.headerTabs);
     CHECK(colorMatches(fillOf(h, header), 0x000000));
     CHECK(near(fillOf(h, header).a, 1));
@@ -14586,16 +14703,16 @@ void notchAwareHeader() {
     h.frame(); h.frame();
     CHECK(h.bounds(h.view.headerTabs).top >= 38);
     clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
-    CHECK(h.bounds(clock).top >= 38);
-    CHECK(h.bounds(clock).right <= h.extent.x);
-    CHECK(h.bounds(h.view.transcript).top > h.bounds(clock).bottom);
+    CHECK(clockBounds(h, clock).top >= 38);
+    CHECK(clockBounds(h, clock).right <= h.extent.x);
+    CHECK(h.bounds(h.view.transcript).top > clockBounds(h, clock).bottom);
     h.model.select_tab(0); h.frame(); h.frame();
     CHECK(near(h.board.extent.y, h.extent.y - h.view.headerHeight));
     // Moving to an unobscured monitor restores the full-width header.
     h.view.headerNotch = {};
     h.extent = h.view.extent = {1000, 780};
     h.frame(); h.frame();
-    CHECK(h.view.headerTabs == kPrLayoutNodeNone);
+    CHECK(h.view.headerTabs != kPrLayoutNodeNone && h.bounds(h.view.headerTabs).right > 572);
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
 }
 
@@ -14673,7 +14790,7 @@ void compactHeader() {
                 const PrRect b = h.bounds(tab);
                 out.insert(out.end(), {b.left, b.top, b.right, b.bottom});
             }
-            const PrRect c = h.bounds(h.findText(h.window(), clockText));
+            const PrRect c = clockBounds(h, h.findText(h.window(), clockText));
             out.insert(out.end(), {c.left, c.top, c.right, c.bottom});
             return out;
         };
@@ -14693,7 +14810,7 @@ void compactHeader() {
         CHECK(h.view.headerTabs != kPrLayoutNodeNone);
         CHECK(h.bounds(h.view.headerTabs).right <= 428 + 1);
         const auto clock = h.findText(h.window(), clockText);
-        CHECK(clock != kPrLayoutNodeNone && h.bounds(clock).left >= 572 - 1);
+        CHECK(clock != kPrLayoutNodeNone && clockBounds(h, clock).left >= 572 - 1);
         CHECK(near(h.height(h.view.tabNodes.front()), kPill));
         h.view.headerNotch = {440, 0, 560, 100};
         h.frame(); h.frame();
@@ -14705,7 +14822,7 @@ void compactHeader() {
         h.frame(); h.frame();
         CHECK(near(h.view.headerHeight, 38 + kNow + kBorder + kDivider));
         CHECK(h.bounds(h.view.headerTabs).top >= 38 - 1);
-        CHECK(h.bounds(h.findText(h.window(), clockText)).top >= 38 - 1);
+        CHECK(clockBounds(h, h.findText(h.window(), clockText)).top >= 38 - 1);
     }
     {
         // Larger text: the strip scales with it and the pills with their own height.
@@ -14791,7 +14908,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     wait(false);
     CHECK(!h.hasText(h.window(), "Fri 27 Nov 12:46 PM"));
     h.view.headerNotch = {440, 0, 560, 38}; h.frame(); h.frame();
-    CHECK(!h.view.windowApp.surface.flags.notch_aware && h.view.headerTabs == kPrLayoutNodeNone);
+    CHECK(!h.view.windowApp.surface.flags.notch_aware && near(h.bounds(h.view.headerTabs).right, h.extent.x));
     h.time = 28; h.frame(); const auto off = ink();
     h.time = 29.4; h.frame(); CHECK(std::abs(ink() - off) < 0.01 && !h.view.energyAnimating);
     CHECK(uiFormat("{account} / {value}", {{"account", "{value}"}, {"value", "safe"}}) == "{value} / safe");
@@ -15349,6 +15466,7 @@ const InputCase kInputCases[] = {
     {"sentBubblesBalanceShortWraps", [] { sentBubblesBalanceShortWraps(); }},
     {"sentBalanceMeasuresOnce", [] { sentBalanceMeasuresOnce(); }},
     {"workLinesClipAtReplyWidth", [] { workLinesClipAtReplyWidth(); }},
+    {"mobileWidthFollowsLivePolicy", [] { mobileWidthFollowsLivePolicy(); }},
     {"warningsUseReplyWidthFromTheLeft", [] { warningsUseReplyWidthFromTheLeft(); }},
     {"conversationBubblesAndSignInCard", [] { conversationBubblesAndSignInCard(); }},
     {"signInCardInTheShippedMenu", [] { signInCardInTheShippedMenu(); }},
@@ -15376,6 +15494,8 @@ const InputCase kInputCases[] = {
     {"cutLineStaysWithItsTabAndDraft", [] { cutLineStaysWithItsTabAndDraft(); }},
     {"scrollPastTheEndCountsTheLastItemOnce", [] { scrollPastTheEndCountsTheLastItemOnce(); }},
     {"scrolledUpKeepsItsPlaceAsHeightsAreMeasured", [] { scrolledUpKeepsItsPlaceAsHeightsAreMeasured(); }},
+    {"phoneScroll", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0, "phone"); }},
+    {"tabletScroll", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0, "pad"); }},
     {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(0)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0); }},
     {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(3)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(3); }},
     {"toolLinesAreOneCompactLine", [] { toolLinesAreOneCompactLine(); }},
@@ -15502,7 +15622,14 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--long-entries") { longEntriesLayOutAsWhole(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") {
+        personBubblesWrapFromTheRight();
+        desktopRepliesWrapAtTwoThirds();
+        mobileWidthFollowsLivePolicy();
+        warningsUseReplyWidthFromTheLeft();
+        workLinesClipAtReplyWidth();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); longRunsEndWell(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
@@ -15688,7 +15815,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-band") { longReplyFirstLineSitsOnTheBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); narrowHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--problem-tab") { problemStaysWithItsTab(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
@@ -16171,6 +16298,12 @@ int main(int argc, char** argv) {
                 CHECK(colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices);
             };
             restyle(argv[2], false);
+            {
+                Harness captioned(aisNamed(18), true);
+                captioned.view.application = styled.view.application;
+                captioned.view.accountCaption = [] { return "Work"; };
+                resizeKeepingHeaderSelection(captioned, true);
+            }
             checkTextPaint(styled, "Fixture question", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture queued", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture chat", 0xf0e0d0, styled.look.tabs.fill);

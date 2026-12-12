@@ -14,6 +14,7 @@
 #include "help_sheet.h"
 #include "pr/json.h"
 #include "style.h"
+#include "sync/dashboards.h"
 
 namespace nexus {
 namespace {
@@ -755,6 +756,40 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         return false;
     };
     surface = {};
+    const auto dashboards = prJsonMember(doc, 0, {"dashboards", 10});
+    if (dashboards != kPrJsonMissing) {
+        whereIs("dashboards must map tab names to objects");
+        if (prJsonKind(doc, dashboards) != PrJsonKind_Object) return fail();
+        for (auto i = prJsonFirst(doc, dashboards); i != kPrJsonMissing; i = prJsonAfter(doc, dashboards, i)) {
+            const std::string name(stringAt(doc, i));
+            const auto entry = prJsonMember(doc, dashboards, {name.data(), name.size()});
+            whereIs("dashboards needs a valid tab name and an object for each dashboard");
+            if (name.empty() || name.size() > sync::kDashboardNameMax || prJsonKind(doc, entry) != PrJsonKind_Object ||
+                std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return fail();
+            whereIs("dashboards needs unique names");
+            auto [it, added] = surface.dashboards.try_emplace(name);
+            if (!added) return fail();
+            DashboardStyle& look = it->second;
+            for (auto j = prJsonFirst(doc, entry); j != kPrJsonMissing; j = prJsonAfter(doc, entry, j)) {
+                const auto key = stringAt(doc, j);
+                const auto value = prJsonMember(doc, entry, {key.data(), key.size()});
+                whereIs("dashboards." + name + "." + std::string(key) + " must be style, script, fit_selector or origin (strings)");
+                if (prJsonKind(doc, value) != PrJsonKind_String) return fail();
+                const auto text = stringAt(doc, value);
+                if (key == "style") look.style = text;
+                else if (key == "script") look.script = text;
+                else if (key == "fit_selector") look.fitSelector = text;
+                else if (key == "origin") {
+                    whereIs("dashboards." + name + ".origin needs an HTTP(S) origin without a path");
+                    if (!(text.starts_with("http://") || text.starts_with("https://"))) return fail();
+                    const auto host = text.substr(text.find("://") + 3);
+                    if (host.empty() || host.find_first_of("/?#@ \t\r\n") != std::string_view::npos) return fail();
+                    look.origin = text;
+                }
+                else return fail();
+            }
+        }
+    }
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6}); whereIs("sounds");
     if (sounds != kPrJsonMissing) {
         // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.

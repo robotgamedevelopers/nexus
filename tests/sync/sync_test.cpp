@@ -2054,7 +2054,9 @@ void sessions_dashboards_appended() {
         const List reordered{several[2], several[0], several[1]};
         const List fewer{several[0], several[2]};
         Sessions at = a;
-        for (const List& next : {moved, renamed, reordered, fewer, List{}, one}) {
+        List identified = several;
+        identified[0].id = "sprint";
+        for (const List& next : {identified, moved, renamed, reordered, fewer, List{}, one}) {
             Sessions changed = at;
             changed.setDashboards(next);
             CHECK(!(changed == at) && !changed.diff_from(at).empty());

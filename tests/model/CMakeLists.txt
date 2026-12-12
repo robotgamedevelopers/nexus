@@ -248,6 +248,8 @@ add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
 set_tests_properties(attachments_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME client_signing_unit COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/client_signing.cmake")
+set_tests_properties(client_signing_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME reload_attempts_unit COMMAND reload_attempts_test)
 set_tests_properties(reload_attempts_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME prompt_quotes_unit COMMAND prompt_quotes_test)
@@ -1735,6 +1737,20 @@ if(NEXUS_SERVER_PARTS)
     # A server that ignores NEXUS_HOUSEKEEPING=off starts a timer or pressure run the spec has no step for.
     tlc_test(tlc_housekeeping_trace_faulty_unscheduled HousekeepingTrace HousekeepingTrace.cfg deadlock
              SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500 FAULTY unscheduled)
+    add_executable(terminal_pointer_walk terminal_pointer_walk.cpp)
+    target_include_directories(terminal_pointer_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(terminal_pointer_walk PRIVATE ${warnings})
+    add_dependencies(model_checks terminal_pointer_walk)
+    tlc_test(tlc_terminals_pointer_spec TerminalPointer TerminalPointer.cfg pass)
+    tlc_test(tlc_terminals_pointer_orphan TerminalPointerTrace TerminalPointerTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1
+             STEPS 200 FAULTY orphan)
+    tlc_test(tlc_terminals_pointer_trace TerminalPointerTrace TerminalPointerTrace.cfg pass
+             SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1 STEPS 200)
+    tlc_test(tlc_terminals_pointer_faulty TerminalPointerTrace TerminalPointerTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1
+             STEPS 200 FAULTY shift)
+
     # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
     # ServerTerminalsTrace.tla.
     add_executable(terminals_walk terminals_walk.cpp)
