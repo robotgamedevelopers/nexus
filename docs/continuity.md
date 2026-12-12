@@ -115,7 +115,17 @@ Another AI's message waiting for it is dropped too, never silently: its sender g
 delivery <id>` says `DROPPED`, so it can send it again (`Hub::dropMail`; the owner, 2026-12-11, "a queued prompt AND a
 queued bus message are both gone after /restart"). The window's own are untouched: a
 bubble held in the tab (typed, not sent) and every draft stay, as AGENTS.md's locked rules keep them (only the
-person's send or Command-Delete takes a held bubble).
+person's send or Command-Delete takes a held bubble). What the window was still sending to that AI goes, as `/stop`
+cancels it: a prompt whose attachments are uploading and the commands queued behind it (`FrameHost::cancelUploads`,
+run by `/restart` as by `/stop`, `/stop all` and Command-Escape), so nothing typed before the restart reaches the fresh
+driver after it. The window sends the restart at once, never behind an upload, and does nothing more: the restart is
+the server's.
+
+**Never refused by the window's rules**: `/stop`, `/stop all` and `/restart` typed exactly (whitespace aside) in an AI's
+tab, and Command-Escape, are acted on natively before the client policy is asked (`nativeCommand` in `src/view.cpp`,
+`lockStopKey` in `src/window_app.cpp`), so client rules (a bundle the server pushed included) that answer them with a
+notice, nothing or a send to the AI, or that fail, cannot turn them into a prompt or into nothing
+(`stopAndRestartOutrunThePolicy`). `/restart window` is the window's own and stays the policy's.
 
 **After it**: the person's own `/restart` ends a stop, as their prompt does, so the AI is ready for their next
 prompt, at rest with nothing queued and nothing of another AI's left to open a turn. `nexus-server restart-ai` (an admin AI's or a shell's) of an AI the person had stopped

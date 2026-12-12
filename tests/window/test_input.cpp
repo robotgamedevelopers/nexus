@@ -13588,9 +13588,9 @@ void restartKeepsTheWindowsHeldBubbleAndDrafts() {
 }
 
 // Under the client rules of 1.0.69 and before, applied on the owner's machine (~/.nexus/client/policy.bundle.json),
-// "/restart" is the window's restart: a draft of exactly "/restart" still reaches the AI's restart (view.cpp, review of
-// 06cebecc), never the window's and never the AI as a prompt. The bundle is the packaged one with that row put back.
-// Plant: drop Delivery::Restart from the restartText conversion in view.cpp promptKey.
+// "/restart" is the window's restart: a draft of exactly "/restart" still reaches the AI's restart (view.cpp
+// nativeCommand, ahead of the policy), never the window's and never the AI as a prompt. The bundle is the packaged one
+// with that row put back. Plant: drop the nativeCommand guard from view.cpp promptKey.
 void oldRulesRestartIsTheAIs() {
     std::string why;
     std::string bundle = policy::packagedBundle("client", why);
@@ -13617,6 +13617,65 @@ void oldRulesRestartIsTheAIs() {
     h.enter();
     h.frame();
     CHECK(aiRestarts == 1 && restarts == 0 && h.active().draft.empty() && h.active().transcript.empty());
+}
+
+// The person's /stop, /stop all and /restart, typed exactly in an AI's tab, and Command-Escape, are never refused
+// (AGENTS.md "Stopping"; Glenn, 2026-12-11): the window acts on them natively, ahead of the client policy (view.cpp
+// nativeCommand, window_app.cpp lockStopKey), so rules that answer them with a notice, a send to the AI, nothing, or
+// that fail (a bundle the server pushed, say) change nothing: each still stops, stops all, or sends the AI's restart,
+// and never the window's restart. The rules are the packaged ones with a row planted first in prompt_key, and with
+// Command-Escape bound to help. Plant: drop the nativeCommand guard from promptKey, or lockStopKey from the window app.
+void stopAndRestartOutrunThePolicy() {
+    std::string why;
+    const std::string packaged = policy::packagedBundle("client", why);
+    CHECK(why.empty() && !packaged.empty());
+    const std::string at = R"(if event == \"prompt_key\":\n)";
+    const std::string escape = R"((\"Command+Escape\", \"stop\"))";
+    CHECK(packaged.find(at) != std::string::npos && packaged.find(escape) != std::string::npos);
+    if (packaged.find(at) == std::string::npos || packaged.find(escape) == std::string::npos) return;
+    const char* answers[] = {
+        R"(return [{\"op\": \"notice\", \"text\": \"planted\"}])",
+        R"(return [{\"op\": \"send\"}])",
+        R"(return [])",
+        R"(fail(\"planted\"))",
+    };
+    int variant = 0;
+    for (const char* answer : answers) {
+        std::string bundle = packaged;
+        bundle.insert(bundle.find(at) + at.size(),
+            std::string(R"(        if \" \".join(state[\"text\"].split()) in [\"/stop\", \"/stop all\", \"/restart\"]:\n)") +
+            "            " + answer + R"(\n)");
+        bundle.replace(bundle.find(escape), escape.size(), R"((\"Command+Escape\", \"help\"))");
+        const std::string path = "./planted-stop-rules-" + std::to_string(variant++) + ".bundle.json";
+        {
+            std::ofstream out(path, std::ios::binary);
+            out << bundle;
+        }
+        auto host = std::make_shared<policy::Host>("client");
+        CHECK(host->adopt(path, why) != 0 && why.empty());
+        Harness h;
+        h.view.application = host;
+        int stopAlls = 0, aiRestarts = 0, windowRestarts = 0;
+        h.view.stopAll = [&] { ++stopAlls; };
+        h.view.restartAI = [&] { ++aiRestarts; };
+        h.view.restartClient = [&] { ++windowRestarts; };
+        h.frame();
+        h.type("/stop");
+        h.enter();
+        h.frame();
+        CHECK(h.stops == 1 && stopAlls == 0 && h.active().draft.empty() && h.active().transcript.empty());
+        h.type("  /stop   all ");
+        h.enter();
+        h.frame();
+        CHECK(h.stops == 1 && stopAlls == 1 && h.active().draft.empty() && h.active().transcript.empty());
+        h.type("/restart");
+        h.enter();
+        h.frame();
+        CHECK(aiRestarts == 1 && windowRestarts == 0 && h.active().draft.empty() && h.active().transcript.empty());
+        h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+        CHECK(h.stops == 2 && !h.view.help.open);
+        std::remove(path.c_str());
+    }
 }
 
 // /help opens the help sheet over the whole window: the slash commands and the keyboard, each in groups, one short row
@@ -15639,6 +15698,7 @@ const InputCase kInputCases[] = {
     {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
     {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
     {"oldRulesRestartIsTheAIs", [] { oldRulesRestartIsTheAIs(); }},
+    {"stopAndRestartOutrunThePolicy", [] { stopAndRestartOutrunThePolicy(); }},
     {"restartKeepsTheWindowsHeldBubbleAndDrafts", [] { restartKeepsTheWindowsHeldBubbleAndDrafts(); }},
     {"helpIsASheet", [] { helpIsASheet(); }},
     {"scannerTwoThirdsAndGreyOverflowPill", [] { scannerTwoThirdsAndGreyOverflowPill(); }},
