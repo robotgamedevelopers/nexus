@@ -119,6 +119,13 @@ check() {
   return "$rc"
 }
 
+check_both() {
+  local failed=0
+  check "$1" nightly.yml || failed=1
+  check "$1" nightly-wide.yml || failed=1
+  return "$failed"
+}
+
 if [ "${1-}" = --selftest ]; then
   bad=0
   planted=tests/ci/nightly-no-limit
@@ -149,6 +156,14 @@ called-short|inputs.prime && 7200 || 2
 called-capped|a configure here lacks
 cmake-keeps-timeouts|does not include(cmake/no_test_timeouts.cmake)
 CASES
+  # Both jobs have a short limit. The daily error must not hide the weekly error.
+  if out=$(check_both "$planted/job-short-timeout" 2>&1) ||
+      [[ "$out" != *"file=.github/workflows/nightly.yml,"*"timeout-minutes: 360"* ||
+         "$out" != *"file=.github/workflows/nightly-wide.yml,"*"timeout-minutes: 120"* ]]; then
+    echo "::error title=nightly-no-limit-check self-test::expected both short job limits"; echo "$out"; bad=1
+  else
+    echo "nightly-no-limit-check, both workflows reported their short limits"
+  fi
   exit "$bad"
 fi
-check "${1:-.}" && check "${1:-.}" nightly-wide.yml
+check_both "${1:-.}"

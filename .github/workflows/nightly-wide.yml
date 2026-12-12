@@ -6,8 +6,10 @@ on:
   schedule:
     # One tlc-large runner serves both workflows. Give Saturday's 09:17 UTC job
     # its estimated 14 hours plus 20 minutes before requesting the weekly run.
-    # Even the longest single check can exceed a day, so a daily request would
-    # keep another wide run waiting while the regular checks need the runner.
+    # Two eight-core checks can run together. The longest took 46.6 hours
+    # alone and may take longer under contention. Sunday's model-large waits.
+    # GitHub cancels self-hosted jobs queued for 24 hours, so one or two daily
+    # results per week may be lost. Check actual queue and run times after rollout.
     - cron: "37 23 * * 6"
   workflow_dispatch:
 
