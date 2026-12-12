@@ -41,6 +41,10 @@ void set_env_var(const char* k, const std::string& v) {
 int run_app_host(int argc, char** argv) {
     const char* role = argv[2];
     const std::string root = argv[3], build_id = argv[4];
+    if (root.empty() || build_id.empty()) {
+        std::fprintf(stderr, "nexus core app: ROOT and BUILD_ID must not be empty\n");
+        return 2;
+    }
     const bool server = std::strcmp(role, "server") == 0;
     if (!server && std::strcmp(role, "window") != 0) {
         std::fprintf(stderr, "nexus core app: role must be server or window\n");
@@ -71,6 +75,9 @@ int run_app_host(int argc, char** argv) {
     for (int i = 5; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect-handover") == 0) {
             opts.flags |= 1u;
+        } else {
+            std::fprintf(stderr, "nexus core app: unknown option '%s'\n", argv[i]);
+            return 2;
         }
     }
     std::fprintf(stdout, "IFACE\n");
@@ -95,6 +102,10 @@ int core_fault(const platform::Status& s) {
 
 int run_daemon(int argc, char** argv) {
     const std::string root = argv[2], id = argv[3];
+    if (root.empty() || id.empty()) {
+        std::fprintf(stderr, "nexus core run: ROOT and BUILD_ID must not be empty\n");
+        return 2;
+    }
     std::string hl_env;
     bool headless = platform::environment_value("NEXUS_CORE_HEADLESS", hl_env) && hl_env == "1";
     bool once = false;
