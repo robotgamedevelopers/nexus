@@ -36,7 +36,7 @@ pub const CLIENT_KEYS: &[&str] = &[
 
 /// What AGENTS.md's "How nexus behaves (locked: the owner's decisions)" fixes, by the setting that would change it, and
 /// the rule. Show can read these settings. Set, unset and apply cannot supply new overrides.
-/// Undo can restore a previous local value from history, subject to window validation.
+/// Undo drops locked overrides and leaves the shipped rule in effect.
 pub const LOCKED: &[(&str, &str)] = &[
     ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
@@ -243,12 +243,91 @@ pub fn replacement(config: &Value) -> Result<Value> {
     Ok(config["settings"].clone())
 }
 
+// readTranscriptStyle in src/window_app.cpp rejects unknown fields in these three
+// objects. The shipped config omits optional fields (including scanner_motion).
+// Other maps, such as tool_inks, use names chosen by the person.
+const TRANSCRIPT_FIELDS: &[&str] = &[
+    "battery_animation_idle_seconds", "bus_ink", "caption_padding_x", "caption_padding_y", "code_background",
+    "code_fill", "code_ink", "code_padding", "code_radius", "code_size_offset", "command_ink", "compaction",
+    "conversation_panel", "disconnected_outline_still", "fill", "flash_seconds", "glyph_peak", "glyph_seconds",
+    "glyph_stagger", "goal_fill", "goal_gap", "goal_ink", "goal_label", "goal_max_height_fraction",
+    "goal_max_height_percent", "goal_max_width_fraction", "goal_min_height", "goal_outline_width", "goal_padding",
+    "heading_gap_lines", "hidden_notice_fragments", "hidden_tool_prefixes", "hide_mode", "highlight_energy",
+    "highlight_seconds", "idle_animations", "ink", "lead_gap_lines", "link_ink", "list_gap_em",
+    "list_item_gap_lines", "markdown", "message_inks", "modal_outline_width", "modal_pulse_slowdown", "notice_ink",
+    "panel_fill", "pending_dash_seconds", "pending_outline_width", "pending_text_pulse", "pending_text_seconds",
+    "person_bold", "person_flash_peak", "person_flash_seconds", "person_headings", "person_ink", "radius",
+    "read_path_ink", "reply_measure", "reply_width", "scanner_count_hold", "scanner_curve", "scanner_ease",
+    "scanner_fade", "scanner_gap", "scanner_ink", "scanner_motion", "scanner_nudge_dark_seconds",
+    "scanner_nudge_peak", "scanner_nudge_seconds", "scanner_pause", "scanner_peak", "scanner_pulse_floor",
+    "scanner_seconds", "sent_outline_ink", "sent_outline_width", "show_notices", "show_tools", "status_ink",
+    "switch_email_ink", "tool_chevron", "tool_chevron_gap", "tool_chevron_ink", "tool_chevron_size", "tool_gap",
+    "tool_inks", "tool_previews", "tool_prompts", "work_lines",
+];
+
+fn retain_fields(settings: &mut Value, key: &str, fields: &[&str], skipped: &mut Vec<String>) -> Result<()> {
+    let path = key_path(key)?;
+    let Some(map) = path.iter().try_fold(&mut *settings, |v, part| v.get_mut(part)).and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let was_empty = map.is_empty();
+    map.retain(|name, _| {
+        if fields.contains(&name.as_str()) {
+            return true;
+        }
+        skipped.push(format!("{key}.{name} is retired"));
+        false
+    });
+    if !was_empty && map.is_empty() {
+        put(settings, &path, None)?;
+    }
+    Ok(())
+}
+
+// Filter both sides of snapshot comparisons identically. The last undo may
+// already have discarded fields present in the preceding apply's after image.
+fn restorable(mut settings: Value, skipped: &mut Vec<String>) -> Result<Value> {
+    let object = settings.as_object_mut().context("missing settings in client history")?;
+    object.retain(|key, _| {
+        if CLIENT_KEYS.contains(&key.as_str()) {
+            return true;
+        }
+        skipped.push(format!("{key} is retired"));
+        false
+    });
+    for &(key, _) in LOCKED {
+        let path = key_path(key)?;
+        for depth in 1..=path.len() {
+            let prefix = &path[..depth];
+            let Some(value) = get(&settings, prefix) else { break };
+            if depth == path.len() || !value.is_object() {
+                skipped.push(format!("{key} is locked"));
+                put(&mut settings, prefix, None)?;
+                break;
+            }
+        }
+    }
+    retain_fields(&mut settings, "transcript_style", TRANSCRIPT_FIELDS, skipped)?;
+    retain_fields(&mut settings, "transcript_style.hide_mode", &["kinds", "notice_fragments", "peer_talk"], skipped)?;
+    retain_fields(&mut settings, "transcript_style.compaction",
+                  &["fill", "outline", "ink", "running", "done", "merging", "closed_all"], skipped)?;
+    Ok(settings)
+}
+
+fn undo_text(mut text: String, skipped: &[String]) -> String {
+    for reason in skipped {
+        text.push_str(&format!(" Skipped override because {reason}."));
+    }
+    text
+}
+
 /// Plan `request` (verb set, unset, apply or undo; key; value; who; ai; time) over the layer's `settings` and `history`.
 pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan> {
     let verb = field(request, "verb")?;
     let who = field(request, "who")?;
     let ai = request.get("ai").and_then(Value::as_str).unwrap_or("");
     let time = field(request, "time")?;
+    let mut skipped = Vec::new();
     // Keep a whole replacement as one undo step. History stays on the client.
     let last_apply = if verb == "undo" {
         in_effect(history).last().copied().filter(|&n| history[n]["verb"] == "apply")
@@ -259,14 +338,11 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
         let next = match last_apply {
             Some(n) => {
                 ensure!(
-                    history[n].get("after") == Some(settings),
+                    restorable(history[n]["after"].clone(), &mut Vec::new())?
+                        == restorable(settings.clone(), &mut Vec::new())?,
                     "the client settings changed since the last apply. Undo would overwrite those changes"
                 );
-                // Restore the exact previous local layer, including retired preferences.
-                // The window still validates the result before publishing it.
-                let before = &history[n]["before"];
-                ensure!(before.is_object(), "missing previous settings in client history");
-                before.clone()
+                restorable(history[n]["before"].clone(), &mut skipped)?
             }
             None => replacement(&request["config"])?,
         };
@@ -278,8 +354,11 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
         return Ok(Plan {
             settings: next,
             entry,
-            text: if last_apply.is_some() { "Restored the previous client settings." }
-                  else { "Applied the client settings." }.to_owned(),
+            text: if last_apply.is_some() {
+                undo_text("Restored the previous client settings.".to_owned(), &skipped)
+            } else {
+                "Applied the client settings.".to_owned()
+            },
         });
     }
     let mut after = settings.clone();
@@ -301,9 +380,24 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
             let Some(&last) = in_effect(history).last() else { bail!("there is nothing to undo") };
             let entry = &history[last];
             let key = entry.get("key").and_then(Value::as_str).ok_or_else(|| anyhow!("history entry {last} has no key"))?;
-            // A recorded key may have been locked or retired since the edit.
-            // As with apply undo, the window validates the restored settings.
-            (key, parse_path(key)?, entry.get("before").cloned(), Some(last))
+            // Only removal may use a retired path. Filter a previous object
+            // like a snapshot so a parent edit cannot restore locked children.
+            let (path, new) = match key_path(key) {
+                Ok(path) => {
+                    let mut previous = json!({});
+                    // A placeholder lets a removal report the lock or retirement
+                    // even when the original set had no previous override.
+                    put(&mut previous, &path, Some(entry["before"].clone()))?;
+                    let allowed = restorable(previous, &mut skipped)?;
+                    let new = entry.get("before").and_then(|_| get(&allowed, &path)).cloned();
+                    (path, new)
+                }
+                Err(_) => {
+                    skipped.push(format!("{key} is retired"));
+                    (parse_path(key)?, None)
+                }
+            };
+            (key, path, new, Some(last))
         }
         other => bail!("\"{other}\" is not a verb that changes the layer: set, unset, apply or undo"),
     };
@@ -320,6 +414,7 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
         entry["undoes"] = json!(undoes);
     }
     let text = match verb {
+        "undo" if !skipped.is_empty() => undo_text(format!("Undid change {}.", undoes.unwrap_or(0)), &skipped),
         "undo" => format!("Undid change {}: {key} is {} again.", undoes.unwrap_or(0), shown(new.as_ref())),
         _ => format!("{key}: {} -> {}.", shown(before.as_ref()), shown(new.as_ref())),
     };
@@ -471,8 +566,14 @@ mod tests {
     }
 
     #[test]
-    fn undo_recovers_the_previous_local_layer_without_accepting_it_as_a_new_apply() {
-        let old = json!({"retired_setting":true, "ui_style":{"zoom_step":0.1}});
+    fn undo_skips_retired_and_locked_snapshot_fields_and_keeps_valid_siblings() {
+        let old = json!({
+            "retired_setting": true, "overlay_hotkey": "F1", "ui_keys": false,
+            "ui_style": {"zoom_step": 0.1, "body_size": 14},
+            "transcript_style": {"old_glow": true, "scanner_motion": "linear",
+                "hide_mode": {"old": true, "peer_talk": "show"}, "compaction": {"gone": true},
+                "tool_inks": {"custom": "#123456"}}
+        });
         let mut apply = request("apply", "", None);
         apply["config"] = json!({"version":1, "settings":old});
         assert!(plan(&json!({}), &[], &apply).is_err());
@@ -480,7 +581,21 @@ mod tests {
         let saved = plan(&old, &[], &apply).unwrap();
         let undo = request("undo", "", None);
         let mut entry = saved.entry;
-        assert_eq!(plan(&saved.settings, &[entry.clone()], &undo).unwrap().settings, old);
+        let restored = plan(&saved.settings, &[entry.clone()], &undo).unwrap();
+        assert_eq!(restored.settings, json!({
+            "ui_style": {"body_size": 14},
+            "transcript_style": {"scanner_motion": "linear", "hide_mode": {"peer_talk": "show"},
+                "tool_inks": {"custom": "#123456"}}
+        }));
+        assert!(restored.text.contains("ui_style.zoom_step is locked"));
+        assert!(restored.text.contains("transcript_style.old_glow is retired"));
+        assert_eq!(restored.entry["after"], restored.settings);
+        let earlier = json!({"verb":"apply", "before":{"overlay_opacity":0.8}, "after":old});
+        let mut history = vec![earlier, entry.clone()];
+        let mut settings = saved.settings.clone();
+        run(&mut settings, &mut history, undo.clone()).unwrap();
+        run(&mut settings, &mut history, undo.clone()).unwrap();
+        assert_eq!(settings, json!({"overlay_opacity":0.8}));
         entry["before"] = Value::Null;
         assert!(plan(&saved.settings, &[entry], &undo).is_err());
     }
@@ -542,7 +657,7 @@ mod tests {
         let mut s = json!({"ui_style": {"zoom_step": 0.2}, "retired_pref": true});
         let mut h = vec![
             json!({"verb": "set", "key": "ui_style.zoom_step", "before": 0.1, "after": 0.2}),
-            json!({"verb": "set", "key": "retired_pref", "after": true}),
+            json!({"verb": "set", "key": "retired_pref", "before": false, "after": true}),
         ];
         for key in ["ui_style.zoom_step", "retired_pref"] {
             assert!(plan(&s, &h, &request("unset", key, None)).is_err());
@@ -550,9 +665,29 @@ mod tests {
         run(&mut s, &mut h, request("undo", "", None)).unwrap();
         assert_eq!(s, json!({"ui_style": {"zoom_step": 0.2}}));
         assert_eq!(h[2]["undoes"], 1);
-        run(&mut s, &mut h, request("undo", "", None)).unwrap();
-        assert_eq!(s, json!({"ui_style": {"zoom_step": 0.1}}));
+        let text = run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert!(text.contains("ui_style.zoom_step is locked"));
+        assert_eq!(s, json!({}));
         assert_eq!(h[3]["undoes"], 0);
+        assert!(h[3].get("after").is_none());
+    }
+
+    #[test]
+    fn undo_consumes_retired_unset_and_filters_parent_overrides() {
+        let mut s = json!({});
+        let mut h = vec![
+            json!({"verb":"unset", "key":"ui_style", "before":{"zoom_min":0.3,"body_size":14}}),
+            json!({"verb":"unset", "key":"transcript_style.old_glow", "before":true}),
+            json!({"verb":"unset", "key":"take_queue", "before":true}),
+        ];
+        for key in ["take_queue", "transcript_style.old_glow"] {
+            let text = run(&mut s, &mut h, request("undo", "", None)).unwrap();
+            assert!(text.contains(key) && text.contains("retired"));
+            assert_eq!(s, json!({}));
+        }
+        run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert_eq!(s, json!({"ui_style":{"body_size":14}}));
+        assert_eq!(h[5]["undoes"], 0);
     }
 
     #[test]
@@ -596,6 +731,16 @@ mod tests {
         assert!(all["effective"].get("take_queue").is_none(), "server settings are not shown as the window's");
         assert_eq!(read_layer(Some(layer_text(&settings).as_bytes())).unwrap(), settings);
         assert!(read_layer(Some(br#"{"version":2,"settings":{}}"#)).is_err());
+    }
+
+    #[test]
+    fn transcript_fields_match_the_window_reader() {
+        let reader = include_str!("../../../src/window_app.cpp").split_once("bool readTranscriptStyle(").unwrap().1;
+        let fields = reader.split_once("unknown transcript_style field").unwrap().0;
+        let mut keys: Vec<_> = fields.split("key != \"").skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0).collect();
+        keys.sort_unstable();
+        assert_eq!(keys.as_slice(), TRANSCRIPT_FIELDS);
     }
 
     // Every key the client's rules read is a client key, so the layer can set each one.

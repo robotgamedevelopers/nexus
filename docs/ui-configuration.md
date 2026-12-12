@@ -82,7 +82,9 @@ settings before trying again.
   normally `~/.nexus/client/ui-layer-history.jsonl`. If the newest entry alone is too large, the list is empty.
   A large change receipt still reports success, Git status and any history warning while omitting the values.
 
-Undo restores the previous change. Removing the person's layer file restores shipped defaults on the next frame.
+Undo restores the previous value for settings the window still allows. If a key is now locked, undo removes
+its override and reports the lock. Undo discards retired fields. Removing the person's layer file restores
+shipped defaults on the next frame.
 
 Each change is checked by the window's own validator (the client rules run with the changed layer, and their
 answer for an AI's tab, a dashboard and a terminal read as the window reads it) before anything is written. A bad

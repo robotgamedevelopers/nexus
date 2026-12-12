@@ -157,6 +157,29 @@ int main() {
     std::filesystem::remove("ui-layer.json");
     std::filesystem::remove("ui-layer-history.jsonl");
 
+    // An older client unset a field the window now rejects. Undo must consume that edit
+    // without restoring its invalid value or hiding the earlier motion change.
+    {
+        CHECK(has(call(change("set", R"(,"key":"transcript_style.scanner_motion","value":"linear")")), R"("ok":true)"));
+        const auto before = read("ui-layer.json");
+        CHECK(has(call(change("set", R"(,"key":"transcript_style.old_glow","value":true)")),
+                  "unknown transcript_style field: old_glow"));
+        std::ofstream("ui-layer-history.jsonl", std::ios::app)
+            << R"({"n":1,"verb":"unset","key":"transcript_style.old_glow","before":true})" << '\n';
+        const auto undo = call(change("undo", ""));
+        CHECK(has(undo, R"("ok":true)") && has(undo, "retired") && has(undo, "transcript_style.old_glow"));
+        CHECK(has(call(R"({"verb":"history"})"), R"("undoes":1)"));
+        CHECK(read("ui-layer.json") == before);
+        nextFrame(host, window);
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+        CHECK(has(call(change("undo", "")), R"("ok":true)"));
+        nextFrame(host, window);
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Ease);
+        CHECK(has(call(change("undo", "")), "nothing to undo"));
+        std::filesystem::remove("ui-layer.json");
+        std::filesystem::remove("ui-layer-history.jsonl");
+    }
+
 #ifdef NEXUS_UI_CALL
     // nexus_ui (server/ui_call.h): an AI's call, as the server answers a driver's `house` line with action "ui", on the
     // same layer through the same library, with no window running: set, show and undo round-trip, the next frame shows
