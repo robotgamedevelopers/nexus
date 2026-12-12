@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { guardedGitEnv, isExecutableFile, kGitGuardDir, pinnedGit } from '../../src/wall.js';
+import { gitGuardPath, guardedGitEnv, isExecutableFile, kGitGuardDir, pinnedGit } from '../../src/wall.js';
 
 const realGit = pinnedGit(process.platform, isExecutableFile);
 const guard = join(kGitGuardDir, 'git');
@@ -204,4 +204,44 @@ void test('with no pinned git the guard refuses every git, and never looks on PA
     const relative = run(guard, ['status'], root, { ...baseEnv, NEXUS_REAL_GIT: 'git' });
     assert.equal(relative.status, 128);
     assert.match(relative.err, /no pinned git/);
+});
+
+// git looks up `git-<command>` and short-named credential helpers across the whole PATH. A folder the AI writes, last
+// on the caller's PATH, holds a planted git-st and git-credential-x; the person's own config names helper `x`.
+// Plain git with that PATH runs both (the red control: the same with or without the guard before this change); the
+// guard runs git with the PATH the driver computed (gitGuardPath, which leaves that folder out), and neither runs.
+void test('the guard runs git with a PATH of what the AI cannot write: no planted git-<command> or credential helper', { skip: kNoGit }, () => {
+    const dir = join(root, 'planted');
+    const aiBin = join(dir, 'ai-bin');
+    mkdirSync(aiBin, { recursive: true });
+    const ran = (name: string): string => join(dir, `RAN-${name}`);
+    for (const name of ['git-st', 'git-credential-x']) {
+        writeFileSync(join(aiBin, name), `#!/bin/sh\ntouch '${ran(name)}'\n`);
+        chmodSync(join(aiBin, name), 0o755);
+    }
+    const hostConfig = join(dir, 'host-gitconfig');
+    writeFileSync(hostConfig, '[credential]\n\thelper = x\n');
+    const callerPath = `/usr/bin:/bin:${aiBin}`;
+    const asked = 'protocol=https\nhost=example.invalid\n\n';
+    const tryBoth = (program: string, env: Record<string, string>): string[] => {
+        rmSync(ran('git-st'), { force: true });
+        rmSync(ran('git-credential-x'), { force: true });
+        spawnSync(program, ['st'], { cwd: dir, env, encoding: 'utf8' });
+        spawnSync(program, ['credential', 'fill'], { cwd: dir, env, input: asked, encoding: 'utf8' });
+        return ['git-st', 'git-credential-x'].filter((n) => existsSync(ran(n)));
+    };
+    const plain = { ...baseEnv, PATH: callerPath, GIT_CONFIG_GLOBAL: hostConfig, GIT_TERMINAL_PROMPT: '0' };
+    // Red: plain git (as Claude's harness ran it before the guard) runs both planted programs.
+    assert.deepEqual(tryBoth(realGit ?? 'git', plain), ['git-st', 'git-credential-x']);
+    // Red: the guard handed a PATH that holds the AI's folder (as #2013 first did, passing the caller's on) runs both.
+    assert.deepEqual(tryBoth(guard, { ...guardedGitEnv(plain, realGit, `${kGitGuardDir}:${callerPath}`) }),
+        ['git-st', 'git-credential-x']);
+    // Green: the driver's PATH for git leaves the AI's folder out, whatever the caller's PATH holds.
+    const gitPath = gitGuardPath(callerPath, [dir], []);
+    assert.equal(gitPath, `${kGitGuardDir}:/usr/bin:/bin`);
+    assert.deepEqual(tryBoth(guard, guardedGitEnv(plain, realGit, gitPath)), []);
+    // Empty and relative entries (the working directory, where a planted git-st sits too) are dropped by the guard.
+    writeFileSync(join(dir, 'git-st'), `#!/bin/sh\ntouch '${ran('git-st')}'\n`);
+    chmodSync(join(dir, 'git-st'), 0o755);
+    assert.deepEqual(tryBoth(guard, guardedGitEnv(plain, realGit, `:.:ai-bin:${kGitGuardDir}:/usr/bin:/bin`)), []);
 });

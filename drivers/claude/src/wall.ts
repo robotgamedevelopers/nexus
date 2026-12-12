@@ -662,9 +662,35 @@ export function isExecutableFile(p: string): boolean {
     }
 }
 
-/** `env` with the git guard first on its PATH and the pinned git named for it (NEXUS_REAL_GIT), whatever `env` named. */
-export function guardedGitEnv(env: Readonly<Record<string, string>>, realGit: string | undefined): Record<string, string> {
-    const out: Record<string, string> = { ...env, PATH: `${kGitGuardDir}:${env['PATH'] ?? '/usr/bin:/bin'}` };
+/**
+ * The PATH the guard runs git with (NEXUS_GIT_PATH): git looks up `git-<command>`, short-named credential helpers,
+ * ssh, the pager and the editor across the whole PATH, so it holds only what the AI cannot write. The guard first (a
+ * hook or alias that runs git comes back through it), then each entry of `path` that is absolute and not inside a
+ * directory the AI's sandbox writes (`allowWrite`), unless a deny covers it (`denyWrite`: the wall keeps every PATH
+ * folder under HOME from being written). Empty and relative entries, which name the working directory, are left
+ * out, as is every folder in the AI's directory, its temporary ones and what else it writes.
+ */
+export function gitGuardPath(path: string, allowWrite: readonly string[], denyWrite: readonly string[],
+    realpath: (p: string) => string = realpathSync): string {
+    const writable = allowWrite.flatMap((p) => bothForms(p, realpath));
+    const denied = denyWrite.flatMap((p) => bothForms(p, realpath));
+    const out = [kGitGuardDir];
+    for (const d of path.split(':')) {
+        if (d === '' || !isAbsolute(d) || out.includes(d)) continue;
+        const aiWrites = bothForms(d, realpath).some((f) => writable.some((w) => within(f, w)) && !denied.some((n) => within(f, n)));
+        if (!aiWrites) out.push(d);
+    }
+    return out.join(':');
+}
+
+/**
+ * `env` with the git guard first on its PATH, the pinned git named for it (NEXUS_REAL_GIT) whatever `env` named, and
+ * the PATH git runs with (NEXUS_GIT_PATH, gitGuardPath; only the guard and the system's own folders when not given).
+ */
+export function guardedGitEnv(env: Readonly<Record<string, string>>, realGit: string | undefined,
+    gitPath = `${kGitGuardDir}:/usr/bin:/bin`): Record<string, string> {
+    const out: Record<string, string> = { ...env, PATH: `${kGitGuardDir}:${env['PATH'] ?? '/usr/bin:/bin'}`,
+        NEXUS_GIT_PATH: gitPath };
     // With none pinned, none named: the guard then refuses every git rather than find one.
     if (realGit !== undefined && isAbsolute(realGit)) out['NEXUS_REAL_GIT'] = realGit;
     else Reflect.deleteProperty(out, 'NEXUS_REAL_GIT');

@@ -6,7 +6,8 @@
 # every -c and config setting, so only the command line holds: status, diff, diff-index and diff-files get
 # --ignore-submodules=all, in place of any they were given. `git submodule`, --recurse-submodules (and clone's
 # --recursive) and submodule.recurse set true (by -c, --config-env, GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT) are
-# refused, and every git it runs takes -c submodule.recurse=false. Then it runs the pinned git, never one from PATH.
+# refused, and every git it runs takes -c submodule.recurse=false. Then it runs the pinned git, never one from PATH,
+# with the PATH the driver named for git (NEXUS_GIT_PATH), never the caller's.
 real=${NEXUS_REAL_GIT:-}
 refuse() {
     printf 'nexus git guard: %s\n' "$1" >&2
@@ -164,4 +165,20 @@ while [ "$i" -lt "$n" ]; do
     set -- "$@" "$arg"
 done
 [ "$stage" != value ] || refuse "a global option has no value"
+# git runs with the PATH the driver gave it (NEXUS_GIT_PATH, wall.ts gitGuardPath: only folders the AI cannot write),
+# never the caller's: git looks up git-<command>, short-named helpers, ssh, the pager and the editor across the whole
+# PATH. Empty and relative entries (the working directory) are dropped here too; with none given, the system's own.
+safe_path=
+old_ifs=$IFS
+IFS=:
+set -f
+for d in ${NEXUS_GIT_PATH:-/usr/bin:/bin}; do
+    case $d in
+        /*) safe_path=${safe_path:+$safe_path:}$d ;;
+    esac
+done
+IFS=$old_ifs
+set +f
+PATH=${safe_path:-/usr/bin:/bin}
+export PATH
 exec "$real" -c submodule.recurse=false "$@"
