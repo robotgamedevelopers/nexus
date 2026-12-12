@@ -2245,9 +2245,12 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
     const BenchChannel emma_chan{emma, pq_tls};
     const BenchChannel patrick_chan{patrick, pq_tls};
 
-    auto deal = [&](const std::string& id, const RepoRef& repo, const std::string& src, const std::string& root) {
+    // Each deal names its caller as the channel's (the old API's only form) unless a case says otherwise.
+    auto deal = [&](const std::string& id, const CallerIdentity& claim, const RepoRef& repo, const std::string& src,
+                    const std::string& root) {
         WorkDealRequest d;
         d.deal_id = id;
+        d.caller = claim;
         d.card_id = "c-" + id;
         d.channel_tls = pq_tls;
         d.repo = repo;
@@ -2272,13 +2275,11 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
 
     // 1. patrick's channel, a deal claiming emma (glenn owner, mas workspace) on emma's mas repo: refused.
     {
-        WorkDealRequest d = deal("imp", mas_repo, emma_repo, emma_root + "/wt");
-        d.caller = emma;
+        WorkDealRequest d = deal("imp", emma, mas_repo, emma_repo, emma_root + "/wt");
         CHECK_REFUSED(worker.run_deal(patrick_chan, d, res), Code::invalid);
         refused_cleanly(d);
         // A claim that differs from the channel's caller in the owner alone is refused too.
-        WorkDealRequest o = deal("imp-owner", robot_repo, patrick_repo, patrick_root + "/wt");
-        o.caller = patrick;
+        WorkDealRequest o = deal("imp-owner", patrick, robot_repo, patrick_repo, patrick_root + "/wt");
         o.caller.owner = AiOwner::glenn;
         CHECK_REFUSED(worker.run_deal(patrick_chan, o, res), Code::invalid);
         refused_cleanly(o);
@@ -2286,22 +2287,20 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
 
     // 2. The channel's own handshake was classical; a deal that says PQ proves nothing: refused.
     {
-        WorkDealRequest d = deal("tls", mas_repo, emma_repo, emma_root + "/wt");
+        WorkDealRequest d = deal("tls", emma, mas_repo, emma_repo, emma_root + "/wt");
         CHECK_REFUSED(worker.run_deal(BenchChannel{emma, classical_tls}, d, res), Code::invalid);
         refused_cleanly(d);
     }
 
-    // 3. The rightful seat, with no claim or a claim equal to its channel's caller: PASS.
+    // 3. The rightful seat, with a claim equal to its channel's caller or no claim at all: PASS.
     {
-        WorkDealRequest d = deal("ok", mas_repo, emma_repo, emma_root + "/wt");
+        WorkDealRequest d = deal("ok", emma, mas_repo, emma_repo, emma_root + "/wt");
         CHECK_OK(worker.run_deal(emma_chan, d, res));
-        std::printf("   deal ok: %s\n", res.reason.c_str());
         CHECK(res.verdict == Verdict::pass && is_hex40(res.head_sha));
-        WorkDealRequest same = deal("ok-same", mas_repo, emma_repo, emma_root + "/wt");
-        same.caller = emma;
+        WorkDealRequest same = deal("ok-claimless", CallerIdentity{}, mas_repo, emma_repo, emma_root + "/wt");
         CHECK_OK(worker.run_deal(emma_chan, same, res));
         CHECK(res.verdict == Verdict::pass);
-        WorkDealRequest robot = deal("ok-robot", robot_repo, patrick_repo, patrick_root + "/wt");
+        WorkDealRequest robot = deal("ok-robot", patrick, robot_repo, patrick_repo, patrick_root + "/wt");
         CHECK_OK(worker.run_deal(patrick_chan, robot, res));
         CHECK(res.verdict == Verdict::pass);
         CHECK(reserve.active_leases().empty());
@@ -2309,14 +2308,15 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
 
     // 4. source_repo_dir outside the seat's roots (granted, same repo): refused.
     {
-        WorkDealRequest d = deal("src-out", mas_repo, outside_repo, emma_root + "/wt");
+        WorkDealRequest d = deal("src-out", emma, mas_repo, outside_repo, emma_root + "/wt");
         CHECK_REFUSED(worker.run_deal(emma_chan, d, res), Code::invalid);
         refused_cleanly(d);
     }
 
     // 5. work_root outside the seat's roots, plainly or through "..": refused.
+    int wt_case = 0;
     for (const std::string& root : {outside + "/wt", emma_root + "/../outside/wt", patrick_root + "/wt"}) {
-        WorkDealRequest d = deal("wt-out", mas_repo, emma_repo, root);
+        WorkDealRequest d = deal("wt-out-" + std::to_string(wt_case++), emma, mas_repo, emma_repo, root);
         CHECK_REFUSED(worker.run_deal(emma_chan, d, res), Code::invalid);
         refused_cleanly(d);
     }
@@ -2324,10 +2324,10 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
     // 6. Confused deputy: patrick names a robot repo but points at a mas repo in his own root; or at a repo no
     //    grant names. Refused.
     {
-        WorkDealRequest d = deal("mismatch", robot_repo, patrick_mas_copy, patrick_root + "/wt");
+        WorkDealRequest d = deal("mismatch", patrick, robot_repo, patrick_mas_copy, patrick_root + "/wt");
         CHECK_REFUSED(worker.run_deal(patrick_chan, d, res), Code::invalid);
         refused_cleanly(d);
-        WorkDealRequest u = deal("ungranted", robot_repo, patrick_ungranted, patrick_root + "/wt");
+        WorkDealRequest u = deal("ungranted", patrick, robot_repo, patrick_ungranted, patrick_root + "/wt");
         CHECK_REFUSED(worker.run_deal(patrick_chan, u, res), Code::invalid);
         refused_cleanly(u);
     }
@@ -2335,7 +2335,7 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
 #if !defined(_WIN32)
     // 7. A symlink inside the seat's root that leads outside it: refused.
     {
-        WorkDealRequest d = deal("link", mas_repo, emma_link, emma_root + "/wt");
+        WorkDealRequest d = deal("link", emma, mas_repo, emma_link, emma_root + "/wt");
         CHECK_REFUSED(worker.run_deal(emma_chan, d, res), Code::invalid);
         refused_cleanly(d);
     }
@@ -2343,7 +2343,7 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
 
     // 8. A seat with no roots on this worker: refused every deal.
     {
-        WorkDealRequest d = deal("noroot", robot_repo, patrick_repo, patrick_root + "/wt");
+        WorkDealRequest d = deal("noroot", stella, robot_repo, patrick_repo, patrick_root + "/wt");
         CHECK_REFUSED(worker.run_deal(BenchChannel{stella, pq_tls}, d, res), Code::invalid);
         refused_cleanly(d);
     }
