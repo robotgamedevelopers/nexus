@@ -560,12 +560,29 @@ void run_hostile_input_hardening_tests() {
             reg.ais.clear();
             CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
         }
+        reg.home_root = "//";
+        reg.ais.clear();
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
         reg.home_root = "/Users/alice/nexus";
+        reg.limit_keeps_out = {"//"};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.limit_keeps_out.clear();
         V1Ai ai;
         ai.name = "emma";
         ai.accounts = {"acct"};
         ai.cairns_dir = "/tmp/../etc";
         reg.ais = {ai};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].cairns_dir = "//";
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].cairns_dir.clear();
+        reg.ais[0].memory_dir = "///";
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].memory_dir.clear();
+        reg.ais[0].old_homes = {"//"};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].old_homes.clear();
+        reg.ais[0].instances = {{"main", "studio", "//"}};
         CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
     }
     {

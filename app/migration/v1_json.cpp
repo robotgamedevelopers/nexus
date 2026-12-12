@@ -776,7 +776,7 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
     }
 
     if (!reg.home_root.empty()) {
-        if (!is_v1_abs_dir(reg.home_root) || reg.home_root == "/") {
+        if (!is_v1_abs_dir(reg.home_root) || same_abs_dir(reg.home_root, "/")) {
             return Status::Refused("ais.json: invalid home_root \"" + reg.home_root + "\"");
         }
         if (!home_dir.empty()) {
@@ -788,7 +788,7 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
     }
 
     for (const std::string& ko : reg.limit_keeps_out) {
-        if (!is_v1_abs_dir(ko) || ko == "/") {
+        if (!is_v1_abs_dir(ko) || same_abs_dir(ko, "/")) {
             return Status::Refused("ais.json: invalid limit_keeps_out path \"" + ko + "\"");
         }
     }
@@ -825,14 +825,14 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
             return Status::Refused("ais.json: AI \"" + ai.name + "\" default \"" + ai.preferred +
                                    "\" is not in its accounts");
         }
-        if (!ai.memory_dir.empty() && (!is_v1_abs_dir(ai.memory_dir) || ai.memory_dir == "/")) {
+        if (!ai.memory_dir.empty() && (!is_v1_abs_dir(ai.memory_dir) || same_abs_dir(ai.memory_dir, "/"))) {
             return Status::Refused("ais.json: AI \"" + ai.name + "\" has invalid memory path");
         }
-        if (!ai.cairns_dir.empty() && (!is_v1_abs_dir(ai.cairns_dir) || ai.cairns_dir == "/")) {
+        if (!ai.cairns_dir.empty() && (!is_v1_abs_dir(ai.cairns_dir) || same_abs_dir(ai.cairns_dir, "/"))) {
             return Status::Refused("ais.json: AI \"" + ai.name + "\" has invalid cairns path");
         }
         for (const std::string& oh : ai.old_homes) {
-            if (!is_v1_abs_dir(oh) || oh == "/") {
+            if (!is_v1_abs_dir(oh) || same_abs_dir(oh, "/")) {
                 return Status::Refused("ais.json: AI \"" + ai.name + "\" has invalid old_homes path");
             }
         }
@@ -841,7 +841,7 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
             if (!is_v1_name(ins.name) || !inst_names.insert(ins.name).second) {
                 return Status::Refused("ais.json: AI \"" + ai.name + "\" has invalid/duplicate instance");
             }
-            if (!is_v1_machine(ins.machine) || !is_v1_abs_dir(ins.dir)) {
+            if (!is_v1_machine(ins.machine) || !is_v1_abs_dir(ins.dir) || same_abs_dir(ins.dir, "/")) {
                 return Status::Refused("ais.json: AI \"" + ai.name + "\" instance \"" + ins.name +
                                        "\" has invalid machine or dir");
             }
