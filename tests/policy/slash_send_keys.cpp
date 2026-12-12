@@ -56,7 +56,7 @@ bool plan(nexus::policy::Host& host, const char* key, const std::string& text, c
 }
 
 bool same(const MessagePlan& a, const MessagePlan& b) {
-    return a.delivery == b.delivery && a.text == b.text && a.notices == b.notices && a.nudge == b.nudge &&
+    return a.delivery == b.delivery && a.service == b.service && a.text == b.text && a.notices == b.notices && a.nudge == b.nudge &&
            a.interrupt == b.interrupt;
 }
 
@@ -141,10 +141,9 @@ int main() {
                                  key, text.c_str(), at.busy, at.queued, at.held, at.signedOut);
                 CHECK(same(p, enter));
                 // It runs, or answers with one line where the window says what is wrong with the words: the account
-                // command with its picker up (its keys are bindings, checked below), /secrets (view.cpp promptKey runs
-                // it before the policy, on any key) and the commands taken out, which name the one to use.
+                // command with its picker up (its keys are bindings, checked below) and the commands taken out, which name the one to use.
                 const bool line = p.delivery == Delivery::None && p.notices.size() == 1 && !p.nudge && !p.interrupt;
-                const bool answered = text.starts_with("/account") || text == "/secrets" || text == "/select a@example.test" ||
+                const bool answered = text.starts_with("/account") || text == "/select a@example.test" ||
                                       text == "/switch" || text == "/login";
                 if (!(answered ? line : ran(p)))
                     std::fprintf(stderr, "%s on %s (busy %d, queued %zu, held %d) did not run\n", key, text.c_str(),
@@ -193,6 +192,27 @@ int main() {
             runs("/loud", Delivery::Loud);
             runs("/restart", Delivery::Restart);
             runs("/quit", Delivery::Quit);
+            runs("/stop all", Delivery::StopAll);
+            runs("/stop now", Delivery::Stop);
+            runs("  /restart  ", Delivery::Restart);
+            const auto beforeVault = host.decisions();
+            runs("/secrets", Delivery::Vault);
+            CHECK(host.decisions() == beforeVault + 1 && p.service == "names" && !p.text);
+            runs("  /secrets\t_ENTRY1  ", Delivery::Vault);
+            CHECK(p.service == "show" && p.text == "_ENTRY1");
+            runs("/secrets set EXAMPLE", Delivery::Vault);
+            CHECK(p.service == "set" && p.text == "EXAMPLE");
+            runs("/secrets set", Delivery::VaultUsage);
+            const std::string longest(128, 'X');
+            runs(("/secrets " + longest).c_str(), Delivery::Vault);
+            CHECK(p.service == "show" && p.text == longest);
+            const auto beforeMalformed = host.decisions();
+            runs(("/secrets " + longest + "X").c_str(), Delivery::VaultUsage);
+            runs("/secrets set 1bad", Delivery::VaultUsage);
+            runs("/secrets bad-name", Delivery::VaultUsage);
+            runs("/secrets show NAME", Delivery::VaultUsage);
+            runs("/secrets set NAME extra", Delivery::VaultUsage);
+            CHECK(host.decisions() == beforeMalformed && !p.text && p.service.empty());
             runs("/logout", Delivery::SignOut);
         }
         MessagePlan p;

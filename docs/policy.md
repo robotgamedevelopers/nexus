@@ -949,6 +949,13 @@ changes together with the request acknowledgement. The client accepts a single `
 the exact draft `/logout`. It targets the account the server confirmed for this conversation. The command stays in the
 window when queued or unsupported. Sign-out removes the selected nexus login and returns the AI tab to its sign-in card. An active turn or browser sign-in must finish first. Stop, credential input and sign-in take dedicated engine paths.
 
+For `/secrets`, the client accepts one local page operation from `window.star` on a send key. The stock rule
+chooses `vault_names` for the bare command, `vault_show` for a name and `vault_set` for `set NAME`. A fork can
+answer `vault_usage` to show the configured usage line. These operations take no arguments. The host binds the
+name from the draft and requires the exact corresponding form. A mismatched page, a send or an older bundle
+without the operations shows usage and keeps the draft. Extra arguments and invalid names are rejected before
+the prompt-key call. The value is entered separately on the native page.
+
 Both policy bundles load `commands.star`. The window loads `client/window.star` and the server loads
 `server/conversation.star` and `server/sessions.star`. Add modules in
 your fork, import them from an entry point, and check the imports in with the config. For a complete registration
