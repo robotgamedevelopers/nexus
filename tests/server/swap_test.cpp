@@ -423,7 +423,25 @@ void checkAbandonedShutdown() {
     finished->get_future().wait();
 }
 
+// A missing result cannot authorize a swap. A later request can still start a fresh read.
+void checkMissingReader() {
+    int launches = 0;
+    SwapCheck check([&](SwapCheck::ReadBack) {
+        if (++launches == 1) return std::future<std::string>{};
+        std::promise<std::string> done;
+        done.set_value(std::string());
+        return done.get_future();
+    });
+    check.start("first", [] { return std::string(); });
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Running);
+    check.start("next", [] { return std::string(); });
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Whole && check.target() == "next");
+}
+
 void testCheck() {
+    checkMissingReader();
     checkReplacement();
     checkAbandonedShutdown();
     const fs::path work = fs::current_path() / "swap_test_work" / "check";
