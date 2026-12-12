@@ -12,7 +12,8 @@ CONSTANTS
     MaxOutages,  \* max outage cycles per trace (e.g. 1)
     MaxRoams,    \* max endpoint roams (e.g. 1)
     MaxDrops,    \* max packet drops outside outage (e.g. 1)
-    Mode         \* "ok" or witness: "noauth", "noreplay", "dropoutage", "noroam", "unordered", "noncereuse", "weakkey"
+    Mode         \* "ok" or witness: "noauth", "noreplay", "dropoutage", "noroam", "unordered", "noncereuse", "weakkey",
+                 \*  "staleroam" (the roam rule before audit r2: any packet at or above the last roam moves the peer)
 
 ASSUME MaxState >= 1 /\ MaxSeq >= 4
 
@@ -20,12 +21,14 @@ VARIABLES
     keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
     delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
     roamCount, dropCount, forgeCount, replayCount, pendingC2S, pendingS2C,
-    nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped
+    nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped,
+    held, holdCount, staleRoam
 
 vars == <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
           delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
           roamCount, dropCount, forgeCount, replayCount, pendingC2S, pendingS2C,
-          nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped>>
+          nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped,
+          held, holdCount, staleRoam>>
 
 TypeOK ==
     /\ keyBits \in {128, 256}
@@ -51,6 +54,9 @@ TypeOK ==
     /\ replayAccepted \in BOOLEAN
     /\ unorderedDeliver \in BOOLEAN
     /\ sessionDropped \in BOOLEAN
+    /\ held \subseteq [seq: 1..MaxSeq, ep: Endpoints, st: 0..MaxState, auth: BOOLEAN]
+    /\ holdCount \in 0..1
+    /\ staleRoam \in BOOLEAN
 
 Init ==
     /\ keyBits = IF Mode = "weakkey" THEN 128 ELSE 256
@@ -62,6 +68,7 @@ Init ==
     /\ pendingC2S = {} /\ pendingS2C = {}
     /\ nonceReused = FALSE /\ unauthRoam = FALSE /\ replayAccepted = FALSE
     /\ unorderedDeliver = FALSE /\ sessionDropped = FALSE
+    /\ held = {} /\ holdCount = 0 /\ staleRoam = FALSE
 
 ClientWrite ==
     /\ txState < MaxState /\ txState = ackedState
@@ -69,7 +76,7 @@ ClientWrite ==
     /\ UNCHANGED <<keyBits, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
                    roamCount, dropCount, forgeCount, replayCount, pendingC2S, pendingS2C,
-                   nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped>>
+                   nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 ClientRoam ==
     /\ roamCount < MaxRoams
@@ -78,7 +85,7 @@ ClientRoam ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
                    dropCount, forgeCount, replayCount, pendingC2S, pendingS2C,
-                   nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped>>
+                   nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 EnterOutage ==
     /\ ~outage /\ outageCount < MaxOutages
@@ -88,7 +95,7 @@ EnterOutage ==
        ELSE UNCHANGED <<serverPeer, txState, delivered, sessionDropped>>
     /\ UNCHANGED <<keyBits, clientSeq, serverSeq, clientEp, serverLastRoam, ackedState,
                    rxSeen, serverNeedAck, roamCount, dropCount, forgeCount, replayCount,
-                   pendingC2S, pendingS2C, nonceReused, unauthRoam, replayAccepted, unorderedDeliver>>
+                   pendingC2S, pendingS2C, nonceReused, unauthRoam, replayAccepted, unorderedDeliver, held, holdCount, staleRoam>>
 
 LeaveOutage ==
     /\ outage
@@ -96,7 +103,7 @@ LeaveOutage ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outageCount, roamCount, dropCount,
                    forgeCount, replayCount, pendingC2S, pendingS2C, nonceReused, unauthRoam,
-                   replayAccepted, unorderedDeliver, sessionDropped>>
+                   replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 SendC2S ==
     /\ (txState > delivered \/ (txState > ackedState /\ clientEp # serverPeer /\ ~serverNeedAck /\ pendingS2C = {}))
@@ -110,7 +117,7 @@ SendC2S ==
           /\ IF ~outage THEN pendingC2S' = {pkt} ELSE UNCHANGED pendingC2S
     /\ UNCHANGED <<keyBits, txState, serverSeq, clientEp, serverPeer, serverLastRoam, delivered, ackedState,
                    rxSeen, serverNeedAck, outage, outageCount, roamCount, dropCount, forgeCount, replayCount,
-                   pendingS2C, nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped>>
+                   pendingS2C, nonceReused, unauthRoam, replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 WitnessReuseNonce ==
     /\ Mode = "noncereuse" /\ clientSeq > 0 /\ ~outage /\ Cardinality(pendingC2S) < 2
@@ -120,7 +127,7 @@ WitnessReuseNonce ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
                    roamCount, dropCount, forgeCount, replayCount, pendingS2C, unauthRoam,
-                   replayAccepted, unorderedDeliver, sessionDropped>>
+                   replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 DropC2S ==
     /\ dropCount < MaxDrops
@@ -129,7 +136,7 @@ DropC2S ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
                    roamCount, forgeCount, replayCount, pendingS2C, nonceReused, unauthRoam,
-                   replayAccepted, unorderedDeliver, sessionDropped>>
+                   replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 AttackerForge ==
     /\ forgeCount < 1 /\ Cardinality(pendingC2S) < 2
@@ -139,7 +146,7 @@ AttackerForge ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
                    roamCount, dropCount, replayCount, pendingS2C, nonceReused, unauthRoam,
-                   replayAccepted, unorderedDeliver, sessionDropped>>
+                   replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 ReplayAttack ==
     /\ replayCount < 1 /\ ~outage /\ rxSeen # {} /\ Cardinality(pendingC2S) < 2
@@ -149,7 +156,31 @@ ReplayAttack ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
                    roamCount, dropCount, forgeCount, pendingS2C, nonceReused, unauthRoam,
-                   replayAccepted, unorderedDeliver, sessionDropped>>
+                   replayAccepted, unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
+
+\* A sequence above every one the server has taken in.
+Newest(seq) == \A x \in rxSeen: seq > x
+
+\* An on-path attacker holds back one authentic packet in flight, then sends it from another address, after the
+\* client has sent newer ones (audit r2: before it, that moved the server's peer to the attacker).
+AttackerHold ==
+    /\ holdCount < 1
+    /\ \E p \in pendingC2S:
+        /\ p.auth
+        /\ pendingC2S' = pendingC2S \ {p} /\ held' = {p} /\ holdCount' = 1
+    /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
+                   delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
+                   roamCount, dropCount, forgeCount, replayCount, pendingS2C, nonceReused, unauthRoam,
+                   replayAccepted, unorderedDeliver, sessionDropped, staleRoam>>
+
+AttackerRelease ==
+    /\ held # {} /\ ~outage /\ Cardinality(pendingC2S) < 2
+    /\ \E p \in held, ep \in Endpoints \ {clientEp}:
+        /\ pendingC2S' = pendingC2S \cup {[p EXCEPT !.ep = ep]} /\ held' = {}
+    /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
+                   delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
+                   roamCount, dropCount, forgeCount, replayCount, pendingS2C, nonceReused, unauthRoam,
+                   replayAccepted, unorderedDeliver, sessionDropped, holdCount, staleRoam>>
 
 DeliverC2S ==
     /\ ~outage
@@ -158,20 +189,24 @@ DeliverC2S ==
         /\ IF ~p.auth
            THEN IF Mode = "noauth"
                 THEN /\ serverPeer' = p.ep /\ unauthRoam' = TRUE
-                     /\ UNCHANGED <<delivered, rxSeen, serverLastRoam, serverNeedAck, replayAccepted, unorderedDeliver>>
-                ELSE UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, replayAccepted, unorderedDeliver>>
+                     /\ UNCHANGED <<delivered, rxSeen, serverLastRoam, serverNeedAck, replayAccepted, unorderedDeliver, staleRoam>>
+                ELSE UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, replayAccepted, unorderedDeliver, staleRoam>>
            ELSE IF p.seq \in rxSeen
                 THEN IF Mode = "noreplay"
                      THEN /\ replayAccepted' = TRUE
-                          /\ UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, unorderedDeliver>>
-                     ELSE UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, replayAccepted, unorderedDeliver>>
+                          /\ UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, unorderedDeliver, staleRoam>>
+                     ELSE UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, replayAccepted, unorderedDeliver, staleRoam>>
                 ELSE IF Mode = "noroam" /\ serverPeer # "none" /\ p.ep # serverPeer
-                     THEN UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, replayAccepted, unorderedDeliver>>
+                     THEN UNCHANGED <<serverPeer, delivered, rxSeen, serverLastRoam, serverNeedAck, unauthRoam, replayAccepted, unorderedDeliver, staleRoam>>
                      ELSE /\ rxSeen' = rxSeen \cup {p.seq}
                           /\ serverNeedAck' = TRUE
-                          /\ IF p.seq >= serverLastRoam
+                          \* The peer moves (and the last roam's sequence with it) only to a new address, and only on the
+                          \* newest packet taken in (session.cpp, audit r2); "staleroam" is the rule before.
+                          /\ IF serverPeer = "none" \/
+                                (p.ep # serverPeer /\ p.seq >= serverLastRoam /\ (Newest(p.seq) \/ Mode = "staleroam"))
                              THEN /\ serverPeer' = p.ep /\ serverLastRoam' = p.seq
-                             ELSE UNCHANGED <<serverPeer, serverLastRoam>>
+                                  /\ staleRoam' = (staleRoam \/ (serverPeer # "none" /\ ~Newest(p.seq)))
+                             ELSE UNCHANGED <<serverPeer, serverLastRoam, staleRoam>>
                           /\ IF Mode = "unordered" /\ p.st > delivered
                              THEN /\ delivered' = MaxState /\ unorderedDeliver' = TRUE
                              ELSE IF p.st > delivered
@@ -180,7 +215,7 @@ DeliverC2S ==
                           /\ UNCHANGED <<unauthRoam, replayAccepted>>
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, ackedState, outage,
                    outagePkts, outageCount, roamCount, dropCount, forgeCount, replayCount,
-                   pendingS2C, nonceReused, sessionDropped>>
+                   pendingS2C, nonceReused, sessionDropped, held, holdCount>>
 
 SendS2C ==
     /\ ~outage /\ serverPeer # "none" /\ serverNeedAck /\ pendingS2C = {} /\ serverSeq < MaxSeq
@@ -191,7 +226,7 @@ SendS2C ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, outage, outagePkts, outageCount, roamCount, dropCount,
                    forgeCount, replayCount, pendingC2S, nonceReused, unauthRoam, replayAccepted,
-                   unorderedDeliver, sessionDropped>>
+                   unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 DeliverS2C ==
     /\ ~outage
@@ -203,7 +238,7 @@ DeliverS2C ==
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, rxSeen, serverNeedAck, outage, outagePkts, outageCount, roamCount, dropCount,
                    forgeCount, replayCount, pendingC2S, nonceReused, unauthRoam, replayAccepted,
-                   unorderedDeliver, sessionDropped>>
+                   unorderedDeliver, sessionDropped, held, holdCount, staleRoam>>
 
 DoneStutter ==
     /\ ( (delivered = MaxState /\ ackedState = MaxState)
@@ -212,7 +247,7 @@ DoneStutter ==
 
 Next ==
     \/ ClientWrite \/ ClientRoam \/ EnterOutage \/ LeaveOutage
-    \/ SendC2S \/ WitnessReuseNonce \/ DropC2S \/ AttackerForge \/ ReplayAttack
+    \/ SendC2S \/ WitnessReuseNonce \/ DropC2S \/ AttackerForge \/ ReplayAttack \/ AttackerHold \/ AttackerRelease
     \/ DeliverC2S \/ SendS2C \/ DeliverS2C \/ DoneStutter
 
 Spec == Init /\ [][Next]_vars
@@ -229,6 +264,7 @@ FairSpec ==
 PostQuantumKey == keyBits = 256
 MonotonicNonce == ~nonceReused
 AuthBeforeRoam == ~unauthRoam
+NoStaleRoam == ~staleRoam
 NoReplayAccepted == ~replayAccepted
 OrderedDelivery == ~unorderedDeliver
 SessionPreserved == ~sessionDropped
