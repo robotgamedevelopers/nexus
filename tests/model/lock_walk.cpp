@@ -17,12 +17,14 @@
 //
 // --faulty-stale walks a lock that takes a grant for any attempt still unanswered (an answer that came after the Mac
 // slept unlocks it). --faulty-draw walks one whose frame draws the content while the system's prompt is up.
-// --faulty-idle walks one whose idle timeout never fires. --faulty-input reports delivery even when the host
-// consumed the letter. TLC must reject each faulty trace.
+// --faulty-idle walks one whose idle timeout never fires. In the window walk the screen hook loses the
+// prompt screen (--faulty-draw) or the first relock after a grant (--faulty-input). TLC must reject both.
 
 #include "client_lock.h"
 
 #ifdef NEXUS_WINDOW_LOCK_WALK
+#include <utility>
+
 #include "frame_host.h"
 #include "window_lock.h"
 #endif
@@ -65,13 +67,23 @@ struct Lock {
     nexus::FrameHost host;
     std::uint64_t requested = 0;
     Fault fault = Fault::None;
+    bool keyBlocked = false, keyPassed = false, screenShown = false, contentShown = false;
+    bool afterGrant = false, droppedScreen = false, routingOk = true;
+    // Construct last. WindowLock already publishes its first screen from its constructor.
     nexus::WindowLock window;
     const ClientLock& real = window.lock();
-    bool keyBlocked = false, keyPassed = false, screenShown = false, contentShown = false;
 
     nexus::WindowLock::Hooks hooks() {
         nexus::WindowLock::Hooks h;
         h.screen = [this](std::optional<nexus::View::LockScreen> screen) {
+            // Plant one missed screen update in the fixture. The resulting observations still come
+            // from View and FrameHost. Seed 1 sees a frame after asking, and input after an idle lock.
+            if (!droppedScreen && screen && ((fault == Fault::Draw && requested != 0) ||
+                                             (fault == Fault::Input && afterGrant))) {
+                droppedScreen = true;
+                screen.reset();
+            }
+            afterGrant = !screen;
             view.lockScreen = std::move(screen);
         };
         return h;
@@ -86,7 +98,7 @@ struct Lock {
     std::uint64_t prompt() {
         requested = 0;
         window.ask();
-        return requested;
+        return std::exchange(requested, 0);
     }
     void answer(std::uint64_t n, LockAnswer a, double now) {
         window.notices({nexus::LockNotice{nexus::LockNotice::Kind::Answer, n, a, LockReason::None, ""}}, now);
@@ -94,21 +106,41 @@ struct Lock {
     void relock(LockReason why) { window.relock(why); }
     void tick(double now) { window.tick(now); }
     bool input(double now) {
-        // main.cpp calls the idle gate before FrameHost::event. An unmodified letter is consumed
-        // by a locked host and otherwise goes on to the UI (unlike Return, which can ask to unlock).
-        PrAppEvent e{};
-        e.kind = PrAppEventKind_KeyDown;
-        e.keyboard.key = PrAppKey('a');
-        window.input(e, now);
-        const bool consumed = host.event(e);
-        if (consumed) keyBlocked = true;
-        else keyPassed = true;
-        return !consumed || fault == Fault::Input;
+        // One model input is a burst at one instant. A deliberate key resets idle, so composition
+        // events (which do not reset idle) in the same burst leave the model's clock unchanged.
+        const auto passed = [&](PrAppEventKind kind, PrAppKey key = 0) {
+            PrAppEvent e{};
+            e.kind = kind;
+            if (kind == PrAppEventKind_KeyDown) e.keyboard.key = key;
+            window.input(e, now);
+            return !host.event(e);
+        };
+        const bool delivered = passed(PrAppEventKind_KeyDown, PrAppKey('a'));
+        for (const auto kind : {PrAppEventKind_Text, PrAppEventKind_Paste, PrAppEventKind_Drop,
+                                PrAppEventKind_CompositionUpdate, PrAppEventKind_CompositionEnd, PrAppEventKind_Scroll}) {
+            if (passed(kind) != delivered) {
+                std::fprintf(stderr, "window_lock_walk: event %d disagreed with ordinary key routing\n", int(kind));
+                routingOk = false;
+            }
+        }
+        if (view.lockScreen) {
+            // The locked view takes Return, Escape and pointer input itself. Wake and timer are
+            // not user input. None should be consumed by the host or reported as content delivery.
+            if (!passed(PrAppEventKind_KeyDown, PrAppKey_Enter) ||
+                !passed(PrAppEventKind_KeyDown, PrAppKey_Escape) || !passed(PrAppEventKind_PointerDown) ||
+                !passed(PrAppEventKind_Wake) || !passed(PrAppEventKind_Timer)) {
+                std::fprintf(stderr, "window_lock_walk: host consumed a lock-screen or system event\n");
+                routingOk = false;
+            }
+        }
+        if (delivered) keyPassed = true;
+        else keyBlocked = true;
+        return delivered;
     }
     bool draws() {
         if (view.lockScreen) screenShown = true;
         else contentShown = true;
-        return !view.lockScreen || (fault == Fault::Draw && real.state() == LockState::Prompting);
+        return !view.lockScreen;
     }
 };
 #else
@@ -283,6 +315,11 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
         return 1;
     }
 #ifdef NEXUS_WINDOW_LOCK_WALK
+    if (!lock.routingOk) return 1;
+    if (fault != Fault::None && !lock.droppedScreen) {
+        std::fprintf(stderr, "window_lock_walk: missed-screen fixture did not fire\n");
+        return 1;
+    }
     if (!lock.keyBlocked || !lock.keyPassed || !lock.screenShown || !lock.contentShown) {
         std::fprintf(stderr, "window_lock_walk: need both key outcomes and both screen states, use more steps\n");
         return 1;

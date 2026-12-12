@@ -888,6 +888,10 @@ if(NEXUS_WINDOW)
     add_executable(nexus_window_lock_tests test_window_lock.cpp)
     target_compile_options(nexus_window_lock_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_lock_tests PRIVATE nexus_frame)
+    if(TARGET window_lock_walk)
+        # Compile the walk with the PR window tier. TLC stays in model-window overnight.
+        add_dependencies(nexus_window_lock_tests window_lock_walk)
+    endif()
     add_test(NAME window_lock_unit COMMAND nexus_window_lock_tests)
     set_tests_properties(window_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 
