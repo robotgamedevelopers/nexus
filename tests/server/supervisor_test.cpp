@@ -1155,6 +1155,59 @@ void testSettings() {
     CHECK((written(o) == std::vector<ServerMessage>{Settings{"haiku", "low"}, Send{1, "w"}}));
 }
 
+// A model or effort that is not an identifier (sync::settingIdentifier) is never a word of the driver's argv: a model
+// "--no-sandbox", however it reached the session (/model, a policy, the store, the bus), starts the driver walled and
+// with no model. The server's own --no-sandbox is the admin's alone, and its start carries the mark out of band
+// (Command::admin), which nothing in the argv can give.
+void testSettingIsNoFlag() {
+    auto start = [](const Output& o) -> const Command* {
+        for (const Command& c : o.commands)
+            if (c.kind == Kind::Start) return &c;
+        return nullptr;
+    };
+    auto says = [](const Output& o, const std::string& part) {
+        return std::any_of(o.effects.begin(), o.effects.end(), [&](const Effect& e) {
+            return e.what == Effect::What::Notice && e.text.find(part) != std::string::npos;
+        });
+    };
+    Supervisor s = make();
+    // Dropped, and said: the notice names the value that does not run.
+    CHECK(says(s.setOptions("--no-sandbox", "--no-sandbox", kStart), "model \"--no-sandbox\" and effort \"--no-sandbox\""));
+    Output o = s.prompt("p", kStart + 1);
+    const Command* c = start(o);
+    CHECK(c != nullptr && !c->admin);
+    CHECK(!hasArgs(o, {"--no-sandbox"}) && !hasArgs(o, {"--model"}) && !hasArgs(o, {"--effort"}));
+    CHECK(s.model().empty() && s.effort().empty());
+    for (const char* bad : {"-x", "a b", "opus\n--no-sandbox", "", "x;y"}) {
+        Supervisor t = make();
+        t.setOptions(bad, "high", kStart);
+        CHECK(!hasArgs(t.prompt("p", kStart + 1), {"--model"}));
+    }
+    // A stored session's model (the Config the server builds from it) is held to the same.
+    Config stored = config();
+    stored.model = "--no-sandbox";
+    Output first;
+    Supervisor u(stored, {}, kStart, &first);
+    CHECK(says(first, "model \"--no-sandbox\" is not an identifier"));
+    o = u.prompt("p", kStart + 1);
+    CHECK(start(o) != nullptr && !start(o)->admin && !hasArgs(o, {"--no-sandbox"}));
+    // Identifiers as models are named: through.
+    Supervisor v = make();
+    v.setOptions("claude-opus-4-5[1m]", "xhigh", kStart);
+    CHECK(hasArgs(v.prompt("p", kStart + 1), {"--model", "claude-opus-4-5[1m]", "--effort", "xhigh"}));
+    // The admin's start: its --no-sandbox and the mark; limited, neither.
+    Config admin = config();
+    admin.admin = true;
+    admin.limited = false;
+    Supervisor a(admin, {}, kStart, &first);
+    o = a.prompt("p", kStart + 1);
+    CHECK(start(o) != nullptr && start(o)->admin && hasArgs(o, {"--no-sandbox"}));
+    admin.limited = true;
+    Supervisor l(admin, {}, kStart, &first);
+    o = l.prompt("p", kStart + 1);
+    CHECK(start(o) != nullptr && !start(o)->admin && !hasArgs(o, {"--no-sandbox"}));
+}
+
 // A driver runs under the account it was started with. A change ends an idle driver quietly at once, and a busy one
 // once its turn ends; the next starts under the new account. Ending it so is never a failed start.
 void testAccount() {
@@ -5317,6 +5370,7 @@ const Group kGroups[] = {
     {"blank_slate_clears_the_goal", testBlankSlateClearsTheGoal},
     {"person_prompt_while_stopped_with_goal_clear", testPersonPromptWhileStoppedWithGoalClear},
     {"settings", testSettings},
+    {"setting-is-no-flag", testSettingIsNoFlag},
     {"account", testAccount},
     {"place", testPlace},
     {"limit", testLimit},

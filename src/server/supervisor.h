@@ -220,6 +220,9 @@ struct Command {
     Kind kind = Kind::Start;
     std::vector<std::string> argv;      // Start: the program and its arguments
     std::string line;                   // Write: one protocol line, its newline included
+    // Start: the server placed --no-sandbox for an AI configured admin (ais.json). The one mark the server honours:
+    // a "--no-sandbox" anywhere else in the argv is a word, never the admin's flag.
+    bool admin = false;
     bool operator==(const Command&) const = default;
 };
 
@@ -798,6 +801,9 @@ private:
     Supervisor() = default;
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
+    // The model or effort that is not an identifier (sync::settingIdentifier) is dropped, with a notice and a problem
+    // naming it: the harness's default runs in its place, never a word of the argv.
+    void dropInvalidSettings();
     void receive(const driver::DriverMessage& message, Millis now);
     void flush(bool cut = false);   // cut: the block goes on after it (a message taken in mid-block)
     void cutOpen();

@@ -799,7 +799,7 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
     return out;
 }
 
-std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
+std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, bool admin) const {
     policy::WallContext context;
     context.home = options_.home;
     std::string problem;
@@ -837,7 +837,7 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     // never /tmp, /private/tmp or the login's whole temporary directory, where other AIs' and the person's files are.
     std::vector<std::string> temp = context.temp;
     std::vector<std::string> extra;
-    if (std::find(argv.begin(), argv.end(), "--no-sandbox") == argv.end()) {
+    if (!admin) {
         std::string cwd;
         for (std::size_t i = 1; i + 1 < argv.size(); ++i)
             if (argv[i] == "--cwd") cwd = argv[i + 1];
@@ -851,12 +851,14 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
                 cwd.c_str());
         }
     }
-    wall = policy::limitedWall(wall, argv, temp);
-    wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
+    wall = policy::limitedWall(wall, argv, temp, admin);
+    wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home, admin);
     std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
     env.insert(env.end(), extra.begin(), extra.end());
+    // The admin mark, out of band, for the launcher (policy/nexus_policy.py) to read in place of any argv word.
+    env.push_back(std::string(policy::kDriverAdminVariable) + "=" + (admin ? "1" : "0"));
     env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
@@ -2383,7 +2385,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 log(id, "a driver start while one runs was ignored: a bug in the supervisor");
                 return;
             }
-            if (const std::string refused = policy::workDirRefusal(c.argv, options_.home); !refused.empty()) {
+            if (const std::string refused = policy::workDirRefusal(c.argv, options_.home, c.admin); !refused.empty()) {
                 log(id, "the driver was not started: " + refused);
                 more.push_back(t.sup.exited("could not be started: " + refused, now));
                 return;
@@ -2402,7 +2404,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            proc->pid = host_->spawn(c.argv, wallEnv(c.argv, c.admin), &proc->in, &proc->out, &why);
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;

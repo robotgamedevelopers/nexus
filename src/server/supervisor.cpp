@@ -1,6 +1,7 @@
 #include "server/supervisor.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
+#include "sync/setting_id.h"
 #include "sync/stop_rule.h"
 
 #include <algorithm>
@@ -174,6 +175,8 @@ EntryKind entryKind(Effect::What what) {
 
 Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue)
     : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)), lastNow_(now) {
+    // A model or effort that is not an identifier (a stored session's, a policy's) is none: never a word in the argv.
+    dropInvalidSettings();
     const bool interrupted = state_.working || state_.openTurn != 0;
     if (state_.openTurn != 0) {
         effect(Effect::What::Cut, "The reply was cut short: nexus-server restarted while " + config_.name +
@@ -496,10 +499,25 @@ void Supervisor::stopWeaker(Millis now) {
     }
 }
 
+void Supervisor::dropInvalidSettings() {
+    std::string dropped;
+    for (std::string* field : {&config_.model, &config_.effort}) {
+        if (field->empty() || sync::settingIdentifier(*field)) continue;
+        dropped += (dropped.empty() ? "" : " and ") + std::string(field == &config_.model ? "model" : "effort") + " \"" +
+            *field + "\"";
+        field->clear();
+    }
+    if (dropped.empty()) return;
+    effect(Effect::What::Notice, config_.name + "'s " + dropped + " is not an identifier (letters, digits and "
+        ". _ : / @ + - [ ], not starting with -), so its driver starts on the harness's default in its place.");
+}
+
 Output Supervisor::setOptions(std::string model, std::string effort, Millis now) {
     lastNow_ = now;
+    // Only an identifier reaches the driver's argv (sync::settingIdentifier): a model "--no-sandbox" would be a flag.
     config_.model = std::move(model);
     config_.effort = std::move(effort);
+    dropInvalidSettings();
     retire(now);     // only: the change opens no turn and takes nothing
     return finish();
 }
@@ -2245,7 +2263,7 @@ void Supervisor::startDriver(Millis now) {
         // switching models (docs/roadmap.sexp, t-takeover-no-interrupt). A value the drivers file's line gives is
         // replaced, as --account's is.
         auto give = [&argv](const char* name, const std::string& value) {
-            if (value.empty()) {
+            if (value.empty() || !sync::settingIdentifier(value)) {
                 return;
             }
             for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
@@ -2261,6 +2279,9 @@ void Supervisor::startDriver(Millis now) {
     }
     const bool named = !argv.empty();
     command(Command::Kind::Start, std::move(argv));
+    // The admin mark, out of band: the server honours its own --no-sandbox by this flag alone, never by a token found
+    // anywhere in the argv (a model, a line's word).
+    out_.commands.back().admin = named && !config_.limited && config_.admin;
     // Durable before the start is carried out (the step commits first): a server that ends without seeing this driver
     // end leaves the mark, and the next one says what it ran is unknown (the constructor).
     if (!state_.driverLive) {

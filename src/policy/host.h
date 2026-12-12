@@ -160,8 +160,11 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 // `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs'
 // work root, which `wall`, the server's own, holds. The server passes as `temp` the AI's own temporary directory
 // (aiTemp) alone.
+//
+// `admin`: the server's own mark that this driver's AI is configured admin (sync's Command::admin, set where the server
+// places --no-sandbox). Never read from a "--no-sandbox" word in `argv`: a model or a line could put one there.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& temp);
+    const std::vector<std::string>& temp, bool admin = false);
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
 // (`adminDirs`, ais.json "admin"): the admin runs with no sandbox, so what another AI wrote there (its standing
 // instructions, a repository's metadata) would run as the person. A write directory that is one of them or inside one
@@ -169,11 +172,15 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
 // staying writable as their own entries. Not a temporary directory, the driver's own `--cwd`, or a directory that is
 // `home` or above it (no admin directory is taken as that wide). Readable as before.
 ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home);
+    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home,
+    bool admin = false);
 // Why a driver that is not the admin's (no `--no-sandbox` in `argv`) may not start, or empty when it may: its `--cwd`
 // is `home` or a folder that holds it (compared as the file system resolves them). Its wall would then hold the
 // rest of the home directory beside its own files, so every AI but the admin works in a directory of its own.
-std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home, bool admin = false);
+// The variable that carries the server's admin mark to the launcher and the driver: "1" for a driver the server
+// started as an AI configured admin, "0" for any other. A "--no-sandbox" in the argv without it is refused.
+inline constexpr const char* kDriverAdminVariable = "NEXUS_DRIVER_ADMIN";// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
 inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";
