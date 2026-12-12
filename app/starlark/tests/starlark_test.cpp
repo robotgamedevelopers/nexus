@@ -5,6 +5,11 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <string>
 #include <thread>
@@ -1409,9 +1414,33 @@ void test_c1_stack_overflow_guards() {
     std::printf("[PASS] test_c1_stack_overflow_guards\n");
 }
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_game_tree_dotfiles_and_live_reload_c3() {
     namespace fs = std::filesystem;
-    const fs::path tmp = fs::temp_directory_path() / "nexus_a13_c3_live_reload";
+    const fs::path tmp = fs::temp_directory_path() / ("nexus_a13_c3_live_reload" + unique_test_suffix());
+    ScopedDirCleanup tmp_guard{tmp};
     std::error_code ec;
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "game" / "tools", ec);
@@ -1476,7 +1505,8 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
 
 void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     namespace fs = std::filesystem;
-    const fs::path tmp = fs::temp_directory_path() / "nexus_c3_empty_concurrent";
+    const fs::path tmp = fs::temp_directory_path() / ("nexus_c3_empty_concurrent" + unique_test_suffix());
+    ScopedDirCleanup tmp_guard{tmp};
     std::error_code ec;
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "game" / "tools", ec);
