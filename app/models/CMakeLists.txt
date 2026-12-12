@@ -66,3 +66,11 @@ foreach(seed 1 2 3)
 endforeach()
 app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
         WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY unaudited)
+
+# Publication of a completed copy_from download into the user's workspace.
+app_tlc(app_tlc_broker_copy BrokerCopy BrokerCopy.cfg pass)
+app_tlc(app_tlc_broker_copy_in_place BrokerCopy witnesses/WBrokerCopyInPlace.cfg invariant PROPERTY Recovered)
+app_tlc(app_tlc_broker_copy_trace BrokerCopyTrace BrokerCopyTrace.cfg pass
+        WALK app_broker_copy_walk DATA BrokerCopyData SEED 1 STEPS 10)
+app_tlc(app_tlc_broker_copy_trace_faulty BrokerCopyTrace BrokerCopyTrace.cfg invariant PROPERTY Matches
+        WALK app_broker_copy_walk DATA BrokerCopyData SEED 1 STEPS 10 FAULTY truncate)

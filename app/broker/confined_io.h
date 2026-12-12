@@ -24,7 +24,7 @@ namespace nexus::app::broker {
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
                             std::string& why);
 
-// Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
+// Writes the bytes of staged_path into <root>/<rel>, atomically replacing a regular one-link file or creating it.
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why);
 

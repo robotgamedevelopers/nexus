@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string_view>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #endif
 #include <windows.h>
 #include <cwctype>
+#include <cstring>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -34,7 +36,23 @@
 
 namespace nexus::app::broker {
 
+#ifdef NEXUS_BROKER_COPY_TEST
+bool copy_interrupted(unsigned step);
+#else
+static constexpr bool copy_interrupted(unsigned) { return false; }
+#endif
+
 namespace {
+
+std::string copy_temp_name(const std::string& leaf) {
+    static std::atomic<unsigned long long> sequence{0};
+#if defined(_WIN32)
+    const auto pid = GetCurrentProcessId();
+#else
+    const auto pid = ::getpid();
+#endif
+    return (leaf.front() == '.' ? "_nexus-copy-" : ".nexus-copy-") + std::to_string(pid) + "-" + std::to_string(sequence.fetch_add(1));
+}
 
 std::atomic<bool> g_confined_io_force_walk{false};
 
@@ -73,7 +91,15 @@ struct Fd {
     }
 };
 
-bool copy_fd_all(int src_fd, int dst_fd) {
+bool sync_copy(int fd) {
+#ifdef F_FULLFSYNC
+    if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+    if (errno != EINVAL && errno != ENOTSUP) return false;
+#endif
+    return ::fsync(fd) == 0;
+}
+
+bool copy_fd_all(int src_fd, int dst_fd, bool publishing = false) {
     char buf[16384];
     for (;;) {
         const ssize_t n = ::read(src_fd, buf, sizeof(buf));
@@ -89,6 +115,8 @@ bool copy_fd_all(int src_fd, int dst_fd) {
                 if (errno == EINTR) continue;
                 return false;
             }
+            if (w == 0) return false;
+            if (publishing && copy_interrupted(2)) return false;
             off += w;
         }
     }
@@ -168,7 +196,7 @@ struct Handle {
     bool ok() const { return h != INVALID_HANDLE_VALUE && h != nullptr; }
 };
 
-bool win_copy_handle_all(HANDLE src, HANDLE dst) {
+bool win_copy_handle_all(HANDLE src, HANDLE dst, bool publishing = false) {
     char buf[16384];
     for (;;) {
         DWORD n = 0;
@@ -177,7 +205,9 @@ bool win_copy_handle_all(HANDLE src, HANDLE dst) {
         DWORD off = 0;
         while (off < n) {
             DWORD w = 0;
-            if (!WriteFile(dst, buf + off, n - off, &w, nullptr) || w == 0) return false;
+            if (!WriteFile(dst, buf + off, n - off, &w, nullptr)) return false;
+            if (w == 0) return false;
+            if (publishing && copy_interrupted(2)) return false;
             off += w;
         }
     }
@@ -211,7 +241,9 @@ using NtCreateFileFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, NtObjectAttributes*, N
 constexpr ULONG kObjCaseInsensitive = 0x00000040UL;
 constexpr ULONG kObjDontReparse = 0x00001000UL;  // Windows 10 1709+: fail on any reparse point met on the way
 constexpr ULONG kFileOpen = 1UL;
-constexpr ULONG kFileOpenIf = 3UL;
+constexpr ULONG kFileCreate = 2UL;
+constexpr LONG kNameNotFound = static_cast<LONG>(0xC0000034UL);
+constexpr LONG kNameCollision = static_cast<LONG>(0xC0000035UL);
 constexpr ULONG kFileDirectoryFile = 0x00000001UL;
 constexpr ULONG kFileSynchronousIoNonalert = 0x00000020UL;
 constexpr ULONG kFileNonDirectoryFile = 0x00000040UL;
@@ -231,7 +263,7 @@ NtCreateFileFn nt_create_file() {
 // Opens one name relative to parent, never following a reparse point. A name that is a reparse point is opened as
 // itself and then refused by the attribute checks of the callers.
 Handle nt_open_at(HANDLE parent, const std::wstring& name, ACCESS_MASK access, ULONG share, ULONG disposition,
-                  ULONG options) {
+                  ULONG options, LONG* status = nullptr) {
     const NtCreateFileFn fn = nt_create_file();
     if (fn == nullptr || name.empty() || name.size() > 32767u) return Handle{};
     std::wstring buf = name;
@@ -243,12 +275,38 @@ Handle nt_open_at(HANDLE parent, const std::wstring& name, ACCESS_MASK access, U
         HANDLE out = nullptr;
         const LONG st = fn(&out, access | SYNCHRONIZE, &oa, &io, nullptr, FILE_ATTRIBUTE_NORMAL, share, disposition,
                            options | kFileOpenReparsePoint | kFileSynchronousIoNonalert, nullptr, 0);
+        if (status) *status = st;
         if (st >= 0) return Handle{out};
         // Only an OS too old for OBJ_DONT_REPARSE retries without it; FILE_OPEN_REPARSE_POINT still holds the name.
         if (!(extra != 0 && st == kStatusInvalidParameter)) return Handle{};
     }
     return Handle{};
 }
+
+void discard_copy(HANDLE file) {
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    (void)SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition));
+}
+
+// The native FileRenameInformation class accepts a directory handle and a relative leaf.
+bool publish_copy(HANDLE file, HANDLE parent, const std::wstring& leaf) {
+    using SetInfo = LONG(NTAPI*)(HANDLE, NtIoStatusBlock*, PVOID, ULONG, ULONG);
+    const auto module = GetModuleHandleW(L"ntdll.dll");
+    if (module == nullptr || leaf.empty() || leaf.size() > 32767u) return false;
+    const auto set = reinterpret_cast<SetInfo>(reinterpret_cast<void*>(GetProcAddress(module, "NtSetInformationFile")));
+    if (!set) return false;
+    const auto bytes = static_cast<DWORD>(leaf.size() * sizeof(wchar_t));
+    std::vector<unsigned char> storage(sizeof(FILE_RENAME_INFO) + bytes);
+    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+    info->ReplaceIfExists = TRUE;
+    info->RootDirectory = parent;
+    info->FileNameLength = bytes;
+    std::memcpy(info->FileName, leaf.data(), bytes);
+    NtIoStatusBlock io{};
+    constexpr ULONG fileRenameInformation = 10;
+    return set(file, &io, info, static_cast<ULONG>(storage.size()), fileRenameInformation) >= 0;
+}
+
 
 bool win_is_plain_dir(HANDLE h) {
     BY_HANDLE_FILE_INFORMATION fi{};
@@ -283,7 +341,7 @@ std::wstring win_final_path_lower(HANDLE h) {
 // point, and every directory is held without FILE_SHARE_DELETE until the copy is done. Last, the file's final path
 // must still lie under the root's final path: a check that holds even if a step above was somehow redirected.
 Handle win_open_beneath(const std::string& root, const std::vector<std::string>& parts, ACCESS_MASK access,
-                        ULONG disposition, std::vector<Handle>& held) {
+                        ULONG disposition, std::vector<Handle>& held, LONG* status = nullptr) {
     std::string r = root;
     for (char& c : r) if (c == '/') c = '\\';
     while (r.size() > 3 && r.back() == '\\') r.pop_back();
@@ -304,7 +362,7 @@ Handle win_open_beneath(const std::string& root, const std::vector<std::string>&
         held.push_back(std::move(d));
     }
     Handle f = nt_open_at(cur, u8_to_w(parts.back()), access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, disposition,
-                          kFileNonDirectoryFile);
+                          kFileNonDirectoryFile, status);
     if (!f.ok()) return Handle{};
     const std::wstring file_final = win_final_path_lower(f.h);
     if (file_final.size() <= root_final.size() + 1 || file_final.compare(0, root_final.size(), root_final) != 0 ||
@@ -380,29 +438,66 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         why = "SSH REFUSED: copy_from workspace root cannot be opened";
         return false;
     }
-    // No O_TRUNC here: the file is checked first, then truncated, so a refused file is left as it was.
-    Fd dfd(open_beneath(root_fd.fd, rel, parts, O_WRONLY | O_CREAT | O_NONBLOCK, 0600));
-    if (dfd.fd < 0) {
-        why = "SSH REFUSED: copy_from destination cannot be reached below its workspace root without following a "
-              "symlink";
-        return false;
+    // Keep both names relative to the same directory across the whole publication.
+    Fd parent;
+    int dir = root_fd.fd;
+    if (parts.size() > 1) {
+        std::vector<std::string> directories(parts.begin(), parts.end() - 1);
+        parent.fd = open_beneath(dir, rel.substr(0, rel.rfind('/')), directories, O_RDONLY | O_DIRECTORY, 0);
+        if (parent.fd < 0) {
+            why = "SSH REFUSED: copy_from destination directory cannot be opened";
+            return false;
+        }
+        dir = parent.fd;
     }
+    const auto& leaf = parts.back();
+    Fd previous(::openat(dir, leaf.c_str(), O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     struct stat dst {};
-    if (::fstat(dfd.fd, &dst) != 0 || !S_ISREG(dst.st_mode)) {
-        why = "SSH REFUSED: copy_from destination must be a regular file";
+    if (previous.fd < 0 && errno != ENOENT) {
+        why = "SSH REFUSED: copy_from destination cannot be opened";
         return false;
     }
-    if (dst.st_nlink != 1) {
-        why = "SSH REFUSED: copy_from destination has more than one hard link";
+    if (previous.fd >= 0) {
+        if (::fstat(previous.fd, &dst) != 0 || !S_ISREG(dst.st_mode)) {
+            why = "SSH REFUSED: copy_from destination must be a regular file";
+            return false;
+        }
+        if (dst.st_nlink != 1) {
+            why = "SSH REFUSED: copy_from destination has more than one hard link";
+            return false;
+        }
+    }
+
+    std::string temp;
+    Fd pending;
+    for (;;) {
+        temp = copy_temp_name(leaf);
+        pending.fd = ::openat(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (pending.fd >= 0) break;
+        if (errno != EEXIST) {
+            why = "SSH REFUSED: cannot create copy_from temporary file";
+            return false;
+        }
+    }
+    if (copy_interrupted(1)) return false;
+    if (!copy_fd_all(sfd.fd, pending.fd, true) ||
+        (previous.fd >= 0 && ::fchmod(pending.fd, dst.st_mode & 0777) != 0) || !sync_copy(pending.fd)) {
+        ::unlinkat(dir, temp.c_str(), 0);
+        why = "SSH REFUSED: cannot finish temporary copy_from file";
         return false;
     }
-    const int fl = ::fcntl(dfd.fd, F_GETFL);
-    if (fl >= 0) (void)::fcntl(dfd.fd, F_SETFL, fl & ~O_NONBLOCK);
-    if (::ftruncate(dfd.fd, 0) != 0 || !copy_fd_all(sfd.fd, dfd.fd)) {
-        why = "SSH REFUSED: failed writing staged copy_from payload into destination";
+    if (copy_interrupted(3)) return false;
+    if (::renameat(dir, temp.c_str(), dir, leaf.c_str()) != 0) {
+        ::unlinkat(dir, temp.c_str(), 0);
+        why = "SSH REFUSED: cannot publish copy_from destination";
         return false;
     }
-    return true;
+    if (copy_interrupted(4)) return false;
+    if (!sync_copy(dir)) {
+        why = "copy_from published but directory sync failed";
+        return false;
+    }
+    return !copy_interrupted(5);
 }
 
 #else  // _WIN32
@@ -451,22 +546,51 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         return false;
     }
     std::vector<Handle> held;
-    // FILE_OPEN_IF, not overwrite: the file is checked first, then truncated, so a refused file is left as it was.
-    Handle dh = win_open_beneath(root, parts, GENERIC_WRITE, kFileOpenIf, held);
-    if (!dh.ok()) {
-        why = "SSH REFUSED: copy_from destination cannot be reached below its workspace root without a reparse "
-              "point";
+    // Validate an existing leaf without creating an empty file at the public name.
+    LONG status = 0;
+    Handle previous = win_open_beneath(root, parts, GENERIC_WRITE, kFileOpen, held, &status);
+    if (previous.ok()) {
+        if (!win_plain_single_file(previous.h)) {
+            why = "SSH REFUSED: copy_from destination must be a regular file with one link and no reparse point";
+            return false;
+        }
+        previous = Handle{};
+    } else if (status != kNameNotFound) {
+        why = "SSH REFUSED: copy_from destination cannot be opened";
         return false;
     }
-    if (!win_plain_single_file(dh.h)) {
-        why = "SSH REFUSED: copy_from destination must be a regular file with one link and no reparse point";
+
+    HANDLE parent = held.back().h;
+    Handle pending;
+    for (;;) {
+        const auto temp = u8_to_w(copy_temp_name(parts.back()));
+        status = 0;
+        pending = nt_open_at(parent, temp, GENERIC_WRITE | DELETE, 0, kFileCreate, kFileNonDirectoryFile, &status);
+        if (pending.ok()) break;
+        if (status != kNameCollision) {
+            why = "SSH REFUSED: cannot create copy_from temporary file";
+            return false;
+        }
+    }
+    if (copy_interrupted(1)) return false;
+    if (!win_copy_handle_all(sh.h, pending.h, true) || !FlushFileBuffers(pending.h)) {
+        discard_copy(pending.h);
+        why = "SSH REFUSED: cannot finish temporary copy_from file";
         return false;
     }
-    if (!SetEndOfFile(dh.h) || !win_copy_handle_all(sh.h, dh.h)) {
-        why = "SSH REFUSED: failed writing staged copy_from payload into destination";
+    if (copy_interrupted(3)) return false;
+    if (!publish_copy(pending.h, parent, u8_to_w(parts.back()))) {
+        discard_copy(pending.h);
+        why = "SSH REFUSED: cannot publish copy_from destination";
         return false;
     }
-    return true;
+    if (copy_interrupted(4)) return false;
+    // Windows has no POSIX directory fsync. Flush the renamed handle before reporting success.
+    if (!FlushFileBuffers(pending.h)) {
+        why = "copy_from published but final flush failed";
+        return false;
+    }
+    return !copy_interrupted(5);
 }
 
 #endif
