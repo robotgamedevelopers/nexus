@@ -189,7 +189,7 @@ inline constexpr const char* kEnvProgram = "/usr/bin/env";
 // The UV_ variables a uv step runs without: a fixed list, present or not (each can add or swap an index, turn hash
 // checking off, trust a host without TLS, run a keyring program, name a config file or another Python), then every
 // other UV_ name in `envNames` (deny by default: a variable uv adds later is cleared too) but a few that change only
-// uv's cache, timeouts, output and certificate store.
+// uv's timeouts, output, use of a cache at all, and certificate store (UV_CACHE_DIR and UV_LINK_MODE are cleared).
 std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames);
 // The PIP_ variables a pip step runs without: a fixed list (PIP_TARGET, PIP_PREFIX, PIP_ROOT, PIP_USER, the index,
 // host, config and hash ones), then every other PIP_ name in `envNames`. --isolated ignores them already; clearing

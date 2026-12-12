@@ -547,13 +547,15 @@ void python() {
     const std::string lock = "/src/policy/requirements.lock";
     // The UV_ variables cleared: the fixed list, then every other UV_ name in the environment, sorted, bar the kept.
     const std::vector<std::string> env = {"HOME", "UV_INDEX_URL", "UV_ZZ_NEW", "UV_CACHE_DIR", "UV_INDEX_CORP_USERNAME",
-                                          "PIP_INDEX_URL", "UV_NATIVE_TLS", "UV_ZZ_NEW"};
+                                          "PIP_INDEX_URL", "UV_NATIVE_TLS", "UV_ZZ_NEW", "UV_LINK_MODE",
+                                          "UV_HTTP_TIMEOUT"};
     const auto cleared = uvEnvCleared(env);
     for (const char* name : {"UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX", "UV_FIND_LINKS",
                              "UV_NO_VERIFY_HASHES", "UV_REQUIRE_HASHES", "UV_INSECURE_HOST", "UV_KEYRING_PROVIDER",
-                             "UV_CONFIG_FILE", "UV_PYTHON_INSTALL_MIRROR", "UV_INDEX_CORP_USERNAME", "UV_ZZ_NEW"})
+                             "UV_CONFIG_FILE", "UV_PYTHON_INSTALL_MIRROR", "UV_INDEX_CORP_USERNAME", "UV_ZZ_NEW",
+                             "UV_CACHE_DIR", "UV_LINK_MODE"})
         CHECK(std::count(cleared.begin(), cleared.end(), name) == 1);
-    for (const char* name : {"UV_CACHE_DIR", "UV_NATIVE_TLS", "HOME", "PIP_INDEX_URL"})
+    for (const char* name : {"UV_NATIVE_TLS", "UV_HTTP_TIMEOUT", "HOME", "PIP_INDEX_URL"})
         CHECK(std::count(cleared.begin(), cleared.end(), name) == 0);
     CHECK(cleared == uvEnvCleared(std::vector<std::string>{"UV_ZZ_NEW", "UV_INDEX_CORP_USERNAME"}));
     std::vector<std::string> clean = {kEnvProgram};
