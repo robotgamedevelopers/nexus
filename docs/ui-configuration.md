@@ -132,6 +132,53 @@ does not refuse the server's holds it; `NeverAdoptInvalid`; `OlderLeavesLocal`; 
 runs in WSL2 through the relay, which states no stamp), and the iOS and Android windows, which keep no bundle file;
 each runs on its own rules as before.
 
+## Dashboard pages
+
+Each server line is `dashboard [id=<id>] <url> <name>`. The optional ID selects the matching key in
+`dashboards` in `policy/rules/config.json`. The server sends this client profile to linked windows.
+The `nexus_ui` tool and the local customization layer cannot change dashboard profiles.
+
+**Upgrading a Sprint board.** Upgrade the server and windows first. In `~/.nexus/server/config`, insert
+`id=sprint` before the current URL, keeping the original address and tab name, then restart the server.
+Here `https://sprint.example/` stands for your existing URL.
+
+```text
+dashboard id=sprint https://sprint.example/ Dashboard
+```
+
+The tab reads `Dashboard`. Change the final name to `Work queue` and it keeps the Sprint profile.
+Old URL-first lines still work. Without an ID, the complete name (spaces and case included) selects the
+profile. A tab called `Dashboard` alone therefore receives no Sprint code. Other tabs can opt into their
+own entries, as `Build farm` does here.
+
+```json
+{
+  "dashboards": {
+    "sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
+    "Build farm": {
+      "origin": "https://build.example",
+      "style": "body { font-size: 18px }",
+      "script": "globalThis.displayMode = 'compact';",
+      "fit_selector": "#results"
+    }
+  }
+}
+```
+
+An unlisted dashboard keeps the page as served. By default the script follows its ID if the server changes
+the URL, even across hosts. To restrict the whole entry to one site, set `origin` to the browser’s exact serialized
+origin (scheme, lowercase host, and port if non-default, without a trailing slash). On a mismatch the window shows
+the unmodified page. The other three fields are optional strings and an empty string does nothing.
+`@sprint` selects the bundled Sprint sheet and labels in `style`, or the Sprint refresh and formatting prelude in
+`script`. Use a CSS selector for a single panel in `fit_selector` to make the panel reach one gap above the bottom
+of the first screen.
+
+A profile change reloads the selected dashboard. The script runs before the page's own scripts in the top document's
+QuickJS context. It has the page's web capabilities and can read its contents. Put only trusted code here. The window
+passes no native API to the script. It applies these fields only when the committed HTTP(S) document matches the
+configured address after URL normalization, ignoring fragments. For a redirect to another address, configure the final
+URL. An iframe gets no injected script.
+
 ## Applying a profile
 
 Build `nexus-policy`, then run `nexus-policy apply client policy/rules <client-home>` (and `apply server` to the
