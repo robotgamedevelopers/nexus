@@ -1,6 +1,7 @@
 #include "ui_audio_pcm.h"
 
 #include <cstddef>
+#include <limits>
 #include <string>
 
 namespace nexus {
@@ -99,6 +100,7 @@ public:
                 recovered = true;
                 continue;
             }
+            if (wrote == 0 || static_cast<unsigned long>(wrote) > frames) return false;
             const auto n = std::uint32_t(wrote);
             samples += std::size_t(n) * format_.channels;
             frames -= n;
@@ -115,7 +117,16 @@ private:
     UiAudioFormat format_;
 };
 
+bool validAudioFormat(UiAudioFormat format, std::string& why) {
+    if (format.sampleRate == 0 || format.channels == 0 || format.channels > 8) {
+        why = "invalid audio format";
+        return false;
+    }
+    return true;
+}
+
 std::unique_ptr<PcmSink> openPulse(const PcmLibrary& seam, UiAudioFormat format, std::string& why) {
+    if (!validAudioFormat(format, why)) return nullptr;
     auto library = std::make_unique<Library>(seam, kPulseSimpleLibrary);
     if (!*library) {
         why = std::string(kPulseSimpleLibrary) + " is not installed";
@@ -130,7 +141,10 @@ std::unique_ptr<PcmSink> openPulse(const PcmLibrary& seam, UiAudioFormat format,
         return nullptr;
     }
     const PaSampleSpec spec{kPaSampleFloat32Le, format.sampleRate, std::uint8_t(format.channels)};
-    const auto target = std::uint32_t(format.sampleRate * kPcmLatencyMs / 1000 * format.channels * sizeof(float));
+    const std::uint64_t targetBytes =
+        std::uint64_t(format.sampleRate) * kPcmLatencyMs / 1000 * format.channels * sizeof(float);
+    const auto target = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(targetBytes, std::numeric_limits<std::uint32_t>::max()));
     const PaBufferAttr attr{kPaDefault, target, kPaDefault, kPaDefault, kPaDefault};
     int error = 0;
     void* stream = open(nullptr, "nexus", kPaStreamPlayback, nullptr, "ui sounds", &spec, nullptr, &attr, &error);
@@ -163,6 +177,7 @@ std::unique_ptr<PcmSink> openAlsa(const PcmLibrary& seam, UiAudioFormat format, 
     // Optional: a libasound without it still plays, its errors printed as before.
     if (AlsaSetErrorHandler quiet = nullptr; library->get("snd_lib_error_set_handler", quiet)) quiet(alsaQuiet);
     void* pcm = nullptr;
+    if (!validAudioFormat(format, why)) return nullptr;
     if (const int error = open(&pcm, "default", kAlsaStreamPlayback, 0); error < 0 || !pcm) {
         why = "ALSA's default device did not open for playback, error " + std::to_string(error);
         return nullptr;
@@ -196,6 +211,7 @@ PcmOutput::~PcmOutput() {
 }
 
 bool PcmOutput::start(UiAudioRender render, void* context) {
+    if (!sink_ || (threaded_ && pump_.joinable())) return false;
     render_ = render;
     context_ = context;
     if (threaded_) pump_ = std::thread([this] {
@@ -205,7 +221,7 @@ bool PcmOutput::start(UiAudioRender render, void* context) {
 }
 
 bool PcmOutput::pump() {
-    if (failed_ || !render_) return false;
+    if (!sink_ || failed_ || !render_) return false;
     render_(context_, buffer_.data(), kPcmFrames);
     if (!sink_->write(buffer_.data(), kPcmFrames)) failed_ = true;
     return !failed_;

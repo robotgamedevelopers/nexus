@@ -138,6 +138,17 @@ int main() {
     lockStagesNothing();
     restoreKeepsPasteOrder();
     budgetCountsEveryByteHeld();
+    {
+        PromptAttachments big;
+        const auto a = big.begin(1, "a.bin", 1, "over");
+        const auto b = big.begin(1, "b.bin", std::numeric_limits<std::size_t>::max() - 15, "over");
+        CHECK(a != 0 && b != 0 && big.find(b)->state == AttachmentState::Loading);
+        // Actual load larger than its initial 1-byte reservation pushes bytesHeld + reserved past SIZE_MAX.
+        CHECK(big.finish(a, std::make_shared<const std::string>(20, 'x')));
+        CHECK(big.staged() == std::numeric_limits<std::size_t>::max());
+        const auto c = big.begin(1, "c.bin", 100, "over");
+        CHECK(c != 0 && big.find(c)->state == AttachmentState::Failed && big.find(c)->error == "over");
+    }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

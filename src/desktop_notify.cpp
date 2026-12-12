@@ -2,6 +2,7 @@
 
 #include "desktop_notify.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -13,6 +14,7 @@
 #include <cstddef>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <fcntl.h>
 #include <unistd.h>
 #if !defined(MSG_NOSIGNAL)
 #define MSG_NOSIGNAL 0  // macOS: SO_NOSIGPIPE on the socket instead
@@ -71,8 +73,9 @@ void BodyWriter::string(std::string_view value) {
 }
 
 void BodyWriter::signature(std::string_view value) {
-    byte(static_cast<std::uint8_t>(value.size()));
-    out_.append(value);
+    const auto clamped = value.substr(0, 255);
+    byte(static_cast<std::uint8_t>(clamped.size()));
+    out_.append(clamped);
     out_.push_back('\0');
 }
 
@@ -115,45 +118,59 @@ bool BodyReader::strings(std::vector<std::string>& values) {
     std::uint32_t length = 0;
     if (!u32(length) || body_.size() - at_ < length) return failed_ = true, false;
     const std::size_t end = at_ + length;
+    const std::string_view full = body_;
+    const auto fail = [&] {
+        body_ = full;
+        values.clear();
+        return failed_ = true, false;
+    };
+    body_ = full.substr(0, end);
     values.clear();
     while (at_ < end) {
         std::string value;
-        if (!string(value)) return false;
+        if (!string(value)) return fail();
         values.push_back(std::move(value));
     }
-    if (at_ != end) return failed_ = true, false;
-    return true;
+    body_ = full;
+    return at_ == end ? true : fail();
 }
 
 bool BodyReader::variants(std::vector<BodyWriter::Variant>& values) {
     std::uint32_t length = 0;
     if (!u32(length) || !align(8) || body_.size() - at_ < length) return failed_ = true, false;
     const std::size_t end = at_ + length;
+    const std::string_view full = body_;
+    const auto fail = [&] {
+        body_ = full;
+        values.clear();
+        return failed_ = true, false;
+    };
+    body_ = full.substr(0, end);
     values.clear();
     while (at_ < end) {
         BodyWriter::Variant entry;
-        if (!align(8) || !string(entry.key) || body_.size() - at_ < 3) return failed_ = true, false;
+        if (!align(8) || !string(entry.key) || body_.size() - at_ < 3) return fail();
         // The value's signature: one type, its length byte, the type, the nul.
         const std::string_view type = body_.substr(at_, 3);
         at_ += 3;
         if (type == std::string_view("\001s\000", 3)) {
-            if (!string(entry.text)) return false;
+            if (!string(entry.text)) return fail();
         } else if (type == std::string_view("\001b\000", 3)) {
             std::uint32_t flag = 0;
-            if (!u32(flag) || flag > 1) return failed_ = true, false;
+            if (!u32(flag) || flag > 1) return fail();
             entry.boolean = true;
             entry.flag = flag == 1;
         } else if (type == std::string_view("\001y\000", 3)) {
-            if (failed_ || at_ >= body_.size()) return failed_ = true, false;
+            if (failed_ || at_ >= body_.size()) return fail();
             entry.isByte = true;
             entry.byte = static_cast<std::uint8_t>(body_[at_++]);
         } else {
-            return failed_ = true, false;
+            return fail();
         }
         values.push_back(std::move(entry));
     }
-    if (at_ != end) return failed_ = true, false;
-    return true;
+    body_ = full;
+    return at_ == end ? true : fail();
 }
 
 bool BodyReader::align(std::size_t n) {
@@ -173,7 +190,7 @@ bool BodyReader::u32(std::uint32_t& value) {
 
 bool BodyReader::string(std::string& value) {
     std::uint32_t length = 0;
-    if (!u32(length) || body_.size() - at_ < std::size_t(length) + 1 || body_[at_ + length] != '\0')
+    if (!u32(length) || length >= body_.size() - at_ || body_[at_ + length] != '\0')
         return failed_ = true, false;
     value.assign(body_.substr(at_, length));
     at_ += std::size_t(length) + 1;
@@ -200,8 +217,9 @@ std::string encodeMessage(const BusMessage& message) {
             pad(out, 4);
             putU32(out, number);
         } else if (type == 'g') {
-            out.push_back(static_cast<char>(value.size()));
-            out.append(value);
+            const auto clamped = value.substr(0, 255);
+            out.push_back(static_cast<char>(clamped.size()));
+            out.append(clamped);
             out.push_back('\0');
         } else {
             pad(out, 4);
@@ -231,9 +249,9 @@ std::optional<std::size_t> messageLength(std::string_view bytes) {
     const std::size_t body = getU32(bytes, 4);
     const std::size_t fields = getU32(bytes, 12);
     if (fields > kMaxArray) return std::nullopt;
-    const std::size_t total = align(16 + fields, 8) + body;
+    const std::uint64_t total = std::uint64_t(align(16 + fields, 8)) + std::uint64_t(body);
     if (total > kMaxMessage) return std::nullopt;
-    return total;
+    return static_cast<std::size_t>(total);
 }
 
 std::optional<BusMessage> decodeMessage(std::string_view bytes) {
@@ -334,7 +352,11 @@ std::string sessionBusPath(std::string_view address, std::string_view runtimeDir
             const std::size_t comma = entry.find(',');
             const std::string_view pair = entry.substr(0, comma);
             entry = comma == std::string_view::npos ? std::string_view{} : entry.substr(comma + 1);
-            if (pair.substr(0, 5) == "path=") return unescape(pair.substr(5));
+            if (pair.substr(0, 5) == "path=") {
+                std::string path = unescape(pair.substr(5));
+                if (path.find('\0') == std::string::npos) return path;
+                break;
+            }
             if (pair.substr(0, 9) == "abstract=") {
                 *abstract = true;
                 return unescape(pair.substr(9));
@@ -355,6 +377,10 @@ using dbus::MessageType;
 namespace {
 constexpr const char* kService = "org.freedesktop.Notifications";
 constexpr const char* kPath = "/org/freedesktop/Notifications";
+std::uint32_t nextSerial(std::uint32_t& serial) {
+    serial = (serial == 0xffffffffu) ? 1u : (serial + 1u);
+    return serial;
+}
 } // namespace
 
 DesktopNotices::DesktopNotices(Send send, Say say) : send_(std::move(send)), say_(std::move(say)) {}
@@ -362,8 +388,7 @@ DesktopNotices::DesktopNotices(Send send, Say say) : send_(std::move(send)), say
 std::uint32_t DesktopNotices::call(const std::string& member, const std::string& signature, std::string body) {
     BusMessage message;
     message.type = MessageType::Call;
-    message.serial = ++serial_;
-    if (serial_ == 0xffffffffu) serial_ = 0;
+    message.serial = nextSerial(serial_);
     message.destination = kService;
     message.path = kPath;
     message.interface = kService;
@@ -382,14 +407,14 @@ void DesktopNotices::connected() {
     sessions_.clear();
     BusMessage hello;
     hello.type = MessageType::Call;
-    hello.serial = ++serial_;
+    hello.serial = nextSerial(serial_);
     hello.destination = "org.freedesktop.DBus";
     hello.path = "/org/freedesktop/DBus";
     hello.interface = "org.freedesktop.DBus";
     hello.member = "Hello";
     send_(dbus::encodeMessage(hello));
     BusMessage match = hello;
-    match.serial = ++serial_;
+    match.serial = nextSerial(serial_);
     match.member = "AddMatch";
     match.signature = "s";
     dbus::BodyWriter rule;
@@ -531,6 +556,11 @@ struct SessionBusNotices::State {
     }
     void send(const std::string& bytes) {
         if (fd < 0) {
+            constexpr std::size_t kMaxOutbox = 1u << 20;
+            if (bytes.size() > kMaxOutbox - std::min(outbox.size(), kMaxOutbox)) {
+                sayOnce("nexus: notification outbox exceeded limit before session bus connected");
+                return;
+            }
             outbox += bytes;
             return;
         }
@@ -576,6 +606,7 @@ int openBus(const std::string& address, const std::string& runtimeDir, std::stri
         *why = std::string("no socket: ") + std::strerror(errno);
         return -1;
     }
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
 #if defined(SO_NOSIGPIPE)
     const int on = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
