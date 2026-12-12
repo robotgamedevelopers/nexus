@@ -1151,7 +1151,8 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     line(f.name + "\tsession\t" + at + "\t" + title + "\tmodel " +
                          setting.model + "\teffort " + setting.effort);
                 }
-                std::string credits = f.outOfCredits ? "out of credits, back " + resetText(f.resetAt) : std::string{};
+                std::string credits = f.outOfCredits ? "out of credits, back " + resetText(f.resetAt) :
+                    f.lookupOnly ? "usage lookup shows 100% of the included allowance used" : std::string{};
                 for (const auto& window : f.credits) credits += (credits.empty() ? "" : ", ") + window;
                 line(f.name + "\taccount\t" + (f.account.empty() ? "none" : f.account) + "\tcredits " +
                      (credits.empty() ? "not known" : credits));
@@ -1338,7 +1339,11 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
             f.harness = shown->info.harness;
             f.account = creditsAccountText(shown->info.account);
             const Credits sessionCredits = rawCredits(shown->id, shown->info.account);
-            f.outOfCredits = sessionCredits.out;
+            // rawCredits also supplies the window's switch bubble. A lookup alone does not tell
+            // peers that this AI is offline. A supervisor hold or a turn's refusal does.
+            f.lookupOnly = sessionCredits.out && !credits_.contains(shown->id) &&
+                !checks_.knownOut(shown->info.account, now);
+            f.outOfCredits = sessionCredits.out && !f.lookupOnly;
             f.resetAt = sessionCredits.resetAt;
             const bool fallbackCredits = accountHasFallbackCredits(shown->info.account, f.harness);
             if (const auto quota = quota_.find(shown->info.account); quota != quota_.end())
@@ -1365,7 +1370,7 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
                 f.offline = since ? "driver down since " + busSentLine(since).substr(6) : "driver down";
                 if (ends != driverEnds_.end() && !ends->second.first.empty())
                     f.offline += ": " + cut(ends->second.first, 300);
-                if (!zeroQuotaWindow(shown->info.account, f.harness, f.model).empty() &&
+                if (!f.lookupOnly && !zeroQuotaWindow(shown->info.account, f.harness, f.model).empty() &&
                         f.offline.find("0% credits") == f.offline.npos &&
                         f.offline.find("out of credits") == f.offline.npos)
                     f.offline += " (0% credits left)";
@@ -1373,9 +1378,9 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
             // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
             else if (account && signedOutOf(account->name))
                 f.offline = "signed out of " + creditsAccountText(account->name);
-            else if (sessionCredits.out)
+            else if (f.outOfCredits)
                 f.offline = "out of credits, back " + resetText(sessionCredits.resetAt);
-            else if (shownRank == 1) {
+            else if (shownRank == 1 && !f.lookupOnly) {
                 if (const std::string zero = zeroQuotaWindow(shown->info.account, f.harness, f.model); !zero.empty())
                     f.offline = "0% credits left (" + zero + ")";
             }

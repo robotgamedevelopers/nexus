@@ -96,6 +96,11 @@ std::string outagesLine(const std::vector<FriendEvent>& events, const std::strin
     return line + ".";
 }
 
+std::string meterLine(const FriendStatus& f) {
+    return displayAiName(f.name) + (f.lookupOnly ? "'s usage lookup shows 100% of the included allowance used" : " has 0% of its credits left") +
+        (f.account.empty() ? "" : " on " + f.account) + "; " + childrenCountText(f.children.size()) + ".";
+}
+
 bool heldReady(const FriendNotes::Held& held, std::uint64_t now) {
     return std::any_of(held.events.begin(), held.events.end(), [](const FriendEvent& e) { return e.immediate; }) ||
            now >= held.first + kCoalesceMs;
@@ -125,7 +130,7 @@ bool friendDownOrSignedOut(const FriendStatus& f) {
 
 bool friendZeroCredits(const FriendStatus& f) {
     return f.state != "configured" && !f.outOfCredits &&
-           ((f.leastLeft && *f.leastLeft == 0) || f.offline.starts_with("0% credits left"));
+           (f.lookupOnly || (f.leastLeft && *f.leastLeft == 0) || f.offline.starts_with("0% credits left"));
 }
 
 bool friendUnavailable(const FriendStatus& f) {
@@ -145,9 +150,7 @@ std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyTe
     if (friendSignedOut(f)) {
         return name + " offline (" + f.offline + "); " + kids + ".";
     }
-    if (friendZeroCredits(f)) {
-        return name + " has 0% of its credits left" + (f.account.empty() ? "" : " on " + f.account) + "; " + kids + ".";
-    }
+    if (friendZeroCredits(f)) return meterLine(f);
     if (f.offDuty) {
         return name + " is " + (dutyText.empty() ? std::string("off duty") : std::string(dutyText)) + "; " + kids + ".";
     }
@@ -221,13 +224,12 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             }
             if (now.leastLeft && *now.leastLeft == 0) zeroSaid_.insert(low);
         }
-        if (now.leastLeft && *now.leastLeft == 0 && !now.outOfCredits && !zeroSaid_.contains(low)) {
+        if ((now.lookupOnly || (now.leastLeft && *now.leastLeft == 0)) && !now.outOfCredits && !zeroSaid_.contains(low)) {
             zeroSaid_.insert(low);
-            zeroTold_.insert(low);
+            // A lookup is information only. A subsequent refusal still needs its own notice.
+            if (!now.lookupOnly) zeroTold_.insert(low);
             lowSaid_.insert(low);
-            say(NoteKind::Credits, a,
-                displayAiName(a) + " has 0% of its credits left" + (now.account.empty() ? "" : " on " + now.account) +
-                    "; " + childrenCountText(now.children.size()) + ".");
+            say(NoteKind::Credits, a, meterLine(now));
             out.back().immediate = true;
         } else if (!now.outOfCredits && ((now.leastLeft && *now.leastLeft > 0) || was->outOfCredits)) {
             zeroSaid_.erase(low);
@@ -288,7 +290,7 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
         // The first reading: credits already low or at 0% are not news.
         for (const auto& f : after) {
             if (f.leastLeft && *f.leastLeft < kLowCreditsPercent) lowSaid_.insert({f.name, f.account});
-            if (f.leastLeft && *f.leastLeft == 0) zeroSaid_.insert({f.name, f.account});
+            if (f.lookupOnly || (f.leastLeft && *f.leastLeft == 0)) zeroSaid_.insert({f.name, f.account});
         }
     }
     for (const auto& m : stuck)

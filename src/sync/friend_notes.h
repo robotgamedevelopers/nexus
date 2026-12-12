@@ -56,6 +56,7 @@ struct FriendStatus {
     std::string lastEnd;
     std::optional<std::uint64_t> lastOnlineMs;   // when this server last saw it online (in memory: since its start)
     bool offDuty = false;                  // Nexus presence is off duty (Hub::presenceOf)
+    bool lookupOnly = false;              // a switch lookup filled the window, no turn reported a limit
     bool operator==(const FriendStatus&) const = default;
 };
 

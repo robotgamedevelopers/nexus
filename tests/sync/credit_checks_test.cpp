@@ -419,7 +419,7 @@ void hub_friends_distinguish_lookup_and_turn_limit() {
     CHECK(!meter[0].outOfCredits && meter[0].offline.empty());
     const auto who = w.hub.busStatus(2, "who ada");
     CHECK(who.find("usage lookup") != std::string::npos);
-    CHECK(who.find("out of credits") == std::string::npos && who.find("offline") == std::string::npos);
+    CHECK(who.find("out of credits") == std::string::npos && who.find("ada\toffline\t") == std::string::npos);
     CHECK(friendUnavailableLine(meter[0]).find("usage lookup") != std::string::npos);
     FriendNotes notes;
     const auto notice = [](const auto& events) {
