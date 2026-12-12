@@ -2,11 +2,13 @@
 import argparse
 import ast
 import configparser
+import hashlib
 import json
 import posixpath
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 MANIFEST = "tests/build/one_program_allowed.txt"
@@ -15,6 +17,13 @@ CHECK = "tests/build/one_program_check.cmake"
 
 def git(*args):
     return subprocess.check_output(["git", *args], text=True)
+
+
+def verify_checker(data):
+    # A new CMake exemption outside set(allowed ...) would be invisible to
+    # the target inventory. Review the entire checker when changing the pin.
+    if hashlib.sha256(data).hexdigest() != "66c7f43e0e61673e552fd18215be51a3e068f09b9eff88be2327880cccd30a23":
+        raise ValueError("one-program CMake checker differs from its reviewed revision")
 
 
 def exceptions(check, setup):
@@ -156,6 +165,29 @@ def shell_commands(text, script):
                 break
 
 
+# Count inline launch sites by file, interpreter and flag. Adding a second
+# -c in a file already using one must fail, but editing its body is allowed.
+INLINE = re.compile(
+    r"""\b(python(?:3(?:\.\d+)?)?|sys\.executable|node|bash|zsh|sh)\b"""
+    r"""(?:["',\s\[{]+-\w+)*?["',\s\[{]+(-[ilx]*c|-e|--eval)["',\s]+(?=\S)""")
+SHELL_API = re.compile(r"""\b(system|popen)\s*\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""")
+SHELL_TRUE = re.compile(
+    r"""\b(?:run|call|check_call|check_output|Popen)\s*\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+    r"""[^)]*?\bshell\s*=\s*True\b""")
+
+
+def inline_commands(text):
+    if "-c" in text or "-e" in text or "-lc" in text or "-ic" in text:
+        for match in INLINE.finditer(text):
+            yield f"{match[1]} {match[2]}"
+    if "system" in text or "popen" in text:
+        for match in SHELL_API.finditer(text):
+            yield match[1]
+    if "shell" in text and "True" in text:
+        for _ in SHELL_TRUE.finditer(text):
+            yield "shell=True"
+
+
 def entry_points(name, mode, data):
     path = Path(name)
     if mode == "100755" or data.startswith(b"#!"):
@@ -175,6 +207,9 @@ def entry_points(name, mode, data):
         yield "Rust " + name
     if path.name == "package.json":
         package = json.loads(text)
+        for hook in package.get("scripts", {}):
+            if re.fullmatch(r"(?:pre|post)?(?:install|uninstall|prepare|pack|publish|publishOnly|start|stop|restart|version|shrinkwrap)", hook):
+                yield f"npm lifecycle {name} {hook}"
         bins = package.get("bin", {})
         if isinstance(bins, str):
             bins = {package["name"]: bins}
@@ -185,10 +220,18 @@ def entry_points(name, mode, data):
             yield "bin/sandbox/" + output
     if path.suffix in (".md", ".sexp", ".txt") and path.name != "CMakeLists.txt":
         return
-    if path.name == "CMakeLists.txt" or path.suffix in (".cmake", ".cpp", ".c", ".h", ".mm", ".sh", ".py", ".zsh", ".bash", ""):
-        script = path.name == "CMakeLists.txt" or path.suffix in (".cmake", ".sh", ".bash", ".zsh", "")
+    make = path.name.lower() in ("makefile", "gnumakefile") or path.suffix == ".mk"
+    if make:
+        text = re.sub(r"(?m)^\t[ @+-]*", "", text).replace("$(SHELL)", "sh")
+    for command, count in Counter(inline_commands(text)).items():
+        for index in range(1, count + 1):
+            yield f"inline {name} {command} {index}"
+    script = make or path.name == "CMakeLists.txt" or path.suffix in (".cmake", ".sh", ".bash", ".zsh", "")
+    if script or (path.suffix in (".cpp", ".c", ".h", ".mm", ".py") and ("sh" in text or "env" in text)):
         for launch in shell_commands(text, script):
             yield f"launch {name} {launch}"
+    if not any(token in text for token in ("node", "python", "sys.executable")):
+        return
     for match in LAUNCH.finditer(text):
         command = re.sub(r"""["', \t]+""", " ", match[2])
         yield f"launch {name} {match[1]} {command}"
@@ -210,10 +253,23 @@ def inventory(rev):
 
 
 def allowed(text):
-    return {line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")}
+    entries = set()
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith("inline "):
+            key, count = line.rsplit(" ", 1)
+            # Expand counts so a reduction is a strict subset.
+            if not re.fullmatch("[1-9][0-9]{0,3}", count):
+                raise ValueError(f"invalid launch count: {line}")
+            entries.update(f"{key} {i}" for i in range(1, int(count) + 1))
+        else:
+            entries.add(line.strip())
+    return entries
 
 
 def check_inventory(base):
+    verify_checker(subprocess.check_output(["git", "show", "HEAD:" + CHECK]))
     listed = allowed(git("show", "HEAD:" + MANIFEST))
     previous = allowed(git("show", base + ":" + MANIFEST)) if git("ls-tree", base, MANIFEST) else inventory(base)
     current = inventory("HEAD")

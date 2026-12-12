@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from one_program import app_extras, entry_points, exceptions, git, inventory, violations, sandbox_extras
+from one_program import allowed, app_extras, entry_points, exceptions, git, inventory, violations, sandbox_extras
 
 
 class OneProgram(unittest.TestCase):
@@ -162,6 +162,40 @@ class OneProgram(unittest.TestCase):
         Path("alias").symlink_to("tools")
         with self.assertRaisesRegex(ValueError, "directory"):
             self.snapshot()
+
+    def test_inline_commands(self):
+        for path, source in [
+            ("src/launch.cpp", '{"python3", "-c", "print(1)"}'),
+            ("src/launch.cpp", '{"node", "-e", "console.log(1)"}'),
+            ("src/launch.cpp", '{"bash", "-c", "helper"}'),
+            ("extra.sh", "python3 -I -c 'print(1)'"),
+            ("extra.sh", 'node -e "console.log(1)"'),
+            ("extra.sh", "bash -c 'helper'"),
+            ("Makefile", "\t@-+$(SHELL) script"),
+            ("Makefile", "\t-@bash script"),
+            ("tools.mk", "\t+sh script"),
+            ("package.json", '{"scripts":{"postinstall":"helper"}}'),
+            ("src/launch.cpp", 'std::system("helper")'),
+            ("src/launch.cpp", 'popen("helper", "r")'),
+            ("launch.py", "subprocess.run('helper', check=True, shell=True)"),
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(list(entry_points(path, "100644", source.encode())))
+
+    def test_inline_count(self):
+        one = allowed("inline command.py python3 -c 1")
+        two = allowed("inline command.py python3 -c 2")
+        commands = b"python3 -c 'print(1)'\npython3 -c 'print(2)'"
+        self.assertEqual(set(entry_points("command.py", "100644", commands)), two)
+        self.assertEqual(violations(one, one, two), set())
+        self.assertEqual(violations(two, two, one), {"inline command.py python3 -c 2"})
+
+    def test_checker_pin(self):
+        import one_program
+        original = (Path(one_program.__file__).resolve().parents[1] / one_program.CHECK).read_bytes()
+        one_program.verify_checker(original)
+        with self.assertRaisesRegex(ValueError, "checker"):
+            one_program.verify_checker(original + b"\nreturn()\n")
 
     def test_app(self):
         app = Path("Nexus.app")
