@@ -5,7 +5,7 @@
 namespace nexus::app::jobs {
 
 std::int64_t next_timer_due(std::int64_t start_unix, std::int64_t period_seconds, std::int64_t now_unix) {
-    if (period_seconds <= 0) return 0;
+    if (period_seconds <= 0 || start_unix < 0) return 0;
     if (now_unix < start_unix) return start_unix;
     const auto span = static_cast<std::uint64_t>(now_unix) - static_cast<std::uint64_t>(start_unix);
     const auto per = static_cast<std::uint64_t>(period_seconds);
@@ -66,6 +66,9 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
     if (spec.owner.empty() || spec.message.empty()) {
         return Status{Code::invalid, 0, "timer post: owner and message are required"};
     }
+    if (spec.at_unix < 0 || spec.in_seconds < 0) {
+        return Status{Code::invalid, 0, "timer post: at_unix and in_seconds must be non-negative"};
+    }
     if (spec.at_unix > 0 && spec.in_seconds > 0) {
         return Status{Code::invalid, 0, "timer post: specify at_unix or in_seconds, not both"};
     }
@@ -90,21 +93,37 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
         return Status{Code::invalid, 0, "timer post: due time must be in the future"};
     }
 
+    const std::uint64_t id = next_id_;
+    Status s = store_->save_meta(id + 1);
+    if (!s.ok()) return s;
+
     // Key-based replacement: a new post with the same key replaces any active pending timer cleanly, never stacks.
+    struct SavedPrev { std::size_t idx; std::int64_t due; bool replaced; };
+    std::vector<SavedPrev> saved_prevs;
+    auto rollback_prevs = [&]() {
+        for (const SavedPrev& sp : saved_prevs) {
+            timers_[sp.idx].next_due_unix = sp.due;
+            timers_[sp.idx].replaced = sp.replaced;
+            (void)store_->upsert_timer(timers_[sp.idx]);
+        }
+    };
     if (!spec.key.empty()) {
-        for (TimerEntry& prev : timers_) {
+        for (std::size_t i = 0; i < timers_.size(); ++i) {
+            TimerEntry& prev = timers_[i];
             if (!prev.cancelled && prev.next_due_unix != 0 && prev.owner == spec.owner && prev.key == spec.key) {
-                prev.next_due_unix = 0;
-                prev.replaced = true;
-                Status ps = store_->upsert_timer(prev);
-                if (!ps.ok()) return ps;
+                TimerEntry updated = prev;
+                updated.next_due_unix = 0;
+                updated.replaced = true;
+                Status ps = store_->upsert_timer(updated);
+                if (!ps.ok()) {
+                    rollback_prevs();
+                    return ps;
+                }
+                saved_prevs.push_back({i, prev.next_due_unix, prev.replaced});
+                prev = std::move(updated);
             }
         }
     }
-
-    const std::uint64_t id = next_id_++;
-    Status s = store_->save_meta(next_id_);
-    if (!s.ok()) return s;
 
     TimerEntry entry;
     entry.id = id;
@@ -115,7 +134,11 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
     entry.start_unix = first_due;
     entry.period_seconds = spec.every_seconds;
     entry.next_due_unix = first_due;
-    if (!(s = store_->upsert_timer(entry)).ok()) return s;
+    if (!(s = store_->upsert_timer(entry)).ok()) {
+        rollback_prevs();
+        return s;
+    }
+    next_id_ = id + 1;
     timers_.push_back(entry);
     out = entry;
     return audit_.record(AuditKind::timer_post, spec.owner, "timer-" + std::to_string(id), "ok", spec.key);
@@ -127,10 +150,12 @@ Status TimerWheel::cancel(std::uint64_t id) {
             if (t.cancelled || t.next_due_unix == 0) {
                 return Status{Code::closed, 0, "timer cancel: timer is not active"};
             }
-            t.cancelled = true;
-            t.next_due_unix = 0;
-            Status s = store_->upsert_timer(t);
+            TimerEntry updated = t;
+            updated.cancelled = true;
+            updated.next_due_unix = 0;
+            Status s = store_->upsert_timer(updated);
             if (!s.ok()) return s;
+            t = std::move(updated);
             return audit_.record(AuditKind::timer_cancel, t.owner, "timer-" + std::to_string(id), "ok", t.key);
         }
     }
@@ -142,10 +167,12 @@ Status TimerWheel::cancel_key(const std::string& owner, const std::string& key) 
     bool found = false;
     for (TimerEntry& t : timers_) {
         if (!t.cancelled && t.next_due_unix != 0 && t.owner == owner && t.key == key) {
-            t.cancelled = true;
-            t.next_due_unix = 0;
-            Status s = store_->upsert_timer(t);
+            TimerEntry updated = t;
+            updated.cancelled = true;
+            updated.next_due_unix = 0;
+            Status s = store_->upsert_timer(updated);
             if (!s.ok()) return s;
+            t = std::move(updated);
             Status as = audit_.record(AuditKind::timer_cancel, owner, "timer-" + std::to_string(t.id), "ok", key);
             if (!as.ok()) return as;
             found = true;
@@ -165,22 +192,26 @@ Status TimerWheel::step(const std::string& owner, bool turn_open, std::vector<Ti
             // RepeatWakes NoMidTurn: wait until the open turn ends rather than delivering mid-turn.
             continue;
         }
-        t.next_due_unix = t.period_seconds > 0 ? next_timer_due(t.start_unix, t.period_seconds, now) : 0;
+        const std::int64_t next_due = t.period_seconds > 0 ? next_timer_due(t.start_unix, t.period_seconds, now) : 0;
+        TimerEntry updated = t;
+        updated.next_due_unix = next_due;
         if (!already_fired) {
             TimerReceipt r{t.id, slot};
             Status rs = store_->record_receipt(r);
             if (!rs.ok()) return rs;
             receipts_.push_back(r);
-            Status us = store_->upsert_timer(t);
+            Status us = store_->upsert_timer(updated);
             if (!us.ok()) return us;
+            t.next_due_unix = next_due;
             delivered.push_back(t);
             Status as = audit_.record(AuditKind::timer_fire, owner, "timer-" + std::to_string(t.id), "ok",
                                       "slot=" + std::to_string(slot));
             if (!as.ok()) return as;
         } else {
             // Receipt already recorded before crash: advance past due slot without re-delivering.
-            Status us = store_->upsert_timer(t);
+            Status us = store_->upsert_timer(updated);
             if (!us.ok()) return us;
+            t.next_due_unix = next_due;
         }
     }
     return Status{};

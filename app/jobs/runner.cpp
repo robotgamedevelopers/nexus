@@ -613,7 +613,8 @@ Status JobManager::lend_into(Entry& e) {
         e.lent_names.push_back(std::move(name));
     }
     e.outputs = output_channels(e.lent_names);
-    if (lr.info.record.state == core::held::State::exited && e.record.state == JobState::running) {
+    if (lr.info.record.state == core::held::State::exited &&
+        (e.record.state == JobState::running || e.record.state == JobState::starting)) {
         e.record.state = JobState::exited;
         e.record.has_exit_status = lr.info.record.has_exit_status;
         e.record.exit_status = lr.info.record.exit_status;
@@ -923,7 +924,9 @@ Status JobManager::adopt_swap() {
 Status JobManager::drain_exited_logs(std::uint64_t job_id) {
     Entry* e = find(job_id);
     if (e == nullptr) return Status{Code::not_found, 0, "job drain_exited_logs: not found"};
-    if (e->record.state == JobState::running) return Status{Code::busy, 0, "job still running"};
+    if (e->record.state == JobState::running || e->record.state == JobState::starting) {
+        return Status{Code::busy, 0, "job still running"};
+    }
     drain_handles(*e);
     flush_redactor(*e);
     return Status{};

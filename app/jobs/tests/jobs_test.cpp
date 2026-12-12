@@ -1003,6 +1003,253 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
+void hardening_store_rollback_ub_and_starting_adopt() {
+    phase("hardening_store_rollback_ub_and_starting_adopt");
+    ManualClock clock(1700000000);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+
+    // 1. Signed-overflow / UB guards in verify_housekeep_adopt & Housekeeper quiet age check.
+    std::string why;
+    CHECK(!verify_housekeep_adopt({::getpid(), std::numeric_limits<std::int64_t>::min(), "timer"},
+                                  true, true, 1700000000, why));
+    CHECK(!verify_housekeep_adopt({::getpid(), 0, "timer"}, true, true, 1700000000, why));
+    CHECK(!verify_housekeep_adopt({::getpid(), 1700000000, "timer"}, true, true, -5, why));
+    {
+        class NegativeMtimeFs final : public HousekeepFs {
+        public:
+            std::vector<std::string> dirs(const std::string& dir) override {
+                return dir == "/tmp/hk-ub-root" ? std::vector<std::string>{"old_spill"} : std::vector<std::string>{};
+            }
+            HkFacts facts(const std::string& path, bool, bool) override {
+                HkFacts f;
+                if (path == "/tmp/hk-ub-root/old_spill") {
+                    f.exists = true;
+                    f.newest_mtime = std::numeric_limits<std::int64_t>::min();
+                }
+                return f;
+            }
+            bool set_aside(const std::string&, const std::string&, std::string&) override { return true; }
+            bool erase(const std::string&, std::string&) override { return true; }
+        } neg_fs;
+        Housekeeper hk_neg(clock, audit, neg_fs);
+        HkSettings hst;
+        hst.home = "/tmp/hk-ub-home";
+        hst.temps = {"/tmp/hk-ub-root"};
+        hst.temp_prefixes = {"old_"};
+        hst.dry_run = true;
+        std::vector<HkEntryResult> hres;
+        CHECK_OK(hk_neg.run(hst, "ub-check", hres));
+        CHECK(hres.size() == 1 && hres[0].outcome == "would remove");
+    }
+
+    // 2. ReservePool store-failure rollback (set, acquire, renew, release) & exclusive+slots mode mismatch.
+    {
+        class FailingReserveStore final : public ReserveStore {
+        public:
+            MemoryReserveStore inner;
+            bool fail_save = false;
+            Status load(int& cap, std::vector<ReserveLease>& leases) override { return inner.load(cap, leases); }
+            Status save(int cap, const std::vector<ReserveLease>& leases) override {
+                if (fail_save) return Status{Code::os, 0, "injected save failure"};
+                return inner.save(cap, leases);
+            }
+        } rstore;
+        PolicyCaps caps;
+        caps.grants.insert({"glenn", "reserve.set"});
+        ReservePool pool(clock, audit, &rstore, &caps);
+        ReserveReply rep;
+        ReserveRequest set_ok;
+        set_ok.action = "set"; set_ok.principal = "glenn"; set_ok.has_slots = true; set_ok.slots = 4;
+        CHECK_OK(pool.execute(set_ok, rep));
+
+        rstore.fail_save = true;
+        ReserveRequest set_bad = set_ok;
+        set_bad.slots = 2;
+        CHECK(!pool.execute(set_bad, rep).ok());
+        CHECK(pool.capacity() == 4);
+
+        ReserveRequest acq;
+        acq.action = "acquire"; acq.owner = "emma"; acq.has_slots = true; acq.slots = 2;
+        CHECK(!pool.execute(acq, rep).ok());
+        CHECK(pool.active_leases().empty());
+
+        rstore.fail_save = false;
+        CHECK_OK(pool.execute(acq, rep));
+        const std::string tok = rep.your_lease.token;
+        const std::int64_t orig_exp = rep.your_lease.expires_unix;
+
+        rstore.fail_save = true;
+        ReserveRequest ren;
+        ren.action = "renew"; ren.owner = "emma"; ren.lease = tok; ren.has_minutes = true; ren.minutes = 60;
+        CHECK(!pool.execute(ren, rep).ok());
+        CHECK(pool.active_leases().size() == 1 && pool.active_leases()[0].expires_unix == orig_exp);
+
+        ReserveRequest rel;
+        rel.action = "release"; rel.owner = "emma"; rel.lease = tok;
+        CHECK(!pool.execute(rel, rep).ok());
+        CHECK(pool.active_leases().size() == 1);
+
+        rstore.fail_save = false;
+        CHECK_OK(pool.execute(rel, rep));
+        CHECK(pool.active_leases().empty());
+
+        ReserveRequest excl;
+        excl.action = "acquire"; excl.owner = "emma"; excl.has_exclusive = true; excl.exclusive = true;
+        CHECK_OK(pool.execute(excl, rep));
+        ReserveRequest slots_after_excl;
+        slots_after_excl.action = "acquire"; slots_after_excl.owner = "emma";
+        slots_after_excl.has_slots = true; slots_after_excl.slots = 1;
+        CHECK_REFUSED(pool.execute(slots_after_excl, rep), Code::invalid);
+    }
+
+    // 3. TimerWheel negative times + store-failure rollback on post/cancel/step.
+    {
+        class FailingTimerStore final : public TimerStore {
+        public:
+            MemoryTimerStore inner;
+            bool fail_meta = false;
+            bool fail_upsert = false;
+            int fail_upsert_on_call = 0;
+            int upsert_calls = 0;
+            bool fail_receipt = false;
+            Status load(std::uint64_t& nid, std::vector<TimerEntry>& t, std::vector<TimerReceipt>& r) override {
+                return inner.load(nid, t, r);
+            }
+            Status save_meta(std::uint64_t nid) override {
+                if (fail_meta) return Status{Code::os, 0, "injected meta failure"};
+                return inner.save_meta(nid);
+            }
+            Status upsert_timer(const TimerEntry& t) override {
+                ++upsert_calls;
+                if (fail_upsert || (fail_upsert_on_call > 0 && upsert_calls == fail_upsert_on_call)) {
+                    return Status{Code::os, 0, "injected upsert failure"};
+                }
+                return inner.upsert_timer(t);
+            }
+            Status record_receipt(const TimerReceipt& r) override {
+                if (fail_receipt) return Status{Code::os, 0, "injected receipt failure"};
+                return inner.record_receipt(r);
+            }
+        } tstore;
+        TimerWheel wheel(clock, audit, &tstore);
+        TimerEntry te;
+        CHECK_REFUSED(wheel.post(TimerSpec{"emma", "k", "emma", "neg", -1, 0, 0}, te), Code::invalid);
+        CHECK_REFUSED(wheel.post(TimerSpec{"emma", "k", "emma", "neg", 0, -5, 0}, te), Code::invalid);
+
+        CHECK(next_timer_due(-5, 300, 10) == 0);
+        CHECK(next_timer_due(1700000000, 300, std::numeric_limits<std::int64_t>::max()) ==
+              std::numeric_limits<std::int64_t>::max());
+
+        CHECK_OK(wheel.post(TimerSpec{"emma", "k1", "emma", "first", 0, 300, 300}, te));
+        tstore.fail_meta = true;
+        CHECK(!wheel.post(TimerSpec{"emma", "k1", "emma", "second", 0, 300, 300}, te).ok());
+        tstore.fail_meta = false;
+        const auto list1 = wheel.list("emma");
+        CHECK(list1.size() == 1 && !list1[0].replaced && list1[0].next_due_unix == clock.now_seconds() + 300);
+        // Durable store must also remain consistent after failed replacement (survive reload).
+        TimerWheel reloaded_meta(clock, audit, &tstore);
+        CHECK_OK(reloaded_meta.load());
+        const auto rlist1 = reloaded_meta.list("emma");
+        CHECK(rlist1.size() == 1 && !rlist1[0].replaced && rlist1[0].next_due_unix == clock.now_seconds() + 300);
+
+        // Replacement failing on new timer upsert must also roll back both memory and durable store.
+        tstore.fail_upsert_on_call = tstore.upsert_calls + 2;
+        CHECK(!wheel.post(TimerSpec{"emma", "k1", "emma", "third", 0, 300, 300}, te).ok());
+        tstore.fail_upsert_on_call = 0;
+        TimerWheel reloaded_upsert(clock, audit, &tstore);
+        CHECK_OK(reloaded_upsert.load());
+        const auto rlist2 = reloaded_upsert.list("emma");
+        CHECK(rlist2.size() == 1 && !rlist2[0].replaced && rlist2[0].next_due_unix == clock.now_seconds() + 300);
+
+        tstore.fail_upsert = true;
+        CHECK(!wheel.cancel(list1[0].id).ok());
+        tstore.fail_upsert = false;
+        CHECK(!wheel.list("emma")[0].cancelled);
+
+        clock.advance(300);
+        tstore.fail_receipt = true;
+        std::vector<TimerEntry> fired;
+        CHECK(!wheel.step("emma", false, fired).ok());
+        tstore.fail_receipt = false;
+        CHECK_OK(wheel.step("emma", false, fired));
+        CHECK(fired.size() == 1);
+    }
+
+    // 4. OwnedLedger store-failure rollback on declare.
+    {
+        class FailingOwnedStore final : public OwnedStore {
+        public:
+            MemoryOwnedStore inner;
+            bool fail_upsert = false;
+            Status load(std::uint64_t& nid, std::vector<OwnedEntry>& e) override { return inner.load(nid, e); }
+            Status save_meta(std::uint64_t nid) override { return inner.save_meta(nid); }
+            Status upsert(const OwnedEntry& e) override {
+                if (fail_upsert) return Status{Code::os, 0, "injected upsert failure"};
+                return inner.upsert(e);
+            }
+            Status remove(const std::string& o, const std::string& id) override { return inner.remove(o, id); }
+        } ostore;
+        OwnedLedger ledger(clock, audit, &ostore);
+        OwnedEntry oe;
+        ostore.fail_upsert = true;
+        CHECK(!ledger.declare("emma", "task", "+1h", "", oe).ok());
+        ostore.fail_upsert = false;
+        CHECK_OK(ledger.declare("emma", "task", "+1h", "", oe));
+        CHECK(oe.id == "own-1");
+    }
+
+#if !defined(_WIN32)
+    // 5. JobManager::adopt_swap() adopting a starting job whose child already exited in held.
+    {
+        nexus::core::held::Manager held;
+        CHECK_OK(held.open());
+        nexus::core::held::Epoch ep1 = 0;
+        CHECK_OK(held.begin_app(ep1));
+
+        nexus::core::held::SpawnRequest hreq;
+        hreq.kind = "exited-during-starting";
+        hreq.argv = {self, "job-noise"};
+        hreq.channels.push_back({{0}, std::string(kStdinChannel), {}, {}});
+        hreq.channels.push_back({{1}, std::string(kStdoutChannel), {}, {}});
+        hreq.channels.push_back({{2}, std::string(kStderrChannel), {}, {}});
+        nexus::core::held::HeldInfo hinfo;
+        CHECK_OK(held.spawn(hreq, hinfo));
+
+        // Wait until the held child exits before Engine swap!
+        while (hinfo.record.state != nexus::core::held::State::exited) {
+            CHECK_OK(held.poll(hinfo.record.id, hinfo));
+        }
+
+        MemoryJobStore jstore;
+        JobRecord starting_rec;
+        starting_rec.id = 1;
+        starting_rec.held_id = hinfo.record.id;
+        starting_rec.held_token = hinfo.record.token;
+        starting_rec.pid = hinfo.record.pid;
+        starting_rec.principal = "emma";
+        starting_rec.name = "exited-during-starting";
+        starting_rec.wall.profile_id = "ai-sandbox";
+        starting_rec.state = JobState::starting;
+        CHECK_OK(jstore.save_next_id(2));
+        CHECK_OK(jstore.upsert(starting_rec));
+
+        nexus::core::held::Epoch ep2 = 0;
+        CHECK_OK(held.begin_app(ep2));
+        JobManager mgr(held, clock, audit, &jstore);
+        CHECK_OK(mgr.adopt_swap());
+
+        JobRecord adopted;
+        CHECK_OK(mgr.get(1, adopted));
+        CHECK(adopted.state == JobState::exited && adopted.has_exit_status &&
+              !adopted.exit_status.signaled && adopted.exit_status.code == 7);
+        const std::string tlog = mgr.tail_log(1);
+        CHECK(tlog.find("out-alpha") != std::string::npos && tlog.find("err-beta") != std::string::npos);
+        CHECK_OK(held.shutdown());
+    }
+#endif
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -1027,6 +1274,7 @@ int main(int argc, char** argv) {
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
+    hardening_store_rollback_ub_and_starting_adopt();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
