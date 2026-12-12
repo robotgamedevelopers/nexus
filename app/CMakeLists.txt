@@ -362,7 +362,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
         add_test(NAME app_engine_jobs_persist_test COMMAND app_engine_jobs_persist_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
-        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS unit TIMEOUT 60)
+        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS functional TIMEOUT 60)
 
         add_executable(app_engine_jobs_walk tests/engine_jobs_walk.cpp)
         target_link_libraries(app_engine_jobs_walk PRIVATE nexus_app_engine)
