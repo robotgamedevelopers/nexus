@@ -4,7 +4,15 @@
 #include "server/supervision.h"
 #include "store/fs.h"
 
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
+#include <fcntl.h>
+#include <filesystem>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <fstream>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -127,6 +135,9 @@ public:
     std::map<std::string, Mode> modes{{kB1, Mode::Healthy}, {kB2, Mode::Healthy}, {kB3, Mode::Healthy}};
     std::map<std::string, int> crashQuota;  // optional transient crash count before becoming healthy
     ChildObs current;
+    pid_t pid = 0;
+    pid_t watchedPid() const override { return pid; }
+    bool sawDrain() const override { return true; } // stale external flag must never follow a direct child
     std::vector<std::string> spawned;
     int drainCalls = 0;
     int stopCalls = 0;
@@ -798,6 +809,16 @@ void testSwapAdopted() {
     opts.now_ms = [&] { return clockMs; };
     opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
     opts.stop_requested = [&] { return stopSig; };
+    int attempts = 0;
+    opts.stable_ms = opts.poll_ms;
+    opts.image = kB1;
+    opts.replace = [&](const Watch& w) {
+        CHECK(w.build == kB2 && child.current.build == w.build);
+        CHECK(clockMs - w.since == opts.stable_ms);
+        CHECK(loadStateFromMem(fs).build == kB2);
+        ++attempts;
+        return store::Status::failed("simulated exec failure");
+    };
     opts.hook = [&](const std::string& step) {
         if (step == "watch") {
             ++watches;
@@ -808,7 +829,7 @@ void testSwapAdopted() {
                 placement.prev = kB1;
                 placement.cur = kB2;
                 gate.picks.insert(kB2);
-            } else if (watches == 3) {
+            } else if (watches == 4) {
                 // Then kB2 crashes, serving.
                 child.current = ChildObs{ChildState::Exited, kB2, 139};
             }
@@ -823,11 +844,219 @@ void testSwapAdopted() {
     Result r;
     CHECK(loop.run(r) == kExitOk);
     CHECK(backoffs == 1);
+    CHECK(attempts == 1);
     CHECK((child.spawned == std::vector<std::string>{kB1}));
+}
+
+// The model job copies only this test binary into private placements. Its test child exits
+// when exec closes the pipe. The new image takes the production command path and reaps it.
+std::string placeProgram(const std::string& self, const std::string& root, const std::string& tag,
+                         bool tested, bool compatible) {
+    namespace fs = std::filesystem;
+    const std::string stage = root + "/stage-" + tag;
+    fs::create_directories(stage + "/bin");
+    fs::create_directories(stage + "/drivers/claude/dist");
+    fs::copy_file(self, stage + "/bin/nexus-server");
+    fs::permissions(stage + "/bin/nexus-server", fs::perms(0755));
+    std::ofstream(stage + "/drivers/claude/dist/main.js") << "// " << tag << "\n";
+    std::string formats = builds::thisBuildFormats();
+    if (!compatible) formats.erase(formats.find("format supervisor-exec "));
+    std::ofstream(stage + "/formats") << formats;
+    std::string hash;
+    CHECK(builds::hashTree(stage, &hash).is_ok());
+    const std::string evidence = root + "/evidence-" + tag;
+    std::ofstream(evidence) << builds::evidenceText({hash, "pass", "reexec-trace"});
+    builds::Result r;
+    CHECK(builds::Builds(root, {}).place(stage, tested ? evidence : "", r) == builds::kExitOk);
+    return hash;
+}
+
+struct Walk {
+    std::string root, trace, oldBuild, target, fault;
+    pid_t original = 0, child = 0;
+
+    int id(const std::string& hash) const { return hash == oldBuild ? 1 : hash == target ? 2 : 0; }
+
+    void sample(const std::string& phase, const std::string& image, pid_t pid) const {
+        auto fs = store::make_posix_fs();
+        std::unique_ptr<store::FileLock> other;
+        const auto status = fs->lock(root + "/supervise", store::LockMode::Exclusive, other);
+        CHECK(status.is_ok() || status.code() == store::Status::Code::Busy);
+        const auto state = loadStateFromMem(*fs, root + "/supervise");
+        std::ofstream out(trace, std::ios::app);
+        out << (phase == "watch" ? "---- MODULE ReexecData ----\nRows == <<\n" : ",\n");
+        out << " [phase |-> \"" << phase << "\", image |-> " << id(image)
+            << ", child |-> " << (pid == child ? 73 : pid == 0 ? 0 : 99)
+            << ", owners |-> " << (other ? 2 : 1) << ", crashes |-> " << state.crashes
+            << ", shunned |-> " << (state.shunned.count(kB3) ? "TRUE" : "FALSE")
+            << ", bad |-> " << (state.shunned.count(target) ? "TRUE" : "FALSE")
+            << ", active |-> " << id(state.build) << "]";
+        CHECK(out.good());
+    }
+};
+
+void startTrace(const std::string& self, const std::string& path, const std::string& fault) {
+    Walk w;
+    w.root = path + ".fixture";
+    w.trace = path;
+    w.fault = fault;
+    const std::string dir = w.root + "/supervise";
+    auto fs = store::make_posix_fs();
+    CHECK(fs->private_dir(w.root).is_ok() && fs->private_dir(dir).is_ok());
+    w.oldBuild = placeProgram(self, w.root, "old", true, false);
+    w.target = placeProgram(self, w.root, "target", true, true);
+    builds::Builds placed(w.root, {});
+    builds::Result br;
+    CHECK(placed.makeCurrent(w.oldBuild, br) == builds::kExitOk);
+    CHECK(placed.makeCurrent(w.target, br) == builds::kExitOk);
+    SuperviseState disk;
+    disk.build = w.target;
+    disk.shunned = {kB3};
+    disk.crashes = 1;
+    CHECK(writeStateFile(*fs, dir, disk).is_ok());
+    if (fault == "none") {
+        Watch bad{3, 0, false, w.oldBuild, 0};
+        CHECK(replaceSupervisor(w.root, bad, false).code() == store::Status::Code::Refused);
+        bad.build = placeProgram(self, w.root, "untested", false, true);
+        CHECK(replaceSupervisor(w.root, bad, false).code() == store::Status::Code::Refused);
+        bad.build = kB3;
+        CHECK(!replaceSupervisor(w.root, bad, false).is_ok());
+        // An incompatible image and a child that is not ours fail before entering the loop.
+        Options options;
+        options.image = w.oldBuild;
+        Result r;
+        bad.build = w.target;
+        CHECK(command(w.root, "", resumeArgs(bad), options, r) == kExitUsage);
+        options.image = w.target;
+        bad.child = ::getpid();
+        CHECK(command(w.root, "", resumeArgs(bad), options, r) == kExitFailed);
+        // An actual probe with the wrong directory must leave this image in charge.
+        bad.child = 0;
+        bad.lock = ::open(w.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        CHECK(bad.lock >= 0);
+        CHECK(!replaceSupervisor(w.root, bad, true).is_ok());
+        ::close(bad.lock);
+    }
+
+    int pipefd[2];
+    CHECK(::pipe(pipefd) == 0);
+    CHECK(::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC) == 0);
+    w.original = ::getpid();
+    w.child = ::fork();
+    CHECK(w.child >= 0);
+    if (w.child == 0) {
+        ::close(pipefd[1]);
+        char byte;
+        while (::read(pipefd[0], &byte, 1) < 0 && errno == EINTR) {}
+        ::_exit(77);
+    }
+    ::close(pipefd[0]);
+    std::ofstream(w.root + "/walk") << w.original << " " << w.child << " " << w.oldBuild << " "
+                                    << w.target << " " << fault << "\n";
+    FakePlacement placement;
+    placement.cur = w.target;
+    placement.prev = w.oldBuild;
+    placement.placed = placement.tested = {w.target, w.oldBuild};
+    FakeHandoverGate gate(*fs, w.root + "/handover");
+    FakeChildPort child;
+    child.current = {ChildState::Serving, w.target, 0};
+    child.pid = w.child;
+    Options before;
+    before.image = w.oldBuild;
+    std::uint64_t clock = 42;
+    before.now_ms = [&] { return clock; };
+    before.sleep_ms = [&](std::uint64_t) { CHECK(clock == 42); clock += before.stable_ms; };
+    before.replace = [&](const Watch& watch) -> store::Status {
+        CHECK(clock == 42 + before.stable_ms);
+        CHECK(watch.child == w.child && watch.build == w.target && !watch.draining);
+        w.sample("watch", before.image, watch.child);
+        return replaceSupervisor(w.root, watch, true);
+    };
+    SupervisorLoop loop(*fs, placement, gate, child, dir, before);
+    Result r;
+    (void)loop.run(r);
+    CHECK(false);
+}
+
+int finishTrace(const std::string& self, const std::string& root, std::vector<std::string> flags) {
+    Options opts;
+    opts.image = builds::buildOfProgram(self);
+    Result r;
+    if (flags[0] == "--check-watch") return command(root, "", flags, opts, r);
+    Walk w;
+    w.root = root;
+    w.trace = root.substr(0, root.size() - std::string(".fixture").size());
+    CHECK(std::ifstream(root + "/walk") >> w.original >> w.child >> w.oldBuild >> w.target >> w.fault);
+    CHECK(w.original == ::getpid() && opts.image == w.target);
+    siginfo_t info{};
+    CHECK(::waitid(P_PID, static_cast<id_t>(w.child), &info, WEXITED | WNOWAIT) == 0);
+    CHECK(info.si_pid == w.child && info.si_status == 77);
+    Watch watch;
+    CHECK(decodeResume({flags.begin(), flags.end() - 1}, &watch));
+    CHECK(watch.since == 42 && watch.child == w.child);
+    // Plant a real gap in the lock or damage the transferred watch, without changing any observation.
+    if (w.fault == "unlock") CHECK(::flock(watch.lock, LOCK_UN) == 0);
+    w.sample("handoff", w.oldBuild, watch.child);
+    if (w.fault == "forget") flags[2] = "0";
+    if (w.fault == "reset") {
+        auto fs = store::make_posix_fs();
+        auto disk = loadStateFromMem(*fs, root + "/supervise");
+        disk.crashes = 0;
+        CHECK(writeStateFile(*fs, root + "/supervise", disk).is_ok());
+    }
+    struct End {};
+    opts.resumed = [&](pid_t pid) {
+        sigset_t blocked;
+        CHECK(::sigprocmask(SIG_SETMASK, nullptr, &blocked) == 0);
+        CHECK(!sigismember(&blocked, SIGINT) && !sigismember(&blocked, SIGTERM));
+        w.sample("resumed", opts.image, pid);
+        if (w.fault != "none") throw End{};
+    };
+    opts.hook = [&](const std::string& step) {
+        CHECK(step != "load" && step != "spawn" && step != "check");
+        if (step == "rb_unlock") {
+            w.sample("rollback", opts.image, 0);
+            throw End{}; // End before the real launcher would start another build.
+        }
+    };
+    try {
+        (void)command(root, "", flags, opts, r);
+        CHECK(false);
+    } catch (const End&) {
+        // PosixChildPort also reaps strays when the faulty continuation lost the child.
+        CHECK(::waitpid(w.child, nullptr, WNOHANG) == -1 && errno == ECHILD);
+        std::ofstream(w.trace, std::ios::app) << "\n>>\n====\n";
+    }
+    return 0;
+}
+
+void testContinuation() {
+    for (const auto& w : {Watch{5, 73, false, kB2, 42}, Watch{6, 0, true, kB1, 0}}) {
+        Watch decoded;
+        CHECK(decodeResume(resumeArgs(w), &decoded) && w == decoded);
+        for (const auto& bad : {"2", "3x", "-1", "99999999999999999999999"}) {
+            auto args = resumeArgs(w);
+            args[1] = bad;
+            CHECK(!decodeResume(args, &decoded));
+        }
+    }
+    Watch decoded;
+    CHECK(!decodeResume(resumeArgs({5, 73, true, kB2, 42}), &decoded));
+    CHECK(!decodeResume(resumeArgs({5, 73, false, "broken", 42}), &decoded));
+    CHECK(!decodeResume({"--resume-watch"}, &decoded));
 }
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "all";
+    if (group == "reexec_trace" && argc == 4) {
+        startTrace(argv[0], argv[3], argv[2]);
+        return 0;
+    }
+    if (group == "supervise") {
+        CHECK(argc == 11 && std::string(argv[2]) == "--dir" && std::string(argv[10]) == "--launchd");
+        return finishTrace(argv[0], argv[3], {argv + 4, argv + 11});
+    }
+    if (group == "all" || group == "continuation") testContinuation();
     if (group == "all" || group == "state") {
         testState();
     }

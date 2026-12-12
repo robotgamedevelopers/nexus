@@ -1843,6 +1843,7 @@ std::string thisBuildFormats() {
         {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
         // Its supervisor keeps a swapped server (server/swap_format.h): install swaps only under such a supervisor.
         {kSuperviseSwapFormatName, kSuperviseSwapVersion, kSuperviseSwapVersion},
+        {kSupervisorExecFormat, kSupervisorExecVersion, kSupervisorExecVersion},
     };
     return formatsText(f);
 }

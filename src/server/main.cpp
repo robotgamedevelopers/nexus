@@ -459,7 +459,9 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "supervise") {
         nexus::server::supervision::Result r;
-        const int code = nexus::server::supervision::command(paths.dir, paths.home, configArgs, {}, r);
+        nexus::server::supervision::Options options;
+        options.image = nexus::server::builds::buildOfProgram(selfPath());
+        const int code = nexus::server::supervision::command(paths.dir, paths.home, configArgs, options, r);
         for (const std::string& line : r.out) {
             std::printf("%s\n", line.c_str());
         }
