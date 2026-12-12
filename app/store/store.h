@@ -6,11 +6,14 @@
 #include "schema.h"
 #include "status.h"
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -213,6 +216,7 @@ public:
     const std::map<std::string, SchemaVersion>& disk_kinds() const;
     bool failed() const;
     int lock_descriptor() const;
+    std::size_t watcher_count() const;
 
     void set_max_payload_for_test(std::uint64_t bytes);
     void abandon_lock_for_test();
@@ -233,8 +237,14 @@ private:
     Status decode_snapshot(ByteSpan payload);
     Bytes encode_snapshot() const;
     void trim_history_unlocked();
+    struct PendingWatchBatch {
+        std::uint64_t tx_seq = 0;
+        std::vector<WatchEvent> events;
+    };
+
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
                           const std::vector<WatchEvent>& events);
+    void drain_watch_queue();
 
     mutable std::mutex mu_;
     Fs& fs_;
@@ -257,6 +267,11 @@ private:
 
     std::uint64_t next_watcher_id_ = 1;
     std::vector<Watcher> watchers_;
+    std::deque<PendingWatchBatch> pending_watch_batches_;
+    bool watch_draining_ = false;
+    std::thread::id watch_drainer_thread_{};
+    WatcherId active_callback_watcher_ = 0;
+    std::condition_variable watch_cv_;
 };
 
 } // namespace nexus::app::store
