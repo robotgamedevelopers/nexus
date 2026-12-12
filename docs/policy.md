@@ -1250,7 +1250,9 @@ immediately. Plain `/stop` and Command–Escape are the blank slate (below), the
 live, ~05:05 ET: "stop clears queued prompts"; then "its a blank slate. tabula rasa." and "It means stop everything. The
 only thing not done is clearing the context." This supersedes "stop the session on screen only and keep its queue: the
 prompts queued go once the stopped turn is done" (models/TurnStop.tla `StopKeepsQueue`, now `StopClearsQueue`). Every
-stop also stops the AI until the person prompts it (stay stopped, below).
+stop also stops the AI until the person prompts it (stay stopped, below). In the window that issued the stop,
+a prompt still uploading and commands waiting behind it for that AI are cancelled. A late upload result can
+neither send a prompt nor restore a held bubble. An upload for a different AI continues.
 
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs

@@ -637,12 +637,15 @@ void FrameHost::deliver(Submission submission) {
     for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
     auto ready = std::make_shared<std::promise<UploadResult>>();
     upload_ = ready->get_future();
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    activeUpload_ = ActiveUpload{aiName, action.text, session, tabId, blipped, cancelled};
     auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
             target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
-            run = uploadCommand, blipped]() mutable {
+            run = uploadCommand, blipped, cancelled]() mutable {
         UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
         result.original = result.action.text;
         for (const auto& file : files) {
+            if (cancelled->load()) break;
             const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
                 std::to_string(file.bytes->size()) + "\n";
             const Command command = receiveCommand(target, local, throughWsl);
@@ -685,9 +688,35 @@ void FrameHost::deliver(Submission submission) {
 #endif
 }
 
+// Both plain stop and stop-all are a blank slate for this AI across its sessions.
+// The worker can already be in receiveCommand or its result can be waiting in upload_.
+// Leave the budget charged until it returns, but remove the sending bubble on the press.
+void FrameHost::cancelUploads(const std::string& ai) {
+    std::erase_if(afterUpload_, [&](const Submission& item) {
+        if (item.ai != ai) return false;
+        if (item.blipped) unblip(item.action.session);
+        attachments_.uploaded(item.files);
+        return true;
+    });
+    if (!activeUpload_ || activeUpload_->ai != ai || activeUpload_->cancelled->exchange(true)) return;
+    const auto& upload = *activeUpload_;
+    if (upload.blipped) unblip(upload.session);
+    view->forgetSending(upload.tab, upload.original);
+    std::erase_if(view->outgoing, [&](const auto& bubble) {
+        return bubble.tab == upload.tab && bubble.session == upload.session &&
+               bubble.action == 0 && bubble.text == upload.original;
+    });
+}
+
 void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    completeUpload(upload_.get());
+    auto result = upload_.get();
+    const bool stopped = activeUpload_->cancelled->load();
+    activeUpload_.reset();
+    if (stopped)
+        attachments_.uploaded(result.attachments);  // no late send, take-queue, or restore after stop
+    else
+        completeUpload(std::move(result));
     // Drain on both success and failure. A deferred goal can start the next upload.
     while (!upload_.valid() && !afterUpload_.empty()) {
         auto next = std::move(afterUpload_.front());
@@ -2242,6 +2271,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     view->stop = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
+            cancelUploads(model->tab(model->active()).name);
             sync::Action action;
             action.kind = sync::ActionKind::Stop;
             action.session = session;
@@ -2254,6 +2284,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         if (!model->tab_count() || !link) return;
         const Tab& tab = model->tab(model->active());
         if (tab.kind != TabKind::AI) return;
+        cancelUploads(tab.name);
         for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id), serverCapabilities_))
             link->send(std::move(action));
     };

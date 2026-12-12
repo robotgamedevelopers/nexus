@@ -2,16 +2,18 @@
 \* FrameHost::deliver and finishUpload. The first prompt is uploading.
 \* A goal with ready files starts a second upload when it reaches the front.
 EXTENDS Naturals, Sequences
-CONSTANT GoalBypasses
-VARIABLES active, waiting, submitted, delivered, queried
-vars == <<active, waiting, submitted, delivered, queried>>
+CONSTANTS GoalBypasses, SendAfterStop
+VARIABLES active, waiting, submitted, delivered, queried, stopped
+vars == <<active, waiting, submitted, delivered, queried, stopped>>
 Init == /\ active = "prompt"
         /\ submitted = <<"prompt">>
         /\ waiting = <<>>
         /\ delivered = <<>>
         /\ queried = FALSE
+        /\ stopped = FALSE
 
 Enter(c) ==
+    /\ ~stopped
     /\ Len(submitted) < 4
     /\ submitted' = Append(submitted, c)
     /\ IF GoalBypasses /\ c = "goal"
@@ -19,16 +21,16 @@ Enter(c) ==
             /\ waiting' = waiting
        ELSE /\ waiting' = Append(waiting, c)
             /\ delivered' = delivered
-    /\ UNCHANGED <<active, queried>>
+    /\ UNCHANGED <<active, queried, stopped>>
 
 Query == /\ ~queried
          /\ queried' = TRUE
-         /\ UNCHANGED <<active, waiting, submitted, delivered>>
+         /\ UNCHANGED <<active, waiting, submitted, delivered, stopped>>
 
 Finish == /\ active # ""
-          /\ delivered' = Append(delivered, active)
+          /\ delivered' = IF stopped /\ ~SendAfterStop THEN delivered ELSE Append(delivered, active)
           /\ active' = ""
-          /\ UNCHANGED <<waiting, submitted, queried>>
+          /\ UNCHANGED <<waiting, submitted, queried, stopped>>
 
 Drain == /\ active = ""
          /\ waiting # <<>>
@@ -38,10 +40,17 @@ Drain == /\ active = ""
                  /\ delivered' = delivered
             ELSE /\ active' = ""
                  /\ delivered' = Append(delivered, Head(waiting))
-         /\ UNCHANGED <<submitted, queried>>
+         /\ UNCHANGED <<submitted, queried, stopped>>
 
-Next == Query \/ Finish \/ Drain \/ (\E c \in {"goal", "setting", "clear"} : Enter(c))
-        \/ (Len(submitted) = 4 /\ active = "" /\ waiting = <<>> /\ UNCHANGED vars)
+Stop == /\ ~stopped
+        /\ stopped' = TRUE
+        /\ waiting' = <<>>
+        /\ submitted' = delivered
+        /\ UNCHANGED <<active, delivered, queried>>
+
+Next == Stop \/ Query \/ Finish \/ Drain \/ (\E c \in {"goal", "setting", "clear"} : Enter(c))
+        \/ ((stopped \/ Len(submitted) = 4) /\ active = "" /\ waiting = <<>> /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
-InOrder == submitted = delivered \o (IF active = "" THEN <<>> ELSE <<active>>) \o waiting
+NoLateSend == stopped => delivered = submitted /\ waiting = <<>>
+InOrder == ~stopped => submitted = delivered \o (IF active = "" THEN <<>> ELSE <<active>>) \o waiting
 =======================================================================

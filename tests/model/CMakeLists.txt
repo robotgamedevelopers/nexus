@@ -996,6 +996,7 @@ foreach(fault stale draw idle)
 endforeach()
 
 tlc_test(tlc_upload_order_spec UploadOrder UploadOrder.cfg pass)
+tlc_test(tlc_upload_order_after_stop UploadOrder witnesses/WUploadAfterStop.cfg invariant PROPERTY NoLateSend)
 tlc_test(tlc_upload_order_goal_first UploadOrder witnesses/WGoalBeforeUpload.cfg invariant PROPERTY InOrder)
 
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness

@@ -11980,7 +11980,7 @@ void stagingStaysInsideTheBudget() {
 // it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
 // next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
 // command answers as nexus-receive does.
-void commandsDuringUpload() {
+void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeWorker = false) {
     Harness h(aisNamed(2), true, true);
     test::FakeLink link;
     FrameHost host;
@@ -11991,7 +11991,7 @@ void commandsDuringUpload() {
     host.connect(&link, "test");
     loader.attach(host);
     h.view.selected = [&] { host.personSelected(); };
-    bool uploadFails = false;
+    bool uploadFails = fail;
     std::vector<std::string> uploaded;
     host.uploadCommand = [&](const Command&, int, std::string_view input) {
         CommandResult reply;
@@ -12033,6 +12033,27 @@ void commandsDuringUpload() {
     CHECK(loader.jobs.size() == 1);
     CHECK(host.stageFile("goal.txt", "b"));
     loader.run(host, 1);
+    if (!stop.empty()) {
+        // Stop while the worker waits or after it has returned, before the frame consumes its result.
+        h.type("/goal second");
+        h.enter();
+        CHECK(link.sent.empty() && !h.view.outgoing.empty());
+        if (!beforeWorker) loader.run(host);
+        h.type(stop.c_str());
+        h.enter();
+        CHECK(!link.sent.empty() && h.view.outgoing.empty());
+        for (const auto& action : link.sent) CHECK(action.kind == sync::ActionKind::Stop);
+        const auto stops = link.sent.size();
+        if (beforeWorker) loader.run(host);
+        host.finishUpload();
+        CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
+        CHECK(link.sent.size() == stops && loader.jobs.empty() && h.view.outgoing.empty());
+        CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.view.problem.empty());
+        h.type("new prompt");
+        h.enter(style::kCommand);
+        CHECK(link.sent.size() > stops && link.sent[stops].text == "new prompt");
+        return;
+    }
     for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
         h.type(command);
         h.enter();
@@ -15134,7 +15155,12 @@ const InputCase kInputCases[] = {
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
     {"severalPastesInFlight", [] { severalPastesInFlight(); }},
     {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
-    {"commandsDuringUpload", commandsDuringUpload},
+    {"commandsDuringUpload", [] { commandsDuringUpload(); }},
+    {"stopDuringUpload", [] {
+        commandsDuringUpload("/stop");
+        commandsDuringUpload("/stop all", true);
+        commandsDuringUpload("/stop", false, true);
+    }},
     {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
     {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
     {"pendingImagesAreTheirOwnBubbles", [] { pendingImagesAreTheirOwnBubbles(); }},

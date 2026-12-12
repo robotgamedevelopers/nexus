@@ -519,6 +519,15 @@ private:
     };
     std::future<UploadResult> upload_;
     void completeUpload(UploadResult result);
+    struct ActiveUpload {
+        std::string ai, original;
+        sync::SessionId session;
+        size_t tab;
+        bool blipped;
+        std::shared_ptr<std::atomic_bool> cancelled;
+    };
+    std::optional<ActiveUpload> activeUpload_;
+    void cancelUploads(const std::string& ai);
     // Freeze the target and the goal's ready files on Enter. Later edits and tab changes
     // must not change what is sent after this upload (UploadOrder.tla).
     struct Submission {
