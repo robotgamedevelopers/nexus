@@ -119,6 +119,7 @@ def jq_reads_the_environment(args):
 
 def api_args(args):
     """gh api's arguments, checked: one endpoint, offered flags only, a read or a write on the allowlists."""
+    policy = _github_policy()
     endpoint, method, fields, i = None, None, [], 0
     while i < len(args):
         arg = args[i]
@@ -129,7 +130,7 @@ def api_args(args):
             if endpoint is not None:
                 raise ValueError("gh api takes one endpoint.")
             endpoint = arg
-        elif name in _github_policy()["API_VALUES"]:
+        elif name in policy["API_VALUES"]:
             if attached is None:
                 if i + 1 >= len(args):
                     raise ValueError(f"gh api {name} needs a value.")
@@ -139,10 +140,10 @@ def api_args(args):
                 method = attached.upper()
             elif name in ("-f", "--raw-field"):
                 fields.append(attached)
-        elif arg in _github_policy()["API_SWITCHES"]:
+        elif arg in policy["API_SWITCHES"]:
             pass
         else:
-            flags = _github_policy()["API_VALUES"] + _github_policy()["API_SWITCHES"]
+            flags = policy["API_VALUES"] + policy["API_SWITCHES"]
             raise ValueError(f"gh api {name} is not offered: the flags are {', '.join(sorted(flags))}.")
         i += 1
     if endpoint is None:
@@ -159,7 +160,7 @@ def api_args(args):
         if len(queries) != 1:
             raise ValueError("gh api graphql: give the query once, as -f query=...")
         for mutation in graphql_mutations(queries[0]):
-            if mutation not in _github_policy()["GRAPHQL_MUTATIONS"]:
+            if mutation not in policy["GRAPHQL_MUTATIONS"]:
                 raise ValueError(f"The GraphQL mutation {mutation} is not offered: the mutations are those of pull "
                                  "requests, reviews, issues, comments, labels and reactions.")
     elif method in ("GET", "HEAD"):
@@ -167,7 +168,7 @@ def api_args(args):
             raise ValueError(f"gh api: reading {path} is not offered. The API offered is a repository's pull requests, "
                              "issues, code, releases, Actions runs and checks; users, organisations and search.")
     elif parts[0] != "repos" or not any(method in methods.split() and _api_matches(parts[3:], pattern)
-                                         for methods, pattern in _github_policy()["API_WRITES"]):
+                                         for methods, pattern in policy["API_WRITES"]):
         raise ValueError(f"gh api: {method} {path} is not offered. Writes offered are those of pull requests, reviews, "
                          "issues, comments, labels, milestones, releases, Actions runs and git data.")
     return f"{method} {path}"
@@ -246,9 +247,6 @@ def gh_operation(args):
     return " ".join(args[:1] if _github_policy()["GH_SUBCOMMANDS"][args[0]] is None else args[:2])
 
 
-# The flags whose value may be gh's own "@me", the caller's login: never a file, so the @file guard lets exactly it pass.
-
-
 def is_at_me(args, i):
     """Whether args[i] is exactly gh's @me as the value of --author or --assignee (or -A, -a): `--author @me` or
     `--author=@me`. Anything else starting with @ is still a file gh would read."""
@@ -270,12 +268,13 @@ def _repository(text):
 
 
 def _short_takes_value(ch, cmd, sub):
-    if ch in _github_policy()["GH_VALUE_SHORT_ALWAYS"]:
+    policy = _github_policy()
+    if ch in policy["GH_VALUE_SHORT_ALWAYS"]:
         return True
-    if ch in _github_policy()["GH_VALUE_SHORT_CONTEXT"]:
-        return [cmd, sub] in _github_policy()["GH_VALUE_SHORT_CONTEXT"][ch]
-    if ch in _github_policy()["GH_BOOL_SHORT_EXCEPTIONS"]:
-        return [cmd, sub] not in _github_policy()["GH_BOOL_SHORT_EXCEPTIONS"][ch]
+    if ch in policy["GH_VALUE_SHORT_CONTEXT"]:
+        return [cmd, sub] in policy["GH_VALUE_SHORT_CONTEXT"][ch]
+    if ch in policy["GH_BOOL_SHORT_EXCEPTIONS"]:
+        return [cmd, sub] not in policy["GH_BOOL_SHORT_EXCEPTIONS"][ch]
     return False
 
 
@@ -293,7 +292,8 @@ def _long_takes_value(flag, cmd, sub):
 
 def scan_gh_args(args, cmd, sub):
     """Validate flags, -R/--repo, file flags, -w/--web/-e/--editor, and positional URLs across gh commands."""
-    short_file = _github_policy()["GH_FILE_SHORT"] + (["T"] if (cmd, sub) == ("pr", "create") else [])
+    policy = _github_policy()
+    short_file = policy["GH_FILE_SHORT"] + (["T"] if (cmd, sub) == ("pr", "create") else [])
     start = 1 if sub is None else 2
     repos, positionals = [], []
     i = 0
@@ -317,9 +317,9 @@ def scan_gh_args(args, cmd, sub):
             continue
         if arg.startswith("--"):
             flag, eq, attached = arg.partition("=")
-            if flag in _github_policy()["GH_BLOCKED_FLAGS"]:
+            if flag in policy["GH_BLOCKED_FLAGS"]:
                 raise ValueError(f"{flag} is not offered: nexus runs gh headless without a browser or editor.")
-            if flag in _github_policy()["GH_FILE_FLAGS"] or (flag == "--template" and (cmd, sub) == ("pr", "create")):
+            if flag in policy["GH_FILE_FLAGS"] or (flag == "--template" and (cmd, sub) == ("pr", "create")):
                 raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
                                  "argument and its value as the next one.")
             if not is_at_me(args, i) and "=@" in arg:

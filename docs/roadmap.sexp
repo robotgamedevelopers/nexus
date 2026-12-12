@@ -1565,8 +1565,9 @@
    :note "2026-11-30, origin/main fd007082: the wake text is in driver.ts:1155-1171 and in backends.py:1039-1045. One source, as data.")
   (:id "t-mn-5" :type :task :title "Resume and recovery text and limits as policy" :state :todo
    :note "2026-11-30, origin/main fd007082: supervisor.h:93 and 113-114, and the back-off in supervisor.cpp. The text and the limits move to policy; the supervisor keeps the mechanism.")
-  (:id "t-mn-6" :type :task :title "The gh allowlist as data" :state :todo
-   :note "2026-11-30, origin/main fd007082: broker_tools.py:62-130. Coordinate with the broker work that moves ssh and GitHub into the server (t-fn-ssh-gh-mcp, t-fn-l2); one allowlist, as data, owned by the server.")
+  (:id "t-mn-6" :type :task :title "The gh allowlist as data" :state :done
+   :evidence ("drivers/rpc/test_github_policy.py checks the server tables and 402 reviewed broker decisions")
+   :note "2026-11-30, origin/main fd007082: broker_tools.py:62-130. Coordinate with the broker work that moves ssh and GitHub into the server (t-fn-ssh-gh-mcp, t-fn-l2); one allowlist, as data, owned by the server. The RPC broker now packages a pinned snapshot of the server/github.star tables. The broker transport migration remains separate.")
   (:id "t-mn-7" :type :task :title "Per-harness branches become a per-AI table" :state :todo
    :note "2026-11-30, origin/main fd007082: driver.py:33, 43, 49 and 504-596; backends.py:694-860. Each branch on the harness name becomes a row in a per-AI table.")
   (:id "t-mn-8" :type :task :title "Sign-in per provider as data" :state :todo
