@@ -56,8 +56,9 @@ bool writeWorking(const std::string& path, const std::string& text, std::string*
 }
 
 // Opens name under dir (a directory fd) without following a link at it: a directory when dir is true, else a regular
-// file for reading. -1, with why, when it is a link, not that kind, not this user's, or cannot be opened; -2 when it
-// is not there.
+// file for reading. -1, with why, when it is a link, not that kind, not this user's, a file with a second hard link
+// (O_NOFOLLOW stops a symbolic link only: a hard link the AI made to a file of this user's it cannot read would be
+// read here and its bytes copied into the AI's exclude), or cannot be opened; -2 when it is not there.
 int openOwn(int dir, const char* name, bool directory, const std::string& shown, std::string* why) {
     const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (directory ? O_DIRECTORY : 0);
     const int fd = ::openat(dir, name, flags);
@@ -70,9 +71,11 @@ int openOwn(int dir, const char* name, bool directory, const std::string& shown,
     }
     struct stat st {};
     const bool kind = ::fstat(fd, &st) == 0 && (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode));
-    if (!kind || st.st_uid != ::geteuid()) {
-        *why = shown + (kind ? " is not this user's: refused" : " is not a " + std::string(directory ? "directory" : "file") +
-                                                               ": refused");
+    if (!kind || st.st_uid != ::geteuid() || (!directory && st.st_nlink != 1)) {
+        *why = shown + (!kind                         ? " is not a " + std::string(directory ? "directory" : "file") + ": refused"
+                        : st.st_uid != ::geteuid()    ? std::string(" is not this user's: refused")
+                                                      : " has " + std::to_string(st.st_nlink) +
+                                                            " hard links (a link to another file): refused, not read");
         ::close(fd);
         return -1;
     }
@@ -90,9 +93,12 @@ bool addExcludeLine(const std::string& home, const std::string& line, std::strin
             }
         }
     } fd;
-    fd.home = ::open(home.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    // The home itself is opened without following a link at it either: a home that is a link (to a checkout
+    // elsewhere) is refused, as each step below it is.
+    fd.home = ::open(home.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
     if (fd.home < 0) {
-        *why = "cannot open " + home + ": " + std::strerror(errno);
+        *why = errno == ELOOP || errno == ENOTDIR ? home + " is a link or not a directory: refused, not followed"
+                                                  : "cannot open " + home + ": " + std::strerror(errno);
         return false;
     }
     fd.git = openOwn(fd.home, ".git", true, home + "/.git", why);
