@@ -266,9 +266,96 @@ bool eraseDirAt(int parentFd, const char* name, dev_t expectedDev, uid_t uid,
     return *errOut == 0;
 }
 
+// The most entries and depth the walk of a clone's .git looks at before it gives up (and the clone is kept).
+constexpr std::size_t kGitWalkEntries = 200000;
+constexpr int kGitWalkDepth = 64;
+
+// Whether everything in the directory open at `fd` (`rel` names it) is this user's alone: no link, no entry another
+// user owns, none group or others may write. Empty when so; else the first entry that is not, and why.
+std::string ownOnlyAt(int fd, const std::string& rel, uid_t uid, dev_t dev, int depth, std::size_t* count) {
+    if (depth > kGitWalkDepth) return rel + " is nested deeper than " + std::to_string(kGitWalkDepth);
+    const int dupFd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (dupFd < 0) return rel + " cannot be read";
+    DIR* d = ::fdopendir(dupFd);
+    if (!d) {
+        ::close(dupFd);
+        return rel + " cannot be read";
+    }
+    std::string why;
+    std::vector<std::string> subdirs;
+    while (dirent* e = ::readdir(d)) {
+        if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        const std::string path = rel + "/" + e->d_name;
+        if (++*count > kGitWalkEntries) {
+            why = "its .git holds more than " + std::to_string(kGitWalkEntries) + " entries";
+            break;
+        }
+        struct stat st{};
+        if (::fstatat(::dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            why = path + " cannot be read";
+            break;
+        }
+        if (S_ISLNK(st.st_mode)) {
+            why = path + " is a symbolic link";
+            break;
+        }
+        if (st.st_uid != uid) {
+            why = path + " is owned by user " + std::to_string(st.st_uid) + ", not this one";
+            break;
+        }
+        if (st.st_mode & (S_IWGRP | S_IWOTH)) {
+            why = path + " may be written by group or others";
+            break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (st.st_dev != dev) {
+                why = path + " is on another file system";
+                break;
+            }
+            subdirs.emplace_back(e->d_name);
+        }
+    }
+    if (why.empty()) {
+        for (const auto& sub : subdirs) {
+            ScopedFd child(::openat(::dirfd(d), sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            struct stat st{};
+            if (!child || ::fstat(child.fd, &st) != 0 || st.st_uid != uid || (st.st_mode & (S_IWGRP | S_IWOTH))) {
+                why = rel + "/" + sub + " changed while it was read";
+                break;
+            }
+            why = ownOnlyAt(child.fd, rel + "/" + sub, uid, dev, depth + 1, count);
+            if (!why.empty()) break;
+        }
+    }
+    ::closedir(d);
+    return why;
+}
+
+// Why the clone open at `cloneFd` is not provably this user's alone, so that housekeeping runs no git in it; empty
+// when it is. git run as this user in a repository someone else can write runs what they planted: a filter driver in
+// its config runs on `git status` whatever -c flags are given, as do fsmonitor, hooks and more (2026-12-12). Its
+// directory and its .git must be this user's and writable by no one else, its .git a directory of its own (not a
+// link, not a gitfile naming another), and nothing in that .git a link, another user's, or group or others' to write.
+std::string notOwnOnly(int cloneFd, const struct stat& cloneSt, uid_t uid) {
+    if (cloneSt.st_uid != uid) return "its directory is not this user's";
+    if (cloneSt.st_mode & (S_IWGRP | S_IWOTH)) return "its directory may be written by group or others";
+    struct stat st{};
+    if (::fstatat(cloneFd, ".git", &st, AT_SYMLINK_NOFOLLOW) != 0) return "its .git cannot be read";
+    if (S_ISLNK(st.st_mode)) return "its .git is a symbolic link";
+    if (!S_ISDIR(st.st_mode)) return "its .git is a file naming another repository, not a directory of its own";
+    ScopedFd gitFd(::openat(cloneFd, ".git", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!gitFd || ::fstat(gitFd.fd, &st) != 0) return "its .git cannot be read";
+    if (st.st_uid != uid) return ".git is owned by user " + std::to_string(st.st_uid) + ", not this one";
+    if (st.st_mode & (S_IWGRP | S_IWOTH)) return ".git may be written by group or others";
+    std::size_t count = 0;
+    return ownOnlyAt(gitFd.fd, ".git", uid, st.st_dev, 1, &count);
+}
+
 // Runs git with `args` in `dir`, taking no lock and asking nothing; its output, or nullopt when it did not succeed.
+// Only ever in a clone under a host root whose .git is this user's alone (notOwnOnly), and even then with no system or
+// global config, no hooks and no fsmonitor.
 std::optional<std::string> git(const std::string& dir, std::vector<std::string> args) {
-    args.insert(args.begin(), {"git", "-C", dir});
+    args.insert(args.begin(), {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", dir});
     int fds[2];
     if (::pipe(fds) != 0) return std::nullopt;
     if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
@@ -295,6 +382,8 @@ std::optional<std::string> git(const std::string& dir, std::vector<std::string> 
         if (std::strncmp(*e, "GIT_", 4) != 0) env.emplace_back(*e);
     env.emplace_back("GIT_OPTIONAL_LOCKS=0");
     env.emplace_back("GIT_TERMINAL_PROMPT=0");
+    env.emplace_back("GIT_CONFIG_NOSYSTEM=1");
+    env.emplace_back("GIT_CONFIG_GLOBAL=/dev/null");
     std::vector<char*> argv, envp;
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -402,11 +491,13 @@ public:
                 if (f.newest == 0) f.newest = st.st_mtime;
             }
         }
+        // Before any git: is this clone provably this user's alone? If not, no git runs in it at all.
+        if (withGit && f.git) f.gitRefused = notOwnOnly(targetFd.fd, st, uid_);
         const std::string resolved = f.resolved;
         targetFd.reset();
         parentFd.reset();
         f.busy = busy(path, resolved);
-        if (withGit && f.git) {
+        if (withGit && f.git && f.gitRefused.empty()) {
             const std::string& gitDir = resolved.empty() ? path : resolved;
             const auto status = git(gitDir, {"status", "--porcelain", "--untracked-files=normal"});
             const auto stash = git(gitDir, {"stash", "list"});
@@ -658,15 +749,19 @@ int runMain(const std::vector<std::string>& given, const std::string& dir, std::
     std::ofstream log(dir + "/" + kLogName, std::ios::app);
     log << timeText(started) << " start " << (dryRun ? "dry run" : "run") << " (" << reason << ")\n" << std::flush;
     bool failed = false;
+    std::size_t said = 0;
     while (true) {
         run.setNow(static_cast<std::int64_t>(std::time(nullptr)));
-        if (!run.step()) break;
-        if (const auto line = run.last()) {
-            const std::string text = lineText(*line, static_cast<std::int64_t>(std::time(nullptr)));
+        const bool more = run.step();
+        // Every line the step added: a claim's, and the scan's for each clone it runs no git in.
+        for (; said < run.lines().size(); ++said) {
+            const Line& line = run.lines()[said];
+            const std::string text = lineText(line, static_cast<std::int64_t>(std::time(nullptr)));
             log << text << "\n" << std::flush;
             std::printf("%s\n", text.c_str());
-            failed = failed || line->outcome == Outcome::Failed;
+            failed = failed || line.outcome == Outcome::Failed;
         }
+        if (!more) break;
     }
     const std::string summary = run.summary();
     log << timeText(static_cast<std::int64_t>(std::time(nullptr))) << " end " << summary << "\n";
