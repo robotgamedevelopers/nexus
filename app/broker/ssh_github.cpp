@@ -1237,127 +1237,214 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         }
         cli_argv.push_back(subject);
         cli_argv.push_back(body);
-    } else if (tool_name == "nexus_bus_status") {
-        bin_name = "nova-bus";
-        if (action == "hook") {
-            return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
-                                "SEC REFUSED: nova-bus hook is managed by nexus server, never an AI call");
-        }
-        split_ws_words(action, cli_argv);
-        if (cli_argv.empty() || (cli_argv[0] != "who" && cli_argv[0] != "pending" && cli_argv[0] != "show")) {
-            return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
-                                "nexus_bus_status: action must be who, pending, or show");
-        }
-        if (cli_argv[0] == "pending") {
-            cli_argv.emplace_back("--as");
-            cli_argv.push_back(caller.ai_name);
-        }
-        std::string msg_id;
-        if (args.get_string("id", msg_id) && !msg_id.empty()) {
-            if (has_ctrl_or_nul(msg_id) || is_spoof_cli_flag(msg_id)) {
-                return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {}, "invalid id");
-            }
-            cli_argv.push_back(msg_id);
-        }
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-    } else if (tool_name == "nexus_sprint") {
-        bin_name = "nova-sprint";
-        if (action.empty() && !extra_args.empty()) {
-            action = extra_args.front();
-            extra_args.erase(extra_args.begin());
-        }
-        split_ws_words(action.empty() ? "help" : action, cli_argv);
-        if (cli_argv.empty()) cli_argv.emplace_back("help");
-        if (cli_argv[0].front() == '-') {
-            return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                "SEC REFUSED: invalid nova-sprint subcommand");
-        }
-        const std::string sub = to_lower_ascii(cli_argv[0]);
-        if (sub == "run" || sub == "worker" || sub == "dash") {
-            return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                "SEC REFUSED: nova-sprint " + sub + " is a server service, never an AI call");
-        }
-        policy_action = sub;
-        writes = (sub != "help" && sub != "version" && sub != "show" && sub != "queue" && sub != "read");
-        if (sub != "help" && sub != "version") {
-            cli_argv.emplace_back("--as");
-            cli_argv.push_back(caller.ai_name);
-        }
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-    } else if (tool_name == "nexus_cairn") {
-        bin_name = "nova-cairn";
-        if (action.empty() && !extra_args.empty()) {
-            action = extra_args.front();
-            extra_args.erase(extra_args.begin());
-        }
-        std::vector<std::string> words;
-        split_ws_words(action.empty() ? "index" : action, words);
-        if (words.empty()) words.emplace_back("index");
-        if (words[0].front() == '-') {
-            return make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
-                                "SEC REFUSED: invalid nova-cairn subcommand");
-        }
-        const std::string sub = to_lower_ascii(words[0]);
-        if (words.size() == 1 && (sub == "check" || sub == "search" || sub == "stats" || sub == "verify")) {
-            cli_argv = {"memory", sub};
-            policy_action = sub;
-        } else if (words.size() == 1 && sub == "document-search") {
-            cli_argv = {"memory", "search"};
-            policy_action = "document-search";
-        } else {
-            cli_argv = std::move(words);
-            policy_action = sub;
-        }
-        writes = (sub == "open" || sub == "append");
-        if (!writes && to_lower_ascii(cli_argv[0]) != "memory" && sub != "help" && sub != "version") {
-            for (const std::string& ex : extra_args) {
-                const std::string low_ex = to_lower_ascii(ex);
-                if (low_ex == "open" || low_ex == "append") {
-                    writes = true;
-                    break;
+    } else if (tool_name == "nexus_bus_status" || tool_name == "nexus_sprint" || tool_name == "nexus_cairn" ||
+               tool_name == "nexus_registry" || tool_name == "nexus_config" || tool_name == "nexus_fleet" ||
+               tool_name == "nexus_reserve" || tool_name == "nexus_sandbox" || tool_name == "nexus_roadmap" ||
+               tool_name == "nexus_go_cache_clean") {
+        auto split_and_check_spoof = [&](std::string_view src, std::vector<std::string>& out,
+                                         std::string& err_out) -> bool {
+            split_ws_words(src, out);
+            for (const std::string& w : out) {
+                if (is_spoof_cli_flag(w)) {
+                    err_out = "SEC REFUSED: caller identity flags (--as/--from/--ai) are server-pinned";
+                    return false;
                 }
             }
+            return true;
+        };
+        auto promote_if_empty = [&]() {
+            if (action.empty() && !extra_args.empty()) {
+                action = extra_args.front();
+                extra_args.erase(extra_args.begin());
+            }
+        };
+
+        std::string split_err;
+        if (tool_name == "nexus_bus_status") {
+            bin_name = "nova-bus";
+            if (!split_and_check_spoof(action, cli_argv, split_err)) {
+                return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {}, split_err);
+            }
+            const std::string sub = cli_argv.empty() ? std::string() : to_lower_ascii(cli_argv[0]);
+            if (sub == "hook") {
+                return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                    "SEC REFUSED: nova-bus hook is managed by nexus server, never an AI call");
+            }
+            if (sub != "who" && sub != "pending" && sub != "show") {
+                return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                    "nexus_bus_status: action must be who, pending, or show");
+            }
+            policy_action = sub;
+            if (sub == "pending") {
+                cli_argv.emplace_back("--as");
+                cli_argv.push_back(caller.ai_name);
+            }
+            std::string msg_id;
+            if (args.get_string("id", msg_id) && !msg_id.empty()) {
+                if (has_ctrl_or_nul(msg_id) || is_spoof_cli_flag(msg_id)) {
+                    return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                        "invalid id");
+                }
+                cli_argv.push_back(msg_id);
+            }
+            cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        } else if (tool_name == "nexus_sprint") {
+            bin_name = "nova-sprint";
+            promote_if_empty();
+            if (!split_and_check_spoof(action.empty() ? "help" : action, cli_argv, split_err)) {
+                return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {}, split_err);
+            }
+            if (cli_argv.empty()) cli_argv.emplace_back("help");
+            if (cli_argv[0].front() == '-') {
+                return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                    "SEC REFUSED: invalid nova-sprint subcommand");
+            }
+            const std::string sub = to_lower_ascii(cli_argv[0]);
+            if (sub == "run" || sub == "worker" || sub == "dash") {
+                return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                    "SEC REFUSED: nova-sprint " + sub + " is a server service, never an AI call");
+            }
+            policy_action = sub;
+            writes = (sub != "help" && sub != "version" && sub != "show" && sub != "queue" && sub != "read");
+            if (sub != "help" && sub != "version") {
+                cli_argv.emplace_back("--as");
+                cli_argv.push_back(caller.ai_name);
+            }
+            cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        } else if (tool_name == "nexus_cairn") {
+            bin_name = "nova-cairn";
+            promote_if_empty();
+            std::vector<std::string> words;
+            if (!split_and_check_spoof(action.empty() ? "index" : action, words, split_err)) {
+                return make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {}, split_err);
+            }
+            if (words.empty()) words.emplace_back("index");
+            if (words[0].front() == '-') {
+                return make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
+                                    "SEC REFUSED: invalid nova-cairn subcommand");
+            }
+            const std::string sub = to_lower_ascii(words[0]);
+            if (words.size() == 1 && (sub == "check" || sub == "search" || sub == "stats" || sub == "verify")) {
+                cli_argv = {"memory", sub};
+                policy_action = sub;
+            } else if (words.size() == 1 && sub == "document-search") {
+                cli_argv = {"memory", "search"};
+                policy_action = "document-search";
+            } else {
+                cli_argv = std::move(words);
+                policy_action = sub;
+            }
+            writes = (sub == "open" || sub == "append");
+            if (!writes && to_lower_ascii(cli_argv[0]) != "memory" && sub != "help" && sub != "version") {
+                for (const std::string& tok : cli_argv) {
+                    const std::string low_tok = to_lower_ascii(tok);
+                    if (low_tok == "open" || low_tok == "append") {
+                        writes = true;
+                        break;
+                    }
+                }
+                if (!writes) {
+                    for (const std::string& ex : extra_args) {
+                        const std::string low_ex = to_lower_ascii(ex);
+                        if (low_ex == "open" || low_ex == "append") {
+                            writes = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+            cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
+            bin_name = "nova-config";
+            promote_if_empty();
+            if (!action.empty()) {
+                if (!split_and_check_spoof(action, cli_argv, split_err)) {
+                    return make_refusal(action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(),
+                                        {}, split_err);
+                }
+            } else if (tool_name == "nexus_config") {
+                cli_argv = {"friend", "watch"};
+            }
+            if (!cli_argv.empty() && cli_argv[0].front() == '-') {
+                return make_refusal(action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                    "SEC REFUSED: invalid nova-config subcommand");
+            }
+            if (!cli_argv.empty()) policy_action = to_lower_ascii(cli_argv[0]);
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+            cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+            for (const auto& tok : cli_argv) {
+                const std::string low_tok = to_lower_ascii(tok);
+                if (low_tok == "add" || low_tok == "set" || low_tok == "remove") writes = true;
+            }
+        } else if (tool_name == "nexus_go_cache_clean") {
+            bin_name = "nova-go-cache-clean";
+            promote_if_empty();
+            std::vector<std::string> words;
+            if (!action.empty() && !split_and_check_spoof(action, words, split_err)) {
+                return make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                    split_err);
+            }
+            if (!words.empty() && words[0].front() == '-') {
+                return make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                    "SEC REFUSED: invalid nova-go-cache-clean subcommand");
+            }
+            const std::string sub = words.empty() ? "clean" : to_lower_ascii(words[0]);
+            policy_action = sub;
+            if (sub == "dry-run") {
+                cli_argv.emplace_back("--dry-run");
+                for (std::size_t wi = 1; wi < words.size(); ++wi) cli_argv.push_back(words[wi]);
+                writes = (words.size() > 1 || !extra_args.empty());
+            } else {
+                if (!(sub == "clean" && words.size() == 1)) {
+                    cli_argv = std::move(words);
+                }
+                writes = (sub != "help" && sub != "version");
+            }
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+            cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        } else {
+            const char* default_sub = "check";
+            if (tool_name == "nexus_fleet") {
+                bin_name = "nova-fleet";
+                default_sub = "help";
+            } else if (tool_name == "nexus_reserve") {
+                bin_name = "nova-reserve";
+                default_sub = "status";
+            } else if (tool_name == "nexus_sandbox") {
+                bin_name = "nova-sandbox";
+                default_sub = "check";
+            } else {
+                bin_name = "nova-roadmap";
+                default_sub = "check";
+            }
+            promote_if_empty();
+            if (!split_and_check_spoof(action.empty() ? default_sub : action, cli_argv, split_err)) {
+                return make_refusal(action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                    split_err);
+            }
+            if (cli_argv.empty()) cli_argv.emplace_back(default_sub);
+            if (cli_argv[0].front() == '-') {
+                return make_refusal(action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                    "SEC REFUSED: invalid " + bin_name + " subcommand");
+            }
+            const std::string sub = to_lower_ascii(cli_argv[0]);
+            policy_action = sub;
+            if (tool_name == "nexus_fleet") {
+                writes = (sub != "help" && sub != "version" && sub != "plays" && sub != "show" && sub != "check" &&
+                          sub != "health");
+            } else if (tool_name == "nexus_reserve") {
+                writes = (sub != "help" && sub != "version" && sub != "status" && sub != "show");
+            } else {
+                writes = (sub != "help" && sub != "version" && sub != "check" && sub != "status");
+            }
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+            cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         }
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-    } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
-        bin_name = "nova-config";
-        if (!action.empty()) split_ws_words(action, cli_argv);
-        else if (tool_name == "nexus_config") cli_argv = {"friend", "watch"};
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        for (const auto& tok : cli_argv) {
-            if (tok == "add" || tok == "set" || tok == "remove") writes = true;
-        }
-    } else if (tool_name == "nexus_fleet") {
-        bin_name = "nova-fleet";
-        split_ws_words(action.empty() ? "help" : action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "help" && action != "plays" && action != "show" && action != "check" && action != "health");
-    } else if (tool_name == "nexus_reserve") {
-        bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
-        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "set" || action == "run");
-    } else if (tool_name == "nexus_sandbox") {
-        bin_name = "nova-sandbox"; split_ws_words(action.empty() ? "check" : action, cli_argv);
-        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "run");
-    } else if (tool_name == "nexus_roadmap") {
-        bin_name = "nova-roadmap"; split_ws_words(action.empty() ? "check" : action, cli_argv);
-        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "render");
-    } else if (tool_name == "nexus_go_cache_clean") {
-        bin_name = "nova-go-cache-clean";
-        if (action == "dry-run") cli_argv.emplace_back("--dry-run");
-        else if (!action.empty() && action != "clean") split_ws_words(action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "dry-run");
     } else {
         return make_refusal(action, "", "bridge.unknown", caller.access_domain(), {},
                             "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'");

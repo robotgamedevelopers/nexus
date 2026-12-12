@@ -120,7 +120,12 @@ BrokerDirectory sample_directory() {
     static const std::string gh_dir = []() {
         std::error_code ec;
         const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
-        const std::filesystem::path parent = tmp_root / "nexus-broker-test-priv";
+#if !defined(_WIN32)
+        const std::string priv_name = "nexus-broker-test-priv-" + std::to_string(::getpid());
+#else
+        const std::string priv_name = "nexus-broker-test-priv";
+#endif
+        const std::filesystem::path parent = tmp_root / priv_name;
         const std::filesystem::path p = parent / "gh-0700";
         std::filesystem::remove_all(parent, ec);
         std::filesystem::create_directories(p, ec);
@@ -416,8 +421,10 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     CHECK(gh_ok.find("ghp_1234567890secretTOKEN") == std::string::npos);
     CHECK(gh_ok.find("ghp_<REDACTED>") != std::string::npos);
     CHECK(runner.specs.size() == 1);
-    for (const auto& e : runner.specs[0].env) {
-        CHECK(e.find("should-be-stripped") == std::string::npos);
+    if (runner.specs.size() == 1) {
+        for (const auto& e : runner.specs[0].env) {
+            CHECK(e.find("should-be-stripped") == std::string::npos);
+        }
     }
 
     // PQ-TLS enforcement: classical X25519 or 128-bit cipher REFUSES BEFORE any credential crosses HTTP/IMAP!
@@ -2069,7 +2076,12 @@ void test_github_floor_h10_all_six_bypasses() {
     // 12. GH_CONFIG_DIR privacy (0700, non-symlink) + aliases.yml / extensions refusal!
     {
         std::error_code ec;
-        const std::filesystem::path tmp_base = std::filesystem::temp_directory_path(ec) / "nexus-broker-h10-cfg";
+#if !defined(_WIN32)
+        const std::string h10_name = "nexus-broker-h10-cfg-" + std::to_string(::getpid());
+#else
+        const std::string h10_name = "nexus-broker-h10-cfg";
+#endif
+        const std::filesystem::path tmp_base = std::filesystem::temp_directory_path(ec) / h10_name;
         std::filesystem::remove_all(tmp_base, ec);
         std::filesystem::create_directories(tmp_base, ec);
 
@@ -2664,6 +2676,92 @@ void test_broker_security_hardening_regression() {
                            is_err);
         CHECK(!is_err);
         CHECK(runner.specs.size() == 2);
+    }
+
+    // 6. Bridge hardening: multi-word action spoof flags, cairn action-word write bypass,
+    //    and case/whitespace/args normalization on reserve/sandbox/roadmap/registry/fleet/go-cache-clean.
+    {
+        struct RecordingPolicyHook final : public PolicyEvaluator {
+            mutable std::vector<PolicyQuery> seen;
+            PolicyDecision evaluate(const PolicyQuery& query) const override {
+                seen.push_back(query);
+                PolicyDecision d;
+                d.allowed = true;
+                return d;
+            }
+        };
+
+        RecordingProcessRunner runner;
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "ok\n";
+        RecordingPolicyHook hook;
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.directory.enable_host_nova_bridge = true;
+        cfg.process_runner = &runner;
+        cfg.starlark_hook = &hook;
+        McpServer srv(std::move(cfg));
+
+        int id = 1;
+        bool is_err = false;
+        // Multi-word action embedding --as / --from / --ai MUST be refused.
+        const char* multi_spoof[] = {
+            R"({"action":"show --as rowan"})",
+            R"({"action":"show --as=rowan"})",
+            R"({"action":"who --from rowan"})",
+        };
+        for (const char* a : multi_spoof) {
+            (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", a), is_err);
+            CHECK(is_err);
+            (void)extract_text(call_tool_json(srv, emma, id++, "nexus_bus_status", a), is_err);
+            CHECK(is_err);
+        }
+        // Child cairn multi-word action containing "open" / "append" MUST be refused.
+        (void)extract_text(call_tool_json(srv, child_emma, id++, "nexus_cairn", R"({"action":"check open"})"), is_err);
+        CHECK(is_err);
+        (void)extract_text(call_tool_json(srv, child_emma, id++, "nexus_cairn", R"({"action":"index APPEND"})"), is_err);
+        CHECK(is_err);
+        // Leading dash subcommands on reserve/sandbox/roadmap/fleet/registry MUST be refused.
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"-h"})"), is_err);
+        CHECK(is_err);
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"--help"})"), is_err);
+        CHECK(is_err);
+        CHECK(runner.specs.empty());
+
+        // Write-flag classification and normalized policy_action across whitespace/case/args.
+        struct Expect {
+            const char* tool;
+            const char* args_json;
+            const char* action;
+            bool writes;
+        };
+        const Expect cases[] = {
+            {"nexus_reserve", R"({"action":" set"})", "set", true},
+            {"nexus_reserve", R"({"action":"SET"})", "set", true},
+            {"nexus_reserve", R"({"action":"set foo"})", "set", true},
+            {"nexus_reserve", R"({"action":"","args":["set"]})", "set", true},
+            {"nexus_sandbox", R"({"action":" run"})", "run", true},
+            {"nexus_sandbox", R"({"action":"RUN"})", "run", true},
+            {"nexus_sandbox", R"({"action":"","args":["run"]})", "run", true},
+            {"nexus_roadmap", R"({"action":" render"})", "render", true},
+            {"nexus_roadmap", R"({"action":"RENDER"})", "render", true},
+            {"nexus_roadmap", R"({"action":"","args":["render"]})", "render", true},
+            {"nexus_registry", R"({"action":"friend ADD"})", "friend", true},
+            {"nexus_fleet", R"({"action":" up"})", "up", true},
+            {"nexus_fleet", R"({"action":"UP"})", "up", true},
+            {"nexus_go_cache_clean", R"({"action":"DRY-RUN"})", "dry-run", false},
+            {"nexus_go_cache_clean", R"({"action":"dry-run","args":["clean"]})", "dry-run", true},
+        };
+        for (const Expect& tc : cases) {
+            hook.seen.clear();
+            (void)extract_text(call_tool_json(srv, emma, id++, tc.tool, tc.args_json), is_err);
+            CHECK(!is_err);
+            CHECK(hook.seen.size() == 1);
+            if (hook.seen.size() == 1) {
+                CHECK(hook.seen[0].action == tc.action);
+                CHECK(hook.seen[0].writes == tc.writes);
+            }
+        }
     }
 }
 
