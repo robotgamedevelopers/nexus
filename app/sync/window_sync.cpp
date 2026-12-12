@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 #include <random>
 
 namespace nexus::app::sync {
 namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
+constexpr std::size_t kMaxStagingBlobs = 64u;
+constexpr std::size_t kMaxStagingBlobBytes = 32u * 1024u * 1024u;
 
 store::SchemaVersion read_schema(store::Reader& r) {
     std::uint16_t mj = r.u16();
@@ -208,14 +211,24 @@ Status WindowSync::send_resync_unlocked() {
 void WindowSync::on_link_reconnected() {
     std::lock_guard<std::mutex> g(mu_);
     needs_hello_ = true;
+    resync_due_ = false;
     server_major_ = 0;   // a new link may reach another server build
     refused_ = false;
+    for (auto& [ch, b] : rx_frames_) {
+        (void)ch;
+        b.clear();
+    }
+    staging_ = StagingSnapshot{};
+    staging_blobs_.clear();
     for (auto& cmd : pending_cmds_) cmd.sent = false;
 }
 
 Status WindowSync::send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq) {
     if (name.empty()) return Status::make(Code::Refused, "empty command name");
     std::lock_guard<std::mutex> g(mu_);
+    if (next_cmd_seq_ == std::numeric_limits<std::uint64_t>::max()) {
+        return Status::make(Code::Refused, "command sequence exhausted");
+    }
     std::uint64_t seq = ++next_cmd_seq_;
     pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false});
     if (out_cmd_seq) *out_cmd_seq = seq;
@@ -301,10 +314,14 @@ Status WindowSync::handle_snapshot_chunk(store::ByteSpan body) {
         rec.version = r.u64();
         rec.schema = read_schema(r);
         rec.value = r.bytes();
+        if (!r.ok()) break;
         staging_.kinds[rec.kind] = rec.schema;
         staging_.records[store::RecordKey{rec.kind, rec.key}] = std::move(rec);
     }
-    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed SnapshotChunk");
+    if (!r.ok() || !r.done()) {
+        staging_ = StagingSnapshot{};
+        return Status::make(Code::Failed, "malformed SnapshotChunk");
+    }
     ++staging_.got_chunks;
     return Status::ok();
 }
@@ -465,7 +482,28 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         return Status::make(Code::Failed, "malformed BlobChunk");
     }
 
-    auto& sb = staging_blobs_[blob_id];
+    std::size_t staged_bytes = 0;
+    for (const auto& [k, v] : staging_blobs_) {
+        (void)k;
+        staged_bytes += v.bytes.size();
+    }
+    auto sbit = staging_blobs_.find(blob_id);
+    if (sbit == staging_blobs_.end()) {
+        if (staging_blobs_.size() >= kMaxStagingBlobs) {
+            return Status::make(Code::Busy, "too many concurrent staging blobs");
+        }
+        if (staged_bytes + data.size() > kMaxStagingBlobBytes) {
+            return Status::make(Code::Busy, "staging blob byte cap exceeded");
+        }
+        sbit = staging_blobs_.emplace(blob_id, StagingBlob{}).first;
+    } else {
+        const std::size_t other_bytes = (offset == 0) ? (staged_bytes - sbit->second.bytes.size()) : staged_bytes;
+        if (other_bytes + data.size() > kMaxStagingBlobBytes) {
+            staging_blobs_.erase(sbit);
+            return Status::make(Code::Busy, "staging blob byte cap exceeded");
+        }
+    }
+    auto& sb = sbit->second;
     if (offset == 0) {
         sb.active = true;
         sb.total_size = total_size;
@@ -494,7 +532,7 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
     store::Reader r(body);
     const std::uint32_t raw_code = r.u32();
     std::string msg = r.str();
-    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::GapCompacted)) {
+    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::AckEvicted)) {
         return Status::make(Code::Failed, "malformed SyncError");
     }
     Code code = static_cast<Code>(raw_code);
