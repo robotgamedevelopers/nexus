@@ -55,6 +55,30 @@ CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".con
 # The shared temporary directories Codex's :minimal grants (permission_settings): denied whole by a glob.
 SHARED_TMP_ROOTS = ("/tmp", "/var/tmp")
 
+# Safe commit/index subpaths inside .git: .git itself stays read-only so hooks, config, config.worktree,
+# commondir, worktrees/*/commondir|config|hooks, and modules/*/hooks|config cannot be written or planted.
+GIT_SAFE_WRITE_SUBPATHS = (
+    "objects",
+    "refs",
+    "logs",
+    "index",
+    "index.lock",
+    "HEAD",
+    "HEAD.lock",
+    "COMMIT_EDITMSG",
+    "ORIG_HEAD",
+    "FETCH_HEAD",
+    "MERGE_HEAD",
+    "MERGE_MSG",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "packed-refs",
+    "packed-refs.lock",
+    "rebase-merge",
+    "rebase-apply",
+    "info/exclude",
+)
+
 
 def shared_glob(root):
     """A glob that matches `root` alone (its last character as a class), which Codex enforces where it does not a plain
@@ -217,15 +241,40 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     user_tmp = user_temp_dir()
     if user_tmp:
         shared_tmp += [user_tmp, user_tmp.parent] if user_tmp.name == "T" else [user_tmp]
-    # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
-    # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
-    # read-only, so nothing the AI writes there runs as the person.
+    # The AI commits in its own checkout, but .git itself stays read-only with an explicit write allowlist of safe
+    # commit/index subpaths so .git/config, .git/config.worktree, .git/hooks, .git/commondir,
+    # .git/worktrees/*/commondir|config*|hooks, and .git/modules/*/hooks|config* cannot be modified or planted.
     git = workspace / ".git"
+    access[str(git)] = "read"
     if git.is_dir() and not git.is_symlink():
-        access[str(git)] = "write"
-        for part in ("hooks", "config"):
-            if (git / part).exists():
-                access[str(git / part)] = "read"
+        for sub in GIT_SAFE_WRITE_SUBPATHS:
+            target = git / sub
+            if not target.is_symlink():
+                access[str(target)] = "write"
+        for container, protected_names in (
+            ("worktrees", ("commondir", "hooks", "config")),
+            ("modules", ("hooks", "config")),
+        ):
+            parent = git / container
+            access[str(parent)] = "read"
+            if parent.is_dir() and not parent.is_symlink():
+                try:
+                    children = sorted(parent.iterdir())
+                except OSError:
+                    children = []
+                for entry in children:
+                    if entry.is_dir() and not entry.is_symlink():
+                        for name in protected_names:
+                            access[str(entry / name)] = "read"
+                        try:
+                            entry_items = sorted(entry.iterdir())
+                        except OSError:
+                            entry_items = []
+                        for child in entry_items:
+                            if child.name.startswith("config"):
+                                access[str(child)] = "read"
+    for rel in (".git/hooks", ".git/config", ".git/config.worktree", ".git/commondir", ".mcp.json", ".claude"):
+        access[str(workspace / rel)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
     if memory_dir:
         # The AI's own memory directory (memory.open_memory_dir, which refused it on a floor or a keep-out): written,
