@@ -2,6 +2,7 @@
 #include "v1_json.h"
 
 #include "../bus/bus.h"
+#include "../common/durable_tree.h"
 #include "../store/fs.h"
 #include "../store/schema.h"
 #include "../store/store.h"
@@ -1427,6 +1428,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     v1_baseline_hash_ = v1_disk_hash_;
     emit("snapshot");
 
+    // Publish the root before staging any records, even when retrying a
+    // previous mkdir that left the directory visible but not yet durable.
+    if (auto st = common::durable_state_tree(opts.v2_root_dir); !st.ok()) {
+        return abort_pre(&world, Status::IoError(st.what));
+    }
     (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", "staging\n");
     (void)write_durable_text(opts.v2_root_dir + "/v1-baseline.sha256", captured_manifest_.combined_sha256 + "\n");
     if (opts.crash_at == CrashPoint::AfterSnapshot)

@@ -54,6 +54,13 @@ public:
     virtual Status rename(const std::string& from, const std::string& to) = 0;
     virtual Status remove(const std::string& path) = 0;
     virtual Status sync_dir(const std::string& dir) = 0;
+    // Established means a log or snapshot already exists. Only then can
+    // Windows retain the previous parent durability guarantee (unverified)
+    // if the parent is readable but cannot be opened for writing. Never
+    // relax the barrier for a new store, its own directory or a failed flush.
+    virtual Status sync_store_parent(const std::string& parent, bool /*established*/) {
+        return sync_dir(parent);
+    }
     virtual Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
                                std::uint64_t* size_out = nullptr) = 0;
     virtual Status truncate_and_sync(const std::string& path, std::uint64_t bytes) = 0;

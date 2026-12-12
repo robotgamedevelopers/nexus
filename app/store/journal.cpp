@@ -172,13 +172,11 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     }
 
     if (!read_only_) {
-        // Flush the directory entry for the store itself before creating its
-        // first log. A retry after mkdir or a failed flush sees an existing
-        // directory, so checking mkdir success alone would miss that retry.
-        if (!has_name(names, "log") && !has_name(names, "snapshot")) {
-            Status parent = fs_.sync_dir(store_parent(dir_));
-            if (!parent.is_ok()) return parent;
-        }
+        // A log left by an older writer does not prove that the store
+        // directory's own entry was ever flushed in its parent.
+        const bool established = has_name(names, "log") || has_name(names, "snapshot");
+        Status parent = fs_.sync_store_parent(store_parent(dir_), established);
+        if (!parent.is_ok()) return parent;
         bool removed_tmp = false;
         for (const char* tmp : {"snapshot.tmp", "log.new"}) {
             if (has_name(names, tmp)) {

@@ -45,7 +45,7 @@ bool check_parents() {
 
 // A process exit can leave a complete batch in cache. A second power loss
 // after writable reopen must preserve the exact value that reopen exposed.
-bool emit_replay(std::ostream& out, bool skip_sync) {
+bool check_replay(std::ostream* out, bool skip_sync) {
     MemFs fs;
     std::unique_ptr<Store> s;
     OpenOptions unsynced;
@@ -56,14 +56,15 @@ bool emit_replay(std::ostream& out, bool skip_sync) {
     if (!Store::open(fs, dir, skip_sync ? unsynced : OpenOptions{}, s).is_ok()) return false;
     const auto visible = s->get("cards", "one");
     if (s->seq() != 1 || !visible || visible->value != Bytes{42}) return false;
-    out << "Served == " << s->seq() << "\n";
+    if (out) *out << "Served == " << s->seq() << "\n";
     s.reset();
     fs.clean_reboot();
     if (!Store::open(fs, dir, {}, s).is_ok()) return false;
     const auto restored = s->get("cards", "one");
     if (s->seq() && (!restored || restored->value != visible->value)) return false;
-    out << "AfterPowerLoss == " << s->seq() << "\n";
-    return true;
+    // In trace mode leave the verdict to ReplayDurable, including its witness.
+    if (out) *out << "AfterPowerLoss == " << s->seq() << "\n";
+    return out != nullptr || s->seq() == 1;
 }
 
 bool check_retry() {
@@ -78,7 +79,15 @@ bool check_retry() {
     if (!Store::open(fs, dir, {}, s).is_ok() || !fs.published || !put_first(*s)) return false;
     s.reset();
     fs.clean_reboot();
-    fs.fail_parent = true; // Opening an established log need not write to its parent.
+    // A log left by an earlier build need not imply a durable parent.
+    fs.fail_parent = true;
+    OpenOptions ro;
+    ro.read_only = true;
+    if (!Store::open(fs, dir, ro, s).is_ok() || s->seq() != 1) return false;
+    s.reset();
+    st = Store::open(fs, dir, {}, s);
+    if (st.message() != "parent flush failed" || s || fs.is_locked_exclusive(dir)) return false;
+    fs.fail_parent = false;
     return Store::open(fs, dir, {}, s).is_ok() && s->seq() == 1;
 }
 } // namespace
@@ -126,9 +135,12 @@ int main(int argc, char** argv) {
         }
         if (!recovered && !put_first(*restored)) return 1;
     }
+    if (trace) out << "\n>>\n";
+    if (!check_replay(trace ? &out : nullptr, argc == 5 && std::string(argv[4]) == "--faulty-replay")) {
+        std::fprintf(stderr, "writable replay failed to survive power loss\n");
+        return 1;
+    }
     if (trace) {
-        out << "\n>>\n";
-        if (!emit_replay(out, argc == 5 && std::string(argv[4]) == "--faulty-replay")) return 1;
         out << "====\n";
         out.close();
         if (!out) return 1;

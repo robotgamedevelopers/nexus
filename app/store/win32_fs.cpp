@@ -80,11 +80,14 @@ Status check_no_reparse_path(const std::wstring& w, const std::string& path) {
     return Status::ok();
 }
 
-Status check_no_reparse_handle(HANDLE h, const std::string& path) {
+Status check_no_reparse_handle(HANDLE h, const std::string& path, bool require_directory = false) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!::GetFileInformationByHandle(h, &info)) return win_error("GetFileInformationByHandle", path);
     if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         return Status::refused("reparse point or symlink refused: " + path);
+    }
+    if (require_directory && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return Status::refused("expected directory for sync: " + path);
     }
     return Status::ok();
 }
@@ -167,6 +170,14 @@ bool is_remote_dir_win(const std::string& dir) {
     if (!::GetVolumePathNameW(full, root, MAX_PATH)) return false;
     return ::GetDriveTypeW(root) == DRIVE_REMOTE;
 }
+
+constexpr bool allow_read_only_parent(bool established, DWORD open_error) {
+    return established && open_error == ERROR_ACCESS_DENIED;
+}
+static_assert(allow_read_only_parent(true, ERROR_ACCESS_DENIED));
+static_assert(!allow_read_only_parent(false, ERROR_ACCESS_DENIED));
+static_assert(!allow_read_only_parent(true, ERROR_SHARING_VIOLATION));
+static_assert(!allow_read_only_parent(true, ERROR_IO_DEVICE));
 
 class Win32Fs : public Fs {
 public:
@@ -261,14 +272,11 @@ public:
     }
 
     Status sync_dir(const std::string& dir) override {
-        SECURITY_ATTRIBUTES sa = non_inheritable();
-        WinHandle h(::CreateFileW(widen(dir).c_str(), GENERIC_READ | GENERIC_WRITE,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
-                                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        if (!h.valid()) return win_error("CreateFileW(dir)", dir);
-        if (Status rp = check_no_reparse_handle(h.get(), dir); !rp.is_ok()) return rp;
-        if (!::FlushFileBuffers(h.get())) return win_error("FlushFileBuffers(dir)", dir);
-        return Status::ok();
+        return flush_directory(dir, false);
+    }
+
+    Status sync_store_parent(const std::string& parent, bool established) override {
+        return flush_directory(parent, established);
     }
 
     Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
@@ -337,6 +345,30 @@ public:
     }
 
 private:
+    static Status flush_directory(const std::string& dir, bool established_parent) {
+        const std::wstring path = widen(dir);
+        SECURITY_ATTRIBUTES sa = non_inheritable();
+        auto open_dir = [&](DWORD access) {
+            return WinHandle(::CreateFileW(path.c_str(), access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        };
+        WinHandle h = open_dir(GENERIC_READ | GENERIC_WRITE);
+        if (!h.valid()) {
+            const DWORD err = ::GetLastError();
+            // Older stores never flushed their parent. Preserve that behavior
+            // only if we can still verify a plain directory on a read handle.
+            if (allow_read_only_parent(established_parent, err)) {
+                WinHandle read = open_dir(GENERIC_READ);
+                if (read.valid()) return check_no_reparse_handle(read.get(), dir, true);
+            }
+            return win_error("CreateFileW(dir) requires a writable local directory for sync:", dir, err);
+        }
+        if (Status rp = check_no_reparse_handle(h.get(), dir, true); !rp.is_ok()) return rp;
+        if (!::FlushFileBuffers(h.get())) return win_error("FlushFileBuffers(dir)", dir);
+        return Status::ok();
+    }
+
     PosixFsOptions options_;
 };
 
