@@ -366,13 +366,15 @@ void test_rescue_shell() {
 
 // H4 + H2: core run with /dev/null (or NUL) on stdin does not exit on frame 0; a transient supervisor.lock holder
 // is retried and succeeds; a real held supervisor.lock is still refused.
-void test_lifeline_and_lock() {
+void test_lifeline_and_lock() try {
     std::printf("-- H4/H2: /dev/null stdin stays alive; transient supervisor.lock retries; held lock still refused\n");
-    const std::string junk = fs::absolute("not-a-library-ll").string();
+    // Repeated invocations may share the CTest working directory. Root clears its directory on entry.
+    const std::string name = "lifeline-" + std::to_string(platform::current_process_id());
+    const std::string junk = fs::absolute(name + ".junk").string();
     std::ofstream(junk, std::ios::binary) << "junk\n";
-    Root r("lifeline", junk);
+    Root r(name, junk);
 
-    auto run_with_null_stdin = [&](int& exit_code) {
+    auto run_with_null_stdin = [&](platform::Lock* transient = nullptr) {
         platform::SpawnOptions sp{};
         sp.argv = {r.exe(), "run", r.root, r.core_id, "--headless", "--once"};
         sp.inherit_environment = false;
@@ -388,47 +390,52 @@ void test_lifeline_and_lock() {
         sp.handles = {{0, reinterpret_cast<platform::native_handle>(devnull)}};
 #endif
         platform::Process proc;
-        CHECK_OK(platform::Process::spawn(sp, proc));
+        const auto spawned = platform::Process::spawn(sp, proc);
+        CHECK_OK(spawned);
 #if !defined(_WIN32)
         ::close(devnull);
 #else
         CloseHandle(devnull);
 #endif
+        if (!spawned.ok()) return -1;
+        if (transient) {
+            // Start the hold interval after launch so CreateProcess cannot consume the entire interval.
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            transient->release();
+        }
         platform::ExitStatus ex{};
-        CHECK_OK(proc.wait(ex));
-        exit_code = ex.signaled ? -1 : ex.code;
+        const auto waited = proc.wait(ex);
+        CHECK_OK(waited);
+        return !waited.ok() || ex.signaled ? -1 : ex.code;
     };
 
     // H4: /dev/null stdin must NOT stop core run before it marks itself good.
-    int code = -1;
-    run_with_null_stdin(code);
-    CHECK(code == 0);
+    std::puts("-- checking null stdin");
+    CHECK(run_with_null_stdin() == 0);
     CHECK(r.good());
 
     // H2a: transient supervisor.lock (held 120 ms then released) must succeed via brief retry.
-    fs::remove(r.root + "/cores/" + r.core_id + "/good");
+    std::puts("-- checking transient lock");
+    CHECK(fs::remove(r.root + "/cores/" + r.core_id + "/good"));
     {
         platform::Lock transient;
         CHECK_OK(platform::Lock::try_acquire(r.root + "/supervisor.lock", transient));
-        std::thread releaser([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(120));
-            transient.release();
-        });
-        code = -1;
-        run_with_null_stdin(code);
-        releaser.join();
-        CHECK(code == 0);
+        CHECK(run_with_null_stdin(&transient) == 0);
         CHECK(r.good());
     }
 
     // H2b: real second daemon holding supervisor.lock must still be refused.
     {
+        std::puts("-- checking held lock");
         platform::Lock held;
         CHECK_OK(platform::Lock::try_acquire(r.root + "/supervisor.lock", held));
-        code = -1;
-        run_with_null_stdin(code);
-        CHECK(code != 0);
+        CHECK(run_with_null_stdin() == 1);  // core_fault, not an abnormal process exit
     }
+    std::puts("-- cleaning up lifeline fixture");
+    fs::remove(junk);
+    fs::remove_all(r.home);
+} catch (const fs::filesystem_error& error) {
+    check::report(false, "lifeline fixture filesystem operation", __FILE__, __LINE__, error.what());
 }
 
 
