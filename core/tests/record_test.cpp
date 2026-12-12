@@ -818,6 +818,59 @@ void torn_first_write_reset_and_ballast(const std::string& base) {
     CHECK(fs::file_size(full + "/ballast") == 0);
 }
 
+void hardening_utf8_and_reset_backup(const std::string& base) {
+    record::SurvivalOptions sopts{0, 4096};
+    // Invalid UTF-8 must be rejected at validate/encode/save so core never writes an unreadable record to disk.
+    {
+        const std::string udir = base + "-utf8-brick";
+        fs::remove_all(udir);
+        CHECK_OK(record::init_survival_storage(udir, sopts));
+        record::CoreRecord good;
+        good.last_good = {"good-1", "/tmp/good-1", 1, 0, 1, 1};
+        good.good_ring = {good.last_good};
+        CHECK_OK(record::save(udir, good));
+
+        for (const std::string& bad_utf8 : {std::string("\xff"), std::string("\xED\xA0\x80", 3), std::string("\xC3", 1)}) {
+            record::CoreRecord bad_rec = good;
+            bad_rec.rescue_reason = bad_utf8;
+            CHECK_REFUSED(record::validate(bad_rec), Code::invalid);
+            std::string enc;
+            CHECK_REFUSED(record::encode(bad_rec, enc), Code::invalid);
+            CHECK_REFUSED(record::save(udir, bad_rec), Code::invalid);
+
+            record::CoreRecord bad_shun = good;
+            bad_shun.shun.push_back({"bad-1", bad_utf8, 10, 1});
+            CHECK_REFUSED(record::validate(bad_shun), Code::invalid);
+        }
+        record::CoreRecord still_good;
+        CHECK_OK(record::load(udir, still_good));
+        CHECK(still_good.last_good.id == "good-1");
+        fs::remove_all(udir);
+    }
+
+    // reset_storage must not overwrite prior .bad-N backups when record.slot.a is missing.
+    {
+        const std::string bdir = base + "-bad-idx";
+        fs::remove_all(bdir);
+        fs::create_directories(bdir);
+        const std::string junk1(128, 'A');
+        const std::string junk2(128, 'B');
+        record::CoreRecord out;
+        write_raw(bdir + "/record.slot.b", junk1);
+        CHECK_REFUSED(record::load(bdir, out), Code::invalid);
+        std::vector<std::string> k1;
+        CHECK_OK(record::reset_storage(bdir, k1));
+        CHECK(read_raw(bdir + "/record.slot.b.bad-1") == junk1);
+
+        write_raw(bdir + "/record.slot.b", junk2);
+        std::vector<std::string> k2;
+        CHECK_OK(record::reset_storage(bdir, k2));
+        CHECK(read_raw(bdir + "/record.slot.b.bad-1") == junk1);
+        CHECK(read_raw(bdir + "/record.slot.b.bad-2") == junk2);
+        fs::remove_all(bdir);
+    }
+}
+
 int main() {
     const std::string root = fs::absolute("record-root").string();
     fs::remove_all(root);
@@ -836,5 +889,6 @@ int main() {
     good_ring_and_ping_pong_slots(root);
     slice1_corrupt_zero_legacy_and_locked_ballast(root);
     torn_first_write_reset_and_ballast(root);
+    hardening_utf8_and_reset_backup(root);
     return check::finish("core_record_test");
 }
