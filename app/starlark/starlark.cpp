@@ -336,6 +336,11 @@ void CapabilityHost::set_custom_dispatcher(CustomDispatcher dispatcher) {
     custom_dispatcher_ = std::move(dispatcher);
 }
 
+void CapabilityHost::set_scrubber(ScrubFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    scrubber_ = std::move(fn);
+}
+
 bool CapabilityHost::validate_key_locked(const std::string& key, std::string& err) const {
     if (key.empty() || key.size() > 256) {
         err = "store key must be 1..256 bytes";
@@ -370,7 +375,7 @@ void CapabilityHost::record_audit_locked(
                          static_cast<unsigned long long>(first_seq));
         }
     }
-    audits_.push_back(AuditEntry{seq_, cap, allowed, summary});
+    audits_.push_back(AuditEntry{seq_, cap, allowed, scrubber_ ? scrubber_(summary) : summary});
 }
 
 bool CapabilityHost::dispatch(
@@ -756,7 +761,10 @@ bool CapabilityHost::dispatch(
                 return fail_cap("trace_emit 'fields' must be a dict/object");
             }
             const uint64_t tseq = ++trace_seq_;
-            emitted = TraceRecord{tseq, *action, detail::json_dump(fields)};
+            const std::string clean_act = scrubber_ ? scrubber_(*action) : *action;
+            const std::string raw_fields = detail::json_dump(fields);
+            const std::string clean_fields = scrubber_ ? scrubber_(raw_fields) : raw_fields;
+            emitted = TraceRecord{tseq, clean_act, clean_fields};
             if (traces_.size() >= kMaxTraceRecords) {
                 traces_.pop_front();
                 ++dropped_traces_;

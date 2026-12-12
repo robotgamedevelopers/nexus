@@ -76,6 +76,32 @@ using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 namespace fs = std::filesystem;
 
+// start_driver fails closed: a non-admin driver with no wall wrapper is refused. Every manager these tests open gets
+// a stand-in wall that leaves the launch spec as built (the tests read the bare argv); the engine sets the real one.
+// test_fail_closed_without_a_wall opens one without it, through DriverSessionManager::open itself.
+Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                              std::vector<int>&) {
+    return Status::ok();
+}
+
+Status open_test_mgr(st::Store& store, ProcessHost& host, std::string guid, std::string home,
+                     std::unique_ptr<DriverSessionManager>& out, DriverFaultToggles faults = {},
+                     std::uint64_t now_ms = 0) {
+    Status s = DriverSessionManager::open(store, host, std::move(guid), std::move(home), out, faults, now_ms);
+    if (s.is_ok() && out) out->set_wall_wrapper(test_pass_through_wall);
+    return s;
+}
+
+Status open_swap_test_mgr(st::Store& store, ProcessHost& host, std::string guid, std::string home,
+                          const std::map<std::string, HandoverProcessState>& live,
+                          std::unique_ptr<DriverSessionManager>& out, DriverFaultToggles faults = {},
+                          std::uint64_t now_ms = 0, DriverSessionManager::AdminAuthority authority = {}) {
+    Status s = DriverSessionManager::open_for_swap(store, host, std::move(guid), std::move(home), live, out, faults,
+                                                   now_ms, std::move(authority));
+    if (s.is_ok() && out) out->set_wall_wrapper(test_pass_through_wall);
+    return s;
+}
+
 std::atomic<int> g_checks{0};
 
 void fail_at(const char* expr, int line) {
@@ -537,7 +563,7 @@ void test_credits_reset_at_hold_and_auto_wake() {
     CHECK(st::Store::open(mem, "cred", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "10";
@@ -547,7 +573,7 @@ void test_credits_reset_at_hold_and_auto_wake() {
     cfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
-    CHECK(mgr->submit_prompt("10", "hello").is_ok());
+    CHECK(mgr->submit_prompt("10", "hello", nullptr, false).is_ok());
     // Report UsageLimit with reset_at = 2000s (2,000,000 ms).
     {
         proto::Error ue;
@@ -573,6 +599,73 @@ void test_credits_reset_at_hold_and_auto_wake() {
     std::printf("  PASS test_credits_reset_at_hold_and_auto_wake\n");
 }
 
+// PR #1270 review, finding 4: a driver whose stdout closed before its exit is seen is reaped on a later poll, in
+// the caller's now_ms, never by sleeping inside poll_session. Time is the argument; the mock has no clock.
+void test_poll_session_reaps_eof_on_a_later_poll_without_sleeping() {
+    auto open_started = [](MockProcessHost& host, std::unique_ptr<st::Store>& store, st::MemFs& mem,
+                           std::unique_ptr<DriverSessionManager>& mgr, const char* id) {
+        CHECK(st::Store::open(mem, "eof", st::OpenOptions{}, store).is_ok());
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = id;
+        cfg.ai_name = "eof-ai";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver(id).is_ok());
+        CHECK(mgr->session(id)->driver_alive);
+    };
+    // 1. Stdout closes, the exit follows: the first poll returns with the driver still alive (it does not wait),
+    //    and the poll that sees the exit records its status and resets the driver.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        open_started(host, store, mem, mgr, "eof-1");
+        host.close_stdout_all();
+        CHECK(mgr->poll_session("eof-1", 0, 1000).is_ok());
+        CHECK(mgr->session("eof-1")->driver_alive);
+        CHECK(mgr->poll_session("eof-1", 0, 1100).is_ok());
+        CHECK(mgr->session("eof-1")->driver_alive);
+        host.exit_all(0);
+        CHECK(mgr->poll_session("eof-1", 0, 1110).is_ok());
+        CHECK(!mgr->session("eof-1")->driver_alive);
+        CHECK(mgr->session("eof-1")->last_exit_status.has_value() && *mgr->session("eof-1")->last_exit_status == 0);
+    }
+    // 2. Stdout closes and the driver stays alive: reset once the grace (in now_ms) is spent, with no exit status.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        open_started(host, store, mem, mgr, "eof-2");
+        host.close_stdout_all();
+        CHECK(mgr->poll_session("eof-2", 0, 1000).is_ok());
+        CHECK(mgr->poll_session("eof-2", 0, 1000 + DriverSessionManager::kEofReapGraceMs - 1).is_ok());
+        CHECK(mgr->session("eof-2")->driver_alive);
+        CHECK(mgr->poll_session("eof-2", 0, 1000 + DriverSessionManager::kEofReapGraceMs).is_ok());
+        CHECK(!mgr->session("eof-2")->driver_alive);
+        CHECK(!mgr->session("eof-2")->last_exit_status.has_value());
+    }
+    // 3. A caller whose clock stands still: the poll bound still resets the driver.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        open_started(host, store, mem, mgr, "eof-3");
+        host.close_stdout_all();
+        for (std::uint32_t i = 1; i < DriverSessionManager::kEofReapMaxPolls; ++i) {
+            CHECK(mgr->poll_session("eof-3", 0, 5000).is_ok());
+        }
+        CHECK(mgr->session("eof-3")->driver_alive);
+        CHECK(mgr->poll_session("eof-3", 0, 5000).is_ok());
+        CHECK(!mgr->session("eof-3")->driver_alive);
+    }
+    std::printf("  PASS test_poll_session_reaps_eof_on_a_later_poll_without_sleeping\n");
+}
+
 void test_one_turn_child_separation_and_ended_work_return() {
     st::MemFs mem;
     {
@@ -580,7 +673,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
         CHECK(st::Store::open(mem, "sess", st::OpenOptions{}, store).is_ok());
         MockProcessHost host;
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "guid-a", "/srv", mgr).is_ok());
+        CHECK(open_test_mgr(*store, host, "guid-a", "/srv", mgr).is_ok());
 
         SessionConfig cfg;
         cfg.session_id = "42";
@@ -592,9 +685,9 @@ void test_one_turn_child_separation_and_ended_work_return() {
 
         // Turn 1 opens; prompt 2 queues instead of overlapping (OneTurn).
         std::uint64_t t1 = 0, t2 = 99;
-        CHECK(mgr->submit_prompt("42", "first", &t1).is_ok());
+        CHECK(mgr->submit_prompt("42", "first", &t1, false).is_ok());
         CHECK(t1 == 1 && mgr->session("42")->open_turn == 1);
-        CHECK(mgr->submit_prompt("42", "second", &t2).is_ok());
+        CHECK(mgr->submit_prompt("42", "second", &t2, false).is_ok());
         CHECK(t2 == 0 && mgr->session("42")->open_turn == 1 && mgr->session("42")->queue.size() == 1);
         CHECK(!mgr->all_turns_quiet(Harness::Mock));
 
@@ -613,7 +706,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
         return {};
     });
     std::unique_ptr<DriverSessionManager> mgr2;
-    CHECK(DriverSessionManager::open(*store2, host2, "guid-a", "/srv", mgr2).is_ok());
+    CHECK(open_test_mgr(*store2, host2, "guid-a", "/srv", mgr2).is_ok());
     const auto* snap = mgr2->session("42");
     CHECK(snap != nullptr);
     CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
@@ -627,7 +720,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(mgr2->handle_driver_crash("42", "killed mid turn").is_ok());
     CHECK(mgr2->session("42")->return_owed >= 1);
     CHECK(mgr2->admin_start("42", true, 2000).is_ok());
-    CHECK(mgr2->submit_prompt("42", "third").is_ok());
+    CHECK(mgr2->submit_prompt("42", "third", nullptr, false).is_ok());
     CHECK(seen_writes.back().find("possibly repeated") != std::string::npos);
 
     // Explicit Done(Ok) confirms delivery and clears return_owed; background child stays non-turn.
@@ -811,7 +904,7 @@ void test_real_os_subprocess_cli() {
     auto host = make_os_process_host();
     CHECK(host != nullptr);
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, *host, "real-guid", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, *host, "real-guid", tmp.path.string(), mgr).is_ok());
 
     const fs::path acp_home = tmp.path / "agy-real";
     fs::create_directories(acp_home);
@@ -827,7 +920,7 @@ void test_real_os_subprocess_cli() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->start_driver("1").is_ok());
 
-    CHECK(mgr->submit_prompt("1", "real subprocess ping").is_ok());
+    CHECK(mgr->submit_prompt("1", "real subprocess ping", nullptr, false).is_ok());
     for (int i = 0; i < 50 && mgr->session("1")->open_turn != 0; ++i) {
         CHECK(mgr->poll_session("1", 50, static_cast<std::uint64_t>(1000 + i)).is_ok());
     }
@@ -848,14 +941,14 @@ void test_real_os_subprocess_cli() {
     CHECK(::kill(static_cast<pid_t>(orig_pid), 0) == 0);
 
     std::unique_ptr<DriverSessionManager> mgr_swapped;
-    CHECK(DriverSessionManager::open_for_swap(*store, *host, "real-guid", tmp.path.string(),
+    CHECK(open_swap_test_mgr(*store, *host, "real-guid", tmp.path.string(),
                                               {{"1", ho}}, mgr_swapped).is_ok());
     CHECK(mgr_swapped->session("1")->driver_alive);
     CHECK(!mgr_swapped->session("1")->driver_down);
     CHECK(mgr_swapped->session("1")->return_owed == 0);
     CHECK(mgr_swapped->driver_pid("1") == orig_pid);
 
-    CHECK(mgr_swapped->submit_prompt("1", "post-swap ping").is_ok());
+    CHECK(mgr_swapped->submit_prompt("1", "post-swap ping", nullptr, false).is_ok());
     for (int i = 0; i < 50 && mgr_swapped->session("1")->open_turn != 0; ++i) {
         CHECK(mgr_swapped->poll_session("1", 50, static_cast<std::uint64_t>(2000 + i)).is_ok());
     }
@@ -889,6 +982,114 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+void test_no_factory_fallback_scrubs_structural_secrets() {
+    TempDir tmp("nofactory-redact");
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    // Deliberately do NOT install a TurnRedactorFactory — structural fallback must scrub!
+    CHECK(open_test_mgr(*store, host, "nf-guid", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-nf";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const std::string fake_tok = "sk-ant-api03-fictionalSecretToken9988776655";
+    const std::string fake_pem_body = "MIIFAKENOFACTORYKEYBODY99887766";
+    CHECK(mgr->submit_prompt("s-nf", "key " + fake_tok, nullptr, false).is_ok());
+    proto::Text tx;
+    tx.turn = 1;
+    tx.delta = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.fakesig_nf_9988 "
+               "-----BEGIN PRIVATE KEY-----\n" + fake_pem_body + "\n-----END PRIVATE KEY----- ok_tail";
+    proto::Done dn;
+    dn.turn = 1;
+    host.enqueue_stdout_all(proto::encode_driver_message(tx));
+    host.enqueue_stdout_all(proto::encode_driver_message(dn));
+    CHECK(mgr->poll_session("s-nf", 0, 1000ULL).is_ok());
+
+    const auto* snap = mgr->session("s-nf");
+    CHECK(snap != nullptr);
+    bool saw_ok_tail = false;
+    for (const auto& ti : snap->transcript) {
+        CHECK(ti.text.find(fake_tok) == std::string::npos);
+        CHECK(ti.text.find("fakesig_nf_9988") == std::string::npos);
+        CHECK(ti.text.find(fake_pem_body) == std::string::npos);
+        if (ti.text.find("ok_tail") != std::string::npos) saw_ok_tail = true;
+    }
+    CHECK(saw_ok_tail);
+
+    // Unified structural_scan.h cases: PGP PRIVATE KEY BLOCK, lone CR, JSON \n-escaped PEM, Slack, URL cred
+    {
+        const std::string pgp_body = "MIIFAKEPGPBLOCKBODY778899";
+        const std::string cr_body = "MIIFAKELONECRBODY445566";
+        const std::string jesc_body = "MIIFAKEJSONESCPEM112233";
+        const std::string slack_tok = "xoxb-fictional-123456789012";
+        const std::string url_pass = "fictional_url_pass_9988";
+
+        CHECK(mgr->submit_prompt(
+            "s-nf",
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\n" + pgp_body +
+            "\n-----END PGP PRIVATE KEY BLOCK----- "
+            "cr -----BEGIN PRIVATE KEY-----\r" + cr_body + "\rclean_after_cr "
+            "json \"-----BEGIN PRIVATE KEY-----\\n" + jesc_body + "\\n-----END PRIVATE KEY-----\" "
+            "slack " + slack_tok + " url https://alice:" + url_pass + "@example.com/repo", nullptr, false).is_ok());
+        proto::Done dn2;
+        dn2.turn = 2;
+        host.enqueue_stdout_all(proto::encode_driver_message(dn2));
+        CHECK(mgr->poll_session("s-nf", 0, 2000ULL).is_ok());
+
+        const auto* snap2 = mgr->session("s-nf");
+        CHECK(snap2 != nullptr);
+        bool saw_clean_after_cr = false;
+        for (const auto& ti : snap2->transcript) {
+            CHECK(ti.text.find(pgp_body) == std::string::npos);
+            CHECK(ti.text.find(cr_body) == std::string::npos);
+            CHECK(ti.text.find(jesc_body) == std::string::npos);
+            CHECK(ti.text.find(slack_tok) == std::string::npos);
+            CHECK(ti.text.find(url_pass) == std::string::npos);
+            if (ti.text.find("clean_after_cr") != std::string::npos) saw_clean_after_cr = true;
+        }
+        CHECK(saw_clean_after_cr);
+    }
+
+    // Red-first: Discord token split after its 1st byte ("M" + rest) must NOT leak in streaming fallback!
+    {
+        const std::string disc_tail = "TIzNDU2Nzg5MDEyMzQ1Njc4OTA.abcdef.123456789012345678901234567890";
+        CHECK(mgr->submit_prompt("s-nf", "discord-split", nullptr, false).is_ok());
+        proto::Text d1;
+        d1.turn = 3;
+        d1.delta = "tok=M";
+        proto::Text d2;
+        d2.turn = 3;
+        d2.delta = disc_tail + " after_disc_ok";
+        proto::Done dn3;
+        dn3.turn = 3;
+        host.enqueue_stdout_all(proto::encode_driver_message(d1));
+        CHECK(mgr->poll_session("s-nf", 0, 3000ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        host.enqueue_stdout_all(proto::encode_driver_message(dn3));
+        CHECK(mgr->poll_session("s-nf", 0, 3001ULL).is_ok());
+        const auto* snap3 = mgr->session("s-nf");
+        CHECK(snap3 != nullptr);
+        bool saw_after = false;
+        for (const auto& ti : snap3->transcript) {
+            CHECK(ti.text.find(disc_tail) == std::string::npos);
+            if (ti.text.find("after_disc_ok") != std::string::npos) saw_after = true;
+        }
+        CHECK(saw_after);
+    }
+
+    std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
+}
 void test_claude_steer_emits_stream_json() {
     // drivers.md H4: Claude encode_steer must emit Claude stream-json user message,
     // never a nexus-protocol proto::Steer ("kind":"steer") frame.
@@ -922,7 +1123,7 @@ void test_claude_steer_emits_stream_json() {
             return {};
         });
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "cs-guid", tmp.path.string(), mgr).is_ok());
+        CHECK(open_test_mgr(*store, host, "cs-guid", tmp.path.string(), mgr).is_ok());
 
         SessionConfig cfg;
         cfg.session_id = "s-claude";
@@ -930,7 +1131,7 @@ void test_claude_steer_emits_stream_json() {
         cfg.harness = Harness::Claude;
         cfg.binary = "/bin/claude";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
-        CHECK(mgr->submit_prompt("s-claude", "initial prompt").is_ok());
+        CHECK(mgr->submit_prompt("s-claude", "initial prompt", nullptr, false).is_ok());
         const std::size_t before_steer = written.size();
         CHECK(before_steer >= 1);
 
@@ -1016,7 +1217,7 @@ void test_claude_steer_emits_stream_json() {
             return {};
         });
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "g-cl-to", "/srv/claude-steer-timeout", mgr, {}, 1000).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-cl-to", "/srv/claude-steer-timeout", mgr, {}, 1000).is_ok());
 
         SessionConfig sc;
         sc.session_id = "s-cl-to";
@@ -1024,7 +1225,7 @@ void test_claude_steer_emits_stream_json() {
         sc.harness = Harness::Claude;
         sc.binary = "/bin/claude";
         CHECK(mgr->create_or_update_session(sc).is_ok());
-        CHECK(mgr->submit_prompt("s-cl-to", "initial prompt").is_ok());
+        CHECK(mgr->submit_prompt("s-cl-to", "initial prompt", nullptr, false).is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
         CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", true, nullptr, 1500).is_ok());
         const std::size_t sent_before_close = sent.size();
@@ -1058,7 +1259,7 @@ void test_claude_steer_emits_stream_json() {
             return {};
         });
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "g-cl-r2", "/srv/claude-steer-res2", mgr, {}, 1000).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-cl-r2", "/srv/claude-steer-res2", mgr, {}, 1000).is_ok());
 
         SessionConfig sc;
         sc.session_id = "s-cl-r2";
@@ -1066,7 +1267,7 @@ void test_claude_steer_emits_stream_json() {
         sc.harness = Harness::Claude;
         sc.binary = "/bin/claude";
         CHECK(mgr->create_or_update_session(sc).is_ok());
-        CHECK(mgr->submit_prompt("s-cl-r2", "initial prompt").is_ok());
+        CHECK(mgr->submit_prompt("s-cl-r2", "initial prompt", nullptr, false).is_ok());
         CHECK(mgr->session("s-cl-r2")->open_turn == 1);
         CHECK(mgr->steer_open_turn("s-cl-r2", "untaken-second-result-steer", true, nullptr, 1500).is_ok());
         const std::size_t sent_before_close = sent.size();
@@ -1542,7 +1743,7 @@ void test_codex_generated_image_staging_and_adapter() {
     });
 
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, mock_host, "g-codex", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, mock_host, "g-codex", tmp.path.string(), mgr).is_ok());
     SessionConfig sc;
     sc.session_id = "codex-1";
     sc.ai_name = "stella";
@@ -1552,7 +1753,7 @@ void test_codex_generated_image_staging_and_adapter() {
     sc.project_dir = cwd.string();
     sc.include_project_tools = false;
     CHECK(mgr->create_or_update_session(sc).is_ok());
-    CHECK(mgr->submit_prompt("codex-1", "make a poster").is_ok());
+    CHECK(mgr->submit_prompt("codex-1", "make a poster", nullptr, false).is_ok());
     CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
     CHECK(mgr->session("codex-1")->open_turn == 0);
     const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
@@ -1575,7 +1776,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     });
 
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "g-preempt", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "g-preempt", tmp.path.string(), mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "agy-1";
@@ -1658,7 +1859,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(st::Store::open(fs, "u1", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "g-r244", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "g-r244", tmp.path.string(), mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "agy-u1";
@@ -1672,7 +1873,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     CHECK(mgr->apply_antigravity_quota_json("agy-u1", cloud_code_json, 1796500000000ULL).is_ok());
-    CHECK(mgr->submit_prompt("agy-u1", "report usage").is_ok());
+    CHECK(mgr->submit_prompt("agy-u1", "report usage", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"usage_update","used":42000,"size":1000000,"cost":{"currency":"USD","amount":0.0},"usage":{"inputTokens":12000,"outputTokens":850,"cachedTokens":9000}}}})");
     host.enqueue_stdout_all(
@@ -1705,7 +1906,7 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     CHECK(st::Store::open(fs, "r243", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "g-r243", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "g-r243", tmp.path.string(), mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "agy-seal";
@@ -1718,7 +1919,7 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
-    CHECK(mgr->submit_prompt("agy-seal", "write a long reply").is_ok());
+    CHECK(mgr->submit_prompt("agy-seal", "write a long reply", nullptr, false).is_ok());
 
     // Stream first partial chunk (held in `growing_text`, unsealed).
     host.enqueue_stdout_all(
@@ -1757,7 +1958,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(st::Store::open(fs, "r249", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "g-r249", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "g-r249", tmp.path.string(), mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "agy-silent";
@@ -1772,7 +1973,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     // 1. Direct human prompt with zero tools and zero text MUST still surface ErrorCode::Harness!
-    CHECK(mgr->submit_prompt("agy-silent", "Hello Emma").is_ok());
+    CHECK(mgr->submit_prompt("agy-silent", "Hello Emma", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Agent executor error: model output must contain either output text or tool calls"}})");
     CHECK(mgr->poll_session("agy-silent", 0, 1000).is_ok());
@@ -1803,7 +2004,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
 
     // 4. Direct human prompt AFTER a tool call executed + standalone whitespace-only reply filtering:
     const std::size_t tr_before = mgr->session("agy-silent")->transcript.size();
-    CHECK(mgr->submit_prompt("agy-silent", "Send bus ack and stop").is_ok());
+    CHECK(mgr->submit_prompt("agy-silent", "Send bus ack and stop", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  \\n\\t  \"}}}}");
     host.enqueue_stdout_all(
@@ -1819,7 +2020,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->session("agy-silent")->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
 
     // 5. Whitespace on a CONTINUED chunk (after mid-turn command cut) MUST be preserved verbatim!
-    CHECK(mgr->submit_prompt("agy-silent", "Stream with cut").is_ok());
+    CHECK(mgr->submit_prompt("agy-silent", "Stream with cut", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Word1"}}}})");
     CHECK(mgr->poll_session("agy-silent", 0, 5000).is_ok());
@@ -1871,7 +2072,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     });
 
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "g-r250", tmp.path.string(), mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "g-r250", tmp.path.string(), mgr).is_ok());
 
     SessionConfig cfg;
     cfg.session_id = "agy-fifo";
@@ -1886,7 +2087,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
 
     // 1. P0 (id: 3) opens, spawns background subagent, replies, and parks waiting on subagent at t=1300ms.
     std::uint64_t turn_id = 0;
-    CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id).is_ok());
+    CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id, false).is_ok());
     CHECK(prompt_writes.size() == 1);
 
     host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-1"}})");
@@ -2170,7 +2371,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         }).is_ok());
         MockProcessHost host;
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "g-leg", "/srv", mgr).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-leg", "/srv", mgr).is_ok());
         CHECK(mgr->session("s-legacy") != nullptr);
         CHECK(!mgr->session("s-legacy")->config.native_bus_sender);
         CHECK(!SessionConfig{}.native_bus_sender);
@@ -2244,7 +2445,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(st::Store::open(mem, "v138", st::OpenOptions{}, store).is_ok());
         MockProcessHost host;
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "g1", "/srv", mgr).is_ok());
+        CHECK(open_test_mgr(*store, host, "g1", "/srv", mgr).is_ok());
 
         SessionConfig cfg;
         cfg.session_id = "s1";
@@ -2255,7 +2456,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
         std::uint64_t t1 = 0;
-        CHECK(mgr->submit_prompt("s1", "hello", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s1", "hello", &t1, false).is_ok());
         // Simulate mid-turn whitespace-only growing text before slash command: must be dropped!
         host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t1, "   \n\t  "}));
         CHECK(mgr->poll_session("s1", 0, 100).is_ok());
@@ -2421,7 +2622,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(st::Store::open(mem, "v143-sib", st::OpenOptions{}, store).is_ok());
         MockProcessHost host;
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "g-sib", "/srv", mgr).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-sib", "/srv", mgr).is_ok());
 
         for (const char* sid : {"sib1", "sib2"}) {
             SessionConfig cfg;
@@ -2434,7 +2635,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         }
         // Exhaust sib2 on shared-pro with pending wake:
         std::uint64_t t_sib2 = 0;
-        CHECK(mgr->submit_prompt("sib2", "work", &t_sib2).is_ok());
+        CHECK(mgr->submit_prompt("sib2", "work", &t_sib2, false).is_ok());
         { proto::Error le; le.turn = t_sib2; le.code = proto::ErrorCode::UsageLimit; le.resets_at = 9999; host.enqueue_stdout_all(proto::encode_driver_message(le)); }
         CHECK(mgr->poll_session("sib2", 0, 1000).is_ok());
         CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->driver_down &&
@@ -2442,7 +2643,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
 
         // Now sib1 on the SAME account answers cleanly -> clears sib2's OutOfCredits + driver_down + wakes sib2!
         std::uint64_t t_sib1 = 0;
-        CHECK(mgr->submit_prompt("sib1", "probe", &t_sib1).is_ok());
+        CHECK(mgr->submit_prompt("sib1", "probe", &t_sib1, false).is_ok());
         host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t_sib1, "credits back!"}));
         CHECK(mgr->poll_session("sib1", 0, 2000).is_ok());
         CHECK(!mgr->session("sib2")->credits.out());
@@ -2765,7 +2966,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         CHECK(st::Store::open(mem, "swap-cred", st::OpenOptions{}, store).is_ok());
         MockProcessHost host;
         std::unique_ptr<DriverSessionManager> mgr;
-        CHECK(DriverSessionManager::open(*store, host, "g-swap", "/srv", mgr).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-swap", "/srv", mgr).is_ok());
 
         SessionConfig cfg;
         cfg.session_id = "s-cred";
@@ -2777,7 +2978,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
         std::uint64_t t1 = 0;
-        CHECK(mgr->submit_prompt("s-cred", "work", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s-cred", "work", &t1, false).is_ok());
         {
             proto::Error lim;
             lim.turn = t1;
@@ -2815,7 +3016,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         }).is_ok());
 
         std::unique_ptr<DriverSessionManager> swapped;
-        CHECK(DriverSessionManager::open_for_swap(*store, host, "g-swap", "/srv", {}, swapped, {}, 1000000ULL).is_ok());
+        CHECK(open_swap_test_mgr(*store, host, "g-swap", "/srv", {}, swapped, {}, 1000000ULL).is_ok());
         CHECK(swapped->session("s-cred")->credits.out());
         CHECK(swapped->session("s-cred")->credits.reset_at() == 5000ULL);
         CHECK(swapped->session("s-cred")->credits.out_account() == "pro-acct");
@@ -2832,7 +3033,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
                           st::SchemaVersion{1, 0, 1});
         }).is_ok());
         std::unique_ptr<DriverSessionManager> cold;
-        CHECK(DriverSessionManager::open(*store, host, "g-swap", "/srv", cold, {}, 1000000ULL).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-swap", "/srv", cold, {}, 1000000ULL).is_ok());
         CHECK(cold->session("s-cred")->credits.out());
         CHECK(cold->session("s-cred")->credits.reset_at() == 5000ULL);
 
@@ -2845,9 +3046,14 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         }).is_ok());
         // Simulate reattach after opening with expired clock cleared or manual reattach:
         std::unique_ptr<DriverSessionManager> reatt;
-        CHECK(DriverSessionManager::open(*store, host, "g-swap", "/srv", reatt, {}, 5001000ULL).is_ok());
+        CHECK(open_test_mgr(*store, host, "g-swap", "/srv", reatt, {}, 5001000ULL).is_ok());
         CHECK(!reatt->session("s-cred")->credits.out()); // expired at 5001s
-        CHECK(reatt->reattach_held_driver("s-cred", HandoverProcessState{4242, 0, 1, 2}, 1000000ULL).is_ok());
+        // A held driver is reattached only with the launch decision it was started under (#1334), so the state comes
+        // from a real start and detach rather than being built by hand.
+        CHECK(reatt->start_driver("s-cred").is_ok());
+        HandoverProcessState held_state;
+        CHECK(reatt->detach_session_for_handover("s-cred", held_state).is_ok());
+        CHECK(reatt->reattach_held_driver("s-cred", held_state, 1000000ULL).is_ok());
         CHECK(reatt->session("s-cred")->credits.out());
         CHECK(reatt->session("s-cred")->credits.reset_at() == 5000ULL);
     }
@@ -2855,8 +3061,1444 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
     std::printf("  PASS test_v1_0_44_max_subagents_child_models_and_swap_credits\n");
 }
 
+
+void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
+    // 1. Server restart (recover_from_store sets driver_down=true): person prompt wakes driver cleanly.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h2-restart", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+            SessionConfig cfg;
+            cfg.session_id = "s-restart";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("s-restart", "before-restart", nullptr, false).is_ok());
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h2-restart", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::vector<std::string> sent;
+        host2.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
+        CHECK(mgr2->session("s-restart")->driver_down);
+
+        // Peer prompt MUST still be refused while driver_down is set.
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).code() ==
+              st::Status::Code::Refused);
+
+        // Person prompt MUST wake the driver, clear driver_down, and open the turn!
+        std::uint64_t turn = 0;
+        CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
+        CHECK(turn > 0);
+        CHECK(!mgr2->session("s-restart")->driver_down);
+        CHECK(mgr2->session("s-restart")->driver_alive);
+        CHECK(mgr2->session("s-restart")->open_turn == turn);
+        CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
+    }
+
+    // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-limit-noreset", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-ul0";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-ul0", "first", nullptr, false).is_ok());
+
+        proto::Error ue;
+        ue.cause = "usage limit (no reset time)";
+        ue.turn = 1;
+        ue.code = proto::ErrorCode::UsageLimit; // resets_at == std::nullopt
+        host.enqueue_stdout_all(proto::encode_driver_message(ue));
+        CHECK(mgr->poll_session("s-ul0", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-ul0")->driver_down);
+        CHECK(mgr->session("s-ul0")->credits.out());
+        CHECK(mgr->session("s-ul0")->credits.reset_at() == 0);
+
+        std::uint64_t t2 = 0;
+        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).code() ==
+              st::Status::Code::Refused);
+        CHECK(t2 == 0 && mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 0);
+    }
+
+    // 2b. Zero quota window (100% used, no fallback) while driver_down MUST refuse (matches admin_start & AppDrivers.tla).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-zero-quota", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-qz";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        cfg.account_has_fallback = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-qz", "first", nullptr, false).is_ok());
+
+        proto::MeterUpdate mu;
+        mu.quota.push_back(proto::Quota{300, 100, "", std::nullopt});
+        host.enqueue_stdout_all(proto::encode_driver_message(mu));
+        CHECK(mgr->poll_session("s-qz", 0, 1000ULL).is_ok());
+        CHECK(mgr->handle_driver_crash("s-qz", "crash-at-zero-quota").is_ok());
+        CHECK(mgr->session("s-qz")->driver_down);
+
+        std::uint64_t t2 = 0;
+        CHECK(mgr->submit_prompt("s-qz", "person-zero-quota", &t2, /*is_peer=*/false).code() ==
+              st::Status::Code::Refused);
+        CHECK(t2 == 0 && mgr->session("s-qz")->driver_down && mgr->session("s-qz")->open_turn == 0);
+    }
+
+    // 3. Done{outcome = Error}: driver process is still alive; person MUST NOT be locked out.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-done-err", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-derr";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-derr", "first", nullptr, false).is_ok());
+
+        proto::Done dn;
+        dn.turn = 1;
+        dn.outcome = proto::Outcome::Error;
+        host.enqueue_stdout_all(proto::encode_driver_message(dn));
+        CHECK(mgr->poll_session("s-derr", 0, 1000ULL).is_ok());
+        CHECK(!mgr->session("s-derr")->driver_down);
+
+        std::uint64_t t2 = 0;
+        CHECK(mgr->submit_prompt("s-derr", "after-done-error", &t2, false).is_ok());
+        CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
+    }
+
+    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-holds", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+
+        for (int kind = 0; kind < 2; ++kind) {
+            SessionConfig cfg;
+            cfg.session_id = kind == 0 ? "s-signin" : "s-ul-held";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            cfg.account = kind == 0 ? "acct-si" : "acct-ul";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt(cfg.session_id, "first", nullptr, false).is_ok());
+
+            proto::Error er;
+            er.turn = 1;
+            er.cause = kind == 0 ? "no credential" : "usage limit";
+            er.code = kind == 0 ? proto::ErrorCode::NoCredential : proto::ErrorCode::UsageLimit;
+            if (kind == 1) er.resets_at = 5000ULL;
+            host.enqueue_stdout_all(proto::encode_driver_message(er));
+            CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
+
+            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
+            CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+            CHECK(mgr->session(cfg.session_id)->driver_down);
+        }
+    }
+
+    std::printf("  PASS test_h2_person_prompt_wakes_down_driver_and_respects_holds\n");
+}
+
+
+void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
+    // 1. Starvation on normal proto::Error: queued prompt B MUST drain immediately as turn 2.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-drain", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-drain";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        std::uint64_t t1 = 0, t2 = 99;
+        CHECK(mgr->submit_prompt("s-drain", "prompt-A", &t1).is_ok());
+        CHECK(t1 == 1 && mgr->session("s-drain")->open_turn == 1);
+        CHECK(mgr->submit_prompt("s-drain", "prompt-B", &t2).is_ok());
+        CHECK(t2 == 0 && mgr->session("s-drain")->queue.size() == 1);
+
+        proto::Error er;
+        er.cause = "transient tool failure";
+        er.turn = 1;
+        er.code = proto::ErrorCode::Other;
+        host.enqueue_stdout_all(proto::encode_driver_message(er));
+        CHECK(mgr->poll_session("s-drain", 0, 1000ULL).is_ok());
+
+        // Turn 1 ended in a non-blocking error: prompt-B must have drained as turn 2!
+        const auto* snap = mgr->session("s-drain");
+        CHECK(snap != nullptr);
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(sent.size() == 2);
+        CHECK(sent[1].find("prompt-B") != std::string::npos);
+    }
+
+    // 2. FIFO no overtaking: with prompt-B queued and open_turn == 0, submitting prompt-C must run B before C.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-fifo", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-fifo";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-A", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-B", nullptr, /*is_peer=*/true).is_ok());
+        CHECK(mgr->session("s-fifo")->queue.size() == 1);
+
+        // End turn 1 with RateLimit (no resets_at) so open_turn == 0, driver_down == false, queue == ["prompt-B"].
+        proto::Error rl;
+        rl.cause = "rate limited";
+        rl.turn = 1;
+        rl.code = proto::ErrorCode::RateLimit;
+        rl.resets_at = 2ULL; // 2000ms
+        host.enqueue_stdout_all(proto::encode_driver_message(rl));
+        CHECK(mgr->poll_session("s-fifo", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-fifo")->open_turn == 0);
+        CHECK(!mgr->session("s-fifo")->driver_down);
+        CHECK(mgr->session("s-fifo")->queue.size() == 1);
+
+        // Submit prompt-C after throttle clears (3000ms): MUST NOT overtake prompt-B! prompt-B opens turn 2, prompt-C waits in queue.
+        std::uint64_t tc = 99;
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-C", &tc, false, 3000ULL).is_ok());
+        CHECK(tc == 0);
+        CHECK(mgr->session("s-fifo")->open_turn == 2);
+        CHECK(mgr->session("s-fifo")->queue.size() == 1);
+        CHECK(mgr->session("s-fifo")->queue.front().text == "prompt-C");
+        CHECK(sent.size() == 2);
+        CHECK(sent[1].find("prompt-B") != std::string::npos);
+
+        // Finish turn 2 cleanly: prompt-C now drains as turn 3.
+        proto::Done d2;
+        d2.turn = 2;
+        d2.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        CHECK(mgr->poll_session("s-fifo", 0, 4000ULL).is_ok());
+        CHECK(mgr->session("s-fifo")->open_turn == 3);
+        CHECK(mgr->session("s-fifo")->queue.empty());
+        CHECK(sent.size() == 3);
+        CHECK(sent[2].find("prompt-C") != std::string::npos);
+    }
+
+    // 3. Blocking errors (NoCredential and UsageLimit without fallback) MUST still hold the queue.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-hold", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        for (int kind = 0; kind < 2; ++kind) {
+            SessionConfig cfg;
+            cfg.session_id = kind == 0 ? "s-nocred" : "s-limit";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            cfg.account = kind == 0 ? "acct-nc" : "acct-ul";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+            CHECK(mgr->submit_prompt(cfg.session_id, "prompt-A").is_ok());
+            CHECK(mgr->submit_prompt(cfg.session_id, "prompt-B").is_ok());
+
+            proto::Error er;
+            er.turn = 1;
+            er.cause = kind == 0 ? "no credential" : "usage limit";
+            er.code = kind == 0 ? proto::ErrorCode::NoCredential : proto::ErrorCode::UsageLimit;
+            if (kind == 1) er.resets_at = 5000ULL;
+            host.enqueue_stdout_all(proto::encode_driver_message(er));
+            CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
+
+            const auto* snap = mgr->session(cfg.session_id);
+            CHECK(snap != nullptr);
+            CHECK(snap->open_turn == 0);
+            CHECK(snap->driver_down);
+            if (kind == 0) CHECK(snap->sign_in_held);
+            if (kind == 1) CHECK(snap->credits.out());
+            CHECK(snap->queue.size() == 1);
+            CHECK(snap->queue.front().text == "prompt-B");
+        }
+    }
+
+    std::printf("  PASS test_h10_queue_drains_on_error_and_fifo_no_overtake\n");
+}
+
+
+void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
+    // 1. RateLimit with resets_at: queued peer prompt drains once clock advances past resets_at.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-rl-expire", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-rl";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-rl", "prompt-A").is_ok());
+        CHECK(mgr->submit_prompt("s-rl", "peer-B", nullptr, /*is_peer=*/true).is_ok());
+
+        proto::Error rl;
+        rl.cause = "rate limited";
+        rl.turn = 1;
+        rl.code = proto::ErrorCode::RateLimit;
+        rl.resets_at = 5ULL; // 5s = 5000ms
+        host.enqueue_stdout_all(proto::encode_driver_message(rl));
+        CHECK(mgr->poll_session("s-rl", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-rl")->open_turn == 0);
+        CHECK(mgr->session("s-rl")->queue.size() == 1);
+
+        // Before resets_at: peer prompt stays queued.
+        (void)mgr->check_reset_auto_wakes(4000ULL);
+        CHECK(mgr->session("s-rl")->open_turn == 0);
+        CHECK(mgr->session("s-rl")->queue.size() == 1);
+
+        // After resets_at (6000ms > 5000ms): queued peer prompt MUST drain!
+        (void)mgr->check_reset_auto_wakes(6000ULL);
+        CHECK(mgr->session("s-rl")->open_turn == 2);
+        CHECK(mgr->session("s-rl")->open_turn_is_peer);
+        CHECK(mgr->session("s-rl")->queue.empty());
+        CHECK(sent.size() == 2 && sent[1].find("peer-B") != std::string::npos);
+    }
+
+    // 2. proto::Wake with non-empty queue preserves wake text behind queued prompts (never drops it).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-wake-q", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-wk";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-wk", "prompt-A").is_ok());
+        CHECK(mgr->submit_prompt("s-wk", "prompt-B").is_ok());
+
+        proto::Wake wk;
+        wk.prompt = "wake-payload-42";
+        host.enqueue_stdout_all(proto::encode_driver_message(wk));
+        CHECK(mgr->poll_session("s-wk", 0, 1000ULL).is_ok());
+
+        // Finish turn 1 -> prompt-B drains as turn 2; wake-payload-42 stays queued behind it.
+        proto::Done d1; d1.turn = 1; d1.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d1));
+        CHECK(mgr->poll_session("s-wk", 0, 2000ULL).is_ok());
+        CHECK(mgr->session("s-wk")->open_turn == 2);
+        CHECK(sent.size() == 2 && sent[1].find("prompt-B") != std::string::npos);
+
+        // Finish turn 2 -> wake-payload-42 drains as turn 3!
+        proto::Done d2; d2.turn = 2; d2.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        CHECK(mgr->poll_session("s-wk", 0, 3000ULL).is_ok());
+        CHECK(mgr->session("s-wk")->open_turn == 3);
+        CHECK(mgr->session("s-wk")->open_turn_is_wake);
+        CHECK(sent.size() == 3 && sent[2].find("wake-payload-42") != std::string::npos);
+    }
+
+
+    // 3. Person prompt is NOT blocked by can_auto_send during RateLimit; peer prompt IS blocked.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-person-rl", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-prl";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-prl", "prompt-A", nullptr, false, 1000ULL).is_ok());
+        CHECK(mgr->submit_prompt("s-prl", "person-B", nullptr, false, 1000ULL).is_ok());
+
+        // RateLimit with future resets_at=50s holds automated sends at now=1000ms.
+        proto::Error rl;
+        rl.cause = "rate limited"; rl.turn = 1;
+        rl.code = proto::ErrorCode::RateLimit; rl.resets_at = 50ULL;
+        host.enqueue_stdout_all(proto::encode_driver_message(rl));
+        CHECK(mgr->poll_session("s-prl", 0, 1000ULL).is_ok());
+
+        // Person prompt-B is NOT gated by can_auto_send, so poll_session drains it immediately!
+        CHECK(mgr->session("s-prl")->open_turn == 2);
+        CHECK(!mgr->session("s-prl")->open_turn_is_peer);
+        CHECK(mgr->session("s-prl")->queue.empty());
+        CHECK(sent.size() == 2 && sent[1].find("person-B") != std::string::npos);
+    }
+
+    // 4. Atomic pop-before-open (zero duplicate-send crash window) AND is_peer preserved across persist/reload.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h10-atomic", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+            SessionConfig cfg;
+            cfg.session_id = "s-atom";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+            CHECK(mgr->submit_prompt("s-atom", "prompt-A", nullptr, false).is_ok());
+            CHECK(mgr->submit_prompt("s-atom", "peer-B", nullptr, true).is_ok());
+            CHECK(mgr->submit_prompt("s-atom", "person-C", nullptr, false).is_ok());
+            CHECK(mgr->session("s-atom")->queue.size() == 2);
+            CHECK(mgr->session("s-atom")->queue[0].is_peer);
+            CHECK(!mgr->session("s-atom")->queue[1].is_peer);
+
+            // End turn 1 -> peer-B pops atomically into turn 2; person-C remains at queue[0].
+            proto::Done d1; d1.turn = 1; d1.outcome = proto::Outcome::Ok;
+            host.enqueue_stdout_all(proto::encode_driver_message(d1));
+            CHECK(mgr->poll_session("s-atom", 0, 1000ULL).is_ok());
+            CHECK(mgr->session("s-atom")->open_turn == 2);
+            CHECK(mgr->session("s-atom")->open_turn_is_peer);
+            CHECK(mgr->session("s-atom")->queue.size() == 1);
+
+            // Simulate crash right after turn 2 persisted: on reload, peer-B must NOT be in queue!
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h10-atomic", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(open_test_mgr(*store2, host2, "g-h10", "/srv", mgr2).is_ok());
+        const auto* snap = mgr2->session("s-atom");
+        CHECK(snap != nullptr);
+        CHECK(snap->queue.size() == 1);
+        CHECK(snap->queue.front().text == "person-C");
+        CHECK(!snap->queue.front().is_peer);
+    }
+
+    std::printf("  PASS test_h10_ratelimit_drain_wake_preserve_and_peer_flag\n");
+}
+
 } // namespace
 
+
+void test_h3_large_prompt_and_write_failure_rollback() {
+    // 1. Real PosixProcessHost: a 1.5 MiB prompt (e.g. >780 KB pasted image in base64) MUST succeed
+    //    instead of failing at 1 MiB and wedging open_turn forever.
+#if !defined(_WIN32)
+    {
+        TempDir sink_tmp("h3_sink");
+        const fs::path sink_sh = sink_tmp.path / "sink.sh";
+        {
+            std::ofstream f(sink_sh);
+            f << "#!/bin/sh\ncat >/dev/null\n";
+        }
+        ::chmod(sink_sh.c_str(), 0755);
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-large", st::OpenOptions{}, store).is_ok());
+        auto host = make_posix_process_host();
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, *host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-large";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = sink_sh.string();
+        cfg.account_home = sink_tmp.path.string();
+        cfg.project_dir = sink_tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        const std::string big_prompt(1536u * 1024u, 'A');
+        std::uint64_t turn = 0;
+        const Status sr = mgr->submit_prompt("h3-large", big_prompt, &turn);
+        CHECK(sr.is_ok());
+        CHECK(turn == 1);
+        const auto snap = mgr->session("h3-large");
+        CHECK(snap != nullptr && snap->open_turn == 1);
+    }
+
+    // 2a. Over-cap (>16 MiB) prompt over PosixProcessHost MUST fail cleanly AND leave open_turn == 0
+    //     so the very next normal prompt succeeds immediately!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-overcap", st::OpenOptions{}, store).is_ok());
+        auto host = make_posix_process_host();
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, *host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-overcap";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        TempDir oc_tmp("h3_oc");
+        const fs::path oc_sink = oc_tmp.path / "sink.sh";
+        {
+            std::ofstream f(oc_sink);
+            f << "#!/bin/sh\ncat >/dev/null\n";
+        }
+        ::chmod(oc_sink.c_str(), 0755);
+        cfg.binary = oc_sink.string();
+        cfg.account_home = oc_tmp.path.string();
+        cfg.project_dir = oc_tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        const std::string huge_prompt(17u * 1024u * 1024u, 'B');
+        std::uint64_t turn = 99;
+        const Status bad = mgr->submit_prompt("h3-overcap", huge_prompt, &turn);
+        CHECK(!bad.is_ok());
+        const auto snap_after_bad = mgr->session("h3-overcap");
+        CHECK(snap_after_bad != nullptr && snap_after_bad->open_turn == 0);
+        CHECK(snap_after_bad->transcript.empty());
+
+        std::uint64_t ok_turn = 0;
+        const Status ok = mgr->submit_prompt("h3-overcap", "hello after oversize", &ok_turn);
+        CHECK(ok.is_ok());
+        CHECK(ok_turn == 1);
+        const auto snap_after_ok = mgr->session("h3-overcap");
+        CHECK(snap_after_ok != nullptr && snap_after_ok->open_turn == 1);
+    }
+#endif
+
+    // 2b. Failing write_line (broken pipe / OS error) MUST roll back open_turn to 0 and not wedge!
+    {
+        class FailingWriteHandle final : public ProcessHandle {
+        public:
+            bool fail_write = true;
+            Status write_line(std::string_view) override {
+                return fail_write ? Status::failed("simulated EPIPE") : Status::ok();
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+                lines_out.clear();
+                eof_out = false;
+                return Status::ok();
+            }
+            ProcessExit poll_exit() override { return {}; }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 4242; }
+        };
+        class FailingWriteHost final : public ProcessHost {
+        public:
+            FailingWriteHandle* last = nullptr;
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                auto h = std::make_unique<FailingWriteHandle>();
+                last = h.get();
+                out = std::move(h);
+                return Status::ok();
+            }
+        };
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-write-fail", st::OpenOptions{}, store).is_ok());
+        FailingWriteHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-wf";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("h3-wf").is_ok());
+
+        std::uint64_t turn = 99;
+        const Status bad = mgr->submit_prompt("h3-wf", "prompt into dead pipe", &turn);
+        CHECK(!bad.is_ok());
+        const auto snap = mgr->session("h3-wf");
+        CHECK(snap != nullptr && snap->open_turn == 0);
+        CHECK(snap->transcript.empty());
+
+        host.last->fail_write = false;
+        std::uint64_t ok_turn = 0;
+        CHECK(mgr->submit_prompt("h3-wf", "recovered prompt", &ok_turn).is_ok());
+        CHECK(ok_turn == 1);
+        CHECK(mgr->session("h3-wf")->open_turn == 1);
+    }
+
+    // 3. [RED-FIRST Item 1] Per-harness cap: Mock (nexus protocol) MUST refuse >1 MiB (docs/driver-protocol.md)!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-mock-1mib", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-mock-cap";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->start_driver("h3-mock-cap").is_ok());
+        const std::uint64_t seq_before = store->seq();
+        const std::string over_1mib(1100u * 1024u, 'M');
+        const Status sr = mgr->submit_prompt("h3-mock-cap", over_1mib);
+        CHECK(!sr.is_ok());
+        CHECK(mgr->session("h3-mock-cap")->open_turn == 0);
+        // Mutation-verification: pre-mutation size check must refuse with ZERO store writes!
+        CHECK(store->seq() == seq_before);
+    }
+
+    // 4. [RED-FIRST Item 4] Steer size-check & delivery mark: failed write_line on steer MUST NOT mark delivered!
+    {
+        class FailSteerHandle final : public ProcessHandle {
+        public:
+            int writes = 0;
+            bool fail_next = false;
+            Status write_line(std::string_view) override {
+                ++writes;
+                return fail_next ? Status::failed("simulated steer EPIPE") : Status::ok();
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+                lines_out.clear(); eof_out = false; return Status::ok();
+            }
+            ProcessExit poll_exit() override { return {}; }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 4343; }
+        };
+        class FailSteerHost final : public ProcessHost {
+        public:
+            FailSteerHandle* last = nullptr;
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                auto h = std::make_unique<FailSteerHandle>();
+                last = h.get();
+                out = std::move(h);
+                return Status::ok();
+            }
+        };
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-steer", st::OpenOptions{}, store).is_ok());
+        FailSteerHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-st";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("h3-st", "open turn").is_ok());
+
+        // Oversized steer on Mock (>1 MiB) MUST be refused and NOT delivered!
+        const std::string big_steer(1100u * 1024u, 'S');
+        CHECK(!mgr->steer_open_turn("h3-st", big_steer, true).is_ok());
+        CHECK(mgr->session("h3-st")->in_flight_steers.empty());
+        CHECK(mgr->session("h3-st")->delivered_steers.empty());
+
+        // Normal steer with failing write_line MUST fail and NOT be marked in-flight/delivered, in the session
+        // or in the adapter, and must not stay pending for a later push to deliver. (Reversed witness: the code
+        // before the #1280 review marked it delivered in the adapter first, so the adapter check, and the count
+        // after the next steer, failed there.)
+        host.last->fail_next = true;
+        CHECK(!mgr->steer_open_turn("h3-st", "normal steer", true).is_ok());
+        CHECK(mgr->session("h3-st")->in_flight_steers.empty());
+        CHECK(mgr->session("h3-st")->delivered_steers.empty());
+        CHECK(mgr->session("h3-st")->pending_steers.empty());
+        CHECK(mgr->adapter("h3-st")->delivered_steers().empty());
+        CHECK(mgr->adapter("h3-st")->in_flight_steers().empty());
+        host.last->fail_next = false;
+        CHECK(mgr->steer_open_turn("h3-st", "next steer", true).is_ok());
+        CHECK(mgr->session("h3-st")->delivered_steers.size() == 1);
+    }
+
+    // 5. [Items 2, 5, 6] Full rollback on write_line failure (Antigravity): verifies persisted store reload,
+    //    next_req_id restoration, AND adapter state (turn_active, p0_req_id, prompt_generating) all rolled back!
+    {
+        class RecordingFailHandle final : public ProcessHandle {
+        public:
+            bool fail_turn = true;
+            std::vector<std::string> written;
+            Status write_line(std::string_view line) override {
+                if (fail_turn && line.find("session/prompt") != std::string_view::npos) {
+                    return Status::failed("simulated turn EPIPE");
+                }
+                written.emplace_back(line);
+                return Status::ok();
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+                lines_out.clear(); eof_out = false; return Status::ok();
+            }
+            ProcessExit poll_exit() override { return {}; }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 4444; }
+        };
+        class RecordingFailHost final : public ProcessHost {
+        public:
+            RecordingFailHandle* last = nullptr;
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                auto h = std::make_unique<RecordingFailHandle>();
+                last = h.get();
+                out = std::move(h);
+                return Status::ok();
+            }
+        };
+
+        TempDir agy_tmp("h3_agy_rb");
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-agy-rb", st::OpenOptions{}, store).is_ok());
+        RecordingFailHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-agy";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock";
+        cfg.account_home = agy_tmp.path.string();
+        cfg.project_dir = agy_tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("h3-agy").is_ok());
+
+        const Status bad = mgr->submit_prompt("h3-agy", "will fail write");
+        CHECK(!bad.is_ok());
+        // In-memory snapshot rolled back:
+        CHECK(mgr->session("h3-agy")->open_turn == 0);
+        CHECK(mgr->session("h3-agy")->next_turn == 1);
+        CHECK(mgr->session("h3-agy")->transcript.empty());
+        // Adapter turn context rolled back (Item 2):
+        const HarnessAdapter* ad = mgr->adapter("h3-agy");
+        CHECK(ad != nullptr);
+        CHECK(!ad->turn_active());
+        CHECK(ad->p0_req_id() == 0);
+        CHECK(!ad->prompt_generating());
+        // Persisted store rolled back (reload fresh manager on same store!):
+        {
+            MockProcessHost reload_host;
+            std::unique_ptr<DriverSessionManager> reloaded;
+            CHECK(open_test_mgr(*store, reload_host, "srv-h3", "/state", reloaded).is_ok());
+            CHECK(reloaded->session("h3-agy") != nullptr);
+            CHECK(reloaded->session("h3-agy")->open_turn == 0);
+            CHECK(reloaded->session("h3-agy")->next_turn == 1);
+        }
+        // next_req_id restored: succeeding turn gets req_id 3 (after initialize=1, session/new=2)!
+        host.last->fail_turn = false;
+        CHECK(mgr->submit_prompt("h3-agy", "recovered turn").is_ok());
+        CHECK(mgr->adapter("h3-agy")->p0_req_id() == 3);
+    }
+
+    // 6. [Item 3] Failed rollback persist_session (after retry) quarantines driver (driver_down == true)!
+    {
+        class AlwaysFailWriteHandle final : public ProcessHandle {
+        public:
+            Status write_line(std::string_view) override { return Status::failed("simulated EPIPE"); }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+                lines_out.clear(); eof_out = false; return Status::ok();
+            }
+            ProcessExit poll_exit() override { return {}; }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 4545; }
+        };
+        class AlwaysFailWriteHost final : public ProcessHost {
+        public:
+            st::MemFs* mem_to_fail = nullptr;
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                out = std::make_unique<AlwaysFailWriteHandle>();
+                return Status::ok();
+            }
+        };
+
+        class FailAfterOpenHandle final : public ProcessHandle {
+        public:
+            st::MemFs* mem_fs = nullptr;
+            Status write_line(std::string_view) override {
+                // Arms MemFs write failures as write_line fails. The write-failure path does not persist, so
+                // these armed failures are never reached; (a) shows only that nothing reached the store.
+                if (mem_fs) mem_fs->fail_next_write(4);
+                return Status::failed("simulated EPIPE");
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+                lines_out.clear(); eof_out = false; return Status::ok();
+            }
+            ProcessExit poll_exit() override { return {}; }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 4646; }
+        };
+        class FailAfterOpenHost final : public ProcessHost {
+        public:
+            st::MemFs* mem_fs = nullptr;
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                auto h = std::make_unique<FailAfterOpenHandle>();
+                h->mem_fs = mem_fs;
+                out = std::move(h);
+                return Status::ok();
+            }
+        };
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-rb-quarantine", st::OpenOptions{}, store).is_ok());
+        FailAfterOpenHost host;
+        host.mem_fs = &mem;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-q";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("h3-q").is_ok());
+
+        // (a) Failed write_line while store is also failing: store must NEVER hold a phantom open turn on reload!
+        const Status wst = mgr->submit_prompt("h3-q", "trigger failed write while store failing");
+        CHECK(!wst.is_ok());
+        CHECK(mgr->session("h3-q")->open_turn == 0);
+        CHECK(mgr->session("h3-q")->next_turn == 1);
+        CHECK(mgr->session("h3-q")->transcript.empty());
+
+        mem.fail_next_write(0);
+        (void)store->close();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "/h3-rb-quarantine", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost reload_host;
+        std::unique_ptr<DriverSessionManager> mgr_reloaded;
+        CHECK(open_test_mgr(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
+        CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
+        CHECK(mgr_reloaded->session("h3-q")->next_turn == 1);
+        CHECK(mgr_reloaded->session("h3-q")->transcript.empty());
+        // driver_down here comes from restart recovery (durable_live from start_driver), not a quarantine.
+        CHECK(mgr_reloaded->session("h3-q")->driver_down);
+
+        // (b) Succeeded write_line followed by persist_session failure: driver is terminated & quarantined,
+        //     and reload from store has no phantom open turn and driver_down=true (EndedWork preserved).
+        st::MemFs mem_p;
+        std::unique_ptr<st::Store> store_p;
+        CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p).is_ok());
+        MockProcessHost host_p;
+        std::unique_ptr<DriverSessionManager> mgr_p;
+        CHECK(open_test_mgr(*store_p, host_p, "srv-h3", "/state", mgr_p).is_ok());
+        CHECK(mgr_p->create_or_update_session(cfg).is_ok());
+        CHECK(mgr_p->start_driver("h3-q").is_ok());
+        mem_p.fail_next_write(4);
+        const Status pst = mgr_p->submit_prompt("h3-q", "write ok then persist fail");
+        CHECK(!pst.is_ok());
+        CHECK(pst.message().find("quarantined") != std::string::npos);
+        CHECK(mgr_p->session("h3-q")->driver_down);
+        CHECK(!mgr_p->session("h3-q")->driver_alive);
+        CHECK(mgr_p->session("h3-q")->open_turn == 0);
+
+        mem_p.fail_next_write(0);
+        (void)store_p->close();
+        std::unique_ptr<st::Store> store_p2;
+        CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p2).is_ok());
+        std::unique_ptr<DriverSessionManager> mgr_p2;
+        CHECK(open_test_mgr(*store_p2, host_p, "srv-h3", "/state", mgr_p2).is_ok());
+        CHECK(mgr_p2->session("h3-q")->open_turn == 0);
+        CHECK(mgr_p2->session("h3-q")->next_turn == 1);
+        CHECK(mgr_p2->session("h3-q")->transcript.empty());
+        // As in (a), reload's driver_down comes from durable_live restart recovery; the quarantine itself is
+        // shown in memory above (driver_down, !driver_alive, the "quarantined" status).
+        CHECK(mgr_p2->session("h3-q")->driver_down);
+    }
+    std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
+}
+
+// #1280 review: a turn that fails to open (refused for size, or its write fails) must lose nothing: the queued
+// prompt it was for, the previous turn's steer lists, or (for Claude) a steer that never reached the driver.
+// Each block is a reversed witness: it fails on 8e8641ec, the head the review read. No real time, sockets or
+// processes: a scripted ProcessHost whose writes fail on demand, a MemFs store, and lines fed by hand.
+namespace pr1280 {
+
+class ScriptedHandle final : public ProcessHandle {
+public:
+    ScriptedHandle(const bool* fail, int* attempts) : fail_(fail), attempts_(attempts) {}
+    Status write_line(std::string_view line) override {
+        ++*attempts_;
+        if (*fail_) return Status::failed("simulated EPIPE");
+        written.emplace_back(line);
+        return Status::ok();
+    }
+    Status close_stdin() override { return Status::ok(); }
+    Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+        lines_out.clear();
+        eof_out = false;
+        return Status::ok();
+    }
+    ProcessExit poll_exit() override { return {}; }
+    Status terminate(bool) override { return Status::ok(); }
+    std::int64_t pid() const override { return 4747; }
+    std::vector<std::string> written;
+
+private:
+    const bool* fail_;
+    int* attempts_;
+};
+
+class ScriptedHost final : public ProcessHost {
+public:
+    bool fail_writes = false;
+    int write_attempts = 0;  // every write_line, failed or not: one try per event, never a hot loop
+    ScriptedHandle* last = nullptr;
+    Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
+        auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts);
+        last = h.get();
+        out = std::move(h);
+        return Status::ok();
+    }
+};
+
+std::string mock_done(std::uint64_t turn) {
+    proto::Done d;
+    d.turn = turn;
+    d.outcome = proto::Outcome::Ok;
+    return proto::encode_driver_message(d) + "\n";
+}
+
+std::string mock_hello() {
+    proto::Hello h;
+    h.harness = "mock";
+    return proto::encode_driver_message(h) + "\n";
+}
+
+bool has_notice(const SessionSnapshot& snap, std::string_view needle) {
+    for (const auto& t : snap.transcript) {
+        if (t.kind == SessionSnapshot::TranscriptItem::Kind::Notice && t.text.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const std::string kClaudeResult = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"r\"}\n";
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    ScriptedHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    proto::LineReader lr{proto::kMaxLineBytes};
+    Rig(const std::string& dir, Harness h) {
+        CHECK(st::Store::open(mem, dir, st::OpenOptions{}, store).is_ok());
+        CHECK(open_test_mgr(*store, host, "srv-1280", "/state", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s";
+        cfg.ai_name = "emma";
+        cfg.harness = h;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    const SessionSnapshot& snap() const { return *mgr->session("s"); }
+    Status feed(const std::string& chunk, std::uint64_t now_ms = 1000) {
+        return mgr->feed_raw_chunk("s", lr, chunk, now_ms);
+    }
+    // The queue as a fresh manager reads it back from the store.
+    std::deque<std::string> stored_queue() {
+        MockProcessHost reload_host;
+        std::unique_ptr<DriverSessionManager> reloaded;
+        CHECK(open_test_mgr(*store, reload_host, "srv-1280", "/state", reloaded).is_ok());
+        CHECK(reloaded->session("s") != nullptr);
+        std::deque<std::string> texts;
+        for (const auto& q : reloaded->session("s")->queue) texts.push_back(q.text);
+        return texts;
+    }
+};
+
+} // namespace pr1280
+
+// Cold read of c386af5b: a turn whose session record could never be stored is refused before its write (never
+// sent, then quarantined and sent again); a steer whose escaped line is over the cap is refused before it is
+// queued; a wake whose open fails waits in the queue, never lost.
+void test_pr1280_record_cap_steer_escape_and_wake() {
+    using pr1280::Rig;
+
+    // Record cap: each 15 MiB prompt stays in the transcript, so an open whose record would pass the store's
+    // 64 MiB is refused with nothing written, the driver up and no turn open; a small prompt still opens.
+    {
+        Rig r("/1280-record-cap", Harness::Claude);
+        const std::string big(15u << 20, 'x');
+        int opened = 0;
+        bool refused = false;
+        for (int i = 0; i < 8 && !refused; ++i) {
+            const int writes = r.host.write_attempts;
+            const std::uint64_t next_turn = r.snap().next_turn;
+            Status st = r.mgr->submit_prompt("s", big);
+            if (!st.is_ok()) {
+                refused = true;
+                CHECK(st.message().find("max value bytes") != std::string::npos);
+                CHECK(r.host.write_attempts == writes);
+                CHECK(!r.snap().driver_down && r.snap().driver_alive);
+                CHECK(r.snap().open_turn == 0 && r.snap().next_turn == next_turn);
+                break;
+            }
+            ++opened;
+            CHECK(r.feed(pr1280::kClaudeResult, 2000 + static_cast<std::uint64_t>(i)).is_ok());
+            CHECK(r.snap().open_turn == 0);
+        }
+        CHECK(refused && opened >= 3);
+        CHECK(r.mgr->submit_prompt("s", "small").is_ok());
+        CHECK(r.snap().open_turn != 0);
+        CHECK(r.host.last->written.back().find("small") != std::string::npos);
+
+        // Queued behind the open turn, a prompt whose record could not be stored is refused and taken back out,
+        // in memory and in the store: nothing is left to be sent later.
+        CHECK(!r.mgr->submit_prompt("s", big).is_ok());
+        CHECK(r.snap().queue.empty());
+        CHECK(r.stored_queue().empty());
+        CHECK(r.mgr->submit_prompt("s", "after").is_ok());
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "after");
+    }
+
+    // Steer escaping: under the cap as text, over it as a line (every quote escaped): refused before it is
+    // queued, with nothing written and nothing left pending; a small steer still goes.
+    {
+        Rig r("/1280-steer-escape", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::size_t writes = r.host.last->written.size();
+        const std::string quotes((proto::kMaxLineBytes / 2) + 1024, '"');
+        Status st = r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500);
+        CHECK(!st.is_ok() && st.code() == st::Status::Code::Refused);
+        CHECK(r.snap().pending_steers.empty());
+        CHECK(r.host.last->written.size() == writes);
+        CHECK(r.mgr->steer_open_turn("s", "small steer", true, nullptr, 1600).is_ok());
+        CHECK(r.host.last->written.size() == writes + 1);
+    }
+
+    // Wake whose write fails: one try this event, then it waits in the queue as a wake; the next event sends it.
+    {
+        Rig r("/1280-wake-fail", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.feed(pr1280::mock_done(1), 1000).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        r.host.fail_writes = true;
+        const int tries = r.host.write_attempts;
+        CHECK(!r.feed(proto::encode_driver_message(proto::Wake{"wake-x"}) + "\n", 2000).is_ok());
+        CHECK(r.host.write_attempts == tries + 1);
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "wake-x" && r.snap().queue.front().is_wake);
+        CHECK(r.stored_queue().size() == 1);
+        r.host.fail_writes = false;
+        CHECK(r.feed(pr1280::mock_hello(), 3000).is_ok());
+        CHECK(r.snap().open_turn == 2 && r.snap().open_turn_is_wake);
+        CHECK(r.snap().queue.empty());
+        CHECK(r.host.last->written.back().find("wake-x") != std::string::npos);
+    }
+    std::printf("  PASS test_pr1280_record_cap_steer_escape_and_wake\n");
+}
+
+void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
+    using pr1280::Rig;
+
+    // Finding 1, Done path, write fails: the queued prompt Done pops stays queued, in memory and in the store.
+    {
+        Rig r("/1280-done-write", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.mgr->submit_prompt("s", "queued one").is_ok());
+        CHECK(r.snap().queue.size() == 1);
+        r.host.fail_writes = true;
+        CHECK(!r.feed(pr1280::mock_done(1)).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "queued one");
+        const auto stored = r.stored_queue();
+        CHECK(stored.size() == 1 && stored.front() == "queued one");
+
+        // Gap (b): a new prompt goes behind it, never past it. The submit is accepted (queued); its event's one
+        // try at the queue's oldest fails, once: no loop on a write that fails every time.
+        const int tries = r.host.write_attempts;
+        std::uint64_t t = 99;
+        CHECK(r.mgr->submit_prompt("s", "another", &t).is_ok());
+        CHECK(t == 0);
+        CHECK(r.host.write_attempts == tries + 1);
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 2 && r.snap().queue.front().text == "queued one" && r.snap().queue.back().text == "another");
+        CHECK(r.stored_queue().size() == 2);
+
+        // Writes work again: the next event, here a driver's hello, opens the oldest; the rest wait for its end.
+        r.host.fail_writes = false;
+        CHECK(r.feed(pr1280::mock_hello(), 3000).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "another");
+        CHECK(r.host.last->written.back().find("queued one") != std::string::npos);
+        CHECK(r.feed(pr1280::mock_done(2), 4000).is_ok());
+        CHECK(r.snap().open_turn == 3);
+        CHECK(r.snap().queue.empty());
+    }
+
+    // Gap (b), admin start: with prompts stalled in the queue the driver is not down, yet an admin start is the
+    // event that tries again (8e8641ec refused it: "Driver is not down; nothing to start").
+    {
+        Rig r("/1280-admin-stalled", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.mgr->submit_prompt("s", "stalled").is_ok());
+        r.host.fail_writes = true;
+        CHECK(!r.feed(pr1280::mock_done(1)).is_ok());
+        CHECK(!r.snap().driver_down && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+        r.host.fail_writes = false;
+        CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.empty());
+    }
+
+    // Gap (a), submit time: a prompt under the cap whose encoded line is over it (every quote escaped) is
+    // refused before it is queued (8e8641ec queued it, then refused it at every turn's end, blocking the queue).
+    {
+        Rig r("/1280-queue-encoded", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::string quotes(600u * 1024u, '"');
+        CHECK(quotes.size() <= max_write_line_bytes(Harness::Mock));
+        CHECK(!r.mgr->submit_prompt("s", quotes).is_ok());
+        CHECK(r.snap().queue.empty());
+        CHECK(r.mgr->submit_prompt("s", "behind it").is_ok());
+        CHECK(r.feed(pr1280::mock_done(1)).is_ok());
+        CHECK(r.snap().open_turn == 2);
+    }
+
+    // Gap (a), open time: a prompt that fit when queued is over the cap at its open (a RETURNED notice owed
+    // since). It is not retried: it leaves the queue with a notice the person sees, and the next one opens.
+    {
+        Rig r("/1280-open-too-large", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::string near_cap(max_write_line_bytes(Harness::Mock) - 1024u, 'A');
+        CHECK(r.mgr->submit_prompt("s", near_cap).is_ok());
+        CHECK(r.mgr->submit_prompt("s", "behind it").is_ok());
+        CHECK(r.mgr->handle_driver_crash("s", std::string(2048u, 'r')).is_ok());
+        CHECK(r.snap().return_owed > 0 && r.snap().queue.size() == 2);
+        const int tries = r.host.write_attempts;
+        CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.empty());
+        CHECK(pr1280::has_notice(r.snap(), "was not sent"));
+        CHECK(r.host.write_attempts == tries + 1);  // only "behind it" was written
+        CHECK(r.host.last->written.back().find("behind it") != std::string::npos);
+        CHECK(r.stored_queue().empty());
+    }
+
+    // Finding 1, queue time: a prompt over the cap is refused as it would be with no turn open, never queued.
+    {
+        Rig r("/1280-queue-size", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::string over(max_write_line_bytes(Harness::Mock) + 1, 'Q');
+        CHECK(!r.mgr->submit_prompt("s", over).is_ok());
+        CHECK(r.snap().queue.empty());
+        CHECK(r.snap().open_turn == 1);
+    }
+
+    // Finding 1, admin start path: the driver is cut with a prompt queued; the admin start's open fails.
+    {
+        Rig r("/1280-admin", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.mgr->submit_prompt("s", "queued two").is_ok());
+        CHECK(r.mgr->handle_driver_crash("s", "test cut").is_ok());
+        CHECK(r.snap().driver_down && r.snap().open_turn == 0);
+        r.host.fail_writes = true;
+        CHECK(!r.mgr->admin_start("s", true, 2000).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "queued two");
+        const auto stored = r.stored_queue();
+        CHECK(stored.size() == 1 && stored.front() == "queued two");
+    }
+
+    // Finding 2: the previous turn's delivered steer survives a failed open, in the session and the adapter.
+    // (The steer lists are not in the stored snapshot; the copy that matters is the adapter's, which
+    // feed_raw_chunk copies over the session's after every line: see the Claude block below.)
+    {
+        Rig r("/1280-lists", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.mgr->steer_open_turn("s", "a steer", true).is_ok());
+        CHECK(r.feed(pr1280::mock_done(1)).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().delivered_steers.size() == 1);
+        const std::uint64_t delivered = r.snap().delivered_steers.front();
+        r.host.fail_writes = true;
+        CHECK(!r.mgr->submit_prompt("s", "second").is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().delivered_steers.size() == 1 && r.snap().delivered_steers.front() == delivered);
+        CHECK(r.mgr->adapter("s")->delivered_steers().size() == 1);
+    }
+
+    // Findings 1 and 2 together on Claude: a second result with a steer never acked closes the turn, refuses the
+    // steer and requeues its text; the open of that requeued prompt fails. The text stays queued and the refused
+    // steer stays recorded.
+    {
+        Rig r("/1280-claude-requeue", Harness::Claude);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.mgr->steer_open_turn("s", "never acked", true, nullptr, 1500).is_ok());
+        CHECK(r.feed(pr1280::kClaudeResult, 2000).is_ok());
+        CHECK(r.snap().open_turn == 1);
+        r.host.fail_writes = true;
+        CHECK(!r.feed(pr1280::kClaudeResult, 2500).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "never acked");
+        CHECK(r.snap().refused_steers.size() == 1);
+        CHECK(r.mgr->adapter("s")->refused_steers().size() == 1);
+        // A later line, here an ack for no steer, copies the adapter's lists over the session's: still there.
+        CHECK(r.feed("{\"type\":\"command_lifecycle\",\"state\":\"started\",\"command_uuid\":\"none\"}\n", 3000)
+                  .is_ok());
+        CHECK(r.snap().refused_steers.size() == 1);
+    }
+
+    // Finding 3, write fails: no phantom steer. The caller is told it failed, so it is not pending, and the
+    // adapter awaits no ack: the turn's result closes it at once (8e8641ec held Done for the ack timeout).
+    {
+        Rig r("/1280-phantom-write", Harness::Claude);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        r.host.fail_writes = true;
+        CHECK(!r.mgr->steer_open_turn("s", "lost steer", true, nullptr, 1500).is_ok());
+        CHECK(r.snap().pending_steers.empty());
+        CHECK(r.snap().in_flight_steers.empty());
+        CHECK(r.mgr->adapter("s")->in_flight_steers().empty());
+        r.host.fail_writes = false;
+        CHECK(r.feed(pr1280::kClaudeResult, 2000).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.empty());
+    }
+
+    // Finding 3, refused for size: text under the cap whose encoded line is over it (every quote escaped).
+    {
+        Rig r("/1280-phantom-size", Harness::Claude);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::string quotes(9u * 1024u * 1024u, '"');
+        CHECK(quotes.size() <= max_write_line_bytes(Harness::Claude));
+        CHECK(!r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500).is_ok());
+        CHECK(r.snap().pending_steers.empty());
+        CHECK(r.mgr->adapter("s")->in_flight_steers().empty());
+        CHECK(r.feed(pr1280::kClaudeResult, 2000).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.empty());
+    }
+
+    std::printf("  PASS test_pr1280_failed_open_keeps_queue_steers_and_no_phantom\n");
+}
+
+void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
+#if !defined(_WIN32)
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/usr/bin/true"};
+    if (::access("/usr/bin/true", X_OK) != 0) {
+        spec.argv = {"/bin/true"};
+    }
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    // Wait deterministically for child to exit and close its pipes (zero sleep).
+    std::vector<std::string> lines;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+    }
+    CHECK(eof);
+    // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
+    const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
+    CHECK(!ws.is_ok());
+    CHECK(ws.code() == Status::Code::Failed);
+    std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
+#endif
+}
+
+
+void test_dead_pipe_start_and_preempt_propagate_failed() {
+    const TempDir tmp("deadpipe");
+    class DeadPipeHandle final : public ProcessHandle {
+    public:
+        explicit DeadPipeHandle(int fail_after) : fail_after_(fail_after) {}
+        Status write_line(std::string_view) override {
+            if (writes_++ >= fail_after_) return Status::failed("simulated EPIPE");
+            return Status::ok();
+        }
+        Status close_stdin() override { return Status::ok(); }
+        Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+            eof = false;
+            return Status::ok();
+        }
+        ProcessExit poll_exit() override { return ProcessExit{}; }
+        Status terminate(bool) override { return Status::ok(); }
+        std::int64_t pid() const override { return 4242; }
+    private:
+        int fail_after_ = 0;
+        int writes_ = 0;
+    };
+    class DeadPipeHost final : public ProcessHost {
+    public:
+        explicit DeadPipeHost(int fail_after) : fail_after_(fail_after) {}
+        Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                     std::unique_ptr<ProcessHandle>& out) override {
+            out = std::make_unique<DeadPipeHandle>(fail_after_);
+            return Status::ok();
+        }
+    private:
+        int fail_after_ = 0;
+    };
+
+    // (a) encode_initialize write fails -> start_driver MUST return Failed (not ok).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp1", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(0);
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-init";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        const Status ss = mgr->start_driver("dp-init");
+        CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
+    }
+
+    // (b) encode_session_open write fails (2nd write) -> start_driver MUST return Failed.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp2", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(1);
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-open";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        const Status ss = mgr->start_driver("dp-open");
+        CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
+    }
+
+    // (c) person-preempt stop_line write fails -> steer MUST return Failed.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp3", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(3); // 0: init, 1: session_open, 2: turn_start, 3: stop_line fails!
+        DriverFaultToggles faults;
+        faults.send_cancel_on_person_preempt = true;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr, faults).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-preempt";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("dp-preempt", "start work", nullptr, false).is_ok());
+        CHECK(mgr->begin_mcp_wait("dp-preempt", "", "nexus_bus_status").is_ok());
+        const Status st_steer = mgr->steer_open_turn("dp-preempt", "stop now", /*person=*/true);
+        CHECK(st_steer.code() == st::Status::Code::Failed && st_steer.message().find("simulated EPIPE") != std::string::npos);
+    }
+    std::printf("  [ok] dead_pipe_start_and_preempt_propagate_failed\n");
+}
 
 void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     std::printf("  [drivers] test_stdout_framing_oversized_and_unparseable_preserves_done\n");
@@ -2866,7 +4508,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
 
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "guid-h6", "/mem/home", mgr).is_ok());
+    CHECK(open_test_mgr(*store, host, "guid-h6", "/mem/home", mgr).is_ok());
 
     // 1. Oversized stdout line followed by Done in the same chunk (and split-chunk oversized line).
     SessionConfig mcfg;
@@ -2875,7 +4517,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     mcfg.harness = Harness::Mock;
     mcfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(mcfg).is_ok());
-    CHECK(mgr->submit_prompt("s-h6-mock", "turn 1").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 1);
 
     proto::LineReader reader(128);
@@ -2888,7 +4530,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     CHECK(reader.buffered_bytes() == 0);
 
     // Split-chunk oversized line: chunk A overflows without newline, chunk B finishes it + has Done.
-    CHECK(mgr->submit_prompt("s-h6-mock", "turn 2").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 2", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 2);
     proto::Done d2;
     d2.turn = 2;
@@ -2900,7 +4542,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     CHECK(mgr->session("s-h6-mock")->open_turn == 0);
 
     // 2a. Unparseable line followed by Done in poll_session (Mock / nexus protocol).
-    CHECK(mgr->submit_prompt("s-h6-mock", "turn 3").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 3", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 3);
     proto::Done d3;
     d3.turn = 3;
@@ -2917,7 +4559,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     ccfg.harness = Harness::Claude;
     ccfg.binary = "/bin/claude";
     CHECK(mgr->create_or_update_session(ccfg).is_ok());
-    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 1);
 
     proto::LineReader claude_reader(4096);
@@ -2929,7 +4571,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
 
     // 3. [RED-FIRST Item 1] Oversized Claude `result` line (>1 MiB) during an open turn with NO trailing Done
     //    MUST close open_turn with an explicit error Notice (never wedge open_turn forever!).
-    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 2);
     {
         proto::LineReader big_reader(proto::kMaxLineBytes);
@@ -2985,12 +4627,744 @@ void test_posix_host_oversized_stdout_line_recovery() {
 #endif
 }
 
+void test_h20_corrupt_session_quarantined_without_bricking_open() {
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/h20", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "guid-h20", "/home-h20", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-good";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.memory_dir = "/ws";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+
+    // Plant one undecodable corrupt session record alongside healthy s-good.
+    const std::string bad_bytes = "{{{not json";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-corrupt",
+                      st::Bytes(bad_bytes.begin(), bad_bytes.end()),
+                      st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    std::unique_ptr<DriverSessionManager> reloaded;
+    const Status ost = open_test_mgr(*store, host, "guid-h20", "/home-h20", reloaded);
+    CHECK(ost.is_ok());
+    CHECK(reloaded->session("s-good") != nullptr);
+    CHECK(reloaded->session("s-corrupt") == nullptr);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+    CHECK(!reloaded->corrupt_sessions()[0].error.empty());
+
+    // Atomic quarantine: s-corrupt must have moved out of driver_session into driver_session_quarantined.
+    CHECK(!store->get(std::string(DriverSessionManager::kSessionKind), "s-corrupt").has_value());
+    const auto q_recs = store->list("driver_session_quarantined");
+    CHECK(q_recs.size() == 1);
+
+    // Creating a new healthy session with the SAME id "s-corrupt" must NOT clobber the quarantined copy,
+    // and both the healthy session and the quarantined record must survive reopen.
+    {
+        SessionConfig fresh;
+        fresh.session_id = "s-corrupt";
+        fresh.ai_name = "emma";
+        fresh.harness = Harness::Mock;
+        fresh.memory_dir = "/ws";
+        CHECK(reloaded->create_or_update_session(fresh).is_ok());
+    }
+    reloaded.reset();
+    CHECK(open_test_mgr(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-corrupt") != nullptr);
+    CHECK(reloaded->session("s-corrupt")->config.ai_name == "emma");
+    CHECK(store->list("driver_session_quarantined").size() == 1);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+
+    // Strict decode: {} and JSON objects missing required fields (session_id, ai_name, harness)
+    // or with next_turn == 0 must be rejected and quarantined instead of silently loading default values.
+    // A valid session object that omits next_turn defaults next_turn to 1.
+    const std::string empty_obj = "{}";
+    const std::string missing_ai = R"({"session_id":"s-no-ai","harness":"mock","next_turn":1})";
+    const std::string bad_harness = R"({"session_id":"s-bad-h","ai_name":"emma","harness":"unknown-xyz","next_turn":1})";
+    const std::string bad_turn = R"({"session_id":"s-zero-t","ai_name":"emma","harness":"mock","next_turn":0})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        Status st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-empty-obj",
+                           st::Bytes(empty_obj.begin(), empty_obj.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-no-ai",
+                    st::Bytes(missing_ai.begin(), missing_ai.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-bad-h",
+                    st::Bytes(bad_harness.begin(), bad_harness.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-zero-t",
+                      st::Bytes(bad_turn.begin(), bad_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    reloaded.reset();
+    CHECK(open_test_mgr(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-empty-obj") == nullptr);
+    CHECK(reloaded->session("s-no-ai") == nullptr);
+    CHECK(reloaded->session("s-bad-h") == nullptr);
+    CHECK(reloaded->session("s-zero-t") == nullptr);
+
+    // Valid session JSON without next_turn loads cleanly with next_turn defaulted to 1.
+    const std::string omit_turn = R"({"session_id":"s-default-turn","ai_name":"emma","harness":"mock"})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-default-turn",
+                      st::Bytes(omit_turn.begin(), omit_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+    reloaded.reset();
+    CHECK(open_test_mgr(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-default-turn") != nullptr);
+    CHECK(reloaded->session("s-default-turn")->next_turn == 1ULL);
+    CHECK(reloaded->corrupt_sessions().size() == 5);
+    CHECK(store->list("driver_session_quarantined").size() == 5);
+    std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
+}
+
+// PR #1270 clearing review, note 1: a Mock driver is never walled, so starting one for a non-admin session is
+// refused unless this library was built with NEXUS_DRIVERS_MOCK_HARNESS (the test variant, nexus_app_drivers_mock_on).
+// app_drivers_mock_refused runs this against the library as shipped (expect_allowed false); app_drivers_unit runs it
+// against the test variant (expect_allowed true), the reversed witness that the compile flag, and nothing in the
+// session, is what decides. In both builds the admin seat may start Mock.
+void test_mock_harness_gate(bool expect_allowed) {
+    CHECK(DriverSessionManager::mock_harness_allowed_in_build() == expect_allowed);
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "mockgate", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+
+    SessionConfig cfg;
+    cfg.session_id = "mock-seat";
+    cfg.ai_name = "walled-ai";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const Status started = mgr->start_driver("mock-seat");
+    if (expect_allowed) {
+        CHECK(started.is_ok());
+        CHECK(host.spawned_specs().size() == 1);
+        CHECK(mgr->session("mock-seat")->driver_alive);
+    } else {
+        CHECK(started.code() == st::Status::Code::Refused);
+        CHECK(started.message().find("mock harness refused") != std::string::npos);
+        CHECK(host.spawned_specs().empty());
+        CHECK(!mgr->session("mock-seat")->driver_alive);
+        CHECK(!mgr->session("mock-seat")->durable_live);
+        // Every way to a start goes through the same gate: a prompt is refused too, and still nothing is spawned.
+        CHECK(!mgr->submit_prompt("mock-seat", "hello", nullptr, false).is_ok());
+        CHECK(host.spawned_specs().empty());
+        CHECK(!mgr->session("mock-seat")->durable_live);
+    }
+
+    // The admin seat is unwalled anyway: its Mock session starts in either build.
+    const std::size_t before = host.spawned_specs().size();
+    SessionConfig admin_cfg = cfg;
+    admin_cfg.session_id = "mock-admin";
+    admin_cfg.ai_name = "admin-ai";
+    CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
+    CHECK(mgr->start_driver("mock-admin").is_ok());
+    CHECK(host.spawned_specs().size() == before + 1);
+    CHECK(mgr->session("mock-admin")->driver_alive);
+
+    std::printf("  PASS test_mock_harness_gate (%s build)\n", expect_allowed ? "test" : "shipped");
+}
+
+// PR #1334: start_driver fails closed. A non-admin, non-Mock session with no wall wrapper (the engine's is set at
+// open and cleared first in close()) is refused with nothing written or spawned; setting a wall lets the same session
+// start, and the admin seat (the human, by design) starts with none. Runs in both builds: the gate is not the flag's.
+void test_fail_closed_without_a_wall() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "failclosed", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());  // no wall wrapper
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+
+    SessionConfig cfg;
+    cfg.session_id = "walled-seat";
+    cfg.ai_name = "walled-ai";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const Status started = mgr->start_driver("walled-seat");
+    CHECK(started.code() == st::Status::Code::Refused);
+    CHECK(started.message().find("no wall is set") != std::string::npos);
+    CHECK(host.spawned_specs().empty());
+    CHECK(!mgr->session("walled-seat")->driver_alive);
+    CHECK(!mgr->session("walled-seat")->durable_live);
+    // The prompt path reaches the same gate.
+    CHECK(!mgr->submit_prompt("walled-seat", "hello", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().empty());
+    CHECK(!mgr->session("walled-seat")->durable_live);
+
+    // Reversed witness: with a wall set, the same session starts, and the wall saw it.
+    int wall_calls = 0;
+    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>&,
+                              std::vector<int>&) {
+        if (c.session_id == "walled-seat") ++wall_calls;
+        return Status::ok();
+    });
+    CHECK(mgr->start_driver("walled-seat").is_ok());
+    CHECK(wall_calls == 1);
+    CHECK(host.spawned_specs().size() == 1);
+
+    // Clearing the wall (what close() does) refuses the next start again.
+    mgr->set_wall_wrapper(nullptr);
+    SessionConfig second = cfg;
+    second.session_id = "walled-seat-2";
+    CHECK(mgr->create_or_update_session(second).is_ok());
+    CHECK(mgr->start_driver("walled-seat-2").code() == st::Status::Code::Refused);
+    CHECK(host.spawned_specs().size() == 1);
+
+    // The admin seat runs as the human by design: it starts with no wall.
+    SessionConfig admin_cfg = cfg;
+    admin_cfg.session_id = "admin-seat";
+    admin_cfg.ai_name = "admin-ai";
+    CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
+    CHECK(mgr->start_driver("admin-seat").is_ok());
+    CHECK(host.spawned_specs().size() == 2);
+
+    std::printf("  PASS test_fail_closed_without_a_wall\n");
+}
+
+// #1334 cold read, finding 1: admin is the authority's answer, never the stored record's. A record rewritten to say
+// "admin":true (a store write, a restore, a migration bug) for a non-admin AI starts walled; with "harness":"mock"
+// too it is refused in the shipped library. With no authority at all, every AI is non-admin.
+void test_admin_from_authority_not_record() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "rec", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s1";
+        cfg.ai_name = "walled-ai";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        cfg.session_id = "s1-mock";
+        cfg.harness = Harness::Mock;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    // The tamper: "admin":true written into each record (the record carries no admin field of its own any more).
+    for (const char* id : {"s1", "s1-mock"}) {
+        auto rec = store->get(std::string(DriverSessionManager::kSessionKind), id);
+        CHECK(rec.has_value());
+        if (!rec.has_value()) continue;
+        std::string text(rec->value.begin(), rec->value.end());
+        CHECK(text.find("\"admin\"") == std::string::npos);
+        const std::string anchor_text = "\"ai_name\":\"walled-ai\"";
+        const std::size_t at = text.find(anchor_text);
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) continue;
+        text.insert(at + anchor_text.size(), ",\"admin\":true");
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), id, st::Bytes(text.begin(), text.end()),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+    }
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+    int wall_calls = 0;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>&,
+                              std::vector<int>&) {
+        ++wall_calls;
+        CHECK(!lo.wall.admin);
+        return Status::ok();
+    });
+    CHECK(!mgr->seat_is_admin("walled-ai"));
+    CHECK(mgr->start_driver("s1").is_ok());
+    CHECK(wall_calls == 1);  // walled, whatever the record says
+    CHECK(host.spawned_specs().size() == 1);
+    if (!DriverSessionManager::mock_harness_allowed_in_build()) {
+        const Status m = mgr->start_driver("s1-mock");
+        CHECK(m.code() == st::Status::Code::Refused);
+        CHECK(m.message().find("mock harness refused") != std::string::npos);
+        CHECK(host.spawned_specs().size() == 1);
+    }
+    // No authority: nobody is admin. Reversed witness: the authority naming this AI is what makes it admin.
+    mgr->set_admin_authority(nullptr);
+    CHECK(!mgr->seat_is_admin("admin-ai"));
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "walled-ai"; });
+    CHECK(mgr->seat_is_admin("walled-ai"));
+    std::printf("  PASS test_admin_from_authority_not_record\n");
+}
+
+// #1334 cold read, finding 2: a live driver keeps the decision it was started under only while that decision holds.
+// Demoting its AI (the authority's answer changes) restarts it walled at the next start or prompt; changing a wall
+// input through create_or_update_session restarts it at once, or is refused while a turn is open.
+void test_live_driver_restarts_when_its_wall_changes() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "demote", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
+    bool is_admin = true;
+    mgr->set_admin_authority([&](const std::string& ai) { return ai == "was-admin" && is_admin; });
+    int wall_calls = 0;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                              std::vector<int>&) {
+        ++wall_calls;
+        return Status::ok();
+    });
+    SessionConfig cfg;
+    cfg.session_id = "s2";
+    cfg.ai_name = "was-admin";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("s2").is_ok());
+    CHECK(wall_calls == 0);  // admin: unwalled, by design
+    const std::int64_t admin_pid = mgr->driver_pid("s2");
+
+    // The reader's repro: demoted, then start_driver. The unwalled driver is stopped and a walled one started.
+    is_admin = false;
+    CHECK(mgr->start_driver("s2").is_ok());
+    CHECK(wall_calls == 1);
+    CHECK(host.spawned_specs().size() == 2);
+    CHECK(mgr->driver_pid("s2") != admin_pid);
+    CHECK(mgr->session("s2")->driver_alive);
+
+    // Promoted and demoted again, now reached through a prompt (no explicit start).
+    is_admin = true;
+    CHECK(mgr->start_driver("s2").is_ok());  // restarted unwalled
+    CHECK(wall_calls == 1 && host.spawned_specs().size() == 3);
+    is_admin = false;
+    CHECK(mgr->submit_prompt("s2", "hello", nullptr, false).is_ok());
+    CHECK(wall_calls == 2 && host.spawned_specs().size() == 4);
+    CHECK(mgr->session("s2")->open_turn != 0);
+
+    // A wall input changed while that turn is open: refused, config kept, driver untouched.
+    SessionConfig moved = cfg;
+    moved.project_dir = "/srv/elsewhere";
+    const Status refused = mgr->create_or_update_session(moved);
+    CHECK(refused.code() == st::Status::Code::Conflict);
+    CHECK(mgr->session("s2")->config.project_dir.empty());
+    CHECK(host.spawned_specs().size() == 4);
+    CHECK(mgr->driver_pid("s2") != -1);
+
+    // Idle (another session, no turn): the same kind of update restarts it at once, walled, under the new input.
+    // A change that is not a wall input (the model) leaves the driver as it is.
+    SessionConfig idle = cfg;
+    idle.session_id = "s3";
+    CHECK(mgr->create_or_update_session(idle).is_ok());
+    CHECK(mgr->start_driver("s3").is_ok());
+    CHECK(wall_calls == 3 && host.spawned_specs().size() == 5);
+    const std::int64_t idle_pid = mgr->driver_pid("s3");
+    SessionConfig idle_moved = idle;
+    idle_moved.project_dir = "/srv/elsewhere";
+    CHECK(mgr->create_or_update_session(idle_moved).is_ok());
+    CHECK(wall_calls == 4 && host.spawned_specs().size() == 6);
+    CHECK(mgr->driver_pid("s3") != idle_pid && mgr->session("s3")->driver_alive);
+    CHECK(mgr->session("s3")->config.project_dir == "/srv/elsewhere");
+    SessionConfig remodel = idle_moved;
+    remodel.model = "other-model";
+    CHECK(mgr->create_or_update_session(remodel).is_ok());
+    CHECK(host.spawned_specs().size() == 6);
+    std::printf("  PASS test_live_driver_restarts_when_its_wall_changes\n");
+}
+
+// #1334 cold read, finding 2, handover: a held driver is adopted only under the decision it was started under, carried
+// in memory in HandoverProcessState; demoted in between, or handed no decision, it is stopped, not kept.
+void test_handover_keeps_only_a_matching_decision() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "swapwall", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    bool is_admin = true;
+    auto authority = [&](const std::string& ai) { return ai == "was-admin" && is_admin; };
+    std::map<std::string, HandoverProcessState> held;
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", "/srv", mgr).is_ok());
+        mgr->set_admin_authority(authority);
+        SessionConfig cfg;
+        cfg.session_id = "h1";
+        cfg.ai_name = "was-admin";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        cfg.session_id = "h2";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("h1").is_ok());
+        CHECK(mgr->start_driver("h2").is_ok());
+        CHECK(mgr->detach_session_for_handover("h1", held["h1"]).is_ok());
+        CHECK(mgr->detach_session_for_handover("h2", held["h2"]).is_ok());
+        CHECK(!held["h1"].launch_key.empty());
+    }
+    // Witness: the decision still holds, so the swap adopts h1.
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        std::map<std::string, HandoverProcessState> one{{"h1", held["h1"]}};
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", one, mgr, {}, 0, authority).is_ok());
+        CHECK(mgr->session("h1")->driver_alive);
+        CHECK(mgr->driver_pid("h1") == held["h1"].pid);
+        CHECK(mgr->detach_session_for_handover("h1", held["h1"]).is_ok());
+    }
+    // Demoted between detach and adopt: neither the swap nor reattach keeps the unwalled process.
+    is_admin = false;
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", held, mgr, {}, 0, authority).is_ok());
+        CHECK(!mgr->session("h1")->driver_alive);
+        CHECK(mgr->driver_pid("h1") == -1);
+        CHECK(!mgr->session("h2")->driver_alive);
+        // reattach_held_driver, the other door, refuses too (and stops what it would have adopted).
+        const Status rs = mgr->reattach_held_driver("h2", held["h2"], 0);
+        CHECK(rs.code() == st::Status::Code::Refused);
+        CHECK(mgr->driver_pid("h2") == -1);
+    }
+    // No decision handed over at all (an older manager, a hand-built state): stopped as well, even as admin.
+    is_admin = true;
+    {
+        HandoverProcessState bare = held["h1"];
+        bare.launch_key.clear();
+        std::unique_ptr<DriverSessionManager> mgr;
+        std::map<std::string, HandoverProcessState> one{{"h1", bare}};
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", one, mgr, {}, 0, authority).is_ok());
+        CHECK(!mgr->session("h1")->driver_alive);
+    }
+    std::printf("  PASS test_handover_keeps_only_a_matching_decision\n");
+}
+
+static void test_h5_claude_background_agents_shells_and_monitors() {
+    std::printf("  [unit] H5: Claude background agents, shells, Monitors, and task lifecycle\n");
+    HarnessAdapter claude(Harness::Claude);
+    std::vector<proto::DriverMessage> evs;
+
+    // 1. Background Agent: tool_use (run_in_background=true) -> task_started -> tool_result (launch ack)
+    //    MUST stay counted (count == 1) after launch tool_result and after turn result!
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_bg_ag","name":"Agent","input":{"description":"bg audit","run_in_background":true}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_ag_1","run_id":"r1","tool_use_id":"tu_bg_ag","task_type":"local_agent","is_backgrounded":true,"description":"bg audit"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+
+    // Launch tool_result arrives immediately: MUST NOT drop child_count to 0!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_bg_ag","content":"launched"}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+
+    // 2. Background Bash shell: task_started (local_bash, is_backgrounded=true) -> count == 2
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_bg_sh","name":"Bash","input":{"command":"sleep 10","run_in_background":true}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_sh_1","run_id":"r2","tool_use_id":"tu_bg_sh","task_type":"local_bash","is_backgrounded":true,"description":"sleep 10"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_bg_sh","content":"running"}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+
+    // 3. Monitor (is_backgrounded omitted, task_type != local_bash) -> count == 3
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_mon","name":"Monitor","input":{"description":"watch ci"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_mon_1","run_id":"r3","tool_use_id":"tu_mon","task_type":"monitor","description":"watch ci"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_mon","content":"watching"}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+
+    // 4. Ambient task MUST be ignored (count stays 3), and foreground local_bash (is_backgrounded=false) stays 3 until task_updated!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_amb","ambient":true,"task_type":"local_agent","description":"housekeep"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_fg_sh","run_id":"r4","task_type":"local_bash","is_backgrounded":false,"description":"fg cmd"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 3);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_updated","task_id":"task_fg_sh","run_id":"r4","patch":{"is_backgrounded":true}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 4);
+
+    // 5. Turn ends (active_turn -> 0): all 4 background tasks remain counted.
+    //    Reconcile via background_tasks_changed dropping task_mon_1 & task_fg_sh -> count == 2.
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"task_ag_1","run_id":"r1","task_type":"local_agent","description":"bg audit"},{"task_id":"task_sh_1","run_id":"r2","task_type":"local_bash","description":"sleep 10"}]})",
+        0, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+
+    // 6. task_notification (stopped) drops task_sh_1 -> count == 1 (wake_required == false).
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_notification","task_id":"task_sh_1","run_id":"r2","status":"stopped","summary":"stopped"})",
+        0, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
+    CHECK(!std::get<proto::ChildAgents>(evs.back()).wake_required);
+
+    // 7. task_notification (completed) drops last background agent task_ag_1 -> count == 0 AND wake_required == true!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_notification","task_id":"task_ag_1","run_id":"r1","status":"completed","summary":"done"})",
+        0, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+    CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
+    CHECK(std::get<proto::ChildAgents>(evs.back()).wake_required);
+
+    // 8. Foreground Agent (run_in_background absent/false): increments to 1 on tool_use/task_started
+    //    and MUST drop back to 0 on tool_result!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_fg_ag","name":"Agent","input":{"description":"fg check"}}]}})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_fg_ag","run_id":"r5","tool_use_id":"tu_fg_ag","task_type":"local_agent","is_backgrounded":false,"description":"fg check"})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_fg_ag","content":"done"}]}})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+
+    // 9. Background Bash & Monitor whose launch tool_result has is_error=true (no task_started)
+    //    MUST release cleanly back to 0!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_err_sh","name":"Bash","input":{"command":"bad","run_in_background":true}},{"type":"tool_use","id":"tu_err_mon","name":"Monitor","input":{"description":"bad mon"}}]}})",
+        3, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_err_sh","is_error":true,"content":"denied"},{"type":"tool_result","tool_use_id":"tu_err_mon","is_error":true,"content":"failed"}]}})",
+        3, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+    // 10. Pending background launch tool_use set MUST not retain finished entries!
+    CHECK(claude.claude_bg_tool_use_count() == 0);
+}
+
+void test_no_credential_sign_in_hold_clears_and_resumes() {
+    std::printf("  [drivers] test_no_credential_sign_in_hold_clears_and_resumes\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/drivers-signin", st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-signin", "/mem/home", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-signin";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.account = "acct-1";
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and refuses prompts.
+    CHECK(mgr->submit_prompt("s-signin", "initial prompt").is_ok());
+    {
+        proto::Error nc;
+        nc.cause = "Not signed in";
+        nc.fix = "Run login";
+        nc.turn = 1;
+        nc.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 1000ULL).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out").is_ok());
+    // Admin start by another AI must still be refused while sign_in_held is active.
+    CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
+
+    // Path 1: Person runs /signin user command -> sign_in_held clears and subsequent prompt succeeds!
+    std::string notice;
+    CHECK(mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin", "prompt after /signin").is_ok());
+    {
+        proto::Done d;
+        d.turn = mgr->session("s-signin")->open_turn;
+        d.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 2000ULL).is_ok());
+
+    // Path 2: Trigger NoCredential again, then switch account via create_or_update_session -> clears sign_in_held!
+    CHECK(mgr->submit_prompt("s-signin", "trigger again").is_ok());
+    {
+        proto::Error nc;
+        nc.cause = "Token expired";
+        nc.fix = "Re-authenticate";
+        nc.turn = mgr->session("s-signin")->open_turn;
+        nc.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 3000ULL).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+
+    cfg.account = "acct-2";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin", "prompt after account switch").is_ok());
+    {
+        proto::Done d;
+        d.turn = mgr->session("s-signin")->open_turn;
+        d.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 4000ULL).is_ok());
+
+    // Path 3: clear_account_sign_in_hold clears sign_in_held across sibling sessions on the same account.
+    SessionConfig sib = cfg;
+    sib.session_id = "s-signin-sib";
+    CHECK(mgr->create_or_update_session(sib).is_ok());
+    CHECK(mgr->submit_prompt("s-signin", "fail 1").is_ok());
+    CHECK(mgr->submit_prompt("s-signin-sib", "fail 2").is_ok());
+    {
+        proto::Error nc1;
+        nc1.cause = "No creds"; nc1.fix = "Sign in"; nc1.turn = mgr->session("s-signin")->open_turn;
+        nc1.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc1));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 5000ULL).is_ok());
+    {
+        proto::Error nc2;
+        nc2.cause = "No creds"; nc2.fix = "Sign in"; nc2.turn = mgr->session("s-signin-sib")->open_turn;
+        nc2.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc2));
+    }
+    CHECK(mgr->poll_session("s-signin-sib", 0, 5000ULL).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->session("s-signin-sib")->sign_in_held);
+
+    const auto resumed = mgr->clear_account_sign_in_hold("acct-2", 6000ULL);
+    CHECK(resumed.size() == 2);
+    CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(!mgr->session("s-signin-sib")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin-sib", "resumed sibling prompt").is_ok());
+
+    // Guard 1 (Finding 2): driver_down=true with sign_in_held=false MUST NOT be cleared by
+    // resume_after_sign_in or account/account_home change in create_or_update_session!
+    SessionConfig dcfg;
+    dcfg.session_id = "s-down-not-signin";
+    dcfg.ai_name = "emma";
+    dcfg.harness = Harness::Mock;
+    dcfg.account = "acct-down-1";
+    dcfg.account_home = "/tmp/home-a";
+    dcfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(dcfg).is_ok());
+    CHECK(mgr->submit_prompt("s-down-not-signin", "work before crash").is_ok());
+    CHECK(mgr->handle_driver_crash("s-down-not-signin", "simulated crash").is_ok());
+    CHECK(mgr->session("s-down-not-signin")->driver_down);
+    CHECK(!mgr->session("s-down-not-signin")->sign_in_held);
+    CHECK(!mgr->resume_after_sign_in("s-down-not-signin", 7000ULL).is_ok());
+    CHECK(mgr->session("s-down-not-signin")->driver_down);
+    dcfg.account_home = "/tmp/home-b";
+    CHECK(mgr->create_or_update_session(dcfg).is_ok());
+    CHECK(mgr->session("s-down-not-signin")->driver_down);
+
+    // Guard 2 (Finding 3): failed open_turn_internal during resume_after_sign_in MUST NOT drop queued prompt!
+    struct ToggleFailHost final : public ProcessHost {
+        MockProcessHost inner;
+        bool fail_spawn = false;
+        Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                     std::unique_ptr<ProcessHandle>& out) override {
+            if (fail_spawn) return Status::failed("simulated spawn failure");
+            return inner.spawn(spec, preserve_fds, out);
+        }
+    };
+    st::MemFs fs2;
+    std::unique_ptr<st::Store> store2;
+    CHECK(st::Store::open(fs2, "/mem/drivers-signin-q", st::OpenOptions{}, store2).is_ok());
+    ToggleFailHost thost;
+    std::unique_ptr<DriverSessionManager> mgr2;
+    CHECK(open_test_mgr(*store2, thost, "guid-signin-q", "/mem/home", mgr2).is_ok());
+    SessionConfig qcfg;
+    qcfg.session_id = "s-q";
+    qcfg.ai_name = "emma";
+    qcfg.harness = Harness::Mock;
+    qcfg.account = "acct-q";
+    qcfg.binary = "/bin/mock";
+    CHECK(mgr2->create_or_update_session(qcfg).is_ok());
+    // Turn 1 opens, queue a second prompt while turn 1 is open, then NoCredential + crash kills driver.
+    CHECK(mgr2->submit_prompt("s-q", "turn 1").is_ok());
+    CHECK(mgr2->submit_prompt("s-q", "precious queued prompt").is_ok());
+    CHECK(mgr2->session("s-q")->queue.size() == 1);
+    {
+        proto::Error nc;
+        nc.cause = "No creds"; nc.fix = "Sign in"; nc.turn = 1; nc.code = proto::ErrorCode::NoCredential;
+        thost.inner.enqueue_stdout_all(proto::encode_driver_message(nc));
+    }
+    CHECK(mgr2->poll_session("s-q", 0, 1000ULL).is_ok());
+    CHECK(mgr2->handle_driver_crash("s-q", "driver stopped while signed out").is_ok());
+    CHECK(mgr2->session("s-q")->sign_in_held);
+    CHECK(mgr2->session("s-q")->queue.size() == 1);
+    // Inject spawn failure during resume_after_sign_in -> prompt MUST remain at front of queue!
+    thost.fail_spawn = true;
+    CHECK(!mgr2->resume_after_sign_in("s-q", 2000ULL).is_ok());
+    CHECK(mgr2->session("s-q")->queue.size() == 1);
+    if (!mgr2->session("s-q")->queue.empty()) {
+        CHECK(mgr2->session("s-q")->queue.front().text == "precious queued prompt");
+    }
+}
+
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
     if (argc > 1) {
         if (std::strcmp(argv[1], "--unit") == 0) run_func = false;
         else if (std::strcmp(argv[1], "--functional") == 0) run_unit = false;
+        else if (std::strcmp(argv[1], "--mock-refused") == 0) {
+            // Built against nexus_app_drivers, the library as shipped: only the gate runs, expecting refusal.
+            std::printf("Running app_drivers mock-harness gate (shipped library):\n");
+            test_mock_harness_gate(false);
+            test_fail_closed_without_a_wall();
+            test_admin_from_authority_not_record();
+            test_live_driver_restarts_when_its_wall_changes();
+            test_handover_keeps_only_a_matching_decision();
+            CHECK(g_checks.load() > 0);
+            std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
+            return 0;
+        }
     }
 
     if (run_unit) {
@@ -3002,6 +5376,7 @@ int main(int argc, char** argv) {
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
+        test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
@@ -3015,11 +5390,28 @@ int main(int argc, char** argv) {
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_h2_person_prompt_wakes_down_driver_and_respects_holds();
+        test_h10_queue_drains_on_error_and_fifo_no_overtake();
+        test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
+        test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
+        test_h20_corrupt_session_quarantined_without_bricking_open();
+        test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
+        test_pr1280_record_cap_steer_escape_and_wake();
+        test_mock_harness_gate(true);
+        test_fail_closed_without_a_wall();
+        test_admin_from_authority_not_record();
+        test_live_driver_restarts_when_its_wall_changes();
+        test_handover_keeps_only_a_matching_decision();
+        test_h5_claude_background_agents_shells_and_monitors();
+        test_no_credential_sign_in_hold_clears_and_resumes();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_h3_large_prompt_and_write_failure_rollback();
+        test_no_factory_fallback_scrubs_structural_secrets();
+        test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)

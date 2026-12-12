@@ -36,6 +36,8 @@ add_library(nexus_app_edges STATIC
     edges.h
     pq.cpp
     git.cpp
+    commit_identity.h
+    commit_identity.cpp
     forge.cpp
     bench_worker.cpp
     plays_runner.cpp
@@ -53,6 +55,38 @@ if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
     add_test(NAME app_edges_test COMMAND app_edges_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
     set_tests_properties(app_edges_test PROPERTIES TIMEOUT 60)
+
+    # Commit identities from raw object bytes: SHA-1 vectors, a seeded property test of the header parser, and
+    # real-git reversed witnesses (IBM037, 64 KiB+ ident, 1100 commits, duplicate author, non-commit, bad hash).
+    add_executable(app_edges_identity_test tests/commit_identity_test.cpp)
+    target_link_libraries(app_edges_identity_test PRIVATE nexus_app_edges)
+    target_include_directories(app_edges_identity_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_edges_identity_test PRIVATE ${edges_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_test")
+    add_test(NAME app_edges_identity_test COMMAND app_edges_identity_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_test")
+    set_tests_properties(app_edges_identity_test PROPERTIES TIMEOUT 60)
+
+    # Differential functional test against real git (POSIX: it spawns git with posix_spawn). Per pull request a
+    # sample; the nightly runs 100k cases.
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        find_program(NEXUS_EDGES_DIFF_GIT git)
+        if(NOT NEXUS_EDGES_DIFF_GIT)
+            set(NEXUS_EDGES_DIFF_GIT "/git-not-found")
+        endif()
+        add_executable(app_edges_identity_diff tests/commit_identity_diff.cpp)
+        target_link_libraries(app_edges_identity_diff PRIVATE nexus_app_edges Threads::Threads)
+        target_compile_options(app_edges_identity_diff PRIVATE ${edges_warnings})
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
+        add_test(NAME app_edges_identity_diff COMMAND app_edges_identity_diff "${NEXUS_EDGES_DIFF_GIT}" 3000 20261210 4
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
+        set_tests_properties(app_edges_identity_diff PROPERTIES TIMEOUT 90 LABELS functional)
+        add_test(NAME app_edges_identity_diff_100k
+                 COMMAND app_edges_identity_diff "${NEXUS_EDGES_DIFF_GIT}" 100000 20261211 8
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
+        set_tests_properties(app_edges_identity_diff_100k PROPERTIES TIMEOUT 3600 LABELS nightly)
+    endif()
 
     add_executable(app_edges_walk tests/edges_walk.cpp)
     target_link_libraries(app_edges_walk PRIVATE nexus_app_edges)
@@ -116,6 +150,15 @@ if(NEXUS_APP_EDGES_MODELS)
     edges_tlc(app_tlc_edges_unreservedbench AppEdges witnesses/WAppEdgesUnreservedBench.cfg invariant PROPERTY BenchRequiresReserve NODEADLOCK)
     edges_tlc(app_tlc_edges_bypasspushguard AppEdges witnesses/WAppEdgesBypassPushGuard.cfg invariant PROPERTY PushGuardEnforced NODEADLOCK)
     edges_tlc(app_tlc_edges_doubleplayrun AppEdges witnesses/WAppEdgesDoublePlayRun.cfg invariant PROPERTY NoDoublePlayRun NODEADLOCK)
+    # The push guard's object-store layout (AppEdgesPushGuard.tla): the shipped design and a reused copy hold
+    # PushedSubsetChecked; each earlier design breaks it; a clean push is reachable.
+    edges_tlc(app_tlc_edges_pushguard AppEdgesPushGuard AppEdgesPushGuard.cfg pass NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_reuse AppEdgesPushGuard AppEdgesPushGuardReuse.cfg pass NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_walkws AppEdgesPushGuard witnesses/WAppEdgesPushGuardWalkWs.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_stalecopy AppEdgesPushGuard witnesses/WAppEdgesPushGuardStaleCopy.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_ingestonly AppEdgesPushGuard witnesses/WAppEdgesPushGuardIngestOnly.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_nolease AppEdgesPushGuard witnesses/WAppEdgesPushGuardNoLease.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_canpush AppEdgesPushGuard witnesses/WAppEdgesPushGuardCanPush.cfg invariant PROPERTY NothingEverPushed NODEADLOCK)
     foreach(seed 1 2 3)
         edges_tlc(app_tlc_edges_trace_${seed} AppEdgesTrace AppEdgesTrace.cfg pass
                   WALK app_edges_walk DATA AppEdgesTraceData SEED ${seed} STEPS 250)

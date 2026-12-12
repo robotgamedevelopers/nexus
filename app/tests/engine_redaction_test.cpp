@@ -441,12 +441,458 @@ void test_rpc_and_mcp_exit_redaction() {
     fs::remove_all(base, ec);
 }
 
+
+void test_bus_engine_exit_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_bus";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string open_secret = "mk_bus_open_secret_112233";
+    const std::string live_secret = "mk_bus_live_secret_445566";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "BUS_OPEN_SECRET", to_secret(open_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    CHECK(eng.vault().accept_secret("emma", "BUS_LIVE_SECRET", to_secret(live_secret), emma_id).ok());
+
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check";
+        req.body = "leaked " + open_secret + " here";
+        CHECK(!eng.bus().send(req).status.ok);
+    }
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check-live";
+        req.body = "leaked " + live_secret + " here";
+        CHECK(!eng.bus().send(req).status.ok);
+    }
+    {
+        nexus::app::bus::ScheduleRequest req;
+        req.author_ai = "emma";
+        req.to = "rowan";
+        req.subject = "sched-live";
+        req.body = "sched " + live_secret;
+        req.in = "60s";
+        CHECK(!eng.bus().schedule(req).status.ok);
+    }
+    {
+        nexus::app::bus::BoardPostRequest req;
+        req.author_ai = "emma";
+        req.to_ai = "rowan";
+        req.text = "board " + live_secret;
+        CHECK(!eng.bus().board_post(req).status.ok);
+    }
+    const auto st = eng.bus().snapshot();
+    for (const auto& m : st.messages) {
+        CHECK(m.body.find(open_secret) == std::string::npos);
+        CHECK(m.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& sc : st.wakes) {
+        CHECK(sc.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& b : st.board) {
+        CHECK(b.text.find(live_secret) == std::string::npos);
+    }
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "clean";
+        req.body = "all clear";
+        CHECK(eng.bus().send(req).status.ok);
+    }
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+void test_driver_turn_stream_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_drivers";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string reg_secret = "mk_driver_split_secret_778899";
+    const std::string live_secret = "mk_driver_live_secret_112233";
+    const std::string fake_jwt_sig = "fakesig_drv_99887766";
+    const std::string fake_pem_body = "MIIFAKEKEYDRVLINE9988776655";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "DRV_REG", to_secret(reg_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;  // the engine's real OS host is the default; this test drives a mock
+    cfg.driver_process_host_override = &mock_host;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    CHECK(eng.vault().accept_secret("emma", "DRV_LIVE", to_secret(live_secret), emma_id).ok());
+
+    namespace drv = nexus::app::drivers;
+    drv::SessionConfig scfg;
+    scfg.session_id = "s-drv";
+    scfg.ai_name = "emma";
+    scfg.harness = drv::Harness::Mock;
+    scfg.binary = "/bin/mock";
+    // The engine links the library as shipped, which starts a Mock driver (never walled) only for an admin AI; emma's
+    // vault seat is admin (created with is_admin above). Redaction does not depend on the seat.
+    CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+
+    // Turn 1: stream chunk-split registered + live + Bearer JWT + PEM secrets, then normal Done.
+    CHECK(eng.drivers().submit_prompt("s-drv", "go", nullptr, false).is_ok());
+    const std::vector<std::string> chunks = {
+        "start mk_driver_spl",
+        "it_secret_778899 mid mk_driver_li",
+        "ve_secret_112233 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.",
+        fake_jwt_sig + " -----BEGIN PRIVATE ",
+        "KEY-----\n" + fake_pem_body + "\n-----END PRIVATE KEY----- ",
+        "clean_trailer_ok",
+    };
+    for (const auto& ch : chunks) {
+        drv::proto::Text tx;
+        tx.turn = 1;
+        tx.delta = ch;
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(tx));
+        CHECK(eng.drivers().poll_session("s-drv", 0, 1000ULL).is_ok());
+        const auto* snap = eng.drivers().session("s-drv");
+        CHECK(snap != nullptr);
+        if (snap != nullptr) {
+            CHECK(snap->growing_text.find(reg_secret) == std::string::npos);
+            CHECK(snap->growing_text.find(live_secret) == std::string::npos);
+            CHECK(snap->growing_text.find(fake_jwt_sig) == std::string::npos);
+            CHECK(snap->growing_text.find(fake_pem_body) == std::string::npos);
+        }
+    }
+    {
+        drv::proto::Done dn;
+        dn.turn = 1;
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(dn));
+        CHECK(eng.drivers().poll_session("s-drv", 0, 2000ULL).is_ok());
+    }
+    const auto* snap1 = eng.drivers().session("s-drv");
+    CHECK(snap1 != nullptr);
+    std::string combined1;
+    if (snap1 != nullptr) {
+        for (const auto& ti : snap1->transcript) {
+            if (ti.kind == drv::SessionSnapshot::TranscriptItem::Kind::AiText) combined1 += ti.text;
+        }
+    }
+    CHECK(combined1.find(reg_secret) == std::string::npos);
+    CHECK(combined1.find(live_secret) == std::string::npos);
+    CHECK(combined1.find(fake_jwt_sig) == std::string::npos);
+    CHECK(combined1.find(fake_pem_body) == std::string::npos);
+    CHECK(combined1.find("start ") != std::string::npos);
+    CHECK(combined1.find("clean_trailer_ok") != std::string::npos);
+
+    // Persisted A2 Store record must also contain zero raw secrets!
+    nexus::app::store::Record srec;
+    CHECK(eng.store().get_into(std::string(drv::DriverSessionManager::kSessionKind), "s-drv", srec));
+    const std::string raw_store(reinterpret_cast<const char*>(srec.value.data()), srec.value.size());
+    CHECK(raw_store.find(reg_secret) == std::string::npos);
+    CHECK(raw_store.find(live_secret) == std::string::npos);
+    CHECK(raw_store.find(fake_jwt_sig) == std::string::npos);
+    CHECK(raw_store.find(fake_pem_body) == std::string::npos);
+    CHECK(raw_store.find("clean_trailer_ok") != std::string::npos);
+
+    // Turn 2: crash mid-turn with split secret + clean trailer -> crash path flushes & scrubs tail!
+    CHECK(eng.drivers().submit_prompt("s-drv", "crash-turn", nullptr, false).is_ok());
+    {
+        drv::proto::Text t1;
+        t1.turn = 2;
+        t1.delta = "pre mk_driver_spl";
+        drv::proto::Text t2;
+        t2.turn = 2;
+        t2.delta = "it_secret_778899 crash_trailer_ok";
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t1));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t2));
+        CHECK(eng.drivers().poll_session("s-drv", 0, 3000ULL).is_ok());
+    }
+    CHECK(eng.drivers().handle_driver_crash("s-drv", "simulated crash").is_ok());
+    const auto* snap2 = eng.drivers().session("s-drv");
+    std::string combined2;
+    if (snap2 != nullptr) {
+        for (const auto& ti : snap2->transcript) {
+            if (ti.kind == drv::SessionSnapshot::TranscriptItem::Kind::AiText) combined2 += ti.text;
+        }
+    }
+    CHECK(combined2.find(reg_secret) == std::string::npos);
+    CHECK(combined2.find("crash_trailer_ok") != std::string::npos);
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+
+void test_driver_prompts_metadata_notices_and_cut_seal() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_1266_all";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string reg_secret = "mk_prompt_secret_445566";
+    const std::string live_secret = "mk_meta_secret_778899";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "P_REG", to_secret(reg_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;  // the engine's real OS host is the default; this test drives a mock
+    cfg.driver_process_host_override = &mock_host;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    CHECK(eng.vault().accept_secret("emma", "P_LIVE", to_secret(live_secret), emma_id).ok());
+
+    namespace drv = nexus::app::drivers;
+    drv::SessionConfig scfg;
+    scfg.session_id = "s-meta";
+    scfg.ai_name = "emma";
+    scfg.harness = drv::Harness::Mock;
+    scfg.binary = "/bin/mock";
+    // The engine links the library as shipped, which starts a Mock driver (never walled) only for an admin AI; emma's
+    // vault seat is admin (created with is_admin above). Redaction does not depend on the seat.
+    CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+
+    // 1. UserPrompt + queued prompt must be scrubbed before persisting
+    CHECK(eng.drivers().submit_prompt("s-meta", "please check " + reg_secret + " now", nullptr, false).is_ok());
+    CHECK(eng.drivers().submit_prompt("s-meta", "queued secret " + live_secret + " later", nullptr, false).is_ok());
+
+    // 2. Metadata & mid-turn notices: mcp_wait_tool, append_mid_turn_notice, submit_user_command
+    CHECK(eng.drivers().begin_mcp_wait("s-meta", "call-1", "tool_" + live_secret).is_ok());
+    CHECK(eng.drivers().append_mid_turn_notice("s-meta", "notice with " + reg_secret).is_ok());
+    CHECK(eng.drivers().submit_user_command("s-meta", "/model custom-" + live_secret).is_ok());
+
+    // 3. Cut-seal holdback flush: stream text + split secret across seal_growing_text (cut=true), then Done
+    {
+        drv::proto::Text t1;
+        t1.turn = 1;
+        t1.delta = std::string(120, 'A') + " before_cut mk_prompt_sec";
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t1));
+        CHECK(eng.drivers().poll_session("s-meta", 0, 1000ULL).is_ok());
+    }
+    CHECK(eng.drivers().seal_growing_text("s-meta").is_ok());
+    {
+        drv::proto::Text t2;
+        t2.turn = 1;
+        t2.delta = "ret_445566 after_cut_tail_ok";
+        drv::proto::Done dn;
+        dn.turn = 1;
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t2));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(dn));
+        CHECK(eng.drivers().poll_session("s-meta", 0, 2000ULL).is_ok());
+    }
+
+    // 2b. Crash reason -> last_return_notice scrubbed
+    CHECK(eng.drivers().handle_driver_crash("s-meta", "boom " + live_secret).is_ok());
+
+    const auto* snap = eng.drivers().session("s-meta");
+    CHECK(snap != nullptr);
+    std::string ai_text;
+    if (snap != nullptr) {
+        CHECK(snap->mcp_wait_tool.find(live_secret) == std::string::npos);
+        CHECK(snap->last_return_notice.find(live_secret) == std::string::npos);
+        for (const auto& q : snap->queue) {
+            CHECK(q.text.find(live_secret) == std::string::npos);
+        }
+        for (const auto& ti : snap->transcript) {
+            CHECK(ti.text.find(reg_secret) == std::string::npos);
+            CHECK(ti.text.find(live_secret) == std::string::npos);
+            if (ti.kind == drv::SessionSnapshot::TranscriptItem::Kind::AiText) ai_text += ti.text;
+        }
+    }
+    CHECK(ai_text.find("before_cut ") != std::string::npos);
+    CHECK(ai_text.find("after_cut_tail_ok") != std::string::npos);
+
+    // Persisted A2 Store record must contain zero raw secrets!
+    nexus::app::store::Record srec;
+    CHECK(eng.store().get_into(std::string(drv::DriverSessionManager::kSessionKind), "s-meta", srec));
+    const std::string raw_store(reinterpret_cast<const char*>(srec.value.data()), srec.value.size());
+    CHECK(raw_store.find(reg_secret) == std::string::npos);
+    CHECK(raw_store.find(live_secret) == std::string::npos);
+    CHECK(raw_store.find("after_cut_tail_ok") != std::string::npos);
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+void test_audit_starlark_and_forge_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2e";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string reg_secret = "mk_audit_forge_secret_998811";
+    const std::string fake_jwt_sig = "fakesig_2e_776655";
+    const std::string fake_pem_body = "MIIFAKEKEY2ELINE9988776655";
+    const std::string payload = "tok=" + reg_secret +
+                                " Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0." + fake_jwt_sig +
+                                " -----BEGIN PRIVATE KEY-----\n" + fake_pem_body + "\n-----END PRIVATE KEY-----";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "AUDIT_FORGE_SEC", to_secret(reg_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    // (a) Job audit sink (MemoryAuditSink via eng.jobs_audit())
+    CHECK(eng.jobs_audit().record(jobs::AuditKind::job_exit, "emma", "subj-" + reg_secret, "err", payload).ok());
+    bool found_job_audit = false;
+    for (const auto& r : eng.jobs_audit_sink()->all()) {
+        if (r.actor == "emma" && r.outcome == "err") {
+            found_job_audit = true;
+            CHECK(r.subject.find(reg_secret) == std::string::npos);
+            CHECK(r.detail.find(reg_secret) == std::string::npos);
+            CHECK(r.detail.find(fake_jwt_sig) == std::string::npos);
+            CHECK(r.detail.find(fake_pem_body) == std::string::npos);
+        }
+    }
+    CHECK(found_job_audit);
+
+    // (b) Starlark CapabilityHost audit + trace_emit
+    std::string cap_out;
+    const std::string trace_args =
+        "{\"action\":\"ev_" + reg_secret + "\",\"fields\":{\"msg\":\"tok=" + reg_secret +
+        " Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0." + fake_jwt_sig + "\"}}";
+    CHECK(eng.starlark_caps().dispatch("trace_emit", trace_args, cap_out));
+    const std::string ndjson = eng.starlark_caps().trace_ndjson();
+    CHECK(ndjson.find(reg_secret) == std::string::npos);
+    CHECK(ndjson.find(fake_jwt_sig) == std::string::npos);
+    bool found_star_audit = false;
+    for (const auto& a : eng.starlark_caps().audit_log()) {
+        if (a.capability == "trace_emit") {
+            found_star_audit = true;
+            CHECK(a.summary.find(reg_secret) == std::string::npos);
+        }
+    }
+    CHECK(found_star_audit);
+
+    // (a2) FileAuditSink on-disk audit file must also be scrubbed before write
+    {
+        const fs::path audit_path = base / "audit.tsv";
+        jobs::FileAuditSink fsink(audit_path.string());
+        StepClock fclk;
+        jobs::AuditLog flog(fclk, &fsink);
+        flog.set_scrubber([r = eng.shared_redactor()](std::string_view sv) { return r->scrub(sv); });
+        CHECK(flog.record(jobs::AuditKind::job_exit, "emma", "fsubj-" + reg_secret, "err", payload).ok());
+        const std::string on_disk = read_file(audit_path);
+        CHECK(on_disk.find(reg_secret) == std::string::npos);
+        CHECK(on_disk.find(fake_jwt_sig) == std::string::npos);
+        CHECK(on_disk.find(fake_pem_body) == std::string::npos);
+    }
+
+    // (c) edges::Redactor (standalone PEM body + engine-wired shared_redactor_ retiring duplicate rules)
+    nexus::app::edges::Redactor standalone_red;
+    const std::string scrubbed_standalone = standalone_red.redact(payload);
+    CHECK(scrubbed_standalone.find(fake_pem_body) == std::string::npos);
+    const std::string scrubbed_engine = eng.edges_redactor().redact(payload);
+    CHECK(scrubbed_engine.find(reg_secret) == std::string::npos);
+    CHECK(scrubbed_engine.find(fake_jwt_sig) == std::string::npos);
+    CHECK(scrubbed_engine.find(fake_pem_body) == std::string::npos);
+
+    // (d) ForgeClient wired with &eng.edges_redactor() scrubs transport errors & API responses
+    {
+        class FakePqHttp final : public nexus::app::edges::PqHttpsClient {
+        public:
+            struct FakeSession final : public Session {};
+            explicit FakePqHttp(std::string err) : err_(std::move(err)) {}
+        protected:
+            nexus::core::platform::Status connect_and_handshake(
+                const std::string&, const nexus::app::edges::PqTlsPolicy&,
+                nexus::app::edges::TlsHandshakeInfo& out_tls,
+                std::unique_ptr<Session>& out_session) override {
+                out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+                out_session = std::make_unique<FakeSession>();
+                return nexus::core::platform::Status{};
+            }
+            nexus::core::platform::Status send_on_session(
+                Session&, const nexus::app::edges::HttpRequest&,
+                nexus::app::edges::HttpResponse&) override {
+                return nexus::core::platform::Status{nexus::core::platform::Code::os, 1, err_};
+            }
+        private:
+            std::string err_;
+        };
+        class FakeCreds final : public nexus::app::edges::ForgeCredentialProvider {
+        public:
+            nexus::core::platform::Status token_for(const nexus::app::edges::CallerIdentity&,
+                                                    const nexus::app::edges::RepoRef&,
+                                                    std::string& token_out) const override {
+                token_out = "mk_forge_ephemeral_tok_554433";
+                return nexus::core::platform::Status{};
+            }
+        };
+        FakePqHttp http("transport failed: " + payload + " mk_forge_ephemeral_tok_554433");
+        FakeCreds creds;
+        nexus::app::edges::ForgeConfig fcfg;
+        fcfg.domain_grants.push_back({"mas-bandwidth", nexus::app::edges::AccessDomain::mas});
+        nexus::app::edges::ForgeClient forge(http, creds, eng.jobs_audit(), fcfg, &eng.edges_redactor());
+        nexus::app::edges::CallerIdentity caller{"emma", "emma", nexus::app::edges::AiOwner::glenn, "s1", "mas-bandwidth"};
+        nexus::app::edges::PullRequestInfo pr_info;
+        const auto fst = forge.view_pr(caller, {"mas-bandwidth", "nexus"}, 1, pr_info);
+        CHECK(!fst.ok());
+        CHECK(fst.what.find(reg_secret) == std::string::npos);
+        CHECK(fst.what.find("mk_forge_ephemeral_tok_554433") == std::string::npos);
+        CHECK(fst.what.find(fake_pem_body) == std::string::npos);
+    }
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+
 int main() {
     test_all_seats_and_live_observer();
     test_corrupt_seat_marks_unusable_without_bricking_open();
     test_concurrent_redactor_add_and_scrub();
     test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
     test_rpc_and_mcp_exit_redaction();
+    test_bus_engine_exit_redaction();
+    test_driver_turn_stream_redaction();
+    test_driver_prompts_metadata_notices_and_cut_seal();
+    // Parity check: vault::Redactor, edges::Redactor, and drivers' structural fallback must agree on borderline ghp_!
+    {
+        const std::string sample = "token=ghp_abc123XYZ end";
+        vault::Redactor vr;
+        const std::string v_out = vr.scrub(sample);
+        CHECK(v_out.find("ghp_abc123XYZ") == std::string::npos);
+        nexus::app::edges::Redactor er;
+        const std::string e_out = er.redact(sample);
+        CHECK(e_out.find("ghp_abc123XYZ") == std::string::npos);
+    }
+    test_audit_starlark_and_forge_redaction();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

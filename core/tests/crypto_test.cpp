@@ -918,6 +918,43 @@ void slice1_null_guards_and_ocb_zeroization() {
     CHECK(b_len == 0);
 }
 
+void cnsa2_key_size_guards() {
+    static_assert(kCnsa2MinSymmetricKeySize == kAes256KeySize);
+    static_assert(kCnsa2MinHashBytes == 48);
+    CHECK(is_cnsa2_symmetric_key_size(kAes256KeySize));
+    CHECK(!is_cnsa2_symmetric_key_size(kAes128KeySize));
+    CHECK(!is_cnsa2_symmetric_key_size(0));
+    CHECK(!is_cnsa2_symmetric_key_size(24));
+
+    std::array<std::uint8_t, kAes256KeySize> key256{};
+    key256[0] = 0x42;
+    std::array<std::uint8_t, kAes128KeySize> key128{};
+    key128[0] = 0x11;
+
+    AesOcb ocb;
+    CHECK(ocb.init_pq(key128.data(), key128.size()).code == Code::invalid);
+    CHECK(!ocb.initialized());
+    CHECK(ocb.init_pq(nullptr, kAes256KeySize).code == Code::invalid);
+    CHECK(ocb.init_pq(key256.data(), 0).code == Code::invalid);
+    CHECK(ocb.init_pq(key256.data(), key256.size()).ok());
+    CHECK(ocb.initialized() && ocb.key_size() == kAes256KeySize);
+    // Refusing a 128-bit re-init leaves the active 256-bit state intact.
+    CHECK(ocb.init_pq(key128.data(), key128.size()).code == Code::invalid);
+    CHECK(ocb.initialized() && ocb.key_size() == kAes256KeySize);
+
+    OcbSession sess;
+    CHECK(sess.init_pq(key128.data(), key128.size()).code == Code::invalid);
+    CHECK(!sess.initialized());
+    CHECK(sess.init_pq(key256.data(), key256.size()).ok());
+    CHECK(sess.initialized() && sess.key_size() == kAes256KeySize);
+    CHECK(sess.init_pq(key128.data(), key128.size()).code == Code::invalid);
+    CHECK(sess.initialized() && sess.key_size() == kAes256KeySize);
+
+    // Hybrid PQ signature key-size constants match RFC 8032 + FIPS 204 ML-DSA-65.
+    static_assert(kEd25519PublicKeyBytes == 32 && kEd25519SignatureBytes == 64);
+    static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
+}
+
 }  // namespace
 
 int main() {
@@ -931,5 +968,6 @@ int main() {
     concurrent_stateless_seal_open();
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
+    cnsa2_key_size_guards();
     return check::finish("core_crypto_test");
 }

@@ -142,7 +142,7 @@ public:
 
     Status write_line(std::string_view line) override {
         if (in_wr_ == INVALID_HANDLE_VALUE) return Status::failed("driver stdin closed");
-        if (line.size() > proto::kMaxLineBytes) return Status::refused("line exceeds kMaxLineBytes");
+        if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
         std::string framed(line);
         framed.push_back('\n');
         std::size_t off = 0;
@@ -152,6 +152,9 @@ public:
             if (!::WriteFile(in_wr_, framed.data() + off, chunk, &wrote, nullptr)) {
                 return Status::failed("WriteFile to driver stdin failed: win32 error " +
                                       std::to_string(::GetLastError()));
+            }
+            if (wrote == 0) {
+                return Status::failed("WriteFile to driver stdin made zero progress");
             }
             off += static_cast<std::size_t>(wrote);
         }

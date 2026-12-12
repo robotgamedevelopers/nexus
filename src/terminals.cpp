@@ -10,6 +10,10 @@
 #include "pr/layout_style.h"
 #include "pr/raw_string.h"
 #include "pr/vterm.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/process_select.h"
+#include "pr/text_select.h"
+#endif
 
 #include "foreground.h"
 #include "command.h"
@@ -222,7 +226,8 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
         theme.palette = s.palette;
         auto* kit = prKitCreate(ui, &theme);
         struct LaunchFrame { PrKit* kit; PrTerminal* terminal; } frame{kit, done.terminal};
-        PrUiFrameDesc frameDesc{.extent = s.extent, .maxRounds = 4, .display = prAppDisplayDefault()};
+        PrUiFrameDesc frameDesc{.extent = s.extent, .display = prAppDisplayDefault()};
+        praxUiSetMaxRounds(ui, frameDesc, 4);
         frameDesc.display.pixelRatio = s.ratio;
         prUiFrame(ui, &frameDesc, [](void* data, PrUi*, const PrUiRound*) {
             auto& f = *static_cast<LaunchFrame*>(data);

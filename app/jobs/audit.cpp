@@ -65,6 +65,60 @@ Status MemoryAuditSink::append(const AuditRecord& record) {
     return Status{};
 }
 
+bool audit_kind_from_name(const std::string& name, AuditKind& out) {
+    static constexpr AuditKind kAll[] = {
+        AuditKind::job_spawn, AuditKind::job_exit, AuditKind::job_cancel, AuditKind::job_adopt,
+        AuditKind::timer_post, AuditKind::timer_fire, AuditKind::timer_cancel,
+        AuditKind::own_declare, AuditKind::own_release,
+        AuditKind::reserve_acquire, AuditKind::reserve_renew, AuditKind::reserve_release,
+        AuditKind::reserve_busy, AuditKind::reserve_set,
+        AuditKind::housekeep_step, AuditKind::capability_refused,
+        AuditKind::ended_notice, AuditKind::engine_restart,
+    };
+    for (AuditKind k : kAll) {
+        if (name == audit_kind_name(k)) {
+            out = k;
+            return true;
+        }
+    }
+    return false;
+}
+
+FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
+    std::ifstream in(path_, std::ios::binary);
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::vector<std::string> cols;
+        std::size_t pos = 0;
+        while (cols.size() < 6) {
+            const std::size_t tab = line.find('\t', pos);
+            if (tab == std::string::npos) break;
+            cols.push_back(line.substr(pos, tab - pos));
+            pos = tab + 1;
+        }
+        cols.push_back(line.substr(pos));
+        if (cols.size() < 6) continue;
+        AuditRecord rec;
+        try {
+            rec.seq = std::stoull(cols[0]);
+            rec.timestamp = std::stoll(cols[1]);
+        } catch (...) {
+            continue;
+        }
+        if (!audit_kind_from_name(cols[2], rec.kind)) continue;
+        rec.actor = cols[3];
+        rec.subject = cols[4];
+        rec.outcome = cols[5];
+        if (cols.size() >= 7) rec.detail = cols[6];
+        if (cache_.empty() || rec.seq > cache_.back().seq) {
+            cache_.push_back(std::move(rec));
+        }
+    }
+}
+
 Status FileAuditSink::append(const AuditRecord& record) {
     if (!cache_.empty() && record.seq <= cache_.back().seq) {
         return Status{Code::invalid, 0, "audit: non-monotonic sequence"};
@@ -89,6 +143,8 @@ AuditLog::AuditLog(Clock& clock, AuditSink* sink)
     }
 }
 
+void AuditLog::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
+
 Status AuditLog::record(AuditKind kind, const std::string& actor, const std::string& subject,
                         const std::string& outcome, const std::string& detail) {
     AuditRecord rec;
@@ -96,9 +152,9 @@ Status AuditLog::record(AuditKind kind, const std::string& actor, const std::str
     rec.timestamp = clock_.now_seconds();
     rec.kind = kind;
     rec.actor = actor;
-    rec.subject = subject;
-    rec.outcome = outcome;
-    rec.detail = detail;
+    rec.subject = scrubber_ ? scrubber_(subject) : subject;
+    rec.outcome = scrubber_ ? scrubber_(outcome) : outcome;
+    rec.detail = scrubber_ ? scrubber_(detail) : detail;
     return sink_->append(rec);
 }
 

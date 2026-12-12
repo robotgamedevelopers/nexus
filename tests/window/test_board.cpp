@@ -24,6 +24,10 @@
 #include "pr/kit.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#include "pr/text_select.h"
+#endif
 #include "pr/ui.h"
 
 #include "board.h"
@@ -316,8 +320,9 @@ struct Harness {
         board->frame(time, prAppDisplayDefault());
         board->wait();
         view.extent = extent;
-        PrUiFrameDesc desc{.time = time, .delta = seconds, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = seconds, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Harness& h = *static_cast<Harness*>(context);
             buildWindow(h.view, h.kit, kPrLayoutNodeNone);

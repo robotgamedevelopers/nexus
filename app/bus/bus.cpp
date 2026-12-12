@@ -610,13 +610,15 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     std::string subj = req.subject;
     std::string body = req.body;
     BusFault active_fault = BusFault::None;
+    RedactorFn active_redactor;
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_fault = fault_;
+        active_redactor = redactor_;
     }
     if (active_fault != BusFault::SecretMessage) {
-        const ScanResult sub_scan = scanner_.scan(subj, opts_.secret_policy);
-        const ScanResult body_scan = scanner_.scan(body, opts_.secret_policy);
+        const ScanResult sub_scan = scan_text(subj, opts_.secret_policy, active_redactor);
+        const ScanResult body_scan = scan_text(body, opts_.secret_policy, active_redactor);
         if (!sub_scan.clean || !body_scan.clean) {
             if (opts_.secret_policy == SecretPolicy::Refuse) {
                 std::string detail = "potential secret detected (";
@@ -1046,6 +1048,28 @@ void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
     outside_relay_fn_ = std::move(fn);
 }
 
+void BusEngine::set_redactor(RedactorFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    redactor_ = std::move(fn);
+}
+
+ScanResult BusEngine::scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const {
+    ScanResult res = scanner_.scan(text, policy);
+    if (redactor) {
+        const std::string_view input =
+            (!res.clean && policy == SecretPolicy::Redact) ? std::string_view(res.redacted_text) : text;
+        const std::string scrubbed = redactor(input);
+        if (scrubbed != input) {
+            res.clean = false;
+            res.findings.push_back(ScanFinding{"vault_redactor", 0, 0});
+            if (policy == SecretPolicy::Redact) {
+                res.redacted_text = scrubbed;
+            }
+        }
+    }
+    return res;
+}
+
 void BusEngine::update_friends(const std::vector<FriendStatus>& friends,
                                const std::vector<Undelivered>& landed) {
     const std::uint64_t now_ms = clock_.now_ms();
@@ -1101,8 +1125,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     std::uint64_t attempt_id = 0;
 
     Status take_st;
+    RedactorFn active_redactor;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
         // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
         if (fault_ == BusFault::None) {
             if (store_.supports_keyed()) {
@@ -1309,6 +1335,9 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         return rep;
     }
 
+    if (active_redactor && !scratch.req.prompt.empty()) {
+        scratch.req.prompt = active_redactor(scratch.req.prompt);
+    }
     rep.attempted_messages = scratch.req.message_ids.size();
     WakeDeliveryOutcome outcome = sink_.deliver(scratch.req);
     if (opts_.auto_commit_sink && outcome.kind == WakeDeliveryOutcome::Kind::DispatchedPendingConfirm) {
@@ -1493,9 +1522,16 @@ Status BusEngine::simulate_restart_recovery() {
 
 ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
     ScheduleReceipt rc;
-    if (opts_.secret_policy == SecretPolicy::Refuse && fault_ != BusFault::SecretMessage) {
-        const ScanResult s1 = scanner_.scan(req.subject, SecretPolicy::Refuse);
-        const ScanResult s2 = scanner_.scan(req.body, SecretPolicy::Refuse);
+    BusFault active_fault = BusFault::None;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_fault = fault_;
+        active_redactor = redactor_;
+    }
+    if (opts_.secret_policy == SecretPolicy::Refuse && active_fault != BusFault::SecretMessage) {
+        const ScanResult s1 = scan_text(req.subject, SecretPolicy::Refuse, active_redactor);
+        const ScanResult s2 = scan_text(req.body, SecretPolicy::Refuse, active_redactor);
         if (!s1.clean || !s2.clean) {
             rc.status = Status::Refused("secret_detected", "scheduled wake contains secret material",
                                         "remove secret material before scheduling");
@@ -1520,9 +1556,9 @@ ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
             }
             cleaned.author_ai = s->ai_name;
         }
-        if (opts_.secret_policy == SecretPolicy::Redact && fault_ != BusFault::SecretMessage) {
-            cleaned.subject = scanner_.scan(cleaned.subject, SecretPolicy::Redact).redacted_text;
-            cleaned.body = scanner_.scan(cleaned.body, SecretPolicy::Redact).redacted_text;
+        if (opts_.secret_policy == SecretPolicy::Redact && active_fault != BusFault::SecretMessage) {
+            cleaned.subject = scan_text(cleaned.subject, SecretPolicy::Redact, active_redactor).redacted_text;
+            cleaned.body = scan_text(cleaned.body, SecretPolicy::Redact, active_redactor).redacted_text;
         }
         rc = schedule_wake(st, cleaned, now_ms, fault_);
         return rc.status;
@@ -1542,15 +1578,49 @@ Status BusEngine::cancel_wake(std::string_view actor_ai, std::string_view wake_i
 }
 
 std::string BusEngine::scheduled(std::string_view ai_name, std::uint64_t caller_session) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
-    return format_scheduled_list(st, ai_name, caller_session);
+    std::string out;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        BusState st;
+        if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
+        out = format_scheduled_list(st, ai_name, caller_session);
+    }
+    return active_redactor ? active_redactor(out) : out;
 }
 
 std::size_t BusEngine::tick() {
     const std::uint64_t now_ms = clock_.now_ms();
     std::size_t fired_count = 0;
+
+    struct ScrubbedWake {
+        std::string subject;
+        std::string body;
+        std::string prompt;
+    };
+    std::map<std::string, ScrubbedWake> pre_scrubbed;
+    {
+        RedactorFn active_redactor;
+        std::vector<ScheduledWake> due_snap;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            active_redactor = redactor_;
+            if (active_redactor) {
+                const BusState st = load_unlocked();
+                if (!st.read_only) due_snap = collect_due_wakes(st, now_ms);
+            }
+        }
+        if (active_redactor) {
+            for (const auto& w : due_snap) {
+                pre_scrubbed[w.id] = ScrubbedWake{
+                    active_redactor(w.subject),
+                    active_redactor(w.body),
+                    active_redactor(format_wake_prompt(w, w.author_ai)),
+                };
+            }
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -1622,10 +1692,11 @@ std::size_t BusEngine::tick() {
                 msg.to_ai = target_ai->name;
                 msg.to_session = dest_sid;
                 msg.origin_session = dest_sid;
-                msg.subject = w.subject;
-                msg.body = w.body;
+                const auto sit = pre_scrubbed.find(w.id);
+                msg.subject = sit != pre_scrubbed.end() ? sit->second.subject : w.subject;
+                msg.body = sit != pre_scrubbed.end() ? sit->second.body : w.body;
                 msg.from_timer = true;
-                msg.prompt = format_wake_prompt(w, w.author_ai);
+                msg.prompt = sit != pre_scrubbed.end() ? sit->second.prompt : format_wake_prompt(w, w.author_ai);
                 if (forwarded) msg.prompt += "\n[nexus: forwarded from archived target to continuing session]";
 
                 if (dest_sid == 0) {
@@ -1656,10 +1727,24 @@ std::size_t BusEngine::tick() {
 
 BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
     BoardPostReceipt rc;
-    if (opts_.secret_policy == SecretPolicy::Refuse && fault_ != BusFault::SecretMessage) {
-        const ScanResult s = scanner_.scan(req.text, SecretPolicy::Refuse);
-        if (!s.clean) {
-            rc.status = Status::Refused("secret_detected", "board note contains secret material",
+    BusFault active_fault = BusFault::None;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_fault = fault_;
+        active_redactor = redactor_;
+    }
+    if (opts_.secret_policy == SecretPolicy::Refuse && active_fault != BusFault::SecretMessage) {
+        bool clean = scan_text(req.text, SecretPolicy::Refuse, active_redactor).clean;
+        for (const auto& f : req.files) {
+            if (!clean) break;
+            if (!scan_text(f.name, SecretPolicy::Refuse, active_redactor).clean ||
+                !scan_text(f.content_id, SecretPolicy::Refuse, active_redactor).clean) {
+                clean = false;
+            }
+        }
+        if (!clean) {
+            rc.status = Status::Refused("secret_detected", "board note or attachment metadata contains secret material",
                                         "remove secret material before posting to board");
             return rc;
         }
@@ -1668,8 +1753,12 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
     std::lock_guard<std::mutex> lock(mu_);
     const Status mst = mutate_writable([&](BusState& st) {
         BoardPostRequest cleaned = req;
-        if (opts_.secret_policy == SecretPolicy::Redact && fault_ != BusFault::SecretMessage) {
-            cleaned.text = scanner_.scan(cleaned.text, SecretPolicy::Redact).redacted_text;
+        if (opts_.secret_policy == SecretPolicy::Redact && active_fault != BusFault::SecretMessage) {
+            cleaned.text = scan_text(cleaned.text, SecretPolicy::Redact, active_redactor).redacted_text;
+            for (auto& f : cleaned.files) {
+                f.name = scan_text(f.name, SecretPolicy::Redact, active_redactor).redacted_text;
+                f.content_id = scan_text(f.content_id, SecretPolicy::Redact, active_redactor).redacted_text;
+            }
         }
         rc = post_board_note(st, cleaned, now_ms);
         return rc.status;
@@ -1679,46 +1768,77 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
 }
 
 std::string BusEngine::board(std::string_view ai_name, bool all) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
-    return format_board_text(st, ai_name, all);
+    std::string out;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        BusState st;
+        if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
+        out = format_board_text(st, ai_name, all);
+    }
+    return active_redactor ? active_redactor(out) : out;
 }
 
 Status BusEngine::board_read(std::string_view ai_name, std::string_view note_id,
                              BoardNote& note_out, std::string& formatted_out) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
-    return read_board_note(st, ai_name, note_id, note_out, formatted_out);
+    RedactorFn active_redactor;
+    Status st_res;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        BusState st;
+        if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
+        st_res = read_board_note(st, ai_name, note_id, note_out, formatted_out);
+    }
+    if (st_res.ok && active_redactor) {
+        note_out.text = active_redactor(note_out.text);
+        for (auto& f : note_out.files) {
+            f.name = active_redactor(f.name);
+            f.content_id = active_redactor(f.content_id);
+        }
+        formatted_out = active_redactor(formatted_out);
+    }
+    return st_res;
 }
 
 BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_view note_id) {
     BoardTakeReceipt rc;
     const std::uint64_t now_ms = clock_.now_ms();
-    std::lock_guard<std::mutex> lock(mu_);
-    if (fault_ == BusFault::DoubleTake) {
-        // Test-only non-atomic read-then-blind-write fault for reversed witness checks.
-        BusState st;
-        if (const Status ls = load_checked_unlocked(st); !ls.ok) {
-            rc.status = ls;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        if (fault_ == BusFault::DoubleTake) {
+            // Test-only non-atomic read-then-blind-write fault for reversed witness checks.
+            BusState st;
+            if (const Status ls = load_checked_unlocked(st); !ls.ok) {
+                rc.status = ls;
+                return rc;
+            }
+            for (auto& n : st.board) {
+                if (n.id == note_id) {
+                    n.taken_by = std::string(ai_name);
+                    n.taken_at_ms = now_ms;
+                    rc.note = n;
+                    rc.status = Status::Ok();
+                }
+            }
             return rc;
         }
-        for (auto& n : st.board) {
-            if (n.id == note_id) {
-                n.taken_by = std::string(ai_name);
-                n.taken_at_ms = now_ms;
-                rc.note = n;
-                rc.status = Status::Ok();
-            }
-        }
-        return rc;
+        const Status mst = mutate_writable([&](BusState& st) {
+            rc = take_board_note(st, ai_name, note_id, now_ms);
+            return rc.status;
+        });
+        if (!mst.ok && rc.status.ok) rc.status = mst;
     }
-    const Status mst = mutate_writable([&](BusState& st) {
-        rc = take_board_note(st, ai_name, note_id, now_ms);
-        return rc.status;
-    });
-    if (!mst.ok && rc.status.ok) rc.status = mst;
+    if (rc.status.ok && active_redactor) {
+        rc.note.text = active_redactor(rc.note.text);
+        for (auto& f : rc.note.files) {
+            f.name = active_redactor(f.name);
+            f.content_id = active_redactor(f.content_id);
+        }
+    }
     return rc;
 }
 
@@ -1733,11 +1853,22 @@ Status BusEngine::snapshot_checked(BusState& out) const {
 }
 
 std::vector<BusMessage> BusEngine::messages_for_session(std::uint64_t session_id) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    const BusState st = load_unlocked();
     std::vector<BusMessage> out;
-    for (const auto& m : st.messages) {
-        if (m.to_session == session_id) out.push_back(m);
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        const BusState st = load_unlocked();
+        for (const auto& m : st.messages) {
+            if (m.to_session == session_id) out.push_back(m);
+        }
+    }
+    if (active_redactor) {
+        for (auto& m : out) {
+            m.subject = active_redactor(m.subject);
+            m.body = active_redactor(m.body);
+            m.prompt = active_redactor(m.prompt);
+        }
     }
     return out;
 }

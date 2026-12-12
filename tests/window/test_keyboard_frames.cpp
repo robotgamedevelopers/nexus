@@ -37,6 +37,10 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#include "pr/text_select.h"
+#endif
 #include "pr/ui.h"
 
 #include "frame_host.h"
@@ -178,8 +182,9 @@ struct Window {
             }
         }
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
-        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         struct Round { Window* w; PrVec2 box; } round{this, contentBox(extent, safe, room)};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Round& r = *static_cast<Round*>(context);

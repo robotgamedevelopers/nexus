@@ -14,8 +14,14 @@ on:
 permissions:
   contents: read
 
+# One group per workflow and pull request number: a newer push to a pull request cancels that PR's older run, queued
+# or running (cancel-in-progress on pull requests only). A push run is never cancelled: each commit has a group of its
+# own. The cancelled run ends at once because its verdict jobs skip in a cancelled run (if: !cancelled(), not
+# always(), which queued them after the cancel and held the group until a Linux runner came free).
 concurrency:
-  group: app-window-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -36,6 +42,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            app/common
             app/store
             app/sync
             app/window
@@ -66,6 +73,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            app/common
             app/store
             app/sync
             app/window
@@ -103,6 +111,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            app/common
             app/store
             app/sync
             app/window
@@ -116,8 +125,7 @@ jobs:
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/window -B $dir -A x64 @toolset -DAPP_WINDOW_MODELS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build $dir --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $dir
           foreach ($made in @('nexus_app_store.lib', 'nexus_app_sync.lib', 'nexus_app_window.lib', 'app_window_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
@@ -127,17 +135,28 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:APP_WINDOW_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
-  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
-  app-window-everywhere:
-    name: app-window-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  app-window-everywhere-legs:
+    name: app-window-everywhere-legs
     needs: [linux, apple, windows]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -145,7 +164,35 @@ jobs:
           sparse-checkout: |
             .github
       - name: Every leg, by name
+        id: verdict
         env:
-          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/everywhere.py app-window-everywhere 2m
+        run: python3 -I .github/everywhere.py app-window-everywhere 2m
+
+  app-window-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      app-window-everywhere${{ needs.app-window-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-window-everywhere-legs.outputs.marker)
+      || ((needs.app-window-everywhere-legs.outputs.state != 'passed' && needs.app-window-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [app-window-everywhere-legs]
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.app-window-everywhere-legs.result }}
+          STATE: ${{ needs.app-window-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.app-window-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.app-window-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.app-window-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-app-window-everywhere: not verified: app-window-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=app-window-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=app-window-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi

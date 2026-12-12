@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -45,7 +46,8 @@ struct SessionConfig {
     std::string memory_dir;
     std::string model;
     std::string effort;
-    bool admin = false;
+    // No admin field: whether a session's AI is admin (unwalled, and allowed Mock) is never taken from the config or
+    // its stored record, only from the server's seat registry through set_admin_authority at each start.
     bool limited = true;
     bool include_project_tools = true;
     bool native_bus_sender = false;
@@ -53,6 +55,8 @@ struct SessionConfig {
     std::vector<std::string> read_dirs;
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
+    // Outbound TCP ports the walled driver may reach on any host; unset keeps WallOptions' default ({"443"}).
+    std::optional<std::vector<std::string>> net_tcp;
 };
 
 struct SessionSnapshot {
@@ -64,13 +68,19 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
-    std::deque<std::string> queue;
+    struct QueuedPrompt {
+        std::string text;
+        bool is_peer = false;
+        bool is_wake = false;
+    };
+    std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -115,9 +125,48 @@ struct SessionSnapshot {
 enum class SessionActivity { Working, Busy, Idle, Down };
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
+class TurnStreamRedactor {
+public:
+    virtual ~TurnStreamRedactor() = default;
+    virtual std::string feed(std::string_view chunk) = 0;
+    virtual std::string finish() = 0;
+};
+
+using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
+
+struct CorruptSessionRecord {
+    std::string key;
+    std::string error;
+    std::string quarantined_key;
+    std::uint64_t quarantined_at_ms = 0;
+};
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
+    static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
+    // How long, in the caller's now_ms, a driver whose stdout closed may take to exit before it is reset anyway,
+    // and the most polls it may take (a bound that holds even if a caller's clock stands still).
+    static inline constexpr std::uint64_t kEofReapGraceMs = 250;
+    static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
+
+    using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
+                                             std::vector<std::string>&, std::vector<int>&)>;
+    void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+
+    // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
+    // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
+    // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
+    static bool mock_harness_allowed_in_build() noexcept;
+
+    // Whether an AI is admin: the server's authority, asked by ai_name at every start (the engine answers from the
+    // vault's seat registry, SeatRecord::is_admin). With none set, every AI is non-admin, so walled or refused.
+    using AdminAuthority = std::function<bool(const std::string& ai_name)>;
+    void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
+    bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
+
+    ~DriverSessionManager();
+    void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
@@ -128,7 +177,8 @@ public:
                                 std::string server_home,
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
-                                DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
+                                DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
+                                AdminAuthority admin_authority = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
@@ -136,7 +186,9 @@ public:
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
+    const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
@@ -144,11 +196,13 @@ public:
 
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
-    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
+    // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
+    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
+                        std::optional<int> dial_fd = std::nullopt);
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false);
+                         bool is_peer = false, std::uint64_t now_ms = 0);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -179,6 +233,9 @@ public:
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
     std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0);
+    // Clears sign_in_held after the person signs in (and resumes queued prompts / pending wakes if not credit-held).
+    Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
+    std::vector<std::string> clear_account_sign_in_hold(std::string_view account, std::uint64_t now_ms = 0);
 
     // Formats 4-line nexus_health readout for a session.
     std::string health_report(const std::string& session_id,
@@ -215,15 +272,23 @@ private:
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
+        std::unique_ptr<TurnStreamRedactor> turn_redactor;
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
+        // Driver stdout reached EOF before its exit was seen: the first poll's now_ms, and polls since. The
+        // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
+        std::optional<std::uint64_t> eof_since_ms;
+        std::uint32_t eof_polls = 0;
+        // The launch decision the running driver was started (or adopted) under; empty with no driver.
+        std::string started_key;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
+    Status persist_record(const std::string& session_id, Bytes record);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
@@ -231,20 +296,42 @@ private:
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
+    Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
+                          std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
+    bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
+    static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
+    static constexpr std::string_view kSessionRecordTooLarge =
+        "session record with this turn would exceed the store's max value bytes";
+    static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
     void sync_steer_tracking(Runtime& rt);
+    std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
+    std::string scrub_text(std::string_view in) const;
+    void flush_turn_redactor(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
+    // Everything the wall decision for a start depends on, admin from the authority included, as one string.
+    std::string launch_key(const SessionConfig& cfg) const;
+    // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
+    // down, so the next start decides again through the gates.
+    void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
 
     store::Store& store_;
     ProcessHost& host_;
     std::string server_guid_;
+    std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    WallWrapper wall_wrapper_;
+    AdminAuthority admin_authority_;
+    TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
+    std::vector<CorruptSessionRecord> corrupt_sessions_;
 };
 
 } // namespace nexus::app::drivers

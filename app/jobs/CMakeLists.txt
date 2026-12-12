@@ -58,6 +58,17 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     add_test(NAME app_jobs_test COMMAND app_jobs_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
     set_tests_properties(app_jobs_test PROPERTIES TIMEOUT 60)
 
+    # The output drain as a unit: channel selection by name and the drain loop's bounds, over scripted reads (no
+    # descriptors, processes, sockets or clock).
+    add_executable(app_jobs_drain_unit_test tests/drain_unit_test.cpp)
+    target_link_libraries(app_jobs_drain_unit_test PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_drain_unit_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_drain_unit_test PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
+    add_test(NAME app_jobs_drain_unit_test COMMAND app_jobs_drain_unit_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
+    set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
@@ -126,6 +137,9 @@ if(NEXUS_APP_JOBS_MODELS)
     jobs_tlc(app_tlc_jobs_autostart AppJobs witnesses/WAppJobsAutoStart.cfg invariant PROPERTY NeverAutoRestart NODEADLOCK)
     jobs_tlc(app_tlc_jobs_symlinkescape AppJobs witnesses/WAppJobsSymlinkEscape.cfg invariant PROPERTY HousekeepNoEscape NODEADLOCK)
     jobs_tlc(app_tlc_jobs_unwalledjob AppJobs witnesses/WAppJobsUnwalledJob.cfg invariant PROPERTY AllNonAdminJobsWalled NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_drainplan AppJobs witnesses/WAppJobsDrainPlan.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_drainfirst3 AppJobs witnesses/WAppJobsDrainFirst3.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_loseonrestart AppJobs witnesses/WAppJobsLoseOnRestart.cfg invariant PROPERTY CommittedJobSurvivesRestart NODEADLOCK)
     foreach(seed 1 2 3)
         jobs_tlc(app_tlc_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
                  WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)

@@ -1,5 +1,7 @@
 #include "wall_spec.h"
 
+#include "common/ai_name.h"
+
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -122,7 +124,7 @@ bool is_valid_ai_name(std::string_view name) {
     for (unsigned char c : name) {
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
     }
-    return true;
+    return ai_name::windows_alias_reason(name) == nullptr;
 }
 
 std::string join_root(std::string_view norm_root, std::string_view rel) {

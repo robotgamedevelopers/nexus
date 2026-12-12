@@ -96,7 +96,17 @@ public:
         return "0000000000000000000000000000000000000000";
     }
 
-    Status request(const HttpRequest& req, HttpResponse& resp) override {
+    struct WalkSession final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        out_tls = {"TLSv1.3", tls_pq ? "X25519MLKEM768" : "X25519", "TLS_AES_256_GCM_SHA384", true};
+        out_session = std::make_unique<WalkSession>();
+        return Status{};
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
         resp = HttpResponse{};
         resp.tls = {"TLSv1.3", tls_pq ? "X25519MLKEM768" : "X25519", "TLS_AES_256_GCM_SHA384", true};
         resp.status_code = 200;
@@ -309,7 +319,7 @@ int main(int argc, char** argv) {
         } else if (act == 1) {
             // Push guard probe on protected vs feature branch.
             const bool prot = rnd.below(2) == 0;
-            PushRequest pr_req{"/tmp/nonexistent", {"mas-bandwidth", "nexus"}, "origin", "",
+            PushRequest pr_req{"/tmp/nonexistent", {"mas-bandwidth", "nexus"}, "origin", "https://github.com/mas-bandwidth/nexus.git",
                                prot ? "main" : "feat/walk", false, false};
             // Verify guard via real GitEngine::push on protected branch vs clean authorization!
             if (prot) {

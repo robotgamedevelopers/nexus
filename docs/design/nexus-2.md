@@ -1,7 +1,12 @@
 # nexus 2: core, application, scripting
 
-Status: design, on branch `v2` (from main at bb73e4f9, 2026-12-04). No code yet. Everything marked **proposed** goes
-beyond Glenn's words and is his to overrule. The core's internal layer list is settled with Glenn, 2026-12-04.
+Status: active implementation on branch `v2` (branched from `main` at `bb73e4f9`, 2026-12-04). Today `v2` builds the
+kernel (`core/` L1–L9), engine libraries (`app/` A1–A13), and scripting layer (`game/` S1–S9) with unit tests, TLA+
+models, and a mock-backed 31-layer E2E harness (`v2_full_stack_e2e_test`); config-driven roster/owner identity (L2),
+live window-to-server sync, real Claude/Codex CLI turns, and live Starlark reload (L3), a real interactive `Nexus.app`
+window (L4), fresh-Mac install/setup (L5), and cold-start acceptance (L6) are still in progress (see
+[docs/ROADMAP.md](../ROADMAP.md)). Everything marked **proposed** goes beyond Glenn's words and is his to overrule.
+The core's internal layer list is settled with Glenn, 2026-12-04.
 
 ## The brief, in Glenn's words (2026-12-04, in order)
 
@@ -294,21 +299,21 @@ nexus recoverable without it, it moves up.**
 
 Glenn: "OK sounds good." Bottom up. Each is secured before the next starts: a TLA+ model with reversed witnesses, a
 code-bound trace check in CI, a layout model where it does index arithmetic, tests on a real directory including
-every refusal, a second reader's probes, then locked with Glenn. The dependency, size and `core-everywhere` checks
-run from core's first commit. The line estimates are proposed.
+every refusal, a second reader's probes, then locked with Glenn. The dependency and `core-everywhere` checks
+run from core's first commit.
 
-| # | layer | owns | lines |
-|---|---|---|---|
-| 1 | Platform | durable file writes, ping-pong in-place I/O, ballast preallocation/truncation, a lock, process spawn with OS resource limits and reap, sockets, descriptor passing (POSIX and Win32), emergency FD reserve, no Prax | 2,800 |
-| 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back (`ENOSPC`-safe), the two service files | 400 |
-| 3 | Core record | `good_ring[0..2]`, last good, shun, probation, the held-process table, ping-pong slots (`record.slot.a`/`b`) + ballast `ENOSPC` survival, the handover bytes; schema, versioned | 700 |
-| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart | 1,100 |
-| 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap | 680 |
-| 6 | Core/application interface | the versioned protocol over schema (`min_readable_state_epoch` / `current_state_epoch`), bounded non-blocking framing, refusals, handover, health | 750 |
-| 7 | Application supervisor & CLI | place (PQ signed + `apps/` GC), start beside, check, switch, probation, `good_ring[0..2]` step-back, warm rollback, crash-loop rescue, `status`/`logs`/`rollback`/`last-good`/`shun` CLI | 2,200 |
-| — | Crypto (`core/crypto`) | self-contained zero-OpenSSL FIPS 204 `ML-DSA-65` + RFC 8032 `Ed25519` + SHA-256/512/SHAKE hybrid verifier (`trusted_keys`) | 1,650 |
-| 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 1,070 |
-| 9 | Rescue view | bare PTY terminal renderer (bitmap font, VT parser, grid); recovery verbs moved to CLI | 650 |
+| # | layer | owns |
+|---|---|---|
+| 1 | Platform | durable file writes, ping-pong in-place I/O, ballast preallocation/truncation, a lock, process spawn with OS resource limits and reap, sockets, descriptor passing (POSIX and Win32), emergency FD reserve, no Prax |
+| 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back (`ENOSPC`-safe), the two service files |
+| 3 | Core record | `good_ring[0..2]`, last good, shun, probation, the held-process table, ping-pong slots (`record.slot.a`/`b`) + ballast `ENOSPC` survival, the handover bytes; schema, versioned |
+| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart |
+| 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap |
+| 6 | Core/application interface | the versioned protocol over schema (`min_readable_state_epoch` / `current_state_epoch`), bounded non-blocking framing, refusals, handover, health |
+| 7 | Application supervisor & CLI | place (PQ signed + `apps/` GC), start beside, check, switch, probation, `good_ring[0..2]` step-back, warm rollback, crash-loop rescue, `status`/`logs`/`rollback`/`last-good`/`shun` CLI |
+| — | Crypto (`core/crypto`) | self-contained zero-OpenSSL FIPS 204 `ML-DSA-65` + RFC 8032 `Ed25519` + SHA-256/512/SHAKE hybrid verifier (`trusted_keys`) |
+| 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) |
+| 9 | Rescue view | bare PTY terminal renderer (bitmap font, VT parser, grid); recovery verbs moved to CLI |
 
 ### Layer notes
 

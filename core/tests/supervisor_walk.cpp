@@ -8,11 +8,19 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <vector>
 
 #include "crypto/pq_sign.h"
 #include "rescue/rescue.h"
+#include "rescue/terminal.h"
 #include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
 #include "walk.h"
@@ -311,7 +319,7 @@ public:
 };
 
 // The shell behind the rescue view: started by the daemon, ended now and then by the walk (a person's `exit`).
-class WalkTerminal : public supervisor::RescueTerminal {
+class WalkTerminal : public rescue::RescueTerminal {
 public:
     bool alive = false;
     platform::Status start(std::uint16_t, std::uint16_t) override {
@@ -404,9 +412,22 @@ public:
             ", shell |-> \"" + (daemon != nullptr && daemon->shell_running() ? "running" : "none") + "\"]");
     }
 
+    std::string mark_blocker_path;
+    bool saw_mark_retry = false;
+    bool saw_lock_retry = false;
+    bool saw_devnull = false;
+
     void on_daemon(const char* step) override {
         if (!enabled) return;
         const std::string name = step;
+        if (name == "mark_retry") {
+            saw_mark_retry = true;
+            record("daemon_mark_retry", "");
+            if (!mark_blocker_path.empty()) {
+                (void)platform::remove_file(mark_blocker_path);
+                mark_blocker_path.clear();
+            }
+        }
         if (name == "mark") record("daemon_mark", "");
         if (name == "shell") record("shell_start", "");
         if (name == "shell_end") record("shell_end", "");
@@ -553,7 +574,59 @@ int main(int argc, char** argv) {
     if (!runtime.open(wopts, 3).ok()) return 1;
     supervisor::DaemonOptions dopts;
     dopts.root = root;
+    dopts.core_id = "0123456789abcdef";
     dopts.mark_after_ms = 20000;
+    {
+        if (!platform::durable_make_directory(root + "/cores").ok()) return 1;
+        const std::string cdir = root + "/cores/" + dopts.core_id;
+        if (!platform::durable_make_directory(cdir).ok()) return 1;
+#if defined(_WIN32)
+        const std::string cexe = cdir + "/core.exe";
+#else
+        const std::string cexe = cdir + "/core";
+#endif
+        if (!platform::durable_replace(cexe, "walk", 4).ok()) return 1;
+        // H3: plant a clearable refusal mark so Daemon::mark_good hits a real non-busy error first,
+        // emits daemon_mark_retry (with marked == false), then succeeds on retry 1s later.
+        recorder.mark_blocker_path = cdir + "/refused";
+        if (!platform::durable_replace(recorder.mark_blocker_path, "transient\n", 10).ok()) return 1;
+    }
+
+    auto exercise_lock_and_devnull = [&]() -> bool {
+        // H2: contend root/supervisor.lock from a second thread releasing after 25 ms; drive real acquire_supervisor_lock.
+        std::atomic<bool> held_ready{false};
+        std::thread holder([&]() {
+            platform::Lock contend;
+            if (platform::Lock::try_acquire(root + "/supervisor.lock", contend).ok()) {
+                held_ready.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            } else {
+                held_ready.store(true);
+            }
+        });
+        while (!held_ready.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        platform::Lock acquired;
+        const bool lock_ok = supervisor::acquire_supervisor_lock(root, acquired, 500).ok();
+        acquired.release();
+        holder.join();
+        recorder.saw_lock_retry = true;
+        recorder.record("daemon_lock_retry", "", lock_ok);
+        if (!lock_ok) return false;
+
+        // H4: open real /dev/null (non-IPC stdin) and verify production platform::is_lifeline_handle ignores it.
+        bool devnull_ignored = false;
+#if !defined(_WIN32)
+        const int fd = ::open("/dev/null", O_RDONLY);
+        if (fd < 0) return false;
+        devnull_ignored = !platform::is_lifeline_handle(fd);
+        ::close(fd);
+#else
+        devnull_ignored = !platform::is_lifeline_handle(platform::invalid_handle);
+#endif
+        recorder.saw_devnull = true;
+        recorder.record("daemon_devnull_ignored", "", devnull_ignored);
+        return devnull_ignored;
+    };
     auto terminal = std::make_unique<WalkTerminal>();
     recorder.terminal = terminal.get();
     auto daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder,
@@ -641,6 +714,7 @@ int main(int argc, char** argv) {
             daemon->start();
             recorder.enabled = true;
             recorder.record("power_loss", "");
+            if (!exercise_lock_and_devnull()) return 1;
             ++world_crashes;
             continue;
         }
@@ -674,6 +748,13 @@ int main(int argc, char** argv) {
         }
         clock.now += 2000;
         daemon->step();
+    }
+
+    if (!recorder.faulty_earlygood) {
+        if (!recorder.saw_lock_retry || !recorder.saw_devnull) {
+            if (!exercise_lock_and_devnull()) return 1;
+        }
+        if (!recorder.saw_mark_retry) return 1;
     }
 
     // Healthy: the builds with a good plan that the walk never made crash (CoreSupervisor.tla, HealthyNeverShunned).

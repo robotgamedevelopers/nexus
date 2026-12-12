@@ -42,6 +42,8 @@ one short line under the transcript, and the draft stays.
 | `/stop` | window | a stop, as Command-Escape; words after it ignored |
 | `/load` | window | opens Load exactly as Command-L does, by the same path (R219; 7.17); the draft clears when it opens; words after it: one line, the draft stays |
 | `/close` | window | asks first: the draft becomes `close_session.confirm` and `close_session.ask` shows; Enter on it asks the server to close the session, which decides (R157) |
+| `/close all` | window | stops busy sessions immediately and never waits, closing them by the same path as `/close` (v1 #1293 `74e09c8b`, R268) |
+| `/merge` | window | stops busy source sessions immediately and never waits; durably records its `dropped` and `stopped` lists in the store across server restarts (v1 #1293 `74e09c8b`, R268) |
 | `/restart` | window | restarts this window only; the server and sessions go on |
 | `/quit` | window | quits this window (10.20) |
 

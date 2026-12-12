@@ -219,6 +219,33 @@ PullRequestInfo pr_from_json(const JsonVal& j) {
     return info;
 }
 
+bool is_valid_https_base_url(const std::string& url, std::string& why) {
+    if (url.size() <= 8) {
+        why = "api_base_url must use https:// with a non-empty host";
+        return false;
+    }
+    for (char ch : url) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c <= 0x20 || c == 0x7f) {
+            why = "api_base_url contains whitespace or control characters";
+            return false;
+        }
+    }
+    std::string scheme = url.substr(0, 8);
+    for (char& ch : scheme) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (scheme != "https://") {
+        why = "non-HTTPS api_base_url refused before sending credentials";
+        return false;
+    }
+    if (url[8] == '/' || url[8] == '?' || url[8] == '#') {
+        why = "api_base_url missing host";
+        return false;
+    }
+    return true;
+}
+
 const char* merge_method_name(MergeMethod m) {
     switch (m) {
         case MergeMethod::merge: return "merge";
@@ -230,8 +257,53 @@ const char* merge_method_name(MergeMethod m) {
 
 }  // namespace
 
-ForgeClient::ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit, ForgeConfig cfg)
-    : http_(http), creds_(creds), audit_(audit), cfg_(std::move(cfg)) {}
+Status PqHttpsClient::open_verified_session(const std::string& url, const PqTlsPolicy& policy,
+                                            TlsHandshakeInfo& out_tls,
+                                            std::unique_ptr<Session>& out_session) {
+    std::string why;
+    if (!is_valid_https_base_url(url, why)) {
+        return Status{Code::invalid, 0, "pq-tls: " + why};
+    }
+    out_tls = TlsHandshakeInfo{};
+    out_session.reset();
+    Status cs = connect_and_handshake(url, policy, out_tls, out_session);
+    if (!cs.ok()) {
+        out_session.reset();
+        return cs;
+    }
+    if (!out_session) {
+        return Status{Code::invalid, 0, "pq-tls: transport returned null session after handshake"};
+    }
+    if (!validate_pq_tls_handshake(out_tls, policy, why)) {
+        out_session.reset();
+        return Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"};
+    }
+    return Status{};
+}
+
+Status PqHttpsClient::finish_on_verified_session(Session& session, const TlsHandshakeInfo& handshake_tls,
+                                                 const HttpRequest& req, HttpResponse& resp) {
+    Status ss = send_on_session(session, req, resp);
+    if (!ss.ok()) return ss;
+    if (resp.tls.tls_version.empty()) resp.tls = handshake_tls;
+    std::string why;
+    if (!validate_pq_tls_handshake(resp.tls, req.tls_policy, why)) {
+        return Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"};
+    }
+    return Status{};
+}
+
+Status PqHttpsClient::request(const HttpRequest& req, HttpResponse& resp) {
+    TlsHandshakeInfo tls;
+    std::unique_ptr<Session> session;
+    Status os = open_verified_session(req.url, req.tls_policy, tls, session);
+    if (!os.ok()) return os;
+    return finish_on_verified_session(*session, tls, req, resp);
+}
+
+ForgeClient::ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit,
+                         ForgeConfig cfg, const Redactor* redactor)
+    : http_(http), creds_(creds), audit_(audit), cfg_(std::move(cfg)), redactor_(redactor) {}
 
 Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo, const std::string& audit_op,
                               const std::string& method, const std::string& path, const std::string& body,
@@ -242,31 +314,45 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
         return Status{Code::invalid, 0, why};
     }
 
-    std::string token;
-    Status cs = creds_.token_for(caller, repo, token);
-    if (!cs.ok() || token.empty()) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred", "refused",
-                      cs.ok() ? "empty token" : cs.what);
-        return cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs;
+    if (!is_valid_https_base_url(cfg_.api_base_url, why)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:tls", "refused", why);
+        return Status{Code::invalid, 0, "forge tls: " + why};
     }
 
+    const std::string full_url = cfg_.api_base_url + path;
     Redactor red;
-    red.add_secret(token);
-
-    HttpRequest req;
-    req.method = method;
-    req.url = cfg_.api_base_url + path;
-    req.headers.push_back({"Accept", "application/vnd.github+json"});
-    req.headers.push_back({"Authorization", "Bearer " + token});
-    req.headers.push_back({"Content-Type", "application/json"});
-    req.body = body;
-    // Scrub temporary credential copy promptly from caller local before external processing.
-    token.assign(token.size(), '\0');
-
-    Status hs = http_.request(req, out);
+    if (redactor_ != nullptr) {
+        red.set_scrubber([r = redactor_](std::string_view sv) { return r->redact(std::string(sv)); });
+    }
+    bool cred_failed = false;
+    Status hs = http_.request_after_tls(
+        full_url, cfg_.tls_policy,
+        [&](HttpRequest& req) -> Status {
+            std::string token;
+            Status cs = creds_.token_for(caller, repo, token);
+            if (!cs.ok() || token.empty()) {
+                cred_failed = true;
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred", "refused",
+                                    cs.ok() ? "empty token" : cs.what);
+                return cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs;
+            }
+            red.add_secret(token);
+            req.method = method;
+            req.headers.push_back({"Accept", "application/vnd.github+json"});
+            req.headers.push_back({"Authorization", "Bearer " + token});
+            req.headers.push_back({"Content-Type", "application/json"});
+            req.body = body;
+            // Scrub temporary credential copy promptly from caller local before external processing.
+            token.assign(token.size(), '\0');
+            return Status{};
+        },
+        out);
     if (!hs.ok()) {
-        (void)audit_.record(AuditKind::job_exit, caller.principal, "forge:" + audit_op, "transport_error",
-                      red.redact(hs.what));
+        if (cred_failed) return hs;
+        const bool is_tls_refusal = (hs.code == Code::invalid && hs.what.find("pq-tls") != std::string::npos);
+        (void)audit_.record(is_tls_refusal ? AuditKind::capability_refused : AuditKind::job_exit,
+                            caller.principal, is_tls_refusal ? "forge:pq-tls" : ("forge:" + audit_op),
+                            is_tls_refusal ? "refused" : "transport_error", red.redact(hs.what));
         return Status{hs.code, hs.os_error, red.redact(hs.what)};
     }
 
@@ -282,6 +368,7 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
         return Status{Code::os, out.status_code,
                       "forge " + audit_op + " http " + std::to_string(out.status_code) + ": " + cleaned};
     }
+    out.body = red.redact(out.body);
     return Status{};
 }
 
@@ -344,6 +431,10 @@ Status ForgeClient::list_prs(const CallerIdentity& caller, const RepoRef& repo, 
     return Status{};
 }
 
+bool check_not_verified(const std::string& check_name) {
+    return !check_name.empty() && check_name.back() == ')' && check_name.find(" (not verified: ") != std::string::npos;
+}
+
 Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
                               CiStatusReport& out) {
     out = CiStatusReport{};
@@ -352,20 +443,47 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
     }
     out.head_sha = head_sha40;
 
-    HttpResponse cr_resp;
-    const std::string cr_path = "/repos/" + repo.org + "/" + repo.name + "/commits/" + head_sha40 + "/check-runs";
-    Status s = call_json(caller, repo, "ci_check_runs", "GET", cr_path, {}, cr_resp);
-    if (!s.ok()) return s;
-
-    JsonVal cr_json;
-    if (!JsonParser(cr_resp.body).parse(cr_json)) {
-        return Status{Code::invalid, 0, "forge ci_status: invalid check-runs JSON"};
-    }
-
+    // Every page of check runs is read: v2 commits carry more than 100, and a failed or not-verified check on a later
+    // page must still refuse the merge. Pages are asked for at 100 a page and read until one comes back short; a page
+    // that cannot be read, or a read that ends short of the total GitHub gave, refuses: the CI is not known.
     bool any_failed = false;
     bool any_pending = false;
     bool any_passed = false;
-    if (const JsonVal* arr = cr_json.get("check_runs"); arr != nullptr && arr->kind == JKind::arr_v) {
+    bool any_unverified = false;
+    const auto unreadable = [&](const std::string& why_unread, Code code = Code::invalid, int os_error = 0) {
+        out.overall_state = "unreadable";
+        out.all_passed = false;
+        return Status{code, os_error,
+                      "forge ci_status: check runs at " + head_sha40 + " could not all be read (" + why_unread +
+                          "): CI not verified, refused"};
+    };
+    constexpr std::size_t kPerPage = 100;
+    constexpr int kMaxPages = 50;
+    const std::string cr_base = "/repos/" + repo.org + "/" + repo.name + "/commits/" + head_sha40 + "/check-runs";
+    std::size_t runs_read = 0;
+    long long total_count = -1;
+    for (int page = 1;; ++page) {
+        if (page > kMaxPages) {
+            return unreadable("more than " + std::to_string(kMaxPages * kPerPage) + " check runs");
+        }
+        HttpResponse cr_resp;
+        const std::string cr_path =
+            cr_base + "?per_page=" + std::to_string(kPerPage) + "&page=" + std::to_string(page);
+        Status s = call_json(caller, repo, "ci_check_runs", "GET", cr_path, {}, cr_resp);
+        if (!s.ok()) return unreadable("page " + std::to_string(page) + ": " + s.what, s.code, s.os_error);
+
+        JsonVal cr_json;
+        if (!JsonParser(cr_resp.body).parse(cr_json)) {
+            return unreadable("page " + std::to_string(page) + ": invalid check-runs JSON");
+        }
+        const JsonVal* arr = cr_json.get("check_runs");
+        if (arr == nullptr || arr->kind != JKind::arr_v) {
+            return unreadable("page " + std::to_string(page) + ": no check_runs array");
+        }
+        if (const JsonVal* tc = cr_json.get("total_count"); tc != nullptr && tc->kind == JKind::num_v &&
+                                                            std::isfinite(tc->num) && tc->num >= 0) {
+            total_count = static_cast<long long>(tc->num);
+        }
         for (const JsonVal& run : arr->arr) {
             CheckRunStatus chk;
             chk.name = run.get_str("name");
@@ -373,13 +491,23 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
             chk.conclusion = run.get_str("conclusion");
             if (chk.status != "completed") {
                 any_pending = true;
-            } else if (chk.conclusion == "success" || chk.conclusion == "neutral" || chk.conclusion == "skipped") {
-                any_passed = true;
-            } else {
+            } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
                 any_failed = true;
+            } else if (check_not_verified(chk.name)) {
+                // An -everywhere check whose legs did not all finish (.github/everywhere.py): green, but no verdict on
+                // the code. Never read as passed: it is to be run again.
+                any_unverified = true;
+            } else {
+                any_passed = true;
             }
             out.checks.push_back(std::move(chk));
         }
+        runs_read += arr->arr.size();
+        if (arr->arr.size() < kPerPage) break;
+        if (total_count >= 0 && runs_read >= static_cast<std::size_t>(total_count)) break;
+    }
+    if (total_count >= 0 && runs_read < static_cast<std::size_t>(total_count)) {
+        return unreadable("read " + std::to_string(runs_read) + " of " + std::to_string(total_count));
     }
 
     HttpResponse st_resp;
@@ -398,6 +526,9 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
 
     if (any_failed) {
         out.overall_state = "failure";
+        out.all_passed = false;
+    } else if (any_unverified) {
+        out.overall_state = "not_verified";
         out.all_passed = false;
     } else if (any_pending || !any_passed) {
         out.overall_state = "pending";
@@ -436,7 +567,11 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
             (void)audit_.record(AuditKind::capability_refused, caller.principal,
                           "forge:pr#" + std::to_string(req.pr_number), "refused",
                           "ci=" + ci.overall_state);
-            return Status{Code::invalid, 0, "forge merge_pr: CI is not green at " + req.expected_head_sha};
+            return Status{Code::invalid, 0,
+                          ci.overall_state == "not_verified"
+                              ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
+                                    " (a check's legs did not all finish): run it again"
+                              : "forge merge_pr: CI is not green at " + req.expected_head_sha};
         }
         for (const std::string& req_name : req.required_checks) {
             bool ok = false;

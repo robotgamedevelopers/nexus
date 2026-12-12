@@ -26,6 +26,9 @@
 
 #include "pr/compress_select.h"
 #include "pr/font_set.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#endif
 #include "pr/png.h"
 #include "pr/layout_query.h"
 #include "pr/text_font.h"

@@ -48,8 +48,12 @@
 #include "pr/app_android.h"
 #include "pr/app_device.h"
 #include "pr/app_select.h"
+#include "prax_compat.h"
 #include "pr/draw_select.h"
 #include "pr/font_set.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#endif
 #include "pr/gpu_select.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
@@ -387,7 +391,7 @@ bool open(void* context, PrStudioWindow* window) {
     a.hitch.setRefreshRate(prAppDisplays(prStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
     std::fprintf(stderr, "nexus: the window opened (display %.0fx%.0f at %.0f Hz, ratio %.2f, headroom %.2f)\n",
         double(info.extent.x), double(info.extent.y), double(info.refreshRate), double(info.display.pixelRatio),
-        double(info.display.headroom));
+        double(praxDisplayHeadroom(info.display)));
     return true;
 }
 

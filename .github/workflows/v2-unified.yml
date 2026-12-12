@@ -1,8 +1,9 @@
 # Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover):
 # verifies that a plain top-level `cmake -S . -B "$NEXUS_BUILD"` builds the unified Kernel, Engine,
-# and Game stack within all line-count and dependency budgets (`core <= 12,000` LOC) and passes the
-# whole-stack 3-tier E2E runtime (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
-# client E2E, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS fleet runners.
+# and Game stack within all dependency allow-lists and passes the mock-backed whole-stack 3-tier E2E
+# verification harness (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
+# `--verify-client` check, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS
+# fleet runners. Note: this 31-layer E2E is mock-backed, not yet a live real-CLI or interactive-window E2E.
 
 name: v2-unified
 
@@ -15,8 +16,14 @@ on:
 permissions:
   contents: read
 
+# One group per workflow and pull request number: a newer push to a pull request cancels that PR's older run, queued
+# or running (cancel-in-progress on pull requests only). A push run is never cancelled: each commit has a group of its
+# own. The cancelled run ends at once because its verdict jobs skip in a cancelled run (if: !cancelled(), not
+# always(), which queued them after the cancel and held the group until a Linux runner came free).
 concurrency:
-  group: v2-unified-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,7 +50,7 @@ jobs:
         with:
           name: v2-unified-${{ matrix.target }}
           rust: "true"
-      - name: Configure, build, verify budgets, and run 31-layer E2E stack
+      - name: Configure, build, verify link allow-lists, and run mock-backed 31-layer E2E stack
         shell: bash
         env:
           BUILD_CC: ${{ matrix.cc }}
@@ -62,9 +69,16 @@ jobs:
             nexus_core nexus-engine application nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
-            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test
+            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test \
+            app_engine_tests
+          # app_engine_tests: every engine_* and app_engine_* test executable in app/CMakeLists.txt, found by name, so
+          # a change to an engine type cannot leave one unbuilt and broken (app_engine_redaction_test was, until
+          # #1334); the ctest pattern below runs them all. Among them app_engine_wall_test, the production wall end to
+          # end (nexus-wall-exec, Landlock + seccomp, the plan memfd at --plan-fd, walled jobs, edges'
+          # run_walled_command and a walled driver). Linux only: app.yml builds app/ alone, where
+          # NEXUS_UNIFIED_ENGINE is off, so these legs are the ones that build the engine.
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|app_engine_.*)$"
 
   macos:
     name: v2-unified (macos-arm64)
@@ -79,7 +93,7 @@ jobs:
         with:
           name: v2-unified-macos-arm64
           rust: "true"
-      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run 31-layer E2E stack
+      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run mock-backed 31-layer E2E stack
         shell: bash
         run: |
           set -euo pipefail
@@ -98,17 +112,28 @@ jobs:
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
 
-  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
-  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
-  v2-unified-everywhere:
-    name: v2-unified-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  v2-unified-everywhere-legs:
+    name: v2-unified-everywhere-legs
     needs: [linux, macos]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -116,7 +141,35 @@ jobs:
           sparse-checkout: |
             .github
       - name: Every leg, by name
+        id: verdict
         env:
-          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/everywhere.py v2-unified-everywhere 2m
+        run: python3 -I .github/everywhere.py v2-unified-everywhere 2m
+
+  v2-unified-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      v2-unified-everywhere${{ needs.v2-unified-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.v2-unified-everywhere-legs.outputs.marker)
+      || ((needs.v2-unified-everywhere-legs.outputs.state != 'passed' && needs.v2-unified-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [v2-unified-everywhere-legs]
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.v2-unified-everywhere-legs.result }}
+          STATE: ${{ needs.v2-unified-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.v2-unified-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.v2-unified-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.v2-unified-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-v2-unified-everywhere: not verified: v2-unified-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=v2-unified-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=v2-unified-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi

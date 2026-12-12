@@ -1,11 +1,29 @@
 #include "wire.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <optional>
 
 namespace nexus::app::sync {
 namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
+
+std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
+    return client_id + "#" + std::to_string(epoch);
+}
+
+std::optional<std::pair<std::string, std::uint64_t>> parse_dedup_store_key(const std::string& key) {
+    const std::size_t hash = key.rfind('#');
+    if (hash == std::string::npos || hash == 0 || hash + 1 >= key.size()) return std::nullopt;
+    std::uint64_t epoch = 0;
+    const char* begin = key.data() + hash + 1;
+    const char* end = key.data() + key.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, epoch);
+    if (ec != std::errc{} || ptr != end) return std::nullopt;
+    return std::make_pair(key.substr(0, hash), epoch);
+}
 
 void write_schema(store::Writer& w, const store::SchemaVersion& sv) {
     w.u16(sv.major);
@@ -25,6 +43,304 @@ void ServerSync::set_command_handler(CommandHandler handler) {
     cmd_handler_ = std::move(handler);
 }
 
+Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& client_id) {
+    if (conn_id == 0 || client_id.empty()) {
+        return Status::make(Code::Refused, "invalid connection binding");
+    }
+    std::lock_guard<std::mutex> g(mu_);
+    if (auto cit = conn_to_client_.find(conn_id); cit != conn_to_client_.end() && cit->second != client_id) {
+        return Status::make(Code::Refused, "connection already bound to a different client_id");
+    }
+    if (auto lit = live_client_to_conn_.find(client_id); lit != live_client_to_conn_.end() && lit->second != conn_id) {
+        return Status::make(Code::Refused, "client_id already bound to another live connection");
+    }
+    conn_to_client_[conn_id] = client_id;
+    live_client_to_conn_[client_id] = conn_id;
+    return Status::ok();
+}
+
+void ServerSync::unbind_connection(std::uint64_t conn_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = conn_to_client_.find(conn_id);
+    if (it != conn_to_client_.end()) {
+        auto lit = live_client_to_conn_.find(it->second);
+        if (lit != live_client_to_conn_.end() && lit->second == conn_id) {
+            live_client_to_conn_.erase(lit);
+        }
+        conn_to_client_.erase(it);
+    }
+}
+
+void ServerSync::set_active_connection(std::uint64_t conn_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    active_conn_id_ = (conn_id == 0) ? 1ULL : conn_id;
+}
+
+Status ServerSync::check_and_bind_connection_unlocked(const std::string& client_id) {
+    if (client_id.empty()) return Status::make(Code::Refused, "empty client_id");
+    const std::uint64_t conn_id = (transport_.connection_id() != 0) ? transport_.connection_id() : active_conn_id_;
+    if (auto cit = conn_to_client_.find(conn_id); cit != conn_to_client_.end()) {
+        if (cit->second != client_id) {
+            emit_sync_error(Code::Refused, "client_id mismatch on bound connection");
+            return Status::make(Code::Refused, "client_id mismatch on bound connection");
+        }
+    }
+    if (auto lit = live_client_to_conn_.find(client_id); lit != live_client_to_conn_.end()) {
+        if (lit->second != conn_id) {
+            emit_sync_error(Code::Refused, "client_id already bound to another live connection");
+            return Status::make(Code::Refused, "client_id already bound to another live connection");
+        }
+    }
+    conn_to_client_[conn_id] = client_id;
+    live_client_to_conn_[client_id] = conn_id;
+    return Status::ok();
+}
+
+store::Bytes ServerSync::encode_dedup_record(const ClientSession& client) const {
+    store::Writer w;
+    w.str(client.client_id);
+    w.u64(client.client_epoch);
+    w.u64(client.last_cmd_seq);
+    w.u32(static_cast<std::uint32_t>(client.spillover_acks.size() + client.recent_acks.size()));
+    for (const auto& ack : client.spillover_acks) {
+        w.u64(ack.cmd_seq);
+        w.u8(ack.accepted ? 1 : 0);
+        w.u32(ack.code);
+        w.bytes(ack.payload);
+    }
+    for (const auto& ack : client.recent_acks) {
+        w.u64(ack.cmd_seq);
+        w.u8(ack.accepted ? 1 : 0);
+        w.u32(ack.code);
+        w.bytes(ack.payload);
+    }
+    w.u64(client.touch);
+    w.u64(client.drained);
+    return w.take();
+}
+
+bool ServerSync::decode_dedup_record(store::ByteSpan data, ClientSession& out) const {
+    store::Reader r(data);
+    out.client_id = r.str();
+    out.client_epoch = r.u64();
+    out.last_cmd_seq = r.u64();
+    out.recent_acks.clear();
+    out.spillover_acks.clear();
+    const std::uint32_t ac = r.u32();
+    for (std::uint32_t i = 0; i < ac && r.ok(); ++i) {
+        CommandResult res;
+        res.cmd_seq = r.u64();
+        res.accepted = r.u8() != 0;
+        res.code = r.u32();
+        res.payload = r.bytes();
+        out.recent_acks.push_back(std::move(res));
+        while (out.recent_acks.size() > opts_.max_cmd_history_per_client) {
+            CommandResult ev = std::move(out.recent_acks.front());
+            out.recent_acks.pop_front();
+            if (opts_.max_spillover_acks_per_client > 0) {
+                out.spillover_acks.push_back(std::move(ev));
+                while (out.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                    out.spillover_acks.pop_front();
+                }
+            }
+        }
+    }
+    out.touch = r.u64();
+    out.drained = r.u64();
+    return r.ok() && r.done() && !out.client_id.empty();
+}
+
+void ServerSync::load_durable_dedup_unlocked() {
+    durable_dedup_.clear();
+    corrupt_dedup_.clear();
+    corrupt_dedup_unparseable_ = false;
+    for (const auto& rec : store_.list(kSyncDedupKind)) {
+        ClientSession cs;
+        if (decode_dedup_record(rec.value, cs) && dedup_store_key(cs.client_id, cs.client_epoch) == rec.key) {
+            touch_clock_ = std::max(touch_clock_, cs.touch);
+            durable_dedup_[{cs.client_id, cs.client_epoch}] = std::move(cs);
+        } else {
+            if (auto parsed = parse_dedup_store_key(rec.key); parsed.has_value()) {
+                corrupt_dedup_.insert(*parsed);
+            } else {
+                corrupt_dedup_unparseable_ = true;
+            }
+            std::fprintf(stderr, "ServerSync: corrupt durable dedup record for key '%s'; failing closed\n",
+                         rec.key.c_str());
+        }
+    }
+}
+
+bool ServerSync::is_dedup_corrupt_unlocked(const std::string& client_id, std::uint64_t epoch) const {
+    return corrupt_dedup_unparseable_ || corrupt_dedup_.count({client_id, epoch}) > 0;
+}
+
+bool ServerSync::hydrate_from_durable_unlocked(ClientSession& client, const std::string& client_id,
+                                               std::uint64_t epoch) {
+    if (epoch == 0) return false;  // a wire-1 window (no epoch): dedup in memory only, as wire 1 had it
+    auto it = durable_dedup_.find({client_id, epoch});
+    if (it == durable_dedup_.end()) return false;
+    client.client_id = client_id;
+    client.client_epoch = epoch;
+    client.last_cmd_seq = it->second.last_cmd_seq;
+    client.recent_acks = it->second.recent_acks;
+    client.spillover_acks = it->second.spillover_acks;
+    client.touch = it->second.touch;
+    client.drained = it->second.drained;
+    return true;
+}
+
+namespace {
+bool is_drained(std::uint64_t drained, std::uint64_t last_cmd_seq) { return drained >= last_cmd_seq; }
+
+void trim_acks_at_or_below(std::deque<CommandResult>& acks, std::uint64_t watermark) {
+    acks.erase(std::remove_if(acks.begin(), acks.end(),
+                              [watermark](const CommandResult& a) { return a.cmd_seq <= watermark; }),
+               acks.end());
+}
+}  // namespace
+
+// Bind a session to the epoch a hello or command names. A session already on this epoch (or a
+// legacy epoch-less frame on a live session) keeps its in-memory state. Anything else (a session
+// new to this server, a new window incarnation, or a session first made without an epoch, such as
+// by a ResyncRequest) starts from nothing and takes the durable record for this epoch. A hello
+// then applies its watermark (apply_watermark_unlocked) whether the epoch is new or not, so a
+// command that entered the epoch first never hides the watermark. Returns true when (re)entered.
+bool ServerSync::enter_epoch_unlocked(ClientSession& client, const std::string& client_id, std::uint64_t epoch,
+                                      std::optional<std::uint64_t> acked_claim) {
+    const bool same = client.initialized && (epoch == 0 || client.client_epoch == epoch);
+    client.client_id = client_id;
+    client.initialized = true;
+    if (!same) {
+        client.client_epoch = epoch;
+        client.last_cmd_seq = 0;
+        client.recent_acks.clear();
+        client.spillover_acks.clear();
+        client.touch = 0;
+        client.drained = 0;
+        client.hello_seen = false;
+        client.parked.clear();
+        client.parked_bytes = 0;
+        (void)hydrate_from_durable_unlocked(client, client_id, epoch);
+    }
+    if (acked_claim.has_value()) apply_watermark_unlocked(client, *acked_claim);
+    return !same;
+}
+
+// The window's acked watermark: every seq at or below it has had its outcome delivered and is
+// never sent again. So the server may resume at max(last_cmd_seq, watermark) (never re-running a
+// command and never skipping a pending one), drop the acks at or below it, and count the record
+// drained up to it. When that makes the record fully drained, the record is written so the mark
+// survives a restart and the record can be erased (write_dedup_unlocked).
+void ServerSync::apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark) {
+    if (client.client_epoch == 0) return;  // only a wire-2 window has a watermark
+    if (is_dedup_corrupt_unlocked(client.client_id, client.client_epoch)) return;
+    if (watermark > client.last_cmd_seq) client.last_cmd_seq = watermark;
+    if (watermark <= client.drained) return;
+    const bool was_drained = is_drained(client.drained, client.last_cmd_seq);
+    client.drained = watermark;
+    trim_acks_at_or_below(client.recent_acks, watermark);
+    trim_acks_at_or_below(client.spillover_acks, watermark);
+    const std::pair<std::string, std::uint64_t> key{client.client_id, client.client_epoch};
+    if (!was_drained && is_drained(client.drained, client.last_cmd_seq) && durable_dedup_.count(key) > 0) {
+        ClientSession next_cs = client;
+        std::vector<std::pair<std::string, std::uint64_t>> dropped;
+        store::Status st = store_.transact([&](store::Transaction& tx) -> store::Status {
+            return write_dedup_unlocked(tx, next_cs, dropped);
+        });
+        if (st.is_ok()) {
+            client.touch = next_cs.touch;
+            commit_dedup_unlocked(next_cs, dropped);
+        }
+    }
+}
+
+// Stage this session's durable dedup record, and drop the records it bounds out: a drained older
+// epoch of the same client_id (every outcome in it was delivered); then, past
+// max_durable_dedup_records, the drained records least recently written; then, if still past it,
+// the undrained records least recently written of clients not connected here. An undrained record
+// is a window that went (crashed or quit) with an outcome it never received; if that window ever
+// came back, a resend of such a seq would run again, so only the cap evicts one, oldest first, and
+// dedup_undrained_evictions_ counts it. An undrained older epoch of the same client_id is trimmed
+// to the acks above its drained mark instead. If only connected clients' records are left over the
+// cap, they are kept and dedup_cap_overflows_ counts it. A wire-1 session (epoch 0) has no record.
+store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
+                                               std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
+    dropped.clear();
+    if (cs.client_epoch == 0) return store::Status::ok();
+    const std::pair<std::string, std::uint64_t> self{cs.client_id, cs.client_epoch};
+    for (auto it = durable_dedup_.lower_bound({cs.client_id, 0});
+         it != durable_dedup_.end() && it->first.first == cs.client_id; ++it) {
+        if (it->first == self) continue;
+        const ClientSession& old = it->second;
+        if (is_drained(old.drained, old.last_cmd_seq)) {
+            dropped.push_back(it->first);
+            continue;
+        }
+        ClientSession trimmed = old;
+        trim_acks_at_or_below(trimmed.recent_acks, trimmed.drained);
+        trim_acks_at_or_below(trimmed.spillover_acks, trimmed.drained);
+        if (trimmed.recent_acks.size() + trimmed.spillover_acks.size() !=
+            old.recent_acks.size() + old.spillover_acks.size()) {
+            store::Status ps = tx.put(kSyncDedupKind, dedup_store_key(old.client_id, old.client_epoch),
+                                      encode_dedup_record(trimmed));
+            if (!ps.is_ok()) return ps;
+            // The cache takes the trim now. Should this tx abort, the store keeps acks the cache
+            // lacks, all at or below the drained mark, which are never asked for again.
+            it->second = std::move(trimmed);
+        }
+    }
+    const std::size_t cap = opts_.max_durable_dedup_records;
+    std::size_t kept = durable_dedup_.size() - dropped.size() + (durable_dedup_.count(self) ? 0 : 1);
+    if (cap > 0 && kept > cap) {
+        std::vector<std::pair<std::uint64_t, std::pair<std::string, std::uint64_t>>> by_age;
+        for (const auto& [k, rec] : durable_dedup_) {
+            if (k == self || k.first == cs.client_id) continue;
+            if (!is_drained(rec.drained, rec.last_cmd_seq)) continue;
+            by_age.push_back({rec.touch, k});
+        }
+        std::sort(by_age.begin(), by_age.end());
+        for (std::size_t i = 0; i < by_age.size() && kept > cap; ++i, --kept) dropped.push_back(by_age[i].second);
+        if (kept > cap) {
+            std::vector<std::pair<std::uint64_t, std::pair<std::string, std::uint64_t>>> gone;
+            for (const auto& [k, rec] : durable_dedup_) {
+                if (k == self || k.first == cs.client_id) continue;
+                if (is_drained(rec.drained, rec.last_cmd_seq)) continue;
+                if (live_client_to_conn_.count(k.first) > 0) continue;
+                gone.push_back({rec.touch, k});
+            }
+            std::sort(gone.begin(), gone.end());
+            for (std::size_t i = 0; i < gone.size() && kept > cap; ++i, --kept) {
+                dropped.push_back(gone[i].second);
+                if (dedup_undrained_evictions_++ == 0) {
+                    std::fprintf(stderr, "ServerSync: over max_durable_dedup_records=%zu, evicting the undrained "
+                                 "record of %s#%llu (a window gone with an answer undelivered)\n", cap,
+                                 gone[i].second.first.c_str(), static_cast<unsigned long long>(gone[i].second.second));
+                }
+            }
+        }
+        if (kept > cap) {
+            if (dedup_cap_overflows_++ == 0) {
+                std::fprintf(stderr, "ServerSync: %zu dedup records of connected windows exceed "
+                             "max_durable_dedup_records=%zu; keeping them\n", kept, cap);
+            }
+        }
+    }
+    for (const auto& k : dropped) {
+        store::Status es = tx.erase(kSyncDedupKind, dedup_store_key(k.first, k.second));
+        if (!es.is_ok()) return es;
+    }
+    cs.touch = ++touch_clock_;
+    return tx.put(kSyncDedupKind, dedup_store_key(cs.client_id, cs.client_epoch), encode_dedup_record(cs));
+}
+
+void ServerSync::commit_dedup_unlocked(const ClientSession& cs,
+                                       const std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
+    if (cs.client_epoch == 0) return;
+    for (const auto& k : dropped) durable_dedup_.erase(k);
+    durable_dedup_[{cs.client_id, cs.client_epoch}] = cs;
+}
+
 void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
     if (opts_.observer) opts_.observer->on_step({step, seq, cmd_seq, count});
 }
@@ -36,13 +352,16 @@ Status ServerSync::start() {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& [k, v] : store_.disk_kinds()) {
             (void)v;
-            known_kinds_.insert(k);
+            if (k != kSyncDedupKind) known_kinds_.insert(k);
         }
     }
     watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
         std::lock_guard<std::mutex> kg(kinds_mu_);
-        for (const auto& ev : batch.events) known_kinds_.insert(ev.kind);
+        for (const auto& ev : batch.events) {
+            if (ev.kind != kSyncDedupKind) known_kinds_.insert(ev.kind);
+        }
     });
+    load_durable_dedup_unlocked();
     started_ = true;
     return Status::ok();
 }
@@ -55,6 +374,8 @@ void ServerSync::stop() {
         wid = watcher_id_;
         watcher_id_ = 0;
         started_ = false;
+        conn_to_client_.clear();
+        live_client_to_conn_.clear();
     }
     if (wid != 0) store_.unwatch(wid);
 }
@@ -62,18 +383,14 @@ void ServerSync::stop() {
 Status ServerSync::put_blob(const std::string& blob_id, store::ByteSpan data) {
     if (blob_id.empty()) return Status::make(Code::Refused, "empty blob_id");
     store::Bytes copy(data.begin(), data.end());
-    std::vector<std::string> peer_ids;
-    {
-        std::lock_guard<std::mutex> g(mu_);
-        blobs_[blob_id] = copy;
-        for (const auto& [id, cs] : clients_) {
-            if (cs.initialized) peer_ids.push_back(id);
-        }
+    std::lock_guard<std::mutex> g(mu_);  // the outbox is the server's, under mu_
+    blobs_[blob_id] = copy;
+    bool any_peer = false;
+    for (const auto& [id, cs] : clients_) {
+        (void)id;
+        any_peer = any_peer || cs.initialized;
     }
-    if (!peer_ids.empty()) {
-        Status s = send_blob_payload(blob_id, copy);
-        if (!s.is_ok()) return s;
-    }
+    if (any_peer) return send_blob_payload(blob_id, copy);
     return Status::ok();
 }
 
@@ -82,7 +399,7 @@ void ServerSync::emit_sync_error(Code code, const std::string& msg) {
     w.u32(static_cast<std::uint32_t>(code));
     w.str(msg);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SyncError, w.out());
-    transport_.send(kChannelState, frame.data(), frame.size());
+    send_frame_unlocked(kChannelState, std::move(frame));
 }
 
 Status ServerSync::send_snapshot(ClientSession& client) {
@@ -98,11 +415,13 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             kinds_to_scan = known_kinds_;
         }
         for (const auto& [k, v] : store_.disk_kinds()) {
+            if (k == kSyncDedupKind) continue;
             kinds_to_scan.insert(k);
             snap_kinds[k] = v;
         }
         std::map<store::RecordKey, store::Record> assembled;
         for (const auto& kind : kinds_to_scan) {
+            if (kind == kSyncDedupKind) continue;
             for (auto& rec : store_.list(kind)) {
                 snap_kinds[rec.kind] = rec.schema;
                 assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
@@ -112,6 +431,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
         for (const auto& ev : tail) {
             snap_seq = std::max(snap_seq, ev.tx_seq);
+            if (ev.kind == kSyncDedupKind) continue;
             store::RecordKey rk{ev.kind, ev.key};
             if (ev.op == store::HistoryOp::Put) {
                 snap_kinds[ev.kind] = ev.schema;
@@ -151,7 +471,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             write_schema(wb, sv);
         }
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotBegin, wb.out());
-        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
     }
 
@@ -170,7 +490,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             wc.bytes(rec.value);
         }
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotChunk, wc.out());
-        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
     }
 
@@ -179,11 +499,12 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         we.u64(snap_seq);
         we.u32(total_recs);
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotEnd, we.out());
-        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
     }
 
     client.stream_seq = snap_seq;
+    client.scanned_seq = snap_seq;
     ++snapshots_sent_;
     return Status::ok();
 }
@@ -194,7 +515,7 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         return send_snapshot(client);
     }
     if (after_seq == head) {
-        client.stream_seq = head;
+        client.scanned_seq = head;
         return Status::ok();
     }
 
@@ -204,19 +525,34 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
     }
 
     std::size_t i = 0;
-    std::uint64_t prev_seq = after_seq;
+    std::uint64_t prev_store_seq = after_seq;
     while (i < events.size()) {
         std::uint64_t tx = events[i].tx_seq;
-        if (tx != prev_seq + 1) return send_snapshot(client);
+        if (tx != prev_store_seq + 1) return send_snapshot(client);
         std::size_t j = i;
         while (j < events.size() && events[j].tx_seq == tx) ++j;
 
+        std::uint32_t vis_count = 0;
+        for (std::size_t k = i; k < j; ++k) {
+            if (events[k].kind != kSyncDedupKind) ++vis_count;
+        }
+        if (vis_count == 0 && client.client_epoch != 0) {
+            // Dedup-only internal transaction: a wire-2 window is never sent one (its batches may
+            // step over it). A wire-1 window (epoch 0) takes only contiguous batches, so it gets an
+            // empty batch (count 0) instead, which keeps its sequence whole.
+            client.scanned_seq = tx;
+            prev_store_seq = tx;
+            i = j;
+            continue;
+        }
+
         store::Writer w;
-        w.u64(prev_seq);
+        w.u64(client.stream_seq);
         w.u64(tx);
-        w.u32(static_cast<std::uint32_t>(j - i));
+        w.u32(vis_count);
         for (std::size_t k = i; k < j; ++k) {
             const auto& ev = events[k];
+            if (ev.kind == kSyncDedupKind) continue;
             {
                 std::lock_guard<std::mutex> kg(kinds_mu_);
                 known_kinds_.insert(ev.kind);
@@ -231,11 +567,12 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
             }
         }
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::DeltaBatch, w.out());
-        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
 
         client.stream_seq = tx;
-        prev_seq = tx;
+        client.scanned_seq = tx;
+        prev_store_seq = tx;
         ++deltas_sent_;
         i = j;
     }
@@ -248,15 +585,21 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::uint64_t applied_seq = r.u64();
     std::uint64_t last_cmd_seq = r.u64();
     bool force_resync = r.u8() != 0;
+    std::uint64_t client_epoch = 0;
+    if (r.ok() && !r.done()) client_epoch = r.u64();
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
 
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
+
     ClientSession& client = clients_[client_id];
-    bool already_known = client.initialized;
-    client.client_id = client_id;
-    client.initialized = true;
-    if (last_cmd_seq > client.last_cmd_seq && client.last_cmd_seq == 0) {
-        // Server keeps authoritative command dedup watermark, never regressing.
-    }
+    // The third field is the acked watermark only on a hello with an epoch (a wire-2 window,
+    // WindowSync::send_hello_unlocked). A wire-1 window sends no epoch, and its third field is
+    // next_cmd_seq, which counts commands sent whether or not they were acked: it is not trusted,
+    // as wire 1 never trusted it, so a command lost on the way is still run when resent.
+    const bool has_watermark = client_epoch != 0;
+    const bool already_known = !enter_epoch_unlocked(
+        client, client_id, client_epoch, has_watermark ? std::optional<std::uint64_t>(last_cmd_seq) : std::nullopt);
 
     std::uint64_t head = store_.seq();
     std::uint64_t floor = store_.history_floor_seq();
@@ -267,16 +610,127 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
                      (!already_known && applied_seq == 0 && head > 0) ||
                      history_truncated;
 
+    // The head a resumed window can reach: transactions that only touch the dedup kind are never
+    // streamed, so when nothing visible follows applied_seq the window is already current.
+    std::uint64_t visible_head = head;
+    if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
+        std::all_of(probe_events.begin(), probe_events.end(),
+                    [](const store::WatchEvent& ev) { return ev.kind == kSyncDedupKind; })) {
+        visible_head = applied_seq;
+    }
     store::Writer ws;
     ws.u8(need_snap ? 0 : 1);
-    ws.u64(head);
+    ws.u64(visible_head);
     ws.u64(floor);
     store::Bytes hello_frame = wire::encode_frame(opts_.version, wire::MsgType::ServerHello, ws.out());
-    Status ss = transport_.send(kChannelState, hello_frame.data(), hello_frame.size());
+    Status ss = send_frame_unlocked(kChannelState, std::move(hello_frame));
     if (!ss.is_ok()) return ss;
 
-    if (need_snap) return send_snapshot(client);
-    return send_delta_range(client, applied_seq);
+    Status rs;
+    if (need_snap) {
+        rs = send_snapshot(client);
+    } else {
+        client.stream_seq = applied_seq;
+        client.scanned_seq = applied_seq;
+        rs = send_delta_range(client, applied_seq);
+    }
+    if (!rs.is_ok()) return rs;
+    // The hello counts as seen only once its reply is queued (sent, or in the outbox ahead of
+    // anything newer on sync.state). Commands that reached this server before it and were ahead
+    // of the record run now, in the order they came, judged against the watermark.
+    if (client.client_epoch == 0 || has_watermark) client.hello_seen = true;
+    return replay_parked_unlocked(client);
+}
+
+// Run a session's held commands, oldest first, now that its hello is in. Each leaves the queue as
+// it is judged; should one fail, the rest stay held and tick() replays them, so none is dropped.
+Status ServerSync::replay_parked_unlocked(ClientSession& client) {
+    while (client.hello_seen && !client.parked.empty()) {
+        store::Bytes body = std::move(client.parked.front());
+        client.parked.pop_front();
+        client.parked_bytes -= std::min(client.parked_bytes, body.size());
+        Status cs = handle_command(body);
+        if (!cs.is_ok()) return cs;
+    }
+    return Status::ok();
+}
+
+// Every frame the server sends comes here. A frame the link refuses (its queue full: a slow
+// window, a large snapshot) is kept and sent on a later tick, in order: nothing newer on that
+// channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
+// window is not reading, and the link is dropped (drop_link_unlocked).
+Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
+    auto& q = outbox_[ch];
+    if (q.empty()) {
+        if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
+        ++sends_deferred_;
+    }
+    if (opts_.max_outbox_bytes != 0 && outbox_bytes_ + frame.size() > opts_.max_outbox_bytes) {
+        return drop_link_unlocked(outbox_bytes_ + frame.size());
+    }
+    outbox_bytes_ += frame.size();
+    q.push_back(std::move(frame));
+    return Status::ok();
+}
+
+void ServerSync::flush_outbox_unlocked() {
+    for (auto& [ch, q] : outbox_) {
+        while (!q.empty()) {
+            if (!transport_.send(ch, q.front().data(), q.front().size()).is_ok()) break;
+            outbox_bytes_ -= std::min(outbox_bytes_, q.front().size());
+            q.pop_front();
+        }
+    }
+}
+
+// The window has stopped reading: drop the link with the reason, and forget what was held for
+// it and what was half read from it (the window resends its unanswered commands and says hello
+// on the next link), and unbind its connection. Sessions, their dedup and their held commands stay. The queues and buffers
+// are emptied in place: callers up the stack may hold references to them.
+Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
+    char why[200];
+    std::snprintf(why, sizeof why,
+                  "sync outbox would hold %zu bytes, past max_outbox_bytes=%zu: the window is not reading; "
+                  "dropping the link",
+                  would_hold, opts_.max_outbox_bytes);
+    for (auto& [ch, q] : outbox_) q.clear();
+    outbox_bytes_ = 0;
+    for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
+    stalled_cmd_.reset();
+    // The connection is gone with the link: the next one may bind whichever client_id it carries.
+    const std::uint64_t conn_id = (transport_.connection_id() != 0) ? transport_.connection_id() : active_conn_id_;
+    if (auto it = conn_to_client_.find(conn_id); it != conn_to_client_.end()) {
+        if (auto lit = live_client_to_conn_.find(it->second); lit != live_client_to_conn_.end() && lit->second == conn_id) {
+            live_client_to_conn_.erase(lit);
+        }
+        conn_to_client_.erase(it);
+    }
+    ++links_dropped_;
+    std::fprintf(stderr, "nexus sync: %s\n", why);
+    transport_.drop_link(why);
+    return Status::make(Code::Closed, why);
+}
+
+bool ServerSync::outbox_holds_unlocked(const std::string& ch) const {
+    auto it = outbox_.find(ch);
+    return it != outbox_.end() && !it->second.empty();
+}
+
+Status ServerSync::handle_watermark(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string client_id = r.str();
+    std::uint64_t client_epoch = r.u64();
+    std::uint64_t watermark = r.u64();
+    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed CommandWatermark");
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
+    auto it = clients_.find(client_id);
+    // Only for the epoch this server has a session on; a stale epoch's mark waits for its hello.
+    if (client_epoch == 0 || it == clients_.end() || !it->second.initialized || it->second.client_epoch != client_epoch) {
+        return Status::ok();
+    }
+    apply_watermark_unlocked(it->second, watermark);
+    return Status::ok();
 }
 
 Status ServerSync::handle_resync(store::ByteSpan body) {
@@ -284,29 +738,44 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     std::string client_id = r.str();
     std::uint64_t applied_seq = r.u64();
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed ResyncRequest");
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
     ClientSession& client = clients_[client_id];
     client.client_id = client_id;
     client.initialized = true;
+    client.stream_seq = applied_seq;
+    client.scanned_seq = applied_seq;
     return send_delta_range(client, applied_seq);
 }
 
-Status ServerSync::handle_command(store::ByteSpan body) {
+Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
     store::Reader r(body);
     SyncCommand cmd;
     cmd.client_id = r.str();
     cmd.cmd_seq = r.u64();
     cmd.name = r.str();
     cmd.payload = r.bytes();
+    std::uint64_t client_epoch = 0;
+    if (r.ok() && !r.done()) client_epoch = r.u64();
     if (!r.ok() || !r.done() || cmd.client_id.empty() || cmd.cmd_seq == 0) {
         return Status::make(Code::Refused, "malformed SyncCommand");
     }
 
+    Status bs = check_and_bind_connection_unlocked(cmd.client_id);
+    if (!bs.is_ok()) return bs;
+
     ClientSession& client = clients_[cmd.client_id];
-    client.client_id = cmd.client_id;
+    (void)enter_epoch_unlocked(client, cmd.client_id, client_epoch, std::nullopt);
     CommandResult res;
     res.cmd_seq = cmd.cmd_seq;
 
-    if (cmd.cmd_seq <= client.last_cmd_seq) {
+    if (is_dedup_corrupt_unlocked(cmd.client_id, client.client_epoch)) {
+        const std::string why = "corrupt durable dedup record for " + dedup_store_key(cmd.client_id, client.client_epoch);
+        emit_sync_error(Code::Refused, why);
+        res.accepted = false;
+        res.code = static_cast<std::uint32_t>(Code::Refused);
+        res.payload.assign(why.begin(), why.end());
+    } else if (cmd.cmd_seq <= client.last_cmd_seq) {
         ++deduped_cmds_;
         observe(SyncStep::DedupCmd, store_.seq(), cmd.cmd_seq, 1);
         auto it = std::find_if(client.recent_acks.begin(), client.recent_acks.end(),
@@ -325,31 +794,90 @@ Status ServerSync::handle_command(store::ByteSpan body) {
                 res.payload.assign(why.begin(), why.end());
             }
         }
+    } else if (cmd.cmd_seq > client.last_cmd_seq + 1 && !client.hello_seen && client.client_epoch != 0) {
+        // The epoch was entered by a command, before its hello (sync.state and sync.cmd are not
+        // ordered against each other). The record may lag the window's watermark, so this is not
+        // known to be out of order: hold it unanswered and judge it once the hello's watermark is
+        // in (handle_hello). Past the bound (count or bytes) it is not taken at all: the caller
+        // stops reading sync.cmd here, and this command and all behind it wait in the transport
+        // until the hello lets them be judged in order. Nothing is dropped or answered early, and
+        // the window, whose hello is already on its way, has nothing to resend. (A wire-1 window
+        // has no watermark, so its commands are judged at once, as wire 1 did.)
+        const std::size_t sz = body.size();
+        const bool room = client.parked.size() < opts_.max_parked_cmds_per_client &&
+                          (client.parked.empty() || client.parked_bytes + sz <= opts_.max_parked_bytes_per_client);
+        if (!room && stalled != nullptr) {
+            *stalled = true;
+            return Status::ok();
+        }
+        client.parked.emplace_back(body.begin(), body.end());
+        client.parked_bytes += sz;
+        return Status::ok();
     } else if (cmd.cmd_seq > client.last_cmd_seq + 1) {
         res.accepted = false;
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
     } else {
-        if (cmd_handler_) {
-            res = cmd_handler_(cmd, store_);
-            res.cmd_seq = cmd.cmd_seq;
-        } else {
-            res.accepted = false;
-            res.code = static_cast<std::uint32_t>(Code::Refused);
-        }
-        client.last_cmd_seq = cmd.cmd_seq;
-        client.recent_acks.push_back(res);
-        while (client.recent_acks.size() > opts_.max_cmd_history_per_client) {
-            CommandResult evicted = std::move(client.recent_acks.front());
-            client.recent_acks.pop_front();
-            if (opts_.max_spillover_acks_per_client > 0) {
-                client.spillover_acks.push_back(std::move(evicted));
-                while (client.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
-                    client.spillover_acks.pop_front();
+        auto append_ack = [&](ClientSession& cs, const CommandResult& r_in) {
+            cs.last_cmd_seq = cmd.cmd_seq;
+            cs.recent_acks.push_back(r_in);
+            while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
+                CommandResult evicted = std::move(cs.recent_acks.front());
+                cs.recent_acks.pop_front();
+                if (opts_.max_spillover_acks_per_client > 0) {
+                    cs.spillover_acks.push_back(std::move(evicted));
+                    while (cs.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                        cs.spillover_acks.pop_front();
+                    }
                 }
             }
+        };
+        // Single atomic transaction: command effect + per-(client_id, client_epoch) durable dedup record.
+        ClientSession next_cs = client;
+        std::vector<std::pair<std::string, std::uint64_t>> dropped;
+        store::Status tx_st = store_.transact([&](store::Transaction& tx) -> store::Status {
+            res = CommandResult{};
+            res.cmd_seq = cmd.cmd_seq;
+            if (cmd_handler_) {
+                store::Status hst = cmd_handler_(cmd, tx, res);
+                res.cmd_seq = cmd.cmd_seq;
+                if (!hst.is_ok()) return hst;
+            } else {
+                res.accepted = false;
+                res.code = static_cast<std::uint32_t>(Code::Refused);
+            }
+            next_cs = client;
+            append_ack(next_cs, res);
+            return write_dedup_unlocked(tx, next_cs, dropped);
+        });
+        if (tx_st.is_ok()) {
+            client = std::move(next_cs);
+            commit_dedup_unlocked(client, dropped);
+            ++executed_cmds_;
+            observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
+        } else {
+            // The handler's writes are rolled back, but the seq is consumed with a definite Failed
+            // outcome. The window drops a command once it has an ack, so keeping the seq open
+            // would refuse every later command OutOfOrder. Retrying is the caller's choice: it
+            // sends a new command. The Failed ack is recorded durably so a resend after a lost
+            // ack, even across a restart, gets this same answer and never runs the command.
+            res.accepted = false;
+            res.code = static_cast<std::uint32_t>(Code::Failed);
+            if (res.payload.empty() && !tx_st.message().empty()) {
+                const auto& msg = tx_st.message();
+                res.payload.assign(msg.begin(), msg.end());
+            }
+            next_cs = client;
+            append_ack(next_cs, res);
+            store::Status rec_st = next_cs.client_epoch == 0 ? store::Status::ok()
+                                   : store_.transact([&](store::Transaction& tx) -> store::Status {
+                return write_dedup_unlocked(tx, next_cs, dropped);
+            });
+            client = std::move(next_cs);
+            // If even the record cannot be written, the seq is consumed in memory only. After a
+            // restart the durable record lags by this seq, and the window's hello watermark
+            // (which counts this acked seq) lifts the server past it: see enter_epoch_unlocked.
+            if (rec_st.is_ok()) commit_dedup_unlocked(client, dropped);
         }
-        ++executed_cmds_;
-        observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
     }
 
     store::Writer wa;
@@ -358,8 +886,9 @@ Status ServerSync::handle_command(store::ByteSpan body) {
     wa.u8(res.accepted ? 1 : 0);
     wa.u32(res.code);
     wa.bytes(res.payload);
+    if (client.client_epoch != 0) wa.u64(client.client_epoch);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::CommandAck, wa.out());
-    return transport_.send(kChannelCmd, frame.data(), frame.size());
+    return send_frame_unlocked(kChannelCmd, std::move(frame));
 }
 
 Status ServerSync::send_blob_payload(const std::string& blob_id, const store::Bytes& data) {
@@ -375,7 +904,7 @@ Status ServerSync::send_blob_payload(const std::string& blob_id, const store::By
         wb.u64(static_cast<std::uint64_t>(off));
         wb.bytes(store::ByteSpan(data.data() + off, len));
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobChunk, wb.out());
-        Status s = transport_.send(kChannelBlob, frame.data(), frame.size());
+        Status s = send_frame_unlocked(kChannelBlob, std::move(frame));
         if (!s.is_ok()) return s;
         off += len;
     } while (off < data.size());
@@ -398,7 +927,27 @@ Status ServerSync::handle_blob_request(store::ByteSpan body) {
 Status ServerSync::pump_channel(const std::string& ch) {
     std::uint8_t scratch[kRxScratchBytes];
     auto& fb = rx_frames_[ch].buf;
+    const bool is_cmd = ch == kChannelCmd;
+    // While acks wait in the outbox, read no more commands: their acks would only pile up. Nor,
+    // while sync.state frames wait, any hello or resync request: each would queue another
+    // snapshot behind the one the window has not read.
+    if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
+    if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) return Status::ok();
+    if (is_cmd && stalled_cmd_.has_value()) {
+        // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
+        store::Bytes body = std::move(*stalled_cmd_);
+        stalled_cmd_.reset();
+        bool still = false;
+        Status hs = handle_command(body, &still);
+        if (still) {
+            stalled_cmd_ = std::move(body);
+            return Status::ok();
+        }
+        if (!hs.is_ok()) return hs;
+    }
     for (int iter = 0; iter < 64; ++iter) {
+        // Frames left unread behind a stall stay in fb; never read past one frame's worth.
+        if (fb.size() + sizeof(scratch) > kMaxFrameBytes + 64u) break;
         std::size_t got = 0;
         Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
         if (!rs.is_ok()) return rs;
@@ -411,6 +960,8 @@ Status ServerSync::pump_channel(const std::string& ch) {
     }
 
     for (;;) {
+        // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
+        if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
@@ -419,15 +970,26 @@ Status ServerSync::pump_channel(const std::string& ch) {
         if (!got_frame) break;
         if (!SyncVersion::compatible(opts_.version, hdr.version)) {
             observe(SyncStep::VersionRefused, store_.seq(), 0, 1);
-            emit_sync_error(Code::VersionMismatch, "sync wire version mismatch");
-            return Status::make(Code::VersionMismatch, "client sync version incompatible");
+            const std::string why = version_refusal(opts_.version, hdr.version, true);
+            emit_sync_error(Code::VersionMismatch, why);
+            return Status::make(Code::VersionMismatch, why);
         }
         Status hs;
         switch (hdr.type) {
             case wire::MsgType::WindowHello: hs = handle_hello(body); break;
-            case wire::MsgType::Command: hs = handle_command(body); break;
+            case wire::MsgType::Command: {
+                bool stall = false;
+                hs = handle_command(body, &stall);
+                if (stall) {
+                    stalled_cmd_ = std::move(body);
+                    ++cmd_read_stalls_;
+                    return Status::ok();
+                }
+                break;
+            }
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body); break;
+            case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
             case wire::MsgType::ServerHello:
             case wire::MsgType::SnapshotBegin:
             case wire::MsgType::SnapshotChunk:
@@ -446,21 +1008,31 @@ Status ServerSync::pump_channel(const std::string& ch) {
 
 Status ServerSync::tick() {
     std::lock_guard<std::mutex> g(mu_);
+    flush_outbox_unlocked();
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
+    for (auto& [id, client] : clients_) {
+        (void)id;
+        s = replay_parked_unlocked(client);
+        if (!s.is_ok()) return s;
+    }
     s = pump_channel(kChannelCmd);
     if (!s.is_ok()) return s;
     s = pump_channel(kChannelBlob);
     if (!s.is_ok()) return s;
 
-    std::uint64_t head = store_.seq();
-    for (auto& [id, client] : clients_) {
-        (void)id;
-        if (client.initialized && client.stream_seq < head) {
-            Status ds = send_delta_range(client, client.stream_seq);
-            if (!ds.is_ok()) return ds;
+    // No new catch-up while sync.state's frames wait: the window is not reading them yet.
+    if (!outbox_holds_unlocked(kChannelState)) {
+        std::uint64_t head = store_.seq();
+        for (auto& [id, client] : clients_) {
+            (void)id;
+            if (client.initialized && client.scanned_seq < head) {
+                Status ds = send_delta_range(client, client.scanned_seq);
+                if (!ds.is_ok()) return ds;
+            }
         }
     }
+    flush_outbox_unlocked();
     return Status::ok();
 }
 
@@ -493,6 +1065,34 @@ Status ServerSync::save_handover(store::Bytes& out) const {
         w.str(bid);
         w.bytes(bd);
     }
+    w.u32(static_cast<std::uint32_t>(clients_.size()));
+    for (const auto& [id, cs] : clients_) {
+        w.str(id);
+        w.u64(cs.client_epoch);
+    }
+    // Commands read but not yet judged go with the session, so a swap never drops one: each
+    // client's held commands and whether its hello is in, the command sync.cmd stopped at, and the
+    // bytes read from each channel and not yet taken as frames.
+    w.u32(static_cast<std::uint32_t>(clients_.size()));
+    for (const auto& [id, cs] : clients_) {
+        w.str(id);
+        w.u8(cs.hello_seen ? 1 : 0);
+        w.u32(static_cast<std::uint32_t>(cs.parked.size()));
+        for (const auto& b : cs.parked) w.bytes(b);
+    }
+    w.u8(stalled_cmd_.has_value() ? 1 : 0);
+    if (stalled_cmd_.has_value()) w.bytes(*stalled_cmd_);
+    w.u32(static_cast<std::uint32_t>(rx_frames_.size()));
+    for (const auto& [ch, fb] : rx_frames_) {
+        w.str(ch);
+        w.bytes(fb.buf);
+    }
+    w.u32(static_cast<std::uint32_t>(outbox_.size()));  // frames the link refused, still to send
+    for (const auto& [ch, q] : outbox_) {
+        w.str(ch);
+        w.u32(static_cast<std::uint32_t>(q.size()));
+        for (const auto& f : q) w.bytes(f);
+    }
     w.u32(store::crc32c(w.out()));
     out = w.take();
     return Status::ok();
@@ -510,7 +1110,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     if (!wire::read_version(r, ver)) return Status::make(Code::Failed, "bad server handover version");
     if (!SyncVersion::compatible(opts_.version, ver)) {
         observe(SyncStep::VersionRefused, store_.seq(), 0, 1);
-        return Status::make(Code::VersionMismatch, "server handover version incompatible");
+        return Status::make(Code::VersionMismatch, version_refusal(opts_.version, ver, true));
     }
 
     std::map<std::string, ClientSession> restored_clients;
@@ -519,7 +1119,9 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         ClientSession cs;
         cs.client_id = r.str();
         cs.initialized = true;
+        cs.hello_seen = true;  // a live session handed over: its window's state is exact here
         cs.stream_seq = r.u64();
+        cs.scanned_seq = cs.stream_seq;
         cs.last_cmd_seq = r.u64();
         std::uint32_t ac = r.u32();
         for (std::uint32_t j = 0; j < ac && r.ok(); ++j) {
@@ -550,11 +1152,66 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         store::Bytes bd = r.bytes();
         restored_blobs.emplace(std::move(bid), std::move(bd));
     }
+    if (r.ok() && !r.done()) {
+        std::uint32_t ec = r.u32();
+        for (std::uint32_t i = 0; i < ec && r.ok(); ++i) {
+            std::string id = r.str();
+            std::uint64_t ep = r.u64();
+            auto it = restored_clients.find(id);
+            if (it != restored_clients.end()) it->second.client_epoch = ep;
+        }
+    }
+    std::optional<store::Bytes> restored_stalled;
+    std::map<std::string, FrameBuf> restored_rx;
+    if (r.ok() && !r.done()) {
+        std::uint32_t hc = r.u32();
+        for (std::uint32_t i = 0; i < hc && r.ok(); ++i) {
+            std::string id = r.str();
+            const bool seen = r.u8() != 0;
+            std::uint32_t pc = r.u32();
+            std::deque<store::Bytes> parked;
+            std::size_t parked_bytes = 0;
+            for (std::uint32_t j = 0; j < pc && r.ok(); ++j) {
+                parked.push_back(r.bytes());
+                parked_bytes += parked.back().size();
+            }
+            auto it = restored_clients.find(id);
+            if (it != restored_clients.end()) {
+                it->second.hello_seen = seen;
+                it->second.parked = std::move(parked);
+                it->second.parked_bytes = parked_bytes;
+            }
+        }
+        if (r.u8() != 0) restored_stalled = r.bytes();
+        std::uint32_t rc = r.u32();
+        for (std::uint32_t i = 0; i < rc && r.ok(); ++i) {
+            std::string ch = r.str();
+            store::Bytes b = r.bytes();
+            restored_rx[ch].buf.assign(b.begin(), b.end());
+        }
+    }
+    std::map<std::string, std::deque<store::Bytes>> restored_outbox;
+    if (r.ok() && !r.done()) {
+        std::uint32_t oc = r.u32();
+        for (std::uint32_t i = 0; i < oc && r.ok(); ++i) {
+            std::string ch = r.str();
+            std::uint32_t n = r.u32();
+            auto& q = restored_outbox[ch];
+            for (std::uint32_t j = 0; j < n && r.ok(); ++j) q.push_back(r.bytes());
+        }
+    }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt server handover");
 
     std::lock_guard<std::mutex> g(mu_);
     clients_ = std::move(restored_clients);
     blobs_ = std::move(restored_blobs);
+    stalled_cmd_ = std::move(restored_stalled);
+    rx_frames_ = std::move(restored_rx);
+    outbox_ = std::move(restored_outbox);
+    outbox_bytes_ = 0;
+    for (const auto& [ch, q] : outbox_) {
+        for (const auto& f : q) outbox_bytes_ += f.size();
+    }
     return Status::ok();
 }
 
@@ -569,6 +1226,13 @@ std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
     auto it = clients_.find(id);
     return it == clients_.end() ? 0 : it->second.last_cmd_seq;
 }
+std::size_t ServerSync::durable_dedup_records() const { std::lock_guard<std::mutex> g(mu_); return durable_dedup_.size(); }
+std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mutex> g(mu_); return dedup_cap_overflows_; }
+std::uint64_t ServerSync::dedup_undrained_evictions() const { std::lock_guard<std::mutex> g(mu_); return dedup_undrained_evictions_; }
+std::uint64_t ServerSync::cmd_read_stalls() const { std::lock_guard<std::mutex> g(mu_); return cmd_read_stalls_; }
+std::uint64_t ServerSync::sends_deferred() const { std::lock_guard<std::mutex> g(mu_); return sends_deferred_; }
+std::size_t ServerSync::outbox_bytes() const { std::lock_guard<std::mutex> g(mu_); return outbox_bytes_; }
+std::uint64_t ServerSync::links_dropped() const { std::lock_guard<std::mutex> g(mu_); return links_dropped_; }
 std::uint64_t ServerSync::executed_cmds() const { std::lock_guard<std::mutex> g(mu_); return executed_cmds_; }
 std::uint64_t ServerSync::deduped_cmds() const { std::lock_guard<std::mutex> g(mu_); return deduped_cmds_; }
 std::uint64_t ServerSync::snapshots_sent() const { std::lock_guard<std::mutex> g(mu_); return snapshots_sent_; }
