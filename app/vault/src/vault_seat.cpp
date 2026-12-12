@@ -465,25 +465,9 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     Status gs = generate_pq_identity(id);
     if (!gs.ok()) return gs;
 
-    // Write key and initial empty seat vault durably BEFORE committing registry.nvmeta (C13):
-    // a crash at any point before save_registry() leaves the seat unregistered so the next boot
-    // recreates it cleanly instead of bricking with missing_key.
-    const std::string encoded = encode_private_identity(id);
-    Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
-    if (!ws.ok()) return ws;
-
-    VaultPayload empty;
-    std::vector<PqPublicKey> recs{id.pub};
-    if (!recovery_recipient_.empty()) {
-        PqPublicKey rpk;
-        if (validate_pq_recipient(recovery_recipient_, &rpk).ok()) recs.push_back(std::move(rpk));
-    }
-    std::vector<std::uint8_t> blob;
-    Status ss = seal_vault_v2(seat, recs, empty, blob, 256);
-    if (!ss.ok()) return ss;
-    Status sds = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
-    if (!sds.ok()) return sds;
-
+    // Validate against the live on-disk registry under registry.lock BEFORE writing the seat's
+    // key or vault file (prevents a stale VaultStore from clobbering an existing seat's key/vault
+    // on disk), while still writing key + vault durably BEFORE committing registry.nvmeta (C13).
     Status rs = update_registry_atomic(
         root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
         [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string& disk_rec) -> Status {
@@ -510,6 +494,24 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
                                         std::string(seat), "unique PQ key per seat", id.pub.bech32);
                 }
             }
+
+            std::string encoded = encode_private_identity(id);
+            Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
+            wipe_memory(encoded.data(), encoded.size());
+            if (!ws.ok()) return ws;
+
+            VaultPayload empty;
+            std::vector<PqPublicKey> recs{id.pub};
+            if (!disk_rec.empty()) {
+                PqPublicKey rpk;
+                if (validate_pq_recipient(disk_rec, &rpk).ok()) recs.push_back(std::move(rpk));
+            }
+            std::vector<std::uint8_t> blob;
+            Status ss = seal_vault_v2(seat, recs, empty, blob, 256);
+            if (!ss.ok()) return ss;
+            Status sds = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
+            if (!sds.ok()) return sds;
+
             SeatRecord rec;
             rec.seat = std::string(seat);
             rec.ai_name = std::string(ai_name);
@@ -967,6 +969,10 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     }
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
+    const std::string audit_ai = rec->ai_name;
+    const std::string audit_seat = rec->seat;
+    const Owner audit_owner = rec->owner;
+
     if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
         return abort_rekey(sws, true);
     }
@@ -1004,7 +1010,7 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     }
     cleanup_staged();
     std::filesystem::remove(intent_file_path(seat), ec);
-    record_audit({"rekey_seat", rec->ai_name, rec->seat, owner_name(rec->owner), {new_pk.bech32}, "ok", ""});
+    record_audit({"rekey_seat", audit_ai, audit_seat, owner_name(audit_owner), {new_pk.bech32}, "ok", ""});
     if (secret_observer_ && new_identity) {
         secret_observer_(std::string(seat) + ":seed", new_identity->seed);
         secret_observer_(std::string(seat) + ":x25519_sk", new_identity->x25519_sk);

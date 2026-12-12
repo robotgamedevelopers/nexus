@@ -1255,6 +1255,46 @@ void test_m11_concurrent_vault_store_registry_no_lost_updates() {
     Status dup_recovery = vs_handover.set_recovery_recipient(id_d.pub.bech32);
     CHECK(dup_recovery.code == ErrorCode::duplicate_recipient);
 
+    // 4b. Stale create_seat_identity for an already-registered seat must fail WITHOUT
+    // overwriting the existing seat's private key or encrypted vault on disk, and a new seat
+    // created by a stale VaultStore must seal to the live on-disk recovery recipient.
+    {
+        VaultStore vs_stale(root.string());
+        CHECK_OK(vs_stale.load());
+        // Create seat_f + store a secret via vs_engine (vs_stale does not know about seat_f).
+        PqIdentity id_f;
+        CHECK_OK(vs_engine.create_seat_identity("seat_f", "frank", Owner::glenn, id_f));
+        CHECK_OK(vs_engine.accept_secret("seat_f", "S_KEEP", SecretBytes("preserved-secret"), id_f));
+
+        // Stale vs_stale tries to create_seat_identity("seat_f", ...): must fail duplicate_seat
+        // and MUST NOT clobber seat_f's key file or vault file on disk.
+        PqIdentity id_f_clobber;
+        Status dup_create = vs_stale.create_seat_identity("seat_f", "frank_other", Owner::glenn, id_f_clobber);
+        CHECK(dup_create.code == ErrorCode::duplicate_seat);
+
+        PqIdentity reloaded_f;
+        CHECK_OK(vs_engine.load_local_identity("seat_f", reloaded_f));
+        CHECK(reloaded_f.pub.bech32 == id_f.pub.bech32);
+        SecretBytes secret_val;
+        CHECK_OK(vs_engine.unwrap_secret("frank", "seat_f", "S_KEEP", id_f, secret_val));
+        CHECK(std::string_view(reinterpret_cast<const char*>(secret_val.data()), secret_val.size()) == "preserved-secret");
+
+        // Fresh stale store before recovery key is rotated:
+        PqIdentity id_rec2;
+        CHECK_OK(generate_pq_identity(id_rec2));
+        CHECK_OK(vs_engine.set_recovery_recipient(id_rec2.pub.bech32));
+        PqIdentity id_g;
+        CHECK_OK(vs_stale.create_seat_identity("seat_g", "grace", Owner::glenn, id_g));
+        // seat_g must have been sealed to the live on-disk recovery recipient (id_rec2):
+        // rekeying seat_g with id_rec2 proves it can decrypt seat_g's vault AND exercises rekey_seat.
+        PqIdentity id_g2;
+        CHECK_OK(generate_pq_identity(id_g2));
+        CHECK_OK(vs_stale.rekey_seat("seat_g", id_rec2, id_g2.pub.bech32, true, &id_g2));
+        CHECK(vs_stale.find_seat("seat_g")->pq_recipient == id_g2.pub.bech32);
+        // Restore id_rec for step 5 assertion below.
+        CHECK_OK(vs_engine.set_recovery_recipient(id_rec.pub.bech32));
+    }
+
     // 5. Fresh VaultStore reload sees every single update intact.
     VaultStore vs_verify(root.string());
     CHECK_OK(vs_verify.load());
