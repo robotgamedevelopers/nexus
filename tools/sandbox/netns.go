@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The --net-allow relay (Linux). Landlock names a TCP port and never an address, so a
@@ -250,4 +251,30 @@ func errnoName(e syscall.Errno) string {
 		return n
 	}
 	return "errno " + strconv.Itoa(int(e))
+}
+
+// relayAccept is one relay listener's accept loop. acquire takes a slot (false: the relay is stopping, so stop); each
+// accepted connection goes to handle, which gives its slot back with release when it ends. An error other than the
+// listener's own close (descriptors spent, EMFILE; buffers short, ENOBUFS; a peer gone before the accept,
+// ECONNABORTED) is passing: the slot goes back, the loop pauses (5 ms, doubling to at most 1 s, from 5 ms again after
+// a connection) and accepts again. Stopping on one would leave the listener open and unaccepted, so every later connect
+// waits out its own timeout.
+func relayAccept(accept func() (net.Conn, error), acquire func() bool, release func(), handle func(net.Conn),
+	pause func(time.Duration)) {
+	const first, most = 5 * time.Millisecond, time.Second
+	wait := first
+	for acquire() {
+		c, err := accept()
+		if err == nil {
+			wait = first
+			handle(c)
+			continue
+		}
+		release()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		pause(wait)
+		wait = min(2*wait, most)
+	}
 }

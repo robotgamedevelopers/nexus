@@ -214,24 +214,28 @@ func (h *relayHook) serve(rl relayListener) {
 	h.listeners = append(h.listeners, l)
 	h.mu.Unlock()
 	target := rl.addr.String()
-	go func() {
-		for {
-			select {
-			case h.slots <- struct{}{}:
-			case <-h.stop:
-				return
-			}
-			in, err := l.Accept()
-			if err != nil {
-				<-h.slots
-				return
-			}
-			go func() {
-				defer func() { <-h.slots }()
-				h.pipe(in, target)
-			}()
+	acquire := func() bool {
+		select {
+		case h.slots <- struct{}{}:
+			return true
+		case <-h.stop:
+			return false
 		}
-	}()
+	}
+	release := func() { <-h.slots }
+	handle := func(in net.Conn) {
+		go func() {
+			defer release()
+			h.pipe(in, target)
+		}()
+	}
+	pause := func(d time.Duration) {
+		select {
+		case <-time.After(d):
+		case <-h.stop:
+		}
+	}
+	go relayAccept(l.Accept, acquire, release, handle, pause)
 }
 
 // pipe connects one accepted connection to target outside, and copies both ways until
