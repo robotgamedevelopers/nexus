@@ -116,3 +116,44 @@ func TestRootRuleIsTheClaudeDriversWordForWord(t *testing.T) {
 		t.Errorf("the rule's words differ from roots.ts:\n%s\n%s", words.String(), rootRule)
 	}
 }
+
+func TestRootRuleRefusesHardenedBypasses(t *testing.T) {
+	bypasses := []struct {
+		name string
+		cmd  string
+	}{
+		{"commented_heredoc", "# <<EOF\nfind / -name secret"},
+		{"escaped_dquote_desync", `echo "\""; find /`},
+		{"env_mdfind", "env mdfind foo"},
+		{"env_prefix_mdfind", "FOO=1 mdfind foo"},
+		{"command_mdfind", "command mdfind foo"},
+		{"exec_mdfind", "exec mdfind foo"},
+		{"backtick_ls_root", "echo `ls /`"},
+		{"nested_sh_c", "sh -c 'find /'"},
+		{"nested_bash_e_c", "bash -e -c 'find /'"},
+		{"grep_attached_f", "grep -rn -f/dev/null /"},
+		{"rg_long_regexp", "rg --regexp=secret /Users"},
+		{"grep_attached_e", "grep -efoo /"},
+		{"tilde_user", "ls ~glenn"},
+		{"param_home_trim", "ls ${HOME%/}"},
+		{"brace_expansion", "ls /{Users,Library}"},
+		{"nul_byte", "ls /\x00"},
+	}
+	for _, tc := range bypasses {
+		t.Run(tc.name, func(t *testing.T) {
+			if why := rootRefusal(tc.cmd, corpusAI, corpusAI, corpusHome, noDisk); why == "" {
+				t.Errorf("%s (%q) must be refused", tc.name, tc.cmd)
+			}
+		})
+	}
+	// argv wrapper bypasses
+	for _, argv := range [][]string{
+		{"env", "sh", "-c", "find /"},
+		{"env", "mdfind", "foo"},
+		{"bash", "-e", "-c", "find /"},
+	} {
+		if why := argvRefusal(argv, corpusAI, corpusAI, corpusHome, noDisk); why == "" {
+			t.Errorf("argv %q must be refused", argv)
+		}
+	}
+}
