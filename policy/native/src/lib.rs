@@ -894,4 +894,53 @@ mod tests {
         assert!(reader.read(with_layer, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
     }
+
+    #[test]
+    fn window_keys_reject_unicode_digits_without_int_crash() {
+        let mut bundle = packaged("client").unwrap();
+        bundle.config["window_keys"] = json!({
+            "Command+1": "tab_\u{0660}",
+            "Command+2": "tab_\u{00b2}",
+            "Command+3": "tab_0",
+            "Command+4": "tab_2"
+        });
+        let program = Program::new(bundle, "client").unwrap();
+        let out = program.decide("app.window", json!({
+            "tab": "ai", "active_tab": 0, "has_status": true, "tab_count": 3,
+            "draft": "", "prompt_focused": true, "output_focused": false,
+            "unread_tabs": [], "dismissed": false, "goal_active": false,
+            "help_visible": false, "logout": false, "prompt_open": true,
+            "selection": false, "find_open": false, "waiting": false,
+            "queued": false, "can_edit": false, "can_queue": false,
+            "editing": false, "multiline": false, "has_accounts": false,
+            "account_count": 0, "status": ""
+        })).unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        let shortcuts = parsed["shortcuts"].as_array().unwrap();
+        assert!(!shortcuts.iter().any(|s| s[0] == "Command+1" || s[0] == "Command+2" || s[0] == "Command+3"));
+        assert!(shortcuts.iter().any(|s| s[0] == "Command+4" && s[1] == "select_tab" && s[2] == 1));
+    }
+
+    #[test]
+    fn model_family_ignores_unicode_digits_without_int_crash() {
+        let bundle = packaged("server").unwrap();
+        let program = Program::new(bundle, "server").unwrap();
+        let out = program.decide("app.message", json!({
+            "text": "/model opus",
+            "ai": "emma",
+            "model": "claude-3-opus",
+            "catalog": {
+                "models": {
+                    "claude-\u{0664}-opus": [],
+                    "claude-\u{00b2}-opus": [],
+                    "claude-4-opus": []
+                },
+                "order": ["claude-\u{0664}-opus", "claude-\u{00b2}-opus", "claude-4-opus"],
+                "resolved": {}
+            }
+        })).unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed[0]["op"], "set_model");
+        assert_eq!(parsed[0]["text"], "claude-4-opus");
+    }
 }
