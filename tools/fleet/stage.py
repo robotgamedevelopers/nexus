@@ -63,14 +63,41 @@ def replace_pinned(path, old, new):
     path.write_text(source.replace(old, new))
 
 
+# The push-guard role of mas-bandwidth/nova-tools PR #6697 (PUSH_GUARD_OVERLAY_REV), byte for byte: no hook of the
+# guard's runs a repository's own .git/hooks (the guard's hooks run as the host's login wherever git runs with its
+# core.hooksPath, the admin AI's shell and the person's git in an AI's repository among them, and an AI writes its own
+# .git/hooks); a check a repository needs is a gate, a read-only copy pinned by sha256 run only in the one repository it
+# names (nova_push_guard_gates). tools/fleet/test_push_guard_hooks.py holds the staged role to it, and the overlay to
+# that commit. Drop the overlay, this and its call once REV is at or past that PR's merge: the pinned files are then
+# these, and laying them over changes nothing.
+PUSH_GUARD_OVERLAY = Path(__file__).resolve().with_name("push-guard-overlay")
+PUSH_GUARD_OVERLAY_REV = "946d495bdcdabd85d156864ffd59cdfbd72ac5b1"
+
+
+def overlay_push_guard(plays):
+    for src in sorted(PUSH_GUARD_OVERLAY.rglob("*")):
+        if src.is_file():
+            dest = plays / src.relative_to(PUSH_GUARD_OVERLAY)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(src.read_bytes())
+            dest.chmod(0o755 if src.stat().st_mode & 0o100 else 0o644)
+    chain = plays / "roles/push-guard/files/chain"
+    if chain.exists():
+        chain.unlink()
+
+
 def bind_nexus_helpers(plays):
     # PostgreSQL is an optional workload on the target. The controller's
     # schema comes from the same packaged helper used for the MCP catalog.
     replace_pinned(plays / "postgres.yml", "  pre_tasks:\n",
                    '  vars:\n    nova_control_config: "{{ playbook_dir }}/../../../bin/nexus-config"\n  pre_tasks:\n')
 
+    # The push guard runs no hook of a repository's own, only gates pinned by sha256: nova-tools PR #6697's role,
+    # laid over the pinned one (overlay_push_guard) before the bindings below.
+    overlay_push_guard(plays)
+
     # The target calls the guard shipped in its Nexus installation. Keep the
-    # upstream role's hook chaining, ownership checks and installation rules.
+    # upstream role's ownership checks and installation rules.
     role = plays / "roles/push-guard"
     defaults = role / "defaults/main.yml"
     with defaults.open("a") as stream:

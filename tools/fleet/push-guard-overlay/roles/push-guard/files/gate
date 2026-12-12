@@ -1,0 +1,35 @@
+#!/bin/sh
+# nova-fleet push-guard (nova-tools cmd/nova-fleet push-guard.yml): core.hooksPath names this directory, which hides
+# .git/hooks, and no hook here runs one of the repository's own: these hooks run as this login, and whoever can write a
+# repository's .git/hooks (an AI in its own checkout) would run code as it. What runs is a gate (nova_push_guard_gates):
+# a copy in gates/ of a check this login's operator chose, named in gates.tsv by this hook's name, its sha256 and a
+# repository's top-level directory, run only in that repository and only while its bytes hash to that sha256. A gate
+# whose copy is changed or missing refuses (exit 1); a repository with no gate for this hook: nothing runs or is printed.
+here=$(cd -P -- "$(dirname -- "$0")" && pwd) || exit 1
+name=${0##*/}
+[ -f "$here/gates.tsv" ] || exit 0
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -n "$top" ] || exit 0
+top=$(cd -P -- "$top" 2>/dev/null && pwd) || exit 0
+tab=$(printf '\t')
+sum=
+while IFS=$tab read -r hook pin root <&3; do
+	[ "$hook" = "$name" ] || continue
+	root=$(cd -P -- "$root" 2>/dev/null && pwd) || continue
+	[ "$root" = "$top" ] || continue
+	sum=$pin
+	break
+done 3< "$here/gates.tsv"
+[ -n "$sum" ] || exit 0
+gate="$here/gates/$sum"
+if command -v sha256sum >/dev/null 2>&1; then
+	got=$(sha256sum < "$gate" 2>/dev/null)
+else
+	got=$(shasum -a 256 < "$gate" 2>/dev/null)
+fi
+got=${got%% *}
+if [ "$got" != "$sum" ]; then
+	echo "nova-fleet push-guard: the $name gate for $top is not the pinned one (sha256 $sum, its copy ${got:-missing}): refused" >&2
+	exit 1
+fi
+exec "$gate" "$@"

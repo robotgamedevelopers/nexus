@@ -90,8 +90,16 @@ never reaches another owner, a look-alike or another case), and a list that does
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
-refuses a push that sends a commit an AI made under a guarded person's address, and each other hook runs the
-repository's own hook of that name. Nexus gives it to every AI by construction, whatever the harness: it is installed
+refuses a push that sends a commit an AI made under a guarded person's address, and no hook of the guard's runs a hook
+of the repository's own: those would run as the host's login wherever git runs with the guard's `core.hooksPath` (the
+admin AI's shell, the person's git in an AI's repository), and an AI writes its own `.git/hooks`. A check a repository
+needs is a gate instead (`nova_push_guard_gates`): a copy the server's user owns, read only, in `git-hooks/gates/`,
+pinned by sha256 in `git-hooks/gates.tsv` with the one repository top-level directory it runs in. The role refuses a
+gate whose file is not its pin before it writes anything, and the gate hook hashes the copy again each time and refuses
+one that changed or went missing (fails closed). nexus packages this role from nova-tools PR #6697
+(`tools/fleet/stage.py` lays it over the pinned commit's until the pin moves past it);
+`tools/fleet/test_push_guard_hooks.py` holds it (CI's fleet-pin job). A `~/.nexus/server/push-guard` placed by hand
+holds the same: `pre-push`, the gates' hooks, `gates.tsv` and `gates/`, never a hook that chains. Nexus gives it to every AI by construction, whatever the harness: it is installed
 in one place, `~/.nexus/server/push-guard` (a directory of the server's user that no one else can change, or a link to
 one, holding `git-hooks/`), and the launcher every AI's driver line runs through (`nexus_policy ai-driver`) adds
 `core.hooksPath` naming its `git-hooks` to the driver's environment, after the git settings already there
