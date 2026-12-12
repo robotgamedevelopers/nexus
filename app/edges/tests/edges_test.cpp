@@ -116,8 +116,11 @@ int run_sync_git(const std::string& git_bin, const std::vector<std::string>& arg
     return st.signaled ? 125 : st.code;
 }
 
+static fs::path g_edges_work_root;
+
 std::string abs_work(const std::string& rel) {
-    return (fs::current_path() / rel).lexically_normal().string();
+    const fs::path base = g_edges_work_root.empty() ? fs::current_path() : g_edges_work_root;
+    return (base / rel).lexically_normal().string();
 }
 
 // Built-in deterministic sub-commands run inside walled held jobs (zero temp scripts / zero PATH dependency).
@@ -2337,9 +2340,36 @@ void runner_deadline_and_stderr_flood() {
 #endif
 }
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
+
+    g_edges_work_root = fs::current_path() / ("edges-work" + unique_test_suffix());
+    ScopedDirCleanup edges_work_guard{g_edges_work_root};
+    fs::create_directories(g_edges_work_root);
 
     self_exe = argv[0];
     if (!is_absolute_executable_path(self_exe)) {

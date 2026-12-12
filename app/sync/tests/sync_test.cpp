@@ -4,6 +4,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <chrono>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <map>
 #include <memory>
 #include <string>
@@ -391,8 +397,32 @@ void test_blobs_and_version_mismatch_refusals() {
     CHECK(win_v3.tick().code == sync_ns::Code::VersionMismatch);  // stays refused on this link
 }
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_functional_posix_or_win32_store_sync() {
-    auto dir = std::filesystem::current_path() / "a10_sync_func_store";
+    auto dir = std::filesystem::current_path() / ("a10_sync_func_store" + unique_test_suffix());
+    ScopedDirCleanup dir_guard{dir};
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
 
@@ -607,7 +637,8 @@ void test_session_cursor_pending_waits() {
 }
 
 void test_functional_session_cursor_restart_handover_and_sync() {
-    auto dir = std::filesystem::current_path() / "a10_sync_func_cursor";
+    auto dir = std::filesystem::current_path() / ("a10_sync_func_cursor" + unique_test_suffix());
+    ScopedDirCleanup dir_guard{dir};
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
 
@@ -894,7 +925,8 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     CHECK(sync_ns::kMuseMostCapacity == 64u);
     CHECK(sync_ns::kMaxChildLabels == 1024u);
 
-    auto dir = std::filesystem::current_path() / "a10_sync_v1044";
+    auto dir = std::filesystem::current_path() / ("a10_sync_v1044" + unique_test_suffix());
+    ScopedDirCleanup dir_guard{dir};
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
 
