@@ -224,6 +224,8 @@ Status BusEngine::migrate_legacy() {
         if (!snap.legacy_bytes.empty()) {
             if (const Status ds = decode_state(snap.legacy_bytes, legacy_st); !ds.ok) return ds;
         }
+        // A read-only home can be read directly from its legacy snapshot.
+        if (legacy_st.read_only) return Status::Ok();
         KeyedDelta delta = build_keyed_delta(KeyedSnapshot{}, legacy_st, true);
         if (fault_ == BusFault::MigrateDrop && !legacy_st.messages.empty()) {
             delta.msg_puts.erase(legacy_st.messages.back().id);
@@ -287,19 +289,26 @@ Status BusEngine::start_keyed_home(const std::string& guid, const std::vector<st
     if (const auto ms = migrate_legacy(); !ms.ok) return ms;
     KeyedSnapshot existing;
     if (const auto ls = store_.load_keyed(existing); !ls.ok) return ls;
+    BusState before;
+    if (const auto ds = decode_keyed_snapshot(existing, before); !ds.ok) return ds;
+    // Restart recovery writes interruption notices. A retired or otherwise
+    // read-only home must open without those writes or roster changes.
+    if (before.read_only) return Status::Ok();
     const bool fresh = !existing.has_meta && !existing.has_legacy;
     if (!fresh && restart) {
         if (const auto rs = simulate_restart_recovery(); !rs.ok) return rs;
         // Reconcile against the newly committed interruption notices and version.
         if (const auto ls = store_.load_keyed(existing); !ls.ok) return ls;
+        if (const auto ds = decode_keyed_snapshot(existing, before); !ds.ok) return ds;
+        if (before.read_only) return Status::Ok();
     }
 
-    BusState before;
-    if (const auto ds = decode_keyed_snapshot(existing, before); !ds.ok) return ds;
     std::vector<std::string> missing;
     for (const auto& name : roster) {
         const auto* ai = find_ai(before, name);
-        if (ai && !ai->removed && std::any_of(before.sessions.begin(), before.sessions.end(),
+        // A stale roster must not recreate an explicitly removed endpoint.
+        if (ai && ai->removed) continue;
+        if (ai && std::any_of(before.sessions.begin(), before.sessions.end(),
                 [&](const SessionEndpoint& s) { return !s.archived && s.ai_uid == ai->ai_uid; })) continue;
         missing.push_back(name);
     }
@@ -316,6 +325,7 @@ Status BusEngine::start_keyed_home(const std::string& guid, const std::vector<st
         if (const auto s = staging.commit_keyed(0, build_keyed_delta({}, before, false)); !s.ok) return s;
     }
     for (const auto& name : missing) {
+        if (find_ai(before, name)) continue;  // Only its session needs replacing.
         if (const auto s = seed.add_ai(name); !s.ok) return s;
     }
     for (const auto& name : missing) {

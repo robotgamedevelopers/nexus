@@ -164,7 +164,7 @@ Glenn-approved delivery sequence to bring `v2` to a fresh-Mac real Claude turn f
 | feature | done |
 |---|:---:|
 | L1: Clear the queue (open v2 PRs, close/re-port stale #952/#959/#960/#1128, fix overclaiming docs, record layer list) | ❌ |
-| L2: Roster and owner from config (remove hard-coded emma/rowan/glenn in engine.cpp and application_module.cpp; AIs from ais.json/accounts.json, first AI admin, owner from config; every MCP call carries real caller identity: security C2, fable C7, whole H7) | ✅ |
+| L2: Roster and owner from config (remove hard-coded emma/rowan/glenn in engine.cpp and application_module.cpp; AIs from ais.json/accounts.json, first AI admin, owner from config; every MCP call carries real caller identity: security C2, fable C7, whole H7) | ❌ |
 | L3(a) (in parallel after L2; one owner merges in turn): Window <-> server (WindowSync over core channels, AI tabs from roster, sending prompts, transcripts: t-v2-a10, a11, whole H5) | ❌ |
 | L3(b) (in parallel after L2; one owner merges in turn): Real driver turns against Claude and Codex CLIs with sign-in (t-v2-a8, t-n2-fold-*, fable H19) | ❌ |
 | L3(c) (in parallel after L2; one owner merges in turn): Live Starlark reload where a broken script never bricks the server (fable C10, game C3, #1247) | ❌ |

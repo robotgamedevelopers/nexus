@@ -12,6 +12,7 @@ class Store final : public StoreBackend {
 public:
     MemoryStoreBackend disk;
     bool interrupt = false;
+    int keyed_writes = 0;
     int reads_until_error = 0;
     Status load(StoredState& s) override { return disk.load(s); }
     Status commit(std::uint64_t v, const StoredState& s) override { return disk.commit(v, s); }
@@ -21,6 +22,7 @@ public:
         return disk.load_keyed(out);
     }
     Status commit_keyed(std::uint64_t v, const KeyedDelta& d) override {
+        ++keyed_writes;
         if (interrupt) return Status::Refused("io", "interrupted commit");
         return disk.commit_keyed(v, d);
     }
@@ -105,6 +107,46 @@ int main(int argc, char** argv) {
     check(restored.sessions.size() == 4 && restored.sessions[0].archived &&
               restored.sessions[3].ai_name == "alpha" && !restored.sessions[3].archived,
           "only the archived seat gets a replacement session");
+
+    // A stale roster must respect removals while still adding a new seat.
+    Store removed;
+    BusEngine original(removed, clock, scanner, sink);
+    check(original.start_keyed_home(guid, {"alpha", "beta"}, false).ok, "install roster before removal");
+    check(original.remove_ai("alpha").ok, "remove configured AI");
+    for (bool restart : {true, false, true}) {
+        BusEngine reopened(removed, clock, scanner, sink);
+        check(reopened.start_keyed_home(guid, expanded, restart).ok, "removed AI must not block startup");
+        const auto st = reopened.snapshot();
+        check(st.ais.size() == 3 && st.ais[0].name == "alpha" && st.ais[0].removed &&
+                  st.sessions.size() == 3 && st.sessions[2].ai_name == "gamma" && !st.sessions[2].archived,
+              "preserve the removal and add only gamma");
+    }
+
+    // Opening a retired home cannot require a recovery or roster write.
+    Store retired;
+    BusEngine retiring(retired, clock, scanner, sink);
+    check(retiring.start_keyed_home(guid, {"alpha"}, false).ok, "install home before retirement");
+    check(retiring.retire_home().ok, "retire home");
+    const int writes = retired.keyed_writes;
+    retired.interrupt = true;
+    for (bool restart : {false, true}) {
+        BusEngine reopened(retired, clock, scanner, sink);
+        check(reopened.start_keyed_home(guid, expanded, restart).ok, "retired home must reopen read-only");
+        BusState st;
+        check(reopened.snapshot_checked(st).ok && st.retired && st.read_only &&
+                  st.ais.size() == 1 && st.sessions.size() == 1 && st.interrupted_turns.empty(),
+              "retired roster and sessions must remain readable and unchanged");
+        check(reopened.add_ai("gamma").code == "read_only", "retired home must still refuse writes");
+        check(retired.keyed_writes == writes, "retired startup must never attempt a commit");
+    }
+
+    Store legacy;
+    legacy.disk.seed_legacy_blob(encode_state(retiring.snapshot()));
+    legacy.interrupt = true;
+    BusEngine old_home(legacy, clock, scanner, sink);
+    check(old_home.start_keyed_home(guid, expanded, true).ok && old_home.snapshot().read_only &&
+              legacy.keyed_writes == 0 && legacy.disk.has_legacy_blob(),
+          "read-only legacy homes must not require a migration write");
 
     Store fresh;
     BusEngine invalid(fresh, clock, scanner, sink);
