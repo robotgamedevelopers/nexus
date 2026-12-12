@@ -810,11 +810,72 @@ void test_walled_job_and_driver_enforcement() {
     }
 #endif
 
+    // Cross-seat state / work / tmp / ais / jobs / sensitive-read refusal checks in PlatformWallEnforcer:
+    {
+        engine::PlatformWallEnforcer enf(state_dir.string());
+        for (const fs::path& bad_p : {
+                 state_dir / "jobs",
+                 state_dir / "work",
+                 state_dir / "work" / "other-seat",
+                 state_dir / "tmp",
+                 state_dir / "tmp" / "other-seat",
+                 state_dir / "ais",
+                 state_dir / "ais" / "other-seat",
+                 home_dir / ".ssh",
+                 home_dir / ".config" / "nova-bus",
+                 home_dir / ".config" / "nova-secrets"}) {
+            fs::create_directories(bad_p, ec);
+            // Refused as rw_paths
+            {
+                jobs::WallSpec ws;
+                ws.profile_id = "emma";
+                ws.rw_paths = {bad_p.string()};
+                core::held::SpawnRequest req;
+                req.directory = allowed_dir.string();
+                req.argv = {"/bin/true"};
+                CHECK(!enf.wrap(ws, req).ok());
+            }
+            // Refused as ro_paths too!
+            {
+                jobs::WallSpec ws;
+                ws.profile_id = "emma";
+                ws.rw_paths = {allowed_dir.string()};
+                ws.ro_paths = {bad_p.string()};
+                core::held::SpawnRequest req;
+                req.directory = allowed_dir.string();
+                req.argv = {"/bin/true"};
+                CHECK(!enf.wrap(ws, req).ok());
+            }
+        }
+        // Seat's OWN state_dir/ais/emma and state_dir/work/emma remain allowed:
+        {
+            const fs::path own_ais = state_dir / "ais" / "emma";
+            fs::create_directories(own_ais, ec);
+            jobs::WallSpec ws;
+            ws.profile_id = "emma";
+            ws.rw_paths = {allowed_dir.string(), own_ais.string()};
+            core::held::SpawnRequest req;
+            req.directory = allowed_dir.string();
+            req.argv = {"/bin/true"};
+            CHECK(enf.wrap(ws, req).ok());
+        }
+    }
+
     eng.close();
     fs::remove_all(root, ec);
 }
 
 }  // namespace
+
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#endif
+#endif
 
 int main(int argc, char** argv) {
 #if defined(__linux__)

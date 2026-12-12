@@ -822,13 +822,18 @@ struct ArchNums {
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
     std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    // Cross-seat IPC (SysV shm/msg/sem + POSIX mqueue) and kernel/fd-theft escape primitives:
+    std::uint32_t shmget, shmat, semget, msgget, mq_open;
+    std::uint32_t perf_event_open, name_to_handle_at, open_by_handle_at, kcmp, bpf, userfaultfd, pidfd_getfd;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242,
+                194, 196, 190, 186, 180, 241, 264, 265, 272, 280, 282, 438};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288,
+            29, 30, 64, 68, 240, 298, 303, 304, 312, 321, 323, 438};
 }
 
 struct SymInsn {
@@ -882,10 +887,14 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
-    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register}) {
+    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register,
+                             a.shmget, a.shmat, a.semget, a.msgget, a.mq_open,
+                             a.perf_event_open, a.name_to_handle_at, a.open_by_handle_at,
+                             a.kcmp, a.bpf, a.userfaultfd, a.pidfd_getfd}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
-    dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    dst.seccomp_descriptions.push_back(
+        "eperm: ptrace, io_uring, SysV/POSIX IPC (shm/sem/msg/mq), perf/bpf/uffd/kcmp/handle/pidfd_getfd");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -916,13 +925,17 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     dst.seccomp_descriptions.push_back("eperm: socket(AF_UNIX)");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
+        p.push_back({"", kBpfJeqK, kAfNetlink, "netlink", ""});
         p.push_back({"", kBpfJeqK, kAfInet, "mptcp", ""});
-        p.push_back({"", kBpfJeqK, kAfInet6, "mptcp", "allow"});
+        p.push_back({"", kBpfJeqK, kAfInet6, "mptcp", "eperm"});
         p.push_back({"mptcp", kBpfLdWAbs, kOffArg2, "", ""});
         p.push_back({"", kBpfJeqK, kIpprotoMptcp, "eperm", "allow"});
-        dst.seccomp_descriptions.push_back("eperm: IPPROTO_MPTCP");
+        dst.seccomp_descriptions.push_back("eperm: IPPROTO_MPTCP and non-INET/NETLINK_ROUTE socket families");
     } else if (mode == NetSecMode::open) {
-        p.push_back({"", kBpfJmpJA, 0, "allow", ""});
+        p.push_back({"", kBpfJeqK, kAfNetlink, "netlink", ""});
+        p.push_back({"", kBpfJeqK, kAfInet, "allow", ""});
+        p.push_back({"", kBpfJeqK, kAfInet6, "allow", "eperm"});
+        dst.seccomp_descriptions.push_back("eperm: non-INET/NETLINK_ROUTE socket families (AF_PACKET/AF_VSOCK blocked)");
     } else if (mode == NetSecMode::closed) {
         p.push_back({"", kBpfJeqK, kAfNetlink, "netlink", ""});
         p.push_back({"", kBpfJmpJA, 0, "eperm", ""});
@@ -952,11 +965,9 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         }
     }
 
-    if (mode != NetSecMode::open) {
-        p.push_back({"netlink", kBpfLdWAbs, kOffArg2, "", ""});
-        p.push_back({"", kBpfJeqK, kNetlinkRoute, "allow", "eperm"});
-        dst.seccomp_descriptions.push_back("eperm: NETLINK non-ROUTE (sock_diag blocked)");
-    }
+    p.push_back({"netlink", kBpfLdWAbs, kOffArg2, "", ""});
+    p.push_back({"", kBpfJeqK, kNetlinkRoute, "allow", "eperm"});
+    dst.seccomp_descriptions.push_back("eperm: NETLINK non-ROUTE (sock_diag blocked)");
 
     const std::string pair_not_unix = (mode == NetSecMode::open) ? "allow" : "eperm";
     p.push_back({"pair", kBpfLdWAbs, kOffArg0, "", ""});
@@ -1937,7 +1948,6 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const char* wf : {"/dev/null", "/dev/tty"}) {
             plan.linux_plan.rules.push_back({wf, file_mask, false});
         }
-        plan.linux_plan.rules.push_back({"/dev/shm", plan.linux_plan.handled_fs & ~kFsReadDir, false});
         for (const std::string& rd : plan.read_dirs) {
             if (std::find(plan.write_dirs.begin(), plan.write_dirs.end(), rd) == plan.write_dirs.end()) {
                 plan.linux_plan.rules.push_back({rd, read_mask, true});

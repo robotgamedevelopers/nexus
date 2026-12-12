@@ -230,7 +230,11 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
         forbidden_state.push_back(c_state + "/audit");
         forbidden_state.push_back(c_state + "/link");
         forbidden_state.push_back(c_state + "/bus");
+        forbidden_state.push_back(c_state + "/jobs");
     }
+    const std::vector<std::string> per_seat_roots =
+        c_state.empty() ? std::vector<std::string>{}
+                        : std::vector<std::string>{c_state + "/work", c_state + "/tmp", c_state + "/ais"};
 
     auto check_path = [&](const std::string& raw, bool is_write) -> Status {
         if (raw.empty()) return Status{};
@@ -245,14 +249,27 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
                                   "wall refused: path touches forbidden server state floor: " + raw};
                 }
             }
+            for (const std::string& sr : per_seat_roots) {
+                if (c == sr) {
+                    return Status{Code::invalid, 0,
+                                  "wall refused: cannot grant shared per-seat state root: " + raw};
+                }
+                if (is_same_or_under(c, sr)) {
+                    const std::string own = pspec.seat_name.empty() ? std::string{} : (sr + "/" + pspec.seat_name);
+                    if (own.empty() || !is_same_or_under(c, own)) {
+                        return Status{Code::invalid, 0,
+                                      "wall refused: path touches another seat's state directory: " + raw};
+                    }
+                }
+            }
+        }
+        if (has_sensitive_cred_segment(c)) {
+            return Status{Code::invalid, 0,
+                          "wall refused: sensitive credential directory cannot be granted: " + raw};
         }
         if (is_write) {
             if (!c_home.empty() && c == c_home) {
                 return Status{Code::invalid, 0, "wall refused: cannot grant account_home root as write path"};
-            }
-            if (has_sensitive_cred_segment(c)) {
-                return Status{Code::invalid, 0,
-                              "wall refused: sensitive credential directory cannot be writable: " + raw};
             }
         }
         return Status{};
