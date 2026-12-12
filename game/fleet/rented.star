@@ -20,13 +20,21 @@ def _days_in_month(yr, mo):
     leap = (yr % 4 == 0) and ((yr % 100 != 0) or (yr % 400 == 0))
     return 29 if leap else 28
 
+def _is_ascii_digits(s):
+    if type(s) != "string" or not s:
+        return False
+    for ch in s.elems():
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def parse_rfc3339_ms(text):
     if type(text) != "string" or len(text) != 20:
         return None
     if text[4] != "-" or text[7] != "-" or text[10] != "T" or text[13] != ":" or text[16] != ":" or text[19] != "Z":
         return None
     dstr = text[0:4] + text[5:7] + text[8:10] + text[11:13] + text[14:16] + text[17:19]
-    if not dstr.isdigit():
+    if not _is_ascii_digits(dstr):
         return None
     yr = int(text[0:4])
     mo = int(text[5:7])
@@ -45,13 +53,13 @@ def parse_price_ten_thousandths(price_str):
     if type(price_str) != "string" or not price_str:
         return None
     parts = price_str.split(".")
-    if len(parts) > 2 or not parts[0] or not parts[0].isdigit():
+    if len(parts) > 2 or not _is_ascii_digits(parts[0]):
         return None
     whole = int(parts[0]) * 10000
     frac = 0
     if len(parts) == 2:
         f = parts[1]
-        if not f or not f.isdigit() or len(f) > 4:
+        if not _is_ascii_digits(f) or len(f) > 4:
             return None
         padded = f + "0" * (4 - len(f))
         frac = int(padded)
@@ -64,8 +72,17 @@ def format_usd_from_ten_thousandths(val):
     return str(whole) + "." + ("0" * (4 - len(s))) + s
 
 def report_rented(rows, now_ms, volumes = None):
+    if type(rows) != "list":
+        return err("bad_rows", "rows must be a list")
+    if type(now_ms) != "int":
+        return err("bad_time", "now_ms must be integer epoch ms")
     if volumes == None:
         volumes = []
+    if type(volumes) != "list":
+        return err("bad_volumes", "volumes must be a list")
+    for r in rows:
+        if type(r) != "dict" or type(r.get("name", "")) != "string" or not r.get("name", ""):
+            return err("bad_rows", "each rented row must be a dict with string name")
     active_ids = {}
     bills = []
     overdue_alerts = []
@@ -78,8 +95,9 @@ def report_rented(rows, now_ms, volumes = None):
     fault = host_fault_mode()
 
     for r in sorted(rows, key = lambda x: x["name"]):
-        if r.get("provider_id", ""):
-            active_ids[r["provider_id"]] = r["name"]
+        pid = r.get("provider_id", "")
+        if type(pid) == "string" and pid:
+            active_ids[pid] = r["name"]
         rat = parse_rfc3339_ms(r.get("rented_at", ""))
         rby = parse_rfc3339_ms(r.get("return_by", ""))
         rate = parse_price_ten_thousandths(r.get("price", ""))
@@ -126,12 +144,18 @@ def report_rented(rows, now_ms, volumes = None):
 
     unattached_volumes = []
     for v in volumes:
+        if type(v) != "dict":
+            return err("bad_volumes", "each volume entry must be a dict")
         att = v.get("attached_to", "")
+        if type(att) != "string":
+            att = ""
+        vol_id = v.get("volume_id", "")
+        vol_prov = v.get("provider", "")
         if not att or att not in active_ids:
             unattached_volumes.append({
-                "volume_id": v.get("volume_id", ""),
-                "provider": v.get("provider", ""),
-                "size_gb": int(v.get("size_gb", 0)),
+                "volume_id": vol_id if type(vol_id) == "string" else "",
+                "provider": vol_prov if type(vol_prov) == "string" else "",
+                "size_gb": v.get("size_gb", 0) if (type(v.get("size_gb", 0)) == "int" and v.get("size_gb", 0) >= 0) else 0,
                 "reason": "unattached" if not att else ("orphaned from unknown instance " + att),
             })
 
@@ -188,4 +212,15 @@ def test_rented():
     _assert(parse_rfc3339_ms("2026-04-31T00:00:00Z") == None and parse_rfc3339_ms(None) == None, "invalid civil date and non-string rejected")
     rep_bad_rby = report_rented([{"name": "corrupt-1", "provider": "aws", "price": "1.00", "rented_at": "2026-12-06T00:00:00Z", "return_by": "not-a-timestamp"}], t1)
     _assert("corrupt-1" in rep_bad_rby["missing_return_by"], "unparseable return_by must trigger missing_return_by alert")
+    _assert(parse_rfc3339_ms("\u00b2026-12-06T00:00:00Z") == None, "Unicode digit in timestamp refused without int() crash")
+    _assert(parse_price_ten_thousandths("\u00b2.50") == None and parse_price_ten_thousandths("1.\u00b25") == None, "Unicode digit in price refused without int() crash")
+    rep_nan_vol = report_rented(rows, t1, [{"volume_id": "vol-nan", "provider": "aws", "size_gb": float("nan"), "attached_to": ""}])
+    _assert(rep_nan_vol["ok"] and rep_nan_vol["unattached_volumes"][0]["size_gb"] == 0, "NaN volume size_gb handled without int() crash")
+    _assert(not report_rented(rows, float("nan"))["ok"], "NaN now_ms refused cleanly")
+    rep_unhash_pid = report_rented(
+        [{"name": "bad-pid", "provider": "aws", "provider_id": ["i-1"], "price": "1.00", "rented_at": "2026-12-06T00:00:00Z"}],
+        t1,
+        [{"volume_id": "v1", "provider": "aws", "size_gb": 10, "attached_to": ["i-1"]}],
+    )
+    _assert(rep_unhash_pid["ok"] and len(rep_unhash_pid["unattached_volumes"]) == 1, "unhashable provider_id/attached_to handled without crash")
     return True
