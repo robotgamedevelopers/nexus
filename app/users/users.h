@@ -155,6 +155,7 @@ public:
 [[nodiscard]] bool is_valid_owner_login(const std::string& name, std::string* out_why = nullptr);
 [[nodiscard]] bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>& extra_reserved = {},
                         std::string* out_why = nullptr);
+[[nodiscard]] bool is_valid_ai_name(const std::string& name);
 [[nodiscard]] bool is_privileged_group(const std::string& group);
 [[nodiscard]] bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid);
 [[nodiscard]] std::uint32_t canonical_ai_uid(const std::string& slug);
