@@ -1564,8 +1564,9 @@ jobs:
   # .github/build-tests.sh and run with .github/ctest.sh; .github/sanitizers.sh says how, and fails on any test that
   # fails and on any sanitizer report, a child's too (each report goes to a file of its own, read after the run). The
   # model's trace checks are among them (they run the walks, then TLC on the trace), and so are the Claude driver's
-  # conformance tests (its compiled fake). On hulk (32 threads), 2026-12-12: 1335 tests, 208 s to build from cold and 181
-  # s to run; longer than a pull request's 2 minutes, so it runs here (ci.yml journal-fuzz is the per-pull-request part).
+  # conformance tests (its compiled fake). On hulk (32 threads), 2026-12-12: 1340 tests, 208 s to build from cold; 181 s
+  # to run at -j30, 2157 s at -j8 with other work holding hulk's load at 27 to 67; longer than a pull request's 2
+  # minutes, so it runs here (ci.yml journal-fuzz is the per-pull-request part).
   sanitizers-linux:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' sanitizers-linux '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
@@ -1624,7 +1625,8 @@ jobs:
         run: npm run build
       # A quarter of the cores, not TEST_JOBS: the walks inside the trace checks and the functional tests keep time
       # limits of their own, and under ASan with every core busy (hulk at -j30, load 72, 2026-12-12) 25 of them were
-      # stopped by those limits; timeouts that would hide a real failure among them. -j8 on hulk: see PR #1960.
+      # stopped by those limits; timeouts that would hide a real failure among them. At -j8 on hulk with others' load at 27
+      # to 67, 10 still were (7 store-lock walks at their 30 s, 3 supervision and handover waits): PR #1960.
       - name: Every test program under the sanitizers
         shell: bash
         run: |
@@ -1641,7 +1643,8 @@ jobs:
           if-no-files-found: ignore
 
   # The journal's fuzz target for long (tests/store/journal_fuzz.cpp, docs/ci-tiers.md, "Sanitizers and fuzzing"): 3 million inputs (about 40
-  # minutes at hulk's 1300 a second under the sanitizers), a new seed each night, on a corpus this runner keeps under
+  # minutes at hulk's 1300 a second under the sanitizers without coverage; about twice that with the store built for
+  # coverage), a new seed each night, on a corpus this runner keeps under
   # its nexus-ci cache and merges down after each night's run (--keep): one corpus per runner, never shared between
   # them. libFuzzer's own per-input and memory limits are off (.github/journal-fuzz.sh). Counted in inputs, never in time. ci.yml's journal-fuzz runs
   # 5000 with seed 1 on every pull request.
