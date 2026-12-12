@@ -10,11 +10,14 @@
 
 namespace nexus {
 
-// The program to run and its arguments, and the command line as a person would type it, for messages.
+// The program to run and its arguments, and the command line as a person would type it, for messages; and what is
+// written on its standard input before that is closed (empty: nothing). The input is never shown: the link's bootstrap
+// puts its nonce there (link/bootstrap.h), where neither `ps` nor the command's own line can show it.
 struct Command {
     std::string program;
     std::vector<std::string> arguments;
     std::string shown;
+    std::string input = {};   // a default, so that the three-field Commands written before it still compile
 };
 
 // What running a command gave: how it ended, its status or signal, and what it printed.
@@ -41,7 +44,8 @@ Command novaConfigCommand(const char* override, const char* shell, const std::ve
 // empty if it exited 0.
 std::string commandProblem(const Command& command, const CommandResult& r, int timeoutSeconds);
 
-// Runs a command as a child process (Prax's lib/process), with this process's environment.
+// Runs a command as a child process (Prax's lib/process), with this process's environment and command.input on its
+// standard input.
 CommandResult runCommand(const Command& command, int timeoutSeconds);
 
 CommandResult runCommandWithInput(const Command& command, int timeoutSeconds, std::string_view input);
