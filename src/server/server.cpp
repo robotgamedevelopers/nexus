@@ -72,6 +72,7 @@
 #include "server/service_process.h"
 #include "server/sha256.h"
 #include "server/signin_runner.h"
+#include "server/signin_wait.h"
 #include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
@@ -3772,10 +3773,9 @@ int config(const Paths& p, const std::vector<std::string>& args) {
     if (verb == "sign-in" && args.size() == 2) {
         // Asks the running server once a second until the account is signed in or cannot be: one line out, `signed
         // in` or `refused: <why>`, and nothing of the sign-in itself. An AI asks this; the person signs in in the
-        // browser from nexus's window. It gives up a minute past a sign-in's deadline.
+        // browser from nexus's window. Its budget starts when a window claims the sign-in.
         const std::uint64_t signInMs = commandLimits(p).signInDeadlineMs;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(signInMs) +
-            std::chrono::minutes(1);
+        SignInWait wait;
         for (;;) {
             const int fd = connectControl(p.socket);
             if (fd < 0) {
@@ -3797,7 +3797,11 @@ int config(const Paths& p, const std::vector<std::string>& args) {
                 std::printf("refused: %s\n", line.rfind("ERROR ", 0) == 0 ? line.c_str() + 6 : line.c_str());
                 return 1;
             }
-            if (std::chrono::steady_clock::now() >= until) {
+            const auto poll = wait.poll(std::string_view(line).substr(3), nowMs(), signInMs + 60000);
+            if (poll == SignInWait::Poll::WaitingForWindow) {
+                std::fprintf(stderr, "Waiting for the nexus window. Show it after login to sign in.\n");
+            }
+            if (poll == SignInWait::Poll::TimedOut) {
                 std::printf("refused: %s was not signed in within %llu minutes\n", args[1].c_str(),
                     static_cast<unsigned long long>(signInMs / 60000 + 1));
                 return 1;

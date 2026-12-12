@@ -24,6 +24,7 @@
 #include "accounts/registry.h"
 #include "leak_scan.h"
 #include "server/durable.h"
+#include "server/signin_wait.h"
 #include "server/secret_lines.h"
 #include "store/fs.h"
 #include "sync/actions.h"
@@ -841,7 +842,8 @@ struct Server {
     std::uint64_t now = 1000;
 
     Server(store::MemFs& fs, sync::SecretKeeper& keeper, std::function<bool()> signInTakers = {},
-           bool refuseA1 = true) {
+           bool refuseA1 = true, std::function<bool()> windows = [] { return true; },
+           const std::string& provider = "claude") {
         std::string why;
         CHECK(store.open(fs, "store", &why));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, &responder);
@@ -850,13 +852,13 @@ struct Server {
         ensure.aiName = "f";
         hub->apply(ensure, &why);
         accounts::Registry r;
-        r.accounts = {accounts::Account{"a1", "claude"}, accounts::Account{"a2", "claude"},
+        r.accounts = {accounts::Account{"a1", provider}, accounts::Account{"a2", "claude"},
                       accounts::Account{"a3", "other"}};
         r.ais = {accounts::AI{"f", {"a1", "a2", "a3"}, "a1"}};
         hub->probeSignInWith([](const accounts::Account& a) { return a.name == "a2"; });
         CHECK(hub->useAccounts(r, nullptr).empty());
         hub->adoptDefaults();
-        hub->secretsWith(&keeper, &events, [] { return true; }, [this] { return now; });
+        hub->secretsWith(&keeper, &events, std::move(windows), [this] { return now; });
         sync::SignInHooks hooks;
         hooks.start = [this](std::uint64_t id, const std::string& account) { runner.started.emplace_back(id, account); };
         hooks.stop = [this](const std::string& account) { runner.stopped.push_back(account); };
@@ -1969,6 +1971,73 @@ void paste_urls() {
     }
 }
 
+// A running server, first without a desktop, then with the login window connected but still hidden.
+// Drive the real hub, window snapshot and command poll. The model reads the same observations as the unit test.
+void windowLater(const std::string& provider, std::string* trace = nullptr, bool early = false) {
+    using Poll = server::SignInWait::Poll;
+    store::MemFs fs;
+    Keeper k;
+    bool linked = false;
+    auto connected = [&] { return linked; };
+    Server s(fs, k, connected, false, connected, provider);
+    CHECK(s.hub->state().offers().empty());
+    s.hub->reportSignedIn("a1", false);
+    CHECK(std::count(s.events.lines.begin(), s.events.lines.end(), "account a1: " + std::string(sync::kSignInWaiting)) == 1);
+    server::SignInWait wait;
+    constexpr auto budget = sync::kSignInDeadlineMs + 60000;
+    auto step = [&](const char* op, Poll expected) {
+        std::string said;
+        CHECK(s.hub->requestSignIn("a1", &said) && !leaks(said));
+        const Poll poll = wait.poll(said, s.now, budget);
+        CHECK(poll == expected);
+        CHECK(s.store.applied(sync::kSignInIdsClient) == 1);
+        CHECK(s.hub->state().requests().empty());
+        const auto snapshot = s.hub->stateFor("w1", "c1");
+        CHECK(snapshot.offers().size() == 1 && snapshot.offers().front().id == 1);
+        CHECK(snapshot.sessions().size() == 1 && snapshot.sessions().front()->id == 1);
+        if (trace) {
+            const bool timeout = poll == Poll::TimedOut || (early && !linked && s.now > budget);
+            if (!trace->empty()) *trace += ",\n";
+            *trace += std::string("[op |-> \"") + op + "\", shown |-> " +
+                (poll == Poll::WaitingForWindow ? "TRUE" : "FALSE") + ", expired |-> " +
+                (timeout ? "TRUE" : "FALSE") + ", starts |-> " + std::to_string(s.runner.started.size()) + "]";
+        }
+    };
+    step("ask", Poll::WaitingForWindow);
+    s.now += 2 * budget;
+    s.hub->expireSignIns();
+    step("later", Poll::Pending);
+    CHECK(!s.hub->signInDeadline() && s.runner.started.empty());
+    linked = true;
+    s.hub->signInWindowsChanged();
+    step("attach", Poll::Pending);
+    CHECK(!s.hub->signInDeadline() && s.runner.started.empty());
+    sync::Action claim;
+    claim.kind = sync::ActionKind::SignInClaim;
+    claim.num = ++s.num;
+    claim.request = 1;
+    claim.text = "w1";
+    claim.pastesCode = true;
+    std::string why;
+    CHECK(s.hub->apply(claim, &why, "c1"));
+    step("claim", Poll::Pending);
+    CHECK(s.runner.started.size() == 1 && s.hub->signInDeadline() == s.now + sync::kSignInDeadlineMs);
+    if (sync::signsInByPastedCode(provider)) {
+        s.hub->signInUrl("a1", 1, secret(kGoogle));
+        s.hub->signInCodeWanted("a1", 1);
+        CHECK(s.hub->stateFor("w1", "c1").offers().front().codeWanted);
+        CHECK(!s.hub->stateFor("w2", "c2").offers().front().codeWanted);
+    }
+    linked = false;
+    s.hub->signInWindowGone("w1");
+    s.hub->signInWindowsChanged();
+    s.now += budget - 1;
+    step("gone", Poll::Pending);
+    ++s.now;
+    step("limit", Poll::TimedOut);
+    CHECK(s.runner.started.size() == 1);
+}
+
 void paste_desk() {
     sync::SignInDesk d;
     std::string why;
@@ -2693,6 +2762,7 @@ const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
     {"codecs", codecs}, {"hub", [] { hub(); codexPickerChecksEnrollment(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); hubSignInRefusalsLogOnly(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
+    {"window_later", [] { windowLater("claude"); windowLater("antigravity"); }},
 };
 
 } // namespace
