@@ -1568,6 +1568,32 @@ void hub_model_is_an_identifier() {
     CHECK(hub.state().find(1)->info.model == "claude-opus-4-5[1m]");
     CHECK(hub.apply(numbered(n++, act(ActionKind::SetEffort, 1, "xhigh")), &why, "w"));
     CHECK(hub.state().find(1)->info.effort == "xhigh");
+
+    auto said = [](const MemoryStore& st, SessionId id, const std::string& part) {
+        const auto* stored = st.find(id);
+        return stored != nullptr && std::any_of(stored->transcript.begin(), stored->transcript.end(), [&](const EntryRef& e) {
+            return e && e->kind == EntryKind::Notice && e->text.find(part) != std::string::npos;
+        });
+    };
+    // A stored session kept from before settings were checked: its model is dropped in the store, so every window shows
+    // the default that runs, and the session says which value was dropped.
+    MemoryStore old;
+    CHECK(old.commit(1, {infoChange(SessionInfo{"ada", "harness-ada", "acct", "--no-sandbox", "high"})}, "", 0, &why));
+    Hub reopened(old, Limits{}, &r);
+    CHECK(reopened.state().find(1)->info.model.empty() && reopened.state().find(1)->info.effort == "high");
+    CHECK(said(old, 1, "model \"--no-sandbox\" is not an identifier"));
+    // A new session that would copy one (here the AI's defaults hold it): the bad value is dropped and said, never a
+    // refusal with words about something else.
+    struct BadDefaults : RecordingResponder {
+        SessionInfo defaults(const std::string& aiName) const override {
+            return SessionInfo{aiName, "harness-" + aiName, "acct", "--no-sandbox", "e0"};
+        }
+    } bad;
+    MemoryStore fresh;
+    Hub made(fresh, Limits{}, &bad);
+    CHECK(made.apply(create(1, "bo", 0), &why, "w"));
+    CHECK(made.state().find(1) != nullptr && made.state().find(1)->info.model.empty());
+    CHECK(said(fresh, 1, "model \"--no-sandbox\" is not an identifier"));
 }
 
 // Ids are never reused: the store's counter outlives the hub, and a session once made stays.

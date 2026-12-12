@@ -1165,8 +1165,14 @@ void testSettingIsNoFlag() {
             if (c.kind == Kind::Start) return &c;
         return nullptr;
     };
+    auto says = [](const Output& o, const std::string& part) {
+        return std::any_of(o.effects.begin(), o.effects.end(), [&](const Effect& e) {
+            return e.what == Effect::What::Notice && e.text.find(part) != std::string::npos;
+        });
+    };
     Supervisor s = make();
-    s.setOptions("--no-sandbox", "--no-sandbox", kStart);
+    // Dropped, and said: the notice names the value that does not run.
+    CHECK(says(s.setOptions("--no-sandbox", "--no-sandbox", kStart), "model \"--no-sandbox\" and effort \"--no-sandbox\""));
     Output o = s.prompt("p", kStart + 1);
     const Command* c = start(o);
     CHECK(c != nullptr && !c->admin);
@@ -1182,6 +1188,7 @@ void testSettingIsNoFlag() {
     stored.model = "--no-sandbox";
     Output first;
     Supervisor u(stored, {}, kStart, &first);
+    CHECK(says(first, "model \"--no-sandbox\" is not an identifier"));
     o = u.prompt("p", kStart + 1);
     CHECK(start(o) != nullptr && !start(o)->admin && !hasArgs(o, {"--no-sandbox"}));
     // Identifiers as models are named: through.

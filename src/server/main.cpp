@@ -94,6 +94,7 @@
 #include "link/bootstrap.h"
 #include "no_core.h"
 #include "program_modes.h"
+#include "policy/host.h"
 #include "server/builds.h"
 #include "server/bus_listener.h"
 #include "server/handover.h"
@@ -323,6 +324,9 @@ int nexusServerMain(int argc, char** argv) {
         // The sandbox's bwrap and socat that the build made beside this program on Linux (cmake/sandbox.cmake), for
         // the Claude driver to find (drivers/claude/src/tools.ts; on macOS it only keeps tools from writing there):
         // from this program's own path only, over any value it was started with (server/home.h sandboxBinOf).
+        // The admin mark is the server's own to give each driver it starts (policy::kDriverAdminVariable): one this
+        // process was started with (inherited from a shell, a driver, a test) never reaches anything it starts.
+        unsetenv(nexus::policy::kDriverAdminVariable);
         const std::string bin = nexus::server::sandboxBinOf(selfPath());
         if (bin.empty()) {
             unsetenv(nexus::server::kSandboxBinVariable);

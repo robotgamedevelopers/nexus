@@ -297,7 +297,39 @@ Hub::Hub(SessionStore& store, Limits limits, Responder* responder, std::function
     for (SessionId id : store_.ids()) {
         refresh(id);
     }
+    dropInvalidSettings();
     carryNotifyKinds(false);
+}
+
+namespace {
+// The words that say a model or effort was dropped (Hub::dropInvalidSettings, prepareSessionInfo).
+std::string droppedSettingWords(const std::string& model, const std::string& effort) {
+    std::string what;
+    if (!model.empty()) what = "model \"" + model + "\"";
+    if (!effort.empty()) what += (what.empty() ? "" : " and ") + std::string("effort \"") + effort + "\"";
+    return "The " + what + " is not an identifier (letters, digits and . _ : / @ + - [ ], not starting with -), so it "
+        "was dropped and the harness's default runs in its place. Choose one with /model or /effort.";
+}
+} // namespace
+
+void Hub::dropInvalidSettings() {
+    for (SessionId id : store_.ids()) {
+        const StoredSession* session = store_.find(id);
+        if (session == nullptr) continue;
+        const std::string badModel = !session->info.model.empty() && !settingIdentifier(session->info.model)
+            ? session->info.model : std::string();
+        const std::string badEffort = !session->info.effort.empty() && !settingIdentifier(session->info.effort)
+            ? session->info.effort : std::string();
+        if (badModel.empty() && badEffort.empty()) continue;
+        SessionInfo info = session->info;
+        if (!badModel.empty()) info.model.clear();
+        if (!badEffort.empty()) info.effort.clear();
+        std::string failed;
+        const EntryRef notice = std::make_shared<const SessionEntry>(
+            SessionEntry{EntryKind::Notice, droppedSettingWords(badModel, badEffort), true});
+        if (storeCommit(id, {SessionChange{notice, {}}, infoChange(info)}, std::string(), 0, &failed))
+            refresh(id);
+    }
 }
 
 namespace {
@@ -667,10 +699,10 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
     if (action.kind == ActionKind::Create && action.session && !from)
         return counted(action, "no session " + std::to_string(action.session) + " to copy", why, client);
     SessionInfo info;
-    std::string error;
-    if (!prepareSessionInfo(action.aiName, from ? &from->info : nullptr, requireDefault, info, &error))
+    std::string error, dropped;
+    if (!prepareSessionInfo(action.aiName, from ? &from->info : nullptr, requireDefault, info, &error, &dropped))
         return counted(action, error, why, client);
-    return make(action, info, why, client);
+    return make(action, info, why, client, dropped);
 }
 
 // A close: the session leaves the state and its place under the limit is free; the store keeps it, its transcript with
@@ -2969,7 +3001,7 @@ bool Hub::serveGoals() {
 
 // A new session, with the next id, in one step with the client's counter.
 bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
-                             SessionInfo& info, std::string* why) {
+                             SessionInfo& info, std::string* why, std::string* dropped) {
     info = responder_ != nullptr ? responder_->defaults(aiName)
                                  : SessionInfo{aiName, kDefaultHarness, {}, {}, {}};
     info.aiName = aiName;
@@ -3001,10 +3033,18 @@ bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* sourc
                 !usable(info.account) || std::find(pool.begin(), pool.end(), info.account) == pool.end())
             info.account = firstAutoAccount(pool);
     }
+    // A model or effort that is not an identifier (one copied from a session kept from before they were checked, or a
+    // policy's) is dropped, never a refusal: the new session runs the harness's default, and says so.
+    {
+        const std::string badModel = !info.model.empty() && !settingIdentifier(info.model) ? info.model : std::string();
+        const std::string badEffort = !info.effort.empty() && !settingIdentifier(info.effort) ? info.effort : std::string();
+        if (!badModel.empty()) info.model.clear();
+        if (!badEffort.empty()) info.effort.clear();
+        if (dropped != nullptr && (!badModel.empty() || !badEffort.empty()))
+            *dropped = droppedSettingWords(badModel, badEffort);
+    }
     if (info.model.size() > limits_.setting || info.effort.size() > limits_.setting ||
             !printable(info.model) || !printable(info.effort) ||
-            (!info.model.empty() && !settingIdentifier(info.model)) ||
-            (!info.effort.empty() && !settingIdentifier(info.effort)) ||
             (accounts_ && !info.account.empty() && !accounts_->linked(aiName, info.account)) ||
             (accounts_ && !info.instance.empty() && (!f || !f->instance(info.instance))) ||
             (!accounts_ && info.account != defaults.account && (!source || info.account != source->account)) ||
@@ -3019,7 +3059,8 @@ bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* sourc
     return true;
 }
 
-bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client) {
+bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client,
+                const std::string& notice) {
     if (store_.size() >= limits_.sessions) {
         return counted(action, "no session made for " + action.aiName + ": the server holds " +
             std::to_string(limits_.sessions) + " sessions, its limit", why, client);
@@ -3027,8 +3068,10 @@ bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, 
     const SessionId id = store_.nextId();
     std::string failed;
     SessionInfo made = info;
-    made.clean = true;      // nothing in it yet (SessionInfo::clean)
-    if (!storeCommit(id, {infoChange(made)}, client, action.num, &failed)) {
+    made.clean = notice.empty();      // nothing in it yet (SessionInfo::clean), but the notice when there is one
+    std::vector<SessionChange> changes{infoChange(made)};
+    if (!notice.empty()) changes.push_back(SessionChange{entry(EntryKind::Notice, notice), {}});
+    if (!storeCommit(id, changes, client, action.num, &failed)) {
         if (why != nullptr) {
             *why = "no session made for " + action.aiName + ": " + failed;
         }

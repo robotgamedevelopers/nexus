@@ -647,6 +647,9 @@ std::vector<std::string> probeEnv(const Subject& s) {
 
 std::vector<std::string> probeArgv(const Subject& s, bool deep) {
     std::vector<std::string> argv = s.command;
+    // A --no-sandbox the drivers file's line gives is taken off, as a start takes it off (Supervisor): the admin's is
+    // added below from its configuration alone.
+    if (!argv.empty()) argv.erase(std::remove(argv.begin() + 1, argv.end(), std::string("--no-sandbox")), argv.end());
     argv.insert(argv.end(), {"--cwd", s.cwd});
     if (s.limited) {
         argv.insert(argv.end(), {"--limit", "cwd"});

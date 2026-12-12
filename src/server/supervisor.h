@@ -801,6 +801,9 @@ private:
     Supervisor() = default;
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
+    // The model or effort that is not an identifier (sync::settingIdentifier) is dropped, with a notice and a problem
+    // naming it: the harness's default runs in its place, never a word of the argv.
+    void dropInvalidSettings();
     void receive(const driver::DriverMessage& message, Millis now);
     void flush(bool cut = false);   // cut: the block goes on after it (a message taken in mid-block)
     void cutOpen();

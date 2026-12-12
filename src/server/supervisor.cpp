@@ -176,8 +176,7 @@ EntryKind entryKind(Effect::What what) {
 Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue)
     : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)), lastNow_(now) {
     // A model or effort that is not an identifier (a stored session's, a policy's) is none: never a word in the argv.
-    config_.model = std::string(sync::settingOrNone(config_.model));
-    config_.effort = std::string(sync::settingOrNone(config_.effort));
+    dropInvalidSettings();
     const bool interrupted = state_.working || state_.openTurn != 0;
     if (state_.openTurn != 0) {
         effect(Effect::What::Cut, "The reply was cut short: nexus-server restarted while " + config_.name +
@@ -500,11 +499,25 @@ void Supervisor::stopWeaker(Millis now) {
     }
 }
 
+void Supervisor::dropInvalidSettings() {
+    std::string dropped;
+    for (std::string* field : {&config_.model, &config_.effort}) {
+        if (field->empty() || sync::settingIdentifier(*field)) continue;
+        dropped += (dropped.empty() ? "" : " and ") + std::string(field == &config_.model ? "model" : "effort") + " \"" +
+            *field + "\"";
+        field->clear();
+    }
+    if (dropped.empty()) return;
+    effect(Effect::What::Notice, config_.name + "'s " + dropped + " is not an identifier (letters, digits and "
+        ". _ : / @ + - [ ], not starting with -), so its driver starts on the harness's default in its place.");
+}
+
 Output Supervisor::setOptions(std::string model, std::string effort, Millis now) {
     lastNow_ = now;
     // Only an identifier reaches the driver's argv (sync::settingIdentifier): a model "--no-sandbox" would be a flag.
-    config_.model = std::string(sync::settingOrNone(model));
-    config_.effort = std::string(sync::settingOrNone(effort));
+    config_.model = std::move(model);
+    config_.effort = std::move(effort);
+    dropInvalidSettings();
     retire(now);     // only: the change opens no turn and takes nothing
     return finish();
 }

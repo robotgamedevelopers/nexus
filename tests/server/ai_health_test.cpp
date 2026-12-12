@@ -8,6 +8,7 @@
 // red cursor (never a transcript item), and the table.
 // No real time, no sockets, no processes, no files.
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -199,6 +200,15 @@ void providerChecks() {
     CHECK(health::probeArgv(m, false).back() == "--check");
     m.harness = "grok";
     CHECK(health::probeArgv(m, true).back() == "--check");
+    // A drivers line's --no-sandbox is taken off, as a start takes it off: a probe of an AI not configured admin is
+    // walled, and the admin's comes from its configuration alone.
+    m.command = {"/drv", "--no-sandbox", "--account", "muse-main"};
+    const auto walled = health::probeArgv(m, false);
+    CHECK(std::find(walled.begin(), walled.end(), "--no-sandbox") == walled.end());
+    m.limited = false;
+    m.admin = true;
+    const auto admin = health::probeArgv(m, false);
+    CHECK(std::count(admin.begin(), admin.end(), "--no-sandbox") == 1);
 }
 
 class FakeFiles : public health::FileLook {
