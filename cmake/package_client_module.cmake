@@ -13,16 +13,40 @@ set(kc_args)
 if(DEFINED KEYCHAIN AND NOT KEYCHAIN STREQUAL "")
     set(kc_args --keychain "${KEYCHAIN}")
 endif()
-execute_process(COMMAND /usr/bin/codesign --force --sign "${IDENTITY}" ${kc_args} "${plugins}/${name}" COMMAND_ERROR_IS_FATAL ANY)
+# A plug-in initializer runs before dlopen returns. Reject eager work in every
+# slice of the renderer we package, including non-lazy Objective-C classes.
+set(renderer "${plugins}/${name}")
+execute_process(COMMAND /usr/bin/otool -arch all -l "${renderer}"
+    OUTPUT_VARIABLE layout COMMAND_ERROR_IS_FATAL ANY)
+function(nexus_renderer_layout_error layout result)
+    set(layout_error "")
+    if(NOT layout MATCHES "sectname[ \t]+__text([ \t\r\n]|$)")
+        set(layout_error "Could not confirm renderer section layout")
+    elseif(layout MATCHES "sectname[ \t]+(__mod_init_func|__init_offsets|__objc_nlclslist|__objc_nlcatlist)([ \t\r\n]|$)")
+        set(layout_error "The renderer must defer initialization until activation: ${CMAKE_MATCH_1}")
+    endif()
+    set(${result} "${layout_error}" PARENT_SCOPE)
+endfunction()
+nexus_renderer_layout_error("${layout}" layout_error)
+if(layout_error)
+    if(NOT "${TEAM}" STREQUAL "")
+        message(FATAL_ERROR "${layout_error}")
+    endif()
+    message(WARNING "${layout_error}")
+else()
+    message(STATUS "Renderer has no eager initializer sections")
+endif()
+
+set(runtime_options)
+if(NOT "${TEAM}" STREQUAL "")
+    set(runtime_options --options runtime,library)
+endif()
+execute_process(COMMAND /usr/bin/codesign --force --sign "${IDENTITY}" ${kc_args} ${runtime_options}
+    --timestamp=none "${renderer}" COMMAND_ERROR_IS_FATAL ANY)
 # The app is the one program (docs/builds.md "One program"): signed with the one identifier and, with an identity, the
 # requirement of that identifier and team/certificate root (cmake/macos_signing.cmake), so a privacy grant to
 # Nexus.app lasts across builds and covers the window, server, and interactive terminal shells alike.
-set(app_sign --force --sign "${IDENTITY}" ${kc_args} --identifier "${SIGN_ID}" --timestamp=none)
-# With an Apple team the host can enforce library validation in dyld. Local
-# certificates and ad-hoc builds have no team with which to match the plug-in.
-if(NOT "${TEAM}" STREQUAL "")
-    list(APPEND app_sign --options runtime)
-endif()
+set(app_sign --force --sign "${IDENTITY}" ${kc_args} ${runtime_options} --identifier "${SIGN_ID}" --timestamp=none)
 if(NOT REQUIREMENT STREQUAL "")
     list(APPEND app_sign "-r=${REQUIREMENT}")
 endif()
