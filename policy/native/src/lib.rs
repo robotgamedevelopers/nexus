@@ -67,12 +67,58 @@ fn write_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()
 // policy/rules/config.json, built in beside the modules (build.rs watches ../rules).
 pub(crate) const SHIPPED_CONFIG: &str = include_str!("../../rules/config.json");
 
+// A Value map silently keeps the last occurrence of a name. Check dashboard names before
+// converting to Value, both at profile import and when a window reads a server bundle.
+fn config_value<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Value, D::Error> {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(default, deserialize_with = "named_dashboards")]
+        dashboards: Option<Value>,
+        #[serde(flatten)]
+        rest: serde_json::Map<String, Value>,
+    }
+    let Config { dashboards, mut rest } = Config::deserialize(d)?;
+    if let Some(entries) = dashboards {
+        rest.insert("dashboards".into(), entries);
+    }
+    Ok(Value::Object(rest))
+}
+
+fn named_dashboards<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    struct Names;
+    impl<'de> serde::de::Visitor<'de> for Names {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of unique dashboard names")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> std::result::Result<Value, M::Error> {
+            let mut names = serde_json::Map::new();
+            while let Some((name, entry)) = map.next_entry::<String, Value>()? {
+                if names.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!("duplicate dashboard name {name:?}")));
+                }
+                names.insert(name, entry);
+            }
+            Ok(Value::Object(names))
+        }
+    }
+    d.deserialize_map(Names).map(Some)
+}
+
+pub fn read_config(bytes: &[u8]) -> Result<Value> {
+    let mut d = serde_json::Deserializer::from_slice(bytes);
+    let value = config_value(&mut d)?;
+    d.end()?;
+    Ok(value)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub version: u32,
     pub side: String,
     pub sources: BTreeMap<String, String>,
+    #[serde(deserialize_with = "config_value")]
     pub config: Value,
 }
 
@@ -94,7 +140,7 @@ fn defaults(side: &str) -> Result<Bundle> {
         // The shipped config.json is the defaults' config, as `nexus-policy apply` passes it with the
         // shipped modules: a host with no applied bundle (a new install, iOS) runs exactly what an
         // apply of the shipped profile would.
-        config: serde_json::from_str(SHIPPED_CONFIG).context("the shipped policy/rules/config.json")?,
+        config: read_config(SHIPPED_CONFIG.as_bytes()).context("the shipped policy/rules/config.json")?,
     })
 }
 
@@ -124,7 +170,7 @@ pub fn packaged(side: &str) -> Result<Bundle> {
         version: 1,
         side: side.to_owned(),
         sources,
-        config: serde_json::from_str(PACKAGED_CONFIG).context("reading the packaged config.json")?,
+        config: read_config(PACKAGED_CONFIG.as_bytes()).context("reading the packaged config.json")?,
     })
 }
 
@@ -939,6 +985,15 @@ pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_names_are_unique_before_map_conversion() {
+        let config = r#"{"dashboards":{"Build":{},"Build":{"style":"p{}"}}}"#;
+        assert!(read_config(config.as_bytes()).unwrap_err().to_string().contains("duplicate dashboard name"));
+        let bundle = format!(r#"{{"version":1,"side":"client","sources":{{}},"config":{config}}}"#);
+        assert!(serde_json::from_str::<Bundle>(&bundle).is_err());
+        assert_eq!(read_config(SHIPPED_CONFIG.as_bytes()).unwrap(), serde_json::from_str::<Value>(SHIPPED_CONFIG).unwrap());
+    }
 
     // What a compile's heap limit counts (compile_alone): the same for the same rules, whatever this thread compiled
     // before, and far under the limit. Before, a compile on a thread that had compiled counted the chunks those

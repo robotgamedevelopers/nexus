@@ -129,29 +129,37 @@ void FrameHost::restoreLayout() {
 }
 
 std::string FrameHost::dashboardUrl(const std::string& name) const {
-    const auto url = dashboardUrls_.find(name);
-    return url == dashboardUrls_.end() ? std::string() : url->second;
+    const auto it = dashboards_.find(name);
+    return it == dashboards_.end() ? std::string() : it->second.url;
+}
+
+std::string FrameHost::dashboardId(const std::string& name) const {
+    const auto it = dashboards_.find(name);
+    return it == dashboards_.end() ? std::string() : it->second.profileId();
 }
 
 void FrameHost::takeDashboards(const sync::Sessions& state) {
     const std::vector<sync::Dashboard>& list = state.dashboards();
     if (dashboardsTaken_ && list == *dashboardsTaken_) return;
     dashboardsTaken_ = list;
-    dashboardUrls_.clear();
+    dashboards_.clear();
+    std::set<std::string> ids;
     std::vector<std::string> names;
     for (const sync::Dashboard& d : list) {
         const std::string problem = sync::dashboardProblem(d);
         if (!problem.empty()) {
             std::fprintf(stderr, "nexus: %s sent a dashboard this window cannot show (%s): it has no tab\n",
                 host.c_str(), loggable(problem).c_str());
-        } else if (dashboardUrls_.count(d.name) != 0) {
+        } else if (dashboards_.count(d.name) != 0) {
             std::fprintf(stderr, "nexus: %s sent the dashboard \"%s\" twice: the first has its tab\n", host.c_str(),
                 loggable(d.name).c_str());
         } else if (names.size() == sync::kDashboardsMax) {
             std::fprintf(stderr, "nexus: %s sent more than the %zu dashboards a window shows: \"%s\" has no tab\n",
                 host.c_str(), sync::kDashboardsMax, loggable(d.name).c_str());
+        } else if (!ids.insert(d.profileId()).second) {
+            std::fprintf(stderr, "nexus: duplicate dashboard id %s ignored\n", loggable(d.profileId()).c_str());
         } else {
-            dashboardUrls_.emplace(d.name, d.url);
+            dashboards_.emplace(d.name, d);
             names.push_back(d.name);
         }
     }
@@ -863,10 +871,13 @@ void FrameHost::pollLink() {
             return std::find(s.cut.begin(), s.cut.end(), pending.second.action) != s.cut.end();
         });
     }
-    // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
-    // sprint tab's page, until the strip holds a tab for each dashboard.
-    if (board != nullptr && s.phase == sync::LinkPhase::Connected)
-        board->offer(sync::boardAddress(s.sessions.dashboards()));
+    // Prewarm only the first valid dashboard. Once the tab strip is populated, new state must
+    // not navigate back to the first dashboard while another one is active.
+    if (board != nullptr && dashboards_.empty() && s.phase == sync::LinkPhase::Connected) {
+        std::string id;
+        const auto url = sync::boardAddress(s.sessions.dashboards(), &id);
+        if (!url.empty()) board->offer(url, id, view->windowApp.surface.dashboardStyle(id));
+    }
     // The AIs first, so that an AI's new tab shows its session in this same state.
     if (s.phase == sync::LinkPhase::Connected) {
         for (const auto& [name, owner] : signIn.claimSessions) {
@@ -992,7 +1003,14 @@ void FrameHost::pollLink() {
     // (sync/disconnected.h kDisconnectedGraceMs), and one line saying it twice is chatter (2026-12-04).
     view->status = s.phase == sync::LinkPhase::Connected ? std::string() :
         sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
+    // The in-app runner already supplies a complete caption. A long host would push the reason offscreen.
     view->refusal = s.refused && s.phase == sync::LinkPhase::Failed ? s.problem : std::string();
+    if (!NEXUS_PROCESSES && s.phase == sync::LinkPhase::Failed) {
+        view->status = s.problem;
+        // Keep the full version instructions on the update card.
+        if (!sync::refusalIn(view->refusal).empty())
+            view->status = s.problem.starts_with("This window") ? "Update this app." : "Update nexus-server.";
+    }
 }
 
 void LinkSecrets::closeVault() {
@@ -2660,8 +2678,10 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         // The page is the active dashboard's: its address as the server gives it (one page, which a switch of
         // dashboard tabs navigates).
         if (model->tab_count() != 0 && model->tab(model->active()).kind == TabKind::Dashboard) {
-            const std::string url = dashboardUrl(model->tab(model->active()).name);
-            if (!url.empty()) board->offer(url);
+            const auto& name = model->tab(model->active()).name;
+            const std::string url = dashboardUrl(name);
+            const auto id = dashboardId(name);
+            if (!url.empty()) board->offer(url, id, view->windowApp.surface.dashboardStyle(id));
         }
         board->frame(time, display);
     }
