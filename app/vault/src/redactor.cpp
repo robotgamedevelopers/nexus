@@ -181,11 +181,14 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+    // Include preceding "Bearer" / "Basic" and every blank after it (match_structural skips any run of spaces and
+    // tabs), even when the chunk splits right after the blanks.
+    std::size_t blank = tok_tail;
+    while (blank > 0 && (tail[blank - 1] == ' ' || tail[blank - 1] == '\t')) --blank;
+    if (blank < tok_tail) {
         for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
+            if (blank >= scheme.size() && ci_match(tail, blank - scheme.size(), scheme)) {
+                tok_tail = blank - scheme.size();
                 break;
             }
         }

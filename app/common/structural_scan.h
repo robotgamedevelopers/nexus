@@ -175,9 +175,12 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
 
     // 7. HTTP Bearer / Basic credential headers
     for (std::string_view scheme : kAuthSchemes) {
-        if (at_boundary(s, pos) && ci_match(s, pos, scheme)) {
-            std::size_t tok_start = pos + scheme.size();
-            while (tok_start < s.size() && s[tok_start] == ' ') ++tok_start;
+        // "Bearer", then one or more blanks (space or tab), then the credential.
+        const std::string_view word = scheme.substr(0, scheme.size() - 1);
+        if (at_boundary(s, pos) && ci_match(s, pos, word) && pos + word.size() < s.size() &&
+            (s[pos + word.size()] == ' ' || s[pos + word.size()] == '\t')) {
+            std::size_t tok_start = pos + word.size();
+            while (tok_start < s.size() && (s[tok_start] == ' ' || s[tok_start] == '\t')) ++tok_start;
             std::size_t tok_end = tok_start;
             while (tok_end < s.size() && is_token_char(static_cast<unsigned char>(s[tok_end]))) ++tok_end;
             if (tok_end - tok_start >= 6u) {
