@@ -697,7 +697,8 @@ void compactAccountHighlightContainsOneLine() {
     const auto face = w.bounds(prLayoutNodeFirstChild(w.tree, card));
     const float margin = w.look.ui.dialog_margin * w.look.ui.scale(w.look.textSteps);
     CHECK(face.right > face.left && face.left >= margin - .5f && face.right <= w.extent.x - margin + .5f);
-    for (std::size_t selected : {0u, 1u}) {
+    const float inset = w.look.ui.selector_padding_lines * w.look.ui.line_pitch * w.look.ui.scale(w.look.textSteps);
+    for (std::size_t selected : {0u, 1u, 2u}) {
         if (selected) {
             w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Down, PrAppKeyCode_ArrowDown));
             w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Down, PrAppKeyCode_ArrowDown));
@@ -706,17 +707,23 @@ void compactAccountHighlightContainsOneLine() {
         CHECK(w.view.accounts.loginHighlighted == selected);
         CHECK(w.view.accountRows.size() == 3);
         if (w.view.accountRows.size() != 3) return;
-        for (std::size_t i = 0; i < 2; ++i) {
+        for (std::size_t i = 0; i < 3; ++i) {
             const auto row = w.view.accountRows[i];
             const auto box = w.bounds(row);
+            CHECK(std::abs(box.left - face.left - inset) < 1.f);
+            CHECK(std::abs(face.right - box.right - inset) < 1.f);
             const auto text = w.textIn(row);
             CHECK(text != kPrLayoutNodeNone);
             if (text == kPrLayoutNodeNone) continue;
             const auto shown = w.looks(row);
-            CHECK(shown.text.starts_with(i == 0 ? "✓ person" : "a.person"));
-            const std::string full = (i == 0 ? "✓ " : "") + w.rowan[i].email;
-            CHECK(shown.text == full || shown.text.ends_with("…"));
-            if (i == 1) CHECK(shown.text.ends_with("…"));
+            if (i == 2) {
+                CHECK(shown.text == w.look.words.sign_in_another);
+            } else {
+                CHECK(shown.text.starts_with(i == 0 ? "✓ person" : "a.person"));
+                const std::string full = (i == 0 ? "✓ " : "") + w.rowan[i].email;
+                CHECK(shown.text == full || shown.text.ends_with("…"));
+                if (i == 1) CHECK(shown.text.ends_with("…"));
+            }
             PrLayoutRect lines[2]{};
             CHECK(prLayoutNodeBoxes(w.tree, text, PrLayoutCoordinates_Viewport, lines, 2) == 1);
             CHECK(shown.frame.left >= box.left - .5f && shown.frame.right <= box.right + .5f);

@@ -1565,25 +1565,35 @@ struct Builder {
     // (SelectorBackground: past the card's own box by message_card's extensions), as /account draws it, and the outline
     // goes on the face, or the face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the
     // golden outline treatment"); without, the card is its own face, the same padding all round (the ask card).
-    void selectorModalCard(PrLayoutNode card, float widthEm, bool face, float margin) {
+    void selectorModalCard(PrLayoutNode card, float widthEm, bool face, float margin, bool compact = false) {
         auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
         auto& group = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, group);
         // A modal owns a separate viewport: resolve the card's percentage against the window, not itself.
         const float side = face ? look.messageCard.sideExtension : 0.0f;
-        const float width = std::min(widthEm * look.ui.body_size * k(),
-            (view.extent.x - 2 * margin) / (1 + 2 * side / 100));
+        const float available = view.extent.x - 2 * margin;
+        const float width = compact ? available : std::min(widthEm * look.ui.body_size * k(), available / (1 + 2 * side / 100));
         box.width = box.maxWidth = px(std::max(0.0f, width));
         if (!face) padding(box, look.ui.bubble_padding_y * k(), look.ui.bubble_padding_x * k(),
                            look.ui.bubble_padding_y * k(), look.ui.bubble_padding_x * k());
         group = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        modalOutline(face ? element(card, Part::SelectorBackground) : card);
+        const auto background = face ? element(card, Part::SelectorBackground) : card;
+        if (compact) {
+            // The rows already occupy the whole inset face. Only the vertical extension remains.
+            auto style = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, background));
+            auto& boxGroup = style.groups[PrLayoutGroup_Box];
+            auto backdrop = prLayoutBoxStyleRecord(tree, boxGroup);
+            backdrop.inset[PrRectSide_Left] = backdrop.inset[PrRectSide_Right] = px(0);
+            boxGroup = prLayoutBoxStyleIntern(tree, &backdrop);
+            prLayoutTreeFrameSetStyle(tree, background, prLayoutStyleIntern(tree, &style));
+        }
+        modalOutline(background);
     }
 
     // The selector and its buttons have pixel padding and borders. Fit the whole label (including
     // the current account's check) in the same face the button draws after each selection change.
-    std::string accountRowLabel(PrLayoutNode card, PrLayoutNode row, const std::string& text, PrKitTextRole role) {
+    std::string accountRowLabel(PrLayoutNode card, PrLayoutNode row, const std::string& text, PrKitTextRole role, bool compact) {
         const auto boxOf = [&](PrLayoutNode node) {
             const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
             return prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
@@ -1596,9 +1606,10 @@ struct Builder {
         };
         const auto panel = boxOf(card);
         const float width = prLayoutUnitToPx(prLayoutWordPxValue(panel.width.bits));
-        const float room = std::min({view.windowApp.surface.accountMenu.dialogTextEm * kit->theme.types[role].size,
-                                     width - 2 * look.ui.bubble_padding_x * k(),
-                                     width - insets(panel) - insets(boxOf(row))});
+        float room = std::min(view.windowApp.surface.accountMenu.dialogTextEm * kit->theme.types[role].size,
+                              width - insets(panel) - insets(boxOf(row)));
+        // Keep the wide card's text measure. On a narrow card only the actual insets cost space.
+        if (!compact) room = std::min(room, width - 2 * look.ui.bubble_padding_x * k());
         return ellipsize(text, std::max(0.f, room), [&](std::string_view t) { return menuTextWidth(t, role); });
     }
 
@@ -1628,8 +1639,10 @@ struct Builder {
         // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
         // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
         // treatment"). Every selector: /account's modal, the signed-out selector, and the model, effort and AI choices.
-        if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true,
-                                     signedAccounts ? look.ui.dialog_margin * k() : 0.f);
+        const float margin = signedAccounts ? look.ui.dialog_margin * k() : 0.f;
+        const float preferred = look.messageCard.selectorWidthEm * look.ui.body_size * k();
+        const bool compact = signedAccounts && view.extent.x - 2 * margin < preferred * (1 + 2 * look.messageCard.sideExtension / 100);
+        if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true, margin, compact);
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
@@ -1672,7 +1685,7 @@ struct Builder {
             const auto role = static_cast<PrKitTextRole>(item.selected ? PrKitTextRole_Strong : kAccountRole);
             auto appearance = textStyle(role, PrKitTone_Inverse, PrKitTextAlign_Center);
             if (signedAccounts) appearance.wrap = PrKitWrap_Clip;
-            const auto email = signedAccounts ? label(row, accountRowLabel(card, row, item.text, role), appearance)
+            const auto email = signedAccounts ? label(row, accountRowLabel(card, row, item.text, role, compact), appearance)
                                               : label(row, item.text, appearance);
             view.accountRows.push_back(row);
             if (item.selected) {
