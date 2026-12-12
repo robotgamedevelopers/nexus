@@ -1,7 +1,8 @@
 ------------------------ MODULE GameUiSurfaceTrace -------------------------
 (***************************************************************************)
 (* Trace validation: TLC verifies seeded walks of the real C++ UiTestHarness *)
-(* against GameUiSurface.tla (Mode = "good").                              *)
+(* against GameUiSurface.tla (Mode = "good" for normal traces; witness       *)
+(* configs in witnesses/ check faulted traces against named invariants).     *)
 (***************************************************************************)
 EXTENDS GameUiSurface, GameUiSurfaceTraceData, Sequences
 
@@ -33,9 +34,14 @@ Matches ==
     /\ hasLastGood = Trace[cursor].hasLastGood
     /\ lastGoodRev = Trace[cursor].lastGoodRev
     /\ bannerActive = Trace[cursor].bannerActive
+    /\ bannerHasFix = Trace[cursor].bannerHasFix
+    /\ draftRev = Trace[cursor].draftRev
     /\ draftSavedRev = Trace[cursor].draftSavedRev
     /\ lockedIntact = Trace[cursor].lockedIntact
     /\ evalCount = Trace[cursor].evalCount
     /\ watchedDirty = Trace[cursor].watchedDirty
     /\ lastUnwatchedWoke = Trace[cursor].lastUnwatchedWoke
+    /\ handoverHasDraft = Trace[cursor].handoverHasDraft
+    /\ handoverDraftRev = Trace[cursor].handoverDraftRev
+    /\ lastOp = Trace[cursor].op
 =============================================================================

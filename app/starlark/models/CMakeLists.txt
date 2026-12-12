@@ -50,8 +50,19 @@ foreach(seed IN ITEMS 1 2 3)
         WALK nexus_a13_walk DATA AppStarlarkTraceData SEED ${seed} STEPS 35)
 endforeach()
 
-add_a13_tlc_test(a13_trace_faulty_activate_untested AppStarlarkTrace AppStarlarkTrace.cfg deadlock
+add_a13_tlc_test(a13_trace_faulty_activate_untested AppStarlarkTrace
+    witnesses/WAppStarlarkTraceActivateUntested.cfg invariant
+    PROPERTY OnlyTestedLive NODEADLOCK ON
     WALK nexus_a13_walk DATA AppStarlarkTraceData SEED 1 STEPS 12 FAULTY activateuntested)
-add_a13_tlc_test(a13_trace_faulty_drop_last_good AppStarlarkTrace AppStarlarkTrace.cfg invariant
-    PROPERTY Matches NODEADLOCK ON
+add_a13_tlc_test(a13_trace_faulty_drop_last_good AppStarlarkTrace
+    witnesses/WAppStarlarkTraceDropLastGood.cfg invariant
+    PROPERTY LastGoodPreserved NODEADLOCK ON
     WALK nexus_a13_walk DATA AppStarlarkTraceData SEED 2 STEPS 12 FAULTY droplastgood)
+add_a13_tlc_test(a13_trace_faulty_unbounded_loop AppStarlarkTrace
+    witnesses/WAppStarlarkTraceUnboundedLoop.cfg invariant
+    PROPERTY EvalBounded NODEADLOCK ON
+    WALK nexus_a13_walk DATA AppStarlarkTraceData SEED 1 STEPS 12 FAULTY unboundedloop)
+add_a13_tlc_test(a13_trace_faulty_raw_secret AppStarlarkTrace
+    witnesses/WAppStarlarkTraceRawSecret.cfg invariant
+    PROPERTY NoRawSecret NODEADLOCK ON
+    WALK nexus_a13_walk DATA AppStarlarkTraceData SEED 2 STEPS 12 FAULTY rawsecret)
