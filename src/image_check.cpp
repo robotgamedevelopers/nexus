@@ -96,6 +96,10 @@ std::string_view imageMediaType(ImageKind kind) {
 }
 
 bool checkImage(std::string_view b, ImageFacts* facts, std::string* why) {
+    ImageFacts ignoredFacts;
+    std::string ignoredWhy;
+    if (!facts) facts = &ignoredFacts;
+    if (!why) why = &ignoredWhy;
     *facts = {};
     if (b.empty()) {
         *why = "the file is empty";

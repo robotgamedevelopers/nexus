@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace nexus {
@@ -9,9 +10,11 @@ namespace nexus {
 // The packed word: start Hz in bits 0-15, end Hz in 16-31, the duration in ms in 32-44, the notes less one in 45-46,
 // synth in 47, the gain (in 65535ths) in 48-63.
 std::uint64_t packCue(const Chirp& cue) {
-    if (cue.gain <= 0) return 0;
-    auto field = [](float value, std::uint64_t most) {
-        return std::min<std::uint64_t>(most, std::uint64_t(std::max(0L, std::lround(value))));
+    if (std::isnan(cue.gain) || cue.gain <= 0) return 0;
+    auto field = [](float value, std::uint64_t most) -> std::uint64_t {
+        if (std::isnan(value) || value <= 0) return 0;
+        if (value >= static_cast<float>(most)) return most;
+        return std::min<std::uint64_t>(most, static_cast<std::uint64_t>(std::max(0L, std::lround(value))));
     };
     const std::uint64_t notes = field(cue.notes, kChirpMostNotes);
     return field(cue.startHz, 65535) | (field(cue.endHz, 65535) << 16) | (field(cue.durationMs, 8191) << 32) |
@@ -23,7 +26,9 @@ CueTone unpackCue(std::uint64_t cue, std::uint32_t rate) {
     CueTone tone;
     tone.startHz = static_cast<double>(cue & 65535);
     tone.deltaHz = double((cue >> 16) & 65535) - tone.startHz;
-    tone.length = std::max(1u, std::uint32_t((cue >> 32) & 8191) * rate / 1000);
+    const std::uint64_t samples = std::uint64_t((cue >> 32) & 8191) * rate / 1000;
+    tone.length = static_cast<std::uint32_t>(
+        std::clamp<std::uint64_t>(samples, 1u, std::numeric_limits<std::uint32_t>::max()));
     tone.notes = std::uint32_t((cue >> 45) & 3) + 1;
     tone.synth = ((cue >> 47) & 1) != 0;
     tone.gain = double(cue >> 48) / 65535;
@@ -31,6 +36,7 @@ CueTone unpackCue(std::uint64_t cue, std::uint32_t rate) {
 }
 
 float cueSample(const CueTone& tone, std::uint32_t position, double& phase, std::uint32_t rate) {
+    if (rate == 0 || tone.length == 0) return 0.0f;
     const double t = double(position) / tone.length;
     double hz = tone.startHz + t * tone.deltaHz;
     // A strike: a fast rise over the first tenth, then a fall to nothing by the end.

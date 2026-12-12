@@ -3,6 +3,7 @@
 // 2026-12-01: "a new sound, slightly louder") is its own sound, a few decibels above the send blip it replaces there;
 // a one-note cue renders exactly as the voice rendered every cue before notes; and the notes step cleanly.
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -158,6 +159,20 @@ void notesAreAWholeNumberFromOneToFour() {
     CHECK(readSurfaceFrom(R"({"sounds": {"nudge": {"gain": 0.1, "notes": 4}}})", surface) &&
           surface.nudgeChirp.notes == 4);
 }
+void invalidInputsStayBounded() {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    CHECK(packCue(Chirp{440, 440, 50, nan, false, 1}) == 0);
+    CHECK(packCue(Chirp{440, 440, 50, -0.5f, false, 1}) == 0);
+    const std::uint64_t big = packCue(Chirp{1e30f, inf, 1e30f, 2.0f, false, 99.0f});
+    CHECK(big != 0);
+    const CueTone maxTone = unpackCue(big, 48000);
+    CHECK(maxTone.startHz == 65535 && maxTone.deltaHz == 0 && maxTone.notes == 4 && maxTone.gain == 1.0);
+    const CueTone highRate = unpackCue(packCue(Chirp{440, 440, 8000, 0.5f, false, 1}), 1000000u);
+    CHECK(highRate.length == 8000000u);
+    double phase = 0;
+    CHECK(cueSample(maxTone, 0, phase, 0) == 0.0f && std::isfinite(phase));
+}
 } // namespace
 
 int main() {
@@ -166,6 +181,7 @@ int main() {
     oneNoteRendersAsBefore();
     notesStepCleanly();
     notesAreAWholeNumberFromOneToFour();
+    invalidInputsStayBounded();
     if (failures != 0) {
         std::fprintf(stderr, "ui_audio_cue_unit: %d failed\n", failures);
         return 1;
