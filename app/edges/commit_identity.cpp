@@ -11,6 +11,12 @@
 #include <set>
 #include <sstream>
 #include <system_error>
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace nexus::app::edges {
 
@@ -405,6 +411,120 @@ Status parse_cat_file_batch(const std::vector<std::string>& shas, std::string_vi
 
 namespace {
 
+constexpr std::size_t kMaxGitAnswerBytes = 64u * 1024u * 1024u;
+
+bool has_dotdot_segment(std::string_view path) {
+    std::size_t i = 0;
+    while (i < path.size()) {
+        std::size_t j = path.find_first_of("/\\", i);
+        if (j == std::string_view::npos) j = path.size();
+        if (j - i == 2 && path[i] == '.' && path[i + 1] == '.') return true;
+        i = j + 1;
+    }
+    return false;
+}
+
+Status write_scratch_file(const std::string& path, std::string_view bytes) {
+#if !defined(_WIN32)
+    int fd = -1;
+    while ((fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600)) < 0 &&
+           errno == EINTR) {}
+    if (fd < 0) return Status{Code::os, errno, "commit identity: cannot create scratch request file"};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        const int err = errno;
+        ::close(fd);
+        (void)::unlink(path.c_str());
+        return Status{Code::os, err, "commit identity: scratch request path is not a regular file"};
+    }
+    std::size_t off = 0;
+    while (off < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.data() + off, bytes.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            ::close(fd);
+            (void)::unlink(path.c_str());
+            return Status{Code::os, err, "commit identity: cannot write the request file"};
+        }
+        if (n == 0) {
+            ::close(fd);
+            (void)::unlink(path.c_str());
+            return Status{Code::os, EIO, "commit identity: zero-byte write on request file"};
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    if (::close(fd) != 0 && errno != EINTR) {
+        const int err = errno;
+        (void)::unlink(path.c_str());
+        return Status{Code::os, err, "commit identity: close failed on request file"};
+    }
+    return Status{};
+#else
+    std::ofstream in(path, std::ios::binary | std::ios::trunc);
+    in.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!in) return Status{Code::os, 0, "commit identity: cannot write the request file"};
+    return Status{};
+#endif
+}
+
+Status read_answer_file_bounded(const std::string& out_path, const std::string& op, std::string& out_bytes) {
+    out_bytes.clear();
+#if !defined(_WIN32)
+    int fd = -1;
+    while ((fd = ::open(out_path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)) < 0 && errno == EINTR) {}
+    if (fd < 0) return Status{Code::os, errno, "commit identity: no answer file from git " + op};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        const int err = errno;
+        ::close(fd);
+        return Status{Code::os, err, "commit identity: answer path from git " + op + " is not a regular file"};
+    }
+    if (st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) > kMaxGitAnswerBytes) {
+        ::close(fd);
+        return Status{Code::os, 0, "commit identity: answer from git " + op + " exceeds maximum size"};
+    }
+    out_bytes.reserve(static_cast<std::size_t>(st.st_size));
+    char buf[65536];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            ::close(fd);
+            out_bytes.clear();
+            return Status{Code::os, err, "commit identity: cannot read the answer of git " + op};
+        }
+        if (n == 0) break;
+        if (static_cast<std::size_t>(n) > kMaxGitAnswerBytes - out_bytes.size()) {
+            ::close(fd);
+            out_bytes.clear();
+            return Status{Code::os, 0, "commit identity: answer from git " + op + " exceeds maximum size"};
+        }
+        out_bytes.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return Status{};
+#else
+    std::ifstream f(out_path, std::ios::binary);
+    if (!f) return Status{Code::os, 0, "commit identity: no answer file from git " + op};
+    char buf[65536];
+    while (f) {
+        f.read(buf, sizeof buf);
+        const std::streamsize got = f.gcount();
+        if (got > 0) {
+            if (static_cast<std::size_t>(got) > kMaxGitAnswerBytes - out_bytes.size()) {
+                out_bytes.clear();
+                return Status{Code::os, 0, "commit identity: answer from git " + op + " exceeds maximum size"};
+            }
+            out_bytes.append(buf, static_cast<std::size_t>(got));
+        }
+    }
+    if (f.bad()) return Status{Code::os, 0, "commit identity: cannot read the answer of git " + op};
+    return Status{};
+#endif
+}
+
 // Runs `git --git-dir=<store> <args>` with stdin from in_path (or /dev/null) and stdout into out_path, through the
 // job manager and its wall; stdout never enters the job's log ring. Returns the file's bytes.
 Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_dir, const std::string& op,
@@ -431,11 +551,7 @@ Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_d
     if (cr.timed_out || cr.signaled || cr.exit_code != 0) {
         return Status{Code::os, cr.exit_code, "commit identity: git " + op + " failed: " + cr.output};
     }
-    std::ifstream f(out_path, std::ios::binary);
-    if (!f) return Status{Code::os, 0, "commit identity: no answer file from git " + op};
-    out_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    if (f.bad()) return Status{Code::os, 0, "commit identity: cannot read the answer of git " + op};
-    return Status{};
+    return read_answer_file_bounded(out_path, op, out_bytes);
 }
 
 class ScratchFiles {
@@ -458,8 +574,9 @@ private:
 
 Status check_store(const std::string& store_dir) {
     std::error_code ec;
-    if (!is_absolute_executable_path(store_dir) || !std::filesystem::is_directory(store_dir, ec)) {
-        return refuse("store must be an existing absolute directory");
+    if (!is_absolute_executable_path(store_dir) || has_dotdot_segment(store_dir) ||
+        std::filesystem::is_symlink(store_dir, ec) || ec || !std::filesystem::is_directory(store_dir, ec) || ec) {
+        return refuse("store must be an existing non-symlink absolute directory without '..'");
     }
     return Status{};
 }
@@ -527,9 +644,7 @@ Status run_git_capture(const CommitIdentityRunner& runner, const std::string& st
     std::string in_path;
     if (!stdin_bytes.empty()) {
         in_path = files.path(".in");
-        std::ofstream in(in_path, std::ios::binary | std::ios::trunc);
-        in << stdin_bytes;
-        if (!in) return Status{Code::os, 0, "commit identity: cannot write the request file"};
+        if (Status ws = write_scratch_file(in_path, stdin_bytes); !ws.ok()) return ws;
     }
     return run_git_to_file(runner, store_dir, op, args, in_path, files.path(".capture"), out_bytes);
 }
@@ -546,9 +661,13 @@ Status read_commit_identities(const CommitIdentityRunner& runner, const std::str
     if (shas.empty()) return Status{};
     ScratchFiles files(store_dir);
     {
-        std::ofstream in(files.path(".in"), std::ios::binary | std::ios::trunc);
-        for (const std::string& s : shas) in << s << '\n';
-        if (!in) return Status{Code::os, 0, "commit identity: cannot write the request file"};
+        std::string req_bytes;
+        req_bytes.reserve(shas.size() * 41u);
+        for (const std::string& s : shas) {
+            req_bytes.append(s);
+            req_bytes.push_back('\n');
+        }
+        if (Status ws = write_scratch_file(files.path(".in"), req_bytes); !ws.ok()) return ws;
     }
     std::string stream;
     Status rs = run_git_to_file(runner, store_dir, "cat-file", {"cat-file", "--batch"}, files.path(".in"),
