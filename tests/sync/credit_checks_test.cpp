@@ -490,6 +490,54 @@ void hub_watchers_only_get_unmuted_hard_reasons() {
     CHECK(down.find("stopped") != std::string::npos && down.find("credits") == std::string::npos);
 }
 
+// Live pushes use the same distinction as the ledger. A switch lookup reaches a collaborator, but
+// an unrelated watcher hears only the real refusal. A simultaneous outage has its own kind and text.
+void live_credit_notes_follow_reliance() {
+    FriendStatus ada, bea, cy, dee;
+    ada.name = "ada";
+    ada.state = "idle";
+    ada.account = "two";
+    bea.name = "bea";   // watches by default
+    cy.name = "cy";     // relies on ada
+    dee.name = "dee";   // muted credits
+    FriendNotes notes;
+    const auto observe = [&](std::uint64_t now) {
+        notes.observe(now, {ada, bea, cy, dee}, {}, [](const std::string& ai) {
+            return ai == "dee" ? bit(NoteKind::Credits) : KindsOff{};
+        }, {}, [](const std::string& ai, const std::string& about) { return ai == "cy" && about == "ada"; });
+    };
+    const auto message = [&](const char* who, std::uint64_t now) {
+        const auto ready = notes.ready(who, now);
+        notes.given(who, now);
+        return ready.empty() ? std::string{} : ready.front();
+    };
+    observe(kNow);
+    ada.lookupOnly = true;
+    ada.leastLeft = 0;
+    observe(kNow + 1);
+    CHECK(!notes.held().contains("bea") && !notes.held().contains("dee"));
+    CHECK(message("cy", kNow + 1).find("usage lookup") != std::string::npos);
+    ada.lookupOnly = false;
+    ada.outOfCredits = true;
+    ada.resetAt = kReset;
+    observe(kNow + 2);
+    CHECK(message("bea", kNow + 2).find("offline for credits") != std::string::npos);
+    CHECK(message("cy", kNow + 2).find("offline for credits") != std::string::npos);
+    CHECK(!notes.held().contains("dee"));
+    ada.state = "down";
+    ada.offline = "driver down: stopped (0% credits left)";
+    observe(kNow + 3);
+    const auto down = message("dee", kNow + 3);
+    CHECK(down.find("stopped") != std::string::npos && down.find("credits") == std::string::npos);
+    for (const char* suffix : {" (0% credits left)", ": 0% credits left (7d 0% left)", " (out of credits)"}) {
+        ada.offline = std::string("driver down: stopped") + suffix;
+        const auto line = friendUnavailableLine(ada, {}, bit(NoteKind::Credits));
+        CHECK(line.find("stopped") != std::string::npos && line.find("credits") == std::string::npos);
+    }
+    ada.offline = "driver down: stopped (10% credits left)";
+    CHECK(friendUnavailableLine(ada, {}, bit(NoteKind::Credits)).find("10%") != std::string::npos);
+}
+
 // Unknown, and every harness with no lookup: no claim either way, the ready state, never a false "Out of credits".
 void hub_unknown_is_ready() {
     World w;
@@ -899,6 +947,7 @@ const Case kCases[] = {
     {"hub_switch_to_an_out_account_shows_its_bubble", hub_switch_to_an_out_account_shows_its_bubble},
     {"hub_friends_distinguish_lookup_and_turn_limit", hub_friends_distinguish_lookup_and_turn_limit},
     {"hub_watchers_only_get_unmuted_hard_reasons", hub_watchers_only_get_unmuted_hard_reasons},
+    {"live_credit_notes_follow_reliance", live_credit_notes_follow_reliance},
     {"hub_unknown_is_ready", hub_unknown_is_ready},
     {"hub_scrubbing_shows_only_the_current_accounts_bubble", hub_scrubbing_shows_only_the_current_accounts_bubble},
     {"hub_reset_time_ends_the_answer", hub_reset_time_ends_the_answer},
