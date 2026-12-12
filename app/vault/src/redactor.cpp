@@ -76,17 +76,57 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     add_cand(std::string(value));
     for (const auto& [hc, na, up] : std::array<std::tuple<bool, bool, bool>, 4>{
              {{false, false, false}, {true, false, false}, {false, true, false}, {false, true, true}}}) {
-        add_cand(common::json_escape_needle(value, hc, na, up));
+        std::string esc = common::json_escape_needle(value, hc, na, up);
+        if (esc.find('/') != std::string::npos) {
+            // Encoders that escape '/' as "\/" (PHP, some JavaScript and Java serializers).
+            std::string slash;
+            slash.reserve(esc.size() * 2);
+            for (char ch : esc) {
+                if (ch == '/') slash.push_back('\\');
+                slash.push_back(ch);
+            }
+            add_cand(std::move(slash));
+        }
+        add_cand(std::move(esc));
     }
+    auto to_url_alphabet = [](std::string s) {
+        for (char& ch : s) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
+        return s;
+    };
     if (cfg_.expand_base64) {
         add_cand(crypto::base64_encode(value.data(), value.size(), true));
         std::string b64_raw = crypto::base64_encode(value.data(), value.size(), false);
-        std::string b64u = b64_raw;
-        for (char& ch : b64u) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
+        std::string b64u = to_url_alphabet(b64_raw);
         add_cand(std::move(b64_raw));
         add_cand(std::move(b64u));
+        // The value inside a longer base64 run ("user:" + value, value + more data): it starts at byte offset 0, 1
+        // or 2 of a 3-byte group, and the characters that encode only its own bytes are the same whatever comes
+        // before or after. Each offset's run of those characters is a needle of its own.
+        for (std::size_t lead = 0; lead < 3; ++lead) {
+            std::string shifted;
+            shifted.reserve(lead + value.size());
+            shifted.append(lead, '\0');
+            shifted.append(value.data(), value.size());
+            std::string enc = crypto::base64_encode(shifted.data(), shifted.size(), false);
+            const std::size_t first = lead == 0 ? 0 : 4;
+            const std::size_t last = (shifted.size() / 3) * 4;
+            if (last > first) {
+                std::string core = enc.substr(first, last - first);
+                std::string core_url = to_url_alphabet(core);
+                add_cand(std::move(core));
+                add_cand(std::move(core_url));
+            }
+            wipe_str(shifted);
+            wipe_str(enc);
+        }
     }
-    if (cfg_.expand_hex) add_cand(crypto::hex_encode(value.data(), value.size()));
+    if (cfg_.expand_hex) {
+        std::string hex = crypto::hex_encode(value.data(), value.size());
+        std::string upper = hex;
+        for (char& ch : upper) ch = (ch >= 'a' && ch <= 'f') ? static_cast<char>(ch - 'a' + 'A') : ch;
+        add_cand(std::move(hex));
+        add_cand(std::move(upper));
+    }
     if (cfg_.expand_url_encoded) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
