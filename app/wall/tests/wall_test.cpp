@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #if !defined(_WIN32)
 #include <signal.h>
 #endif
@@ -1382,6 +1383,54 @@ int main(int argc, char** argv) {
         fs::remove_all(wroot);
     }
 #endif
+
+    // Round 2 Wall hardening: parser, wrapper, grep-flag, tilde/param/brace, and file-symlink bypasses.
+    {
+        const std::string lh = "/home/person";
+        const std::string ah = "/home/person/NexusWorkspaces/ai";
+        const std::string td = "/tmp/ai_tmp";
+        const std::vector<std::string> bypasses = {
+            "# <<EOF\nfind / -name secret",
+            "echo \"\\\"\"; find /",
+            "env mdfind foo",
+            "FOO=1 mdfind foo",
+            "command mdfind foo",
+            "exec mdfind foo",
+            "echo `ls /`",
+            "sh -c 'find /'",
+            "bash -e -c 'find /'",
+            "grep -rn -f/dev/null /",
+            "rg --regexp=secret /Users",
+            "grep -efoo /",
+            "ls ~glenn",
+            "ls ${HOME%/}",
+            "ls /{Users,Library}",
+        };
+        for (const std::string& cmd : bypasses) {
+            CHECK(!check_command_line(cmd, ah, ah, lh, td).ok);
+        }
+        CHECK(!check_exec_argv({"bash", "-e", "-c", "find /"}, ah, ah, lh, td).ok);
+        CHECK(!check_exec_argv({"env", "sh", "-c", "find /"}, ah, ah, lh, td).ok);
+        CHECK(!check_exec_argv({"env", "mdfind", "foo"}, ah, ah, lh, td).ok);
+        // Existing allowed search pattern with /Users stays allowed.
+        CHECK(check_command_line("grep -rn \"/Users\" .", ah, ah, lh, td).ok);
+#if !defined(_WIN32)
+        // Bare-name file symlink pointing to protected ~/.ssh/id_rsa must be refused (not skipped by exists_dir).
+        const fs::path sroot = fs::temp_directory_path() / "nexus_wall_file_symlink_test";
+        fs::remove_all(sroot);
+        fs::create_directories(sroot / ".ssh");
+        fs::create_directories(sroot / "ai");
+        fs::create_directories(sroot / "tmp");
+        {
+            std::ofstream ofs(sroot / ".ssh" / "id_rsa");
+            ofs << "dummy";
+        }
+        fs::create_symlink(sroot / ".ssh" / "id_rsa", sroot / "ai" / "keylink");
+        CHECK(!check_command_line("cat keylink", (sroot / "ai").string(), (sroot / "ai").string(),
+                                  sroot.string(), (sroot / "tmp").string()).ok);
+        fs::remove_all(sroot);
+#endif
+    }
 
     return wall_check::finish("app_wall_test");
 }
