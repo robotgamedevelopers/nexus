@@ -67,6 +67,7 @@ public:
     bool dragging() const { return phase_ == FingerPhase::Drag; }
 
 private:
+    friend struct FingerScrollWalk;  // records the physical velocity ring for models/FingerScrollTrace.tla
     double raw(double y) const;     // the offset the finger asks for, before the rubber band
     double banded(double r) const;  // the offset drawn for a raw offset
     void release(double v, double t);

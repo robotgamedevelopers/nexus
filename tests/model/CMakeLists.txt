@@ -85,6 +85,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(glide_walk PRIVATE nexus_scroll)
     target_compile_options(glide_walk PRIVATE ${warnings})
 
+    add_executable(finger_scroll_walk finger_scroll_walk.cpp)
+    target_link_libraries(finger_scroll_walk PRIVATE nexus_scroll)
+    target_compile_options(finger_scroll_walk PRIVATE ${warnings})
+    add_dependencies(model_checks finger_scroll_walk)
+
     # Android's finger pan (src/touch_pan.h), for TouchPanTrace.tla.
     add_executable(touch_pan_walk touch_pan_walk.cpp)
     target_link_libraries(touch_pan_walk PRIVATE nexus_touch_pan)
@@ -805,6 +810,26 @@ foreach(fault untaken busy)
     tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
              SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# The phone list's velocity ring. Explore small capacities and replay the production capacity.
+foreach(cap 3 4)
+    tlc_test(tlc_finger_scroll_cap_${cap} FingerScroll FingerScroll${cap}.cfg pass)
+    tlc_test(tlc_finger_scroll_slot_${cap}_rejected FingerScroll witnesses/WFingerScrollSlot${cap}.cfg
+             invariant PROPERTY Layout)
+    tlc_test(tlc_finger_scroll_clamp_${cap}_rejected FingerScroll witnesses/WFingerScrollClamp${cap}.cfg
+             invariant PROPERTY Layout)
+endforeach()
+tlc_test(tlc_finger_scroll_catch_rejected FingerScroll witnesses/WFingerScrollCatch.cfg
+         invariant PROPERTY NoCaughtTap)
+foreach(seed 1 2 3)
+    tlc_test(tlc_finger_scroll_trace_seed_${seed} FingerScrollTrace FingerScrollTrace.cfg pass
+             SIMPLEWALK finger_scroll_walk DATA FingerScrollTraceData SEED ${seed} STEPS 240)
+endforeach()
+foreach(fault slot clamp catch)
+    tlc_test(tlc_finger_scroll_trace_${fault}_rejected FingerScrollTrace FingerScrollTrace.cfg
+             invariant PROPERTY TraceMatches SIMPLEWALK finger_scroll_walk
+             DATA FingerScrollTraceData SEED 1 STEPS 240 FAULTY ${fault})
+endforeach()
+
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass NIGHTLY)
 # Its reversed witnesses.
