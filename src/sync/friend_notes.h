@@ -129,7 +129,10 @@ bool friendSignedOut(const FriendStatus& f);
 bool friendDownOrSignedOut(const FriendStatus& f);
 bool friendZeroCredits(const FriendStatus& f);
 bool friendUnavailable(const FriendStatus& f);
-std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText = {});
+// A watcher who does not rely on this friend sees only hard reasons that it has not muted.
+// With no watcher filter, include ordinary friend notes and the status of a collaborator relied on.
+std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText = {},
+                                  std::optional<KindsOff> watcherMuted = std::nullopt);
 
 class FriendNotes {
 public:

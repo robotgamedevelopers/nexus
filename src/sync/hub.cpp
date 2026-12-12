@@ -6146,14 +6146,11 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
     for (const auto& f : friends()) {
         if (f.name == ai || !friendUnavailable(f)) continue;
         const bool relied = reliesOn(ai, f.name);
-        const bool hard = f.outOfCredits || friendZeroCredits(f) || friendDownOrSignedOut(f) || f.blocked;
-        const NoteKind kind = (f.outOfCredits || friendZeroCredits(f)) ? NoteKind::Credits
-            : friendDownOrSignedOut(f) ? NoteKind::SessionBroke
-            : f.blocked ? NoteKind::Blocked : NoteKind::OffDuty;
-        if (!relied && (!hard || (muted & bit(kind)) != 0)) continue;
-        std::string line = f.offDuty && !f.outOfCredits && !friendZeroCredits(f) && !friendDownOrSignedOut(f)
-            ? friendUnavailableLine(f, presenceLine(presenceOf(f.name), view.now))
-            : friendUnavailableLine(f);
+        // Match the mute to the reason we actually print. A lookup or an off-duty flag must
+        // not suppress an independently reportable failure or prompt.
+        std::string line = !relied ? friendUnavailableLine(f, {}, muted)
+            : f.offDuty ? friendUnavailableLine(f, presenceLine(presenceOf(f.name), view.now))
+                        : friendUnavailableLine(f);
         if (line.empty()) continue;
         if (relied) view.unavailable.push_back(std::move(line));
         else watchedUnavailable.push_back(std::move(line));
