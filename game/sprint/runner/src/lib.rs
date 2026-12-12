@@ -646,6 +646,7 @@ fn emit_tla_trace(out_path: &Path, traces: &[JsonValue]) -> Result<()> {
         let mut fields = vec![
             format!("op |-> \"{op}\""),
             format!("busGen |-> {}", r.get("busGen").and_then(|x| x.as_i64()).unwrap_or(1)),
+            format!("seatRole |-> {}", tla_fn3(r.get("seatRole"), &seats, "str")),
             format!("seatHeld |-> {}", tla_fn3(r.get("seatHeld"), &seats, "bool")),
             format!("seatSession |-> {}", tla_fn3(r.get("seatSession"), &seats, "int")),
             format!("seatHand |-> {}", tla_fn3(r.get("seatHand"), &seats, "set")),
@@ -655,6 +656,8 @@ fn emit_tla_trace(out_path: &Path, traces: &[JsonValue]) -> Result<()> {
             format!("cardReviewers |-> {}", tla_fn3(r.get("cardReviewers"), &cards, "set")),
             format!("cardReadOk |-> {}", tla_fn3(r.get("cardReadOk"), &cards, "bool")),
             format!("cardGateOk |-> {}", tla_fn3(r.get("cardGateOk"), &cards, "bool")),
+            format!("cardPaths |-> {}", tla_fn3(r.get("cardPaths"), &cards, "set")),
+            format!("landRateOpen |-> {}", tla_bool(r.get("landRateOpen"))),
             format!("retriedAfterDone |-> {}", tla_bool(r.get("retriedAfterDone"))),
         ];
         if let Some(s) = r.get("seat").and_then(|x| x.as_str()) {
