@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "policy/application.h"
@@ -52,6 +53,12 @@ private:
 // A plan is validated in full before the caller executes its first command.
 bool messagePlan(Host& host, const std::string& path, bool client, const char* intent,
     const MessageState& state, MessagePlan& out, std::string& why);
+
+// The first matching failure id from server/failures.star. A bundle predating this
+// decision or a malformed reply returns empty with a reason for the server log.
+std::string driverFailure(Host& host, const std::string& path, std::string_view code,
+                          std::string_view cause, std::string& why);
+std::vector<std::string> driverFailureIds(Host& host);
 
 // Human-facing application replies are formatted by the fork, never by the transport.
 std::string noticeText(Host& host, const std::string& path, const std::string& kind,

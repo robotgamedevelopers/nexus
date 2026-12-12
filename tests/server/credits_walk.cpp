@@ -53,6 +53,7 @@
 #include "driver/protocol.h"
 #include "server/credits_book.h"
 #include "server/supervisor.h"
+#include "server/driver_messages.h"
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/credit_checks.h"
@@ -260,14 +261,15 @@ int main(int argc, char** argv) {
     // What the window shows: the bubbles drawn (one while the server says out, view.cpp), and the transcript entries
     // about credits added while out (each effect shownInTranscript lets through).
     // And the turns the person did not type that opened while held.
+    DriverMessages messages;
     unsigned bubbles = 0, told = 0, sent = 0;
     const auto take = [&](const Output& out, bool wasOut) {
         for (const Effect& e : out.effects) {
             const bool aboutCredits = e.problemCode == "usage-limit";
             // --faulty-said: the server before the rotation's notice went to the log, which told every limit.
-            if (wasOut && aboutCredits && (said || shownInTranscript(e))) ++told;
+            if (wasOut && aboutCredits && (said || shownInTranscript(e, messages.id(e.problemCode, e.problemCause)))) ++told;
             // A rate limit or an overload never shows in the transcript, out or not: the log and the red cursor.
-            if (e.problemCode == "rate-limit" && shownInTranscript(e)) ++told;
+            if (e.problemCode == "rate-limit" && shownInTranscript(e, messages.id(e.problemCode, e.problemCause))) ++told;
         }
         // What a turn says of its account's credits, as Drivers passes it to the hub.
         if (out.usageLimit) hub->reportLimit(out.account, out.limitResetAt);

@@ -256,7 +256,8 @@ EntryKind entryKind(Effect::What what);
 // Whether an effect becomes a transcript entry (Drivers::changes): every one but a failure the person is not told
 // there (server/driver_messages.h MessageShown Quiet or Broken: a usage limit among them), a turn cut short, a turn
 // stopped (the person stopped it and sees the cursor go idle: no "Stopped." line), and a line marked logOnly.
-bool shownInTranscript(const Effect& e);
+// Pass the id chosen for this effect, empty for effects without a problem.
+bool shownInTranscript(const Effect& e, std::string_view messageId);
 
 struct Output {
     std::vector<Effect> effects;

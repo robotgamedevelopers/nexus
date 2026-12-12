@@ -1,6 +1,6 @@
 // Driver errors in plain words. A driver's error (docs/driver-protocol.md: a code, a cause and a fix) and the
 // server's own reports of a driver that failed (it crashed, broke the protocol, did not say hello, kept failing to
-// start) are, to the person, raw text from deep inside nexus. Each is given a message id here, by its code and the
+// start) are, to the person, raw text from deep inside nexus. Each is given a message id in server/failures.star, by its code and the
 // words of its cause; the server policy words each id (policy/rules/config.json driver_messages, conversation.star's
 // "driver_error" notice), naming the AI and its harness, saying what is happening and what the person can do. The
 // transcript shows that sentence, and the technical text one click away (sync::SessionEntry::detailStart).
@@ -16,6 +16,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "policy/host.h"
 
 namespace nexus::server {
 
@@ -35,12 +37,16 @@ inline constexpr std::string_view kStartsHeldCode = "starts-held";
 // account or working folder changed: Supervisor::startDriver). Told in the log only.
 inline constexpr std::string_view kSessionFreshCode = "session-fresh";
 
-// The message id of an error of `code` whose cause (or the server's whole report) is `cause`. Rules are tried in
-// order, the first that matches wins; matching ignores ASCII case.
-std::string_view driverMessageId(std::string_view code, std::string_view cause);
+// The packaged rules, also used when an applied server bundle predates driver_failure.
+// Keep their interpreter with its owner, separate from the hub's active policy.
+class DriverMessages {
+public:
+    std::string id(std::string_view code, std::string_view cause);
+    std::vector<std::string> ids();
 
-// Every id driverMessageId can give, kUnrecognized among them: the policy must word each.
-std::vector<std::string_view> driverMessageIds();
+private:
+    policy::Host packaged_{"server"};
+};
 
 // What the person is told of a failure with this id. Glenn, live, 2026-11-29: "Hide these. they don't really add value
 // to me. they are just noise." and "if the session is broken, just make the cursor red. the end." So a failure is

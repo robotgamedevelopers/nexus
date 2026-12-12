@@ -822,6 +822,9 @@ public:
     void windowGone(const std::string& client);
     const AttentionDesk& attention() const { return attention_; }
 
+    std::string driverFailure(std::string_view code, std::string_view cause, std::string& why) const {
+        return policy::driverFailure(application_, bundlePath_(), code, cause, why);
+    }
     // A notice of `kind` worded by the server policy (conversation.star's notice handler) from `fields`; an error in
     // the policy comes back as its own one line, never as nothing.
     std::string policyNotice(const std::string& kind, const std::map<std::string, std::string>& fields) const {

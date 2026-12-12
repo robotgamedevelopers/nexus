@@ -363,6 +363,20 @@ setting named and why, goes to the client log and back only to whoever applied i
 no setting: spoken on the menu, text in an AI's page. `menu_kinds`, a list of tab kinds, orders the menu's rows; by default the dashboard
 (`sprint`), then AI tabs, then `terminal`. `voice_names` passes through as `voice_names`. How the menu and voice work is in [voice.md](voice.md).
 
+## Driver failure messages
+
+The server calls `decide("driver_failure", context, config)` once per driver problem.
+`context.code` is the original code and `context.cause` is the cause with ASCII capital letters
+folded to lowercase. The ordered rules in `server/failures.star` return the first matching
+message id or `unrecognized`. An empty code list accepts any code. An empty word list needs
+only the code. Otherwise at least one phrase must occur in the cause.
+
+Return an id of 1 to 64 lowercase ASCII letters, digits or underscores. A missing decision
+or malformed answer uses the packaged rules and logs the reason. The same id selects both
+visibility and the notice template. Only the server's allowed notice ids reach the transcript.
+The original text remains available for the log. This decision has no effect on driver
+recovery, quota or retry behavior.
+
 ## Fable limit choices
 
 When the provider reports a Fable-specific limit, the AI tab keeps the transcript visible and holds its draft while you choose how to continue. Press Command-Shift-A to switch to the offered account or Command-Shift-O to use the offered model on the current account. Each button also responds to a click. The server supplies the available choices and validates the choice against the interrupted turn.

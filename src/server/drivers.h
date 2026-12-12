@@ -46,6 +46,7 @@
 #include "server/bus_relay.h"
 #include "server/credits_book.h"
 #include "server/driver_table.h"
+#include "server/driver_messages.h"
 #include "server/note_store.h"
 #include "server/reply_image.h"
 #include "server/supervisor.h"
@@ -508,8 +509,8 @@ private:
     // `session`: the session whose stored state the step follows (its turnMail; 0: `id`).
     std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0,
                                              sync::SessionId session = 0) const;
-    bool hiddenFailure(sync::SessionId id, const Effect& e) const;
-    sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
+    bool hiddenFailure(sync::SessionId id, const Effect& e, const std::string& messageId) const;
+    sync::EntryRef plainEntry(sync::SessionId id, const Effect& e, const std::string& messageId) const;
     bool waitingInSession(sync::SessionId id);
     bool fileJobIn(sync::SessionId id) const;
     bool showOpen(sync::SessionId id, const Slot& t);
@@ -537,6 +538,7 @@ private:
     Options options_;
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;
+    mutable DriverMessages packagedMessages_;
     std::map<sync::SessionId, Slot> slots_;
     mutable std::map<sync::SessionId, std::string> sessionAIs_;
     CreditsBook creditsBook_;       // Options::creditsBook as read at start() and kept since

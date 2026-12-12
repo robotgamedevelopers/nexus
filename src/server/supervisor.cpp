@@ -727,10 +727,10 @@ sync::Activity Supervisor::activity() const {
     return sync::Activity::Idle;
 }
 
-bool shownInTranscript(const Effect& e) {
+bool shownInTranscript(const Effect& e, std::string_view messageId) {
     if (e.logOnly) return false;
     if (!e.problemCode.empty()) {
-        return driverMessageShown(driverMessageId(e.problemCode, e.problemCause)) == MessageShown::Shown;
+        return driverMessageShown(messageId) == MessageShown::Shown;
     }
     return e.what != Effect::What::Cut && e.what != Effect::What::Stopped;
 }

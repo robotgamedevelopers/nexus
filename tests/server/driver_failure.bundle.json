@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "side": "server",
+  "config": {},
+  "sources": {
+    "server.star": "def decide(event, context, config):\n    if event == \"driver_failure\":\n        if context == {\"code\": \"Custom\", \"cause\": \"fork failure\"}:\n            return \"model_unavailable\"\n        if context[\"code\"] == \"malformed\":\n            return \"not an id\"\n    return None\n"
+  }
+}
