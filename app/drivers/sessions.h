@@ -267,6 +267,12 @@ public:
     HarnessUpdaterEngine& updater() { return updater_; }
     const HarnessUpdaterEngine& updater() const { return updater_; }
 
+    // Test seam: lower the session record cap below store::kMaxValueBytes so record-cap unit tests
+    // exercise the exact same refusal and rollback paths without allocating tens of megabytes.
+    void set_max_record_bytes_for_test(std::size_t bytes) {
+        max_record_bytes_ = bytes < store::kMaxValueBytes ? bytes : store::kMaxValueBytes;
+    }
+
 private:
     struct Runtime {
         SessionSnapshot snap;
@@ -332,6 +338,7 @@ private:
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
+    std::size_t max_record_bytes_ = store::kMaxValueBytes;
 };
 
 } // namespace nexus::app::drivers

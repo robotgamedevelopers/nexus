@@ -4114,11 +4114,13 @@ struct Rig {
 void test_pr1280_record_cap_steer_escape_and_wake() {
     using pr1280::Rig;
 
-    // Record cap: each 15 MiB prompt stays in the transcript, so an open whose record would pass the store's
-    // 64 MiB is refused with nothing written, the driver up and no turn open; a small prompt still opens.
+    // Record cap: each 60 KiB prompt stays in the transcript against a 256 KiB test cap (same code path as
+    // store::kMaxValueBytes), so an open whose record would pass the cap is refused with nothing written, the
+    // driver up and no turn open; a small prompt still opens.
     {
         Rig r("/1280-record-cap", Harness::Claude);
-        const std::string big(15u << 20, 'x');
+        r.mgr->set_max_record_bytes_for_test(256u * 1024u);
+        const std::string big(60u * 1024u, 'x');
         int opened = 0;
         bool refused = false;
         for (int i = 0; i < 8 && !refused; ++i) {
