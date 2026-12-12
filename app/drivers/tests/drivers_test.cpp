@@ -5433,16 +5433,18 @@ void test_hostile_vendor_output_and_protocol_bounds() {
                       {"modelId":"m-plus","remainingFraction":0.5,"resetTime":"2026-12-06T22:00:00.250+02:00"},
                       {"modelId":"m-minus","remainingFraction":0.5,"resetTime":"2026-12-06T12:00:00-08:00"},
                       {"modelId":"m-bad","remainingFraction":0.5,"resetTime":"2026-12-06T20:00:00Zbad"},
+                      {"modelId":"m-bad-colon","remainingFraction":0.5,"resetTime":"2026-12-06T20:00:00+02:"},
                       {"modelId":"m-wrap","remainingFraction":0.5,"windowDurationMins":4294967297,"resetInSeconds":18446744073709549568}
                   ]})",
                   1700000000000ULL, qrows)
                   .is_ok());
-        CHECK(qrows.size() == 5);
+        CHECK(qrows.size() == 6);
         CHECK(qrows[0].resets_at.has_value() && qrows[1].resets_at == qrows[0].resets_at);
         CHECK(qrows[2].resets_at == qrows[0].resets_at);
         CHECK(!qrows[3].resets_at.has_value());
-        CHECK(qrows[4].minutes == std::numeric_limits<unsigned>::max());
-        CHECK(qrows[4].resets_at == std::numeric_limits<std::uint64_t>::max());
+        CHECK(!qrows[4].resets_at.has_value());
+        CHECK(qrows[5].minutes == std::numeric_limits<unsigned>::max());
+        CHECK(qrows[5].resets_at == std::numeric_limits<std::uint64_t>::max());
 
         JsonValue::Object bad_bucket;
         bad_bucket["modelId"] = "m-nan";

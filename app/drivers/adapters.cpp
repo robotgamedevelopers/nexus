@@ -107,8 +107,9 @@ std::optional<std::uint64_t> parse_iso8601_utc_seconds(std::string_view s) {
         int tzh = 0, tzm = 0;
         if (!num(tz_pos, 2, tzh)) return std::nullopt;
         tz_pos += 2;
-        if (tz_pos < s.size() && s[tz_pos] == ':') ++tz_pos;
-        if (tz_pos < s.size()) {
+        const bool had_colon = (tz_pos < s.size() && s[tz_pos] == ':');
+        if (had_colon) ++tz_pos;
+        if (had_colon || tz_pos < s.size()) {
             if (!num(tz_pos, 2, tzm)) return std::nullopt;
             tz_pos += 2;
         }
