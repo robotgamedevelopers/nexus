@@ -370,10 +370,16 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
 }
 
 std::string venvRecordScript() {
+    // With -S, site never runs, and it is site that makes sys.prefix the venv: so the venv is found from the
+    // interpreter as invoked (<venv>/bin/python) and its pyvenv.cfg, and its site-packages from the venv scheme.
     return "import base64, hashlib, importlib.metadata as md, os, sys, sysconfig\n"
-           "prefix = os.path.realpath(sys.prefix) + os.sep\n"
-           "where = sorted({sysconfig.get_path('purelib'), sysconfig.get_path('platlib')})\n"
+           "venv = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))\n"
+           "prefix = os.path.realpath(venv) + os.sep\n"
            "bad = []\n"
+           "if not os.path.isfile(os.path.join(venv, 'pyvenv.cfg')):\n"
+           "    bad.append('not a venv: %s' % venv)\n"
+           "paths = sysconfig.get_paths(scheme='venv', vars={'base': venv, 'platbase': venv})\n"
+           "where = sorted({paths['purelib'], paths['platlib']})\n"
            "if not all(os.path.realpath(w).startswith(prefix) for w in where):\n"
            "    bad.append('site-packages is outside the venv: %s' % where)\n"
            "seen = 0\n"
