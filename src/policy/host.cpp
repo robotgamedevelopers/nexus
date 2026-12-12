@@ -366,6 +366,14 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
 
 std::string driverFailure(Host& host, const std::string& path, std::string_view code,
                           std::string_view cause, std::string& why) {
+    // A driver can send nearly a MiB of diagnostic text. Keep the classifier's copy
+    // within the policy heap, leaving the full cause with the caller for the log.
+    constexpr std::size_t kCauseBytes = 64 * 1024;
+    if (cause.size() > kCauseBytes) {
+        std::size_t end = kCauseBytes;
+        while (end > 0 && (static_cast<unsigned char>(cause[end]) & 0xC0) == 0x80) --end;
+        cause = cause.substr(0, end);
+    }
     // Preserve the driver's ASCII-only case folding, including for non-ASCII text.
     std::string lower(cause);
     for (char& c : lower) {
