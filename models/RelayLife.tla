@@ -33,6 +33,7 @@
 (*            "stopped": the window is exiting                             *)
 (*   procs    relay processes running (the world's)                        *)
 (*   gen      relays started; the live one is gen                          *)
+(*   age      completed seconds of the current relay, capped at ten       *)
 (*   left     seconds left of the backoff, with "wait"                     *)
 (*   backoff  the next backoff's length in seconds, unless the relay that   *)
 (*            ends ran well (10 s or more: the next waits First again)      *)
@@ -43,7 +44,7 @@
 (*   ackHigh  the window knows the server applied every action up to it    *)
 (*            but those cut                                                *)
 (*   cut      the actions cut                                              *)
-(*   told     the actions cut the window was told of                       *)
+(*   told     cut action numbers in poll order                             *)
 (*   wr       wr[n]: the relays action n was written to (the world's)      *)
 (*   ap       ap[n]: the relays whose delivery of n the server applied     *)
 (*                                                                         *)
@@ -62,6 +63,7 @@
 (*   CutOnlyUnacked a relay's end cuts only actions not acknowledged        *)
 (*   BackoffOK      the backoff is First, doubling, at most Last           *)
 (*   WaitsBackoff   a relay starts only when the backoff is over           *)
+(*   NoRepeat       polls report each cut action at most once             *)
 (*   CutTold        every action cut is told to the window (or it exits)   *)
 (*   Restarts       with no relay, one starts (or the window exits, or the *)
 (*                  model's relays run out)                                *)
@@ -70,7 +72,7 @@
 (* mosh and the link inside a relay (Link.tla, Reconnect.tla), the history *)
 (* requests (they carry no state).                                         *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
     MaxRelays,      \* relays started, at most
@@ -78,19 +80,23 @@ CONSTANTS
     First,          \* the first backoff, in seconds (1)
     Last            \* the longest (10)
 
-VARIABLES phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap
+VARIABLES phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap
 
-vars == <<phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
+vars == <<phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
 
 Actions == 1 .. MaxActions
 Min(a, b) == IF a < b THEN a ELSE b
 Backoffs == {Min(First * (2 ^ k), Last) : k \in 0 .. Last}
+RanWellSeconds == 10
+ToldSet == {told[i] : i \in DOMAIN told}
 Live == phase \in {"hello", "running"}
 
 TypeOK ==
     /\ phase \in {"wait", "hello", "running", "stopped"}
     /\ procs \in 0 .. 2
     /\ gen \in 0 .. MaxRelays
+    /\ age \in 0 .. RanWellSeconds
+    /\ (~Live => age = 0)
     /\ left \in 0 .. Last
     /\ backoff \in 1 .. 2 * Last
     /\ sent \in 0 .. MaxActions
@@ -98,13 +104,14 @@ TypeOK ==
     /\ base \in 0 .. written
     /\ ackHigh \in 0 .. written
     /\ cut \subseteq 1 .. written
-    /\ told \subseteq cut
+    /\ told \in Seq(cut)
     /\ wr \in [Actions -> SUBSET (1 .. MaxRelays)]
     /\ ap \in [Actions -> SUBSET (1 .. MaxRelays)]
 
 Init ==
     /\ phase = "wait"
     /\ procs = 0
+    /\ age = 0
     /\ gen = 0
     /\ left = 0
     /\ backoff = First
@@ -113,7 +120,7 @@ Init ==
     /\ base = 0
     /\ ackHigh = 0
     /\ cut = {}
-    /\ told = {}
+    /\ told = <<>>
     /\ wr = [n \in Actions |-> {}]
     /\ ap = [n \in Actions |-> {}]
 
@@ -122,7 +129,7 @@ Send ==
     /\ phase # "stopped"
     /\ sent < MaxActions
     /\ sent' = sent + 1
-    /\ UNCHANGED <<phase, procs, gen, left, backoff, written, base, ackHigh, cut, told, wr, ap>>
+    /\ UNCHANGED <<phase, procs, gen, age, left, backoff, written, base, ackHigh, cut, told, wr, ap>>
 
 \* The backoff is over and no relay runs: one starts, its link's numbers after the actions written before it.
 StartWith(Ready) ==
@@ -131,6 +138,7 @@ StartWith(Ready) ==
     /\ phase' = "hello"
     /\ procs' = procs + 1
     /\ gen' = gen + 1
+    /\ age' = 0
     /\ base' = written
     /\ UNCHANGED <<left, backoff, sent, written, ackHigh, cut, told, wr, ap>>
 Start == StartWith(phase = "wait" /\ left = 0 /\ procs = 0)
@@ -142,14 +150,14 @@ WriteWith(Ready) ==
     /\ written < sent
     /\ written' = written + 1
     /\ wr' = [wr EXCEPT ![written + 1] = @ \cup {gen}]
-    /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, base, ackHigh, cut, told, ap>>
+    /\ UNCHANGED <<phase, procs, gen, age, left, backoff, sent, base, ackHigh, cut, told, ap>>
 Write == WriteWith(phase = "running")
 
 \* The live relay's Hello is read, and is this build's.
 Hello ==
     /\ phase = "hello"
     /\ phase' = "running"
-    /\ UNCHANGED <<procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
+    /\ UNCHANGED <<procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
 
 \* The server applies action n as relay g's link delivered it: each link's in order, each once per link.
 Apply(n, g) ==
@@ -157,7 +165,7 @@ Apply(n, g) ==
     /\ g \notin ap[n]
     /\ \A m \in 1 .. (n - 1) : g \in wr[m] => g \in ap[m]
     /\ ap' = [ap EXCEPT ![n] = @ \cup {g}]
-    /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr>>
+    /\ UNCHANGED <<phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr>>
 
 \* The live relay's state arrives: the server applied its link's actions up to m, the window's base + k.
 Ack ==
@@ -166,7 +174,7 @@ Ack ==
         /\ m >= ackHigh
         /\ \A n \in (base + 1) .. m : gen \in ap[n]
         /\ ackHigh' = m
-    /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, written, base, cut, told, wr, ap>>
+    /\ UNCHANGED <<phase, procs, gen, age, left, backoff, sent, written, base, cut, told, wr, ap>>
 
 \* What a relay's end cuts: the actions written to it and not acknowledged.
 Lost == {n \in (base + 1) .. written : n > ackHigh}
@@ -178,34 +186,43 @@ DeathWith(Cuts, Rewind, Grow(_)) ==
     /\ procs > 0
     /\ procs' = procs - 1
     /\ phase' = "wait"
-    /\ \E ranWell \in BOOLEAN :
-        LET wait == IF ranWell THEN First ELSE backoff IN
-        /\ left' = wait
-        /\ backoff' = Grow(wait)
+    /\ age' = 0
+    /\ left' = IF age >= RanWellSeconds THEN First ELSE backoff
+    /\ backoff' = Grow(left')
     /\ cut' = cut \cup Cuts
     /\ written' = Rewind
     /\ UNCHANGED <<gen, sent, base, ackHigh, told, wr, ap>>
 Doubled(wait) == Min(2 * wait, Last)
 Death == DeathWith(Lost, written, Doubled)
 
+\* A live clock step may cross several second boundaries. Finer steps and time past the threshold stutter.
+Age ==
+    /\ Live
+    /\ age' \in (age + 1) .. RanWellSeconds
+    /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
+
 \* A second of the backoff passes.
 Tick ==
     /\ phase = "wait"
     /\ left > 0
     /\ left' = left - 1
-    /\ UNCHANGED <<phase, procs, gen, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
+    /\ UNCHANGED <<phase, procs, gen, age, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
 
 \* The window's poll takes the actions cut since the last.
-Tell ==
+Pending == SelectSeq([i \in 1 .. written |-> i], LAMBDA i : i \in cut \ ToldSet)
+TellWith(batch) ==
     /\ phase # "stopped"
-    /\ told # cut
-    /\ told' = cut
-    /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, wr, ap>>
+    /\ ToldSet # cut
+    /\ told' = told \o batch
+    /\ UNCHANGED <<phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, wr, ap>>
+
+Tell == TellWith(Pending)
 
 \* The window exits: nothing more is written, and no relay starts.
 Stop ==
     /\ phase # "stopped"
     /\ phase' = "stopped"
+    /\ age' = 0
     /\ left' = 0
     /\ UNCHANGED <<procs, gen, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
 
@@ -214,7 +231,7 @@ Exit ==
     /\ phase = "stopped"
     /\ procs > 0
     /\ procs' = procs - 1
-    /\ UNCHANGED <<phase, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
+    /\ UNCHANGED <<phase, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
 
 Next ==
     \/ Send
@@ -224,6 +241,7 @@ Next ==
     \/ \E n \in Actions, g \in 1 .. MaxRelays : Apply(n, g)
     \/ Ack
     \/ Death
+    \/ Age
     \/ Tick
     \/ Tell
     \/ Stop
@@ -255,7 +273,9 @@ CutOnlyUnacked == [][\A n \in cut' \ cut : n > ackHigh]_vars
 
 WaitsBackoff == [][gen' # gen => (phase = "wait" /\ left = 0 /\ procs = 0)]_vars
 
-CutTold == \A n \in Actions : (n \in cut) ~> (n \in told \/ phase = "stopped")
+NoRepeat == Len(told) = Cardinality(ToldSet)
+
+CutTold == \A n \in Actions : (n \in cut) ~> (n \in ToldSet \/ phase = "stopped")
 
 Restarts == (phase = "wait") ~> (phase # "wait" \/ gen = MaxRelays)
 

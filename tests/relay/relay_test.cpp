@@ -376,7 +376,12 @@ void life_backoff() {
     }
     // One that ran 10 s was working: the next waits 1 s, and the one after 2 s.
     CHECK(life.started(now));
-    now += kRanWellMs;
+    now += 9999;
+    life.ended("just short", now);
+    CHECK(life.leftMs(now) == 10000);
+    now += 10000;
+    CHECK(life.started(now));
+    now += 10000;
     life.ended("gone", now);
     CHECK(life.leftMs(now) == 1000 && life.backoffMs() == 2000);
     now += 1000;
@@ -461,6 +466,53 @@ void life_across() {
     life.ended("gone", 30000);
     CHECK(life.poll(&shown) && shown.cut.empty() && life.cut() == std::vector<std::uint64_t>{2});
     CHECK(shown.problem == "gone");
+}
+
+// A second link can end before its first state advances acked_ to its base. The previous cut must never be
+// included again, even if the first poll has already consumed it.
+void life_recut() {
+    RelayLife life;
+    LinkState shown;
+    for (LifeMs now : {0, 1000}) {
+        RelayServer relay;
+        CHECK(life.started(now));
+        CHECK(drain(&life, &relay).empty());
+        const std::string hello = relay.open();
+        std::string why;
+        CHECK(life.feed(hello.data(), hello.size(), &why));
+        const auto n = life.send(action(sync::ActionKind::Send, 1, "unacked"));
+        CHECK(drain(&life, &relay).size() == 1);
+        life.ended("gone", now);
+        CHECK(life.acked() == 0);
+        CHECK(life.poll(&shown) && shown.cut == std::vector<std::uint64_t>{n});
+        CHECK(!life.poll(&shown));
+    }
+    CHECK((life.cut() == std::vector<std::uint64_t>{1, 2}));
+}
+
+// Stale state cannot take back an acknowledgement. A real unacknowledged write remains when the port shuts
+// down, so treating ended() as a crash after stop() would make an observable extra cut.
+void life_stale_and_stop() {
+    RelayLife life;
+    RelayServer relay;
+    CHECK(life.started(0));
+    CHECK(drain(&life, &relay).empty());
+    std::string why, up = relay.open();
+    CHECK(life.feed(up.data(), up.size(), &why));
+    life.send(action(sync::ActionKind::Send, 1, "one"));
+    life.send(action(sync::ActionKind::Send, 1, "two"));
+    CHECK(drain(&life, &relay).size() == 2);
+    up = stateWith(&relay, 2);
+    CHECK(life.feed(up.data(), up.size(), &why) && life.acked() == 1);
+    up = stateWith(&relay, 1);
+    CHECK(life.feed(up.data(), up.size(), &why) && life.acked() == 1);
+    LinkState shown;
+    CHECK(life.poll(&shown) && shown.sessions.nextAction() == 2);
+    life.stop();
+    life.ended("closed", 1);
+    CHECK(!life.live() && life.phase() == RelayLife::Phase::Stopped);
+    CHECK(life.cut().empty() && !life.poll(&shown));
+    CHECK(life.backoffMs() == 1000);
 }
 
 // A relay is not believed past what was written to it; its bytes not the protocol are refused; at the window's exit
@@ -779,6 +831,8 @@ int main() {
     life_backoff();
     life_one_relay();
     life_across();
+    life_recut();
+    life_stale_and_stop();
     life_refusals();
     life_held_until_hello();
     archived_across();

@@ -822,10 +822,10 @@ jobs:
           for fault in --faulty-cached --faulty-no-reset; do
             walk build/tests/sync/reconnect_walk 1 1000 "$fault"
           done
-          for seed in 1 2 3 4; do
+          for seed in 1 2 3 4 5 6 7 8; do
             walk build/tests/relay/relay_walk "$seed" 1000
           done
-          for fault in --faulty-resend --faulty-early-end --faulty-ack-delivered; do
+          for fault in --faulty-resend --faulty-early-end --faulty-ack-delivered --faulty-age --faulty-repeat; do
             walk build/tests/relay/relay_walk 1 1000 "$fault"
           done
           for seed in 1 2 3 4 5 6 7 8; do
@@ -1755,10 +1755,10 @@ jobs:
           for fault in --faulty-cached --faulty-no-reset; do
             walk build/tests/sync/reconnect_walk 1 1000 "$fault"
           done
-          for seed in 1 2 3 4; do
+          for seed in 1 2 3 4 5 6 7 8; do
             walk build/tests/relay/relay_walk "$seed" 1000
           done
-          for fault in --faulty-resend --faulty-early-end --faulty-ack-delivered; do
+          for fault in --faulty-resend --faulty-early-end --faulty-ack-delivered --faulty-age --faulty-repeat; do
             walk build/tests/relay/relay_walk 1 1000 "$fault"
           done
           # the secret dialog's walks, each failing if a value's bytes reach anything but the keeper
