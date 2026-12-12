@@ -49,6 +49,27 @@ No other program is built (Glenn, 2026-11-30: "The whole point is nexus is singl
 word of this program, and what an AI uses is an MCP tool the server serves, never a program it runs. `build_unit_one_program`
 holds it: every executable target of a configure is this program, a test (its sources under a `tests/` folder), or
 on the list in `tests/build/one_program_check.cmake`, which only shrinks (`docs/roadmap.sexp`, `t-one-app`).
+CI checks the committed tree with `python3 -I .github/one_program.py --base HEAD^1` on the pull request
+merge commit. `tests/build/one_program_allowed.txt` lists the existing exceptions by reason and roadmap task.
+Remove an entry in the PR that retires it. Adding an entry or leaving a stale one fails the check.
+
+The inventory covers executable modes, shebangs, Python and Swift entry points, Python packaging,
+literal shell, Node and Python launches, Go commands, Cargo binaries and examples, npm binaries, CMake
+target exceptions and setup's helpers. The watch tests use exact target and source pairs from the same
+list. The exact CMake checker is pinned in the scanner. Review the full file before updating that pin.
+The scanner follows tracked file links, rejects directory links and excludes only the top-level
+`.github/` and `tests/` trees.
+
+This is a conservative source inventory. A comment or example containing a launch can count. The RPC
+tests live under `drivers/rpc`, so adding a Python main guard there counts too. Use the test runner
+to run new test modules directly. The inline rows count occurrences by file, interpreter and flag,
+including shell strings and Make recipes. They detect an additional site but allow edits to an existing
+body. Computed commands, indirect calls and replacing one command with another at the same count can
+escape this check.
+
+The Mac job rebuilds the app bundle and checks its executable files, allowing
+the main program and its marked client module. The Linux nightly checks the sandbox tree setup copies into
+`bin/sandbox` after building bubblewrap and socat.
 
 The server mode never touches AppKit: no application is made, so a server started by launchd or over ssh has no Dock
 icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts

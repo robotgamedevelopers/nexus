@@ -1,0 +1,301 @@
+# Exceptions only shrink. Each group names the reason and its docs/roadmap.sexp task.
+
+# t-one-app: platform entry points and the existing phone relay host.
+target nexus
+target nexus_ios
+target nexus_watch_app
+target nexus_watch_relay_host
+
+# t-fn-one-exe: programs staged by setup, including the Linux sandbox and attachment receiver.
+bin/nexus-age-keygen
+bin/nexus-cairn
+bin/nexus-claude-auth
+bin/nexus-config
+bin/nexus-nova
+bin/nexus-policy
+bin/nexus-receive
+bin/nexus-reserve
+bin/nexus-roadmap
+bin/nexus-sandbox
+bin/nexus-secrets
+bin/nexus-sops
+bin/nexus-sprint
+bin/nexus-tools
+bin/sandbox/bwrap/bwrap
+bin/sandbox/socat/socat
+
+# t-mh-tools-verbs: Go helpers pending migration and existing build, trace and library entry points.
+Go src/tailscale/environment
+Go src/tailscale/lifecycle/walk
+Go src/tailscale/notices
+Go src/tailscale/shim
+Go tools/cairn
+Go tools/config
+Go tools/nova
+Go tools/reserve
+Go tools/roadmap
+Go tools/sandbox
+Go tools/schemacheck
+Go tools/secrets
+Go tools/sprint
+Go tools/toolkit
+
+# t-fn-one-exe: the policy helper becomes a verb alongside the linked runtime.
+Cargo bin policy/native/Cargo.toml nexus-policy src/main.rs
+Rust policy/native/src/main.rs
+
+# t-mh-claude-no-node: the Claude driver, its bundled aliases and its existing launch sites.
+drivers/claude/bin/bus/nova-bus
+drivers/claude/bin/git-remote-nexusgit
+drivers/claude/bin/ssh
+drivers/claude/bin/ssh-proxy
+drivers/claude/bin/work/command
+drivers/claude/bin/work/gh
+drivers/claude/bin/work/nova-bus
+drivers/claude/bin/work/ssh
+drivers/claude/src/main.ts
+launch drivers/claude/drivers.example node /Users/me/nexus/drivers/claude/dist/src/main.js
+launch drivers/claude/package.json node dist/test/live/live.js
+launch drivers/claude/src/main.ts node dist/src/main.js
+launch drivers/claude/test/agents-walk.ts node dist/test/agents-walk.js
+launch drivers/claude/test/dump-tools.ts node dist/test/dump-tools.js
+launch drivers/claude/test/functional/wall.test.ts python3 -m py_compile
+launch drivers/claude/test/title-walk.ts node dist/test/title-walk.js
+launch drivers/claude/test/unit/protocol.test.ts python3 run.py
+launch drivers/claude/test/walk.ts node dist/test/walk.js
+npm drivers/claude/package.json nexus-claude-driver dist/src/main.js
+src/server/nexus-claude-auth
+
+# t-fn-one-exe: existing RPC test and model entry points, run only by development tools.
+Python drivers/rpc/child_agents_walk.py
+Python drivers/rpc/codex_goal_walk.py
+Python drivers/rpc/codex_programs_walk.py
+Python drivers/rpc/enroll_walk.py
+Python drivers/rpc/muse_roster_walk.py
+Python drivers/rpc/spawn_slots_walk.py
+Python drivers/rpc/ssh_job_walk.py
+Python drivers/rpc/test_ai_dirs.py
+Python drivers/rpc/test_antigravity_account.py
+Python drivers/rpc/test_antigravity_usage.py
+Python drivers/rpc/test_antigravity_verify.py
+Python drivers/rpc/test_bsky_tool.py
+Python drivers/rpc/test_check.py
+Python drivers/rpc/test_child_agents_walk.py
+Python drivers/rpc/test_code_mode_cell.py
+Python drivers/rpc/test_codex_goal.py
+Python drivers/rpc/test_codex_images.py
+Python drivers/rpc/test_driver.py
+Python drivers/rpc/test_enroll.py
+Python drivers/rpc/test_git_grant.py
+Python drivers/rpc/test_grok_account.py
+Python drivers/rpc/test_harness_fetch.py
+Python drivers/rpc/test_harness_name.py
+Python drivers/rpc/test_harness_smoke.py
+Python drivers/rpc/test_harness_tools.py
+Python drivers/rpc/test_health_cases.py
+Python drivers/rpc/test_house_tool.py
+Python drivers/rpc/test_linux_wall.py
+Python drivers/rpc/test_linux_wall_vendors.py
+Python drivers/rpc/test_mail_tool.py
+Python drivers/rpc/test_muse_child_note.py
+Python drivers/rpc/test_muse_roster.py
+Python drivers/rpc/test_nova_tools.py
+Python drivers/rpc/test_own_timeout.py
+Python drivers/rpc/test_parity_tmp.py
+Python drivers/rpc/test_preempt.py
+Python drivers/rpc/test_prefix.py
+Python drivers/rpc/test_process_wall.py
+Python drivers/rpc/test_push_guard_cases.py
+Python drivers/rpc/test_quota_cases.py
+Python drivers/rpc/test_reach.py
+Python drivers/rpc/test_refresh_catalog.py
+Python drivers/rpc/test_result_cap.py
+Python drivers/rpc/test_roots.py
+Python drivers/rpc/test_secret_tool.py
+Python drivers/rpc/test_served.py
+Python drivers/rpc/test_slots_cases.py
+Python drivers/rpc/test_spawn_slots.py
+Python drivers/rpc/test_spawn_slots_walk.py
+Python drivers/rpc/test_sprint_tool.py
+Python drivers/rpc/test_ssh_job_sweep.py
+Python drivers/rpc/test_subagent_limit_cases.py
+Python drivers/rpc/test_tool_cases.py
+Python drivers/rpc/test_tool_link.py
+Python drivers/rpc/test_tool_link_cases.py
+Python drivers/rpc/test_tool_link_walk.py
+Python drivers/rpc/test_tool_schemas_portable.py
+Python drivers/rpc/test_turn_walk.py
+Python drivers/rpc/test_usage_card_cases.py
+Python drivers/rpc/test_wake_walk.py
+Python drivers/rpc/tool_link_walk.py
+Python drivers/rpc/turn_walk.py
+Python drivers/rpc/wake_walk.py
+Python policy/test_policy.py
+launch drivers/rpc/child_agents_walk.py python3 child_agents_walk.py
+launch drivers/rpc/codex_programs_walk.py python3 codex_programs_walk.py
+launch drivers/rpc/enroll_walk.py python3 enroll_walk.py
+launch drivers/rpc/muse_roster_walk.py python3 muse_roster_walk.py
+launch drivers/rpc/spawn_slots_walk.py python3 spawn_slots_walk.py
+launch drivers/rpc/ssh_job_walk.py python3 ssh_job_walk.py
+launch drivers/rpc/test_child_agents_walk.py sys.executable child_agents_walk.py
+launch drivers/rpc/test_driver.py sys.executable -m nexus_rpc.usage
+launch drivers/rpc/test_enroll.py sys.executable -m nexus_rpc.enroll
+launch drivers/rpc/test_linux_wall_vendors.py sys.executable -m nexus_rpc.driver
+launch drivers/rpc/test_spawn_slots_walk.py sys.executable spawn_slots_walk.py
+launch drivers/rpc/test_ssh_job_sweep.py python3 long.py
+launch drivers/rpc/test_tool_link_walk.py sys.executable tool_link_walk.py
+launch drivers/rpc/test_turn_walk.py sys.executable turn_walk.py
+launch drivers/rpc/test_usage_card_cases.py sys.executable -m nexus_rpc.usage
+launch drivers/rpc/test_wake_walk.py sys.executable wake_walk.py
+launch drivers/rpc/tool_link_walk.py python3 tool_link_walk.py
+launch drivers/rpc/turn_walk.py python3 turn_walk.py
+launch drivers/rpc/wake_walk.py python3 wake_walk.py
+launch policy/test_policy.py sys.executable -m nexus_policy
+
+# t-fn-one-exe: the Python drivers, policy, and interpreter launch sites pending migration.
+Python drivers/rpc/live_restart_notice.py
+Python drivers/rpc/nexus_rpc/broker_tools.py
+Python drivers/rpc/nexus_rpc/bus_tool.py
+Python drivers/rpc/nexus_rpc/driver.py
+Python drivers/rpc/nexus_rpc/enroll.py
+Python drivers/rpc/nexus_rpc/harness_fetch.py
+Python drivers/rpc/nexus_rpc/refresh_catalog.py
+Python drivers/rpc/nexus_rpc/usage.py
+Python drivers/rpc/prefix_table.py
+Python drivers/rpc/tool_schemas.py
+Python policy/nexus_policy.py
+drivers/rpc/nexus_rpc/git-connect
+launch drivers/rpc/live_restart_notice.py python3 live_restart_notice.py
+launch drivers/rpc/live_restart_notice.py sys.executable -m nexus_rpc.driver
+launch drivers/rpc/nexus_rpc/broker_tools.py python -m nexus_rpc.broker_tools
+launch drivers/rpc/nexus_rpc/harness_fetch.py python -m nexus_rpc.harness_fetch
+launch drivers/rpc/prefix_table.py python3 prefix_table.py
+launch drivers/rpc/tool_schemas.py python3 tool_schemas.py
+launch policy/nexus_policy.py python -m nexus_policy
+launch policy/nexus_policy.py python -m nexus_policy.
+launch policy/rules/server/github.star python3 tools/release.py
+launch src/server/setup.cpp python -m nexus_policy
+launch src/server/setup.cpp python -m nexus_rpc.driver
+launch src/server/setup.cpp python -m nexus_rpc.enroll
+launch src/server/setup.cpp python -m nexus_rpc.harness_fetch
+launch src/server/setup.cpp python3 -m venv
+
+# t-fn-one-exe-ci: existing packaging, deployment, fleet and build utilities.
+Python tools/fleet/check_pin.py
+Python tools/fleet/nexus_bootstrap.py
+Python tools/fleet/stage.py
+Python tools/toolkit/check_ports.py
+launch tools/app-icon.py python3 tools/app-icon.py
+launch tools/fleet/check_pin.py python3 tools/fleet/check_pin.py
+launch tools/nexus-deploy-main python3 tools/secrets/stage.py
+launch tools/schemacheck/ecma.mjs node tools/schemacheck/ecma.mjs
+tools/android-apk.sh
+tools/ios-device-run
+tools/nexus-deploy-main
+tools/nexus-ios-gate
+tools/nexus-receive
+tools/nexus-service-manifest
+tools/nexus-update-client
+
+# t-one-app: existing Swift watch app and relay, plus the exact nested watch test targets.
+Swift watch/app/NexusWatchApp.swift
+Swift watch/host/main.swift
+watch-test watch_match watch/tests/match_tool.cpp
+watch-test watch_relay_walk watch/tests/relay_walk.cpp
+watch-test watch_voice_walk watch/tests/voice_walk.cpp
+
+# t-fn-one-exe-ci: existing CMake toolchain and app signing commands.
+launch CMakeLists.txt env ${NEXUS_CARGO}
+launch cmake/macos_signing.cmake sh ${helper_script}
+launch cmake/macos_signing.cmake sh [=[
+launch cmake/policy.cmake env ${NEXUS_CARGO}
+launch cmake/policy.cmake env ${NEXUS_RUST_TARGET_ENV}
+launch cmake/tailscale.cmake env ${NEXUS_GO}
+
+# t-fn-one-exe: driver shell stand-ins and project command fixtures.
+launch drivers/claude/bin/ssh sh /usr/bin/$GIT_SSH_COMMAND \"\$@\"
+launch drivers/claude/bin/ssh sh /usr/bin/ssh -o "ProxyCommand=
+launch drivers/rpc/test_project_tools.py sh go version
+launch drivers/rpc/test_project_tools.py sh pwd
+
+# t-fn-one-exe: existing shell and interpreter calls in the app and build tooling.
+inline cmake/macos_signing.cmake sh -c 2
+inline src/command.cpp sh -c 3
+inline src/link/bootstrap.h sh -c 1
+inline src/relay/relay_words.cpp sh -c 1
+inline src/server/bsky_call.cpp python -c 1
+inline src/server/bsky_call.cpp python3 -c 1
+inline src/server/bsky_call.cpp sh -c 1
+inline src/server/discord_call.cpp sh -c 1
+inline src/server/discord_call.h python3 -c 2
+inline src/server/discord_call.h sh -c 1
+inline src/server/github_call.cpp sh -c 1
+inline src/server/mail_call.cpp python -c 1
+inline src/server/mail_call.cpp python3 -c 1
+inline src/server/mail_call.cpp sh -c 1
+inline src/server/setup.cpp python -c 1
+inline src/server/ssh_call.cpp sh -c 4
+inline src/server/ssh_call.h sh -c 2
+
+# t-fn-one-exe: existing drivers, test commands, recorded traces and policy exercises.
+inline drivers/claude/bin/bus/nova-bus python3 -c 1
+inline drivers/claude/bin/ssh sh -c 2
+inline drivers/claude/package.json node -e 1
+inline drivers/claude/test/functional/wall.test.ts node -e 2
+inline drivers/rpc/codex_programs_walk.py zsh -lc 1
+inline drivers/rpc/fake_harness.py sys.executable -c 1
+inline drivers/rpc/fixtures/codex-0.167.2-background-program.json zsh -lc 2
+inline drivers/rpc/fixtures/codex-0.167.2-code-mode-cell.json zsh -lc 16
+inline drivers/rpc/nexus_rpc/broker_tools.py python3 -c 1
+inline drivers/rpc/nexus_rpc/broker_tools.py sh -c 3
+inline drivers/rpc/nexus_rpc/codex_account.py sh -c 1
+inline drivers/rpc/nexus_rpc/project_tools.py sh -c 2
+inline drivers/rpc/ssh_job_walk.py sh -c 4
+inline drivers/rpc/test_check.py bash -c 1
+inline drivers/rpc/test_check.py sh -c 1
+inline drivers/rpc/test_check.py sys.executable -c 1
+inline drivers/rpc/test_codex_account.py sh -c 3
+inline drivers/rpc/test_codex_capacity.py sys.executable -c 1
+inline drivers/rpc/test_driver.py sys.executable -c 1
+inline drivers/rpc/test_enroll.py sys.executable -c 8
+inline drivers/rpc/test_git_grant.py sh -c 1
+inline drivers/rpc/test_git_grant.py sys.executable -c 1
+inline drivers/rpc/test_process_wall.py python3 -c 1
+inline drivers/rpc/test_process_wall.py sh -c 3
+inline drivers/rpc/test_project_tools.py python3 -c 1
+inline drivers/rpc/test_project_tools.py sh -c 2
+inline drivers/rpc/test_ssh_job_sweep.py sh -c 3
+inline models/SshJobTrace.tla sh -c 1
+inline policy/test_policy.py sh -c 1
+inline policy/test_policy.py sys.executable -c 2
+
+# t-mh-tools-verbs: existing helper commands, fleet recipes and functional checks.
+inline tools/android-apk.sh python3 -c 1
+inline tools/capabilities/registry.go sh -c 1
+inline tools/fleet/stage.py python -c 1
+inline tools/nexus-deploy-main python -c 1
+inline tools/nova/main_test.go bash -lc 1
+inline tools/nova/main_test.go python3 -c 1
+inline tools/nova/main_test.go sh -c 1
+inline tools/nova/record.go sh -c 1
+inline tools/nova/roots_test.go bash -lc 1
+inline tools/nova/roots_test.go sh -c 2
+inline tools/reserve/functional_test.go sh -c 4
+inline tools/sandbox/functional_darwin_test.go sh -c 1
+inline tools/sandbox/functional_linux_test.go python3 -c 13
+inline tools/sandbox/functional_linux_test.go sh -c 5
+inline tools/sandbox/functional_test.go python3 -c 1
+inline tools/sandbox/functional_test.go sh -c 10
+inline tools/sandbox/probe.go sh -c 4
+inline tools/sandbox/spec_test.go sh -c 2
+inline tools/secrets/exec_wall_functional_test.go sh -c 4
+inline tools/secrets/functional_test.go sh -c 4
+inline tools/secrets/postquantum_functional_test.go sh -c 1
+inline tools/secrets/registry.go sh -c 1
+inline tools/secrets/store_exec_test.go sh -c 2
+inline tools/sprint/main_test.go sh -c 1
+inline tools/toolkit/assets/fleet/audit.yml bash -c 5
+inline tools/toolkit/assets/fleet/audit.yml sh -c 1
+inline tools/toolkit/assets/fleet/runner-requirements.tsv python3 -c 1
+inline tools/toolkit/assets/fleet/services.yml sh -c 1
+inline tools/toolkit/assets/fleet/ssh-names.yml sh -c 4

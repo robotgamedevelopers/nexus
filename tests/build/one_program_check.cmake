@@ -13,6 +13,8 @@ set(allowed
     nexus_watch_app         # the watch app (cmake/watchos.cmake)
     nexus_watch_relay_host  # the phone's relay host, macOS, not built by default (watch/CMakeLists.txt): to fold in
 )
+# The nested watch tests have exact target/source pairs in the shared inventory.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/one_program_allowed.txt" watch_tests REGEX "^watch-test ")
 file(STRINGS "${RECORD}" lines)
 set(count 0)
 set(bad "")
@@ -23,7 +25,7 @@ foreach(line IN LISTS lines)
     set(target "${CMAKE_MATCH_1}")
     set(source "${CMAKE_MATCH_2}")
     math(EXPR count "${count} + 1")
-    if(source MATCHES "(^|/)tests/" OR target IN_LIST allowed)
+    if(source MATCHES "^tests/" OR target IN_LIST allowed OR "watch-test ${target} ${source}" IN_LIST watch_tests)
         continue()
     endif()
     list(APPEND bad "${target} (${source})")
