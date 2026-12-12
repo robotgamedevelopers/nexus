@@ -219,7 +219,7 @@ std::vector<std::string> minimal_safe_env(const std::vector<std::string>& inheri
     return {"PATH=" + path, "HOME=" + home, "LANG=" + lang};
 }
 
-bool is_shared_tmp_root_or_direct_child(std::string_view p) {
+[[maybe_unused]] bool is_shared_tmp_root_or_direct_child(std::string_view p) {
     while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);
     for (std::string_view root : {"/tmp", "/var/tmp", "/private/tmp"}) {
         if (p == root) return true;
