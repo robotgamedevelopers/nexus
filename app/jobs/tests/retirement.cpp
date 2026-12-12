@@ -138,6 +138,88 @@ void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, b
     CHECK(out.state == saved.state && out.has_exit_status && out.exit_status.code == 23);
 }
 
+struct RefusingTable final : held::HeldTable {
+    bool reject = true;
+    Status load(held::HeldSnapshot&) override { return {}; }
+    Status save_meta(held::HeldId, held::Epoch) override { return {}; }
+    Status upsert(const held::HeldRecord&) override { return {}; }
+    Status remove(held::HeldId) override {
+        return reject ? Status{Code::os, 0, "interrupted retirement"} : Status{};
+    }
+};
+
+struct RefusingNotices final : MemoryEndedWorkStore {
+    bool reject = false;
+    Status upsert(const EndedSessionState& row) override {
+        if (reject) return Status{Code::os, 0, "interrupted notice"};
+        return MemoryEndedWorkStore::upsert(row);
+    }
+};
+
+void reporting_failure(bool refuse_retire, bool restart) {
+    ManualClock clock;
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    RefusingTable table;
+    table.reject = refuse_retire;
+    held::Manager core;
+    CHECK_OK(core.open(&table));
+    held::Epoch epoch = 0;
+    CHECK_OK(core.begin_app(epoch));
+    held::HeldTestAccess::reaped(core);
+    CutStore store;
+    JobRecord row;
+    row.id = 1;
+    row.held_id = 17;
+    row.held_token = "fixture";
+    row.session_id = "shared";
+    row.name = "last job";
+    CHECK_OK(store.upsert(row));
+    RefusingNotices lines;
+    EndedWorkTracker ended(clock, audit, &lines);
+    // A sibling job already ended. Generic restart handling cannot supply this job's notice.
+    EndedWorkLine first;
+    first.label = "other job";
+    CHECK_OK(ended.note_session_ended(row.session_id, {first}));
+    lines.reject = !refuse_retire;
+    JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
+    JobRecoveryTestAccess::attach(jobs, row);
+    JobRecord out;
+    CHECK_REFUSED(jobs.poll(1, out), Code::os);
+    CHECK(out.state == JobState::exited && out.exit_status.code == 23);
+    EndedSessionState session;
+    CHECK(ended.inspect(row.session_id, session));
+    if (!refuse_retire) CHECK(session.pending_lines.size() == 1);
+    table.reject = false;
+    lines.reject = false;
+    if (!restart) {
+        CHECK_OK(jobs.poll_all());
+        CHECK_OK(jobs.poll_all());
+        held::HeldInfo hi;
+        CHECK_OK(core.get(17, hi));
+        CHECK(hi.record.state == held::State::retired);
+    }
+    // A fresh core has no held entries, but the job store and the notice store survive.
+    held::Manager cold;
+    CHECK_OK(cold.open());
+    CHECK_OK(cold.begin_app(epoch));
+    AuditLog reopened(clock, &sink);
+    EndedWorkTracker restored(clock, reopened, &lines);
+    CHECK_OK(restored.load());
+    JobManager fresh(cold, clock, reopened, &store, nullptr, nullptr, &restored);
+    CHECK_OK(fresh.adopt_swap());
+    CHECK_OK(fresh.adopt_swap());
+    CHECK_OK(fresh.poll_all());
+    CHECK(restored.inspect(row.session_id, session));
+    CHECK(session.pending_lines.size() == 2 && session.pending_lines[1].label == row.name &&
+          session.pending_lines[1].outcome == EndedOutcome::finished_on_own);
+    int exits = 0;
+    for (const auto& r : reopened.entries()) {
+        if (r.kind == AuditKind::job_exit && r.subject == "job-1") ++exits;
+    }
+    CHECK(exits == 1);
+}
+
 void swap_after_commit(bool same_job) {
     ManualClock clock;
     AuditLog audit(clock);
@@ -191,6 +273,9 @@ int main(int argc, char** argv) {
         CHECK(trace.good());
         std::printf("records 4\n");
         return check::finish("app_jobs_retirement_trace");
+    }
+    for (bool fail_retire : {false, true}) {
+        for (bool reopen : {false, true}) reporting_failure(fail_retire, reopen);
     }
     swap_after_commit(true);
     swap_after_commit(false);
