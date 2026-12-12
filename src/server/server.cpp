@@ -76,6 +76,7 @@
 #include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
+#include "server/swap_control.h"
 #include "server/install.h"
 #include "server/swap_record.h"
 #include "server/test_seams.h"
@@ -1592,35 +1593,9 @@ void Server::control(int fd) {
     // point. Refused, the server drains, as `drain` would have it. Accepted, it swaps: not draining, until a swap point
     // or the deadline, when the swap is given up and it drains instead (Handover.tla DrainStep, SrvSwap).
     if (request.rfind("swap ", 0) == 0) {
-        const std::string hash = request.substr(5);
-        std::string binary;
-        std::string why;
-        // Answered from the target's manifest at once; its read-back runs off the loop (SwapCheck), and the swap point
-        // waits for it whole.
-        if (!swapTargetAsked(paths_.dir, paths_.build, hash, &binary, &why,
-                             swapRecordVersion(drivers_->swapSessions()))) {
-            const std::string before = swapTarget_;
-            swapCheck_.clear();
-            if (askSwap(&swapTarget_, &swapBinary_, hash, std::string())) {
-                std::fprintf(stderr, "nexus-server: the swap to build %s asked before is given up\n", before.c_str());
-            }
-            drain_.request(static_cast<std::uint64_t>(nowMs()));
-            std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
-            writeAll(fd, "ERROR " + why + "; draining instead\n");
-            return;
-        }
-        askSwap(&swapTarget_, &swapBinary_, hash, binary);
-        swapCheck_.start(hash, [dir = paths_.dir, hash] { return swapReadBack(dir, hash); });
-        swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
-        // A drain asked before (by a supervisor, or a handover before this one) is set aside: the swap replaces it, and
-        // a swap given up at its deadline drains again (drain_.renew below).
-        if (drain_.draining()) {
-            std::fprintf(stderr, "nexus-server: the drain asked before is set aside for the swap\n");
-            drain_.setAside();
-        }
-        std::fprintf(stderr, "nexus-server: swap to build %s asked: at the next swap point this server execs it in "
-            "place, and every driver and service goes on\n", hash.c_str());
-        writeAll(fd, "OK\n");
+        SwapControl swap{swapTarget_, swapBinary_, swapCheck_, swapDeadline_, drain_};
+        writeAll(fd, swap.request(paths_.dir, paths_.build, request.substr(5), swapRecordVersion(drivers_->swapSessions()),
+                                  [] { return static_cast<std::uint64_t>(nowMs()); }));
         return;
     }
     // A start's (and `new`'s) question: answered only from this loop, so SERVING is true when said. Once `stop` is
