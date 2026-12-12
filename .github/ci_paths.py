@@ -10,76 +10,50 @@ runners macos macos-link server-policy server-policy-rpc python-macos
 go-functional go-functional-macos claude-driver tool-schemas linux linux-window
 linux-window-program android roadmap fleet-pin schema-generated tailscale
 """.split())
-WINDOW = {"macos", "linux-window", "linux-window-program", "android"}
-SERVER = {"linux", "macos", "macos-link"}
-RPC = {"server-policy-rpc", "python-macos", "tool-schemas"}
+# Each OS may skip only paths outside its build. A new job has no exemptions.
+MAC = {"macos", "macos-link", "python-macos", "go-functional-macos"}
+LINUX = {"runners", "server-policy", "server-policy-rpc", "go-functional",
+         "claude-driver", "tool-schemas", "linux", "linux-window",
+         "linux-window-program", "android", "fleet-pin", "schema-generated"}
+SKIP_MAC = ("linux/", "android/", "tests/android/", "windows/", "ios/", "tests/ios/")
+SKIP_LINUX = ("macos/", "ios/", "tests/ios/")
 
 
-def checks(path):
+def can_skip(path):
     name = PurePosixPath(path).name
-    if (path.startswith((".github/", "cmake/", "src/sync/", "src/store/"))
+    if (path.startswith((".github/", "cmake/", "src/sync/", "src/store/", "docs/icon/"))
             or name.startswith("CMake") or name.endswith((".cmake", ".lock", ".pin"))
-            or "toolchain" in name.lower() or name in {"go.mod", "go.sum", "package-lock.json",
-                                                        "Cargo.toml", "package.json"}):
-        return ALL
-    if path in {"docs/setup.md", "docs/the-code-that-runs-you.md"}:
-        return ALL
+            or "toolchain" in name.lower()
+            or name in {"go.mod", "go.sum", "package-lock.json", "Cargo.toml", "package.json"}
+            or path in {"docs/setup.md", "docs/the-code-that-runs-you.md"}):
+        return set()
     if (path in {"README.md", "AGENTS.md", "docs/roadmap.sexp"}
-            or (path.startswith("docs/") and path.endswith(".md") and not path.startswith("docs/icon/"))):
-        return {"roadmap"}
-    if path.startswith("tests/model/"):
-        return {"runners", "linux", "macos", "android"}
-    if path.startswith("models/"):
-        # Configure the model registrations. TLC itself stays nightly.
-        return {"runners", "linux"}
-    if path.startswith(("src/tailscale/", "tests/tailscale/")):
-        return SERVER | WINDOW | {"tailscale"}
-    if path.startswith(("src/link/", "tests/link/")):
-        return SERVER | WINDOW
-    if path.startswith(("src/accounts/", "tests/accounts/")):
-        return SERVER | WINDOW
-    if path.startswith(("src/server/", "tests/server/")):
-        return SERVER
-    if path.startswith(("policy/", "src/policy/", "tests/policy/")):
-        return SERVER | WINDOW | RPC | {"server-policy", "claude-driver"}
-    if path.startswith("drivers/claude/"):
-        return {"claude-driver", "tool-schemas", "linux", "macos"}
-    if path.startswith("drivers/rpc/"):
-        return RPC | {"linux", "macos-link"}
-    if path.startswith(("src/driver/", "tests/driver/")):
-        return SERVER | RPC | {"claude-driver", "fleet-pin"}
-    if path.startswith(("tests/android/", "src/android/", "src/android_", "src/main_android.")):
-        return {"android"}
-    if path.startswith(("linux/", "src/platform_linux.", "src/hotkey_portal.", "src/dbus_linux.")):
-        return {"linux-window", "linux-window-program"}
-    if path.startswith(("macos/", "src/platform_mac.", "src/key_forward_mac.")):
-        return {"macos"}
-    if path.startswith(("src/overlay", "src/prompt_quotes.")):
-        return WINDOW | {"linux"}
-    if path.startswith(("tests/window/", "tests/ios/", "src/window/", "src/view.",
-                        "src/frame_host.", "src/window_", "src/terminals.",
-                        "src/remote_terminals.", "src/account_menu.", "src/account_picker.")):
-        return WINDOW
-    if path.count("/") == 1 and path.startswith("src/") and PurePosixPath(path).stem in {
-        "command", "remote", "sprint", "tab_order", "client_home", "client_restart",
-        "server_choice", "frame_trace", "transcript_find", "bus_line", "peer_talk",
-        "finger_scroll", "model", "touch_pan",
-    }:
-        return WINDOW | {"linux"}
-    if path.count("/") == 1 and path.startswith("src/") and PurePosixPath(path).stem in {
-        "main", "clip_write", "chat_markdown", "chat_selection", "native_tabs",
-        "font_prefetch", "help_sheet", "ui_layer", "client_bundle", "client_home_keep",
-        "url_opener", "signin_forward", "style", "session_menu",
-    }:
-        return WINDOW
-    return ALL
+            or (path.startswith("docs/") and path.endswith(".md"))):
+        return ALL - {"roadmap"}
+
+    # Match direct children only. A shared subdirectory may use the same basename.
+    direct = path.startswith("src/") and path.count("/") == 1
+    skip = set()
+    if path.startswith(SKIP_MAC) or (direct and (
+            name.startswith("android_") or "_linux." in name or "_win." in name)):
+        skip.update(MAC)
+    if path.startswith(SKIP_LINUX) or (direct and "_mac." in name):
+        skip.update(LINUX)
+    # Both legs of the standalone shim build only src/tailscale. Neither
+    # consumes platform-specific app files. Mixed shared changes still run both.
+    if skip:
+        skip.add("tailscale")
+    return skip
 
 
 def select(paths):
-    chosen = set()
+    omitted = None
     for path in paths:
-        chosen.update(checks(path))
-    return sorted(chosen or ALL)
+        allowed = can_skip(path)
+        omitted = allowed if omitted is None else omitted.intersection(allowed)
+        if not omitted:
+            break
+    return sorted(ALL - (omitted or set()))
 
 
 def plan():

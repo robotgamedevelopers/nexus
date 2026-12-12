@@ -17,38 +17,27 @@ import everywhere
 class Selection(unittest.TestCase):
     def test_examples(self):
         full = sorted(ci.ALL)
-        window = "android linux-window linux-window-program macos"
-        server = "linux macos macos-link"
-        examples = [
-            ("docs/builds.md README.md", "roadmap"),
-            ("docs/roadmap.sexp", "roadmap"),
-            ("src/view.cpp", window),
-            ("tests/window/test_input.cpp", window),
-            ("macos/Info.plist", "macos"),
-            ("src/main_android.cpp", "android"),
-            ("src/command.cpp", window + " linux"),
-            ("src/chat_selection.cpp", window),
-            ("src/overlay.cpp", window + " linux"),
-            ("src/prompt_quotes.h", window + " linux"),
-            ("tests/model/model_test.cpp", "runners linux macos android"),
-            ("src/accounts/registry.cpp", window + " linux macos-link"),
-            ("src/tailscale/shim.go", window + " linux macos-link tailscale"),
-            ("tests/driver/test_fleet_stage.py", server + " python-macos server-policy-rpc "
-             "tool-schemas claude-driver fleet-pin"),
-            ("src/platform_linux.cpp", "linux-window linux-window-program"),
-            ("src/link/bootstrap.cpp", window + " linux macos-link"),
-            ("src/server/hub.cpp", server),
-            ("drivers/claude/src/driver.ts", "claude-driver tool-schemas linux macos"),
-            ("drivers/rpc/backends.py", "python-macos server-policy-rpc tool-schemas linux macos-link"),
-            ("policy/rules/client/window.star", window + " linux macos-link python-macos "
-             "server-policy server-policy-rpc claude-driver tool-schemas"),
-            ("models/Journal.tla", "linux runners"),
-            ("docs/roadmap.sexp src/server/hub.cpp", server + " roadmap"),
-        ]
-        for files, expected in examples:
-            with self.subTest(files=files):
-                self.assertEqual(ci.select(files.split()), sorted(expected.split()))
-        for path in ("src/sync/a.cpp", "src/store/a.h", "tests/window/CMakeLists.txt",
+        mac = {"macos", "macos-link", "python-macos", "go-functional-macos"}
+        no_mac = sorted(ci.ALL - mac - {"tailscale"})
+        for path in ("linux/setup.sh", "android/build.gradle", "tests/android/sample.cpp",
+                     "windows/build.ps1", "src/android_ime.cpp", "src/platform_linux.cpp",
+                     "src/lock_win.h"):
+            self.assertEqual(ci.select(["docs/builds.md", path]), no_mac, path)
+        for path in ("macos/app.mm", "src/platform_mac.mm"):
+            self.assertEqual(ci.select([path]), sorted(mac | {"roadmap"}), path)
+        for path in ("docs/builds.md", "docs/roadmap.sexp", "README.md", "AGENTS.md",
+                     "ios/App.swift", "tests/ios/sample.cpp"):
+            self.assertEqual(ci.select([path]), ["roadmap"], path)
+        self.assertEqual(ci.select(["linux/a", "src/model.h"]), full)
+        self.assertEqual(ci.select(["linux/a", "macos/a"]), sorted(ci.ALL - {"tailscale"}))
+        for path in ("src/foo/command.cpp", "src/model.h", "src/style.h", "src/account_menu.h",
+                     "src/server/ui_call.cpp", "src/driver/a.cpp", "tests/driver/usage_card_cases.json",
+                     "src/foo/file_linux.cpp", "src/foo/file_mac.mm", "drivers/rpc/backends.py",
+                     "drivers/claude/src/driver.ts", "tests/model/model_test.cpp", "src/accounts/a.cpp",
+                     "src/overlay.cpp", "src/prompt_quotes.h", "src/view.cpp", "policy/rules/client/window.star",
+                     "models/Journal.tla", "linux/CMakeLists.txt", "ios/toolchain.json",
+                     "macos/Cargo.toml", "android/package.json", "tests/ios/pins.cmake",
+                     "src/sync/a.cpp", "src/store/a.h", "tests/window/CMakeLists.txt",
                      "policy/native/Cargo.lock", "cmake/pins.cmake", ".github/workflows/ci.yml",
                      "src/new/unknown.cpp", "drivers/rpc/toolchain.pin", "docs/setup.md",
                      "docs/the-code-that-runs-you.md", "docs/nexus-banner.png", "docs/icon/app.svg",
@@ -62,7 +51,7 @@ class Selection(unittest.TestCase):
     @patch("subprocess.check_output")
     def test_merge(self, git):
         git.side_effect = [b"base head", b"src/view.cpp\0docs/new name\n.md\0", b"other head"]
-        self.assertEqual(set(ci.plan()), ci.WINDOW | {"roadmap"})
+        self.assertEqual(ci.plan(), sorted(ci.ALL))
         self.assertIn("--no-renames", git.call_args.args[0])
         self.assertIn("-z", git.call_args.args[0])
         self.assertEqual(ci.plan(), sorted(ci.ALL))
