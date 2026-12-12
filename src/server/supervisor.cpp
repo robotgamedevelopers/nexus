@@ -2581,6 +2581,10 @@ void Supervisor::retire(Millis now) {
                                   driverLimited_ != config_.limited ||
                                   (driverLimited_ && (driverKeepsOut_ != config_.keepsOut || driverReads_ != config_.reads)) || !config_.present ||
                                   cleared)) {
+        // Idle is a protocol phase. The harness can still be working between turns. Leave it alone until
+        // both reports clear, unless authority was withdrawn or the next send needs its replacement.
+        // In particular a wake keeps the harness busy until we answer it (RpcWake.tla Wake, DRead).
+        if (holdsWork() && !deliverable() && config_.present && !weaker()) return;
         retiring_ = true;
         ending_ = "retired at idle: its account, place, sandbox, login or settings changed";
         endQuietly(now);

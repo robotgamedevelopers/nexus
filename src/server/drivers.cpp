@@ -1611,7 +1611,7 @@ std::string Drivers::retireForSignOut(const std::string& account) {
     for (const auto& [id, slot] : slots_) {
         (void)id;
         const auto& sup = slot.sup;
-        if ((sup.driverAccount() == account && (sup.phase() == Phase::Starting || sup.state().openTurn != 0)) ||
+        if ((sup.driverAccount() == account && sup.holdsWork()) ||
                 (sup.account() == account && !sup.state().waiting.empty()))
             return "Finish or stop the work using " + account + ", then retry /logout.";
     }
