@@ -5347,6 +5347,28 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+static void test_pq_sign_hex_error_wipes_and_roundtrips() {
+    Bytes out = {0xAA, 0xBB, 0xCC, 0xDD};
+    CHECK(!hex_to_bytes("deadbeef01020304ZZ", out));
+    CHECK(out.empty());
+
+    std::array<std::uint8_t, kEd25519SeedBytes> ed_seed{};
+    ed_seed.fill(0x42u);
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> ed_sk{};
+    ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+    const Bytes msg = {'w', 'i', 'p', 'e', '-', 'c', 'h', 'e', 'c', 'k'};
+    const Bytes ed_sig = ed25519_sign(ByteSpan(msg), ed_sk);
+    CHECK(ed25519_verify(ByteSpan(msg), ByteSpan(ed_sig), ByteSpan(ed_pk.data(), ed_pk.size())));
+
+    std::array<std::uint8_t, kMlDsa65SeedBytes> dsa_seed{};
+    dsa_seed.fill(0x24u);
+    Bytes dsa_pk, dsa_sk, dsa_sig;
+    CHECK(mldsa65_keypair_from_seed(dsa_seed, dsa_pk, dsa_sk).is_ok());
+    CHECK(mldsa65_sign(ByteSpan(msg), ByteSpan(dsa_sk), dsa_sig).is_ok());
+    CHECK(mldsa65_verify(ByteSpan(msg), ByteSpan(dsa_sig), ByteSpan(dsa_pk)));
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5405,6 +5427,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_pq_sign_hex_error_wipes_and_roundtrips();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

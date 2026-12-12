@@ -1030,6 +1030,20 @@ void test_channel_retirement_and_tombstone() {
     CHECK(server.channels().empty());
 }
 
+void test_decode_key_invalid_char_wipes_and_connect_line_roundtrip() {
+    using namespace nexus::core::link;
+    std::vector<std::uint8_t> key(kAes256KeyBytes, 0x5Au);
+    const std::string line = format_connect_line(45123, key);
+    ConnectInfo parsed;
+    CHECK(parse_connect(line, parsed).ok());
+    CHECK(parsed.port == 45123);
+    CHECK(parsed.key == key);
+
+    std::vector<std::uint8_t> out(kAes256KeyBytes, 0xA5u);
+    CHECK(!decode_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!!!!", out).ok());
+    CHECK(out.empty());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1067,6 +1081,7 @@ int main(int argc, char** argv) {
     test_omitted_controls_paced_and_fair();
     test_rto_not_starved_by_frequent_heartbeat();
     test_channel_retirement_and_tombstone();
+    test_decode_key_invalid_char_wipes_and_connect_line_roundtrip();
 
     return check::finish("link");
 }

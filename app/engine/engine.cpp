@@ -2481,13 +2481,17 @@ Status check_owner_only(const std::string& path) {
 }  // namespace
 
 Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out, bool* created) {
+    if (!out.empty()) core::link::secure_zero(out.data(), out.size());
     out.clear();
     if (created != nullptr) *created = false;
     std::string bytes;
     const Status rs = core::platform::read_file(path, 64, bytes);
     if (rs.code == Code::not_found) {
         std::vector<std::uint8_t> key(core::link::kAes256KeyBytes);
-        if (Status gs = core::platform::random_bytes(key.data(), key.size()); !gs.ok()) return gs;
+        if (Status gs = core::platform::random_bytes(key.data(), key.size()); !gs.ok()) {
+            core::link::secure_zero(key.data(), key.size());
+            return gs;
+        }
         if (Status ws = core::platform::durable_replace(path, key.data(), key.size()); !ws.ok()) {
             core::link::secure_zero(key.data(), key.size());
             return ws;
@@ -2496,7 +2500,10 @@ Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t
         if (created != nullptr) *created = true;
         return Status{};
     }
-    if (!rs.ok()) return rs;
+    if (!rs.ok()) {
+        if (!bytes.empty()) core::link::secure_zero(bytes.data(), bytes.size());
+        return rs;
+    }
     if (Status ps = check_owner_only(path); !ps.ok()) {
         core::link::secure_zero(bytes.data(), bytes.size());
         return ps;

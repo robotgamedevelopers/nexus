@@ -380,7 +380,16 @@ struct V1SecretFile {
 
     V1SecretFile() = default;
     V1SecretFile(const V1SecretFile&) = default;
-    V1SecretFile& operator=(const V1SecretFile&) = default;
+    V1SecretFile& operator=(const V1SecretFile& o) {
+        if (this != &o) {
+            wipe();
+            account = o.account;
+            what = o.what;
+            full_path = o.full_path;
+            value = o.value;
+        }
+        return *this;
+    }
     V1SecretFile(V1SecretFile&& o) noexcept
         : account(std::move(o.account)),
           what(std::move(o.what)),
