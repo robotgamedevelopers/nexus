@@ -370,6 +370,10 @@ bool parseFault(const std::string& name, Fault* out) {
         *out = Fault::NoHandoverLock;
         return true;
     }
+    if (name == "store-crashes") {
+        *out = Fault::StoreCrashes;
+        return true;
+    }
     if (name == "drain-stops") {
         *out = Fault::DrainStops;
         return true;
@@ -446,6 +450,7 @@ int main(int argc, char** argv) {
         std::set<int> tested{1, 2};
         std::set<int> startupBroken;
         std::set<int> lateBroken{2};
+        if (seed == 6) lateBroken = {1};
         if (seed == 2 || fault == Fault::PingPongRollback || fault == Fault::NoHaltBound) {
             tested = {1, 2};
             startupBroken = {};
@@ -676,6 +681,12 @@ int main(int argc, char** argv) {
                 emit("op |-> \"" + pc + "\", p |-> \"s1\"");
             };
             for (int i = 0; i < 5; ++i) advance();  // lock, load, check, spawn, spawn_wait
+            // Establish a nonzero count first. Both clearing it and charging
+            // another crash at the store exit must leave the model.
+            simChild.state = ChildState::Exited;
+            simChild.code = 1;
+            emit("op |-> \"late_crash\"");
+            for (int i = 0; i < 6; ++i) advance();
             simChild.state = ChildState::Exited;
             simChild.code = kStoreExit;
             emit("op |-> \"store_failure\"");

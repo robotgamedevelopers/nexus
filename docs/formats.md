@@ -389,7 +389,7 @@ prompt. So at most one process ever has a store open for writing, and the operat
   group commit, before the journal's sync): on Linux by the directory's link count, which is 0 once it is removed; on
   macOS, where a removed directory keeps its count, by its present path (`F_GETPATH`, which follows a rename), which no
   longer names that directory. The store fails, loudly (`... was removed while this server held it`), nothing more is
-  acknowledged, and the server stops (exit 74). A directory moved aside stays open and its server goes on in it.
+  acknowledged, and the server stops (exit 1). A directory moved aside stays open and its server goes on in it.
 
 `nexus-server serve` starts in this order (`src/server/start_order.h`, the one dispatch `take_step`):
 

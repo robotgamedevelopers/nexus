@@ -459,7 +459,7 @@
    :rows (
      ("sw-hash-off-loop" "SWAP-9: `swap <hash>` checks the whole build by its hashes on the server's one loop thread, twice (when asked, and again at the swap point), so a large build stalls the windows, drivers and requests it serves for as long as the hash takes; hash off the loop and take the answer at the next pass")
      ("sw-back-after-write" "SWAP-11 (a suspicion): a refused swap goes back with --swap-back from points after the image swapped to has opened and replayed the store (a socket answered by another server, a lock held); whether that replay can write anything the build gone back to cannot read is not settled; check it, and refuse before the replay if it can")
-     ("sw-exit-environment" "SWAP-19: a failed store exits 74 and the supervisor retries after backoff, preserving the build and its crash count")
+     ("sw-exit-environment" "SWAP-19: retry store I/O failures three times, then try the previous build once or halt with a reason")
      )
    :columns (("done" "done"))
    :cells (
@@ -470,7 +470,7 @@
   (:id "t-sw-hash-off-loop" :type :task :title "SWAP-9: hash a swap's target off the server's loop" :state :todo)
   (:id "t-sw-back-after-write" :type :task :title "SWAP-11: settle whether a swap gone back after the replay can leave a store the old build cannot read" :state :todo)
   (:id "t-sw-exit-environment" :type :task :title "SWAP-19: a failed store's exit, not counted as the build crashing" :state :done
-   :evidence ("src/server/supervision.cpp Reap" "supervision_unit_rollback testStoreFailure" "store_unit_store" "models/supervision/Supervision.tla StoreRetry" "tlc_supervision_witness_store_crashes" "tlc_supervision_trace_seed_6"))
+   :evidence ("src/server/supervision.cpp Reap" "supervision_unit_rollback testStoreFailure" "store_unit_store" "models/supervision/Supervision.tla StoreRetry" "tlc_supervision_witness_store_crashes" "tlc_supervision_trace_seed_6" "tlc_supervision_trace_store-crashes_rejected" "supervision_unit_rollback testStoreLimit"))
   ; Glenn, 2026-12-08, asked whether nexus runs before he logs in (it does not: the server and the window are launch
   ; agents of his login session): "Can we do this? It would be good and then I could set my machine so if it reboots,
   ; I don't need to have auto login. My computer would be more secure and convenient to use." and "This applies to v1

@@ -1395,7 +1395,7 @@ if(NOT WIN32)
     endforeach()
     foreach(fault_seed no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1
                        ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1
-                       halt-stops-serving:4)
+                       halt-stops-serving:4 store-crashes:6)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)

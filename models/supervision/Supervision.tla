@@ -77,6 +77,7 @@ HandoverHolder == "ho"
 
 ExitStop == 0
 ExitStore == 74
+StoreRetries == 3
 ExitDrain == 75
 ExitCrash == 1
 
@@ -98,6 +99,7 @@ VARIABLES
     pc,          \* each supervisor actor's next step (matches Options::hook in C++)
     sbuild,      \* each supervisor's tracked build
     scrashes,    \* each supervisor's consecutive crash count for `sbuild`
+    retries,     \* per supervisor, StoreRetries+1 for the one attempt on previous
     sshunned,    \* each supervisor's shunned build set
     supLock,     \* holder of `<dir>/supervise` flock, or None
     hlock,       \* holder of `<dir>/handover` flock: a supervisor, HandoverHolder, or None
@@ -115,16 +117,17 @@ VARIABLES
     cut,         \* ghost: the supervisor ended a child while it held work
     works        \* how many times work started (bounded: one)
 
-vars == <<pc, sbuild, scrashes, sshunned, supLock, hlock, hTarget, explicitPick,
+vars == <<pc, sbuild, scrashes, retries, sshunned, supLock, hlock, hTarget, explicitPick,
           cur, prev, disk, child, stopped, halted, rbHistory, races, supDeaths, handovers, stops, work, cut, works>>
 
-SupLocals == <<sbuild, scrashes, sshunned>>
+SupLocals == <<sbuild, scrashes, retries, sshunned>>
 \* The counters, and the work the child holds (only ChildWorkStart, ChildWorkEnd and SupWatch change those three).
 Counts == <<races, supDeaths, handovers, stops, work, cut, works>>
 
 Init ==
     /\ pc = [s \in SupActors |-> "idle"]
     /\ sbuild = [s \in SupActors |-> 0]
+    /\ retries = [s \in SupActors |-> 0]
     /\ scrashes = [s \in SupActors |-> 0]
     /\ sshunned = [s \in SupActors |-> {}]
     /\ supLock = None
@@ -149,6 +152,7 @@ Init ==
 ResetSup(s) ==
     /\ sbuild' = [sbuild EXCEPT ![s] = 0]
     /\ scrashes' = [scrashes EXCEPT ![s] = 0]
+    /\ retries' = [retries EXCEPT ![s] = 0]
     /\ sshunned' = [sshunned EXCEPT ![s] = {}]
 
 PersistDisk(b, c, sh, hlt, stp) ==
@@ -197,6 +201,7 @@ SupLockGiveUp(s) ==
 \* Load `<dir>/supervise/state` under the supervise lock.
 SupLoad(s) ==
     /\ pc[s] = "load"
+    /\ UNCHANGED retries
     /\ sbuild' = [sbuild EXCEPT ![s] = disk.build]
     /\ scrashes' = [scrashes EXCEPT ![s] = disk.crashes]
     /\ sshunned' = [sshunned EXCEPT ![s] = disk.shunned]
@@ -243,6 +248,7 @@ SupCheck(s) ==
                           /\ (Bug = "ping_pong_rollback" \/ prev \notin newShun)
                 mustHalt == (Bug # "no_halt_bound") /\ newCrashes >= MaxRestarts
             IN /\ sbuild' = [sbuild EXCEPT ![s] = cur]
+               /\ retries' = [retries EXCEPT ![s] = IF sbuild[s] = cur /\ explicitPick # cur THEN @ ELSE 0]
                /\ scrashes' = [scrashes EXCEPT ![s] = newCrashes]
                /\ sshunned' = [sshunned EXCEPT ![s] = newShun]
                /\ explicitPick' = IF explicitPick = cur THEN 0 ELSE explicitPick
@@ -352,7 +358,7 @@ SupReap(s) ==
                      /\ stopped' = TRUE
                      /\ halted' = FALSE
                      /\ pc' = [pc EXCEPT ![s] = "unlock"]
-                     /\ UNCHANGED <<sbuild, sshunned>>
+                     /\ UNCHANGED <<sbuild, retries, sshunned>>
             [] code = ExitDrain ->
                 IF Bug = "drain_stops"
                 THEN /\ stopped' = TRUE
@@ -362,10 +368,16 @@ SupReap(s) ==
                 ELSE /\ scrashes' = [scrashes EXCEPT ![s] = 0]
                      /\ PersistDisk(sbuild[s], 0, sshunned[s], FALSE, FALSE)
                      /\ pc' = [pc EXCEPT ![s] = "check"]
-                     /\ UNCHANGED <<sbuild, sshunned, stopped, halted>>
-            [] code = ExitStore /\ Bug # "store_crashes" ->
-                /\ pc' = [pc EXCEPT ![s] = "backoff"]
-                /\ UNCHANGED <<SupLocals, disk, stopped, halted>>
+                     /\ UNCHANGED <<sbuild, retries, sshunned, stopped, halted>>
+            [] code \notin {ExitStop, ExitDrain} /\ retries[s] > StoreRetries ->
+                /\ pc' = [pc EXCEPT ![s] = "unlock"]
+                /\ PersistDisk(sbuild[s], scrashes[s], sshunned[s], TRUE, FALSE)
+                /\ halted' = TRUE
+                /\ UNCHANGED <<SupLocals, stopped>>
+            [] code = ExitStore /\ retries[s] <= StoreRetries /\ Bug # "store_crashes" ->
+                /\ pc' = [pc EXCEPT ![s] = IF retries[s] < StoreRetries THEN "backoff" ELSE "rb_lock"]
+                /\ retries' = [retries EXCEPT ![s] = @ + 1]
+                /\ UNCHANGED <<sbuild, scrashes, sshunned, disk, stopped, halted>>
             [] OTHER ->
                 LET rawC == scrashes[s] + 1
                     nextC == IF Bug = "no_halt_bound" /\ rawC > MaxRestarts THEN MaxRestarts + 1 ELSE rawC
@@ -378,15 +390,15 @@ SupReap(s) ==
                    /\ IF eligRb
                       THEN /\ PersistDisk(sbuild[s], nextC, sshunned[s], FALSE, FALSE)
                            /\ pc' = [pc EXCEPT ![s] = "rb_lock"]
-                           /\ UNCHANGED <<sbuild, sshunned, stopped, halted>>
+                           /\ UNCHANGED <<sbuild, retries, sshunned, stopped, halted>>
                       ELSE IF mustHalt
                       THEN /\ PersistDisk(sbuild[s], nextC, sshunned[s], TRUE, FALSE)
                            /\ halted' = TRUE
                            /\ pc' = [pc EXCEPT ![s] = "unlock"]
-                           /\ UNCHANGED <<sbuild, sshunned, stopped>>
+                           /\ UNCHANGED <<sbuild, retries, sshunned, stopped>>
                       ELSE /\ PersistDisk(sbuild[s], nextC, sshunned[s], FALSE, FALSE)
                            /\ pc' = [pc EXCEPT ![s] = "backoff"]
-                           /\ UNCHANGED <<sbuild, sshunned, stopped, halted>>
+                           /\ UNCHANGED <<sbuild, retries, sshunned, stopped, halted>>
     /\ UNCHANGED <<supLock, hlock, hTarget, explicitPick, cur, prev, rbHistory, Counts>>
 
 SupBackoff(s) ==
@@ -413,12 +425,30 @@ SupRollback(s) ==
            failed == cur
            canSwitch == target # 0 /\ target \in Tested /\ (Bug = "ping_pong_rollback" \/ target \notin sshunned[s])
            newShun == IF Bug = "ping_pong_rollback" THEN sshunned[s] ELSE sshunned[s] \cup {failed}
-       IN IF canSwitch
+           storeRecovery == retries[s] > StoreRetries
+       IN IF storeRecovery /\ (sbuild[s] # cur \/ explicitPick = cur)
+          THEN /\ pc' = [pc EXCEPT ![s] = "rb_unlock"]
+               /\ retries' = [retries EXCEPT ![s] = 0]
+               /\ UNCHANGED <<cur, prev, rbHistory, sbuild, scrashes, sshunned, disk, halted>>
+          ELSE IF storeRecovery
+          THEN /\ pc' = [pc EXCEPT ![s] = "rb_unlock"]
+               /\ UNCHANGED <<retries, sshunned, rbHistory>>
+               /\ \/ /\ canSwitch
+                     /\ cur' = target /\ prev' = failed
+                     /\ sbuild' = [sbuild EXCEPT ![s] = target]
+                     /\ scrashes' = [scrashes EXCEPT ![s] = 0]
+                     /\ PersistDisk(target, 0, sshunned[s], FALSE, FALSE)
+                     /\ UNCHANGED halted
+                  \/ /\ PersistDisk(sbuild[s], scrashes[s], sshunned[s], TRUE, FALSE)
+                     /\ halted' = TRUE
+                     /\ UNCHANGED <<cur, prev, sbuild, scrashes>>
+          ELSE IF canSwitch
           THEN /\ cur' = target
                /\ prev' = failed
                /\ rbHistory' = rbHistory \cup {failed}
                /\ sbuild' = [sbuild EXCEPT ![s] = target]
                /\ scrashes' = [scrashes EXCEPT ![s] = 0]
+               /\ retries' = [retries EXCEPT ![s] = 0]
                /\ sshunned' = [sshunned EXCEPT ![s] = newShun]
                /\ PersistDisk(target, 0, newShun, FALSE, FALSE)
                /\ pc' = [pc EXCEPT ![s] = "rb_unlock"]
@@ -469,7 +499,8 @@ ChildStable(s) ==
     /\ pc[s] = "watch"
     /\ child.state = "serving"
     /\ child.b \notin (StartupBroken \cup LateBroken)
-    /\ scrashes[s] > 0
+    /\ (scrashes[s] > 0 \/ retries[s] > 0)
+    /\ retries' = [retries EXCEPT ![s] = 0]
     /\ scrashes' = [scrashes EXCEPT ![s] = 0]
     /\ PersistDisk(sbuild[s], 0, sshunned[s], FALSE, FALSE)
     /\ UNCHANGED <<pc, sbuild, sshunned, supLock, hlock, hTarget, explicitPick, cur, prev, child, stopped, halted, rbHistory, Counts>>
@@ -605,8 +636,12 @@ StoreSpec == Init /\ [][Next \/ StoreWriteFailure \/ (\E s \in SupActors : Store
 StoreRetry ==
     [][\A s \in SupActors :
         (pc[s] = "reap" /\ child.code = ExitStore /\ SupReap(s)) =>
-            /\ pc'[s] = "backoff"
-            /\ UNCHANGED <<SupLocals, disk, cur, prev, stopped, halted>>]_vars
+            /\ UNCHANGED <<sbuild, scrashes, sshunned, cur, prev, stopped>>
+            /\ IF retries[s] > StoreRetries
+               THEN halted' /\ disk'.halted /\ pc'[s] = "unlock"
+               ELSE /\ pc'[s] = IF retries[s] < StoreRetries THEN "backoff" ELSE "rb_lock"
+                    /\ retries'[s] = retries[s] + 1
+                    /\ UNCHANGED <<disk, halted>>]_vars
 
 Live ==
     /\ Spec
@@ -635,6 +670,7 @@ AllPcs == {"idle", "lock", "load", "check", "spawn", "spawn_wait", "watch", "rea
            "rb_lock", "rollback", "rb_unlock", "unlock"}
 
 TypeOK ==
+    /\ retries \in [SupActors -> 0..(StoreRetries + 1)]
     /\ pc \in [SupActors -> AllPcs]
     /\ supLock \in SupActors \cup {None}
     /\ hlock \in SupActors \cup {HandoverHolder, None}

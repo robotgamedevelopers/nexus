@@ -49,6 +49,7 @@ constexpr std::uint64_t kLockRetryMs = 10;
 constexpr std::uint64_t kStartWaitMs = 30'000;
 constexpr std::uint64_t kStableMs = 60'000;
 constexpr std::uint64_t kBackoffMs = 500;
+constexpr std::uint32_t kStoreRetries = 3;  // 500, 1000, 2000 ms before one recovery on previous
 constexpr std::uint64_t kPollMs = 20;
 
 inline const char* const kDefaultLaunchdLabel = "com.robotgamedevelopers.nexus-server";
@@ -87,6 +88,7 @@ enum class Fault {
     None,
     NoSupLock,
     NoHandoverLock,
+    StoreCrashes,       // charge exit 74 to the build
     DrainStops,
     StopRestarts,
     NoPostStartRollback,
@@ -153,6 +155,7 @@ struct Options {
     std::function<std::int64_t()> wall_ms;
     std::function<void(std::uint64_t)> sleep_ms;
     std::function<bool()> stop_requested;
+    std::function<void(const std::string&)> log_retry;
     std::uint32_t max_crashes_before_rollback = kDefaultMaxCrashesBeforeRollback;
     std::uint32_t max_restarts = kDefaultMaxRestarts;
     std::uint64_t lock_wait_ms = kLockWaitMs;

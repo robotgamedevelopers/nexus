@@ -129,6 +129,7 @@ public:
     ChildObs current;
     std::vector<std::string> spawned;
     int storeFailuresAtStart = 0;
+    bool failSpawn = false;
     int drainCalls = 0;
     int stopCalls = 0;
     int downLooks = 0;  // looks that answer as no server (a swap's exec, the control socket gone for a moment)
@@ -152,6 +153,7 @@ public:
             *out = current;
             return store::Status::ok();
         }
+        if (failSpawn) return store::Status::failed("could not spawn the previous build");
         if (m == Mode::StartupFail) {
             current = ChildObs{ChildState::Exited, expectedBuild, 1};
             *out = current;
@@ -567,7 +569,7 @@ void testStoreFailure() {
             CHECK(child.current.build == kB2);
             if (++watches == 1) {
                 child.current = ChildObs{ChildState::Exited, kB2, 1};  // one real crash
-            } else if (watches <= 4) {
+            } else if (watches <= 2) {
                 child.current = ChildObs{ChildState::Exited, kB2, kStoreExit};
             } else {
                 stop = true;
@@ -577,8 +579,57 @@ void testStoreFailure() {
     SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
     Result result;
     CHECK(loop.run(result) == kExitOk);
-    CHECK(retries == 6 && clock >= 6 * opts.backoff_ms);
-    CHECK(placement.switchCount == 0 && child.spawned.size() == 7);
+    CHECK(retries == 4 && clock == 8 * opts.backoff_ms);
+    CHECK(placement.switchCount == 0 && child.spawned.size() == 5);
+}
+
+// A repeated 74 may also be a broken build reporting an I/O error. There is
+// one attempt on a compatible previous build and no switch back on failure.
+void testStoreLimit() {
+    enum class Outcome { Recovered, NoPrevious, Refused, PreviousFailed, PreviousCrashed, SpawnFailed };
+    for (const auto outcome : {Outcome::Recovered, Outcome::NoPrevious, Outcome::Refused,
+                               Outcome::PreviousFailed, Outcome::PreviousCrashed, Outcome::SpawnFailed}) {
+        store::MemFs fs;
+        FakePlacement placement;
+        placement.cur = kB2;
+        if (outcome != Outcome::NoPrevious) placement.prev = kB1;
+        if (outcome == Outcome::Refused) placement.tested.erase(kB1);
+        FakeHandoverGate gate(fs);
+        FakeChildPort child;
+        child.storeFailuresAtStart = outcome == Outcome::PreviousFailed ? 5 : 4;
+        child.failSpawn = outcome == Outcome::SpawnFailed;
+        if (outcome == Outcome::PreviousCrashed) child.modes[kB1] = FakeChildPort::Mode::StartupFail;
+        std::vector<std::uint64_t> delays;
+        std::vector<std::string> lines;
+        bool stop = false;
+        Options opts;
+        opts.now_ms = [] { return 0; };
+        opts.sleep_ms = [&](std::uint64_t ms) { delays.push_back(ms); };
+        opts.stop_requested = [&] { return stop; };
+        opts.log_retry = [&](const std::string& line) { lines.push_back(line); };
+        opts.hook = [&](const std::string& step) {
+            CHECK(child.spawned.size() <= 5);
+            if (step == "watch") {
+                CHECK(outcome == Outcome::Recovered && child.current.build == kB1);
+                stop = true;
+            }
+        };
+        SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
+        Result result;
+        const bool recovered = outcome == Outcome::Recovered;
+        CHECK(loop.run(result) == (recovered ? kExitOk : kExitHalted));
+        CHECK((delays == std::vector<std::uint64_t>{500, 1000, 2000}));
+        const bool switched = outcome != Outcome::NoPrevious && outcome != Outcome::Refused;
+        CHECK(placement.switchCount == (switched ? 1 : 0));
+        CHECK(lines.size() == (switched ? 4u : 3u));
+        for (std::size_t i = 0; i < delays.size(); ++i) {
+            CHECK(lines[i].find("74") != std::string::npos);
+            CHECK(lines[i].find(std::to_string(delays[i]) + " ms") != std::string::npos);
+        }
+        const auto state = loadStateFromMem(fs);
+        CHECK(state.halted == !recovered && state.crashes == 0 && state.shunned.empty());
+        CHECK(recovered || (!result.err.empty() && result.err.front().find("store recovery failed") != std::string::npos));
+    }
 }
 
 void testRollback() {
@@ -893,6 +944,7 @@ int main(int argc, char** argv) {
     }
     if (group == "all" || group == "rollback") {
         testStoreFailure();
+        testStoreLimit();
         testRollback();
     }
     if (group == "all" || group == "dual_fail") {
