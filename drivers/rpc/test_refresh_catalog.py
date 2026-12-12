@@ -90,7 +90,7 @@ class RefreshCatalog(unittest.TestCase):
             with mock.patch.dict(os.environ, {"NEXUS_CATALOG_DIR": str(directory)}), \
                     mock.patch.object(catalog.time, "time", return_value=100) as clock:
                 def get(account="one"):
-                    return backends.refresh_choices(rpc, provider, account)
+                    return backends.refresh_choices(rpc, provider, account, catalog.generation())
 
                 self.assertEqual(await asyncio.gather(get(), get()), ["original", "original"])
                 self.assertEqual(rpc.call.await_count, 1)
@@ -182,7 +182,8 @@ class RefreshCatalog(unittest.TestCase):
             with mock.patch.object(backends, "acp_efforts", side_effect=discover) as sweep, \
                     mock.patch.object(backends.time, "time", return_value=1000) as clock:
                 def get(home, force=False):
-                    return backends.account_efforts(None, "session", configs, home, force=force, directory=root)
+                    return backends.account_efforts(None, "session", configs, home, force=force, directory=root,
+                                                    captured=catalog.generation(root))
 
                 await asyncio.gather(get(first), get(first))
                 self.assertEqual(sweep.await_count, 1)
@@ -201,6 +202,13 @@ class RefreshCatalog(unittest.TestCase):
                 (root / "refresh-generation").write_text("updated")
                 await asyncio.gather(get(first), get(first))
                 self.assertEqual(sweep.await_count, 6)
+                # An old-format effort sweep must not populate the new catalog after a driver change.
+                path = first / "nexus-model-efforts.json"
+                entry = json.loads(path.read_text())
+                del entry["format"]
+                path.write_text(json.dumps(entry))
+                await get(first)
+                self.assertEqual(sweep.await_count, 7)
 
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(exercise(Path(tmp)))
