@@ -5117,6 +5117,7 @@ void warningsUseReplyWidthFromTheLeft() {
     std::string text;
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
+    h.frame(); h.frame(); // Let the stock policy resolve the new context before overriding it.
     for (float width : {0.f, 45.f}) {
         h.view.windowApp.transcriptStyle.warningWidth = width;
         for (bool mobile : {false, true}) {
@@ -5169,6 +5170,7 @@ void driverErrorShowsItsDetailOneClickAway() {
         "response.";
     h.model.append(0, Entry{EntryKind::Notice, plain + "\n\n" + detail, 0, 0,
                             static_cast<std::uint32_t>(plain.size() + 2)});
+    h.frame(); h.frame();
     h.view.windowApp.surface.words.show_details = "More context";
     h.view.windowApp.surface.words.hide_details = "Less context";
     h.frame();
