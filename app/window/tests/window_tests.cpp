@@ -2005,13 +2005,36 @@ void test_transcript_numeric_and_float_edge_hardening() {
         CHECK(p3.draw && !p3.dashed && std::isfinite(p3.perimeter));
     }
 
-    // 5. format_antigravity_usage: huge context_used must not overflow uint64_t * 100u.
+    // 5. format_antigravity_usage: huge context_used (even when context_used/context_size * 100 > UINT64_MAX) must not UB.
     {
         sync::SessionMeter meter;
         meter.context_used = (std::numeric_limits<std::uint64_t>::max() / 100u) * 2u;
         meter.context_size = meter.context_used * 2u;
         const std::string usage = format_antigravity_usage(meter);
         CHECK(usage.find("(50%)") != std::string::npos);
+
+        sync::SessionMeter extreme;
+        extreme.context_used = std::numeric_limits<std::uint64_t>::max();
+        extreme.context_size = 1u;
+        const std::string ex_usage = format_antigravity_usage(extreme);
+        CHECK(ex_usage.find("Context:") != std::string::npos);
+    }
+    // 6. Huge finite float/double inputs must never overflow outputs to +Inf or poison tick() to NaN.
+    {
+        const KnightRiderLayout l_inf = compute_knight_rider_layout(4u, 1e38f, 1e38f, 1e38f, 100.0f, 1e38f, 50.0f);
+        CHECK(std::isfinite(l_inf.bar_width_pt) && std::isfinite(l_inf.drawn_width_pt) && std::isfinite(l_inf.max_bar_width_pt));
+
+        KnightRiderBar bar;
+        bar.apply_sync_cursor(sync::CursorState::Working, 3u);
+        AnimationPolicy anim;
+        bar.tick(1e308, anim);
+        bar.tick(1e308, anim);
+        bar.tick(0.1, anim);
+        CHECK(std::isfinite(bar.state().lit_level) && std::isfinite(bar.state().scan_pos));
+        for (float lvl : bar.state().lamp_levels) CHECK(std::isfinite(lvl));
+
+        const PendingDashPattern p_big = compute_pending_dash_pattern(1e38f, 1e38f, 1.0f, 0.0f, 4.0f, 2.0f, 0u);
+        CHECK(!p_big.draw && !p_big.dashed);
     }
 }
 

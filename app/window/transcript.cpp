@@ -233,7 +233,7 @@ PendingDashPattern compute_pending_dash_pattern(float size_x,
     const float r = std::clamp(outer_radius - inset, 0.0f, 0.5f * std::min(w, h));
     constexpr float kPi = 3.14159265358979323846f;
     const float perimeter = 2.0f * (w + h) - (8.0f - 2.0f * kPi) * r;
-    if (!(perimeter > 0.0f)) return out;
+    if (!std::isfinite(perimeter) || !(perimeter > 0.0f)) return out;
 
     out.draw = true;
     out.width = stroke_width;
@@ -245,13 +245,13 @@ PendingDashPattern compute_pending_dash_pattern(float size_x,
     const float dash0 = dash_units * stroke_width;
     const float gap0 = gap_units * stroke_width;
     const float nominal_period = dash0 + gap0;
-    if (!(nominal_period > 0.0f)) return out;
+    if (!std::isfinite(nominal_period) || !(nominal_period > 0.0f)) return out;
 
     const float count = std::max(1.0f, std::round(perimeter / nominal_period));
     const float period = perimeter / count;
     const float dash = period * (dash0 / nominal_period);
     const float gap = period - dash;
-    if (!(dash > 0.0f) || !(gap > 0.0f)) return out;
+    if (!std::isfinite(dash) || !std::isfinite(gap) || !(dash > 0.0f) || !(gap > 0.0f)) return out;
 
     out.dashed = true;
     out.count = count;
@@ -730,6 +730,9 @@ std::pair<float, float> fit_image_poster_bounds(std::uint32_t img_w,
     const float dpr = std::max(1.0f, display_scale);
     const float native_w = static_cast<float>(img_w) / dpr;
     const float native_h = static_cast<float>(img_h) / dpr;
+    if (!std::isfinite(native_w) || !std::isfinite(native_h) || !(native_w > 0.0f) || !(native_h > 0.0f)) {
+        return {0.0f, 0.0f};
+    }
     const float max_h = 480.0f * zoom_k;
     float w = std::min(native_w, max_col_width_pt);
     float h = w * (native_h / native_w);
@@ -737,6 +740,7 @@ std::pair<float, float> fit_image_poster_bounds(std::uint32_t img_w,
         h = max_h;
         w = h * (native_w / native_h);
     }
+    if (!std::isfinite(w) || !std::isfinite(h)) return {0.0f, 0.0f};
     return {w, h};
 }
 
@@ -948,12 +952,29 @@ std::string format_antigravity_usage(const sync::SessionMeter& meter) {
     }
     out += "\nContext: " + std::to_string(meter.context_used) + " / " + std::to_string(meter.context_size);
     if (meter.context_size > 0) {
-        const std::uint64_t pct =
-            (meter.context_used <= std::numeric_limits<std::uint64_t>::max() / 100u)
-                ? (meter.context_used * 100u) / meter.context_size
-                : static_cast<std::uint64_t>(
-                      (static_cast<long double>(meter.context_used) / static_cast<long double>(meter.context_size)) *
-                      100.0L);
+        const std::uint64_t q = meter.context_used / meter.context_size;
+        const std::uint64_t rem = meter.context_used % meter.context_size;
+        std::uint64_t rem_q = 0;
+        std::uint64_t rem_r = 0;
+        for (int bit = 6; bit >= 0; --bit) {
+            rem_q <<= 1u;
+            if (rem_r >= meter.context_size - rem_r) {
+                rem_r -= (meter.context_size - rem_r);
+                ++rem_q;
+            } else {
+                rem_r += rem_r;
+            }
+            if (((100u >> bit) & 1u) != 0u) {
+                if (rem_r >= meter.context_size - rem) {
+                    rem_r -= (meter.context_size - rem);
+                    ++rem_q;
+                } else {
+                    rem_r += rem;
+                }
+            }
+        }
+        constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t pct = (q > (kMaxU64 - rem_q) / 100u) ? kMaxU64 : (q * 100u + rem_q);
         out += " (" + std::to_string(pct) + "%)";
     }
     const std::uint64_t cached = meter.total_cached_tokens();
@@ -1413,6 +1434,9 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                                static_cast<float>(lay.rendered_lamps - 1u) * gp;
             lay.drawn_width_pt = lay.bar_width_pt;
             lay.above = lay.drawn_width_pt > beside_room + 0.01f;
+            if (!std::isfinite(lay.max_bar_width_pt)) lay.max_bar_width_pt = 0.0f;
+            if (!std::isfinite(lay.bar_width_pt)) lay.bar_width_pt = 0.0f;
+            if (!std::isfinite(lay.drawn_width_pt)) lay.drawn_width_pt = lay.bar_width_pt;
             return lay;
         }
         const float badge_room = (std::isfinite(badge_width_pt) && badge_width_pt > 0.0f) ? (badge_width_pt + gp) : 0.0f;
@@ -1423,6 +1447,9 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                            static_cast<float>(lay.rendered_lamps - 1u) * gp;
         lay.drawn_width_pt = lay.bar_width_pt + badge_room;
         lay.above = lay.drawn_width_pt > beside_room + 0.01f;
+        if (!std::isfinite(lay.max_bar_width_pt)) lay.max_bar_width_pt = 0.0f;
+        if (!std::isfinite(lay.bar_width_pt)) lay.bar_width_pt = 0.0f;
+        if (!std::isfinite(lay.drawn_width_pt)) lay.drawn_width_pt = lay.bar_width_pt;
         return lay;
     }
     lay.rendered_lamps = lay.requested_agents;
@@ -1430,6 +1457,9 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                            static_cast<float>(lay.requested_agents - 1u) * gp;
     lay.bar_width_pt = lay.max_bar_width_pt;
     lay.drawn_width_pt = lay.bar_width_pt;
+    if (!std::isfinite(lay.max_bar_width_pt)) lay.max_bar_width_pt = 0.0f;
+    if (!std::isfinite(lay.bar_width_pt)) lay.bar_width_pt = 0.0f;
+    if (!std::isfinite(lay.drawn_width_pt)) lay.drawn_width_pt = lay.bar_width_pt;
     return lay;
 }
 
@@ -1566,7 +1596,9 @@ void KnightRiderBar::tick(double dt_sec, const AnimationPolicy& anim) {
     }
 
     state_.animating = true;
-    phase_sec_ += dt_sec;
+    const double period = (count == 1) ? 1.5 : std::max(0.8, 0.32 * static_cast<double>(count));
+    if (!std::isfinite(phase_sec_) || phase_sec_ < 0.0) phase_sec_ = 0.0;
+    phase_sec_ = std::fmod(std::fmod(phase_sec_, period) + std::fmod(dt_sec, period), period);
     constexpr double kPi = 3.14159265358979323846;
     if (count == 1) {
         // Single lamp breathes every 1.5 seconds between 0.35 and 1.0.
@@ -1578,8 +1610,7 @@ void KnightRiderBar::tick(double dt_sec, const AnimationPolicy& anim) {
     }
 
     // Multi-lamp Knight Rider bounce sweep with cosine deceleration at ends.
-    const double sweep_period = std::max(0.8, 0.32 * static_cast<double>(count));
-    const double u = std::fmod(phase_sec_, sweep_period) / sweep_period;
+    const double u = phase_sec_ / period;
     const double tri = 0.5 - 0.5 * std::cos(2.0 * kPi * u);
     state_.scan_pos = static_cast<float>(tri * static_cast<double>(count - 1));
     state_.lit_level = 1.0f;
