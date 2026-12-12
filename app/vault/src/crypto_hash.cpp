@@ -302,13 +302,24 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
     };
     out.clear();
     if (b64.empty()) return true;
-    while (!b64.empty() && b64.back() == '=') b64.remove_suffix(1);
+    // One encoding per value: padding is absent or exactly what completes the last quantum (never "QQ=" or "QQ==="),
+    // and one alphabet per input (standard "+/" or URL-safe "-_", never both).
+    const std::size_t padded_len = b64.size();
+    std::size_t pad = 0;
+    while (!b64.empty() && b64.back() == '=') {
+        b64.remove_suffix(1);
+        ++pad;
+    }
+    if (pad > 2 || (pad > 0 && padded_len % 4 != 0)) return false;
     if (b64.size() % 4 == 1) return false;
+    bool std_alpha = false, url_alpha = false;
     std::uint32_t acc = 0;
     int bits = 0;
     for (unsigned char c : b64) {
         const int v = val(c);
-        if (v < 0) {
+        std_alpha = std_alpha || c == '+' || c == '/';
+        url_alpha = url_alpha || c == '-' || c == '_';
+        if (v < 0 || (std_alpha && url_alpha)) {
             out.clear();
             return false;
         }

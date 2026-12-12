@@ -49,6 +49,24 @@ void test_crypto_kats() {
               "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
     }
 
+    // 1b. RFC 4648 base64: one encoding per value. Unpadded or exactly padded, one alphabet per input, zero pad bits.
+    {
+        std::vector<std::uint8_t> out;
+        CHECK(crypto::base64_decode("QQ==", out) && out.size() == 1 && out[0] == 'A');
+        CHECK(crypto::base64_decode("QQ", out) && out.size() == 1 && out[0] == 'A');  // age: unpadded
+        CHECK(crypto::base64_decode("QUI=", out) && out.size() == 2);
+        CHECK(crypto::base64_decode("+/+/", out) && out.size() == 3);
+        CHECK(crypto::base64_decode("-_-_", out) && out.size() == 3);
+        CHECK(!crypto::base64_decode("QQ=", out));       // short padding
+        CHECK(!crypto::base64_decode("QQ===", out));     // over-padded
+        CHECK(!crypto::base64_decode("QQ======", out));  // over-padded
+        CHECK(!crypto::base64_decode("QUI==", out));     // over-padded
+        CHECK(!crypto::base64_decode("+_+_", out));      // mixed alphabets
+        CHECK(!crypto::base64_decode("-/AA", out));      // mixed alphabets
+        CHECK(!crypto::base64_decode("QR==", out));      // non-zero pad bits
+        CHECK(!crypto::base64_decode("Q===", out));
+    }
+
     // 2. FIPS 202 SHA3-256(""), SHA3-256("abc"), SHAKE128("abc", 16), SHAKE256("abc", 32)
     {
         auto s3_empty = crypto::sha3_256("", 0);
