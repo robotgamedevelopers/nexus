@@ -1442,6 +1442,37 @@ Bytes later_record(std::uint8_t reader) {
 // go on in this format; an unframed record holding a kind its format does not have is refused, saying so; a record or
 // snapshot of a later format is read, past what it adds, unless it declares a reader this build is not.
 void test_formats() {
+    // SWAP-11: replay a serving build's unframed session store. Even with compaction due at the next write,
+    // replay leaves the bytes alone, so a refusal here can still return to its original reader. A commit during
+    // restore can raise either floor before service, which is why swapTargetFrom also checks the way back.
+    for (bool compact : {false, true}) {
+        MemFs fs = journaled({fixture(kMainRecord2First), fixture(kMainRecord2Second)});
+        const Bytes log = fs.data("store/log");
+        StoreOptions target;
+        if (compact) target.compact_bytes = 1;
+        {
+            Opened replay = open_store(fs, target);
+            CHECK_OK(replay.st);
+            CHECK(fs.data("store/log") == log && !fs.has("store/snapshot"));
+        }
+        StoreOptions old;
+        old.max_record_reader = 2;
+        old.max_snapshot_reader = 3;
+        {
+            Opened back = open_store(fs, old);
+            CHECK_OK(back.st);
+            if (back.s) check_main_steps(*back.s);
+        }
+        {
+            Opened restore = open_store(fs, target);
+            CHECK_OK(restore.st);
+            if (restore.s) CHECK_OK(restore.s->commit(2, made("primary")));
+        }
+        Opened refused = open_store(fs, old);
+        CHECK(!refused.st.is_ok());
+        CHECK(refused.st.message().find(compact ? "its snapshot" : "record 3") != std::string::npos);
+    }
+
     // main's two records, then a step of this build's, then reopened
     {
         MemFs fs = journaled({fixture(kMainRecord2First), fixture(kMainRecord2Second)});

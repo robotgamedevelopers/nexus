@@ -272,6 +272,32 @@ void testTarget() {
     CHECK(!swapTarget(serverDir, "", behind, &binary, &why));
     CHECK(contains(why, "could not read what the current build wrote"));
     CHECK(binary.empty());
+
+    // SWAP-11: a target may read this build's store, yet write a format this build cannot read on --swap-back.
+    // A higher writer alone is fine. Raise just its reader floor and both checks must refuse before the exec.
+    for (const auto& name : builds::kCheckedFormats) {
+        const auto* f = builds::findFormat(mine, name);
+        CHECK(f != nullptr);
+        if (!f) continue;
+        const std::string next = std::to_string(f->writes + 1);
+        const std::string prefix = without(formats, name) + "format " + name + " " + next + " ";
+        const auto compatible = place(work, serverDir, name + "-ok", prefix + std::to_string(f->writes) + "\n", true);
+        const auto breaking = place(work, serverDir, name + "-break", prefix + next + "\n", true);
+        std::string path;
+        CHECK(swapTargetAsked(serverDir, good, compatible, &path, &why));
+        CHECK(swapTargetStill(serverDir, good, compatible, path, &why));
+        for (const auto& from : {good, std::string()}) {
+            const std::string reader = from.empty() ? "the running build" : "the running build " + from;
+            const std::string expected = "cannot --swap-back: target build " + breaking + " can write " + name +
+                " requiring reader " + next + ", but " + reader + " reads only through " + std::to_string(f->writes);
+            path.clear();
+            CHECK(!swapTargetAsked(serverDir, from, breaking, &path, &why));
+            CHECK(path.empty() && why == expected);
+            CHECK(!swapTargetStill(serverDir, from, breaking, serverDir + "/builds/" + breaking + "/bin/nexus-server",
+                                   &why));
+            CHECK(why == expected);
+        }
+    }
     const std::string absent(good.size(), 'a');
     CHECK(!swapTarget(serverDir, "", absent, &binary, &why));
     CHECK(contains(why, "cannot be swapped to"));
