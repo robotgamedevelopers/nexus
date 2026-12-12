@@ -1030,6 +1030,62 @@ void test_channel_retirement_and_tombstone() {
     CHECK(server.channels().empty());
 }
 
+// Audit r2 (identity and transport): a session moves its peer only on the newest packet it has taken in. A packet an
+// on-path attacker held back (authentic, inside the replay window, never seen) and sends later from its own address
+// is taken in, but must not move the peer to that address: mosh roams only on a packet above every one before it.
+void test_roam_only_on_newest_packet() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32);
+    for (std::size_t i = 0; i < 32; ++i) key[i] = static_cast<std::uint8_t>(0x51 + i);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+    link::MemoryEpochStore c_epochs, s_epochs;
+    link::SessionOptions c_opt;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.epochs = &c_epochs;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+
+    link::ChannelId ch = 0;
+    CHECK_LINK_OK(client.open_channel("ctrl", ch));
+    CHECK_LINK_OK(client.write_channel(ch, "hello", 5));
+    pump(client, server, clock, 6);
+    CHECK(server.peer() == net.client_ep);
+    const std::uint64_t roams_before = server.roams();
+
+    // Two client packets in flight; the attacker holds back the older one.
+    std::vector<RelayPacket> held;
+    for (int i = 0; i < 40 && held.size() < 2; ++i) {
+        const std::string more = "m" + std::to_string(i);
+        CHECK_LINK_OK(client.write_channel(ch, more.data(), more.size()));
+        clock.advance(50);
+        CHECK_LINK_OK(client.tick());
+        while (!net.to_server.empty()) {
+            held.push_back(net.to_server.front());
+            net.to_server.pop_front();
+        }
+    }
+    CHECK(held.size() >= 2);
+    if (held.size() < 2) return;
+    // The newer one reaches the server from the client, then the older one from the attacker's address.
+    net.to_server.push_back(held.back());
+    CHECK_LINK_OK(server.tick());
+    CHECK(server.peer() == net.client_ep);
+    RelayPacket late = held.front();
+    late.src = {"203.0.113.66", 4466};
+    net.to_server.push_back(late);
+    CHECK_LINK_OK(server.tick());
+    CHECK(server.peer() == net.client_ep);
+    CHECK(server.roams() == roams_before);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1067,6 +1123,7 @@ int main(int argc, char** argv) {
     test_omitted_controls_paced_and_fair();
     test_rto_not_starved_by_frequent_heartbeat();
     test_channel_retirement_and_tombstone();
+    test_roam_only_on_newest_packet();
 
     return check::finish("link");
 }

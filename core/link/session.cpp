@@ -305,6 +305,9 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     if (!parse_fragment_frame(rx_plain_.data(), rx_plain_.size(), frag).ok()) {
         ++auth_drops_; notify(Step::auth_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
+    // Only the newest packet taken in may move the peer (mosh's rule): an authentic packet held back on the path and
+    // sent later from another address is taken in, but never roams the session there.
+    const bool newest = new_epoch || seq > rx_highest_seq_;
     if (new_epoch) {
         if (Status fs = opts_.epochs->raise_peer_floor(epoch); !fs.ok()) return fs;
         has_rx_ = true; rx_highest_seq_ = seq; rx_replay_mask_ = 1ULL; assembly_.clear();
@@ -329,7 +332,7 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
             rto_ms_ = std::clamp(srtt_ms_ * 2 + 50, lo, std::max(lo, opts_.max_rto_ms));
         }
     }
-    if (from.valid() && transport_.can_send_to(from) && from != peer_ && (!peer_.valid() || seq >= last_roam_seq_)) {
+    if (from.valid() && transport_.can_send_to(from) && from != peer_ && (!peer_.valid() || (newest && seq >= last_roam_seq_))) {
         bool had = peer_.valid();
         peer_ = from; last_roam_seq_ = seq;
         if (had) { ++roams_; rx_needs_ack_ = true; notify(Step::roam, seq, 0, 0, from, 0); }
