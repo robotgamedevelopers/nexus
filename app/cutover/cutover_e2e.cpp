@@ -1576,9 +1576,12 @@ void run_t2_live_swap_and_held_preservation(const std::string& self_exe) {
         "cutover-t2:"
         "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
         "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+    // The seeds go to core in a 0600 file: --sign-seeds on argv is refused (every user on the machine reads argv).
+    const std::string seeds_path = (tmp.path / "sign.seeds").string();
+    CUTOVER_CHECK(nexus::core::platform::durable_replace(seeds_path, seeds.data(), seeds.size()).ok());
     auto place_signed_dso = [&](const std::string& dso_path) {
         auto r = run_cli_capture(
-            {NEXUS_CUTOVER_CLI_BIN, "place-app", "--root", root, "--app", dso_path, "--sign-seeds", seeds},
+            {NEXUS_CUTOVER_CLI_BIN, "place-app", "--root", root, "--app", dso_path, "--sign-seeds-file", seeds_path},
             env, tmp.path.string());
         CUTOVER_CHECK_MSG(!r.status.signaled && r.status.code == 0, r.err);
         return trim_ascii(r.out);
@@ -1809,12 +1812,15 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
         "cutover-root:"
         "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
         "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+    // The seeds go to core in a 0600 file: --sign-seeds on argv is refused (every user on the machine reads argv).
+    const std::string seeds_path = (tmp.path / "sign.seeds").string();
+    CUTOVER_CHECK(nexus::core::platform::durable_replace(seeds_path, seeds.data(), seeds.size()).ok());
 
     // 2. Fresh 2.0.0 `nexus-core install` -> `place-app` -> `service-config` pointing strictly at `<core_home>/boot`:
     {
         auto r = run_cli_capture(
             {cli_bin, "install", "--root", core_home, "--executable", v200_exe,
-             "--install-boot", "--app", NEXUS_CUTOVER_APP_A_DSO, "--sign-seeds", seeds, "--write-service"},
+             "--install-boot", "--app", NEXUS_CUTOVER_APP_A_DSO, "--sign-seeds-file", seeds_path, "--write-service"},
             base_env, outside_cwd);
         CUTOVER_CHECK_MSG(!r.status.signaled && r.status.code == 0, r.err);
     }
@@ -1885,7 +1891,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
 
     auto place_cli_app = [&](const std::string& dso_path) {
         auto r = run_cli_capture(
-            {cli_bin, "place-app", "--root", core_home, "--app", dso_path, "--sign-seeds", seeds},
+            {cli_bin, "place-app", "--root", core_home, "--app", dso_path, "--sign-seeds-file", seeds_path},
             base_env, outside_cwd);
         CUTOVER_CHECK_MSG(!r.status.signaled && r.status.code == 0, r.err);
         return trim_ascii(r.out);

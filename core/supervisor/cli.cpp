@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <array>
+#include "crypto/crypto.h"
 #include "crypto/pq_sign.h"
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 
 #include "boot/boot.h"
@@ -256,12 +258,45 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     std::fprintf(out, "shunned %s\n", id.c_str());
     return 0; }
 
+// The signing seeds are a secret, so they never travel on a command line (every user on the machine reads another's
+// argv through ps or /proc/<pid>/cmdline): --sign-seeds-file names a file the caller alone may read, holding
+// KEY_ID:ED32_HEX:PQ32_HEX (one trailing newline allowed).
+constexpr const char* kSignSeedsArgvRefusal =
+    "--sign-seeds put the signing seeds on the command line, where every user on the machine can read them; write "
+    "KEY_ID:ED32_HEX:PQ32_HEX to a file only you may read (chmod 600) and pass --sign-seeds-file PATH";
+
+void wipe_text(std::string& s) noexcept {
+    if (!s.empty()) crypto::secure_zero(&s[0], s.size());
+    s.clear();
+}
+
+Status read_sign_seeds_file(const std::string& path, std::string& spec) {
+    spec.clear();
+#if !defined(_WIN32)
+    std::error_code ec;
+    const auto st = std::filesystem::status(path, ec);
+    if (ec) return {Code::not_found, ec.value(), "sign-seeds file " + path + ": " + ec.message()};
+    using P = std::filesystem::perms;
+    if ((st.permissions() & (P::group_all | P::others_all)) != P::none) {
+        return {Code::invalid, 0, "sign-seeds file " + path + " may be read by group or others; it holds signing seeds, so chmod 600 it"};
+    }
+#endif
+    std::string text;
+    if (Status s = platform::read_file(path, 512, text); !s.ok()) { wipe_text(text); return s; }
+    if (!text.empty() && text.back() == '\n') text.pop_back();
+    if (!text.empty() && text.back() == '\r') text.pop_back();
+    spec = text;
+    wipe_text(text);
+    return Status{};
+}
+
 Status sign_with_seeds(const std::string& root, const std::string& spec, AppPackage& pkg) {
     const std::size_t c1 = spec.find(':'), c2 = c1 == std::string::npos ? std::string::npos : spec.find(':', c1 + 1);
     if (c1 == std::string::npos || c2 == std::string::npos || c1 == 0) return {Code::invalid, 0, "sign-seeds expects KEY_ID:ED32_HEX:PQ32_HEX"};
     crypto::Bytes ed_b, pq_b;
-    if (!crypto::hex_to_bytes(spec.substr(c1 + 1, c2 - c1 - 1), ed_b) || ed_b.size() != 32 ||
-        !crypto::hex_to_bytes(spec.substr(c2 + 1), pq_b) || pq_b.size() != 32) return {Code::invalid, 0, "sign-seeds requires 32-byte hex seeds"};
+    const std::string_view spec_view(spec);  // views, not substr copies: a copy of the hex seeds would be freed unwiped
+    if (!crypto::hex_to_bytes(spec_view.substr(c1 + 1, c2 - c1 - 1), ed_b) || ed_b.size() != 32 ||
+        !crypto::hex_to_bytes(spec_view.substr(c2 + 1), pq_b) || pq_b.size() != 32) return {Code::invalid, 0, "sign-seeds requires 32-byte hex seeds"};
     std::array<std::uint8_t, 32> ed_seed{}, pq_seed{};
     std::memcpy(ed_seed.data(), ed_b.data(), 32); std::memcpy(pq_seed.data(), pq_b.data(), 32);
     std::array<std::uint8_t, crypto::kEd25519PublicKeyBytes> ed_pk{}; std::array<std::uint8_t, crypto::kEd25519SecretKeyBytes> ed_sk{};
@@ -295,13 +330,19 @@ std::string boot_binary_path(const std::string& root) {
     return root + "/boot";
 #endif
 }
-int place_app_impl(const std::string& root, const std::string& app_lib, const std::string& app_sig, const std::string& sign_seeds,
+int place_app_impl(const std::string& root, const std::string& app_lib, const std::string& app_sig, const std::string& sign_seeds_file,
                    SchemaVersion schema, std::uint64_t min_epoch, std::uint64_t cur_epoch, bool activate, std::string& out_id, std::FILE* err) {
     AppPackage pkg; pkg.schema = schema; pkg.min_readable_state_epoch = min_epoch; pkg.current_state_epoch = cur_epoch; pkg.signature = app_sig;
     if (Status s = platform::read_file(app_lib, std::size_t(256) << 20, pkg.server_bytes);
     !s.ok()) return cli_err(err, "nexus core place-app: read app", s);
     pkg.window_bytes = pkg.server_bytes;
-    if (!sign_seeds.empty()) { if (Status s = sign_with_seeds(root, sign_seeds, pkg); !s.ok()) return cli_err(err, "nexus core place-app: sign app", s); }
+    if (!sign_seeds_file.empty()) {
+        std::string spec;
+        Status s = read_sign_seeds_file(sign_seeds_file, spec);
+        if (s.ok()) s = sign_with_seeds(root, spec, pkg);
+        wipe_text(spec);
+        if (!s.ok()) return cli_err(err, "nexus core place-app: sign app", s);
+    }
     FileRecordStore fs_store(root);
     if (Status s = fs_store.init_survival(); !s.ok()) return cli_err(err, "nexus core place-app: init_survival", s);
     if (Status s = place_application(root, fs_store, default_verifier(), pkg, out_id);
@@ -361,15 +402,16 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         if (Status s = held::install(args[1], args[2], id, &table); !s.ok()) return cli_err(err, "nexus core install", s);
         std::fprintf(out, "installed %s as current; it starts at the launcher's next start\n", id.c_str()); return 0;
     }
-    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, sign_seeds, svc_kind, svc_path;
+    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, sign_seeds_file, svc_kind, svc_path;
     bool force_boot = false, write_svc = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--executable" && next(exe)) {} else if (a == "--app" && next(app_lib)) {}
-        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
+        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds-file" && next(sign_seeds_file)) {}
+        else if (a == "--sign-seeds") { std::fprintf(err, "nexus core: %s\n", kSignSeedsArgvRefusal); return 2; }
         else if (a == "--install-boot") force_boot = true; else if (a == "--write-service") write_svc = true;
         else if (a == "--service" && i + 2 < args.size()) { svc_kind = args[++i]; svc_path = args[++i]; }
-        else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--app LIB] [--signature SIG|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
+        else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--app LIB] [--signature SIG|--sign-seeds-file PATH] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
     }
     root = resolve_core_root(root, home);
     if (root.empty()) { std::fprintf(err, "nexus core install: cannot resolve root (set NEXUS_CORE_HOME or --root)\n"); return 1; }
@@ -385,30 +427,31 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         if (s.code == Code::exists && (!app_lib.empty() || write_svc || !svc_path.empty())) core_id = read_link_id(root, "current");
         else return cli_err(err, "nexus core install", s);
     }
-    if (!app_lib.empty()) { if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds, {1, 0}, 0, 1, false, app_id, err); rc != 0) return rc; }
+    if (!app_lib.empty()) { if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds_file, {1, 0}, 0, 1, false, app_id, err); rc != 0) return rc; }
     if (write_svc || !svc_path.empty()) { if (int rc = service_config_impl(root, home, svc_kind, svc_path, write_svc, out, err, true); rc != 0) return rc; }
     std::fprintf(out, "installed %s as current; it starts at the launcher's next start\n", core_id.c_str());
     return 0;
 }
 
 int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
-    std::string home = resolve_home_dir(), root, app_lib, app_sig, sign_seeds;
+    std::string home = resolve_home_dir(), root, app_lib, app_sig, sign_seeds_file;
     SchemaVersion schema{1, 0}; std::uint64_t min_ep = 0, cur_ep = 1; bool activate = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--app" && next(app_lib)) {}
-        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
+        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds-file" && next(sign_seeds_file)) {}
+        else if (a == "--sign-seeds") { std::fprintf(err, "nexus core: %s\n", kSignSeedsArgvRefusal); return 2; }
         else if (a == "--activate") activate = true;
         else if (a == "--state-epoch" && i + 2 < args.size()) {
             if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep)) { std::fprintf(err, "nexus core place-app: bad --state-epoch\n"); return 2; }
-        } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--signature SIG|--sign-seeds ID:ED:PQ] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
+        } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--signature SIG|--sign-seeds-file PATH] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
     }
     root = resolve_core_root(root, home);
     if (root.empty() || app_lib.empty()) { std::fprintf(err, "nexus core place-app: --app and root required\n"); return 2; }
     RecordHeldTable table(root);
     if (Status s = held::check_live_install_origin(root, &table); !s.ok()) { std::fprintf(err, "nexus core place-app: %s\n", s.what.c_str()); return 1; }
     std::string app_id;
-    if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds, schema, min_ep, cur_ep, activate, app_id, err); rc != 0) return rc;
+    if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds_file, schema, min_ep, cur_ep, activate, app_id, err); rc != 0) return rc;
     std::fprintf(out, "%s\n", app_id.c_str());
     return 0;
 }

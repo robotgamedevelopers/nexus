@@ -54,12 +54,15 @@ std::string read_all(cp::Handle& h) {
     return out;
 }
 
-// `core place-app --root <root> --app <lib> --sign-seeds ... --activate`: the build id it prints.
+// `core place-app --root <root> --app <lib> --sign-seeds-file <0600 file> --activate`: the build id it prints.
 std::string place_app(const std::string& home, const std::string& root) {
+    const std::string seeds_path = home + "/sign.seeds";
+    const std::string seeds = kSignSeeds;
+    SD_CHECK(cp::durable_replace(seeds_path, seeds.data(), seeds.size()).ok());
     cp::Handle out_r, out_w;
     SD_CHECK(cp::local_pair(out_r, out_w).ok());
     cp::SpawnOptions sp;
-    sp.argv = {NEXUS_SD_CORE_BIN, "place-app", "--root", root, "--app", NEXUS_SD_APP_LIB, "--sign-seeds", kSignSeeds,
+    sp.argv = {NEXUS_SD_CORE_BIN, "place-app", "--root", root, "--app", NEXUS_SD_APP_LIB, "--sign-seeds-file", seeds_path,
                "--activate"};
     sp.inherit_environment = false;
     sp.environment = clean_env(home);

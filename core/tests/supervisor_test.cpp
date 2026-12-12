@@ -2,6 +2,8 @@
 // Core.schema major.minor refusals, frame-boundary presentation switching, 2-minute probation, warm rollback, held
 // process & connection preservation, handover transfer, power-loss recovery, crash-loop -> Rescue + recovery out of
 // Rescue, and ALL 7 acceptance failure modes from docs/design/nexus-2.md. Zero real time, sockets, or child processes.
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -1003,7 +1005,57 @@ void test_candidate_handover_isolated_until_promotion() {
     CHECK(done_disk.handover == v2_ho);
 }
 
+// The app signing seeds are a secret: `core install|place-app --sign-seeds ID:ED:PQ` put them on argv, which every user
+// on the machine reads (ps, /proc/<pid>/cmdline). The flag is refused before anything is signed or written, and the
+// seeds come only from a file the caller alone may read.
+void test_cli_sign_seeds_never_on_argv() {
+    std::printf("-- cli: signing seeds never on argv; --sign-seeds-file must be owner-only\n");
+    const std::string dir = fs::absolute("t_sign_seeds").string();
+    fs::remove_all(dir);
+    fs::create_directories(dir + "/root");
+    const std::string root = dir + "/root", app = dir + "/app.bin", seeds_path = dir + "/sign.seeds";
+    const std::string app_bytes = "SYNTH-APP-BYTES", seeds =
+        "synth:101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
+        "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+    CHECK_OK(platform::durable_replace(app, app_bytes.data(), app_bytes.size()));
+    auto run = [&](std::vector<std::string> args) {
+        std::vector<char*> argv;
+        for (auto& a : args) argv.push_back(&a[0]);
+        std::FILE* sink = std::tmpfile();
+        const int rc = supervisor::cli_main(static_cast<int>(argv.size()), argv.data(), sink, sink);
+        if (sink) std::fclose(sink);
+        return rc;
+    };
+    for (const char* verb : {"place-app", "install"}) {
+        const int rc = run({"nexus-core", verb, "--root", root, "--app", app, "--sign-seeds", seeds});
+        CHECK(rc == 2);
+        CHECK(!fs::exists(root + "/trusted_keys"));  // refused while parsing: nothing signed, no key trusted
+    }
+#if !defined(_WIN32)
+    // A seeds file group or others may read is refused before signing.
+    CHECK_OK(platform::durable_replace(seeds_path, seeds.data(), seeds.size()));
+    fs::permissions(seeds_path, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read,
+                    fs::perm_options::replace);
+    CHECK(run({"nexus-core", "place-app", "--root", root, "--app", app, "--sign-seeds-file", seeds_path}) != 0);
+    CHECK(!fs::exists(root + "/trusted_keys"));
+    fs::permissions(seeds_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+#else
+    CHECK_OK(platform::durable_replace(seeds_path, seeds.data(), seeds.size()));
+#endif
+    // From an owner-only file the seeds sign (and, with no trusted_keys yet, pin their key), unless this test runs inside
+    // a live session, where core refuses every install before it signs.
+    bool in_session = false;
+    for (const char* v : {"NEXUS_AGENT", "NEXUS_PARENT", "NEXUS_CHILD", "NEXUS_SESSION"}) in_session = in_session || std::getenv(v) != nullptr;
+    const int rc_ok = run({"nexus-core", "place-app", "--root", root, "--app", app, "--sign-seeds-file", seeds_path});
+    if (!in_session) {
+        CHECK(rc_ok == 0);
+        CHECK(fs::exists(root + "/trusted_keys"));
+    }
+    fs::remove_all(dir);
+}
+
 int main() {
+    test_cli_sign_seeds_never_on_argv();
     test_place_and_refusals();
     test_acceptance_failure_modes();
     test_promotion_and_handover();

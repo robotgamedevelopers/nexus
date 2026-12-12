@@ -16,11 +16,14 @@ foreach(req CORE_BIN APP_LIB)
     endif()
 endforeach()
 
-if(NOT DEFINED SIGN_SEEDS OR "${SIGN_SEEDS}" STREQUAL "")
-    set(SIGN_SEEDS "cutover-local:101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f")
+# The app signing seeds are a secret: they come from a file only the caller may read (KEY_ID:ED32_HEX:PQ32_HEX), never
+# from a default in this script (a default here is public, so anyone could sign an app the staged core trusts) and never
+# on the core's command line (every user on the machine reads argv).
+if(NOT DEFINED SIGN_SEEDS_FILE OR NOT EXISTS "${SIGN_SEEDS_FILE}")
+    message(FATAL_ERROR "install_cutover.cmake: SIGN_SEEDS_FILE must name a 0600 file holding KEY_ID:ED32_HEX:PQ32_HEX")
 endif()
 
-set(cmd "${CORE_BIN}" install --root "${CORE_HOME}" --executable "${CORE_BIN}" --install-boot --app "${APP_LIB}" --sign-seeds "${SIGN_SEEDS}")
+set(cmd "${CORE_BIN}" install --root "${CORE_HOME}" --executable "${CORE_BIN}" --install-boot --app "${APP_LIB}" --sign-seeds-file "${SIGN_SEEDS_FILE}")
 if(DEFINED SERVICE_KIND AND NOT "${SERVICE_KIND}" STREQUAL "" AND DEFINED SERVICE_PATH AND NOT "${SERVICE_PATH}" STREQUAL "")
     list(APPEND cmd --service "${SERVICE_KIND}" "${SERVICE_PATH}")
 endif()

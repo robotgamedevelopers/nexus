@@ -259,11 +259,14 @@ int main() {
         "cutover-root:"
         "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
         "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+    // The seeds go to core in a 0600 file: --sign-seeds on argv is refused (every user on the machine reads argv).
+    const std::string seeds_path = (work / "sign.seeds").string();
+    CHECK(platform::durable_replace(seeds_path, seeds.data(), seeds.size()).ok());
     const auto clean_env = make_isolated_env(temp_home, core_home);
 
     std::vector<std::string> install_args = {
         cli_bin, "install", "--executable", v200_exe, "--install-boot",
-        "--app", app_mod, "--sign-seeds", seeds};
+        "--app", app_mod, "--sign-seeds-file", seeds_path};
 #if !defined(_WIN32)
     install_args.push_back("--write-service");
 #endif
@@ -427,14 +430,14 @@ int main() {
         CHECK(file_has(svc_out, sc_text) && sc_text.find(svc_boot) != std::string::npos);
         CHECK(sc_text.find("/apps/") == std::string::npos && sc_text.find("/cores/") == std::string::npos);
 
-        CmdResult pa = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds", seeds}, clean_env);
+        CmdResult pa = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds-file", seeds_path}, clean_env);
         if (pa.status.signaled || pa.status.code != 0 || trim_line(pa.out) != app_hash) {
             std::fprintf(stderr, "place-app failed (sig=%d code=%d out='%s' err='%s')\n",
                          pa.status.signaled ? 1 : 0, pa.status.code, trim_line(pa.out).c_str(), pa.err.c_str());
         }
         CHECK(!pa.status.signaled && pa.status.code == 0 && trim_line(pa.out) == app_hash);
 
-        CmdResult pa_ref = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds", seeds},
+        CmdResult pa_ref = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds-file", seeds_path},
                                    make_isolated_env(temp_home, core_home, {{"NEXUS_AGENT", "emma"}}));
         CHECK(!pa_ref.status.signaled && pa_ref.status.code == 1);
     }

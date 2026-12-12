@@ -35,6 +35,13 @@ const std::string kSeeds =
     "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
     "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
 
+// The signing seeds go to core in a 0600 file (never argv, where every user on the machine reads them).
+std::string seeds_file(const std::string& home) {
+    const std::string path = home + "/sign.seeds";
+    CHECK_OK(platform::durable_replace(path, kSeeds.data(), kSeeds.size()));
+    return path;
+}
+
 // A clean environment: no NEXUS_* of the session that runs the tests (core refuses installs from inside a session).
 std::vector<std::string> clean_env(const std::string& home) {
     std::vector<std::string> env = {"HOME=" + home, "NEXUS_CORE_HOME=" + home + "/core"};
@@ -108,7 +115,7 @@ struct Root {
         // Short timings, so the heartbeat cases run in seconds: core beats every 200 ms, a side silent 1 s is hung.
         const std::string config = "heartbeat_timeout_ms 1000\nprobation_ms 3000\n";
         CHECK_OK(platform::durable_replace(root + "/config", config.data(), config.size()));
-        Ran placed = run_cli({"place-app", "--root", root, "--app", app, "--sign-seeds", kSeeds}, env);
+        Ran placed = run_cli({"place-app", "--root", root, "--app", app, "--sign-seeds-file", seeds_file(home)}, env);
         CHECK(placed.code == 0);
         app_id = placed.out.substr(0, placed.out.find('\n'));
     }
@@ -225,7 +232,7 @@ void test_swap_over_control() {
 #if defined(_WIN32)
     std::printf("(Windows: the control channel is not wired; the swap is queued for the next start)\n");
     Root r("swap", NEXUS_APP_MODULE_BIN);
-    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds-file", seeds_file(r.home)}, r.env);
     const std::string b = placed.out.substr(0, placed.out.find('\n'));
     Ran swapped = run_cli({"swap", r.root, b}, r.env);
     CHECK(swapped.code == 0 && fs::exists(r.root + "/swap.next"));
@@ -238,7 +245,7 @@ void test_swap_over_control() {
     {
         Daemon d(r);
         CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
-        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds-file", seeds_file(r.home)}, r.env);
         const std::string b = placed.out.substr(0, placed.out.find('\n'));
         CHECK(placed.code == 0 && field(r.status(), "app.last_good") == a);
         Ran swapped = run_cli({"swap", r.root, b}, r.env);
@@ -249,7 +256,7 @@ void test_swap_over_control() {
 
         // place-app --activate: a candidate, never last_good at once; the hung one fails probation, is rolled back
         // and shunned, and b runs on.
-        Ran hung = run_cli({"place-app", "--root", r.root, "--app", NEXUS_HANG_MODULE_BIN, "--sign-seeds", kSeeds, "--activate"},
+        Ran hung = run_cli({"place-app", "--root", r.root, "--app", NEXUS_HANG_MODULE_BIN, "--sign-seeds-file", seeds_file(r.home), "--activate"},
                            r.env);
         // (its standard output, the id, comes last: the swap's answer goes to standard error first)
         std::string h = hung.out.substr(0, hung.out.find_last_not_of('\n') + 1);
@@ -310,7 +317,7 @@ void test_reset_record() {
     Ran reset = run_cli({"reset-record", r.root}, r.env);
     CHECK(reset.code == 0 && reset.out.find("kept " + r.root + "/record.slot.a.bad-1") != std::string::npos);
     CHECK(wait_for(10000, [&] { return live("daemon=ok phase=rescue last_good=(none)"); }));
-    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_APP_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_APP_MODULE_BIN, "--sign-seeds-file", seeds_file(r.home)}, r.env);
     CHECK(placed.code == 0);
     CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + r.app_id); }));
     CHECK(d.running());
@@ -464,7 +471,7 @@ void test_held_swap() {
         }
         CHECK(!id_pid.empty());
 
-        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds-file", seeds_file(r.home)}, r.env);
         const std::string b = placed.out.substr(0, placed.out.find('\n'));
         CHECK(placed.code == 0);
         Ran swapped = run_cli({"swap", r.root, b}, r.env);
