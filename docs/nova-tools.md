@@ -120,39 +120,39 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | available | nexus_fleet audit | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `check` | available | nexus_fleet check | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `ci-rules` | available | nexus_fleet ci-rules | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `commit-guard` | available | nexus_fleet commit-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `github-runners` | available | nexus_fleet github-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `health` | available | nexus_fleet health | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `help` | available | nexus_fleet help | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `install` | available | nexus_fleet install | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `join` | available | nexus_fleet join | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `netwatch` | available | nexus_fleet netwatch | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `plays` | available | nexus_fleet plays | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `postgres` | available | nexus_fleet postgres | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `prompt` | available | nexus_fleet prompt | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `push-guard` | available | nexus_fleet push-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `redis` | available | nexus_fleet redis | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `rented` | available | nexus_fleet rented | Every AI; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `runner-packages` | available | nexus_fleet runner-packages | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `seat` | available | nexus_fleet seat | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `secrets-refresh` | available | nexus_fleet secrets-refresh | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `services` | available | nexus_fleet services | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `show` | available | nexus_fleet show | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `ssh-names` | available | nexus_fleet ssh-names | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `tailscale` | available | nexus_fleet tailscale | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `up` | available | nexus_fleet up | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
-| `windows-runners` | available | nexus_fleet windows-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `audit` | available | nexus_fleet audit | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `check` | available | nexus_fleet check | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/tests/nova_test.cpp |
+| `ci-rules` | available | nexus_fleet ci-rules | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `commit-guard` | available | nexus_fleet commit-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/tests/nova_test.cpp |
+| `github-runners` | available | nexus_fleet github-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `health` | available | nexus_fleet health | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `help` | available | nexus_fleet help | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/tests/nova_test.cpp |
+| `install` | available | nexus_fleet install | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `join` | available | nexus_fleet join | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `netwatch` | available | nexus_fleet netwatch | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `plays` | available | nexus_fleet plays | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/tests/nova_test.cpp |
+| `postgres` | available | nexus_fleet postgres | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `prompt` | available | nexus_fleet prompt | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `push-guard` | available | nexus_fleet push-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `redis` | available | nexus_fleet redis | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `rented` | available | nexus_fleet rented | Every AI; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `runner-packages` | available | nexus_fleet runner-packages | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `seat` | available | nexus_fleet seat | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `secrets-refresh` | available | nexus_fleet secrets-refresh | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `services` | available | nexus_fleet services | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `show` | available | nexus_fleet show | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/tests/nova_test.cpp |
+| `ssh-names` | available | nexus_fleet ssh-names | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `tailscale` | available | nexus_fleet tailscale | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `up` | available | nexus_fleet up | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
+| `windows-runners` | available | nexus_fleet windows-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/tests/nova_test.cpp |
 
 ## nova-go-cache-clean
 
 | Upstream verb | Status | nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `clean` | available | nexus_go_cache_clean clean | Every AI; runs the login's installed nova-go-cache-clean (macOS) | tools/nova/main_test.go |
-| `dry-run` | available | nexus_go_cache_clean dry-run | Every AI; runs the login's installed nova-go-cache-clean (macOS) | tools/nova/main_test.go |
+| `clean` | available | nexus_go_cache_clean clean | Every AI; runs the login's installed nova-go-cache-clean (macOS) | tools/nova/tests/nova_test.cpp |
+| `dry-run` | available | nexus_go_cache_clean dry-run | Every AI; runs the login's installed nova-go-cache-clean (macOS) | tools/nova/tests/nova_test.cpp |
 
 ## nova-reserve
 
@@ -177,10 +177,10 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `check` | available | nexus_sandbox check | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
-| `help` | available | nexus_sandbox help | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
-| `probe` | available | nexus_sandbox probe | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
-| `run` | available | nexus_sandbox run | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
+| `check` | available | nexus_sandbox check | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/tests/nova_test.cpp |
+| `help` | available | nexus_sandbox help | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/tests/nova_test.cpp |
+| `probe` | available | nexus_sandbox probe | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/tests/nova_test.cpp |
+| `run` | available | nexus_sandbox run | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/tests/nova_test.cpp |
 
 ## nova-secrets
 

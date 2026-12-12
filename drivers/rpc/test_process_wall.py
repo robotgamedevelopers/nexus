@@ -35,9 +35,11 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
         cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=cwd)).resolve()
         cls.bin = cls.root / "bin"
         env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-buildvcs=false"}
-        for tool, name in (("sandbox", "nexus-sandbox"), ("nova", "nexus-nova")):
-            subprocess.run([go(), "build", "-trimpath", "-o", str(cls.bin / name), "."], cwd=REPO / "tools" / tool,
-                           env=env, check=True, timeout=300)
+        cls.bin.mkdir(parents=True, exist_ok=True)
+        subprocess.run([go(), "build", "-trimpath", "-o", str(cls.bin / "nexus-sandbox"), "."], cwd=REPO / "tools/sandbox",
+                       env=env, check=True, timeout=300)
+        subprocess.run(["sh", "build.sh", "tool", str(cls.bin / "nexus-nova")], cwd=REPO / "tools/nova",
+                       env=os.environ, check=True, timeout=300)
         cls.home, cls.work, cls.tmp = cls.root / "home", cls.root / "home/NexusWorkspaces/ai", cls.root / "tmp"
         cls.machine_tmp = cls.root / "machine-tmp"
         for folder in (cls.work, cls.tmp, cls.machine_tmp, cls.home / "Music", cls.home / "Documents"):

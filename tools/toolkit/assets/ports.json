@@ -477,7 +477,7 @@
     "status": "available",
     "nexus": "nexus_fleet audit",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -485,7 +485,7 @@
     "status": "available",
     "nexus": "nexus_fleet check",
     "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -493,7 +493,7 @@
     "status": "available",
     "nexus": "nexus_fleet ci-rules",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -501,7 +501,7 @@
     "status": "available",
     "nexus": "nexus_fleet commit-guard",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -509,7 +509,7 @@
     "status": "available",
     "nexus": "nexus_fleet github-runners",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -517,7 +517,7 @@
     "status": "available",
     "nexus": "nexus_fleet health",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -525,7 +525,7 @@
     "status": "available",
     "nexus": "nexus_fleet help",
     "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -533,7 +533,7 @@
     "status": "available",
     "nexus": "nexus_fleet install",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -541,7 +541,7 @@
     "status": "available",
     "nexus": "nexus_fleet join",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -549,7 +549,7 @@
     "status": "available",
     "nexus": "nexus_fleet netwatch",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -557,7 +557,7 @@
     "status": "available",
     "nexus": "nexus_fleet plays",
     "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -565,7 +565,7 @@
     "status": "available",
     "nexus": "nexus_fleet postgres",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -573,7 +573,7 @@
     "status": "available",
     "nexus": "nexus_fleet prompt",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -581,7 +581,7 @@
     "status": "available",
     "nexus": "nexus_fleet push-guard",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -589,7 +589,7 @@
     "status": "available",
     "nexus": "nexus_fleet redis",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -597,7 +597,7 @@
     "status": "available",
     "nexus": "nexus_fleet rented",
     "scope": "Every AI; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -605,7 +605,7 @@
     "status": "available",
     "nexus": "nexus_fleet runner-packages",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -613,7 +613,7 @@
     "status": "available",
     "nexus": "nexus_fleet sdk-toolchain",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -621,7 +621,7 @@
     "status": "available",
     "nexus": "nexus_fleet seat",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -629,7 +629,7 @@
     "status": "available",
     "nexus": "nexus_fleet secrets-refresh",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -637,7 +637,7 @@
     "status": "available",
     "nexus": "nexus_fleet services",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -645,7 +645,7 @@
     "status": "available",
     "nexus": "nexus_fleet show",
     "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -653,7 +653,7 @@
     "status": "available",
     "nexus": "nexus_fleet ssh-names",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -661,7 +661,7 @@
     "status": "available",
     "nexus": "nexus_fleet tailscale",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -669,7 +669,7 @@
     "status": "available",
     "nexus": "nexus_fleet up",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "fleet",
@@ -677,7 +677,7 @@
     "status": "available",
     "nexus": "nexus_fleet windows-runners",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "reserve",
@@ -757,7 +757,7 @@
     "status": "available",
     "nexus": "nexus_sandbox check",
     "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "sandbox",
@@ -765,7 +765,7 @@
     "status": "available",
     "nexus": "nexus_sandbox help",
     "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "sandbox",
@@ -773,7 +773,7 @@
     "status": "available",
     "nexus": "nexus_sandbox probe",
     "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "sandbox",
@@ -781,7 +781,7 @@
     "status": "available",
     "nexus": "nexus_sandbox run",
     "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "secrets",
@@ -1205,7 +1205,7 @@
     "status": "available",
     "nexus": "nexus_go_cache_clean clean",
     "scope": "Every AI; runs the login's installed nova-go-cache-clean (macOS)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   },
   {
     "tool": "go-cache-clean",
@@ -1213,6 +1213,6 @@
     "status": "available",
     "nexus": "nexus_go_cache_clean dry-run",
     "scope": "Every AI; runs the login's installed nova-go-cache-clean (macOS)",
-    "evidence": "tools/nova/main_test.go"
+    "evidence": "tools/nova/tests/nova_test.cpp"
   }
 ]
