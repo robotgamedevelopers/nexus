@@ -1527,11 +1527,12 @@ async def muse_turn(rpc, turn, tid):
             item = params.get("item")
             if isinstance(item, dict) and item.get("turnId") == tid and item.get("kind") == "agentMessage" and isinstance(item.get("text"), str):
                 turn.block(item["text"])
-        if method == "turn/completed" and params["turnId"] == tid:
+        if method == "turn/completed" and params.get("turnId") == tid:
             await turn.steered_end(rpc)
-            if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
+            terminal = params.get("terminal")
+            if terminal == "failed" and turn_quota("muse", params.get("error")):
                 raise usage_limit(quota_reset("muse", params.get("error")))
-            if params["terminal"] != "completed":
+            if terminal != "completed":
                 raise Failure("Muse did not complete the turn.")
             return
 

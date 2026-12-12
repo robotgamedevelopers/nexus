@@ -64,6 +64,15 @@ class RpcBoundsTests(unittest.TestCase):
             with self.assertRaises(backends.Failure):
                 asyncio.run(rpc.read())
 
+    def test_rpc_event_normalizes_non_dict_params(self):
+        lines = [
+            b'{"method":"session/update","params":["bad"]}\n',
+            b'{"method":"session/update","params":"bad"}\n',
+        ]
+        rpc = driver.Rpc(FakeStreamProc(lines))
+        self.assertEqual(asyncio.run(rpc.event()), ("session/update", {}))
+        self.assertEqual(asyncio.run(rpc.event()), ("session/update", {}))
+
     def test_end_harness_tolerates_killpg_permission_error_and_nonpositive_pid(self):
         proc = FakeStreamProc([])
         proc.pid = 42424
@@ -157,6 +166,25 @@ class BackendsHardeningTests(unittest.TestCase):
         upd("session/update", {"sessionId": "s1", "update": None})
         upd("session/update", {"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk", "content": "text"}})
         self.assertIsNone(backends.codex_started(turn, "turn/started", {"threadId": "s1", "turn": None}))
+
+    def test_muse_turn_handles_malformed_turn_completed_without_keyerror(self):
+        turn = mock.MagicMock()
+        turn.sid = "s1"
+        turn.agents = mock.MagicMock()
+        turn.agents.update.return_value = []
+        turn.steering = mock.AsyncMock()
+        turn.steered_end = mock.AsyncMock()
+        events = [
+            ("turn/completed", {"sessionId": "s1"}),
+            ("turn/completed", {"sessionId": "s1", "turnId": "t1"}),
+        ]
+        rpc = mock.MagicMock()
+        rpc.event = mock.AsyncMock(side_effect=events)
+        with mock.patch.object(backends, "muse_owed", new=mock.AsyncMock()), \
+             mock.patch.object(backends, "muse_recovered", new=mock.AsyncMock()), \
+             mock.patch.object(backends, "muse_slots", new=mock.AsyncMock()):
+            with self.assertRaises(backends.Failure):
+                asyncio.run(backends.muse_turn(rpc, turn, "t1"))
 
 
 class BusToolHardeningTests(unittest.TestCase):

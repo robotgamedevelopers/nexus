@@ -233,7 +233,8 @@ class Rpc:
                 # While opening a thread the subsequent goal/get supplies its state; stale events are never replayed.
                 if self.goal is None:
                     continue
-                self.goal.notification(msg["method"], msg.get("params") or {})
+                p = msg.get("params")
+                self.goal.notification(msg["method"], p if isinstance(p, dict) else {})
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
@@ -261,7 +262,8 @@ class Rpc:
         if self.events:
             return self.events.popleft()
         msg = await self.read()
-        return msg.get("method"), msg.get("params") or {}
+        p = msg.get("params")
+        return msg.get("method"), p if isinstance(p, dict) else {}
 
     async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
                    written=None):
@@ -275,7 +277,8 @@ class Rpc:
             while True:
                 msg = await self.read()
                 if "method" in msg:
-                    event = (msg["method"], msg.get("params") or {})
+                    ep = msg.get("params")
+                    event = (msg["method"], ep if isinstance(ep, dict) else {})
                     if handle:
                         handle(*event)
                     elif len(self.events) < 4096:
