@@ -56,16 +56,17 @@
 ;; their targets. Without them `cat /etc/hosts` is denied and /bin/sh dies opening
 ;; /private/var/select/sh. The xcode-select link is how the /usr/bin compiler and git
 ;; shims find the developer directory.
-(allow file-read-metadata (literal "/"))
-(allow file-read* (literal "/etc") (literal "/tmp") (literal "/var"))
+(allow file-read* (literal "/") (literal "/etc") (literal "/tmp") (literal "/var"))
 (allow file-read* (literal "/var/db/xcode_select_link") (literal "/private/var/db/xcode_select_link"))
 
 ;; Reads are an allow-list, never a deny-list (owner, 2026-11-30: "file access only by whitelist, not
 ;; blacklist"). The system roots are the parts of /System and /Library a program needs, never the whole: /System
 ;; holds /System/Volumes/Data, the data volume with every home directory under it (/System/Volumes/Data/Users is
-;; /Users by firmlink), and /Library holds the machine's TCC database, Bluetooth and Spotlight state. The
-;; stat-only literals permit path resolution while directory reads on /, /Users, /Volumes, /Library and
-;; /System remain denied. models/ProcessWall.tla is the model, darwinRoots in
+;; /Users by firmlink), and /Library holds the machine's TCC database, Bluetooth and Spotlight state. A walk from /
+;; (find /, ls -R /) lists / and stops at the first directory below it: /Users, /Volumes, /Library and /System are
+;; denied by this profile before macOS's privacy check (TCC) is ever asked, so it never puts up a prompt
+;; (2026-11-30: an AI's find / put up "access your Apple Music" on the owner's screen). The stat-only literals let a
+;; path through them be resolved without listing them. models/ProcessWall.tla is the model, darwinRoots in
 ;; profile.go the same list (profile_test.go holds the two together).
 @@SYSTEMROOTS@@
 (allow file-read-metadata (literal "/System") (literal "/System/Volumes") (literal "/System/Volumes/Preboot")

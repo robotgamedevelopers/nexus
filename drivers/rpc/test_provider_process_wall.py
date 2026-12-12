@@ -18,7 +18,8 @@ from nexus_rpc.account_runtime import process_env
 
 CODEX = os.environ.get("NEXUS_TEST_CODEX") or shutil.which("codex")
 HERE = Path(__file__).resolve().parent
-EXPECTED = ["room: allowed", "root: denied", "home: denied", "peer: denied"]
+EXPECTED = ["room: allowed", "users: denied", "volumes: denied", "library: denied",
+            "data-users: denied", "home: denied", "peer: denied"]
 
 
 def compile_probe(probe):

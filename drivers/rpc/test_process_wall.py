@@ -151,7 +151,7 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
             "NEXUS_TEST_OPERATOR_HOME": str(self.home),
             "NEXUS_TEST_PEER_HOME": str(self.home / "Documents"),
         }}
-        invocation = shlex.quote(str(probe))
+        invocation = shlex.quote(str(probe)) + " --project"
         scripts = (f"/bin/sh -c {shlex.quote(invocation)}", f'output="$({invocation})" && printf "%s\\n" "$output"')
         with patch.object(project_tools, "MACHINE_TMP", self.machine_tmp):
             for script in scripts:
@@ -161,7 +161,7 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
                     )
                     output = result["content"][0]["text"]
                     self.assertFalse(result["isError"], output)
-                    for line in EXPECTED:
+                    for line in [*EXPECTED, "system: denied"]:
                         self.assertIn(line, output.splitlines())
 
 
