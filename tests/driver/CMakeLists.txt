@@ -99,6 +99,8 @@ tlc_test(tlc_claude_driver_witness_ask_without_secrets WDrvAskWithoutSecrets WDr
          PROPERTY AskGate)
 tlc_test(tlc_claude_driver_witness_two_asks_open WDrvTwoAsksOpen WDrvTwoAsksOpen.cfg action PROPERTY AskGate)
 tlc_test(tlc_claude_driver_witness_stale_secret WDrvStaleSecret WDrvStaleSecret.cfg action PROPERTY SecretMatchesAsk)
+tlc_test(tlc_claude_driver_witness_resume_switch WDrvResumeSwitch WDrvResumeSwitch.cfg action
+         PROPERTY ResumeKeepsSetting)
 tlc_test(tlc_claude_driver_witness_lost_start_settings WDrvLostStartSettings WDrvLostStartSettings.cfg action
          PROPERTY SettingsNeverChangeOpen)
 tlc_test(tlc_claude_driver_witness_stop_drops_settings WDrvStopDropsSettings WDrvStopDropsSettings.cfg action

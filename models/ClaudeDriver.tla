@@ -368,12 +368,15 @@ EndInput ==
 -----------------------------------------------------------------------------
 \* The driver's own steps.
 
-CheckPass ==
+CheckPassWith(settings) ==
     /\ phase = "checking"
     /\ phase' = "ready"
+    /\ inUse' = settings
     /\ wrote' = <<>>
-    /\ UNCHANGED <<resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
+    /\ UNCHANGED <<resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, last,
                    secretVars, ghost, wakeVars>>
+
+CheckPass == CheckPassWith(inUse)
 
 \* A turn's start, behind every operation before it: an interrupt not yet answered holds it.
 Apply ==
@@ -680,6 +683,10 @@ WakeGate ==
 SecretMatchesAsk ==
     [][/\ act'.a = "secret" /\ act'.n # asking => UNCHANGED driver /\ wrote' = <<>>
        /\ act'.a = "secret" /\ act'.n = asking => asking' = 0 /\ wrote' = <<>>]_vars
+
+\* A refresh at the end of startup may publish a changed catalog. On a resume the SDK would
+\* show a post-launch model change as the person's /model, even before the first send.
+ResumeKeepsSetting == [][resume = "given" /\ phase = "checking" /\ phase' = "ready" => inUse' = inUse]_vars
 
 \* Settings never change a turn whose prompt is in the query.
 SettingsNeverChangeOpen == [][open # 0 /\ open' = open /\ stage \in {"pushed", "taken"} => inUse' = inUse]_vars

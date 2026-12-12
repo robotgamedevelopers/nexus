@@ -110,15 +110,18 @@ interface CatalogStream {
 }
 
 /** Capture before opening the SDK query. Discovery runs after billing is checked, possibly after an /update. */
-export function startWithCatalog<T extends CatalogStream>(directory: string, account: string, requested: string | undefined,
+export function startWithCatalog<T extends CatalogStream>(directory: string, account: string, start: {model?: string; resume?: string},
     open: (model: string | undefined) => T, now: () => number = Date.now): T & {refreshCatalog: () => Promise<void>} {
     const captured = refreshGeneration(directory);
     const folder = catalogAccount(directory, account);
     const previous = readAccountCatalog(folder);
-    const model = startModel(requested, previous);
+    const model = startModel(start.model, previous);
     const stream = open(model === undefined ? undefined : sdkModel(model, previous));
     const refreshCatalog = () => sessionModel(directory, account, captured, () => stream.supportedModels(), now).then(async first => {
-        const after = modelAfterStart(requested, model, first === undefined ? [] : [first]);
+        // Claude records a post-start setModel in the resumed conversation as a person's /model.
+        // Publish discovery above for future starts, but keep the model this query opened with.
+        if (start.resume !== undefined) return;
+        const after = modelAfterStart(start.model, model, first === undefined ? [] : [first]);
         if (after !== undefined) await stream.setModel(after);
     }).catch(() => { process.stderr.write('Claude model discovery did not update the nexus catalog.\n'); });
     return Object.assign(withSdkModels(stream, () => readAccountCatalog(folder)), {refreshCatalog});
