@@ -1,7 +1,9 @@
 // nexus application, layer A7: native C++17 MCP JSON-RPC 2.0 server, registry, caller binding, redaction, and audit.
 #pragma once
 
+#include <cstddef>
 #include <deque>
+#include <iosfwd>
 #include <map>
 #include <mutex>
 #include <set>
@@ -59,8 +61,13 @@ public:
     // Returns serialized JSON-RPC 2.0 response string (empty only for notifications without an id).
     std::string handle_json(const CallerContext& caller, std::string_view json_text);
 
+    static constexpr std::size_t kMaxFrameBytes = 1024u * 1024u;
+
     // Serves newline-delimited JSON-RPC frames over a Core Layer 1 local stream handle.
     core::platform::Status serve_stream(const core::platform::Handle& stream, const CallerContext& caller);
+
+    // Serves bounded (<= kMaxFrameBytes) newline-delimited JSON-RPC frames over an istream/ostream (--stdio).
+    bool serve_istream(std::istream& in, const CallerContext& caller, std::ostream& out);
 
     // Receives one dialled stream descriptor over `--dial-fd` socket and serves it bound to `caller`.
     core::platform::Status accept_and_serve_dial(const core::platform::Handle& dial_fd, const CallerContext& caller);
