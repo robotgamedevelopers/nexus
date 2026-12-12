@@ -17,8 +17,9 @@
 //
 // The rules alone: time is an argument, and where the window is (on screen or not) comes in from the window
 // (prAppWindowIsVisible). main.cpp carries out the answers: on macOS, the window's alpha and scale
-// (prAppWindowSetOpacity, platform.h scaleOverlay), on Linux the whole panel's (toggle_layer.h), and on both
-// the order out (prAppWindowSetVisible). Model: models/ToggleMotion.tla;
+// (prAppWindowSetOpacity, platform.h scaleOverlay), on Linux the whole panel's (toggle_layer.h), and
+// on Windows the window's alpha and the panel's scale. All three order out with prAppWindowSetVisible.
+// Model: models/ToggleMotion.tla;
 // tests/model/toggle_motion_walk.cpp writes traces that models/ToggleMotionTrace.tla checks against it.
 
 #pragma once
