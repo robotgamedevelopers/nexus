@@ -41,7 +41,7 @@ Go tools/sprint
 Go tools/toolkit
 
 # t-fn-one-exe: the policy helper becomes a verb alongside the linked runtime.
-Cargo policy/native/Cargo.toml nexus-policy src/main.rs
+Cargo bin policy/native/Cargo.toml nexus-policy src/main.rs
 Rust policy/native/src/main.rs
 
 # t-mh-claude-no-node: the Claude driver, its bundled aliases and its existing launch sites.
@@ -196,3 +196,24 @@ tools/nexus-ios-gate
 tools/nexus-receive
 tools/nexus-service-manifest
 tools/nexus-update-client
+
+# t-one-app: existing Swift watch app and relay, plus the exact nested watch test targets.
+Swift watch/app/NexusWatchApp.swift
+Swift watch/host/main.swift
+watch-test watch_match watch/tests/match_tool.cpp
+watch-test watch_relay_walk watch/tests/relay_walk.cpp
+watch-test watch_voice_walk watch/tests/voice_walk.cpp
+
+# t-fn-one-exe-ci: existing CMake toolchain and app signing commands.
+launch CMakeLists.txt env ${NEXUS_CARGO}
+launch cmake/macos_signing.cmake sh ${helper_script}
+launch cmake/macos_signing.cmake sh [=[
+launch cmake/policy.cmake env ${NEXUS_CARGO}
+launch cmake/policy.cmake env ${NEXUS_RUST_TARGET_ENV}
+launch cmake/tailscale.cmake env ${NEXUS_GO}
+
+# t-fn-one-exe: driver shell stand-ins and project command fixtures.
+launch drivers/claude/bin/ssh sh /usr/bin/$GIT_SSH_COMMAND \"\$@\"
+launch drivers/claude/bin/ssh sh /usr/bin/ssh -o "ProxyCommand=
+launch drivers/rpc/test_project_tools.py sh go version
+launch drivers/rpc/test_project_tools.py sh pwd

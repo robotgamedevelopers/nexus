@@ -1,5 +1,7 @@
 """Check the program inventory and the products staged outside CMake executable targets."""
 import argparse
+import ast
+import configparser
 import json
 import posixpath
 import re
@@ -24,7 +26,9 @@ def exceptions(check, setup):
     if not targets or not helpers:
         raise ValueError("cannot read literal CMake allowed or setup.cpp kHelpers")
     rest = check.replace(targets[0], "", 1).replace("target IN_LIST allowed", "", 1)
-    if re.search(r"\ballowed\b", rest):
+    rest = rest.replace('file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/one_program_allowed.txt" watch_tests '
+                        'REGEX "^watch-test ")', "", 1).replace("IN_LIST watch_tests", "", 1)
+    if re.search(r"\b(?:allowed|watch_tests)\b", rest):
         raise ValueError("unexpected mutation or reference to CMake allowed")
     entry = r'\{\s*"([^"]+)"\s*,\s*"[^"]*"\s*\}'
     if re.sub(entry, "", helpers[1]).strip(" ,\n\t\r"):
@@ -62,6 +66,8 @@ def tree(rev):
 def resolve(files, path):
     seen = set()
     while True:
+        if path not in files and any(name.startswith(path + "/") for name in files):
+            raise ValueError(f"unsupported directory symlink to {path}")
         if path in seen or path not in files:
             raise ValueError(f"cyclic or out-of-tree link to {path}")
         seen.add(path)
@@ -78,6 +84,78 @@ LAUNCH = re.compile(
 )
 
 
+def packaging(path, text):
+    if path.name in ("Cargo.toml", "pyproject.toml"):
+        # TOML permits inline arrays of tables as well as [[bin]].
+        try:
+            import tomllib
+        except ImportError:  # Apple developer Python 3.9
+            from pip._vendor import tomli as tomllib
+        config = tomllib.loads(text)
+        if path.name == "Cargo.toml":
+            for kind in ("bin", "example"):
+                for command in config.get(kind, []):
+                    yield f"Cargo {kind} {path} {command.get('name', '-')} {command.get('path', '-')}"
+        else:
+            for group in ("scripts", "gui-scripts"):
+                for key, value in config.get("project", {}).get(group, {}).items():
+                    yield f"Python {path} {group} {key} {value}"
+    if path.name == "setup.cfg":
+        config = configparser.ConfigParser(interpolation=None)
+        config.read_string(text)
+        for group in ("console_scripts", "gui_scripts", "scripts"):
+            section = "options" if group == "scripts" else "options.entry_points"
+            for value in config.get(section, group, fallback="").splitlines():
+                if value.strip():
+                    yield f"Python {path} {group} {value.strip()}"
+    if path.name == "setup.py":
+        # Never import or execute setup.py. Count a computed declaration too.
+        for keyword in ast.walk(ast.parse(text)):
+            if isinstance(keyword, ast.keyword) and keyword.arg in ("scripts", "entry_points"):
+                yield f"Python {path} {keyword.arg} {ast.dump(keyword.value)}"
+    if path.suffix == ".swift":
+        if re.search(r"@main\b", text) or path.name == "main.swift":
+            yield f"Swift {path}"
+        for target in re.findall(r'\.executableTarget\s*\(\s*name:\s*"([^"]+)"', text):
+            yield f"Swift {path} {target}"
+
+
+# Shell launches in build recipes and script bodies. Quoted argv arrays
+# are separate so e.g. JSON fields named "env" are not shell commands.
+SHELL = re.compile(
+    r"""(?:^[ \t]*|[;|&]\s*|\bCOMMAND\s+|\bexec\s+|\s-E\s+)["']?(?:/usr)?(?:/bin/)?"""
+    r"""(sh|bash|zsh|env)["']?\s+([^\n]+)""", re.M)
+ARGV = re.compile(
+    r"""["']((?:/usr)?(?:/bin/)?(?:sh|bash|zsh|env))["']\s*,\s*[\[{]?\s*"""
+    r"""((?:(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*,?\s*)+)""")
+WORD = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,"']+''')
+
+
+def shell_commands(text, script):
+    for pattern in ((SHELL, ARGV) if script else (ARGV,)):
+        for match in pattern.finditer(text):
+            interpreter = posixpath.basename(match[1])
+            if pattern == ARGV:
+                prefix = text[:match.start()].rstrip()
+                if prefix.endswith(":") or (match[1] == "env" and prefix.endswith((",", ": ("))):
+                    # A mapping value or a field name in a record, not argv[0].
+                    continue
+            for arg in WORD.findall(match[2]):
+                word = arg[1:-1] if arg.startswith(("'", '"')) else arg
+                if word == "=":  # an assignment in an embedded script
+                    break
+                if not word or word.startswith("-") or re.match(r"^\w+=", word):
+                    continue
+                if interpreter == "env":
+                    if posixpath.basename(word) in ("sh", "bash", "zsh"):
+                        interpreter = posixpath.basename(word)
+                        continue
+                    if word.endswith("_env}"):
+                        continue
+                yield interpreter + " " + word
+                break
+
+
 def entry_points(name, mode, data):
     path = Path(name)
     if mode == "100755" or data.startswith(b"#!"):
@@ -85,17 +163,14 @@ def entry_points(name, mode, data):
     if b"\0" in data:
         return
     text = data.decode("utf-8", "replace")
+    yield from packaging(path, text)
     if path.suffix == ".py" and (path.name == "__main__.py" or re.search(
-            r"""(?m)^\s*if\s*\(?\s*(?:__name__\s*==\s*['"]__main__['"]|['"]__main__['"]\s*==\s*__name__)""", text)):
+            r"""__name__\s*(?:==\s*|\.startswith\(\s*)['"]__main|['"]__main__['"]\s*==\s*__name__""", text)):
         yield "Python " + name
-    if path.suffix == ".go" and re.search(r"(?m)^\s*func\s+main\s*\(", text):
-        yield "Go " + str(path.parent)
-    if path.name == "Cargo.toml":
-        for block in re.findall(r"(?ms)^\s*\[\[\s*bin\s*\]\](.*?)(?=^\s*\[|\Z)", text):
-            fields = dict(re.findall(r"""(?m)^\s*(name|path)\s*=\s*['"]([^'"]+)['"]""", block))
-            if not fields:
-                raise ValueError(f"unreadable [[bin]] in {name}")
-            yield f"Cargo {name} {fields.get('name', '-')} {fields.get('path', '-')}"
+    if path.suffix == ".go":
+        uncommented = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)
+        if re.search(r"\bfunc\s+main\s*\(", uncommented):
+            yield "Go " + str(path.parent)
     if re.search(r"(?:^|/)src/(main\.rs|bin/[^/]+\.rs|bin/[^/]+/main\.rs)$", name):
         yield "Rust " + name
     if path.name == "package.json":
@@ -108,8 +183,12 @@ def entry_points(name, mode, data):
     if name == "cmake/sandbox.cmake":
         for output in re.findall(r"BUILD_BYPRODUCTS\s+\$\{nexus_sandbox_dir\}/(\S+)", text):
             yield "bin/sandbox/" + output
-    if path.suffix in (".md", ".sexp", ".txt"):
+    if path.suffix in (".md", ".sexp", ".txt") and path.name != "CMakeLists.txt":
         return
+    if path.name == "CMakeLists.txt" or path.suffix in (".cmake", ".cpp", ".c", ".h", ".mm", ".sh", ".py", ".zsh", ".bash", ""):
+        script = path.name == "CMakeLists.txt" or path.suffix in (".cmake", ".sh", ".bash", ".zsh", "")
+        for launch in shell_commands(text, script):
+            yield f"launch {name} {launch}"
     for match in LAUNCH.finditer(text):
         command = re.sub(r"""["', \t]+""", " ", match[2])
         yield f"launch {name} {match[1]} {command}"
@@ -118,6 +197,12 @@ def entry_points(name, mode, data):
 def inventory(rev):
     files = tree(rev)
     programs = exceptions(files[CHECK][1].decode(), files["src/server/setup.cpp"][1].decode())
+    for name in ("watch/CMakeLists.txt", "watch/tests/CMakeLists.txt"):
+        if name in files:
+            for target, source in re.findall(
+                    r"add_executable\((watch_\w+)\s+EXCLUDE_FROM_ALL\s+([\w/]+[.]cpp)\)",
+                    files[name][1].decode()):
+                programs.add(f"watch-test {target} {Path(name).parent / source}")
     for name in files:
         if not name.startswith((".github/", "tests/")):
             programs.update(entry_points(name, *resolve(files, name)))

@@ -64,7 +64,7 @@ class OneProgram(unittest.TestCase):
         self.put("service/tests/cmd/main.go", "package main\nfunc main() {}")
         self.put("launch.cpp", '{"node", "new.js"}; {"python3", "-I", "-m", "other"};')
         self.assertEqual(self.snapshot() - before, {
-            "Python extra/__main__.py", "Python extra/run.py", "Cargo Cargo.toml extra other.rs",
+            "Python extra/__main__.py", "Python extra/run.py", "Cargo bin Cargo.toml extra other.rs",
             "Rust native/src/bin/other.rs", "npm package.json extra main.js", "tools/extra",
             "tools/receiver", "Go service/tests/cmd", "launch launch.cpp node new.js",
             "launch launch.cpp python3 -m other"})
@@ -112,6 +112,56 @@ class OneProgram(unittest.TestCase):
             exceptions("", "kHelpers = {};")
         with self.assertRaises(ValueError):
             exceptions("set(allowed nexus ${more})", "kHelpers = {};")
+
+    def test_shell_launches(self):
+        for path, command in [
+            ("CMakeLists.txt", 'add_custom_target(extra COMMAND sh helper)'),
+            ("build.cmake", 'COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"'),
+            ("stage.cmake", 'COMMAND ${CMAKE_COMMAND} -E env KEY=ok ./extra'),
+            ("tools/extra", 'exec zsh script.zsh'),
+            ("src/runner.cpp", '{"sh", "-c", "extra --one"}'),
+            ("src/runner.cpp", '{"/usr/bin/env", "bash", "extra.sh"}'),
+            ("src/runner.cpp", '{"/bin/zsh", "-lc", "./extra"}'),
+        ]:
+            with self.subTest(command=command):
+                self.assertTrue(list(entry_points(path, "100644", command.encode())))
+
+    def test_packaged_commands(self):
+        for path, source in [
+            ("pyproject.toml", '[project.scripts]\nextra="tool:main"'),
+            ("pyproject.toml", '[project.gui-scripts]\nextra="tool:open"'),
+            ("setup.cfg", '[options.entry_points]\nconsole_scripts =\n    extra=tool:main'),
+            ("setup.cfg", '[options]\nscripts = tools/extra'),
+            ("setup.py", 'setup(entry_points={"console_scripts": ["extra=tool:main"]})'),
+            ("setup.py", 'setup(scripts=["tools/extra"])'),
+            ("Package.swift", '.executableTarget(name: "extra")'),
+            ("Extra.swift", '@main struct Extra {}'),
+            ("Cargo.toml", 'bin = [{name="extra", path="src/other.rs"}]'),
+            ("Cargo.toml", '[[example]]\nname = "extra"'),
+            ("inner/main.go", 'package main\nfunc /* deliberately between tokens */ main/**/(){}'),
+            ("extra.py", "if __name__.startswith('__main'): run()"),
+            ("extra.py", "__name__ == '__main__' and main()"),
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(list(entry_points(path, "100644", source.encode())))
+
+    def test_watch_exceptions(self):
+        git("init", "-q")
+        self.put("tests/build/one_program_check.cmake", "set(allowed nexus)")
+        self.put("src/server/setup.cpp", "kHelpers = {};")
+        self.put("watch/tests/CMakeLists.txt", "add_executable(watch_extra EXCLUDE_FROM_ALL extra.cpp)")
+        self.assertIn("watch-test watch_extra watch/tests/extra.cpp", self.snapshot())
+        with self.assertRaisesRegex(ValueError, "mutation"):
+            exceptions("set(allowed nexus)\nlist(APPEND watch_tests another)", "kHelpers = {};")
+
+    def test_directory_link(self):
+        git("init", "-q")
+        self.put("tests/build/one_program_check.cmake", "set(allowed nexus)")
+        self.put("src/server/setup.cpp", "kHelpers = {};")
+        self.put("tools/script", "#!/bin/sh")
+        Path("alias").symlink_to("tools")
+        with self.assertRaisesRegex(ValueError, "directory"):
+            self.snapshot()
 
     def test_app(self):
         app = Path("Nexus.app")

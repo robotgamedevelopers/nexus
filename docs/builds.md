@@ -53,9 +53,11 @@ CI checks the committed tree with `python3 -I .github/one_program.py --base HEAD
 merge commit. `tests/build/one_program_allowed.txt` lists the existing exceptions by reason and roadmap task.
 Remove an entry in the PR that retires it. Adding an entry or leaving a stale one fails the check.
 
-The inventory covers executable modes, shebangs, Python entry points, literal Node and Python launches,
-Go commands, Cargo and npm binaries, CMake target exceptions and setup's helpers. It follows tracked
-links and excludes only the top-level `.github/` and `tests/` trees. This source check cannot infer arbitrary
+The inventory covers executable modes, shebangs, Python and Swift entry points, Python packaging,
+literal shell, Node and Python launches, Go commands, Cargo binaries and examples, npm binaries, CMake
+target exceptions and setup's helpers. The watch tests use exact target and source pairs from the same
+list. The scanner follows tracked file links, rejects directory links and excludes only the top-level
+`.github/` and `tests/` trees. This source check cannot infer arbitrary
 computed command lines. The Mac job rebuilds the app bundle and checks its executable files, allowing
 the main program and its marked client module. The Linux nightly checks the sandbox tree setup copies into
 `bin/sandbox` after building bubblewrap and socat.
