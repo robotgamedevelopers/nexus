@@ -17,6 +17,8 @@ endfunction()
 vault_test(vault_unit_test vault_test.cpp unit)
 find_package(Threads REQUIRED)
 target_link_libraries(vault_unit_test PRIVATE Threads::Threads)
+# Audit r2 vault F1: secret bytes are wiped before the allocator gets them back (replaces global new/delete).
+vault_test(vault_freed_scan_test freed_scan_test.cpp unit)
 
 add_executable(vault_walk vault_walk.cpp)
 target_compile_definitions(vault_walk PRIVATE ${test_definitions})

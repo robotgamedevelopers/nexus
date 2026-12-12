@@ -18,7 +18,7 @@ inline std::string json_escape_needle(std::string_view s, bool hex_ctrl, bool es
     static constexpr std::string_view kCtrl = "\b\f\n\r\t";
     static constexpr std::string_view kEsc = "bfnrt";
     std::string out;
-    out.reserve(s.size() + 8);
+    out.reserve(s.size() * 6 + 8);  // the longest escape per input byte (\u00XX): no growth frees a partial copy
     for (std::size_t i = 0; i < s.size();) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
         if (c == '"' || c == '\\') {
