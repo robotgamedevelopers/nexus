@@ -102,7 +102,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // Neither an old server nor an old window can start that exchange (docs/formats.md).
 // SessionsDiff.client_template is read through. A client omitting client-template
 // gets no template, and a server predating it ignores the capability.
-constexpr std::uint64_t kSchemaBuild = 0xc4124a8fde291837ull;
+// Dashboard.id (#1894, the optional stable dashboard profile key) reads through: an older reader skips it, and its
+// absence means the name (docs/formats.md, as #1894 decided; it left this number behind, and main stopped building).
+constexpr std::uint64_t kSchemaBuild = 0xbc0d539e6801cb5full;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before

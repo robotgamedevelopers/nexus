@@ -111,9 +111,13 @@ bool sshHostUsable(std::string_view host, std::string* why);
 // bootstrap names a client.
 Command bootstrapCommand(const Bootstrap& b);
 
+// The safe diagnostic for a failed mobile bootstrap. Raw command output can include a session key.
+std::string bootstrapDiagnostic(const CommandResult& r);
+
 // Runs the command over ssh with `run` and reads its output for the CONNECT line. False, with why (what ssh or the
 // command printed on standard error among it, never the key), when ssh fails or prints no CONNECT line.
-bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why);
+// A mobile window requests the short line. Wire-version refusals must still reach the retry decision.
+bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why, bool brief = false);
 
 // The numeric address of the host ssh reaches: ssh's own HostName for it (`ssh -G host`, run with `run`), resolved,
 // IPv4 first.
