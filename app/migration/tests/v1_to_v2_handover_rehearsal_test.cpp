@@ -855,6 +855,59 @@ void run_functional_rehearsal_for_host(HostKind host) {
         }
     }
 
+    // Step 4b (t-v2-cutover-c5): Re-running execute_cutover on an already-committed host MUST be
+    // refused and MUST leave the sole v1 service-unit backup untouched byte-for-byte!
+    {
+        auto read_all = [](const std::string& path, std::string& out) -> bool {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return false;
+            out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return true;
+        };
+        std::string srv_bak_before, cli_bak_before;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_before));
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_before));
+        }
+        HandoverEngine rerun_eng;
+        const HandoverReport rerun = rerun_eng.execute_cutover(
+            fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(!rerun.status.ok() && rerun.status.code == StatusCode::Refused);
+        std::string srv_bak_after, cli_bak_after;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
+        CHECK(srv_bak_after == srv_bak_before);
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_after));
+            CHECK(cli_bak_after == cli_bak_before);
+        }
+
+        // Also simulate an interrupted probation state (live units already swapped to v2 while
+        // cutover.marker still says "probation\n"): execute_cutover MUST refuse so the swapped
+        // v2 unit is never snapshotted as the v1 rollback baseline.
+        {
+            auto write_all = [](const std::string& path, const std::string& data) -> bool {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                if (!out) return false;
+                out.write(data.data(), static_cast<std::streamsize>(data.size()));
+                return static_cast<bool>(out);
+            };
+            const std::string marker_path = fx.opts.v2_root_dir + "/cutover.marker";
+            CHECK(write_all(marker_path, "probation\n"));
+            HandoverEngine prob_rerun_eng;
+            const HandoverReport prob_rerun = prob_rerun_eng.execute_cutover(
+                fx.opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!prob_rerun.status.ok() && prob_rerun.status.code == StatusCode::Refused);
+            std::string srv_bak_prob, cli_bak_prob;
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_prob));
+            CHECK(srv_bak_prob == srv_bak_before);
+            if (host == HostKind::MacOs) {
+                CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_prob));
+                CHECK(cli_bak_prob == cli_bak_before);
+            }
+            CHECK(write_all(marker_path, "committed\n"));
+        }
+    }
+
     // Step 5: Instant manual rollback back to 1.0.39 restores v1 service units byte-for-byte!
     CHECK(clean_engine.rollback_to_v1(fx.opts, "operator requested instant rollback rehearsal").ok());
     CHECK(clean_engine.phase() == HandoverPhase::RolledBackToV1);
@@ -866,6 +919,41 @@ void run_functional_rehearsal_for_host(HostKind host) {
 
     for (const std::string& act : committed.service_actions) {
         CHECK(act.find("kickstart") == std::string::npos);
+    }
+
+    // Step 5b (t-v2-cutover-c5): Exercise write-once service-backup preservation past the marker
+    // gate (cutover.marker == "rolled_back\n"): even if the live unit differs on a later run,
+    // an existing service-backup/v1-* file is NEVER overwritten.
+    {
+        auto read_all = [](const std::string& path, std::string& out) -> bool {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return false;
+            out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return true;
+        };
+        std::string srv_bak_orig, cli_bak_orig;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_orig));
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_orig));
+        }
+        const std::string patched_unit = "# modified v1 unit after rollback\nExecStart=/usr/local/bin/nexus-v1 --patched\n";
+        {
+            std::ofstream out(fx.opts.v1.server_service_unit_path, std::ios::binary | std::ios::trunc);
+            CHECK(static_cast<bool>(out));
+            out.write(patched_unit.data(), static_cast<std::streamsize>(patched_unit.size()));
+            CHECK(static_cast<bool>(out));
+        }
+        HandoverEngine post_rb_eng;
+        const HandoverReport post_rb = post_rb_eng.execute_cutover(
+            fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(post_rb.status.ok() && post_rb.phase == HandoverPhase::V2Committed);
+        std::string srv_bak_after, cli_bak_after;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
+        CHECK(srv_bak_after == srv_bak_orig);
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_after));
+            CHECK(cli_bak_after == cli_bak_orig);
+        }
     }
 
     // Step 6 (Required Smallest-Check Test): Concurrent writer appending to a v1 draft during execute_cutover
