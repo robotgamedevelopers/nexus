@@ -465,6 +465,7 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
     log_.reset();
     Status rl = fs_.rename(path("log.new"), path("log"));
     if (!rl.is_ok()) {
+        (void)fs_.remove(path("log.new"));
         failed_ = true;
         return rl;
     }
