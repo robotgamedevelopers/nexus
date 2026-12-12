@@ -28,6 +28,12 @@ class PersonalPolicy(unittest.TestCase):
         was = os.environ.get("HOME")
         os.environ["HOME"] = str(self.own_home)
         self.addCleanup(lambda: os.environ.pop("HOME") if was is None else os.environ.update(HOME=was))
+        # The server's list of directories an AI writes (src/server/drivers.cpp wallEnv): this test's temporary one, so
+        # where the system's temporary directory is (/tmp on Linux) decides no configured directory's case.
+        writers = os.environ.get("NEXUS_AI_WRITERS")
+        os.environ["NEXUS_AI_WRITERS"] = str(self.tmp)
+        self.addCleanup(lambda: os.environ.pop("NEXUS_AI_WRITERS", None) if writers is None
+                        else os.environ.update(NEXUS_AI_WRITERS=writers))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],

@@ -141,22 +141,54 @@ def bus_grants(config):
     return [row for row in bus_roster(config) if row[2]]
 
 
-# The floor no configured directory reaches (src/policy/host.cpp wallFloor; drivers/claude/src/wall.ts
-# kCredentialStores): the ssh keys, nexus's own state (its logins, every session), nova-bus's settings (its mark says
-# the caller is nexus-server), the macOS keychains and the person's other credential files, each under HOME.
-FLOOR = (".ssh", ".nexus", ".config/nova-bus", "Library/Keychains", ".config/gh", ".git-credentials", ".netrc",
-         "_netrc", ".config/git/credentials", ".config/nova-secrets")
+# The floor no configured directory reaches (wall_floor.py, generated from wall_floor.txt, the one list every layer
+# takes): the ssh keys, nexus's own state, nova-bus's settings, the keychains and the person's other logins and
+# credential files, each under HOME.
+from wall_floor import FLOOR  # noqa: E402
+
+# The directories an AI's tools write, from the server (src/server/drivers.cpp wallEnv) and then from this launcher for
+# the driver: colon-joined.
+WRITERS_VARIABLE = "NEXUS_AI_WRITERS"
+
+
+def _fold(path):
+    """A path as compared with the floor and the writers: on macOS, whose file systems ignore case by default, in one
+    case (~/.SSH is ~/.ssh). A fold only ever refuses more."""
+    return path.lower() if sys.platform == "darwin" else path
 
 
 def _under(path, root):
+    path, root = _fold(path), _fold(root)
     return path == root or root == "/" or path.startswith(root.rstrip("/") + "/")
 
 
-def write_grants(config):
-    """Every directory some AI's own tools may write, where a configured directory strictly inside one could be renamed
-    and a link put in its place by that AI: each AI's home checkout (its work directory) and writable_dirs, from every
-    row of the registry, and the temporary directories every process of the login writes (TMPDIR, /tmp). Each as
-    given and as it resolves."""
+def real_path(path):
+    """The path as the file system names it: every link resolved and, on macOS, each component in the case it has on
+    disk (F_GETPATH on the directory opened), where os.path.realpath keeps the case it was given."""
+    real = os.path.realpath(path)
+    if sys.platform == "darwin":
+        import fcntl
+        try:
+            fd = os.open(real, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            return real
+        try:
+            named = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0].decode()
+            return named or real
+        except OSError:
+            return real
+        finally:
+            os.close(fd)
+    return real
+
+
+def write_grants(config, environ=None):
+    """The one list of directories an AI's tools write, where a configured directory strictly inside one could be
+    renamed and a link put in its place by that AI: what the server names (WRITERS_VARIABLE: each AI's directory in
+    ais.json, its instances', the temporary directories), and each registry row's home checkout and writable_dirs. With
+    no list from the server (a launcher run by hand), the temporary directories stand in for its part. Each as given
+    and as it resolves."""
+    environ = os.environ if environ is None else environ
     out = set()
     def add(path):
         if isinstance(path, str) and os.path.isabs(path) and path != "/":
@@ -170,8 +202,9 @@ def write_grants(config):
         add(startup.get("home"))
         for d in startup.get("writable_dirs") or []:
             add(d)
-    for t in (os.environ.get("TMPDIR"), "/tmp", "/private/tmp"):
-        add(t)
+    server = environ.get(WRITERS_VARIABLE)
+    for p in (server.split(":") if server is not None else [environ.get("TMPDIR"), "/tmp", "/private/tmp"]):
+        add(p)
     out.discard("/")
     return out
 
@@ -179,15 +212,16 @@ def write_grants(config):
 def directory_refusal(path, grants, home=None):
     """Why a configured readable or writable directory is refused, or "" when it is not. The wall grants a directory by
     its name and every layer under it resolves the name, so a link anywhere in it would grant the link's target (~/.ssh,
-    ~/Documents, another AI's directory): it must be a directory that is its own real path. Never the home directory
-    or above it, nor on the floor (FLOOR), as given or as it resolves. Never strictly inside a directory some AI writes
-    (write_grants), whose writer could swap it for a link after this check."""
-    if not os.path.isdir(path):
+    ~/Documents, another AI's directory): it must be a directory that is its own real path (real_path: on macOS in the
+    case it has on disk too). Never the home directory or above it, nor on the floor (FLOOR), as given or as it
+    resolves. Never strictly inside a directory some AI writes (write_grants), whose writer could swap it for a link
+    after this check."""
+    if not os.path.isabs(path) or not os.path.isdir(path):
         return "is not an existing directory"
-    real = os.path.realpath(path)
+    real = real_path(path)
     if real != path:
-        return (f"is not its own real path (it resolves to {real}): a link in it would grant whatever it names; "
-                "name the directory itself, by its real path")
+        return (f"is not its own real path (it is {real}): a link in it would grant whatever it names; name the "
+                "directory itself, by its real path")
     home = home if home is not None else os.environ.get("HOME", "")
     homes = {h for h in (os.path.normpath(home), os.path.realpath(home)) if os.path.isabs(home) and h != "/"}
     for h in homes:
@@ -198,13 +232,13 @@ def directory_refusal(path, grants, home=None):
             if _under(real, place) or _under(place, real):
                 return f"is, holds or is inside ~/{store}, which no AI's wall reaches"
     for g in sorted(grants):
-        if real != g and _under(real, g):
+        if _fold(real) != _fold(g) and _under(real, g):
             return (f"is inside {g}, a directory an AI writes, which could rename it and put a link in its place; "
                     "give a directory no AI writes the parent of")
     return ""
 
 
-def resolve(config, name, harness=None):
+def resolve(config, name, harness=None, writers=None):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("invalid AI name")
     items = registry_items(config, "show", name)
@@ -261,7 +295,7 @@ def resolve(config, name, harness=None):
         pieces.append(f"# {filename}\n\n{contents}")
         if sum(len(piece.encode()) + 2 for piece in pieces) > MAX_CONTEXT:
             raise ValueError(f"{name}'s startup context exceeds {MAX_CONTEXT} bytes")
-    grants = None
+    grants = writers
     def directories(key):
         nonlocal grants
         roots = spec.get(key, [])
