@@ -713,6 +713,12 @@ public:
 
     void register_secret(std::string value) override {
         if (value.empty()) return;
+        if (value.size() < kRedactorMinSecretLen) {
+            // Vault audit L3: dropped, as at startup, and said so the same way; the line names, never holds, it.
+            vault::wipe_memory(value.data(), value.size());
+            warn_(short_secret_warning("broker"));
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(mu_);
             redactor_.add_secret_view("broker", value);
