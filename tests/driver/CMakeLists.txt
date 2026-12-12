@@ -523,8 +523,8 @@ function(nexus_go_tests_compiled name dir)
 endfunction()
 
 if(TARGET nexus_roadmap_test)
-    add_test(NAME driver_roadmap COMMAND "${CMAKE_BINARY_DIR}/nexus-roadmap-test" "${PROJECT_SOURCE_DIR}/tools/roadmap")
-    set_tests_properties(driver_roadmap PROPERTIES LABELS unit TIMEOUT 120)
+    add_test(NAME driver_roadmap COMMAND "${CMAKE_COMMAND}" -E env "${CMAKE_BINARY_DIR}/nexus-roadmap-test" "${PROJECT_SOURCE_DIR}/tools/roadmap")
+    set_tests_properties(driver_roadmap PROPERTIES LABELS unit TIMEOUT 120 NEXUS_NEEDS nexus_roadmap_test)
 endif()
 
 if(TARGET nexus_cairn_tool)
