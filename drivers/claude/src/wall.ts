@@ -28,7 +28,7 @@
 // Permissions stay bypassed: the sandbox allows every shell command in it without a prompt, and nothing asks.
 
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -602,6 +602,70 @@ export function hardenedGitEnv(env: Readonly<Record<string, string>>): Record<st
         out[`GIT_CONFIG_KEY_${String(first + i)}`] = key;
         out[`GIT_CONFIG_VALUE_${String(first + i)}`] = value;
     });
+    return out;
+}
+
+/**
+ * The directory of nexus's git guard (bin/git-guard/git), first on the harness's PATH: Claude's own git at the start of
+ * a session runs outside the sandbox, and a submodule's `ignore` in .gitmodules beats every config setting above, so
+ * with a submodule whose git directory (behind a gitfile, anywhere) names a filter, `git status` and `git diff` would
+ * run it as the person. The guard puts --ignore-submodules=all on their command line, refuses `git submodule`,
+ * --recurse-submodules and submodule.recurse, and runs the git pinned at the driver's start (pinnedGit), never one
+ * from PATH. It is the driver's own, installed with it: no AI writes it.
+ */
+export const kGitGuardDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../bin/git-guard');
+
+/**
+ * Where git is looked for, by platform, in order: fixed places only, never PATH. On macOS never /usr/bin/git, the
+ * xcrun trampoline that finds the real one through the environment; the selected developer directory's git (from
+ * /var/db/xcode_select_link) is tried after Homebrew's and before the usual ones.
+ */
+export const kGitPlaces: Readonly<Record<string, readonly string[]>> = {
+    darwin: ['/opt/homebrew/bin/git', '/usr/local/bin/git', '<xcode-select>/usr/bin/git',
+        '/Library/Developer/CommandLineTools/usr/bin/git', '/Applications/Xcode.app/Contents/Developer/usr/bin/git'],
+    linux: ['/usr/bin/git', '/bin/git', '/usr/local/bin/git', '/home/linuxbrew/.linuxbrew/bin/git'],
+};
+
+/**
+ * The git the guard runs: the first of kGitPlaces that is an executable file and is not the guard itself, as named
+ * there (not resolved, so the sandbox reads it as it read the same path on PATH); undefined when there is none.
+ */
+export function pinnedGit(platform: string, executable: (p: string) => boolean,
+    realpath: (p: string) => string = realpathSync): string | undefined {
+    const guard = (() => { try { return realpath(`${kGitGuardDir}/git`); } catch { return `${kGitGuardDir}/git`; } })();
+    for (const place of kGitPlaces[platform] ?? []) {
+        let path = place;
+        if (place.startsWith('<xcode-select>')) {
+            try {
+                path = realpath('/var/db/xcode_select_link') + place.slice('<xcode-select>'.length);
+            } catch {
+                continue;
+            }
+        }
+        if (!isAbsolute(path) || !executable(path)) continue;
+        const real = (() => { try { return realpath(path); } catch { return path; } })();
+        if (real === guard || (platform === 'darwin' && real === '/usr/bin/git')) continue;
+        return path;
+    }
+    return undefined;
+}
+
+/** Whether `p` is a regular file this process may run. */
+export function isExecutableFile(p: string): boolean {
+    try {
+        accessSync(p, fsConstants.X_OK);
+        return statSync(p).isFile();
+    } catch {
+        return false;
+    }
+}
+
+/** `env` with the git guard first on its PATH and the pinned git named for it (NEXUS_REAL_GIT), whatever `env` named. */
+export function guardedGitEnv(env: Readonly<Record<string, string>>, realGit: string | undefined): Record<string, string> {
+    const out: Record<string, string> = { ...env, PATH: `${kGitGuardDir}:${env['PATH'] ?? '/usr/bin:/bin'}` };
+    // With none pinned, none named: the guard then refuses every git rather than find one.
+    if (realGit !== undefined && isAbsolute(realGit)) out['NEXUS_REAL_GIT'] = realGit;
+    else Reflect.deleteProperty(out, 'NEXUS_REAL_GIT');
     return out;
 }
 

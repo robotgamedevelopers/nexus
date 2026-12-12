@@ -1363,3 +1363,23 @@ func TestExecHelpGivesTheCloneRecipe(t *testing.T) {
 	assert.Contains(t, out, `password=$GH_GATE_TOKEN`)
 	assert.Contains(t, out, "(ssh <machine> '<cmd>' too) has NOVA_SECRETS_STORE and\n  NOVA_SECRETS_SEAT, so a bare exec opens")
 }
+
+// No git inside a submodule of the store: status and diff take --ignore-submodules=all on their command line, which
+// nothing in a .gitmodules overrides; other commands are given as they are.
+func TestNoSubmoduleGit(t *testing.T) {
+	require.Equal(t, []string{"status", "--ignore-submodules=all", "--porcelain", "-z"}, noSubmoduleGit([]string{"status", "--porcelain", "-z"}))
+	require.Equal(t, []string{"diff", "--ignore-submodules=all", "--quiet", "HEAD", "--", "f"}, noSubmoduleGit([]string{"diff", "--quiet", "HEAD", "--", "f"}))
+	require.Equal(t, []string{"rev-parse", "HEAD"}, noSubmoduleGit([]string{"rev-parse", "HEAD"}))
+	require.Empty(t, noSubmoduleGit(nil))
+	h := newHarness(t)
+	tl := tool{environ: h.environ, run: h.run, lookPath: func(name string) (string, error) { return "/bin/" + name, nil }}
+	_, _ = tl.gitRun(h.store, "status", "--porcelain")
+	var seen bool
+	for _, c := range h.calls {
+		if c.name == "git" && len(c.args) > 1 && c.args[0] == "status" {
+			seen = true
+			require.Equal(t, "--ignore-submodules=all", c.args[1])
+		}
+	}
+	require.True(t, seen, "the store's git status ran")
+}
