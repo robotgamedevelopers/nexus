@@ -1343,6 +1343,8 @@ void Server::openSignIn(const std::string& host) {
     };
     e.log = [](const std::string& line) { std::fprintf(stderr, "nexus-server: %s\n", line.c_str()); };
     signIns_ = std::make_unique<SignInRunner>(std::move(o), std::move(e));
+    // open() already uses the kill grace when sweeping a previous runner.
+    signIns_->setTiming(limits_.current());
     std::string why;
     if (!signIns_->open(&why)) {
         std::fprintf(stderr, "nexus-server: sign-in: %s; accounts are signed in by a paste in the window\n",
@@ -2853,7 +2855,7 @@ void Server::pushLimits() {
     limitsPushed_ = limits_.generation();
     if (drivers_) drivers_->setLimits(l);
     if (hub_) hub_->setSignInDeadlineMs(l.signInDeadlineMs);
-    if (signIns_) signIns_->setTiming(l.signInKillGraceMs, l.signInHelperMs, l.signInReplayMs);
+    if (signIns_) signIns_->setTiming(l);
     if (probes_) probes_->setDeadline(l.probeMs);
     book_.notReadyRecheckMs = l.notReadyRecheckMs;
     book_.readyRecheckMs = l.readyRecheckMs;
@@ -3633,7 +3635,7 @@ bool ask(const Paths& p, const std::string& request, const std::string& self, st
             }
         }
         if (std::chrono::steady_clock::now() >= deadline) {
-            *why = last + " within " + std::to_string(newLimitMs / 1000) + " s; see " + p.log;
+            *why = last + " within " + policy::timerText(newLimitMs) + "; see " + p.log;
             return false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

@@ -553,6 +553,8 @@ not know, or a value that is not a whole number is refused whole, never clamped:
 `policy: server_limits ... outside ...` once, and `config reload` answers `refused: server_limits: ...` and applies
 nothing. A command that runs apart from the server (`nexus-server new`, `config sign-in`, the check after a reload) reads
 the same keys once and, on a refusal, says so and uses the built-in values. Times are milliseconds.
+A probe or bus listener reports the interval captured when it started, even if a reload changes
+the next interval. The sign-in runner takes the configured grace before it checks for processes left by an earlier server.
 
 | Key | Default | Range | What it is |
 |---|---|---|---|
@@ -566,7 +568,7 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | `signin_kill_grace_ms` | 2000 | 100 to 60000 | a sign-in process ended: the wait between SIGTERM and SIGKILL |
 | `signin_helper_ms` | 2000 | 100 to 60000 | the sign-in helper's wait to say its line |
 | `signin_replay_ms` | 5000 | 100 to 60000 | a sign-in replay's wait for an answer |
-| `bus_delivery_timeout_ms` | 8000 | 1000 to 120000 | nova-bus's `--exec` deadline for one delivery |
+| `bus_delivery_timeout_ms` | 8000 | 1000 to 120000 | the listener's deadline for one delivery. The external nova-bus helper still has its own eight-second deadline |
 | `bus_retry_ms` | 2000 | 100 to 60000 | the wait before a bus hook that exited is started again |
 | `bus_refused_retry_cap_ms` | 30000 | 1000 to 600000 | the cap of the doubling restart wait while an inbox keeps refusing (it starts at 1 s) |
 | `bus_release_wait_ms` | 5000 | 4000 to 60000 | how long a hook asked to release its inbox is waited for before it is killed (nova-bus's own clean exit takes up to 4 s) |

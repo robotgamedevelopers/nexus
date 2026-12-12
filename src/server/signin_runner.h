@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 
+#include "policy/timers.h"
 #include "sync/secrets.h"
 #include "sync/signin.h"
 
@@ -89,7 +90,7 @@ public:
     bool open(std::string* why);
     // For each account's directory under the accounts' directory, a sign-in's config directory (.signin) left behind:
     // its `claude setup-token`, if it still runs, is ended (its process group: SIGTERM, then SIGKILL after
-    // kKillGraceMs), and the directory removed. A process is taken as this server's own only while it holds the lock
+    // the configured grace), and the directory removed. A process is taken as this server's own only while it holds the lock
     // in .signin/lock that the runner gave it at its start (an inherited descriptor); its group is .signin/pid. One
     // line each, for server.log.
     std::vector<std::string> sweep();
@@ -113,16 +114,16 @@ public:
     bool running(const std::string& account) const { return procs_.count(account) != 0; }
     // The policy's steps (policy/limits.h): the grace between SIGTERM and SIGKILL of a process ended, the helper's wait
     // to say its line, and a replay's wait for an answer. Each applies from the next one begun.
-    void setTiming(std::uint64_t killGraceMs, std::uint64_t helperMs, std::uint64_t replayMs) {
-        killGraceMs_ = killGraceMs;
-        helperMs_ = helperMs;
-        replayMs_ = replayMs;
+    void setTiming(const policy::ServerTimers& timers) {
+        killGraceMs_ = timers.signInKillGraceMs;
+        helperMs_ = timers.signInHelperMs;
+        replayMs_ = timers.signInReplayMs;
     }
 
 private:
-    std::uint64_t killGraceMs_ = 2000;
-    std::uint64_t helperMs_ = 2000;
-    std::uint64_t replayMs_ = 5000;
+    std::uint64_t killGraceMs_ = policy::kDefaultTimers.signInKillGraceMs;
+    std::uint64_t helperMs_ = policy::kDefaultTimers.signInHelperMs;
+    std::uint64_t replayMs_ = policy::kDefaultTimers.signInReplayMs;
     struct Proc {
         std::uint64_t id = 0;
         pid_t pid = -1;

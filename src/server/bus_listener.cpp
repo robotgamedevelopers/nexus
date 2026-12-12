@@ -29,8 +29,7 @@ namespace nexus::server {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using namespace std::chrono_literals;
-// The restart wait after a hook exits, the cap on the refused restart's doubling, and nova-bus's --exec deadline for one
+// The restart wait after a hook exits, the cap on the refused restart's doubling, and the listener's deadline for one
 // delivery are the policy's (policy/limits.h bus_retry_ms, bus_refused_retry_cap_ms, bus_delivery_timeout_ms), members
 // of BusListeners (bus_listener.h), whose defaults are today's values until the server gives it the policy's.
 // A refused delivery (a signed-out account, a busy queue) ends the hook by design: its helper exits nonzero so the
@@ -41,11 +40,7 @@ using namespace std::chrono_literals;
 // clean exit is its read (readBlock, 1 s), an --exec helper's end (WaitDelay, 1 s) and the release of its presence key
 // (cleanupTimeout, 2 s): 4 s. The wait used to be 2.5 s, short of that, so a hook releasing over a slow Redis was
 // killed with its key still set, and the next server's hook waited out the key's 30 s (models/BusRelease.tla Kill).
-constexpr auto kReleaseWait = 5s;
-// What the server log says of a delivery cut before it was taken.
-constexpr char kCutAtDeadline[] = "a delivery was not taken within nova-bus's 8 s --exec deadline; it stays on the bus "
-                                  "and is tried again (a body too large to arrive and be put in place in 8 s is never "
-                                  "delivered)";
+
 constexpr char kNarrowSocket[] = "the system refused a delivery socket of 1 MiB each way (raise kern.ipc.maxsockbuf "
                                  "on macOS, net.core.wmem_max and rmem_max on Linux); the message stays on the bus";
 constexpr char kCutShort[] = "a delivery ended before its whole message arrived (nova-bus's 8 s --exec deadline, or "
@@ -171,6 +166,7 @@ struct BusListeners::Hook {
     bool prefixedNames = false;
     std::string watched, watchedSignature, parkedWhy;
     Clock::time_point retryAt{}, deadline{};
+    Clock::duration interval{};    // the policy value when this delivery or release started
     std::string lastFailure, statusPrefix;
 
     Hook(std::string inbox, std::string redis) : name(std::move(inbox)), address(std::move(redis)) {}
@@ -201,7 +197,8 @@ struct BusListeners::Hook {
     void retire(Clock::duration wait) {
         closeInbox();
         if (pid > 0) ::kill(-pid, SIGTERM);
-        deadline = Clock::now() + wait;
+        interval = wait;
+        deadline = Clock::now() + interval;
     }
 
     void stop() {
@@ -366,14 +363,18 @@ struct BusListeners::Hook {
                 return false;
             }
             connection = fd;
-            deadline = Clock::now() + deliveryTimeout;
+            interval = deliveryTimeout;
+            deadline = Clock::now() + interval;
         }
         if (awaitingFlush) return false;
         // A delivery cut (nova-bus's 8 s deadline, the helper's end) stays on the bus and comes again whole, never
         // lost or taken twice. A body too large to arrive and be put in place in 8 s on this machine never fits: said,
         // once, as each cut is (docs/accounts.md, "Message bus ownership").
         if (Clock::now() >= deadline) {
-            reportOnce(name, kCutAtDeadline, report);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(interval).count();
+            reportOnce(name, "a delivery was not taken within the listener's " +
+                       policy::timerText(static_cast<std::uint64_t>(ms)) +
+                       " deadline; it stays on the bus and is tried again", report);
             disconnect();
             return false;
         }
@@ -419,7 +420,7 @@ struct BusListeners::Hook {
 };
 
 BusListeners::BusListeners(std::string home, std::string self, std::function<void(const std::string&)> report)
-    : home_(std::move(home)), self_(std::move(self)), report_(std::move(report)), releaseWait_(kReleaseWait) {}
+    : home_(std::move(home)), self_(std::move(self)), report_(std::move(report)) {}
 BusListeners::~BusListeners() { release(); }
 
 void BusListeners::release() {
@@ -441,7 +442,7 @@ void BusListeners::reapStopped() {
         if (Clock::now() < hook->deadline) return false;
         // Past the wait: the hook is killed (its destructor), and Redis keeps its presence key until the key's TTL.
         if (report_) report_("message bus for " + hook->name + ": the hook did not exit within " +
-                             std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(releaseWait_).count()) +
+                             std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(hook->interval).count()) +
                              " ms of being asked to release its inbox, so it was killed; the next hook for it may wait "
                              "up to 30 s for its presence to lapse");
         return true;

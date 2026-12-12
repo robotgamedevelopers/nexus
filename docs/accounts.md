@@ -1128,7 +1128,7 @@ nova-bus gives each delivery 8 seconds (its `--exec` deadline). A delivery cut b
 a hook's end, a disk too full to stage the body) stays on the bus and comes again whole, and is never delivered twice.
 A body is not split to fit: one too large to cross from the bus and be put in place within those 8 seconds on that
 machine (hundreds of MiB, at the speed of nova-bus and the disk) is tried again and again and never delivered, and the
-server log says so, once for each run of cuts (`a delivery was not taken within nova-bus's 8 s --exec deadline`, or
+server log says so, once for each run of cuts (`a delivery was not taken within the listener's 8 s deadline`, or
 `a delivery ended before its whole message arrived`). The bus's Redis holds at most 512 MiB in one
 field unless it is configured otherwise.
 

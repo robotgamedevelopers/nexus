@@ -33,13 +33,14 @@
 #include <string_view>
 #include <vector>
 
+#include "policy/timers.h"
 #include "sync/secrets.h"
 
 namespace nexus::sync {
 
 // A flow's deadline: 10 minutes from its process's start. A guess, not a measurement: long enough to sign in, two-step
 // check included; short enough that a page left unfinished does not hold the account's process for long.
-constexpr std::uint64_t kSignInDeadlineMs = 10 * 60 * 1000;
+constexpr std::uint64_t kSignInDeadlineMs = policy::kDefaultTimers.signInDeadlineMs;
 // How long past its deadline a flow whose callback went to the program's listener has before its process is told to
 // end: the program is exchanging the code for the login, a request of a second or so. A guess, not measured: many
 // times that, and short beside the deadline.
