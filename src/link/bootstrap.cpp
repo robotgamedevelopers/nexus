@@ -232,8 +232,10 @@ bool sshHostUsable(std::string_view host, std::string* why) {
 }
 
 bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why, bool brief) {
-    if (!b.local && !sshHostUsable(b.host, why))
+    if (!b.local && !sshHostUsable(b.host, why)) {
+        if (brief) *why = "Check the server address.";
         return false;
+    }
     const Command c = bootstrapCommand(b);
     const CommandResult r = run(c, b.timeoutSeconds);
     std::istringstream lines(r.out);

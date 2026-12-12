@@ -802,8 +802,13 @@ void FrameHost::pollLink() {
     view->status = s.phase == sync::LinkPhase::Connected ? std::string() :
         sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
     // The in-app runner already supplies a complete caption. A long host would push the reason offscreen.
-    if (!NEXUS_PROCESSES && s.phase == sync::LinkPhase::Failed) view->status = s.problem;
     view->refusal = s.refused && s.phase == sync::LinkPhase::Failed ? s.problem : std::string();
+    if (!NEXUS_PROCESSES && s.phase == sync::LinkPhase::Failed) {
+        view->status = s.problem;
+        // Keep the full version instructions on the update card.
+        if (!sync::refusalIn(view->refusal).empty())
+            view->status = s.problem.starts_with("This window") ? "Update this app." : "Update nexus-server.";
+    }
 }
 
 void LinkSecrets::closeVault() {
