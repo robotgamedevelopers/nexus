@@ -422,6 +422,9 @@ public:
     uint64_t refusals = 0;
 
 private:
+    void acceptPolicy(policy::Host& host);
+    bool refusePolicy(policy::Host& host, uint64_t generation, const std::string& why);
+    std::optional<uint64_t> checkedGeneration_;   // the timer checked it before a frame read its own context
     std::string lastContext_;   // the context as the cache sees it: a draft the rules do not read is only its class
     bool draftCommandsOnly_ = false;    // the last answer used said draft_commands_only
     uint64_t generation_ = 0;

@@ -1524,7 +1524,35 @@ policy::Host* stockClient() {
 }
 
 uint64_t WindowApplication::refreshPolicy(policy::Host& host) {
-    return host.refresh();
+    const auto generation = host.refresh();
+    if (generation == appliedGeneration_ || generation == checkedGeneration_) return generation;
+    // A hidden overlay draws no frames. Check the ready program on the host's own thread before even the
+    // hotkey reads it. Leave the frame cache alone: on reveal it still needs the answer for the actual tab.
+    const auto why = windowPolicyProblem(host);
+    if (why.empty()) acceptPolicy(host);
+    else refusePolicy(host, generation, why);
+    checkedGeneration_ = generation;
+    return generation;
+}
+
+void WindowApplication::acceptPolicy(policy::Host& host) {
+    refused.clear();
+    if (const auto failed = host.verdict(true, {}); !failed.empty())
+        std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+}
+
+bool WindowApplication::refusePolicy(policy::Host& host, uint64_t generation, const std::string& why) {
+    if (const auto failed = host.verdict(false, why); !failed.empty())
+        std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+    if (!host.reject()) return false;
+    refusedWhy = why;
+    ++refusals;
+    refused = "The client policy edit was refused: " + why +
+        ". The last good settings stay; fix client/window.star or config.json and apply again.";
+    std::fprintf(stderr, "nexus: %s\n", refused.c_str());
+    // reject restores the program and its stamp but keeps the generation. Do not overwrite the refusal on reveal.
+    appliedGeneration_ = generation;
+    return true;
 }
 
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
@@ -1621,12 +1649,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
             mayClose, caption, autoLabel, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
     };
     bool good = read();
-    if (good && generation != appliedGeneration_) {
-        refused.clear();
-        // Taken: said beside the bundle, for whoever applied it (Host::verdict).
-        if (const auto failed = host.verdict(true, {}); !failed.empty())
-            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
-    }
+    if (good && generation != appliedGeneration_ && generation != checkedGeneration_) acceptPolicy(host);
     // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, what
     // shows stays as it was, one line in the client log says why (which setting, and why), nothing is drawn in the
     // person's window (Glenn, 2026-12-05: "please don't show me stuff like this"; "this goes to the AI who did the
@@ -1635,18 +1658,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     // `nexus-policy apply client` (Host::verdict), to fix and apply again (the owner, 2026-12-04: "yes. if you can't
     // update it, you fall back and try again."; docs/ui-configuration.md, "Changing the UI live"). An edit no one
     // applied (a bundle a deploy left for an older window) is the log's alone.
-    if (!good && appliedGeneration_ && generation != *appliedGeneration_) {
-        if (const auto failed = host.verdict(false, why); !failed.empty())
-            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
-    }
-    if (!good && appliedGeneration_ && generation != *appliedGeneration_ && host.reject()) {
-        refusedWhy = why;
-        ++refusals;
-        refused = "The client policy edit was refused: " + why +
-            ". The last good settings stay; fix client/window.star or config.json and apply again.";
-        std::fprintf(stderr, "nexus: %s\n", refused.c_str());
-        generation_ = generation;
-        appliedGeneration_ = generation;
+    if (!good && appliedGeneration_ && generation != *appliedGeneration_ && refusePolicy(host, generation, why)) {
         why.clear();
         good = read();
     }

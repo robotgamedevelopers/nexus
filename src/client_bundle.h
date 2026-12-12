@@ -3,7 +3,7 @@
 // the window's own validator and written as its applied bundle, ~/.nexus/client/policy.bundle.json, by the path a
 // bundle applied on this machine takes: checked before anything is written (a fresh client host compiles it with the
 // person's layer beside it, then windowPolicyProblem reads its answers), written whole or not at all (a rename), and
-// adopted live by the window's policy reader at its next frame boundary, which writes the verdict for it
+// adopted live by the window's policy reader at its next frame or desktop policy tick, which writes the verdict for it
 // (policy.verdict.json). A bundle the window refuses is never written: its file and its rules stay as they were, the
 // verdict names the refused stamp and why, and the client log says so; nothing is drawn in the window. The person's
 // layer (ui-layer.json) is never touched: it stays the window's own, on top. models/UiBundle.tla Deliver.
