@@ -1077,7 +1077,7 @@ bool start(void* context, PrStudioApp* studio) {
         prAppTimerSet(prStudioAppApp(studio), kLockTickTag, kLockTickSeconds, kLockTickSeconds);
         // A normal window reads the policy's idle timeout too (appEvent).
         if (!a.overlay) {
-            a.hotkeyGeneration = a.view.application->refresh();
+            a.hotkeyGeneration = a.view.windowApp.refreshPolicy(*a.view.application);
             prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
         }
     }
@@ -1100,7 +1100,7 @@ bool start(void* context, PrStudioApp* studio) {
 #endif
         coverScreen(surface);
     }
-    a.hotkeyGeneration = a.view.application->refresh();
+    a.hotkeyGeneration = a.view.windowApp.refreshPolicy(*a.view.application);
     std::string why;
     a.registeredHotkey = overlayBinding(*a.view.application, why);
     if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
@@ -1233,7 +1233,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     if (!a.overlay) {
         // A normal window has no hotkey; the policy's idle timeout is all it reads.
         if (a.lock && e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
-            const auto generation = a.view.application->refresh();
+            const auto generation = a.view.windowApp.refreshPolicy(*a.view.application);
             if (generation == a.hotkeyGeneration) return;
             a.hotkeyGeneration = generation;
             std::string why;
@@ -1247,7 +1247,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)), false,
             true);
     } else if (e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
-        const auto generation = a.view.application->refresh();
+        const auto generation = a.view.windowApp.refreshPolicy(*a.view.application);
         if (generation == a.hotkeyGeneration) return;
         a.hotkeyGeneration = generation;
         std::string why;

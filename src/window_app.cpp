@@ -1523,6 +1523,10 @@ policy::Host* stockClient() {
     return stock.host.get();
 }
 
+uint64_t WindowApplication::refreshPolicy(policy::Host& host) {
+    return host.refresh();
+}
+
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
     bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui,
     const char* platform, const std::string* draft) {

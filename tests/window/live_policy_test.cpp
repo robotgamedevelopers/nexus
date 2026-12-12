@@ -148,6 +148,32 @@ int main() {
     CHECK(has(verdict(), "\"bundle\":\"" + stampOf(ease) + "\"") && has(verdict(), "\"applied\":true"));
     CHECK(window.refusals == 4);
 
+    // The overlay's policy timer runs without a frame. Feed it ready generations directly, with no watcher or clock.
+    // A refused edit must be rolled back before the timer reads even the hotkey, and before another edit can replace
+    // the last good program. Neither a second tick nor the first frame should overwrite that refusal.
+    {
+        nexus::policy::Host hidden("client");
+        nexus::WindowApplication overlay;
+        update(hidden, overlay, 0);
+        const auto goodGeneration = hidden.adopt(linear, why);
+        CHECK(goodGeneration != 0 && overlay.refreshPolicy(hidden) == goodGeneration);
+        CHECK(has(verdict(), stampOf(linear)) && has(verdict(), "\"applied\":true"));
+        const auto badGeneration = hidden.adopt(bad, why);
+        CHECK(badGeneration > goodGeneration && overlay.refreshPolicy(hidden) == badGeneration);
+        const auto refused = verdict();
+        CHECK(has(refused, stampOf(bad)) && has(refused, "\"applied\":false") && has(refused, "scanner_motion"));
+        CHECK(nexus::windowPolicyProblem(hidden).empty());
+        const auto decisions = hidden.decisions();
+        CHECK(overlay.refreshPolicy(hidden) == badGeneration && hidden.decisions() == decisions);
+        update(hidden, overlay, 0);
+        CHECK(overlay.refusals == 1 && overlay.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+        CHECK(verdict() == refused);
+        const auto repaired = hidden.adopt(ease, why);
+        CHECK(repaired > badGeneration && overlay.refreshPolicy(hidden) == repaired);
+        CHECK(has(verdict(), stampOf(ease)) && has(verdict(), "\"applied\":true"));
+        CHECK(overlay.refused.empty());
+    }
+
     // A bad edit with nothing good before it in this host (the first answer read) is not a live refusal: the window uses
     // the packaged rules, as before.
     nexus::policy::Host fresh("client");

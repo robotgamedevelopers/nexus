@@ -386,6 +386,8 @@ std::string windowPolicyProblem(policy::Host& host);
 
 class WindowApplication {
 public:
+    // The desktop's policy timer and startup read this before using settings outside a frame.
+    uint64_t refreshPolicy(policy::Host& host);
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
                 std::size_t activeTab, std::size_t tabCount, const std::string& group = {}, SignInAccount account = {},
                 bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}",
