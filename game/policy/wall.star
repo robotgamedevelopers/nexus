@@ -23,7 +23,10 @@ PERSONAL_SUFFIXES = [
     "/Documents",
     "/Desktop",
     "/Downloads",
+    "/Library",
     "/.ssh",
+    "/.aws",
+    "/.gnupg",
     "/.nexus",
 ]
 
@@ -36,17 +39,35 @@ FORBIDDEN_ROOTS_LOWER = [
     "/library",
 ]
 
-def _has_control_byte(s):
+# Alias / firmlink / procfs prefixes that can reach /Users or other hosts' trees lexically.
+FORBIDDEN_PREFIXES_LOWER = [
+    "/system/volumes/data",
+    "/volumes",
+    "/proc",
+]
+
+def _has_disallowed_char(s):
+    # Strictly printable ASCII (0x20..0x7E): rejects control bytes (NUL/CR/LF/DEL)
+    # and non-ASCII Unicode characters that APFS folds/normalizes (e.g. U+017F, U+00DF).
     for i in range(len(s)):
         ch = s[i]
-        if ch < " " or ch == "\x7f":
+        if ch < " " or ch > "~":
             return True
     return False
+
+def _valid_ai_name(ai):
+    if not ai or type(ai) != "string" or len(ai) > 64:
+        return False
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+    for i in range(len(ai)):
+        if allowed.find(ai[i]) < 0:
+            return False
+    return ai[0] != "." and ai[0] != "-"
 
 def _norm(p):
     if not p or type(p) != "string":
         return ""
-    if not p.startswith("/") or _has_control_byte(p):
+    if not p.startswith("/") or _has_disallowed_char(p):
         return ""
     parts = []
     for seg in p.split("/"):
@@ -60,6 +81,19 @@ def _norm(p):
     return "/" + "/".join(parts)
 
 def _is_under_or_eq(path, parent):
+    """Strict case-sensitive containment check (used for ALLOW / subset checks)."""
+    path = _norm(path)
+    parent = _norm(parent)
+    if not path or not parent:
+        return False
+    if path == parent:
+        return True
+    if parent == "/":
+        return path.startswith("/")
+    return path.startswith(parent + "/")
+
+def _is_under_or_eq_ci(path, parent):
+    """Case-insensitive containment check (used ONLY for DENY floor checks)."""
     path = _norm(path)
     parent = _norm(parent)
     if not path or not parent:
@@ -72,22 +106,33 @@ def _is_under_or_eq(path, parent):
         return pl.startswith("/")
     return pl.startswith(ql + "/")
 
-def _is_safe_path(path, home):
+def _is_own_ai_nexus_dir(path, home, ai):
+    if not home or not _valid_ai_name(ai):
+        return False
+    return _is_under_or_eq(path, home + "/.nexus/server/ais/" + ai)
+
+def _is_safe_path(path, home, ai = ""):
     p = _norm(path)
     h = _norm(home)
     if not p or ":" in p:
         return False
+    pl = p.lower()
     # Never /, ~, or any ancestor of home (/Users, /home, etc.), nor /System, /Library, /Volumes whole.
-    if p.lower() in FORBIDDEN_ROOTS_LOWER:
+    if pl in FORBIDDEN_ROOTS_LOWER:
         return False
-    if h and _is_under_or_eq(h, p):
+    for pref in FORBIDDEN_PREFIXES_LOWER:
+        if _is_under_or_eq_ci(p, pref):
+            return False
+    if h and _is_under_or_eq_ci(h, p):
         return False
     for suf in PERSONAL_SUFFIXES:
-        if h and _is_under_or_eq(p, h + suf):
+        if h and _is_under_or_eq_ci(p, h + suf):
+            if suf == "/.nexus" and _is_own_ai_nexus_dir(p, h, ai):
+                continue
             return False
     return True
 
-def _filter_paths(paths, home):
+def _filter_paths(paths, home, ai = ""):
     seen = {}
     out = []
     h = _norm(home)
@@ -100,7 +145,7 @@ def _filter_paths(paths, home):
         elif p == "~":
             p = h
         p = _norm(p)
-        if _is_safe_path(p, h) and p not in seen:
+        if _is_safe_path(p, h, ai) and p not in seen:
             seen[p] = True
             out.append(p)
     return out
@@ -108,6 +153,7 @@ def _filter_paths(paths, home):
 def resolve_wall(context, config = {}):
     """Computes safe read/write/egress wall for an AI seat (1st admin seat vs non-admin vs child)."""
     home = _norm(context.get("home", "/Users/glenn"))
+    ai = context.get("ai", "")
     is_admin = bool(context.get("is_admin", False))
     is_child = bool(context.get("is_child", False))
     ai_dirs = context.get("ai_dirs", [])
@@ -116,11 +162,12 @@ def resolve_wall(context, config = {}):
     work_roots = config.get("work_roots", [])
     extra_reads = config.get("reads", [])
 
-    write = _filter_paths(ai_dirs + work_roots + temp_dirs, home)
-    read = _filter_paths(SYSTEM_READS + sdks + extra_reads + write, home)
+    write = _filter_paths(ai_dirs + work_roots + temp_dirs, home, ai)
+    read = _filter_paths(SYSTEM_READS + sdks + extra_reads + write, home, ai)
     egress = list(config.get("egress", ["api.anthropic.com:443", "generativelanguage.googleapis.com:443"]))
     return {
         "home": home,
+        "ai": ai,
         "read": read,
         "write": write,
         "egress": egress,
@@ -130,6 +177,8 @@ def resolve_wall(context, config = {}):
 
 def narrow_child_wall(parent_wall, child_request):
     """Guarantees child wall is strictly a subset of parent_wall; refuses any widening attempt."""
+    home = _norm(parent_wall.get("home", ""))
+    ai = parent_wall.get("ai", "")
     p_read = [_norm(x) for x in parent_wall.get("read", []) if _norm(x)]
     p_write = [_norm(x) for x in parent_wall.get("write", []) if _norm(x)]
     p_egress = parent_wall.get("egress", [])
@@ -146,6 +195,8 @@ def narrow_child_wall(parent_wall, child_request):
         nw = _norm(w)
         if not nw:
             return {"ok": False, "reason": "WALL REFUSED: invalid child write path " + repr(w)}
+        if not _is_safe_path(nw, home, ai):
+            return {"ok": False, "reason": "WALL REFUSED: child write path '" + nw + "' violates wall floor"}
         matched = False
         for pw in p_write:
             if _is_under_or_eq(nw, pw):
@@ -163,6 +214,8 @@ def narrow_child_wall(parent_wall, child_request):
         nr = _norm(r)
         if not nr:
             return {"ok": False, "reason": "WALL REFUSED: invalid child read path " + repr(r)}
+        if not _is_safe_path(nr, home, ai):
+            return {"ok": False, "reason": "WALL REFUSED: child read path '" + nr + "' violates wall floor"}
         matched = False
         for pr in allowed_read:
             if _is_under_or_eq(nr, pr):
@@ -178,6 +231,8 @@ def narrow_child_wall(parent_wall, child_request):
 
     return {
         "ok": True,
+        "home": home,
+        "ai": ai,
         "read": norm_read,
         "write": norm_write,
         "egress": list(child_request.get("egress", [])),
@@ -188,9 +243,10 @@ def narrow_child_wall(parent_wall, child_request):
 def test_wall_policy():
     ctx = {
         "home": "/Users/glenn",
+        "ai": "emma",
         "is_admin": False,
         "is_child": False,
-        "ai_dirs": ["/Users/glenn/NexusWorkspaces/emma"],
+        "ai_dirs": ["/Users/glenn/NexusWorkspaces/emma", "/Users/glenn/.nexus/server/ais/emma"],
         "temp": ["/tmp/emma"],
         "sdks": ["/opt/nova/sdk"],
     }
@@ -200,6 +256,8 @@ def test_wall_policy():
             fail("wall_floor failed to drop forbidden path: " + bad)
     if "/Users/glenn/NexusWorkspaces/emma" not in w["write"]:
         fail("AI workspace missing from write list")
+    if "/Users/glenn/.nexus/server/ais/emma" not in w["write"]:
+        fail("AI own ~/.nexus/server/ais/<ai> dir must be allowed")
     if w["allow_ssh"] or w["allow_secrets_exec"]:
         fail("non-admin wall must forbid ssh and secrets.exec")
 
@@ -213,7 +271,7 @@ def test_wall_policy():
     if sub_bad_w["ok"] or sub_bad_r["ok"] or sub_bad_s["ok"]:
         fail("child widening attempt must be refused")
 
-    # Regression tests: dot-dot traversal, double-slash, case-insensitivity, /.nexus, and default work_roots
+    # Regression tests: default work_roots isolation
     w_default = resolve_wall(ctx)
     if "/Users/glenn/NexusWorkspaces" in w_default["write"] or "/Users/glenn/NexusWorkspaces" in w_default["read"]:
         fail("default resolve_wall must not grant access to all of ~/NexusWorkspaces")
@@ -221,35 +279,49 @@ def test_wall_policy():
     if "/Users/glenn/NexusWorkspaces/shared" not in w_explicit["write"]:
         fail("explicit work_roots config must still be honored")
 
-    w_tricky = resolve_wall(ctx, {"reads": [
+    # Regression tests: dot-dot, //, ASCII case, APFS Unicode case-folding, firmlinks, /.nexus isolation, ~/.aws, ~/.gnupg, ~/Library
+    hostile = [
         "/Users/glenn/NexusWorkspaces/../.ssh",
         "/Users//glenn/.ssh",
         "/Users/glenn/.SSH",
         "/Users/glenn/music",
         "/library",
-        "/Users/glenn/.nexus/server/ais/other",
+        "/Users/glenn/.\u017fsh",
+        "/Users/glenn/.\u00dfh",
+        "/Users/glenn/.\u1e9eh",
+        "/Users/glenn/Mu\u017fic",
+        "/Users/glenn/.nexu\u017f/secrets",
+        "/Users/glenn/.nexus",
         "/Users/glenn/.nexus/secrets",
+        "/Users/glenn/.nexus/server",
+        "/Users/glenn/.nexus/server/ais/other",
+        "/Users/glenn/.aws",
+        "/Users/glenn/.gnupg",
+        "/Users/glenn/Library/Keychains",
+        "/System/Volumes/Data/Users/glenn/.ssh",
+        "/Volumes/Macintosh HD/Users/glenn/.ssh",
+        "/proc/self/root/Users/glenn/.ssh",
         "/Users/glenn/NexusWorkspaces/emma\x00/.ssh",
-    ]})
-    for bad in [
-        "/Users/glenn/NexusWorkspaces/../.ssh",
-        "/Users//glenn/.ssh",
-        "/Users/glenn/.ssh",
-        "/Users/glenn/.SSH",
-        "/Users/glenn/music",
-        "/library",
-        "/Users/glenn/.nexus/server/ais/other",
-        "/Users/glenn/.nexus/secrets",
-    ]:
+    ]
+    w_tricky = resolve_wall(ctx, {"reads": hostile})
+    for bad in hostile:
         if bad in w_tricky["read"] or bad in w_tricky["write"]:
             fail("wall_floor failed to drop bypass path: " + bad)
 
+    # Child dot-dot, control-byte, case-sensitive widening (/TMP/EMMA under /tmp/emma), and raw parent floor enforcement
     sub_dotdot_w = narrow_child_wall(w_default, {"read": [], "write": ["/Users/glenn/NexusWorkspaces/emma/../../.ssh"], "egress": []})
     sub_dotdot_r = narrow_child_wall(w_default, {"read": ["/Users/glenn/NexusWorkspaces/emma/../../.nexus/secrets"], "write": [], "egress": []})
     sub_dotdot_tmp = narrow_child_wall(w_default, {"read": [], "write": ["/tmp/emma/.."], "egress": []})
     sub_ctrl = narrow_child_wall(w_default, {"read": ["/usr/bin\n/etc/passwd"], "write": [], "egress": []})
-    if sub_dotdot_w["ok"] or sub_dotdot_r["ok"] or sub_dotdot_tmp["ok"] or sub_ctrl["ok"]:
-        fail("child dot-dot / control-byte widening attempt must be refused")
+    sub_case_w = narrow_child_wall(w_default, {"read": [], "write": ["/TMP/EMMA"], "egress": []})
+    sub_case_w2 = narrow_child_wall(w_default, {"read": [], "write": ["/tmp/Emma/x"], "egress": []})
+    if sub_dotdot_w["ok"] or sub_dotdot_r["ok"] or sub_dotdot_tmp["ok"] or sub_ctrl["ok"] or sub_case_w["ok"] or sub_case_w2["ok"]:
+        fail("child widening (dot-dot / control-byte / case-sensitive) must be refused")
+
+    # Even if parent_wall was not produced by resolve_wall, child must still respect floor
+    raw_parent = {"home": "/Users/glenn", "ai": "emma", "read": ["/Users/glenn/.ssh"], "write": ["/"], "egress": []}
+    if narrow_child_wall(raw_parent, {"read": ["/Users/glenn/.ssh"], "write": [], "egress": []})["ok"]:
+        fail("narrow_child_wall must enforce floor even on raw parent_wall")
 
     sub_norm = narrow_child_wall(w_default, {"read": ["/usr//bin/."], "write": ["/Users/glenn/NexusWorkspaces/emma//scratch/."], "egress": []})
     if not sub_norm["ok"] or sub_norm["read"] != ["/usr/bin"] or sub_norm["write"] != ["/Users/glenn/NexusWorkspaces/emma/scratch"]:
