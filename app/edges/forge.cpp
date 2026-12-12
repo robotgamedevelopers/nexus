@@ -165,7 +165,18 @@ std::string json_escape(const std::string& s) {
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
-            default: out += c; break;
+            default: {
+                const auto uc = static_cast<unsigned char>(c);
+                if (uc < 0x20) {
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += kHex[(uc >> 4) & 0xf];
+                    out += kHex[uc & 0xf];
+                } else {
+                    out += c;
+                }
+                break;
+            }
         }
     }
     out += "\"";

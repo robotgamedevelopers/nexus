@@ -2337,6 +2337,79 @@ void runner_deadline_and_stderr_flood() {
 #endif
 }
 
+
+void edges_security_arg_injection_and_path_hardening(const std::string& git_bin, const std::string& ssh_bin) {
+    phase("edges_security_arg_injection_and_path_hardening");
+    const std::string base = abs_work("work_edges_sec");
+    fs::remove_all(base);
+    fs::create_directories(base + "/scratch");
+
+    ManualClock clock{1700060000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    GitPolicy pol;
+    pol.pinned_git_path = git_bin;
+    pol.pinned_ssh_path = ssh_bin;
+    pol.wall.profile_id = "git-wall";
+    pol.allowed_hosts = {"github.com"};
+    pol.domain_grants = {{"robotgamedevelopers", AccessDomain::robot}};
+    pol.local_repo_grants = {{base + "/origin.git", RepoRef{"robotgamedevelopers", "demo"}}};
+    GitEngine git(jobs, clock, audit, pol);
+
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s1", "robotgamedevelopers"};
+
+    // 1. clone() refuses ext::, ungranted-host, and file:// bundle_uri, and .. in dest_dir.
+    {
+        CloneRequest req;
+        req.remote_url = base + "/origin.git";
+        req.repo = RepoRef{"robotgamedevelopers", "demo"};
+        req.dest_dir = base + "/dest1";
+        req.bundle_uri = "ext::sh -c echo_pwned";
+        CloneResult out;
+        CHECK_REFUSED(git.clone(emma, req, out), Code::invalid);
+
+        req.bundle_uri = "https://evil.example/bundle.git";
+        CHECK_REFUSED(git.clone(emma, req, out), Code::invalid);
+
+        req.bundle_uri = "file:///etc/passwd";
+        CHECK_REFUSED(git.clone(emma, req, out), Code::invalid);
+
+        req.bundle_uri.clear();
+        req.dest_dir = base + "/../escape";
+        CHECK_REFUSED(git.clone(emma, req, out), Code::invalid);
+    }
+
+    // 2. remove_worktree() and create_worktree() refuse option-like, relative, and .. paths.
+    {
+        CHECK_REFUSED(git.remove_worktree(emma, base + "/repo", "--help"), Code::invalid);
+        CHECK_REFUSED(git.remove_worktree(emma, base + "/repo", base + "/../escape"), Code::invalid);
+        CHECK_REFUSED(git.remove_worktree(emma, "relative/repo", base + "/wt"), Code::invalid);
+        CHECK_REFUSED(git.create_worktree(emma, base + "/repo", base + "/../wt", "b1", "HEAD", {}), Code::invalid);
+        CHECK_REFUSED(git.create_worktree(emma, base + "/../repo", base + "/wt", "b1", "HEAD", {}), Code::invalid);
+    }
+
+    // 3. PlaysRunner::run() refuses run_id containing '/' so inventory paths cannot escape scratch_dir.
+    {
+        PlaysConfig pcfg{git_bin, ssh_bin, WallSpec{false, "plays-wall", {}, {}, false}, {}, 120};
+        MemoryPlayRunStore run_store;
+        PlaysRunner runner(jobs, git, clock, audit, pcfg, &run_store);
+        FleetHostRecord h1{"vision", "10.0.0.10", "emma", 22, {"linux"}, AccessDomain::robot, ""};
+        PlaySpec spec{"nested/escape", emma, base + "/playrepo", "plays/site.yml", {h1},
+                      {}, {"vision"}, true, true, base + "/scratch", 120};
+        PlayRunResult res;
+        CHECK_REFUSED(runner.run(spec, res), Code::invalid);
+    }
+    fs::remove_all(base);
+}
+
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -2357,6 +2430,7 @@ int main(int argc, char** argv) {
     runner_deadline_and_stderr_flood();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {
+        edges_security_arg_injection_and_path_hardening(git_bin, ssh_bin);
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
