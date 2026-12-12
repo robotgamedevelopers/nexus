@@ -469,7 +469,8 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
     if (!vs.is_ok()) return vs;
 
 #if !defined(_WIN32)
-    const std::string dir_str(memory_dir);
+    std::string dir_str(memory_dir);
+    while (dir_str.size() > 1 && dir_str.back() == '/') dir_str.pop_back();
     const int dfd = ::open(dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (dfd < 0) {
         if (errno == ENOENT) return Status::ok();
@@ -517,7 +518,12 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path dir{std::string(memory_dir)};
+    std::string win_dir_str(memory_dir);
+    while (win_dir_str.size() > 1 && (win_dir_str.back() == '/' || win_dir_str.back() == '\\') &&
+           !(win_dir_str.size() == 3 && win_dir_str[1] == ':')) {
+        win_dir_str.pop_back();
+    }
+    const fs::path dir{win_dir_str};
     if (!fs::exists(dir, ec)) return Status::ok();
     if (fs::is_symlink(dir, ec)) {
         return Status::refused("cannot open AI memory directory safely (symlink)");

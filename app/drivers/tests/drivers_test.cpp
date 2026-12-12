@@ -1340,6 +1340,23 @@ void test_memory_loader_git_h10_fifo_and_posix_pgid_bounds() {
         CHECK(content.empty());
     }
 
+    // 2b. Trailing slash on symlinked memory_dir MUST NOT bypass O_NOFOLLOW!
+    {
+        const fs::path real_mem = root / "real_mem";
+        const fs::path sym_mem = root / "sym_mem";
+        fs::create_directories(real_mem, ec);
+        {
+            std::ofstream ofs(real_mem / "MEMORY.md", std::ios::binary | std::ios::trunc);
+            ofs << "secret memory\n";
+        }
+        fs::create_directory_symlink(real_mem, sym_mem, ec);
+        CHECK(!ec);
+        std::string content;
+        const Status st = read_memory_markdown(sym_mem.string() + "/", (root / "srv_home").string(), {}, content);
+        CHECK(!st.is_ok());
+        CHECK(content.empty());
+    }
+
     // 3. PosixProcessHost::adopt() MUST refuse pid <= 1 (preventing kill(-1, SIGKILL) catastrophe)!
     {
         auto host = make_os_process_host();
