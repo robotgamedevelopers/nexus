@@ -122,7 +122,7 @@ const busId = /^\d+-\d+$/u;
 // A subject is one line (src/sync/bus_envelope.h; the server refuses any other): tools.json's pattern refuses the
 // control characters (C0, DEL, C1), and these the line and paragraph separators, which no pattern can name for every
 // harness (Go's regexp has no \u escape, and the SDK writes them back as \u2028 and \u2029).
-const separator = /[\u2028\u2029]/u;
+const separator = /[\r\n\u2028\u2029]/u;
 const notOneLine = {isError: true, content: [{type: 'text' as const, text: 'A subject is one line, with no control characters.'}]};
 
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
@@ -132,6 +132,8 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
             // outside nexus in the sending AI's bus roster; the server decides which, and refuses any other.
             const args = raw as unknown as PeerMessage;
             if (separator.test(args.subject)) return notOneLine;
+            if (Object.hasOwn(args, 'key') && typeof args.key !== 'string')
+                return {isError: true, content: [{type: 'text' as const, text: 'A key must be a string. Omit it for an unkeyed message.'}]};
             const timed = args.at !== undefined || args.in !== undefined || args.every !== undefined;
             if (args.key !== undefined && !timed)
                 return {isError: true, content: [{type: 'text' as const, text: 'A key names a timed message; give at, in or every with it.'}]};

@@ -59,6 +59,23 @@
           "error": ""
         },
         {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "key": null, "in": "1h"},
+          "schemaRefusal": "key",
+          "expect": "refused",
+          "error": "A key must be a string. Omit it for an unkeyed message."
+        },
+        {
+          "args": {"to": "ada", "subject": "Two\nlines", "body": "Ready?"},
+          "schemaRefusal": "subject",
+          "expect": "refused",
+          "error": "A subject is one line, with no control characters."
+        },
+        {
+          "args": {"to": "ada", "subject": "Two\u2028lines", "body": "Ready?"},
+          "expect": "refused",
+          "error": "A subject is one line, with no control characters."
+        },
+        {
           "args": {"to": "ada", "subject": "Review", "body": "Ready?", "key": "review"},
           "expect": "refused",
           "error": "A key names a timed message; give at, in or every with it."

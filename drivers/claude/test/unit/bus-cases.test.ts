@@ -6,13 +6,15 @@ import {test} from 'node:test';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 
+import {nativeBusTool} from '../../src/bus-sender.js';
 import {nexusMcpServer} from '../../src/driver.js';
 import {result} from '../fake-harness.js';
 import {line, settle, started} from './host.js';
 
 interface Call {
     tool?: string;
-    args: Record<string, string>;
+    args: Record<string, string | null>;
+    schemaRefusal?: 'key' | 'subject';
     wire?: Record<string, string>;
     expect?: 'refused';
     receipt?: string;
@@ -40,7 +42,18 @@ void test('native bus delivers each peer turn once and threads replies across re
         const nonces = new Set<string>();
         async function call(c: Call) {
             const tool = c.tool ?? 'nexus_bus_send';
-            const answer = client.callTool({name: tool, arguments: c.args});
+            // The SDK refuses null keys and LF before dispatch. Also call the same handler
+            // directly for those inputs to check the exact refusal on an unvalidated path.
+            function request() {
+                if (!c.schemaRefusal) return client.callTool({name: tool, arguments: c.args});
+                const start = host.harness.start;
+                assert.ok(start.sendMail);
+                const native = nativeBusTool(start.sendMail, undefined, start.supportsNativeMail);
+                const schema = native.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}}>;
+                assert.equal(schema[c.schemaRefusal]?.safeParse(c.args[c.schemaRefusal]).success, false);
+                return native.handler({...c.args}, {});
+            }
+            const answer = request();
             await settle();
             const sends = host.take().filter(m => m.kind === 'bus-send' || m.kind === 'bus-query');
             if (c.expect === 'refused') {
