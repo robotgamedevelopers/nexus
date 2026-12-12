@@ -19,6 +19,16 @@ bool parse_uint_part(std::string_view sv, std::uint64_t& out) {
     return true;
 }
 
+bool valid_version_token(std::string_view ver) {
+    if (ver.empty() || ver.size() > 128) return false;
+    for (unsigned char c : ver) {
+        if (c < 0x20u || c == 0x7fu || std::isspace(c) || c == '/' || c == '\\') return false;
+    }
+    if (ver.find("..") != std::string_view::npos) return false;
+    std::uint64_t maj = 0, min = 0, pat = 0;
+    return parse_semver(ver, maj, min, pat);
+}
+
 } // namespace
 
 bool parse_semver(std::string_view text, std::uint64_t& maj, std::uint64_t& min, std::uint64_t& pat) {
@@ -88,7 +98,7 @@ void HarnessUpdaterEngine::refused_start_too_old(const std::string& harness) {
 
 bool HarnessUpdaterEngine::version_installable(const UpdateBook& b, const std::string& ver,
                                                const UpdatePolicy& policy) const {
-    if (ver.empty()) return false;
+    if (!valid_version_token(ver)) return false;
     if (b.refused_versions.find(ver) != b.refused_versions.end()) return false;
     if (auto pin = policy.pins.find(b.harness); pin != policy.pins.end() && !pin->second.empty()) {
         return false; // Pinned harness never upgrades automatically.
@@ -133,7 +143,8 @@ UpdateStep HarnessUpdaterEngine::plan_next(const std::string& harness, std::uint
     }
 
     const bool timer_due = (policy.every_ms > 0) &&
-                           (b.never_checked || now_ms >= b.last_check_ms + policy.every_ms);
+                           (b.never_checked || (now_ms >= b.last_check_ms &&
+                                                (now_ms - b.last_check_ms) >= policy.every_ms));
     if (b.too_old || timer_due) {
         if (can_check || quiet) {
             return UpdateStep{UpdateStep::Kind::Check, {}};
@@ -152,6 +163,11 @@ Status HarnessUpdaterEngine::record_check(const std::string& harness, std::uint6
     if (b.too_old) {
         b.too_old = false;
         b.too_old_seen_version = b.installed_version;
+    }
+    if (!latest_version.empty() && !valid_version_token(latest_version)) {
+        b.target_version.clear();
+        b.phase = UpdatePhase::Idle;
+        return Status::refused("latest " + harness + " version '" + latest_version + "' is not a valid semver");
     }
     b.latest_version = latest_version;
 
@@ -201,13 +217,33 @@ UpdateResult HarnessUpdaterEngine::apply_verified_update(const std::string& harn
         b.phase = UpdatePhase::Idle;
         return res;
     }
+    if (!valid_version_token(target_version)) {
+        res.end = UpdateResult::End::RefusedSignature;
+        res.why = "invalid target version '" + target_version + "'";
+        b.phase = UpdatePhase::Idle;
+        b.target_version.clear();
+        return res;
+    }
     if (auto ceil = policy.ceilings.find(harness); ceil != policy.ceilings.end() && !ceil->second.empty()) {
         if (compare_semver(target_version, ceil->second) > 0) {
             res.end = UpdateResult::End::RefusedSignature;
             res.why = "target " + target_version + " exceeds declared ceiling " + ceil->second;
             b.phase = UpdatePhase::Idle;
+            b.target_version.clear();
             return res;
         }
+    }
+    if (!b.held_version.empty() && b.held_version == b.installed_version) {
+        res.end = UpdateResult::End::Kept;
+        res.why = "harness held at " + b.held_version + " after uncheckable rollback";
+        b.phase = UpdatePhase::Idle;
+        return res;
+    }
+    if (!b.installed_version.empty() && compare_semver(target_version, b.installed_version) <= 0) {
+        res.end = UpdateResult::End::Kept;
+        res.why = "target version " + target_version + " is not newer than installed " + b.installed_version;
+        b.phase = UpdatePhase::Idle;
+        return res;
     }
     if (b.refused_versions.find(target_version) != b.refused_versions.end()) {
         res.end = UpdateResult::End::Kept;
@@ -341,8 +377,10 @@ Status HarnessUpdaterEngine::load_from_store(const store::Store& st) {
         JsonValue doc;
         Status ps = parse_json(txt, doc);
         if (!ps.is_ok()) return ps;
+        if (!doc.as_object()) return Status::refused("corrupt harness update record");
         UpdateBook b;
         b.harness = doc.get_str("harness").value_or(r.key);
+        if (b.harness.empty()) return Status::refused("corrupt harness update record: empty harness");
         b.program = doc.get_str("program").value_or("");
         b.installed_version = doc.get_str("installed_version").value_or("");
         b.latest_version = doc.get_str("latest_version").value_or("");
