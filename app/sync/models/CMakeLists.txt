@@ -86,6 +86,9 @@ app_sync_tlc(app_sync_cursor_tlc_latereopen AppSyncCursor witnesses/WAppSyncCurs
 app_sync_tlc(app_sync_cursor_tlc_staleprimary AppSyncCursor witnesses/WAppSyncCursorStalePrimary.cfg invariant PROPERTY PrimaryIsOpen)
 app_sync_tlc(app_sync_cursor_tlc_splitclose AppSyncCursor witnesses/WAppSyncCursorSplitClose.cfg invariant PROPERTY MemoryMatchesDisk)
 
+app_sync_tlc(app_sync_cursor_trace_refused AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY leakrefused MODE --cursor)
+
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
                  WALK app_sync_walk DATA AppSyncTraceData SEED ${seed} STEPS 120)

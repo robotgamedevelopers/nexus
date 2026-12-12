@@ -71,7 +71,8 @@ bool write_trace(const std::string& path, const std::string& mod_name, const std
 
 int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, const std::string& faulty) {
     bool faulty_pending_grey = faulty == "pendinggrey";
-    if (!faulty.empty() && !faulty_pending_grey) return 2;
+    const bool leak_refused = faulty == "leakrefused";
+    if (!faulty.empty() && !faulty_pending_grey && !leak_refused) return 2;
 
     Rng rng(seed);
     store_ns::MemFs fs;
@@ -142,6 +143,24 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     };
 
     if (!emit_cursor("start")) return 1;
+
+    // Reject a goal change without failing the Store. A sibling credits update
+    // rewrites the session. Reopening it must still show no goal.
+    s1.account = "shared";
+    if (!engine->set_session_state(s1).is_ok()) return 1;
+    auto proposed = s1;
+    proposed.goal = "refused";
+    store->set_max_payload_for_test(1);
+    if (engine->set_session_state(proposed).is_ok()) return 1;
+    store->set_max_payload_for_test(store_ns::Journal::kMaxPayloadBytes);
+    // Reversed witness: make the refused change visible to the next commit.
+    if (leak_refused && !engine->set_session_state(proposed).is_ok()) return 1;
+    if (!engine->set_account_credits_out(s1.account, 100).is_ok()) return 1;
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    if (!engine->open(true).is_ok()) return 1;
+    if (!engine->clear_account_credits_out(s1.account).is_ok()) return 1;
+    if (!emit_cursor("after_refusal")) return 1;
+    if (leak_refused) return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
 
     for (int s = 0; s < steps; ++s) {
         if (faulty_pending_grey && s == 0) {
