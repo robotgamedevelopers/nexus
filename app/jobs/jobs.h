@@ -224,6 +224,8 @@ struct EndedSessionState {
     std::vector<EndedWorkLine> updates;
     std::vector<EndedWorkLine> later_updates;
     std::size_t overflow_count = 0;
+    // Written with the notice. Kept until the corresponding job's report is acknowledged.
+    std::vector<std::string> job_receipts;
 };
 
 class EndedWorkStore {
@@ -247,7 +249,9 @@ public:
     explicit EndedWorkTracker(Clock& clock, AuditLog& audit, EndedWorkStore* store = nullptr);
     [[nodiscard]] Status load();
     [[nodiscard]] Status start_session(const std::string& session_id);
-    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines);
+    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines,
+                                             std::uint64_t job_id = 0);
+    void forget_job_receipt(const std::string& session_id, std::uint64_t job_id);
     [[nodiscard]] Status restore_after_restart();
     // Preserves live = true for sessions reattached across an intentional Engine swap while marking only un-adopted live sessions driver_unknown.
     [[nodiscard]] Status adopt_across_swap(const std::set<std::string>& adopted_live_sessions);
@@ -327,6 +331,7 @@ struct JobRecord {
     ExitStatus exit_status;
     bool log_truncated = false;
     std::string log_file_path;
+    bool report_pending = false;
 };
 
 class JobStore {
@@ -413,7 +418,7 @@ private:
     void write_redacted_bytes(Entry& e, const std::string& bytes, std::size_t stream = 0);
     void flush_redactor(Entry& e);
     void drain_handles(Entry& e, bool final_drain = true);
-    Status retire_and_report(const Entry& e);
+    Status report_terminal(Entry& e, bool replay = false);
     Status record_end_line(const Entry& e, EndedOutcome outcome);
 };
 
