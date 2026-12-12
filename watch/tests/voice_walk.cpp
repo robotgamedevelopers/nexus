@@ -108,8 +108,30 @@ int main(int argc, char** argv) {
     now += 55000;
     trace.push_back(record("release", t.release(now), true, 1, "", "", t));
     deadline = now + VoiceTurn::kTranscribeMs;
-    now = deadline;
-    trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
+
+    // Lose the link with this prompt still in flight. Record the actual outbox after back() before
+    // acknowledging anything so drop-on-back is observable regardless of the random suffix.
+    const auto heard = t.heard();
+    trace.push_back(record("transcript", t.transcript(heard, "Bo, how is the build?"), false, heard, "", "", t));
+    const bool choosing = t.phase() == Phase::Choosing;
+    const auto prompt = t.choose();
+    trace.push_back(record("choose", choosing, false, 0, routeOf(t.lastMatch(), ais), prompt ? prompt->aiName : "", t));
+    t.lost("gone");
+    trace.push_back(record("lost", true, false, 0, "", "", t));
+    trace.push_back(record("back", t.back(), false, 0, "", "", t));
+    const auto number = prompt ? prompt->num : 0;
+    trace.push_back(record("applied", t.applied(number), false, number, "", "", t));
+
+    // The reply arrives while locked. Read it once on unlock and exercise both press refusals.
+    t.lock();
+    trace.push_back(record("lock", true, false, 0, "", "", t));
+    trace.push_back(record("press", t.press(now, true), true, 0, "", "", t));
+    t.reply("Bo", "Green.", false);
+    trace.push_back(record("reply", true, false, 0, "", "", t));
+    t.unlock();
+    trace.push_back(record("unlock", true, false, 0, "", "", t));
+    trace.push_back(record("spoken", t.speechDone(), false, 0, "", "", t));
+    trace.push_back(record("press", t.press(now, false), false, 0, "", "", t));
 
     // The events, weighted so that turns run to their end as often as they are cut.
     for (long k = 0; k < steps; ++k) {
