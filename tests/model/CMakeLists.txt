@@ -1346,8 +1346,9 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # a pending sign-in always on a live flow, nothing held over a lost link, and no switch waited for once every action is
 # answered or cut. The spec per commit (three actions, two flows; four and three in the nightly's
 # window-login-full shard), and a reversed witness per rule: the window before 2026-12-01 twice (a
-# reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
-# one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in, a card whose signed-in
+# reopened sign-in that outlived its flow and switched later; a cut switch waited for), a stale login retained across
+# a new choice together with an unguarded settle, the settle guard alone during a direct card switch, a menu pick
+# that does not check sign-in, a lost link that keeps the sign-in, a card whose signed-in
 # row sent nothing (the window before 2026-12-04), and a deliberate pick left pending after a refusal. Bound to FrameHost by
 # tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
 # What a press shows ahead of the server (models/PressedLook.tla, src/frame_host.cpp cursorShown, settlePressed, submit):
@@ -1367,10 +1368,11 @@ foreach(row "stop_grey;StopGrey;GreyFromServerIdle" "goal_sticky;GoalSticky;Goal
     tlc_test(tlc_pressed_look_witness_${name} PressedLook witnesses/WPressed${cfg}.cfg invariant PROPERTY ${property})
 endforeach()
 tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
+tlc_test(tlc_window_login_guard WindowLogin WindowLoginGuard.cfg pass)
 tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
 foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
             "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing" "card_login;CardLogin;ChoiceSwitches"
-            "ignore;Ignore;PickSettles")
+            "ignore;Ignore;PickSettles" "unguarded;Unguarded;OneSwitchInFlight")
     list(GET row 0 name)
     list(GET row 1 cfg)
     list(GET row 2 property)
