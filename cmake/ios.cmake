@@ -158,12 +158,13 @@ function(nexus_ios_targets)
 
     # The link to nexus-server (src/link/client.h), the desktop's sources, with the in-app ssh in place of
     # /usr/bin/ssh. Apart from the window, so that another front (a watch's, say) links it alone.
+    # The device's key in the Keychain (src/link/keychain_store.h), this device only.
     add_library(nexus_ios_link STATIC src/link/mosh_link.cpp src/link/bootstrap.cpp src/link/client.cpp
-        src/link/inapp_ssh.cpp)
+        src/link/inapp_ssh.cpp src/link/keychain_store.cpp)
     target_include_directories(nexus_ios_link PUBLIC src)
     target_compile_options(nexus_ios_link PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
-        nexus_libcrypto)
+    target_link_libraries(nexus_ios_link PUBLIC nexus_sync nexus_device_key mosh_transport Threads::Threads
+        "-framework Security" "-framework CoreFoundation" PRIVATE nexus_libssh2 nexus_libcrypto)
 
     # The app: one window filling its scene, on iPhone and iPad (cmake/ios_info.plist.in), signed ad hoc as the
     # simulator requires. A device needs the developer's signature (NEXUS_IOS_TEAM below, docs/ios.md).

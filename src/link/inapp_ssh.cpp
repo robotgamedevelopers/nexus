@@ -257,7 +257,7 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
             "(server user@host), since this device has no ssh config to take the user from", "Enter the server as user@host.");
     DeviceKey key;
     std::string why;
-    if (!deviceKey(o.dir, o.comment, &key, &why))
+    if (!deviceKey(o.dir, o.comment, o.keyStore.get(), &key, &why))
         return failed(255, why, "Could not prepare this device's key.");
     if (!o.publicCopy.empty()) {
         std::string held;
@@ -477,15 +477,38 @@ std::string knownHostLine(const std::string& host, const std::string& type, cons
 }
 
 bool deviceKey(const std::string& dir, const std::string& comment, DeviceKey* out, std::string* why) {
+    return deviceKey(dir, comment, nullptr, out, why);
+}
+
+KeyCrypto deviceKeyCrypto(const std::string& comment) {
+    KeyCrypto c;
+    c.make = [](std::string* pem, std::string* why) { return makeKey(pem, why); };
+    c.publicLine = [comment](const std::string& pem, std::string* line, std::string* why) {
+        return publicLineOf(pem, comment, line, why);
+    };
+    return c;
+}
+
+bool deviceKey(const std::string& dir, const std::string& comment, SecretStore* store, DeviceKey* out,
+               std::string* why) {
     std::lock_guard<std::mutex> lock(fileLock());
     const std::string path = dir + "/ssh-key";
     DeviceKey key;
-    if (!readFile(path, &key.privatePem)) {
-        if (!makeKey(&key.privatePem, why) || !writeFile(path, key.privatePem, 0600, why)) return false;
-    }
-    if (!publicLineOf(key.privatePem, comment, &key.publicLine, why)) {
-        *why += " (" + path + ")";
-        return false;
+    if (store != nullptr) {
+        PosixKeyFile file(path);
+        KeptKey kept;
+        if (!keepDeviceKey(*store, file, deviceKeyCrypto(comment), &kept, why)) return false;
+        if (!kept.warning.empty()) std::fprintf(stderr, "nexus: %s\n", kept.warning.c_str());
+        key.privatePem = std::move(kept.privatePem);
+        key.publicLine = std::move(kept.publicLine);
+    } else {
+        if (!readFile(path, &key.privatePem)) {
+            if (!makeKey(&key.privatePem, why) || !writeFile(path, key.privatePem, 0600, why)) return false;
+        }
+        if (!publicLineOf(key.privatePem, comment, &key.publicLine, why)) {
+            *why += " (" + path + ")";
+            return false;
+        }
     }
     std::string held;
     if (!readFile(path + ".pub", &held) || held != key.publicLine + "\n")

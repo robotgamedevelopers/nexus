@@ -16,6 +16,18 @@ target_compile_options(link_unit PRIVATE ${warnings})
 add_test(NAME link_unit COMMAND link_unit)
 set_tests_properties(link_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# Where the device's ssh key is kept (src/link/device_key_store.h): a fresh install, a key file moved into the store
+# the same key, a move cut short at every step, a key already moved, and a store that cannot be read failing loud with
+# no key made. Over fakes, and the POSIX key file in a directory of its own under the build tree. Not on Windows (no
+# in-app ssh).
+if(NOT WIN32)
+    add_executable(device_key_unit device_key_unit.cpp)
+    target_link_libraries(device_key_unit PRIVATE nexus_device_key)
+    target_compile_options(device_key_unit PRIVATE ${warnings})
+    add_test(NAME device_key_unit COMMAND device_key_unit ${CMAKE_CURRENT_BINARY_DIR}/device_key)
+    set_tests_properties(device_key_unit PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+
 # mosh's Instruction message, nexus's own codec in place of protobuf (src/link/instruction): held to the bytes and
 # answers of the real protobuf runtime (fixtures/instruction/corpus.txt, made by make_corpus.cpp there), to every
 # prefix, oversized lengths and noise from fixed seeds, and through mosh's fragmenter and reassembly, old wire and new.
