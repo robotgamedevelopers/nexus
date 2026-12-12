@@ -15,7 +15,8 @@ def select(paths):
             return sorted(LAYERS)
         if name == "core/cmake/tlc.cmake":
             selected.update(("jobs", "broker"))
-        if name.startswith(("app/models/", "app/tests/broker", "app/tests/fuzz_broker")) or name in {
+        if name.startswith(("app/models/", "app/tests/broker", "app/tests/fuzz_broker",
+                            "app/runtime/", "app/tests/runtime_")) or name in {
             "app/CMakeLists.txt", "app/tests/CMakeLists.txt",
         }:
             selected.add("broker")
@@ -38,6 +39,7 @@ def self_test():
         (["app/jobs-old/ledger.cpp"], []),
         (["app/engine/engine.cpp"], ["broker", "bus", "jobs"]),
         (["app/models/BrokerCopy.tla"], ["broker"]),
+        (["app/tests/runtime_walk.cpp"], ["broker"]),
         (["app/tests/broker_copy_walk.cpp"], ["broker"]),
         (["app/store/a", "app/jobs/b", "app/store/c"], ["jobs", "store"]),
         ([".github/workflows/recovery-models.yml"], sorted(LAYERS)),
