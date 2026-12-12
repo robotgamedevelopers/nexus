@@ -192,7 +192,8 @@ done
 # commit's window settings applied, so the window that checks them is the one they were written for. Applied to the old
 # window first, a release that adds a setting was refused by it and stopped the deploy before its restart (v1.0.23,
 # 2026-12-05: "/load" in the settings, a 1.0.22 window). The hooks the block calls are these; its test gives its own.
-nexus_update_client() { python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app; }
+# ALLOW_ROLLBACK=1 (a deliberate rollback) lets the window go back a version too; otherwise an older window is refused.
+nexus_update_client() { python3 -I tools/nexus-update-client $([ "${ALLOW_ROLLBACK:-0}" = 1 ] && echo --allow-downgrade) build-release/Nexus.app ~/Applications/Nexus.app; }
 window_quit() { osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; }
 window_open() { open -g ~/Applications/Nexus.app; }
 window_running() { [ "$(osascript -e 'application id "com.robotgamedevelopers.nexus" is running' 2>/dev/null)" = true ]; }
