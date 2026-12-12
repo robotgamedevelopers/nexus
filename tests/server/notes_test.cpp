@@ -149,7 +149,7 @@ void wakes() {
         CHECK(sync::dropWakeGone(d, untold, kT0 + 2 * kMin, false, &removed).empty() && removed && d.wakes.empty());
     }
     CHECK(sync::waitingUntil(n, "ada") == 0);
-    // 50 pending per author.
+    // 50 pending per author (kMaxPendingWakesPerAuthor; board notes have no such cap).
     sync::Notes full;
     for (int i = 0; i < 50; ++i)
         CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why).empty());
@@ -218,12 +218,15 @@ void board() {
     // Taken records go after 30 days.
     sync::dropOldTaken(n, kT0 + sync::kTakenKeptMs + 10);
     CHECK(n.board.size() == 1 && n.board[0].id == "nb-3");
-    // 50 open notes per author; a taken one is not open.
-    sync::Notes full;
-    for (int i = 0; i < 50; ++i) CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
-    CHECK(sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty() && has(why, "50"));
-    CHECK(sync::takeNote(full, "bo", "nb-1", kT0, &why));
-    CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
+    // No cap on open notes per author: the 51st and the 200th post (Glenn, 2026-12-12, "There should be no limit to
+    // board size"); the per-note limits above still hold.
+    sync::Notes many;
+    for (int i = 1; i <= 200; ++i) {
+        const std::string id = sync::postNote(many, "ada", "", "x", {}, kT0, false, &why);
+        CHECK(id == "nb-" + std::to_string(i));
+    }
+    CHECK(many.board.size() == 200 && many.board[50].id == "nb-51" && many.board[199].id == "nb-200");
+    CHECK(has(sync::boardText(many, "bo"), "180 more open notes not shown"));
 }
 
 // board lists the newest 20 open notes, one line each, and how many more are open; board all lists every note, the
