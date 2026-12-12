@@ -163,6 +163,11 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     if (cfg_.wall.admin_unwalled || cfg_.wall.profile_id.empty()) {
         return Status{Code::invalid, 0, "plays: non-admin WallSpec.profile_id required"};
     }
+    if (!is_strictly_under(spec.scratch_dir, cfg_.scratch_root)) {
+        (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:scratch:" + spec.run_id,
+                            "refused", "scratch_dir outside scratch_root");
+        return Status{Code::invalid, 0, "plays: scratch_dir must lie under the configured scratch_root"};
+    }
     std::string ssh_why;
     if (!validate_pq_ssh_policy(cfg_.ssh_policy, ssh_why)) {
         (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:pq-ssh:" + spec.run_id,

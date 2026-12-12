@@ -60,6 +60,14 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         return Status{Code::invalid, 0, out.reason};
     }
 
+    if (!is_strictly_under(req.work_root, cfg_.work_root_base)) {
+        out.verdict = Verdict::refused;
+        out.reason = "bench: work_root must lie under the configured work_root_base";
+        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:work_root:" + req.deal_id,
+                            "refused", out.reason);
+        return Status{Code::invalid, 0, out.reason};
+    }
+
     // PATHS confinement fails closed: a deal must name what it may touch, so an empty list is refused, as the
     // sprint layer and add_card refuse it. A pattern the matcher cannot honour (empty, rooted, unsafe, or
     // with a "//" or "/./" inside) is refused too, rather than run the card and fail every file it touched.

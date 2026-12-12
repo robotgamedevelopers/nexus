@@ -85,6 +85,8 @@ private:
 };
 
 [[nodiscard]] bool is_hex40(const std::string& s);
+// path lies strictly under root (not root itself), and neither has a '..' component.
+[[nodiscard]] bool is_strictly_under(const std::string& path, const std::string& root);
 [[nodiscard]] bool is_absolute_executable_path(const std::string& path);
 [[nodiscard]] bool is_safe_git_ref(const std::string& ref);
 [[nodiscard]] bool is_safe_rel_path(const std::string& path);
@@ -463,6 +465,9 @@ struct BenchConfig {
     WallSpec worker_wall;
     PqTlsPolicy channel_tls_policy;
     std::int64_t default_deadline_seconds = 600;
+    // The directory every deal's work_root must lie strictly under (no '..'). The worker makes work_root and hands the
+    // deal's worktree under it to the wall read-write, so a work_root outside it is refused; unset refuses every deal.
+    std::string work_root_base;
 };
 
 struct WorkDealRequest {
@@ -575,6 +580,9 @@ struct PlaysConfig {
     WallSpec wall;
     PqSshPolicy ssh_policy;
     std::int64_t default_deadline_seconds = 600;
+    // The directory every run's scratch_dir must lie strictly under (no '..'). The runner makes scratch_dir, writes
+    // the inventory there and hands it to the wall read-write, so one outside it is refused; unset refuses every run.
+    std::string scratch_root;
 };
 
 class PlaysRunner {

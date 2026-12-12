@@ -253,7 +253,7 @@ int main(int argc, char** argv) {
     WalkCreds creds;
     ForgeClient forge(http, creds, audit);
 
-    PlaysConfig pcfg{play_bin, ssh_bin, WallSpec{false, "walk-play", {}, {}, false}, {}, 60};
+    PlaysConfig pcfg{play_bin, ssh_bin, WallSpec{false, "walk-play", {}, {}, false}, {}, 60, walk_dir};
     PlaysRunner plays(jobs, git, clock, audit, pcfg);
 
     CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};

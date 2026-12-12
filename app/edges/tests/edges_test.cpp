@@ -2064,6 +2064,7 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     BenchConfig bcfg;
     bcfg.machine_name = "vision";
     bcfg.worker_wall.profile_id = "bench-wall";
+    bcfg.work_root_base = base;
     BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
 
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
@@ -2096,6 +2097,25 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
         CHECK(res.reason.find(bad_paths.empty() ? "empty PATHS" : "PATHS pattern") != std::string::npos);
         CHECK(reserve.active_leases().empty());
         CHECK(res.touched_files.empty() && res.head_sha.empty());
+    }
+
+    // 1c. A work_root outside work_root_base (or climbing out of it, or the base itself) is refused before any slot
+    //     or worktree: the worker would make it and give the deal's worktree under it to the wall read-write.
+    for (const std::string& bad_root : {std::string("/tmp"), base, base + "/../elsewhere", base + "/worktrees/../.."}) {
+        WorkDealRequest bad_wr = bad_tls;
+        bad_wr.deal_id = "d-badroot";
+        bad_wr.channel_tls = pq_tls;
+        bad_wr.work_root = bad_root;
+        CHECK_REFUSED(worker.run_deal(bad_wr, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+        CHECK(reserve.active_leases().empty());
+    }
+    {
+        BenchWorker unset_worker(git, jobs, reserve, clock, audit, BenchConfig{"vision", bcfg.worker_wall, {}, 600, ""});
+        WorkDealRequest unset_req = bad_tls;
+        unset_req.deal_id = "d-unset";
+        unset_req.channel_tls = pq_tls;
+        CHECK_REFUSED(unset_worker.run_deal(unset_req, res), Code::invalid);
     }
 
     // 2. Cross-owner mirror refused for patrick touching mas mirror on robot repo.
@@ -2207,10 +2227,10 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
 #endif
 
     // Relative binary must be refused (fw-tools-pinned).
-    PlaysConfig rel_cfg{"ansible-playbook", ssh_bin, WallSpec{false, "plays-wall", {}, {}, false}, {}, 120};
+    PlaysConfig rel_cfg{"ansible-playbook", ssh_bin, WallSpec{false, "plays-wall", {}, {}, false}, {}, 120, base};
     PlaysRunner bad_runner(jobs, git, clock, audit, rel_cfg);
 
-    PlaysConfig cfg{play_bin, ssh_bin, WallSpec{false, "plays-wall", {}, {}, false}, {}, 120};
+    PlaysConfig cfg{play_bin, ssh_bin, WallSpec{false, "plays-wall", {}, {}, false}, {}, 120, base};
     MemoryPlayRunStore run_store;
     PlaysRunner runner(jobs, git, clock, audit, cfg, &run_store);
 
@@ -2229,6 +2249,19 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     PlaySpec bad_dom = spec;
     bad_dom.caller = patrick;
     CHECK_REFUSED(runner.run(bad_dom, res), Code::invalid);
+
+    // A scratch_dir outside scratch_root is refused: the runner makes it, writes there unwalled, and gives it to the
+    // wall read-write. So is any scratch_dir when no root is configured.
+    for (const std::string& bad_scratch : {std::string("/tmp"), base, base + "/../x", std::string("/home/other")}) {
+        PlaySpec bad_sc = spec;
+        bad_sc.scratch_dir = bad_scratch;
+        CHECK_REFUSED(runner.run(bad_sc, res), Code::invalid);
+    }
+    {
+        PlaysConfig unset_cfg{play_bin, ssh_bin, WallSpec{false, "plays-wall", {}, {}, false}, {}, 120, ""};
+        PlaysRunner unset_runner(jobs, git, clock, audit, unset_cfg);
+        CHECK_REFUSED(unset_runner.run(spec, res), Code::invalid);
+    }
 
     // Raw secret token in extra_vars refused.
     PlaySpec bad_sec = spec;

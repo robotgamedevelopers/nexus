@@ -302,6 +302,19 @@ bool is_absolute_executable_path(const std::string& path) {
 #endif
 }
 
+bool is_strictly_under(const std::string& path, const std::string& root) {
+    if (!is_absolute_executable_path(path) || !is_absolute_executable_path(root)) return false;
+    for (const std::string* p : {&path, &root}) {
+        const std::string slashed = *p + "/";
+        if (slashed.find("/../") != std::string::npos || slashed.find("\\..\\") != std::string::npos) return false;
+    }
+    std::string base = root;
+    while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+    if (path.size() <= base.size() + 1 || path.compare(0, base.size(), base) != 0) return false;
+    const char sep = path[base.size()];
+    return sep == '/' || sep == '\\' || base == "/";
+}
+
 bool is_safe_git_ref(const std::string& ref) {
     if (ref.empty() || ref[0] == '-' || ref.find("..") != std::string::npos || ref.find('\0') != std::string::npos) {
         return false;
