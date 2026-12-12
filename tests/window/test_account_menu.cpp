@@ -679,6 +679,50 @@ void accountDialogRowsStayInTheCard() {
     }
 }
 
+// The compact iOS shot's current account. The check and email must share one line inside
+// the highlight, including when Down changes which address is bold. Plant: measure in Body.
+void compactAccountHighlightContainsOneLine() {
+    Window w({402, 874});
+    w.view.askedTextSteps = -2;
+    w.view.dialogsAtTop = true;
+    w.rowan[0].email = "person@home.example";
+    w.publish();
+    for (int i = 0; i < 3; ++i) w.frame();
+    CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+    for (int i = 0; i < 4; ++i) w.frame();
+    const auto card = w.view.accountMenu;
+    CHECK(card != kPrLayoutNodeNone);
+    if (card == kPrLayoutNodeNone) return;
+    // SelectorBackground, the painted face extending past the content box.
+    const auto face = w.bounds(prLayoutNodeFirstChild(w.tree, card));
+    const float margin = w.look.ui.dialog_margin * w.look.ui.scale(w.look.textSteps);
+    CHECK(face.right > face.left && face.left >= margin - .5f && face.right <= w.extent.x - margin + .5f);
+    for (std::size_t selected : {0u, 1u}) {
+        if (selected) {
+            w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Down, PrAppKeyCode_ArrowDown));
+            w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Down, PrAppKeyCode_ArrowDown));
+            w.frame();
+        }
+        CHECK(w.view.accounts.loginHighlighted == selected);
+        CHECK(w.view.accountRows.size() == 3);
+        if (w.view.accountRows.size() != 3) return;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto row = w.view.accountRows[i];
+            const auto box = w.bounds(row);
+            const auto text = w.textIn(row);
+            CHECK(text != kPrLayoutNodeNone);
+            if (text == kPrLayoutNodeNone) continue;
+            const auto shown = w.looks(row);
+            CHECK(shown.text.starts_with(i == 0 ? "✓ person" : "a.person"));
+            CHECK(shown.text.ends_with("…"));
+            PrLayoutRect lines[2]{};
+            CHECK(prLayoutNodeBoxes(w.tree, text, PrLayoutCoordinates_Viewport, lines, 2) == 1);
+            CHECK(shown.frame.left >= box.left - .5f && shown.frame.right <= box.right + .5f);
+            CHECK(shown.frame.top >= box.top - .5f && shown.frame.bottom <= box.bottom + .5f);
+        }
+    }
+}
+
 // The signed-in accounts dialog is the selection dialog, as the /model picker is (Glenn, 2026-12-05, of the toolkit
 // dialog it was: "They do not match the style of nexus."): its rows are the selector's (view.accountRows, the card
 // view.accountMenu), the current account's lit as it opens; Down and Up step the highlight on their press, wrapping at
@@ -1372,6 +1416,7 @@ int main() {
     stillFramesWhileTheMenuIsOpen();
     accountCommandOpensTheSelector();
     accountDialogRowsStayInTheCard();
+    compactAccountHighlightContainsOneLine();
     signedInDialogIsTheSelection();
     signInRowRunsLogin();
     loginCardUsesTheOriginalLayout();
