@@ -837,7 +837,7 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
     for (const std::string& w : writers) {
         if (!plain(w)) continue;
         for (const std::string& form : {w, canonicalOrPlain(w)})
-            if (form != path && under(path, form))
+            if (foldCase(form) != foldCase(path) && under(path, form))
                 return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in its "
                     "place; give a directory no AI writes the parent of";
     }
@@ -894,6 +894,21 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     for (const auto& k : keepOuts)
         if (plain(k)) add(out.deny, k);
     return out;
+}
+
+std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<std::string>& refused) {
+    std::vector<std::string> kept;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir")) {
+            const std::string named = argv[i] + " " + argv[i + 1] + " ";
+            if (std::any_of(refused.begin(), refused.end(), [&](const std::string& r) { return r.rfind(named, 0) == 0; })) {
+                ++i;
+                continue;
+            }
+        }
+        kept.push_back(argv[i]);
+    }
+    return kept;
 }
 
 std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home) {
