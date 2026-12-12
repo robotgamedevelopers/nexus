@@ -54,7 +54,11 @@ Configuration is by talking with your AI (Glenn, 2026-12-05: "Configuration is n
 but by talking with your AI."): an AI makes these changes with the `nexus_ui` MCP tool, which every harness's driver
 offers once its server names "ui", and nothing else does; there is no command for it. The driver sends each call to the
 server (a `house` line with action `ui`, docs/driver-protocol.md). The server relays it to the connected
-window whose prompt opened the turn. The window validates and applies the change locally, even when hidden.
+window whose prompt opened the turn. If another window or a peer steers that turn, the server refuses
+further calls for the rest of the turn. This attribution covers the opening prompt and steering only.
+The AI can still read peer messages through its tools during the turn.
+
+The window validates and applies the change locally, even when hidden.
 The server keeps the request in memory on that link while it waits for the receipt. It writes no copy to the
 session store and never chooses its own machine as a fallback.
 
