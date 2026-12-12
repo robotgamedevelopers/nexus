@@ -163,6 +163,12 @@ reversed witnesses for a self-wake firing, a peer's message opening a turn, a he
 an AI out of credits shown working; tests `server_unit_notes` `stopStaysStopped`, `stopKeepsLiveWorkBlue`,
 `closingOneTabOfSeveralStopsNoAI`, `closingEveryTabCarriesFriendsMail`.
 
+An AI reads its own pip, and every tab's of another AI: `nexus_bus_status who <name>` gives each open session's line
+with `pip blue`, `pip grey` or `pip red`, the time its colour last changed, and why (`Hub::refresh`, `pipWhy_`): a turn
+or its harness's work, a file job, pending work it waits on, waiting for the person, stopped by the person, its driver
+down with the supervisor's reason, or the health check's verdict with its reason (Glenn, 2026-12-12: a tab went red and
+the AI in it, asked why, could find nothing in nexus).
+
 ## The return summary
 
 The summary is for an AI resuming its own continuing conversation. A **fresh conversation** gets none of it: one the
