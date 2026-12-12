@@ -5547,17 +5547,20 @@ std::string Hub::switchModelAfterLimit(SessionId id) {
     info.model = offer.limitModel;
     std::erase(driver.exhaustedAccounts, info.account);
     driver.modelLimitPending = false;
-    const std::string words = "Switched to " + modelWords(info.model, info.effort) + ": out of " + was + " credits";
+    const std::string destination = modelWords(info.model, {}) + ". Out of " + was + " credits";
+    const std::string words = std::string(kAccountSwitchPrefix) + destination;
+    // The same full-line marker as a switch without an email. No part of the reason is a label to trim.
+    const auto notice = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::Notice, words, true,
+        static_cast<std::uint32_t>(kAccountSwitchPrefix.size())});
     std::string name = info.aiName;
     if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
-    const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Notice, words), {}}, infoChange(info),
+    const std::vector<SessionChange> changes{SessionChange{notice, {}}, infoChange(info),
         SessionChange{nullptr, {}, std::move(driver)}};
     if (!storeCommit(id, changes, std::string(), 0, nullptr)) return {};
     // The notification (Glenn, 2026-12-02: "(and put up a notification)"), by the attention path every window's
     // notifications follow, with its flags (notifications, quiet AIs, interval): posted only while no window views the
     // session; the notice above is what a viewing window shows.
-    attentionEvent(id, AttentionReason::Failed, name + " switched to " + modelWords(info.model, {}) + ": out of " + was +
-        " credits");
+    attentionEvent(id, AttentionReason::Failed, name + " switched to " + destination);
     refresh(id);
     if (responder_) responder_->configured(id, info);
     return words;

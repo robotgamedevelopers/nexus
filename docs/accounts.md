@@ -356,9 +356,10 @@ When Claude reports a **Fable-only** limit, the account is not out of credits: o
 while the account's week and five-hour window are not. nexus never marks the account out, pins it or moves the
 session for it, and shows no "Out of credits" bubble. By default it switches the session to Opus on the same account
 at the same effort and the unfinished work goes on there at once (Glenn, 2026-12-02: "If you are out of fable on
-Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript says **"Switched to
-Opus (medium): out of Fable credits"**, and a session no window shows raises a notification, under the notification
-settings of `config.json`.
+Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript shows
+**Switched to Opus. Out of Fable credits** in the same light blue bubble and bold white text as an account
+switch, even in hide mode. For a session no window shows, the notification names the AI and gives the same
+reason, subject to the notification settings of `config.json`.
 
 With `fable_fallback_auto` set false in server policy, nexus pauses the turn instead. If both alternatives are
 available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
