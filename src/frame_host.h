@@ -282,6 +282,8 @@ inline std::function<void()> appWake(AppHandle app) {
 }
 
 struct FrameHost {
+    // Omit only for an AI-wide stop. Archiving one session leaves siblings intact.
+    void cancelUploads(const std::string& ai, sync::SessionId only = 0);
     void finishUpload(); // also runs on wake when the overlay is hidden
     std::function<void()> uploadWake;   // any thread: a frame soon, or pollBackground while the overlay is hidden
     // A paste of this many bytes or more becomes an attachment (pasted.txt) above the prompt; less goes into the
@@ -527,7 +529,19 @@ private:
         std::shared_ptr<std::atomic_bool> cancelled;
     };
     std::optional<ActiveUpload> activeUpload_;
-    void cancelUploads(const std::string& ai);
+    struct ParkedUpload {
+        std::future<UploadResult> result;
+        std::future<void> worker; // destroying a running std::async future waits
+        std::function<bool(const UploadResult&)> discard;
+    };
+    std::vector<ParkedUpload> parked_;
+    std::function<bool(const UploadResult&)> discardUpload_;
+    struct Discard {
+        std::future<bool> result;
+        std::future<void> worker;
+        std::vector<Attachment> attachments;
+    };
+    std::vector<Discard> discards_;
     // Freeze the target and the goal's ready files on Enter. Later edits and tab changes
     // must not change what is sent after this upload (UploadOrder.tla).
     struct Submission {
@@ -599,7 +613,7 @@ private:
     bool sendRefused(std::size_t i, const std::string& text) const;
     void sendTakeQueue(sync::SessionId session);
     void sendAfterChoice(const sync::Sessions& state);
-    struct AfterChoice { std::size_t tab; sync::Action action; };
+    struct AfterChoice { std::size_t tab; sync::Action action; std::string ai; };
     std::map<sync::SessionId, std::vector<AfterChoice>> afterChoice_;   // sent while a limit choice is on its way
     // Entered on a new session's page before the server made it (Command-N), by Tab::id, behind the opening prompt
     // Command-N puts there first (queueOpening): sent once it is made (sendAfterCreate).
