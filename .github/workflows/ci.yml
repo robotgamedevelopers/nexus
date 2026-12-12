@@ -805,9 +805,16 @@ jobs:
           echo "the check refused the planted copy (exit 1), as it should"
       - name: The packaged fleet plays are the pinned commit's
         run: python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools"
-      # The push guard's hooks as packaged never run a hook of the repository's own (tools/fleet/stage.py).
-      - name: The packaged push guard runs no repository hook
-        run: python3 -I tools/fleet/test_push_guard_hooks.py --source "$RUNNER_TEMP/nova-tools"
+      # The push guard's hooks as packaged never run a hook of the repository's own, only gates pinned by sha256
+      # (tools/fleet/stage.py, overlay_push_guard); the overlay is its nova-tools commit's, byte for byte.
+      - name: The packaged push guard runs no repository hook, only pinned gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay=$(sed -n 's/^PUSH_GUARD_OVERLAY_REV = "\([0-9a-f]\{40\}\)"$/\1/p' tools/fleet/stage.py)
+          git -C "$RUNNER_TEMP/nova-tools" fetch -q --depth 1 https://github.com/mas-bandwidth/nova-tools.git "$overlay"
+          python3 -I tools/fleet/test_push_guard_hooks.py --source "$RUNNER_TEMP/nova-tools" | tee "$RUNNER_TEMP/push-guard-hooks.log"
+          grep -q "^ok   the overlay is nova-tools" "$RUNNER_TEMP/push-guard-hooks.log"
 
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
