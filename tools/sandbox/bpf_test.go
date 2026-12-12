@@ -165,6 +165,8 @@ func TestFilterNames(t *testing.T) {
 		"eperm: kernel keyrings (add_key, request_key, keyctl)",
 		"eperm: cross-process memory/fd (process_vm_readv, process_vm_writev, pidfd_open, pidfd_getfd)",
 		"eperm: namespace/kernel surface (unshare, setns, userfaultfd, bpf)",
+		"enosys: clone3 (force fallback to clone)",
+		"eperm: clone with CLONE_NEW* namespace flags",
 		"eperm: socket(AF_UNIX)",
 		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM",
 		"allow: everything else",
@@ -262,6 +264,41 @@ func TestSeccompFilterBlocksIPCKernelSurface(t *testing.T) {
 				assert.Equal(t, uint32(E), verdict(t, prog, data{arch: arch.audit, nr: tc.nr}),
 					"%s %s (nr=%d) under %s must return EPERM", goarch, tc.name, tc.nr, optsNames[i])
 			}
+		}
+	}
+}
+
+// TestSeccompFilterCloneNamespaces verifies that clone3 returns ENOSYS (forcing glibc/runtime
+// fallback to clone), clone with any CLONE_NEW* flag returns EPERM, and normal thread/fork
+// clone remains allowed on both amd64 and arm64 under every netRule mode.
+func TestSeccompFilterCloneNamespaces(t *testing.T) {
+	t.Parallel()
+	const (
+		cloneNewNS   = 0x00020000
+		cloneNewUser = 0x10000000
+		cloneNewNet  = 0x40000000
+		cloneThread  = 0x00010000 | 0x00000100 // CLONE_THREAD | CLONE_VM
+	)
+	nrs := map[string]struct{ clone, clone3 uint32 }{
+		"amd64": {clone: 56, clone3: 435},
+		"arm64": {clone: 220, clone3: 435},
+	}
+	for goarch, nr := range nrs {
+		arch := archTable[goarch]
+		for i, o := range allOpts {
+			prog, _ := buildFilter(arch, o)
+			assert.Equal(t, uint32(secRetErrnoENOSYS), verdict(t, prog, data{arch: arch.audit, nr: nr.clone3}),
+				"%s clone3 under %s must return ENOSYS", goarch, optsNames[i])
+			assert.Equal(t, uint32(E), verdict(t, prog, data{arch: arch.audit, nr: nr.clone, arg0: cloneNewUser}),
+				"%s clone(CLONE_NEWUSER) under %s must return EPERM", goarch, optsNames[i])
+			assert.Equal(t, uint32(E), verdict(t, prog, data{arch: arch.audit, nr: nr.clone, arg0: cloneNewNS}),
+				"%s clone(CLONE_NEWNS) under %s must return EPERM", goarch, optsNames[i])
+			assert.Equal(t, uint32(E), verdict(t, prog, data{arch: arch.audit, nr: nr.clone, arg0: cloneNewNet | cloneThread}),
+				"%s clone(CLONE_NEWNET|CLONE_THREAD) under %s must return EPERM", goarch, optsNames[i])
+			assert.Equal(t, uint32(A), verdict(t, prog, data{arch: arch.audit, nr: nr.clone, arg0: cloneThread}),
+				"%s normal clone under %s must be allowed", goarch, optsNames[i])
+			assert.Equal(t, uint32(A), verdict(t, prog, data{arch: arch.audit, nr: nr.clone, arg0: 17}), // SIGCHLD
+				"%s fork clone(SIGCHLD) under %s must be allowed", goarch, optsNames[i])
 		}
 	}
 }
