@@ -51,7 +51,8 @@ host. Rebinding installed implementations or changing script-only plugins takes 
 
 ## Group order and closing tabs
 
-The stock client reads the ordered `tab_groups` array from the fork's `config.json`. The default configuration looks like this.
+The stock client reads the ordered `tab_groups` array from the fork's `config.json`. A machine's
+[client layer](ui-configuration.md) can replace the array. The shipped order is shown below.
 
 ```json
 {

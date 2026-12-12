@@ -121,6 +121,21 @@ int main() {
     for (std::string line; std::getline(log, line);) lines += !line.empty();
     CHECK(lines == 4);
 
+    // Group order belongs to this window's layer. A repeated type is refused before the file changes.
+    const auto stock = window.groups;
+    CHECK(stock.size() == 3 && stock.front().id == "dashboards");
+    CHECK(has(call(change("set", R"(,"key":"tab_groups","value":[{"id":"shells","types":["terminal"],"closable":true}])")),
+              R"("ok":true)"));
+    nextFrame(host, window);
+    CHECK(window.groups.size() == 3 && window.groups.front().id == "shells" && window.groups.front().closable);
+    const auto ordered = read("ui-layer.json");
+    const auto duplicate = call(change("set", R"(,"key":"tab_groups","value":[{"id":"mine","types":["ai","ai"]}])"));
+    CHECK(has(duplicate, R"("ok":false)") && has(duplicate, "repeated tab group member"));
+    CHECK(read("ui-layer.json") == ordered);
+    CHECK(has(call(change("unset", R"(,"key":"tab_groups")")), R"("ok":true)"));
+    nextFrame(host, window);
+    CHECK(window.groups == stock);
+
     // A retired flag left in an older layer is ignored without error: the overlay always hides when the person switches
     // to another app (Glenn, 2026-12-02: "i would settle for just hide"). The rest of the layer still applies.
     {
