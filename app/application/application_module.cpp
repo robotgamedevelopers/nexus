@@ -97,7 +97,7 @@ std::string json_escape(std::string_view s) {
         } else if (static_cast<unsigned char>(ch) < 0x20u) {
             static constexpr char kHex[] = "0123456789abcdef";
             const auto uc = static_cast<unsigned char>(ch);
-            out.append("\u00");
+            out.append("\\u00");
             out.push_back(kHex[(uc >> 4) & 0xf]);
             out.push_back(kHex[uc & 0xf]);
         } else {
