@@ -660,9 +660,17 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+Escape", "stop"),
 ])
 
+def _is_ascii_digits(s):
+    if not s:
+        return False
+    for ch in s.elems():
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def _window_command(action):
     # A window_keys action as the window's command, or None for one it does not know.
-    if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
+    if type(action) == "string" and action.startswith("tab_") and _is_ascii_digits(action[4:]) and int(action[4:]) >= 1:
         return ["select_tab", int(action[4:]) - 1]
     return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)

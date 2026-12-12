@@ -124,14 +124,22 @@ def ok_res(payload = None):
             out[k] = v
     return out
 
+def is_ascii_digits(s):
+    if not s:
+        return False
+    for ch in s.elems():
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def _is_lower_alnum_dash(s, max_len = 64):
     if not s or len(s) > max_len:
         return False
     first = s[0]
-    if not (first.isdigit() or (first >= "a" and first <= "z")):
+    if not (is_ascii_digits(first) or (first >= "a" and first <= "z")):
         return False
     for ch in s.elems():
-        if not (ch.isdigit() or (ch >= "a" and ch <= "z") or ch == "-"):
+        if not (is_ascii_digits(ch) or (ch >= "a" and ch <= "z") or ch == "-"):
             return False
     return True
 
@@ -196,9 +204,9 @@ def _is_price(s):
     if not s:
         return True
     parts = s.split(".")
-    if len(parts) > 2 or not parts[0] or not parts[0].isdigit() or len(parts[0]) > 6:
+    if len(parts) > 2 or not is_ascii_digits(parts[0]) or len(parts[0]) > 6:
         return False
-    if len(parts) == 2 and (not parts[1] or not parts[1].isdigit() or len(parts[1]) > 4):
+    if len(parts) == 2 and (not is_ascii_digits(parts[1]) or len(parts[1]) > 4):
         return False
     return True
 
@@ -208,7 +216,7 @@ def _is_rfc3339_utc(s):
     if s[4] != "-" or s[7] != "-" or s[10] != "T" or s[13] != ":" or s[16] != ":" or s[19] != "Z":
         return False
     digits = s[0:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]
-    if not digits.isdigit():
+    if not is_ascii_digits(digits):
         return False
     mo = int(s[5:7])
     dy = int(s[8:10])
@@ -545,4 +553,14 @@ def test_records():
 
     hist = api_history("machine", "b1", max_count = 1, after_rev = 0)
     _assert(hist["ok"] and len(hist["items"]) == 1 and hist["more"] and hist["items"][0]["actor"] == "emma", "history --max pagination works")
+
+    # Unicode digits must be rejected instead of passing .isdigit() and crashing int(...)
+    _assert(not _is_rfc3339_utc("2026-12-06T00:00:0\u0660Z"), "unicode digit in rfc3339 rejected")
+    _assert(not _is_price("\u0661.\u00b2"), "unicode digit in price rejected")
+    _assert(not _is_lower_alnum_dash("box-\u0661"), "unicode digit in identifier rejected")
+    _assert(not api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "spot-u", "reason": "bad",
+                           "fields": {"provider": "aws", "market": "spot", "spot_request": "sir-u", "provider_id": "i-u",
+                                      "price": "\u0661.50", "price_from": "provider", "purpose": "test",
+                                      "rented_by": "emma", "rented_at": "2026-12-06T00:00:0\u0660Z", "return_by": ""}})["ok"],
+            "unicode digits in rented price/timestamp rejected")
     return True

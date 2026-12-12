@@ -1,6 +1,6 @@
 """Game Layer S5: Rented Machine Cost, Return-By Alerts, and Unattached Volume Checks."""
 
-load("records.star", "err", "ok_res")
+load("records.star", "err", "is_ascii_digits", "ok_res")
 
 def _days_from_civil(y, m, d):
     if m <= 2:
@@ -26,7 +26,7 @@ def parse_rfc3339_ms(text):
     if text[4] != "-" or text[7] != "-" or text[10] != "T" or text[13] != ":" or text[16] != ":" or text[19] != "Z":
         return None
     dstr = text[0:4] + text[5:7] + text[8:10] + text[11:13] + text[14:16] + text[17:19]
-    if not dstr.isdigit():
+    if not is_ascii_digits(dstr):
         return None
     yr = int(text[0:4])
     mo = int(text[5:7])
@@ -45,13 +45,13 @@ def parse_price_ten_thousandths(price_str):
     if type(price_str) != "string" or not price_str:
         return None
     parts = price_str.split(".")
-    if len(parts) > 2 or not parts[0] or not parts[0].isdigit():
+    if len(parts) > 2 or not is_ascii_digits(parts[0]):
         return None
     whole = int(parts[0]) * 10000
     frac = 0
     if len(parts) == 2:
         f = parts[1]
-        if not f or not f.isdigit() or len(f) > 4:
+        if not is_ascii_digits(f) or len(f) > 4:
             return None
         padded = f + "0" * (4 - len(f))
         frac = int(padded)
@@ -188,4 +188,6 @@ def test_rented():
     _assert(parse_rfc3339_ms("2026-04-31T00:00:00Z") == None and parse_rfc3339_ms(None) == None, "invalid civil date and non-string rejected")
     rep_bad_rby = report_rented([{"name": "corrupt-1", "provider": "aws", "price": "1.00", "rented_at": "2026-12-06T00:00:00Z", "return_by": "not-a-timestamp"}], t1)
     _assert("corrupt-1" in rep_bad_rby["missing_return_by"], "unparseable return_by must trigger missing_return_by alert")
+    _assert(parse_rfc3339_ms("2026-12-06T00:00:0\u0660Z") == None, "unicode digit timestamp rejected without int() crash")
+    _assert(parse_price_ten_thousandths("\u0661.\u00b2") == None, "unicode digit price rejected without int() crash")
     return True

@@ -1,6 +1,6 @@
 """Game Layer S6: Fleet Guards (commit-guard & approved target digest validation)."""
 
-load("records.star", "err", "ok_res")
+load("records.star", "err", "is_ascii_digits", "ok_res")
 
 DEFAULT_RULES = """person glenn@mas-bandwidth.com
 marker co-authored-by:
@@ -40,7 +40,7 @@ def _is_hex_or_head(tok):
     if len(tok) < 7 or len(tok) > 64:
         return False
     for ch in tok.elems():
-        if not (ch.isdigit() or (ch >= "a" and ch <= "f") or (ch >= "A" and ch <= "F")):
+        if not (is_ascii_digits(ch) or (ch >= "a" and ch <= "f") or (ch >= "A" and ch <= "F")):
             return False
     return True
 
@@ -134,4 +134,5 @@ def test_guards():
     dig_ok = verify_approved_targets({"b1": "abc"}, {"b1": "abc", "m5": "def"})
     dig_bad = verify_approved_targets({"b1": "old"}, {"b1": "new"})
     _assert(dig_ok["ok"] and not dig_bad["ok"] and dig_bad["code"] == "inventory_changed", "approved digest check catches stale inventory")
+    _assert(not valid_git_rev("abc\u0661def"), "unicode digit in git rev refused")
     return True

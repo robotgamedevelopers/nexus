@@ -7,6 +7,14 @@ MAX_NODES = 100000
 def _sexp_err(reason, offset = 0):
     return {"ok": False, "reason": "sexp: " + reason + " (byte " + str(offset) + ")"}
 
+def _is_ascii_digits(s):
+    if not s:
+        return False
+    for ch in s.elems():
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def _tokenize_sexp(text):
     if len(text) > MAX_BYTES:
         return {"ok": False, "reason": "past max-bytes bound"}
@@ -84,7 +92,7 @@ def _tokenize_sexp(text):
             if len(atom) < 2:
                 return _sexp_err("empty keyword", start)
             tokens.append({"kind": "kw", "val": atom[1:], "offset": start})
-        elif atom.isdigit() or (len(atom) > 1 and atom[0] == "-" and atom[1:].isdigit()):
+        elif _is_ascii_digits(atom) or (len(atom) > 1 and atom[0] == "-" and _is_ascii_digits(atom[1:])):
             tokens.append({"kind": "int", "val": int(atom), "offset": start})
         else:
             tokens.append({"kind": "sym", "val": atom, "offset": start})
@@ -428,3 +436,14 @@ def test_roadmap_tool():
     bad_eval = parse_sexp_forms("'(eval me)")
     if bad_done["ok"] or bad_eval["ok"]:
         fail("must refuse evidentially empty :done task and quote dispatch")
+
+    # Unicode digits (superscript 2, Arabic-Indic 0) must not pass .isdigit() and crash int(...)
+    uni_sexp = parse_sexp_forms("(item \u00b2 -\u0660 42 -7)")
+    if not uni_sexp["ok"]:
+        fail("parse_sexp_forms failed on unicode digit symbols: " + uni_sexp.get("reason", ""))
+    uni_items = uni_sexp["forms"][0]["list"]
+    if (uni_items[1]["kind"] != "sym" or uni_items[1]["val"] != "\u00b2" or
+            uni_items[2]["kind"] != "sym" or uni_items[2]["val"] != "-\u0660" or
+            uni_items[3]["kind"] != "int" or uni_items[3]["val"] != 42 or
+            uni_items[4]["kind"] != "int" or uni_items[4]["val"] != -7):
+        fail("unicode digits must remain symbols while ASCII digits parse as ints")

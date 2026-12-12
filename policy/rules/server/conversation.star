@@ -21,6 +21,14 @@ def _model_parts(name):
         name = name.replace(sep, "-")
     return name.lower().split("-")
 
+def _is_ascii_digits(s):
+    if not s:
+        return False
+    for ch in s.elems():
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def _family_model(name, choices, resolved):
     if name in choices:
         return name
@@ -30,7 +38,7 @@ def _family_model(name, choices, resolved):
         parts = _model_parts(resolved.get(candidate) or candidate)
         if name.lower() not in parts:
             continue
-        version = [int(part) for part in parts if part and part.isdigit()]
+        version = [int(part) for part in parts if _is_ascii_digits(part)]
         if best == None or version > latest:
             best = candidate
             latest = version
