@@ -144,6 +144,7 @@ class ResetIn(unittest.TestCase):
     def test_a_wait_is_read_against_the_time_given(self):
         for said, resets in (("Resets in 1h29m53s.", NOW + 5393), ("resets in 2h 5m", NOW + 7500),
                              ("Resets in 45s", NOW + 45), ("Resets in 1d", NOW + 86400),
+                             ("Resets in 32d", NOW + 32 * 86400), ("Resets in 32d1s", None),
                              ("Resets in 40d", None), ("Resets in 0s", None), ("Resets soon", None),
                              ("Resets in 5 minutes", None), (None, None)):
             with self.subTest(said):
