@@ -56,17 +56,7 @@ jobs:
           persist-credentials: false
       - name: Use the fleet JDK and pinned TLC
         shell: bash
-        run: |
-          set -euo pipefail
-          export PATH="$HOME/sdk/bin:/opt/nova/sdk/bin:$PATH"
-          java -version
-          echo "JAVA=$(command -v java)" >> "$GITHUB_ENV"
-          dirname "$(command -v java)" >> "$GITHUB_PATH"
-          jar="$HOME/sdk/tla/tla2tools.jar"
-          if [[ ! -f "$jar" ]]; then jar=/opt/nova/sdk/tla/tla2tools.jar; fi
-          if [[ ! -f "$jar" ]]; then jar=/opt/tla/tla2tools.jar; fi
-          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
-          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+        run: bash .github/recovery-tools.sh
       - uses: ./.github/actions/fleet-build
         with:
           name: recovery-${{ matrix.layer }}

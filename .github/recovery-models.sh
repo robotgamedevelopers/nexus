@@ -25,6 +25,10 @@ ctest --test-dir "$build" -L '^model$' --show-only=json-v1 |
 mapfile -t plan < "$build/recovery-plan.txt"
 cmake --build "$build" --parallel "${JOBS:?set build parallelism}" --target "${plan[@]:1}"
 
+# cache-warm populates this directory with exactly the PR targets. Only the
+# PR lane executes the generated walks, TLC and reversed witnesses.
+if [[ ${2:-} == --build-only ]]; then exit 0; fi
+
 # Each trace follows a single path. Give independent JVMs one worker each.
 NEXUS_TLC_CORES=1 bash .github/ctest.sh --test-dir "$build" -L '^model$' \
     -R "${plan[0]}" -j "${TEST_JOBS:-$JOBS}" --output-on-failure
