@@ -42,6 +42,7 @@ struct BrokerConfig {
     std::string broker_hmac_key;
     std::string presented_auth_token;
     bool enforce_peer_uid = true;
+    WorkLedger* work_ledger = nullptr;  // borrowed for the lifetime of this broker
 };
 
 class McpServer {
@@ -49,7 +50,7 @@ public:
     explicit McpServer(BrokerConfig config);
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
-    OwnedWorkLedger& ledger() { return ledger_; }
+    WorkLedger& ledger() { return config_.work_ledger ? *config_.work_ledger : ledger_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
     // The directory this server was built with (read-only): what its tools check callers against.

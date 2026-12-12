@@ -174,6 +174,15 @@ a job on that machine. When the server keeps a ledger, nexus automatically decla
 when a subsequent `nexus_ssh action wait` observes that the job finished. Without `nexus_ssh` there are no such jobs,
 and nothing about them appears.
 
+The unified v2 engine saves the owner, host and job ID with the two-hour follow-up deadline. It omits
+the command text. Another observation of the same active job keeps the original declaration and deadline.
+If a call times out without a job ID, check the host before retrying and release the reminder manually.
+Each AI has room for 32 such reminders alongside its 32 declarations. Each timeout gets its own reminder
+until those slots fill. A further timeout reports a bookkeeping error and leaves all prior reminders intact.
+Earlier builds recorded these reminders as ordinary declarations, which still count until released.
+A ledger error after a call leaves its outcome unchanged. Check the job before running anything again.
+The standalone broker keeps its own list only while it is running.
+
 ## For the person
 
 The ledger and presence are the AI's. Nothing about them is drawn in the window in this change: the window's rules

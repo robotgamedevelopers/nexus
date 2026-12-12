@@ -136,12 +136,16 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     if (how_to_stop.size() > kMaxOwnedHowToStopBytes || !single_line(how_to_stop)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid how_to_stop (1 line, <=400 bytes)"};
     }
+    // Reminders survive their expected time too. Bound them separately so missing
+    // observations cannot crowd out confirmed jobs, manual work or sprints.
+    const bool reminder = !host.empty() && job_id.empty();
     std::size_t count = 0;
     for (const OwnedEntry& e : entries_) {
-        if (e.owner == owner) ++count;
+        if (e.owner == owner && (!e.ssh_host.empty() && e.ssh_job.empty()) == reminder) ++count;
     }
     if (count >= kMaxOwnedDeclarations) {
-        return Status{Code::busy, 0, "nexus_own declare: maximum 32 active declarations reached"};
+        return Status{Code::busy, 0, reminder ? "maximum 32 unconfirmed jobs reached; check and release reminders"
+                                              : "nexus_own declare: maximum 32 active declarations reached"};
     }
     const std::int64_t now = clock_.now_seconds();
     std::int64_t until_unix = 0;
@@ -161,6 +165,7 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     entry.what = what;
     entry.declared_unix = now;
     entry.until_unix = until_unix;
+    entry.until_spec = until_spec;
     entry.how_to_stop = how_to_stop;
     entry.ssh_host = host;
     entry.ssh_job = job_id;
@@ -205,8 +210,15 @@ std::vector<OwnedEntry> OwnedLedger::list(const std::string& owner) const {
     return out;
 }
 
+Status OwnedLedger::note_ssh_job_unconfirmed(const std::string& owner, const std::string& host, OwnedEntry& out) {
+    if (host.empty()) return Status{Code::invalid, 0, "ssh job reminder: host required"};
+    return declare_entry(owner, "unconfirmed job on " + host, "+2h", "check status on " + host + " before releasing",
+                         host, "", out);
+}
+
 Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
-                                         const std::string& command_preview, OwnedEntry& out) {
+                                         const std::string& command_preview, OwnedEntry& out,
+                                         const std::string& until_spec) {
     if (host.empty() || job_id.empty()) {
         return Status{Code::invalid, 0, "ssh job hook: host and job_id are required"};
     }
@@ -217,7 +229,8 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
             return Status{};
         }
     }
-    std::string what = "nexus_ssh job " + job_id + " on " + host + ": " + command_preview;
+    std::string what = "nexus_ssh job " + job_id + " on " + host;
+    if (!command_preview.empty()) what += ": " + command_preview;
     for (char& c : what) {
         if (c == '\n' || c == '\r' || c == '\0') c = ' ';
     }
@@ -225,10 +238,11 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
     // A restart immediately after the first row write must still let a retry find this job.
-    return declare_entry(owner, what, "", stop, host, job_id, out);
+    return declare_entry(owner, what, until_spec, stop, host, job_id, out);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {
+    if (job_id.empty()) return Status{Code::invalid, 0, "ssh job completion: job_id required"};
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         if (entries_[i].owner == owner && entries_[i].ssh_host == host && entries_[i].ssh_job == job_id) {
             return release(owner, entries_[i].id);

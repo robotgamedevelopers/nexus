@@ -66,3 +66,11 @@ foreach(seed 1 2 3)
 endforeach()
 app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
         WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY unaudited)
+
+if(TARGET app_engine_broker_ledger_test)
+    app_tlc(app_tlc_broker_ledger BrokerLedgerTrace BrokerLedgerTrace.cfg pass NODEADLOCK
+            WALK app_engine_broker_ledger_test DATA BrokerLedgerData SEED 1 STEPS 5)
+    app_tlc(app_tlc_broker_ledger_volatile BrokerLedgerTrace BrokerLedgerTrace.cfg invariant
+            PROPERTY LedgerMatches NODEADLOCK WALK app_engine_broker_ledger_test DATA BrokerLedgerData
+            SEED 1 STEPS 5 FAULTY volatile)
+endif()

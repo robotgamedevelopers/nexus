@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/broker_ledger.h"
 #include "app/engine/wall_enforcer.h"
 
 #include "app/starlark/json_lite.h"
@@ -1047,6 +1048,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         bcfg.directory.known_hosts_path = broker_dir + "/known_hosts";
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
+    broker_ledger_ = std::make_unique<BrokerLedger>(*owned_ledger_, game_mu_);
+    bcfg.work_ledger = broker_ledger_.get();
     bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
