@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -540,6 +541,28 @@ void posix() {
     ::close(held);
     ::chmod((base / "root/ada/ro/build/mod").c_str(), 0755);
     ::chmod((base / "root/ada/ro/build/mod/pkg").c_str(), 0755);
+    // The run itself (runMain): with no root it refuses to start; a root that is a link to ~/.ssh, or ~/.SSH, is left
+    // out, and what is behind it is untouched.
+    fs::create_directories(base / "home/.ssh/build");
+    write(base / "home/.ssh/build/CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=/elsewhere\n");
+    write(base / "home/.ssh/id_test", "secret");
+    // Old by the real clock, which the run goes by: a build tree it would take if it reached it.
+    const std::time_t weekAgo = std::time(nullptr) - 7 * kDay;
+    for (const auto& e : fs::recursive_directory_iterator(base / "home")) {
+        const timespec times[2] = {{weekAgo, 0}, {weekAgo, 0}};
+        ::utimensat(AT_FDCWD, e.path().c_str(), times, AT_SYMLINK_NOFOLLOW);
+    }
+    fs::create_directories(base / "linked");
+    fs::create_directory_symlink(base / "home/.ssh", base / "linked/keys");
+    fs::create_directories(base / "run");
+    const std::string home = (base / "home").string(), runDir = (base / "run").string();
+    check(runMain({"--home", home, "--reason", "test"}, runDir) == 2, "a run with no root refuses to start");
+    check(runMain({"--home", home, "--root", home + "/.ssh", "--reason", "test"}, runDir) == 2,
+        "a run whose only root is refused refuses to start");
+    check(runMain({"--home", home, "--root", (base / "linked/keys").string(), "--root", home + "/.SSH", "--root",
+              root, "--reason", "test"}, runDir) == 0, "a run with a link to ~/.ssh among its roots runs the rest");
+    check(fs::exists(base / "home/.ssh/build/CMakeCache.txt") && fs::exists(base / "home/.ssh/id_test"),
+        "nothing behind a link to ~/.ssh, or ~/.SSH, is touched");
     std::error_code ec;
     fs::remove_all(base, ec);
     check(!ec, "remove the private housekeeping fixture", ec.message());
