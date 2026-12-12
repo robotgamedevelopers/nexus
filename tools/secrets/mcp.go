@@ -160,6 +160,7 @@ func mcpVault(args []string, in io.Reader, out io.Writer) error {
 
 // mcpVaultOn is mcpVault on a machine: serverHost, or a test's fake one.
 func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Reader, out io.Writer) error {
+	noCore() // before any value is decrypted: names, exec and registry each open the seat whole
 	if len(args) < 1 || len(args) > 2 || !filepath.IsAbs(args[0]) {
 		return errors.New("missing vault binding")
 	}

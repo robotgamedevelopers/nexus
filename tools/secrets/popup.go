@@ -17,6 +17,7 @@ var slotName = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$")
 // The caller has already checked the session with the live server. Scope is
 // represented by two path components so that similarly named pairs never alias.
 func popup(args []string, input io.Reader, output io.Writer) error {
+	noCore() // before the value set reads or show decrypts
 	invalid := errors.New("invalid vault operation")
 	if len(args) < 4 || len(args) > 5 || !filepath.IsAbs(args[0]) || !slotName.MatchString(args[1]) || !slotName.MatchString(args[2]) {
 		return invalid
