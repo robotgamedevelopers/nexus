@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -5347,6 +5348,363 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+static void test_sessions_and_meter_hardening() {
+    std::printf("  [unit] sessions & meter hardening regressions\n");
+
+    // 1. Persistence preserves wall restrictions (read_dirs, keep_out, deny_write, empty net_tcp)
+    //    and does not truncate 2^32 max_subagents or return_owed on deserialize.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "persist-wall", st::OpenOptions{}, store).is_ok());
+        {
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "srv-pw", "/srv", mgr).is_ok());
+            SessionConfig cfg;
+            cfg.session_id = "s-pw";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            cfg.read_dirs = {"/opt/sdk"};
+            cfg.keep_out = {"/home/user/secrets"};
+            cfg.deny_write = {"/proj/.git/hooks"};
+            cfg.net_tcp = std::vector<std::string>{}; // explicitly empty (no TCP), NOT std::nullopt!
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+        }
+        {
+            MockProcessHost host2;
+            std::unique_ptr<DriverSessionManager> mgr2;
+            CHECK(open_test_mgr(*store, host2, "srv-pw", "/srv", mgr2).is_ok());
+            const auto* snap = mgr2->session("s-pw");
+            CHECK(snap != nullptr);
+            CHECK(snap->config.read_dirs == std::vector<std::string>{"/opt/sdk"});
+            CHECK(snap->config.keep_out == std::vector<std::string>{"/home/user/secrets"});
+            CHECK(snap->config.deny_write == std::vector<std::string>{"/proj/.git/hooks"});
+            CHECK(snap->config.net_tcp.has_value() && snap->config.net_tcp->empty());
+        }
+        // Corrupt/overflowed u64 fields for max_subagents and return_owed MUST NOT wrap to 0/1.
+        CHECK(store->transact([&](st::Transaction& tx) {
+            const std::string raw =
+                R"({"session_id":"s-ov","ai_name":"emma","harness":"mock","next_turn":1,"max_subagents":4294967296,"return_owed":4294967296})";
+            st::Bytes b(reinterpret_cast<const std::uint8_t*>(raw.data()),
+                        reinterpret_cast<const std::uint8_t*>(raw.data()) + raw.size());
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "s-ov", std::move(b),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        {
+            MockProcessHost host3;
+            std::unique_ptr<DriverSessionManager> mgr3;
+            CHECK(open_test_mgr(*store, host3, "srv-pw", "/srv", mgr3).is_ok());
+            const auto* ov = mgr3->session("s-ov");
+            CHECK(ov != nullptr);
+            CHECK(ov->config.max_subagents == kMostMaxSubagents);
+            CHECK(ov->return_owed > 0);
+        }
+    }
+
+    // 2. start_driver write_line failure MUST terminate/discard proc, clear driver_alive & durable_live,
+    //    and allow a subsequent start_driver to actually spawn and initialize.
+    {
+        class FlakyInitHost final : public ProcessHost {
+        public:
+            class Handle final : public ProcessHandle {
+            public:
+                explicit Handle(FlakyInitHost& h, bool fail_write) : host_(h), fail_write_(fail_write) {}
+                Status write_line(std::string_view line) override {
+                    if (fail_write_) return Status::failed("simulated EPIPE");
+                    writes.emplace_back(line);
+                    return Status::ok();
+                }
+                Status close_stdin() override { return Status::ok(); }
+                Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+                    eof = false;
+                    return Status::ok();
+                }
+                ProcessExit poll_exit() override { return ProcessExit{terminated, std::nullopt, std::nullopt}; }
+                Status terminate(bool) override {
+                    terminated = true;
+                    host_.terminated_count++;
+                    return Status::ok();
+                }
+                std::int64_t pid() const override { return 9001; }
+                FlakyInitHost& host_;
+                bool fail_write_ = false;
+                bool terminated = false;
+                std::vector<std::string> writes;
+            };
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                ++spawn_count;
+                auto h = std::make_unique<Handle>(*this, fail_next_write);
+                last = h.get();
+                out = std::move(h);
+                return Status::ok();
+            }
+            bool fail_next_write = true;
+            int spawn_count = 0;
+            int terminated_count = 0;
+            Handle* last = nullptr;
+        };
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "flaky-start", st::OpenOptions{}, store).is_ok());
+        FlakyInitHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-fs", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-fs";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(!mgr->start_driver("s-fs").is_ok());
+        CHECK(host.terminated_count == 1);
+        CHECK(!mgr->session("s-fs")->driver_alive);
+        CHECK(!mgr->session("s-fs")->durable_live);
+
+        host.fail_next_write = false;
+        CHECK(mgr->start_driver("s-fs").is_ok());
+        CHECK(host.spawn_count == 2);
+        CHECK(mgr->session("s-fs")->driver_alive);
+        CHECK(!host.last->writes.empty());
+    }
+
+    // 3. Error{turn=1} + Done{turn=1} in the same batch MUST NOT kill turn 2 opened by drain_queue_internal,
+    //    and stale Text/Tool/Done from turn 1 MUST be dropped when turn 2 is active.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "err-done", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-ed", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-ed";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Codex;
+        cfg.binary = "/bin/codex";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-ed", "turn 1").is_ok());
+        CHECK(mgr->submit_prompt("s-ed", "turn 2").is_ok());
+        CHECK(mgr->session("s-ed")->open_turn == 1);
+        CHECK(mgr->session("s-ed")->queue.size() == 1);
+
+        // Codex failed turn emits Error(turn=1) + Done(turn=1, Error) in one line!
+        host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"application network permission was revoked"}}}})");
+        CHECK(mgr->poll_session("s-ed", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-ed")->open_turn == 2);
+        CHECK(mgr->session("s-ed")->queue.empty());
+
+        // Stale Text from turn 1 MUST NOT enter turn 2's growing_text!
+        proto::LineReader lr(proto::kMaxLineBytes);
+        proto::Text stale_tx;
+        stale_tx.turn = 1;
+        stale_tx.delta = "stale from turn 1";
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"delta":"live2"}})");
+        CHECK(mgr->poll_session("s-ed", 0, 1100ULL).is_ok());
+        // Feed stale protocol message via Mock session to directly verify apply_driver_message turn check:
+        SessionConfig mcfg;
+        mcfg.session_id = "s-ed-m";
+        mcfg.ai_name = "emma";
+        mcfg.harness = Harness::Mock;
+        mcfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(mcfg).is_ok());
+        CHECK(mgr->submit_prompt("s-ed-m", "m1").is_ok());
+        CHECK(mgr->submit_prompt("s-ed-m", "m2").is_ok());
+        proto::Error m_err;
+        m_err.turn = 1;
+        m_err.code = proto::ErrorCode::Harness;
+        m_err.cause = "boom";
+        proto::Done m_done;
+        m_done.turn = 1;
+        m_done.outcome = proto::Outcome::Error;
+        host.enqueue_stdout_all(proto::encode_driver_message(m_err));
+        host.enqueue_stdout_all(proto::encode_driver_message(m_done));
+        CHECK(mgr->poll_session("s-ed-m", 0, 1200ULL).is_ok());
+        CHECK(mgr->session("s-ed-m")->open_turn == 2);
+
+        host.enqueue_stdout_all(proto::encode_driver_message(stale_tx));
+        CHECK(mgr->poll_session("s-ed-m", 0, 1300ULL).is_ok());
+        CHECK(mgr->session("s-ed-m")->growing_text.empty());
+        CHECK(!mgr->session("s-ed-m")->turn_answered);
+    }
+
+    // 4. StructuralTurnRedactor bounds holdback at 64 KiB on huge "Bearer <64KiB+>" streams.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "red-cap", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-rc", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-rc";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-rc", "go").is_ok());
+
+        proto::Text c1;
+        c1.turn = 1;
+        c1.delta = "Bearer " + std::string(40000, 'A');
+        proto::Text c2;
+        c2.turn = 1;
+        c2.delta = std::string(40000, 'A');
+        host.enqueue_stdout_all(proto::encode_driver_message(c1));
+        host.enqueue_stdout_all(proto::encode_driver_message(c2));
+        CHECK(mgr->poll_session("s-rc", 0, 1000ULL).is_ok());
+        // Must have flushed scrubbed output into growing_text rather than holding >= 80 KiB unboundedly!
+        CHECK(mgr->session("s-rc")->growing_text.find("[REDACTED:AUTH_TOKEN]") != std::string::npos);
+        CHECK(mgr->session("s-rc")->growing_text.size() < 200);
+    }
+
+    // 5. poll_session MUST reap exited driver even when Done->drain_queue->write_line fails with EPIPE.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "reap-epipe", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-re", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-re";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-re", "p1").is_ok());
+        CHECK(mgr->submit_prompt("s-re", "p2").is_ok());
+
+        proto::Done d1;
+        d1.turn = 1;
+        d1.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d1));
+        host.exit_all(42);
+        CHECK(!mgr->poll_session("s-re", 0, 1000ULL).is_ok());
+        CHECK(!mgr->session("s-re")->driver_alive);
+        CHECK(mgr->session("s-re")->last_exit_status.has_value() && *mgr->session("s-re")->last_exit_status == 42);
+        CHECK(mgr->session("s-re")->queue.size() == 1 && mgr->session("s-re")->queue.front().text == "p2");
+    }
+
+    // 6. check_reset_auto_wakes & send_automated_wake MUST NOT overtake queued prompts (FIFO)
+    //    and check_reset_auto_wakes MUST persist lifted credit state even if wake open fails.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "wake-fifo", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv-wf", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-wf";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        cfg.account = "acct-wf";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-wf", "turn 1").is_ok());
+        CHECK(mgr->submit_prompt("s-wf", "queued-user-prompt").is_ok());
+
+        proto::Error ue;
+        ue.turn = 1;
+        ue.code = proto::ErrorCode::UsageLimit;
+        ue.resets_at = 2ULL; // 2000ms
+        host.enqueue_stdout_all(proto::encode_driver_message(ue));
+        CHECK(mgr->poll_session("s-wf", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-wf")->wake_pending);
+        CHECK(mgr->session("s-wf")->queue.size() == 1);
+
+        const auto woke = mgr->check_reset_auto_wakes(3000ULL);
+        CHECK(woke.size() == 1 && woke[0] == "s-wf");
+        CHECK(mgr->session("s-wf")->open_turn == 2);
+        CHECK(mgr->session("s-wf")->queue.empty());
+        CHECK(sent.size() == 2 && sent[1].find("queued-user-prompt") != std::string::npos);
+
+        // Complete turn 2, queue a prompt behind turn 3, and verify send_automated_wake preserves FIFO order.
+        proto::Done d2;
+        d2.turn = 2;
+        d2.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        CHECK(mgr->poll_session("s-wf", 0, 3500ULL).is_ok());
+        CHECK(mgr->submit_prompt("s-wf", "turn-3").is_ok());
+        CHECK(mgr->submit_prompt("s-wf", "queued-before-wake").is_ok());
+        CHECK(mgr->send_automated_wake("s-wf", "auto-wake-after-queue", 3600ULL).is_ok());
+        proto::Done d3;
+        d3.turn = 3;
+        d3.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d3));
+        CHECK(mgr->poll_session("s-wf", 0, 3700ULL).is_ok());
+        CHECK(mgr->session("s-wf")->open_turn == 4);
+        CHECK(sent.size() >= 4 && sent[3].find("queued-before-wake") != std::string::npos);
+
+        // Verify check_reset_auto_wakes persists lifted credits/driver_down even when wake open fails.
+        st::MemFs mem_wf2;
+        std::unique_ptr<st::Store> store_wf2;
+        CHECK(st::Store::open(mem_wf2, "wake-persist", st::OpenOptions{}, store_wf2).is_ok());
+        pr1280::ScriptedHost host_wf2;
+        std::unique_ptr<DriverSessionManager> mgr_wf2;
+        CHECK(open_test_mgr(*store_wf2, host_wf2, "srv-wf2", "/srv", mgr_wf2).is_ok());
+        SessionConfig cfg_wf2 = cfg;
+        cfg_wf2.session_id = "s-wf2";
+        CHECK(mgr_wf2->create_or_update_session(cfg_wf2).is_ok());
+        CHECK(mgr_wf2->submit_prompt("s-wf2", "t1").is_ok());
+        proto::Error ue2;
+        ue2.turn = 1;
+        ue2.code = proto::ErrorCode::UsageLimit;
+        ue2.resets_at = 5ULL;
+        proto::LineReader lr_wf2(4096);
+        CHECK(mgr_wf2->feed_raw_chunk("s-wf2", lr_wf2,
+                                      proto::encode_driver_message(ue2) + "\n", 4000ULL).is_ok());
+        host_wf2.fail_writes = true;
+        (void)mgr_wf2->check_reset_auto_wakes(6000ULL);
+        CHECK(!mgr_wf2->session("s-wf2")->credits.out());
+        CHECK(!mgr_wf2->session("s-wf2")->driver_down);
+        // Verify raw stored JSON has driver_down=false and credits_out=false before reload.
+        const auto rec_wf2 = store_wf2->get(std::string(DriverSessionManager::kSessionKind), "s-wf2");
+        CHECK(rec_wf2.has_value());
+        JsonValue j_wf2;
+        CHECK(parse_json(std::string(reinterpret_cast<const char*>(rec_wf2->value.data()), rec_wf2->value.size()),
+                         j_wf2).is_ok());
+        CHECK(j_wf2.get_bool("driver_down").value_or(true) == false);
+        CHECK(j_wf2.get_bool("credits_out").value_or(true) == false);
+        MockProcessHost reload_wf2;
+        std::unique_ptr<DriverSessionManager> reloaded_wf2;
+        CHECK(open_test_mgr(*store_wf2, reload_wf2, "srv-wf2", "/srv", reloaded_wf2).is_ok());
+        CHECK(!reloaded_wf2->session("s-wf2")->credits.out());
+    }
+
+    // 7. meter.cpp UBSan / overflow hardening on hostile floats and UINT64_MAX tokens.
+    {
+        CHECK(!fmt_cost(1e30).empty());
+        CHECK(quota_text(60, "m", 1e20) == "1h m 0% left");
+        CHECK(quota_text(60, "m", std::numeric_limits<double>::quiet_NaN()) == "1h m 100% left");
+        SessionMeter m;
+        m.context_used = std::numeric_limits<std::uint64_t>::max() / 2;
+        m.context_window = std::numeric_limits<std::uint64_t>::max();
+        m.tokens = MeterTokens{std::numeric_limits<std::uint64_t>::max() - 10, 10,
+                               std::numeric_limits<std::uint64_t>::max() - 5, 20};
+        m.cost_usd = 1e30;
+        m.quota.push_back(MeterQuota{60, 1e20, "sonnet"});
+        const std::string ml = meter_line(m);
+        CHECK(ml.find("50%") != std::string::npos);
+        const std::string ur = format_usage_report(Harness::Claude, m, false, true);
+        CHECK(ur.find("sonnet 0% left") != std::string::npos);
+    }
+
+    std::printf("  PASS test_sessions_and_meter_hardening\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5405,6 +5763,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_sessions_and_meter_hardening();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
