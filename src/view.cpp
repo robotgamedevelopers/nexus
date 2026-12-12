@@ -5365,8 +5365,8 @@ struct Builder {
             case EntryKind::Tool:
                 break;
         }
-        // A run of tool lines is one compact work group: only its latest work_lines lines, each one line cut at the
-        // last whole character that fits, with no mark. A double-click on any of them quotes the whole group, every
+        // Each group shows its latest work_lines lines, cut to fit. With grouping off each tool stands alone.
+        // A double-click on any of them quotes the whole group, every
         // line (ChatSelection::quoteAs; Glenn, 2026-11-30: "You double click on text in output window, it quotes it.").
         PrLayoutNode tools = element(column, Part::Tools, 0, key);
         view.workNodes.push_back(tools);

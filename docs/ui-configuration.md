@@ -163,10 +163,16 @@ File tools use `#aa79dd`, with almost the same OKLCH lightness as shell orange `
 `tool_previews` maps tool names to compact labels. A label can end in `{filename}` for a path, `{selection}` for a tool lookup, or `{tail_file}` for the file watched by a tail command. A literal label omits arguments. Tools without a preview use `tool_prompts` for prefix replacement. `tool_inks` sets their colors. Work bubbles have a
 noninteractive top-left chevron; `tool_chevron` turns it off and the size, gap and ink fields style it.
 
-A run of work (tool lines in a row) is one compact work group that shows only its latest `transcript_style.work_lines`
-lines (3; 1 to 20), each one line cut at the last whole character that fits, with no ellipsis. Hide mode (Command-H)
-hides work groups altogether; this is how they show with it off. A click on a group does nothing (there is no popup), and
-a double-click on any of its lines quotes the whole group, every line of it, into the prompt.
+By default, consecutive visible tool lines form a single work group. In `transcript_style`, set `group_tools` to
+`false` to give each tool its own bubble. Each group shows its latest `work_lines` lines (3 by default, 1 to 20).
+Each preview fits on one line, cut at a whole character. Set `work_ellipsis` to `true` to mark a cut with “…”.
+Double-clicking quotes the entire group with its configured labels, including earlier lines and any text cut for
+display. With grouping off, it quotes just the clicked tool. Hide mode (Command-H) hides work groups by default.
+These settings apply to public transcript entries after native privacy filtering.
+
+`transcript_style.warning_width` sets the maximum width of notices, connection problems and feedback as a percentage
+of the column (1 to 100). Zero, the default, follows `reply_width`. Full-width mobile layout takes precedence.
+The setting leaves tool groups, model switches and compaction bubbles at reply width.
 
 The active goal shows as its text alone, bold, centred at the top of the output area and drawn over it, inside an
 outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). Its look is in `transcript_style`:
@@ -851,7 +857,9 @@ A driver's failure is not shown in the transcript (Glenn, 2026-11-29: "if the se
 red. the end."): the server logs it with its cause, and the AI's state cursor is red (`cursor_down_*`) until a turn is
 answered with no error. Only an answer to something the person just asked (an unknown model, effort or setting, a
 conversation that starts fresh) is still one plain sentence (the server policy's `driver_messages`, `docs/policy.md`),
-with `ui_text.show_details` under it; clicking it shows the technical text, and `hide_details` hides it.
+with `ui_text.show_details` under it; clicking it shows the technical text, and `ui_text.hide_details` hides it.
+Set `transcript_style.inline_details` to `true` to show those details with the sentence, without buttons.
+The default is `false`. This affects only the detail text already present in the notice.
 
 
 ## Rolling performance capture
