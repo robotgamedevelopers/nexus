@@ -464,6 +464,60 @@ void test_sync_and_write_io_failures() {
     std::printf("  PASS test_sync_and_write_io_failures\n");
 }
 
+void test_open_syncs_replayed_log_m29() {
+    MemFs mem;
+    // 1. Create store and commit seq=1 durably.
+    {
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "store_m29", OpenOptions{}, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k1", bytes_of("v1")); }).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    const std::uint64_t durable_after_seq1 = mem.durable_size("store_m29/log");
+
+    // 2. Append a valid seq=2 batch WITHOUT syncing (simulating prior crash with page-cache-only bytes).
+    {
+        OpenOptions unsynced_opts;
+        unsynced_opts.journal_fault = Journal::Fault::NoSync;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "store_m29", unsynced_opts, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k2", bytes_of("v2")); }).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    // Confirm seq=2 is in live log bytes but NOT yet durable on disk.
+    CHECK(mem.durable_size("store_m29/log") == durable_after_seq1);
+
+    // 3. If log_->sync() fails during writable open(), open() MUST fail loudly rather than trusting un-synced bytes.
+    {
+        mem.fail_next_sync(1);
+        std::unique_ptr<Store> s;
+        Status os = Store::open(mem, "store_m29", OpenOptions{}, s);
+        CHECK(os.code() == Status::Code::Failed);
+        CHECK(s == nullptr);
+    }
+
+    // 4. Normal writable open() replays seq=2 AND syncs the log before returning; an immediate power-loss
+    //    clean_reboot() (with zero further writes) MUST preserve seq=2 durably!
+    {
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "store_m29", OpenOptions{}, s).is_ok());
+        CHECK(s->seq() == 2);
+        CHECK(str_of(s->get("t", "k2")->value) == "v2");
+        CHECK(mem.durable_size("store_m29/log") > durable_after_seq1);
+        CHECK(s->close().is_ok());
+    }
+    mem.clean_reboot();
+    {
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "store_m29", OpenOptions{}, s).is_ok());
+        CHECK(s->seq() == 2);
+        CHECK(str_of(s->get("t", "k1")->value) == "v1");
+        CHECK(str_of(s->get("t", "k2")->value) == "v2");
+        CHECK(s->close().is_ok());
+    }
+    std::printf("  PASS test_open_syncs_replayed_log_m29\n");
+}
+
 void test_bounded_history_and_point_in_time() {
     MemFs mem;
     OpenOptions opts;
@@ -1231,6 +1285,7 @@ int main(int argc, char** argv) {
         test_torn_tail_with_embedded_valid_frame_h4();
         test_mid_log_corruption_fails_loudly();
         test_sync_and_write_io_failures();
+        test_open_syncs_replayed_log_m29();
         test_bounded_history_and_point_in_time();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
