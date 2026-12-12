@@ -2266,8 +2266,21 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     conflict.check_mode = false;
     CHECK_REFUSED(runner.run(conflict, replay), Code::exists);
 
-    // Cancel marks state cancelled cleanly.
-    CHECK_OK(runner.cancel("run-check-1", replay));
+    // A run is its caller's: another caller replaying its run_id (same spec), inspecting or cancelling it is refused,
+    // and sees neither its log nor its state.
+    PlaySpec foreign = spec;
+    foreign.caller = CallerIdentity{"quinn", "QUINN", AiOwner::glenn, "sp3", "mas-bandwidth"};
+    PlayRunResult foreign_out;
+    CHECK_REFUSED(runner.run(foreign, foreign_out), Code::exists);
+    CHECK(foreign_out.log_tail.empty() && foreign_out.state.empty());
+    CHECK_REFUSED(runner.inspect(foreign.caller, "run-check-1", foreign_out), Code::invalid);
+    CHECK(foreign_out.log_tail.empty());
+    CHECK_REFUSED(runner.cancel(foreign.caller, "run-check-1", foreign_out), Code::invalid);
+    CHECK_OK(runner.inspect(emma, "run-check-1", replay));
+    CHECK(replay.state == "completed" && replay.principal == "emma");
+
+    // Cancel by its own caller marks state cancelled cleanly.
+    CHECK_OK(runner.cancel(emma, "run-check-1", replay));
     CHECK(replay.state == "cancelled");
 
     CHECK_OK(held.shutdown());

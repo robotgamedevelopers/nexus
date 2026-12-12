@@ -453,7 +453,7 @@ int main(int argc, char** argv) {
             const int pid = 1 + static_cast<int>(rnd.below(2));
             if (play_state[pid - 1] == "check" || play_state[pid - 1] == "applied") {
                 PlayRunResult pres;
-                if (plays.cancel("play-" + std::to_string(pid), pres).ok()) {
+                if (plays.cancel(glenn, "play-" + std::to_string(pid), pres).ok()) {
                     play_state[pid - 1] = "cancelled";
                     ++audit_step_count;
                     emit("play_cancel", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid);

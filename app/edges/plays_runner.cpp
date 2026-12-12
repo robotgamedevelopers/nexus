@@ -186,6 +186,11 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
 
     const std::string fp = fingerprint_spec(spec);
     if (const PlayRunResult* prev = find_run(spec.run_id)) {
+        if (prev->principal != spec.caller.principal) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
+                                "refused", "run belongs to another caller");
+            return Status{Code::exists, 0, "plays: run_id '" + spec.run_id + "' belongs to another caller"};
+        }
         if (prev->spec_fingerprint != fp) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
                           "refused", "conflicting spec");
@@ -261,6 +266,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     };
 
     out.run_id = spec.run_id;
+    out.principal = spec.caller.principal;
     out.spec_fingerprint = fp;
     out.check_mode = spec.check_mode;
     out.playbook_head_sha = head40;
@@ -304,9 +310,14 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     return Status{};
 }
 
-Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
+Status PlaysRunner::cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out) {
     PlayRunResult* r = find_run(run_id);
     if (r == nullptr) return Status{Code::not_found, 0, "plays cancel: unknown run_id"};
+    if (caller.principal.empty() || r->principal != caller.principal) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "plays:cancel:" + run_id, "refused",
+                            "run belongs to another caller");
+        return Status{Code::invalid, 0, "plays cancel: run '" + run_id + "' belongs to another caller"};
+    }
     if (r->job_id > 0) {
         JobRecord jr;
         Status gs = jobs_.get(r->job_id, jr);
@@ -321,9 +332,12 @@ Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
     return store_->upsert(*r);
 }
 
-Status PlaysRunner::inspect(const std::string& run_id, PlayRunResult& out) const {
+Status PlaysRunner::inspect(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out) const {
     const PlayRunResult* r = find_run(run_id);
     if (r == nullptr) return Status{Code::not_found, 0, "plays inspect: unknown run_id"};
+    if (caller.principal.empty() || r->principal != caller.principal) {
+        return Status{Code::invalid, 0, "plays inspect: run '" + run_id + "' belongs to another caller"};
+    }
     out = *r;
     return Status{};
 }

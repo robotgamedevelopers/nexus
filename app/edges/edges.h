@@ -541,6 +541,7 @@ struct PlaySpec {
 
 struct PlayRunResult {
     std::string run_id;
+    std::string principal;  // the caller whose run it is: only it replays, inspects or cancels the run
     std::string spec_fingerprint;
     std::string state;  // "completed", "failed", "cancelled"
     bool idempotent_replay = false;
@@ -584,8 +585,9 @@ public:
 
     [[nodiscard]] Status load();
     [[nodiscard]] Status run(const PlaySpec& spec, PlayRunResult& out);
-    [[nodiscard]] Status cancel(const std::string& run_id, PlayRunResult& out);
-    [[nodiscard]] Status inspect(const std::string& run_id, PlayRunResult& out) const;
+    // A run belongs to the caller who started it: another caller's replay, inspect or cancel is refused.
+    [[nodiscard]] Status cancel(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out);
+    [[nodiscard]] Status inspect(const CallerIdentity& caller, const std::string& run_id, PlayRunResult& out) const;
 
 private:
     JobManager& jobs_;

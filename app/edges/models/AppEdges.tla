@@ -4,7 +4,7 @@
 (* docs/design/nexus-2-layers.md A12, v2-git-domains, v2-git-caches,       *)
 (* v2-sec-pq-tls, practice/push-guard).                                    *)
 (*                                                                         *)
-(* Mode "ok" is the implementation. Seven reversed witnesses:              *)
+(* Mode "ok" is the implementation. Eight reversed witnesses:              *)
 (*   "crossownercache"  Robot/Patrick AI reads Mas repo or Mas cache       *)
 (*   "mergestalehead"   Forge merges PR after head SHA changed or CI red   *)
 (*   "pathsescape"      Bench worker marks card PASS with PATHS escape     *)
@@ -12,6 +12,7 @@
 (*   "unreservedbench"  Bench runs dealt job without ReservePool lease     *)
 (*   "bypasspushguard"  Git push lands on protected branch / spoofed email *)
 (*   "doubleplayrun"    Plays runner executes the same runId twice         *)
+(*   "foreignplay"      A caller cancels or replays another caller's play  *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -25,7 +26,8 @@ ASSUME Mode \in {
     "classicalforge",
     "unreservedbench",
     "bypasspushguard",
-    "doubleplayrun"
+    "doubleplayrun",
+    "foreignplay"
 }
 ASSUME ReserveCap = 2
 
@@ -43,6 +45,7 @@ VARIABLES
     benchActive,           \* BOOLEAN
     benchResult,           \* "none", "PASS", "FAIL"
     playState,             \* [PlayIds -> RunStates]
+    playOwner,             \* [PlayIds -> {"none"} \cup Callers]: the caller whose run it is
     auditLen,              \* 0..MaxAudits
     faultCrossOwnerCache,
     faultMergeStaleHead,
@@ -50,11 +53,12 @@ VARIABLES
     faultClassicalCrypto,
     faultUnreservedBench,
     faultBypassPushGuard,
-    faultDoublePlayRun
+    faultDoublePlayRun,
+    faultForeignPlay
 
 vars == <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
           playState, auditLen, faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape,
-          faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
+          faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun, playOwner, faultForeignPlay>>
 
 CanReadRepo(c, d) == d = "robot" \/ (c = "glenn" /\ d = "mas")
 CanUseCache(c, d, m) == m = d /\ CanReadRepo(c, d)
@@ -77,6 +81,8 @@ Init ==
     /\ faultUnreservedBench = FALSE
     /\ faultBypassPushGuard = FALSE
     /\ faultDoublePlayRun = FALSE
+    /\ playOwner = [p \in PlayIds |-> "none"]
+    /\ faultForeignPlay = FALSE
 
 ----------------------------------------------------------------------------
 \* Domain-scoped git clone & push guard
@@ -88,7 +94,7 @@ GitClone(caller, repoDom, cacheDom, sshPq) ==
     /\ faultCrossOwnerCache' = (faultCrossOwnerCache \/ ~CanUseCache(caller, repoDom, cacheDom))
     /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~sshPq)
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
                    playState, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 GitPush(caller, repoDom, guardedIssue, sshPq) ==
@@ -99,7 +105,7 @@ GitPush(caller, repoDom, guardedIssue, sshPq) ==
     /\ faultBypassPushGuard' = (faultBypassPushGuard \/ guardedIssue)
     /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~sshPq)
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
                    playState, faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultDoublePlayRun>>
 
 ----------------------------------------------------------------------------
@@ -114,7 +120,7 @@ ForgeCreatePr(head, tlsPq) ==
     /\ ciGreen' = FALSE
     /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~tlsPq)
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<resFree, benchReserved, benchActive, benchResult, playState,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, resFree, benchReserved, benchActive, benchResult, playState,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 ForgeCheckCi(head, green, tlsPq) ==
@@ -124,13 +130,13 @@ ForgeCheckCi(head, green, tlsPq) ==
     /\ ciGreen' = green
     /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~tlsPq)
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, resFree, benchReserved, benchActive, benchResult, playState,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, resFree, benchReserved, benchActive, benchResult, playState,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 ForgeUpdateHead(newHead) ==
     /\ prState = "open" /\ newHead # prHead
     /\ prHead' = newHead
-    /\ UNCHANGED <<prState, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult, playState, auditLen,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult, playState, auditLen,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 ForgeMergePr(expectedHead, tlsPq) ==
@@ -142,13 +148,13 @@ ForgeMergePr(expectedHead, tlsPq) ==
           /\ faultMergeStaleHead' = (faultMergeStaleHead \/ ~fresh)
           /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~tlsPq)
           /\ auditLen' = auditLen + 1
-          /\ UNCHANGED <<prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult, playState,
+          /\ UNCHANGED <<playOwner, faultForeignPlay, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult, playState,
                          faultCrossOwnerCache, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 ForgeReset ==
     /\ prState = "merged"
     /\ prState' = "none" /\ prHead' = 0 /\ ciHead' = 0 /\ ciGreen' = FALSE
-    /\ UNCHANGED <<resFree, benchReserved, benchActive, benchResult, playState, auditLen,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, resFree, benchReserved, benchActive, benchResult, playState, auditLen,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 ----------------------------------------------------------------------------
@@ -159,7 +165,7 @@ BenchAcquire(slots) ==
     /\ resFree' = resFree - slots
     /\ benchReserved' = benchReserved + slots
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, benchActive, benchResult, playState,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, ciHead, ciGreen, benchActive, benchResult, playState,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 BenchRelease ==
@@ -167,7 +173,7 @@ BenchRelease ==
     /\ resFree' = resFree + benchReserved
     /\ benchReserved' = 0
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, benchActive, benchResult, playState,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, ciHead, ciGreen, benchActive, benchResult, playState,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 BenchStart(tlsPq) ==
@@ -179,7 +185,7 @@ BenchStart(tlsPq) ==
     /\ faultUnreservedBench' = (faultUnreservedBench \/ benchReserved = 0)
     /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~tlsPq)
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, playState,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, ciHead, ciGreen, resFree, benchReserved, playState,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultBypassPushGuard, faultDoublePlayRun>>
 
 BenchFinish(pathsOk) ==
@@ -189,28 +195,34 @@ BenchFinish(pathsOk) ==
        IN /\ benchResult' = verdict
           /\ faultPathsEscape' = (faultPathsEscape \/ (~pathsOk /\ verdict = "PASS"))
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, playState,
+    /\ UNCHANGED <<playOwner, faultForeignPlay, prState, prHead, ciHead, ciGreen, resFree, benchReserved, playState,
                    faultCrossOwnerCache, faultMergeStaleHead, faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 ----------------------------------------------------------------------------
 \* Pinned plays runner (idempotent runId, --check, cancel, PQ SSH)
 
-PlayRun(id, isCheck, sshPq) ==
+PlayRun(c, id, isCheck, sshPq) ==
     /\ auditLen < MaxAudits
     /\ (sshPq = TRUE \/ Mode = "classicalforge")
-    /\ (playState[id] = "none" \/ Mode = "doubleplayrun")
-    /\ faultDoublePlayRun' = (faultDoublePlayRun \/ playState[id] # "none")
+    \* A run_id already used is replayed only to the caller who ran it: to anyone else it is refused.
+    /\ (playState[id] = "none" \/ Mode = "doubleplayrun" \/ Mode = "foreignplay")
+    /\ faultDoublePlayRun' = (faultDoublePlayRun \/ (playState[id] # "none" /\ Mode # "foreignplay"))
+    /\ faultForeignPlay' = (faultForeignPlay \/ (playState[id] # "none" /\ playOwner[id] # c))
     /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~sshPq)
     /\ playState' = [playState EXCEPT ![id] = IF isCheck THEN "check" ELSE "applied"]
+    /\ playOwner' = IF playState[id] = "none" THEN [playOwner EXCEPT ![id] = c] ELSE playOwner
     /\ auditLen' = auditLen + 1
     /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard>>
 
-PlayCancel(id) ==
+PlayCancel(c, id) ==
     /\ playState[id] \in {"check", "applied"} /\ auditLen < MaxAudits
+    \* Only the caller whose run it is cancels it.
+    /\ (playOwner[id] = c \/ Mode = "foreignplay")
+    /\ faultForeignPlay' = (faultForeignPlay \/ playOwner[id] # c)
     /\ playState' = [playState EXCEPT ![id] = "cancelled"]
     /\ auditLen' = auditLen + 1
-    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
+    /\ UNCHANGED <<playOwner, prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
                    faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape, faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
 Next ==
@@ -224,8 +236,8 @@ Next ==
     \/ BenchRelease
     \/ \E pq \in BOOLEAN : BenchStart(pq)
     \/ \E ok \in BOOLEAN : BenchFinish(ok)
-    \/ \E id \in PlayIds, ck \in BOOLEAN, pq \in BOOLEAN : PlayRun(id, ck, pq)
-    \/ \E id \in PlayIds : PlayCancel(id)
+    \/ \E c \in Callers, id \in PlayIds, ck \in BOOLEAN, pq \in BOOLEAN : PlayRun(c, id, ck, pq)
+    \/ \E c \in Callers, id \in PlayIds : PlayCancel(c, id)
 
 Spec == Init /\ [][Next]_vars
 
@@ -239,6 +251,7 @@ TypeOK ==
     /\ resFree + benchReserved = ReserveCap
     /\ benchActive \in BOOLEAN /\ benchResult \in {"none", "PASS", "FAIL"}
     /\ playState \in [PlayIds -> RunStates]
+    /\ playOwner \in [PlayIds -> {"none"} \cup Callers]
     /\ auditLen \in 0..MaxAudits
 
 NoCrossOwnerCache == ~faultCrossOwnerCache
@@ -248,4 +261,5 @@ AllCryptoPostQuantum == ~faultClassicalCrypto
 BenchRequiresReserve == ~faultUnreservedBench
 PushGuardEnforced == ~faultBypassPushGuard
 NoDoublePlayRun == ~faultDoublePlayRun
+NoForeignPlay == ~faultForeignPlay
 =============================================================================
