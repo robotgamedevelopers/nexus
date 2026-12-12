@@ -19,18 +19,20 @@ class Selection(unittest.TestCase):
         full = sorted(ci.ALL)
         mac = {"macos", "macos-link", "python-macos", "go-functional-macos"}
         no_mac = sorted(ci.ALL - mac - {"tailscale"})
-        for path in ("linux/setup.sh", "android/build.gradle", "tests/android/sample.cpp",
+        for path in ("linux/setup.sh", "android/build.gradle",
                      "windows/build.ps1", "src/android_ime.cpp", "src/platform_linux.cpp",
-                     "src/lock_win.h"):
+                     "src/lock_win.h", "ios/App.swift"):
             self.assertEqual(ci.select(["docs/builds.md", path]), no_mac, path)
         for path in ("macos/app.mm", "src/platform_mac.mm"):
             self.assertEqual(ci.select([path]), sorted(mac | {"roadmap"}), path)
-        for path in ("docs/builds.md", "docs/roadmap.sexp", "README.md", "AGENTS.md",
-                     "ios/App.swift", "tests/ios/sample.cpp"):
+        for path in ("docs/builds.md", "docs/roadmap.sexp", "README.md"):
             self.assertEqual(ci.select([path]), ["roadmap"], path)
         self.assertEqual(ci.select(["linux/a", "src/model.h"]), full)
         self.assertEqual(ci.select(["linux/a", "macos/a"]), sorted(ci.ALL - {"tailscale"}))
-        for path in ("src/foo/command.cpp", "src/model.h", "src/style.h", "src/account_menu.h",
+        for path in ("src/window_app.cpp", "src/ios_lock.cpp", "tools/a.go", "watch/a.cpp",
+                     "LICENSE", "src/tailscale/NOTICES.md", "docs/nova-tools.md", "AGENTS.md",
+                     "tests/android/sample.cpp", "tests/ios/sample.cpp", "src/a_win.cpp.in", "src/a_mac.mm.in",
+                     "src/foo/command.cpp", "src/model.h", "src/style.h", "src/account_menu.h",
                      "src/server/ui_call.cpp", "src/driver/a.cpp", "tests/driver/usage_card_cases.json",
                      "src/foo/file_linux.cpp", "src/foo/file_mac.mm", "drivers/rpc/backends.py",
                      "drivers/claude/src/driver.ts", "tests/model/model_test.cpp", "src/accounts/a.cpp",
@@ -50,11 +52,16 @@ class Selection(unittest.TestCase):
     @patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", BASE_SHA="base", HEAD_SHA="head")
     @patch("subprocess.check_output")
     def test_merge(self, git):
-        git.side_effect = [b"base head", b"src/view.cpp\0docs/new name\n.md\0", b"other head"]
-        self.assertEqual(ci.plan(), sorted(ci.ALL))
-        self.assertIn("--no-renames", git.call_args.args[0])
-        self.assertIn("-z", git.call_args.args[0])
-        self.assertEqual(ci.plan(), sorted(ci.ALL))
+        parents = b"base head"
+        git.side_effect = [parents, b"M\0docs/new name\n.md\0", parents, b"D\0docs/house.md\0",
+                           parents, b"D\0docs/a.md\0A\0docs/b.md\0", parents, b"A\0docs/new.md\0",
+                           b"other head", b"base other"]
+        self.assertEqual(ci.plan(), ["roadmap"])
+        git.assert_called_with(["git", "diff", "--no-renames", "--name-status",
+                                "-z", "HEAD^1", "HEAD", "--"])
+        for case in ("deleted", "renamed", "added", "wrong base", "wrong head"):
+            self.assertEqual(ci.plan(), sorted(ci.ALL), case)
+        self.assertEqual(git.call_count, 10)
         for event in ("push", "workflow_dispatch"):
             with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
                 self.assertEqual(ci.plan(), sorted(ci.ALL))
@@ -74,6 +81,11 @@ class Selection(unittest.TestCase):
                 self.assertEqual(api.call_args.args[1], (ci.ALL - {"roadmap"}) | {"ci-gate", "roadmap-publish"})
         needs["macos"]["result"] = "failure"
         self.assertNotIn("macos", ci.prune(needs))
+        for result, jobs in (("failure", '["roadmap"]'), ("success", "[]"),
+                             ("success", '["unknown"]')):
+            with patch.dict(needs, paths={"result": result, "outputs": {"jobs": jobs}}):
+                with self.assertRaises(ValueError):
+                    ci.prune(needs)
         del needs["roadmap"]
         with self.assertRaises(ValueError):
             ci.prune(needs)

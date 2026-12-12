@@ -1,6 +1,7 @@
 """Select PR checks from the merge tree. Unknown input costs a full run."""
 import json
 import os
+import re
 from pathlib import PurePosixPath
 import subprocess
 import sys
@@ -15,8 +16,8 @@ MAC = {"macos", "macos-link", "python-macos", "go-functional-macos"}
 LINUX = {"runners", "server-policy", "server-policy-rpc", "go-functional",
          "claude-driver", "tool-schemas", "linux", "linux-window",
          "linux-window-program", "android", "fleet-pin", "schema-generated"}
-SKIP_MAC = ("linux/", "android/", "tests/android/", "windows/", "ios/", "tests/ios/")
-SKIP_LINUX = ("macos/", "ios/", "tests/ios/")
+SKIP_MAC = ("linux/", "android/", "windows/", "ios/")
+SKIP_LINUX = ("macos/",)
 
 
 def can_skip(path):
@@ -25,19 +26,19 @@ def can_skip(path):
             or name.startswith("CMake") or name.endswith((".cmake", ".lock", ".pin"))
             or "toolchain" in name.lower()
             or name in {"go.mod", "go.sum", "package-lock.json", "Cargo.toml", "package.json"}
-            or path in {"docs/setup.md", "docs/the-code-that-runs-you.md"}):
+            or path in {"docs/setup.md", "docs/the-code-that-runs-you.md",
+                        "docs/nova-tools.md", "AGENTS.md"}):
         return set()
-    if (path in {"README.md", "AGENTS.md", "docs/roadmap.sexp"}
+    if (path in {"README.md", "docs/roadmap.sexp"}
             or (path.startswith("docs/") and path.endswith(".md"))):
         return ALL - {"roadmap"}
 
     # Match direct children only. A shared subdirectory may use the same basename.
-    direct = path.startswith("src/") and path.count("/") == 1
     skip = set()
-    if path.startswith(SKIP_MAC) or (direct and (
-            name.startswith("android_") or "_linux." in name or "_win." in name)):
+    if path.startswith(SKIP_MAC) or re.fullmatch(
+            r"src/(?:android_[^/]+|[^/]+_(?:linux|win)[.][a-zA-Z0-9]+)", path):
         skip.update(MAC)
-    if path.startswith(SKIP_LINUX) or (direct and "_mac." in name):
+    if path.startswith(SKIP_LINUX) or re.fullmatch(r"src/[^/]+_mac[.][a-zA-Z0-9]+", path):
         skip.update(LINUX)
     # Both legs of the standalone shim build only src/tailscale. Neither
     # consumes platform-specific app files. Mixed shared changes still run both.
@@ -64,9 +65,15 @@ def plan():
     try:
         parents = subprocess.check_output(["git", "show", "-s", "--format=%P", "HEAD"]).decode().split()
         if parents == [os.environ["BASE_SHA"], os.environ["HEAD_SHA"]]:
-            data = subprocess.check_output(["git", "diff", "--no-renames", "--name-only",
+            data = subprocess.check_output(["git", "diff", "--no-renames", "--name-status",
                                             "-z", "HEAD^1", "HEAD", "--"])
-            return select(os.fsdecode(p) for p in data.split(b"\0") if p)
+            # Other checks validate referenced files exist. A move, deletion,
+            # addition or type change needs all checks even for prose.
+            fields = data.split(b"\0")
+            if fields.pop() == b"" and len(fields) % 2 == 0 and all(
+                    status == b"M" for status in fields[::2]):
+                return select(os.fsdecode(p) for p in fields[1::2])
+            return sorted(ALL)
     except subprocess.CalledProcessError:
         pass
     print("::warning::Cannot verify PR merge parents or paths, running all checks")
