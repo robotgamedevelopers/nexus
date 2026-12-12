@@ -933,9 +933,11 @@ To keep the history somewhere else too, make a **private** repository of your ow
   refused: credentials never go in the remote URL; nexus pushes with the machine's git credentials (below). An ssh
   login name, as the `git@` above, is not a credential. A remote that holds one anyway (set with git by hand) is
   printed and logged with its user part left out.
-- `nexus-server config remote` prints it, or `none`. With a remote it also reports how many commits are
-  waiting, counting local commits beyond the local `origin/main` tracking ref. Without that ref it counts
-  the entire local history. This offline count can be stale after a remote change or an outside push.
+- `nexus-server config remote` prints the configured URL, or `none`. Separate push destinations and URL
+  rewrites appear on additional lines, with private user information, queries and fragments omitted.
+  The waiting count includes commits beyond the local `origin/main` tracking ref. Changing the URL with
+  this command clears the old tracking ref. Without that ref the count includes the entire local history.
+  This offline count can be stale after a manual Git configuration change or an outside push.
 - `nexus-server config remote --clear` removes it.
 
 With a remote, every commit requests a push. The push runs in the background, as a child process the server
@@ -945,8 +947,8 @@ or why it failed). A push that fails or runs past its deadline never undoes the 
 
 On macOS, a server starting outside the login session holds automatic config upgrade pushes to network destinations. This avoids
 starting GitHub or SSH helpers while the login keychain may be locked. The server logs the deferral once.
-The next config commit requests a push of the whole history, including the upgrade. Logging in alone does
-not trigger a retry. A push exclusively to local filesystem paths proceeds immediately.
+The next edit that creates a config commit requests a push of the whole history, including the upgrade.
+Logging in alone does not trigger a retry. A push exclusively to local filesystem paths proceeds immediately.
 
 A push uses exactly one of two credentials, and never asks for anything:
 
