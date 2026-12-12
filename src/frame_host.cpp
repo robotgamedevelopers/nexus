@@ -2971,7 +2971,7 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
-    if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
+    if (view->help.open && isInputEvent(e)) return view->panPage(ui, view->help.scroller, e) || helpInput(*view, ui, e);
     // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter answers it, on its press, and it is
     // gone in the frame it is pressed in (Glenn, 2026-12-05: "enter archives, esc cancels"; Escape, above, dismissModal,
     // backs out). A press goes to Prax, which backs out of the modal on a press outside the card; the card has no buttons
@@ -3013,6 +3013,7 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
     }
+    if (view->selectorPort != kPrLayoutNodeNone && view->panPage(ui, view->selectorPort, e)) return true;
     // A modal of Prax's (the account dialogs, the server dialog, the limit offer's choices) takes every event itself.
     if (view->accounts.dialog != AccountMenuView::Dialog::None ||
             (view->serverChoice && view->serverChoice->asking()) ||
@@ -3165,6 +3166,7 @@ bool FrameHost::route(const PrAppEvent& e) {
                 return false; // Route an application shortcut to the window's capture ahead of the embedded page.
         }
     }
+    if (view->panPage(ui, view->transcript, e)) return true;
     if (board != nullptr && board->event(e)) {
         return true;
     }

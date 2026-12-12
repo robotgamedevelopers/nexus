@@ -969,6 +969,38 @@ void copyFrom(View& view, const std::string& text) {
     view.chirp(view.windowApp.surface.copyChirp);
 }
 
+// The platform supplies the finger's drag and deceleration as pixel deltas. Keep layout's real
+// scroll within its range and draw only the excess as an effect on the clipped content.
+struct WindowPage final : GlidePage {
+    PrLayoutTree* tree;
+    PrLayoutNode port;
+    PrLayoutScrollInfo info{};
+    WindowPage(PrLayoutTree* treeIn, PrLayoutNode portIn) : tree(treeIn), port(portIn) {
+        prLayoutNodeScrollInfo(tree, port, &info);
+    }
+    double top() override { return prLayoutUnitToPx(info.offset.y) - prLayoutUnitToPx(info.range.top); }
+    double max() override { return prLayoutUnitToPx(info.range.bottom) - prLayoutUnitToPx(info.range.top); }
+    double height() override { return prLayoutUnitToPx(info.portExtent.y); }
+    void setTop(double y) override {
+        info.offset.y = prLayoutUnitFromPx(float(y) + prLayoutUnitToPx(info.range.top));
+        prLayoutNodeSetScroll(tree, port, info.offset);
+    }
+};
+
+void drawPan(View& view, PrLayoutTree* tree, PrLayoutNode port, PrLayoutNode content) {
+    if (view.panPort != port) return;
+    WindowPage page(tree, port);
+    view.pagePan.frame(page, view.time);
+    const float dy = -float(view.pagePan.overscroll());
+    if (dy == 0) return;
+    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, content));
+    auto& group = record.groups[PrLayoutGroup_Effect];
+    auto effect = prLayoutEffectStyleRecord(tree, group);
+    effect.transform = prLayoutTransformFromAffine2(prAffine2Translate({0, dy}));
+    group = prLayoutEffectStyleIntern(tree, &effect);
+    prLayoutTreeFrameSetStyle(tree, content, prLayoutStyleIntern(tree, &record));
+}
+
 struct Builder {
     View& view;
     PrKit* kit;
@@ -1628,18 +1660,36 @@ struct Builder {
             if (selectedChoice >= top + shownRows) top = selectedChoice + 1 - shownRows;
             top = std::min(top, choices - shownRows);
         }
+        // A finger can scroll independently of the keyboard highlight. Declare every row inside
+        // a bounded viewport so a drag can expose and tap choices beyond visible_rows.
+        auto list = card;
+        if (view.touchScreen && choices) {
+            PrKitBoxStyle port{};
+            port.overflow = PrKitOverflow_Scroll;
+            port.align = PrKitAlign_Stretch;
+            port.place.minHeight = prKitPx(0);
+            port.place.maxHeight = prKitPx(lineHeight * (look.messageCard.rowHeight * shownRows +
+                look.messageCard.rowGap * (shownRows - 1) + look.messageCard.headingGap) +
+                kit->theme.types[PrKitTextRole_Display].lineHeight);
+            view.selectorPort = prKitBox(kit, card, {.key = prHashString(sv("picker-port"), 0)}, port);
+            PrKitBoxStyle rows{};
+            rows.align = PrKitAlign_Stretch;
+            rows.place.flex = PrKitFlex_Fixed;
+            list = prKitBox(kit, view.selectorPort, {}, rows);
+            drawPan(view, tree, view.selectorPort, list);
+        }
         std::size_t choice = 0;
         for (const auto& item : items) {
             if (!item.action.empty()) {
                 const std::size_t at = choice++;
-                if (at < top || at >= top + shownRows) continue;
+                if (!view.touchScreen && (at < top || at >= top + shownRows)) continue;
             }
             if (item.action.empty()) {
-                label(card, item.text, textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center));
+                label(list, item.text, textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center));
                 afterHeading = true;
                 continue;
             }
-            const auto row = prKitButton(kit, card, {.key = prHashString(sv(item.action), 0)},
+            const auto row = prKitButton(kit, list, {.key = prHashString(sv(item.action), 0)},
                                          {.variant = PrKitButtonVariant_Ghost});
             PrKitPlace place{};
             place.height = prKitPx(lineHeight * look.messageCard.rowHeight);
@@ -1673,6 +1723,7 @@ struct Builder {
                 prLayoutTreeFrameSetStyle(tree, email, prLayoutStyleIntern(tree, &emailStyle));
                 if (prUiFocus(ui) != row) {
                     prUiSetFocus(ui, row);
+                    if (view.touchScreen) prUiReveal(ui, row, PrUiScrollBehavior_Instant);
                     view.lastHighlightedAccount = item.action;
                 }
             }
@@ -5490,6 +5541,7 @@ struct Builder {
                 prLayoutTreeFrameSetStyle(tree, column, style(ui, look, Part::PanelColumn, true));
             }
         }
+        drawPan(view, tree, scroller, column);
         if (model.tab_count() == 0) {
             // A refusal's card says it in the window's middle (disconnectedCard), so the notice steps aside for it.
             if (view.refusal.empty())
@@ -9713,6 +9765,7 @@ struct Builder {
             flex.shrink = 0;
         });
         help.content = content;
+        drawPan(view, tree, scroller, content);
         const bool banner = plan.banner.shown && helpBannerSource(view, prKitTextures(kit)) != nullptr;
         const auto header = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.position = PrLayoutPosition_Relative;
@@ -10055,6 +10108,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     }
     // The phone's list under the finger moves by the same ui_scroll as the board (finger_scroll.h).
     view.menuScroll.tuning = surface.scroll;
+    view.pagePan.tuning = surface.scroll;
     const UiMetrics askedMetrics = askedUiOf(view);
     const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
     const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
@@ -10180,13 +10234,40 @@ PrStringView cutText(PrStringView text, std::size_t room) {
     return PrStringView{text.data, end};
 }
 
+bool View::panPage(PrUi* ui, PrLayoutNode port, const PrAppEvent& e) {
+    if (!touchScreen || !ui || port == kPrLayoutNodeNone || !prLayoutNodeIsValid(prUiTree(ui), port)) return false;
+    WindowPage page(prUiTree(ui), port);
+    if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_KeyDown) {
+        if (panPort == port) pagePan.interrupt(page, time);
+        return false;
+    }
+    if (e.kind != PrAppEventKind_Scroll || e.scroll.unit != PrAppScrollUnit_Pixel ||
+            e.scroll.phase == PrAppScrollPhase_None) return false;
+    if (e.scroll.phase == PrAppScrollPhase_Begin) {
+        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), port, PrLayoutCoordinates_Viewport));
+        const auto p = e.scroll.position;
+        if (port != help.scroller && (p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom)) return false;
+        if (panPort != port) {
+            pagePan = {};
+            pagePan.tuning = windowApp.surface.scroll;
+            panPort = port;
+        }
+    } else if (panPort != port) return false;
+    const auto phase = e.scroll.phase == PrAppScrollPhase_Begin ? PanPhase::Begin :
+        e.scroll.phase == PrAppScrollPhase_End ? PanPhase::End :
+        e.scroll.phase == PrAppScrollPhase_Momentum ? PanPhase::Coast : PanPhase::Drag;
+    pagePan.pan(page, time, phase, e.scroll.delta.y);
+    prUiRequestFrame(ui);
+    return true;
+}
+
 bool windowWantsFrame(const View& view) {
     return view.look->ui != askedUiOf(view) || view.look->colors != view.windowApp.surface.colors ||
            view.look->words != view.windowApp.surface.words || view.look->fonts != view.windowApp.surface.fonts ||
            view.look->prompt != askedPromptOf(view) || view.look->tabs != view.windowApp.surface.tabs || view.look->transcriptStyle != askedTranscriptOf(view) ||
            view.look->messageCard != view.windowApp.messageCard || view.look->textSteps != view.askedTextSteps ||
            (view.look->overlay && view.look->overlayOpacity != view.windowApp.overlayOpacity) || view.breathing || view.energyAnimating || view.cutComing ||
-           (view.phoneMenu && (view.menuScroll.moving() || view.menuScroll.dragging())) || view.phoneTitleFitting ||
+           view.pagePan.busy() || (view.phoneMenu && (view.menuScroll.moving() || view.menuScroll.dragging())) || view.phoneTitleFitting ||
            // The speech's words and its end arrive from another thread, read each frame: frames go on while it is under way.
            (view.voice && (view.voice->listening || view.voice->asking || view.voice->speaking));
 }
@@ -11330,11 +11411,17 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
 }
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
+    view.selectorPort = kPrLayoutNodeNone;
     view.textFields.clear();
     view.pictureLoads.poll();   // the pictures loaded off the frame thread since the last round, taken in
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
     b.roundPopups();
+    if (view.panPort != kPrLayoutNodeNone && view.panPort != (view.help.open ? view.help.scroller :
+            view.selectorPort != kPrLayoutNodeNone ? view.selectorPort : view.transcript)) {
+        view.panPort = kPrLayoutNodeNone;
+        view.pagePan = {};
+    }
 }
 
 } // namespace nexus
