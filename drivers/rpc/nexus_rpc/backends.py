@@ -99,25 +99,56 @@ def grok_quota_kind(fields):
 
 
 def rate_limit(provider):
-    return Failure(f"The {provider} provider throttled the turn or was overloaded, after its program's own retries.",
-                   "rate-limit")
+    return Failure(f"The {provider} provider reported a rate limit or overload.", "rate-limit")
 
 
-# HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
-# retries (docs/driver-protocol.md rate-limit).
-THROTTLE_STATUSES = {429, 503, 529}
+def grok_completion_limit(fields):
+    # A prompt can be refused in the completion notice or the result's _meta after session/prompt succeeded.
+    if grok_quota_kind(fields):
+        raise usage_limit()
+    if turn_throttle("grok", fields):
+        raise rate_limit("grok")
 
 
-def turn_throttle(error):
-    """Whether a provider's turn failure is a throttle or an overload, from its typed fields only."""
+# These are HTTP statuses. A JSON-RPC refusal normally has a negative code and a provider-specific detail.
+THROTTLE_STATUSES = (429, 503, 529)
+
+
+def antigravity_throttle(error, data, fields):
+    # ACP may give only the text of the gateway refusal. ResourceExhausted is also
+    # used when a particular model has run out of quota. Account limits are
+    # classified first by turn_quota; leave per-model refusals on their own path.
+    words = " ".join(s for s in (error.get("message"), fields.get("message"), fields.get("reason"),
+                                fields.get("status"), data) if isinstance(s, str))
+    if re.search(r"\b(?:QUOTA_EXHAUSTED|GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED|STOP_REASON_QUOTA_EXHAUSTED)\b"
+                 r"|\bquota on this model\b", words, re.I):
+        return False
+    return (error.get("code") in THROTTLE_STATUSES or
+            bool(re.search(r"\b(?:RATE_LIMIT_EXCEEDED|MODEL_CAPACITY_EXHAUSTED|RESOURCE_EXHAUSTED)\b"
+                           r"|\brpc error: code = ResourceExhausted desc =", words)))
+
+
+def turn_throttle(provider, error):
+    """Recognize terminal provider refusals only, never words in an assistant reply."""
     if not isinstance(error, dict):
         return False
-    if error.get("code") in THROTTLE_STATUSES:
-        return True
+    if provider == "muse":
+        # turn/start data.kind=overloaded is a local MSP server refusal.
+        # The upstream HTTP status is only available from turn/retryScheduled.
+        return False
     data = error.get("data", error)
     fields = data if isinstance(data, dict) else {}
+    if provider == "antigravity":
+        return antigravity_throttle(error, data, fields)
+    if error.get("code") in THROTTLE_STATUSES:
+        return True
+    if provider == "grok":
+        # The prompt completion enum differs from the RPC refusal's kind.
+        if "errorKind" in fields:
+            return fields["errorKind"] == "rate_limited"
+        return fields.get("kind") in ("rate_limited", "global_rate_limit", "service_unavailable", "concurrency_limit")
     info = fields.get("codexErrorInfo")
-    if info in ("rateLimitExceeded", "serverOverloaded") or fields.get("kind") == "global_rate_limit":
+    if info in ("rateLimitExceeded", "serverOverloaded"):
         return True
     return isinstance(info, dict) and any(
         isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
@@ -1844,7 +1875,7 @@ async def codex_turn(rpc, turn, tid):
                 error = completed.get("error") or failure_notice
                 if turn_quota("codex", error):
                     raise usage_limit()
-                if turn_throttle(error):
+                if turn_throttle("codex", error):
                     raise rate_limit("codex")
                 # Terminal provider metadata only. Never copy arbitrary error bodies into the health readout.
                 if isinstance(error, dict) and error.get("message") in (
@@ -2331,6 +2362,8 @@ def executor_failure(said):
         name = tool.group(1).removeprefix(SERVED_PREFIX)
         return Failure(f"Antigravity failed the turn: it refused the nexus tool {name}, whose parameter schema is invalid to agy"
                        + (f" ({why})" if why else "") + ". No turn can run until that tool's schema is fixed.")
+    if turn_throttle("antigravity", {"message": said}):
+        return rate_limit("antigravity")
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
@@ -2382,8 +2415,8 @@ def acp_update(turn):
         if profile.model_updates and method == "_x.ai/models/update":
             grok_models(turn, params, prefer_current=True)
         if (profile.usage_metadata and method == "_x.ai/session/prompt_complete"
-                and params.get("sessionId") == sid and grok_quota_kind(params)):
-            raise usage_limit()
+                and params.get("sessionId") == sid):
+            grok_completion_limit(params)
         report = (profile.goal_notification(method, params)
                   if profile.goal_notification and params.get("sessionId") == sid else None)
         if report:
@@ -2541,8 +2574,8 @@ async def _acp_prompt(rpc, turn):
         if not profile.billing_method:
             await antigravity_quota(turn)
     turn.emit_meter()
-    if profile.usage_metadata and isinstance(metadata, dict) and grok_quota_kind(metadata):
-        raise usage_limit()
+    if profile.usage_metadata and isinstance(metadata, dict):
+        grok_completion_limit(metadata)
     if result.get("stopReason") != "end_turn":
         raise Failure("The ACP harness ended the turn before completion.")
 
@@ -2703,6 +2736,12 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
         await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
                                                              "expectedTurnId": tid, "input": muse_input(said)})
     await muse_owed(rpc, turn, tid)
+    # Muse 1.4.7 reports the provider status on each retry, not on the terminal modelError.
+    # Only the most recent retry of this session and turn can explain its final refusal.
+    last_retry = None
+    # item/delta can name only the item (fixtures/muse-1.4.25-steer-wait.json).
+    # Remember which open items belong to this turn, including those opened before a retry.
+    open_items = set()
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -2710,8 +2749,28 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
             continue
         if params.get("sessionId") != sid:
             continue
-        if method == "session/tokenUsage" and params.get("turnId") == tid:
+        if method == "turn/retryScheduled" and params.get("turnId") == tid:
+            # errorKind is opaque. A later retry replaces the entire observation, even without a status.
+            last_retry = {"errorKind": params.get("errorKind"), "httpStatus": params.get("httpStatus")}
+        # A successful model step ends the retry sequence. A later failure can have a different cause.
+        elif method == "session/tokenUsage" and params.get("turnId") == tid:
+            last_retry = None
             muse_usage(turn, params)
+        elif method in ("item/started", "item/completed"):
+            item = params.get("item")
+            if isinstance(item, dict) and item.get("turnId") == tid:
+                last_retry = None
+                item_id = item.get("itemId")
+                if isinstance(item_id, str):
+                    if method == "item/started":
+                        open_items.add(item_id)
+                    else:
+                        open_items.discard(item_id)
+        elif method == "item/delta":
+            item_id = params.get("itemId")
+            if (params.get("turnId") == tid or
+                    ("turnId" not in params and isinstance(item_id, str) and item_id in open_items)):
+                last_retry = None
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)
@@ -2724,6 +2783,11 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
             if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
                 raise usage_limit(quota_reset("muse", params.get("error")))
             if params["terminal"] != "completed":
+                error = params.get("error")
+                if (params["terminal"] == "failed" and isinstance(error, dict)
+                        and error.get("kind") == "modelError" and last_retry is not None
+                        and last_retry["httpStatus"] in THROTTLE_STATUSES):
+                    raise rate_limit("muse")
                 raise Failure("Muse did not complete the turn.")
             return
 
