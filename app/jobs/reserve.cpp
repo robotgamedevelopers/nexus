@@ -65,6 +65,8 @@ ReservePool::ReservePool(Clock& clock, AuditLog& audit, ReserveStore* store, Cap
 
 Status ReservePool::load() {
     Status s = store_->load(capacity_, leases_);
+    if (capacity_ < 1) capacity_ = 1;
+    else if (capacity_ > kMaxReserveCapacity) capacity_ = kMaxReserveCapacity;
     if (leases_.capacity() < 64) leases_.reserve(64);
     return s;
 }
@@ -76,9 +78,15 @@ void ReservePool::expire_leases(std::int64_t now) {
 }
 
 int ReservePool::used_slots() const {
-    int used = 0;
-    for (const ReserveLease& l : leases_) used += lease_taken(l, capacity_);
-    return used;
+    std::int64_t used = 0;
+    for (const ReserveLease& l : leases_) {
+        const std::int64_t taken = lease_taken(l, capacity_);
+        if (used > std::numeric_limits<int>::max() - taken) {
+            return std::numeric_limits<int>::max();
+        }
+        used += taken;
+    }
+    return static_cast<int>(used);
 }
 
 int ReservePool::free_slots() const {

@@ -5,21 +5,26 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#include <fstream>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <cerrno>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <libproc.h>
 #endif
 #endif
-#include <fstream>
 #include <sstream>
 
 namespace nexus::app::jobs {
@@ -551,6 +556,62 @@ bool drain_outputs(const std::vector<OutputChannel>& outputs, bool final_drain, 
     return truncated;
 }
 
+namespace {
+
+bool is_non_regular_existing_path(const std::string& path) {
+    if (path.empty()) return false;
+#if !defined(_WIN32)
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode);
+#else
+    const DWORD attrs = ::GetFileAttributesA(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0;
+#endif
+}
+
+void append_log_file(const std::string& path, const char* data, std::size_t size) {
+    if (path.empty() || data == nullptr || size == 0) return;
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    struct stat st{};
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        std::size_t off = 0;
+        while (off < size) {
+            const ssize_t n = ::write(fd, data + off, size - off);
+            if (n > 0) {
+                off += static_cast<std::size_t>(n);
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+    }
+    ::close(fd);
+#else
+    HANDLE h = ::CreateFileA(
+        path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (::GetFileInformationByHandle(h, &info) &&
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0) {
+        std::size_t off = 0;
+        while (off < size) {
+            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - off, 1u << 20));
+            DWORD written = 0;
+            if (!::WriteFile(h, data + off, chunk, &written, nullptr) || written == 0) break;
+            off += written;
+        }
+    }
+    ::CloseHandle(h);
+#endif
+}
+
+}  // namespace
+
 const vault::Redactor& JobManager::active_redactor() const {
     return redactor_ != nullptr ? *redactor_ : default_redactor_;
 }
@@ -564,10 +625,7 @@ void JobManager::write_redacted_bytes(Entry& e, const std::string& bytes, std::s
     const std::string scrubbed = e.stream_redactors[slot]->feed(bytes);
     if (scrubbed.empty()) return;
     e.ring.append(scrubbed);
-    if (!e.record.log_file_path.empty()) {
-        std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
-        out.write(scrubbed.data(), static_cast<std::streamsize>(scrubbed.size()));
-    }
+    append_log_file(e.record.log_file_path, scrubbed.data(), scrubbed.size());
 }
 
 void JobManager::flush_redactor(Entry& e) {
@@ -576,10 +634,7 @@ void JobManager::flush_redactor(Entry& e) {
         const std::string tail = sr->finish();
         if (tail.empty()) continue;
         e.ring.append(tail);
-        if (!e.record.log_file_path.empty()) {
-            std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
-            out.write(tail.data(), static_cast<std::streamsize>(tail.size()));
-        }
+        append_log_file(e.record.log_file_path, tail.data(), tail.size());
     }
 }
 
@@ -643,16 +698,8 @@ void JobManager::drain_handles(Entry& e, bool final_drain) {
         [this, &e](std::size_t stream, const char* bytes, std::size_t n) {
             write_redacted_bytes(e, std::string(bytes, n), stream);
         });
-    if (truncated && !e.record.log_truncated) {
-        e.record.log_truncated = true;
-        const std::string marker = "\n[nexus: log truncated]\n";
-        e.ring.append(marker);
-        if (!e.record.log_file_path.empty()) {
-            std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
-            out.write(marker.data(), static_cast<std::streamsize>(marker.size()));
-        }
-        (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id),
-                            "log_truncated", "cap=" + std::to_string(max_bytes));
+    if (truncated) {
+        mark_log_truncated(e, max_bytes);
     }
 }
 
@@ -667,9 +714,22 @@ void JobManager::record_end_line(const Entry& e, EndedOutcome outcome) {
     (void)ended_work_->note_session_ended(e.record.session_id, {line});
 }
 
+void JobManager::mark_log_truncated(Entry& e, std::size_t max_bytes) {
+    if (e.record.log_truncated) return;
+    e.record.log_truncated = true;
+    const std::string marker = "\n[nexus: log truncated]\n";
+    e.ring.append(marker);
+    append_log_file(e.record.log_file_path, marker.data(), marker.size());
+    (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id),
+                        "log_truncated", "cap=" + std::to_string(max_bytes));
+}
+
 Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     if (spec.argv.empty() || spec.argv[0].empty()) {
         return Status{Code::invalid, 0, "job submit: argv[0] is required"};
+    }
+    if (is_non_regular_existing_path(spec.log_file_path)) {
+        return Status{Code::invalid, 0, "job submit: log_file_path cannot be a symlink or non-regular file"};
     }
     if (spec.wall.admin_unwalled) {
         if (caps_ == nullptr || spec.principal.empty() || !caps_->granted(spec.principal, "jobs.unwalled")) {
@@ -932,7 +992,23 @@ Status JobManager::drain_exited_logs(std::uint64_t job_id) {
 Status JobManager::append_log(std::uint64_t job_id, const std::string& bytes, int stream) {
     Entry* e = find(job_id);
     if (e == nullptr) return Status{Code::not_found, 0, "job append_log: not found"};
-    write_redacted_bytes(*e, bytes, stream > 0 ? static_cast<std::size_t>(stream) : 0u);
+    if (bytes.empty()) return Status{};
+    const std::size_t max_bytes = e->max_drain_bytes > 0 ? e->max_drain_bytes : (16u * 1024u * 1024u);
+    const std::size_t keep = e->bytes_drained < max_bytes
+                                 ? std::min<std::size_t>(bytes.size(), max_bytes - e->bytes_drained)
+                                 : 0u;
+    if (keep > 0) {
+        e->bytes_drained += keep;
+        const std::size_t strm = stream > 0 ? static_cast<std::size_t>(stream) : 0u;
+        if (keep == bytes.size()) {
+            write_redacted_bytes(*e, bytes, strm);
+        } else {
+            write_redacted_bytes(*e, bytes.substr(0, keep), strm);
+        }
+    }
+    if (keep < bytes.size()) {
+        mark_log_truncated(*e, max_bytes);
+    }
     return Status{};
 }
 
