@@ -1974,6 +1974,14 @@ void test_github_floor_h10_all_six_bypasses() {
                                       R"({"args":["api","repos/robotgamedevelopers/nexus/%2e%2e/%2e%2e/user/keys"]})"),
                        is_err);
     CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/..\\..\\user/keys"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/%252e%252e/user/keys"]})"),
+                       is_err);
+    CHECK(is_err);
 
     // 6. PR URL vs -R mismatch (and cross-org PR URL without -R) refused!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",

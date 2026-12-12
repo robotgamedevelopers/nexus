@@ -187,15 +187,22 @@ def decide_github_call(context):
             if norm == None or not norm:
                 return {"allowed": False, "reason": "SEC-02 REFUSED: invalid repository '" + repo_val + "'"}
             repos.append(norm)
+        elif cmd == "api" and "=" not in a and (
+                flag in ["--raw-field", "--method", "--header", "--jq", "--hostname", "--cache", "--preview"] or
+                a in ["-f", "-X", "-H", "-q", "-p"]):
+            skip_next = True
 
     if cmd == "api":
-        ep_candidates = [p for p in positionals if not p.startswith("-") and "=" not in p]
+        ep_candidates = [p for p in positionals if not p.startswith("-")]
+        if len(ep_candidates) != 1:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: gh api requires exactly one relative endpoint argument"}
         for ep in ep_candidates:
             if "://" in ep or ep.startswith("//"):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: gh api absolute URLs are not allowed"}
             ep_path = ep.partition("?")[0].partition("#")[0].lstrip("/")
             ep_low = ep_path.lower()
-            if ".." in ep_path.split("/") or "%2e" in ep_low or "%2f" in ep_low or "%5c" in ep_low:
+            if (not ep_path or ".." in ep_path.split("/") or "\\" in ep_path or
+                    "%2e" in ep_low or "%2f" in ep_low or "%5c" in ep_low or "%25" in ep_low):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: invalid gh api endpoint path"}
             if ep_low == "graphql" or ep_low.startswith("graphql/"):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: gh api graphql is disallowed"}
@@ -209,6 +216,8 @@ def decide_github_call(context):
                 if not org or org in [".", ".."]:
                     return {"allowed": False, "reason": "SEC-02 REFUSED: invalid org in gh api endpoint"}
                 repos.append(org + "/*")
+            else:
+                return {"allowed": False, "reason": "SEC-02 REFUSED: gh api endpoint must target repos/<owner>/<repo> or orgs/<org>"}
     elif cmd == "repo" and sub == "view":
         for pos in positionals:
             norm = _normalize_repo(pos)
@@ -248,7 +257,8 @@ def decide_git_push(context):
     has_trailer = bool(context.get("has_author_trailer", False))
     tests_green = bool(context.get("tests_green", False))
 
-    short_branch = branch[11:] if branch.startswith("refs/heads/") else branch
+    b = branch.strip().rstrip("/")
+    short_branch = b[11:] if b.lower().startswith("refs/heads/") else b
     if force:
         return {"allowed": False, "reason": "PUSH REFUSED: force-push is forbidden"}
     if short_branch.lower() in PROTECTED_BRANCHES and (not is_admin or is_child):
@@ -292,3 +302,19 @@ def test_ssh_github_policy():
         fail("--notes-file= must refuse")
     if decide_git_push({"branch": "refs/heads/main", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
         fail("refs/heads/main push must refuse")
+    if decide_github_call({"owner": "patrick", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/mas-bandwidth/nexus/issues?state=open"]})["allowed"]:
+        fail("gh api with query param '=' must not bypass mas-bandwidth guard")
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "graphql?x=1"]})["allowed"]:
+        fail("gh api graphql?x=1 must refuse")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "user/keys"]})["allowed"]:
+        fail("gh api non-repos/orgs endpoint user/keys must refuse")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/robotgamedevelopers/nexus\\..\\..\\user/keys"]})["allowed"]:
+        fail("gh api backslash traversal must refuse")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/robotgamedevelopers/nexus/%252e%252e/user/keys"]})["allowed"]:
+        fail("gh api double-encoded %252e traversal must refuse")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/robotgamedevelopers/nexus/issues?state=open", "-f", "title=hi"]})["allowed"]:
+        fail("valid gh api repos/ with query param and -f should succeed")
+    if decide_git_push({"branch": "REFS/HEADS/MAIN", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
+        fail("REFS/HEADS/MAIN push must refuse")
+    if decide_git_push({"branch": "refs/heads/v2/", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
+        fail("refs/heads/v2/ trailing-slash push must refuse")
