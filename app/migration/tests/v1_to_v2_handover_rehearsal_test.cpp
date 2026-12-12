@@ -536,6 +536,23 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
 }
 
 void run_unit_tests() {
+    {
+        V1SecretFile a;
+        a.account = "emma";
+        a.what = "TOKEN_A";
+        a.value = {0x11, 0x22, 0x33, 0x44};
+        V1SecretFile b;
+        b.account = "emma";
+        b.what = "TOKEN_B";
+        b.value = {0xAA, 0xBB};
+        a = b;
+        CHECK(a.what == "TOKEN_B" && a.value == std::vector<std::uint8_t>({0xAA, 0xBB}));
+        V1SecretFile& alias = a;
+        a = alias;
+        CHECK(a.value == std::vector<std::uint8_t>({0xAA, 0xBB}));
+        a.wipe();
+        CHECK(a.value.empty());
+    }
     ScopedTempDir rb_dir("unit_rollback_fixture");
     check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail

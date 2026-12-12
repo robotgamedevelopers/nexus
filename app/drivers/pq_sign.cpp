@@ -131,8 +131,37 @@ private:
 
 // ---- FIPS 180-4 SHA-512 ----
 
+void wipe_bytes(void* ptr, std::size_t len) noexcept {
+    if (ptr == nullptr || len == 0) return;
+    volatile unsigned char* p = static_cast<volatile unsigned char*>(ptr);
+    for (std::size_t i = 0; i < len; ++i) p[i] = 0;
+}
+
+template <typename T>
+struct ScopeWipe {
+    T& target;
+    explicit ScopeWipe(T& t) noexcept : target(t) {}
+    ~ScopeWipe() { wipe_bytes(&target, sizeof(target)); }
+    ScopeWipe(const ScopeWipe&) = delete;
+    ScopeWipe& operator=(const ScopeWipe&) = delete;
+};
+
+struct ScopeWipeBytes {
+    Bytes& target;
+    explicit ScopeWipeBytes(Bytes& b) noexcept : target(b) {}
+    ~ScopeWipeBytes() {
+        if (!target.empty()) wipe_bytes(target.data(), target.size());
+    }
+    ScopeWipeBytes(const ScopeWipeBytes&) = delete;
+    ScopeWipeBytes& operator=(const ScopeWipeBytes&) = delete;
+};
+
 class Sha512State {
 public:
+    ~Sha512State() {
+        wipe_bytes(h_.data(), h_.size() * sizeof(std::uint64_t));
+        wipe_bytes(buf_.data(), buf_.size());
+    }
     void update(const std::uint8_t* data, std::size_t len) {
         total_lo_ += len;
         if (total_lo_ < len) ++total_hi_;
@@ -270,6 +299,9 @@ class KeccakSponge {
 public:
     explicit KeccakSponge(std::size_t rate_bytes) : rate_(rate_bytes) {
         std::memset(st_, 0, sizeof(st_));
+    }
+    ~KeccakSponge() {
+        wipe_bytes(st_, sizeof(st_));
     }
 
     void absorb(const std::uint8_t* data, std::size_t len) {
@@ -1152,8 +1184,9 @@ std::string bytes_to_hex(ByteSpan data) {
 }
 
 bool hex_to_bytes(std::string_view hex, Bytes& out) {
-    if (hex.size() % 2 != 0) return false;
+    if (!out.empty()) wipe_bytes(out.data(), out.size());
     out.clear();
+    if (hex.size() % 2 != 0) return false;
     out.reserve(hex.size() / 2);
     auto nib = [](char c, int& v) {
         if (c >= '0' && c <= '9') { v = c - '0'; return true; }
@@ -1163,7 +1196,11 @@ bool hex_to_bytes(std::string_view hex, Bytes& out) {
     };
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         int hi = 0, lo = 0;
-        if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) return false;
+        if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) {
+            if (!out.empty()) wipe_bytes(out.data(), out.size());
+            out.clear();
+            return false;
+        }
         out.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
     }
     return true;
@@ -1173,6 +1210,7 @@ void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>
                                std::array<std::uint8_t, kEd25519PublicKeyBytes>& pk,
                                std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
     Bytes az = sha512(ByteSpan(seed.data(), seed.size()));
+    ScopeWipeBytes wipe_az(az);
     az[0] &= 248;
     az[31] &= 63;
     az[31] |= 64;
@@ -1184,6 +1222,7 @@ void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>
 
 Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
     Bytes az = sha512(ByteSpan(sk.data(), 32));
+    ScopeWipeBytes wipe_az(az);
     az[0] &= 248;
     az[31] &= 63;
     az[31] |= 64;
@@ -1192,6 +1231,7 @@ Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKe
     r_st.update(ByteSpan(az.data() + 32, 32));
     r_st.update(msg);
     Bytes r = r_st.finish();
+    ScopeWipeBytes wipe_r(r);
     sc_reduce(r.data());
 
     const GeP3 R = ge_scalarmult(r.data(), ed_base());
@@ -1203,6 +1243,7 @@ Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKe
     k_st.update(ByteSpan(sk.data() + 32, 32));
     k_st.update(msg);
     Bytes hram = k_st.finish();
+    ScopeWipeBytes wipe_hram(hram);
     sc_reduce(hram.data());
 
     sc_muladd(sig.data() + 32, hram.data(), az.data(), r.data());
@@ -1237,12 +1278,15 @@ bool ed25519_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
 
 Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi,
                                  Bytes& pk_out, Bytes& sk_out) {
+    if (!sk_out.empty()) wipe_bytes(sk_out.data(), sk_out.size());
+    sk_out.clear();
     KeccakSponge sp(136);
     sp.absorb(xi.data(), xi.size());
     const std::uint8_t kl[2] = {static_cast<std::uint8_t>(kDsaK), static_cast<std::uint8_t>(kDsaL)};
     sp.absorb(kl, 2);
     sp.finalize();
     std::uint8_t seedbuf[128];
+    ScopeWipe<decltype(seedbuf)> wipe_seedbuf(seedbuf);
     sp.squeeze(seedbuf, 128);
     const std::uint8_t* rho = seedbuf;
     const std::uint8_t* rhop = seedbuf + 32;
@@ -1256,17 +1300,23 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     }
     std::array<Poly, kDsaL> s1{};
     std::array<Poly, kDsaK> s2{};
+    ScopeWipe<decltype(s1)> wipe_s1(s1);
+    ScopeWipe<decltype(s2)> wipe_s2(s2);
     for (int i = 0; i < kDsaL; ++i) expand_s_poly(s1[i], rhop, static_cast<std::uint16_t>(i));
     for (int i = 0; i < kDsaK; ++i) expand_s_poly(s2[i], rhop, static_cast<std::uint16_t>(kDsaL + i));
 
     auto s1_hat = s1;
+    ScopeWipe<decltype(s1_hat)> wipe_s1_hat(s1_hat);
     for (auto& p : s1_hat) poly_ntt(p);
 
     std::array<Poly, kDsaK> t1{}, t0{};
+    ScopeWipe<decltype(t0)> wipe_t0(t0);
     for (int i = 0; i < kDsaK; ++i) {
         Poly t{};
+        ScopeWipe<Poly> wipe_t(t);
         for (int j = 0; j < kDsaL; ++j) {
             Poly prod{};
+            ScopeWipe<Poly> wipe_prod(prod);
             poly_pointwise_montgomery(prod, A[i][j], s1_hat[j]);
             poly_add(t, t, prod);
         }
@@ -1295,6 +1345,8 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
 }
 
 Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
+    if (!sig_out.empty()) wipe_bytes(sig_out.data(), sig_out.size());
+    sig_out.clear();
     if (sk.size() != kMlDsa65SecretKeyBytes) {
         return Status::refused("invalid ML-DSA-65 secret key length");
     }
@@ -1305,6 +1357,9 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
 
     std::array<Poly, kDsaL> s1{};
     std::array<Poly, kDsaK> s2{}, t0{};
+    ScopeWipe<decltype(s1)> wipe_s1(s1);
+    ScopeWipe<decltype(s2)> wipe_s2(s2);
+    ScopeWipe<decltype(t0)> wipe_t0(t0);
     for (int i = 0; i < kDsaL; ++i) { polyeta_unpack(s1[i], sk.data() + off); poly_ntt(s1[i]); off += 128; }
     for (int i = 0; i < kDsaK; ++i) { polyeta_unpack(s2[i], sk.data() + off); poly_ntt(s2[i]); off += 128; }
     for (int i = 0; i < kDsaK; ++i) { polyt0_unpack(t0[i], sk.data() + off); poly_ntt(t0[i]); off += 416; }
@@ -1327,6 +1382,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
     rpp_sp.absorb(mu, 64);
     rpp_sp.finalize();
     std::uint8_t rhopp[64];
+    ScopeWipe<decltype(rhopp)> wipe_rhopp(rhopp);
     rpp_sp.squeeze(rhopp, 64);
 
     std::array<std::array<Poly, kDsaL>, kDsaK> A{};
@@ -1339,6 +1395,9 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
     std::uint16_t kappa = 0;
     for (;;) {
         std::array<Poly, kDsaL> y{}, y_hat{}, z{};
+        ScopeWipe<decltype(y)> wipe_y(y);
+        ScopeWipe<decltype(y_hat)> wipe_y_hat(y_hat);
+        ScopeWipe<decltype(z)> wipe_z(z);
         for (int j = 0; j < kDsaL; ++j) {
             expand_mask_poly(y[j], rhopp, kappa++);
             y_hat[j] = y[j];
@@ -1346,9 +1405,12 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         }
 
         std::array<Poly, kDsaK> w{}, w1{}, w0{};
+        ScopeWipe<decltype(w)> wipe_w(w);
+        ScopeWipe<decltype(w0)> wipe_w0(w0);
         for (int i = 0; i < kDsaK; ++i) {
             for (int j = 0; j < kDsaL; ++j) {
                 Poly prod{};
+                ScopeWipe<Poly> wipe_prod(prod);
                 poly_pointwise_montgomery(prod, A[i][j], y_hat[j]);
                 poly_add(w[i], w[i], prod);
             }
@@ -1375,6 +1437,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         bool reject = false;
         for (int j = 0; j < kDsaL; ++j) {
             Poly cs1{};
+            ScopeWipe<Poly> wipe_cs1(cs1);
             poly_pointwise_montgomery(cs1, cp, s1[j]);
             poly_invntt_tomont(cs1);
             poly_add(z[j], y[j], cs1);
@@ -1384,8 +1447,10 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         if (reject) continue;
 
         std::array<Poly, kDsaK> r0{}, h{};
+        ScopeWipe<decltype(r0)> wipe_r0(r0);
         for (int i = 0; i < kDsaK; ++i) {
             Poly cs2{};
+            ScopeWipe<Poly> wipe_cs2(cs2);
             poly_pointwise_montgomery(cs2, cp, s2[i]);
             poly_invntt_tomont(cs2);
             poly_reduce(cs2);
@@ -1398,11 +1463,13 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         int hint_count = 0;
         for (int i = 0; i < kDsaK; ++i) {
             Poly ct0{};
+            ScopeWipe<Poly> wipe_ct0(ct0);
             poly_pointwise_montgomery(ct0, cp, t0[i]);
             poly_invntt_tomont(ct0);
             poly_reduce(ct0);
             if (poly_chknorm(ct0, kDsaGamma2)) { reject = true; break; }
             Poly w0_ct0{};
+            ScopeWipe<Poly> wipe_w0_ct0(w0_ct0);
             poly_add(w0_ct0, r0[i], ct0);
             for (int n = 0; n < 256; ++n) {
                 h[i][n] = make_hint(w0_ct0[n], w1[i][n]);
