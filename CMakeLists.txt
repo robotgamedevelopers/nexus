@@ -941,39 +941,19 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    # nova-sandbox, folded to C++. Same target name and the same output path the server finds beside itself.
-    find_package(Threads REQUIRED)
-    set(nexus_sandbox_sources
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/outer.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/spec.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/rules.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/bpf.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/profile.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/closefds.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/wall.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/supervise.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/probe.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/cli.cpp)
-    add_executable(nexus_sandbox_tool
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/main.cpp
-        ${nexus_sandbox_sources})
-    target_compile_options(nexus_sandbox_tool PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_sandbox_tool PRIVATE Threads::Threads)
-    set_target_properties(nexus_sandbox_tool PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-        OUTPUT_NAME nexus-sandbox
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-    add_executable(nexus_sandbox_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/sandbox_test.cpp
-        ${nexus_sandbox_sources})
-    target_compile_options(nexus_sandbox_test PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_sandbox_test PRIVATE Threads::Threads)
-    set_target_properties(nexus_sandbox_test PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    # nova-sandbox, folded to C++. Built via build.sh so it stays out of the root configure's executable list (one program).
+    set(sandbox_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox)
+    set(sandbox_srcs ${sandbox_src}/build.sh ${sandbox_src}/sandbox.hpp ${sandbox_src}/cli_text.inc
+        ${sandbox_src}/darwin_sb.inc ${sandbox_src}/outer.cpp ${sandbox_src}/spec.cpp ${sandbox_src}/rules.cpp
+        ${sandbox_src}/bpf.cpp ${sandbox_src}/profile.cpp ${sandbox_src}/closefds.cpp ${sandbox_src}/wall.cpp
+        ${sandbox_src}/supervise.cpp ${sandbox_src}/probe.cpp ${sandbox_src}/cli.cpp)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox-test
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sandbox_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sandbox_src}/build.sh test ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox-test
+        DEPENDS ${sandbox_srcs} ${sandbox_src}/main.cpp ${sandbox_src}/sandbox_test.cpp
+        VERBATIM)
+    add_custom_target(nexus_sandbox_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox-test)
+    add_custom_target(nexus_sandbox_test DEPENDS nexus_sandbox_tool)
 
     foreach(helper IN ITEMS tools secrets config sprint nova)
         if(helper STREQUAL "tools")
