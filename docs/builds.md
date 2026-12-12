@@ -610,7 +610,9 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   `WSwapPointUnchecked`) in `models/SwapPoint.tla`; `swap_point_walk --faulty-inline` is rejected.
   Each server reads one build at a time. When another request arrives during a read, only the newest request waits.
   The loop discards the previous result before starting the replacement, even if both requests name the same build.
-  Clearing a swap drops the waiting request. Shutdown never waits for the reader, which owns its inputs and can
+  Clearing a swap drops the waiting request. If a read never finishes, it occupies the only reader slot until
+  restart. Each later accepted swap has its own ten-minute deadline. If the read is still stuck at that deadline,
+  the server gives up the swap and drains. Shutdown never waits for the reader, which owns its inputs and can
   finish independently. `models/SwapRead.tla` checks the bound and shutdown with `swap_read_walk` and two reversed
   witnesses. `swap_unit_check` also holds the real worker until the owner has been destroyed.
 - **A crash once exec'd.** A target that crashes after the exec ends the process as any crash does: the drivers' pipes
