@@ -835,6 +835,19 @@ void test_os_real_flock_and_persistence() {
     const std::string store_dir = (base / "store").string();
     auto os = make_os_fs();
 
+#if defined(_WIN32)
+    // A regular local directory supports the barrier. If a directory cannot
+    // be opened, preserve both the original failure and the recovery advice.
+    CHECK(os->sync_store_parent(base.string(), false).is_ok());
+    CHECK(os->sync_store_parent(base.string(), true).is_ok());
+    const std::string missing = (base / "absent").string();
+    const Status absent = os->sync_store_parent(missing, true);
+    CHECK(absent.code() == Status::Code::NotFound);
+    CHECK(absent.message().find(missing) != std::string::npos);
+    CHECK(absent.message().find("win32 error") != std::string::npos);
+    CHECK(absent.message().find("writable local directory") != std::string::npos);
+#endif
+
     // 1. Unlockable network FS check fails loudly.
     {
         PosixFsOptions nfs_opts;
