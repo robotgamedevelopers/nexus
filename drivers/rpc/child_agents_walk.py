@@ -69,7 +69,7 @@ class Provider:
         return [binary]
 
     @staticmethod
-    async def subscription_tier(rpc, report_usage=None):
+    async def turn_tier(rpc, report_usage):
         return "pro"
 
 

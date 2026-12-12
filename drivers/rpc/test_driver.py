@@ -1491,8 +1491,23 @@ class Protocol(unittest.TestCase):
             self.assertEqual(reply[-2]["code"], "usage-limit", reply)
             self.assertEqual(reply[-2].get("resets_at"), 1796090400, reply)
 
+    def test_muse_turns_only_read_the_account_and_usage_cache(self):
+        with self.driver("muse") as (p, home):
+            for n, cache in enumerate(({}, {"usage": None}, {"usage": {"weekly": {"usedPercent": 37}}}), 1):
+                (home / "usage-answers.json").write_text(json.dumps({"usage/read": cache}))
+                reply = self.reply(p, n)
+                self.assertEqual(reply[-1]["outcome"], "ok", reply)
+                methods = (home / "methods.log").read_text().split()
+                self.assertNotIn("usage/refresh", methods)
+                self.assertEqual(methods.count("account/read"), n)
+                self.assertEqual(methods.count("usage/read"), n)
+                if n == 2:
+                    self.assertFalse(any(event["kind"] == "quota" for event in reply))
+                if n == 3:
+                    self.assertIn({"kind": "quota", "minutes": 10080, "used_percent": 37}, reply)
+
     def test_out_of_credits_reset_from_the_usage_the_turn_read(self):
-        # Muse's usage at the turn's start (usage/refresh) with its weekly window used up; Grok's billing at the
+        # Muse's usage at the turn's start (usage/read) with its weekly window used up; Grok's billing at the
         # session's start with the period used up: the window's reset, or the period's end, is the reset time.
         weekly = {"usage": {"window": {"usedPercent": 40, "windowDurationMins": 300, "resetsAtMs": 1796000000000},
                             "weekly": {"usedPercent": 112, "resetsAtMs": 1796090400000}}}
@@ -1500,7 +1515,7 @@ class Protocol(unittest.TestCase):
                 "config": {"creditUsagePercent": 100, "currentPeriod": {"start": "2026-11-30T00:00:00Z",
                                                                          "end": "2026-12-07T00:00:00Z"}}}
         for provider, answers, detail, resets in (
-                ("muse", {"usage/refresh": weekly}, {"quota": {"limitKind": "tierLimit"}}, 1796090400),
+                ("muse", {"usage/read": weekly}, {"quota": {"limitKind": "tierLimit"}}, 1796090400),
                 ("grok", {"_x.ai/billing": grok}, {"kind": "usage_pool_exhausted"}, 1796601600)):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):
                 (home / "usage-answers.json").write_text(json.dumps(answers))
@@ -1515,8 +1530,8 @@ class Protocol(unittest.TestCase):
         # failure and turn gave no reset time asks the harness's usage read once; the next limit, still out, asks
         # nothing; a turn answered with no error lets the next limit ask once again. Antigravity has no such read.
         used_up = {
-            "muse": ("usage/read", {"usage/refresh": {"usage": {"weekly": {"usedPercent": 50}}},
-                                    "usage/read": {"usage": {"weekly": {"usedPercent": 100,
+            "muse": ("usage/read", {"usage/read": {"usage": {"weekly": {"usedPercent": 50}}},
+                                    "usage/read-after-prompt": {"usage": {"weekly": {"usedPercent": 100,
                                                                         "resetsAtMs": 1796090400000}}}},
                      {"quota": {"limitKind": "tierLimit"}}),
             "codex": ("account/rateLimits/read", {"account/rateLimits/read": {"rateLimits": {
@@ -1543,10 +1558,10 @@ class Protocol(unittest.TestCase):
                 if provider == "antigravity":
                     self.assertNotIn("resets_at", reply[-2])
                     continue
-                # Codex's rate limits and Grok's billing are read at every turn's start (Muse's usage came with
-                # usage/refresh); the query is one more read, made only when no reset time was known. Codex's start
+                # Each reads usage at turn start. Muse's cache changes after the prompt.
+                # The query is one more read, made only when no reset time was known. Codex's start
                 # read already said it, so Codex queries nothing; Grok's billing period is not used up, so it says none.
-                start, query = {"muse": (0, 1), "codex": (1, 0), "grok": (1, 1)}[provider]
+                start, query = {"muse": (1, 1), "codex": (1, 0), "grok": (1, 1)}[provider]
                 self.assertEqual(first - before, start + query, (home / "methods.log").read_text())
                 self.assertEqual(reply[-2].get("resets_at"), None if provider == "grok" else 1796090400, reply)
                 reply = self.reply(p, 2)

@@ -2638,7 +2638,7 @@ async def muse(rpc, turn):
     await rpc.notify("initialized", {})
     first = await refresh_choices(rpc, "muse", turn.account)
     turn.model = turn.model or first
-    turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
+    turn.credential(await turn.provider.turn_tier(rpc, lambda usage: muse_quota(turn, usage)))
     # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool
     # the driver serves this session and rejects every other (Rpc.read, project_tools.muse_choice). The served tools
     # are the only ones: the empty preset and toolset leave Muse no built-in tool. Under denyUnmatched the policy

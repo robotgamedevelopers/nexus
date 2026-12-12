@@ -395,7 +395,7 @@ async def session_probe(rpc, home):
                                      "approvalMode": "denyUnmatched"})
 
 
-async def subscription_tier(rpc, report_usage=None):
+async def _linked_account(rpc):
     account = await rpc.call("account/read", {})
     if account.get("state") == "loggedOut":
         raise Failure("Muse reports this account is signed out.", "no-credential", revoked=True)
@@ -404,21 +404,35 @@ async def subscription_tier(rpc, report_usage=None):
     if account.get("state") != "accountLogin" or account.get("credentialRequired") is not True:
         raise Failure("Muse could not verify the browser-linked account.")
 
-    # usage/read is only a cache and may be empty indefinitely on a fresh login.
-    # usage/refresh performs a credential mint without opening a chat or using a model.
+
+def _tier(snapshot):
+    tier = snapshot.get("tierName")
+    return tier if isinstance(tier, str) and 0 < len(tier.strip()) <= 128 else "subscription"
+
+
+async def turn_tier(rpc, report_usage):
+    # Sign-in verified the subscription. A new host can have an empty cache. Never
+    # mint a key to fill it: the session and turn still report a real refusal.
+    await _linked_account(rpc)
+    snapshot = await rpc.call("usage/read", {}, optional=True)
+    if not isinstance(snapshot, dict):
+        return "subscription"
+    usage = snapshot.get("usage")
+    if isinstance(usage, dict):
+        report_usage(usage)
+    return _tier(snapshot)
+
+
+async def subscription_tier(rpc):
+    # Only the sign-in probe needs a fresh subscription verdict. usage/read may
+    # be empty indefinitely on a fresh login and cannot stand in for that check.
+    await _linked_account(rpc)
     result = await rpc.call("usage/refresh", {})
     if result.get("subscriptionActive") is False:
         raise Failure("Muse reports this account has no active subscription.", "no-credential", revoked=True)
     if result.get("subscriptionActive") is not True:
         raise Failure("Muse could not verify an active subscription.")
-    if report_usage:
-        usage = result.get("usage")
-        if not isinstance(usage, dict):
-            snapshot = await rpc.call("usage/read", {}, optional=True)
-            usage = snapshot.get("usage") if isinstance(snapshot, dict) else None
-        report_usage(usage)
-    tier = result.get("tierName")
-    return tier if isinstance(tier, str) and 0 < len(tier.strip()) <= 128 else "subscription"
+    return _tier(result)
 
 
 @contextmanager

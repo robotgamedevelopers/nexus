@@ -63,7 +63,7 @@ as it is ready, so a long call (a build over `nexus_ssh`) never holds a short on
 | Codex | `codex app-server --stdio` | Developer instructions on thread start and resume | ChatGPT account and plan from `account/read` |
 | Antigravity | `agy acp --stdio` | Native system-prompt append on session creation and load | Antigravity tier on the session |
 | Grok | `grok agent --no-leader stdio` | Named ACP context resource with the first prompt of a conversation the driver began, never again | Grok account billing extension returns a subscription tier |
-| Muse | `muse serve --provider meta` | Opening text part before the first prompt of a conversation the driver began, never again; the original prompt as the display text | MSP `account/read` and `usage/refresh` confirm an active subscription |
+| Muse | `muse serve --provider meta` | Opening text part before the first prompt of a conversation the driver began, never again; the original prompt as the display text | Sign-in checks the subscription with `usage/refresh`. A turn checks the linked account with `account/read` and reports cached quota from `usage/read` when available. |
 
 Antigravity's ACP session lists the effort levels (its `thought_level` option) of
 the current model only, and they differ by model. Before each prompt the adapter

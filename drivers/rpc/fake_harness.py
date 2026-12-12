@@ -597,8 +597,11 @@ for line in sys.stdin:
     # A test's answers to the usage reads (usage/read, usage/refresh, account/rateLimits/read, _x.ai/billing): each
     # method's fields replace those above.
     answers = home / "usage-answers.json"
-    if answers.exists() and m in json.loads(answers.read_text()):
-        result = {**result, **json.loads(answers.read_text())[m]}
+    if answers.exists():
+        replies = json.loads(answers.read_text())
+        key = "usage/read-after-prompt" if m == "usage/read" and prompts and "usage/read-after-prompt" in replies else m
+        if key in replies:
+            result = {**result, **replies[key]}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
         if method == AWAIT:

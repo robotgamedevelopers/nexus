@@ -21,6 +21,7 @@ from nexus_rpc.muse_account import (
     settle_session_subagents,
     staged_login,
     subscription_tier,
+    turn_tier,
 )
 
 
@@ -59,6 +60,36 @@ class AccountTests(unittest.TestCase):
             auth.rename(config / "previous")
             auth.symlink_to(config / "previous")
             self.assertIsNone(grant_stamp(home))
+
+    def test_turn_reads_an_optional_snapshot_only_after_link_verification(self):
+        class Stub:
+            def __init__(self, account, snapshot=None):
+                self.account, self.snapshot, self.calls = account, snapshot, []
+
+            async def call(self, method, params, *, optional=False):
+                self.calls.append((method, params, optional))
+                return self.account if method == "account/read" else self.snapshot
+
+        linked = {"state": "accountLogin", "credentialRequired": True}
+        quota = {"weekly": {"usedPercent": 27}}
+        for snapshot, plan, expected in (
+                (None, "subscription", []),
+                ({}, "subscription", []),
+                ({"tierName": "Plan", "usage": quota}, "Plan", [quota])):
+            rpc, reported = Stub(linked, snapshot), []
+            self.assertEqual(asyncio.run(turn_tier(rpc, reported.append)), plan)
+            self.assertEqual(reported, expected)
+            self.assertEqual(rpc.calls, [("account/read", {}, False), ("usage/read", {}, True)])
+        for state in ("loggedOut", "envKey", "apiKey", "unknown"):
+            rpc = Stub({"state": state})
+            with self.assertRaises(Failure) as refused:
+                asyncio.run(turn_tier(rpc, self.fail))
+            self.assertEqual(refused.exception.revoked, state != "unknown")
+            self.assertEqual(rpc.calls, [("account/read", {}, False)])
+
+        rpc = Stub(linked, {"subscriptionActive": True, "tierName": "Plan"})
+        self.assertEqual(asyncio.run(subscription_tier(rpc)), "Plan")
+        self.assertEqual(rpc.calls, [("account/read", {}, False), ("usage/refresh", {}, False)])
 
     def test_uncertain_subscription_preserves_login(self):
         class MissingStatus:
