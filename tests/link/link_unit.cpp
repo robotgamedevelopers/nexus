@@ -253,6 +253,18 @@ void bootstrap_command_shape() {
     CHECK(c.arguments == want);
     sync::Hello stated;
     CHECK(statesHello(b, &stated) && stated == sync::kWindowHello);
+    {
+        Bootstrap next = b;
+        next.clientTemplate = true;
+        next.clientCalls = true;
+        next.uiBundle = "stamp";
+        CHECK(statesHello(next, &stated));
+        CHECK(sync::hasCapability(stated.capabilities, sync::kCapClientTemplate));
+        CHECK(sync::hasCapability(stated.capabilities, sync::kCapUiBundle));
+        CHECK(sync::hasCapability(stated.capabilities, sync::kCapClientCall));
+        next.stateFormat = sync::kHelloFormat;
+        CHECK(statesHello(next, &stated) && !sync::hasCapability(stated.capabilities, sync::kCapClientTemplate));
+    }
     b.stateFormat = 3;      // a window of format 3, from before Hello: the format alone
     CHECK(!statesHello(b, &stated));
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_STATE_FORMAT=3", "nexus-server", "new"}));
