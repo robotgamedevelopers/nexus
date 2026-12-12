@@ -2058,7 +2058,9 @@ void forge_verdicts_by_name_skipped_and_raw_names() {
     // 1b. Every v2 workflow's verdict, by name, for the merge tools to require: each an -everywhere check, none twice.
     {
         const std::vector<std::string>& v = nexus_v2_verdict_checks();
-        CHECK(v.size() == 18);
+        CHECK(v.size() == 20);
+        CHECK(std::find(v.begin(), v.end(), "ci-everywhere") != v.end());
+        CHECK(std::find(v.begin(), v.end(), "app-cutover-everywhere") != v.end());
         CHECK(std::find(v.begin(), v.end(), "app-edges-everywhere") != v.end());
         CHECK(std::find(v.begin(), v.end(), "core-everywhere") != v.end());
         CHECK(std::find(v.begin(), v.end(), "v2-unified-everywhere") != v.end());
@@ -2092,8 +2094,9 @@ void forge_verdicts_by_name_skipped_and_raw_names() {
         CHECK(ci.all_passed && ci.overall_state == "success");
     }
 
-    // 3. A raw, unevaluated job name: the verdict job was cancelled before its title was known (a same-commit double
-    //    push). Green or not, it is not verified: never passed, and the merge is refused with every named verdict green.
+    // 3. A raw, unevaluated job name: the verdict job of a superseded run (a same-commit double push), skipped before
+    //    its title was known. Skipped, it is no verdict: the commit is judged by the verdicts required by name, so with
+    //    those green it merges, and with one absent it does not. Green under a raw name, it is not verified.
     {
         const std::string raw =
             "app-edges-everywhere${{ needs.app-edges-everywhere-legs.outputs.marker != '' && format(' ({0})', "
@@ -2102,13 +2105,26 @@ void forge_verdicts_by_name_skipped_and_raw_names() {
         CHECK(check_not_verified("${{ matrix.name }}"));
         CHECK(!check_not_verified("app-edges-everywhere"));
         PagedChecksHttp http;
-        http.runs = {{"app-edges-everywhere", "completed", "success"}, {raw, "completed", "success"}};
+        http.runs = {{raw, "completed", "skipped"}};
+        http.commit_state = "pending";
         ForgeClient forge(http, creds, audit);
         CiStatusReport ci;
         CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
-        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK(!ci.all_passed && ci.overall_state == "pending");
         CHECK(!merge(http, true, {"app-edges-everywhere"}));
         CHECK(http.merges == 0);
+        http.runs.push_back({"app-edges-everywhere", "completed", "success"});
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK(merge(http, true, {"app-edges-everywhere"}));
+
+        PagedChecksHttp green_raw;
+        green_raw.runs = {{"app-edges-everywhere", "completed", "success"}, {raw, "completed", "success"}};
+        ForgeClient forge_green(green_raw, creds, audit);
+        CHECK_OK(forge_green.ci_status(emma, repo, green_raw.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK(!merge(green_raw, true, {"app-edges-everywhere"}));
+        CHECK(green_raw.merges == 0);
     }
 }
 

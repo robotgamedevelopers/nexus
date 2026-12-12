@@ -381,6 +381,7 @@ struct CheckRunStatus {
 // not finish (.github/everywhere.py): "<name> (not verified: 1 timed out at 2m, 2 did not run)". Such a check is
 // green but no verdict on the code; it is never read as passed (or as red): it is to be run again. So is a check whose
 // name still carries "${{": a raw job name GitHub never evaluated (its job was cancelled before its title was known).
+// A skipped check is no verdict at all (ci_status neither passes nor fails a commit on it), raw-named or not.
 [[nodiscard]] bool check_not_verified(const std::string& check_name);
 
 // The verdict check of every nexus v2 workflow that runs on a pull request (the jobs .github/everywhere.py titles; a

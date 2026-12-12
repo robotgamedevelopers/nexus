@@ -438,11 +438,11 @@ bool check_not_verified(const std::string& check_name) {
 
 const std::vector<std::string>& nexus_v2_verdict_checks() {
     static const std::vector<std::string> names = {
-        "app-bus-everywhere",      "app-drivers-everywhere", "app-edges-everywhere",    "app-everywhere",
-        "app-migration-everywhere", "app-security-everywhere", "app-starlark-everywhere", "app-store-everywhere",
-        "app-sync-everywhere",     "app-ui-kit-everywhere",  "app-vault-everywhere",    "app-window-everywhere",
-        "core-everywhere",         "game-everywhere",        "game-fleet-everywhere",   "game-sprint-everywhere",
-        "game-views-everywhere",   "v2-unified-everywhere",
+        "app-bus-everywhere",       "app-cutover-everywhere",  "app-drivers-everywhere",  "app-edges-everywhere",
+        "app-everywhere",           "app-migration-everywhere", "app-security-everywhere", "app-starlark-everywhere",
+        "app-store-everywhere",     "app-sync-everywhere",     "app-ui-kit-everywhere",   "app-vault-everywhere",
+        "app-window-everywhere",    "ci-everywhere",           "core-everywhere",         "game-everywhere",
+        "game-fleet-everywhere",    "game-sprint-everywhere",  "game-views-everywhere",   "v2-unified-everywhere",
     };
     return names;
 }
@@ -505,12 +505,13 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
                 any_pending = true;
             } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
                 any_failed = true;
+            } else if (chk.conclusion == "skipped") {
+                // Skipped is no verdict: it neither fails the commit nor passes it. So is a skipped raw-named check (a
+                // verdict job skipped in a superseded run): a workflow's absent verdict is caught by required_checks.
             } else if (check_not_verified(chk.name)) {
                 // An -everywhere check whose legs did not all finish (.github/everywhere.py), or a raw job name never
                 // evaluated: green, but no verdict on the code. Never read as passed: it is to be run again.
                 any_unverified = true;
-            } else if (chk.conclusion == "skipped") {
-                // Skipped is no verdict: it neither fails the commit nor passes it.
             } else {
                 any_passed = true;
             }
