@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+mod ui_git;
 pub mod ui_layer;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;
@@ -822,12 +823,42 @@ fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<Str
     };
     let layer_path = path(ui_layer::LAYER_FILE)?;
     let history_path = path(ui_layer::HISTORY_FILE)?;
-    let settings = ui_layer::read_layer(read_revision(&layer_path)?.as_deref())?;
+    let verb = request.get("verb").and_then(Value::as_str);
+    // Serialize competing local and relayed edits from the initial read through
+    // publication and history. A preview never creates even the lock file.
+    let _writer = match verb {
+        Some("set" | "unset" | "apply" | "undo") => Some(ui_git::lock(dir)?),
+        _ => None,
+    };
+    let revision = read_revision(&layer_path)?;
+    let settings = ui_layer::read_layer(revision.as_deref())?;
+    if matches!(verb, Some("check" | "export")) {
+        let config = if verb == Some("check") {
+            request["config"].clone()
+        } else {
+            match revision.as_deref() {
+                Some(raw) => serde_json::from_slice(raw)?,
+                None => json!({"version": ui_layer::LAYER_VERSION, "settings": {}}),
+            }
+        };
+        let checked = ui_layer::replacement(&config)?;
+        if let Some(why) = check(&ui_layer::layer_text(&checked)) {
+            bail!("the window refuses it: {why}. Nothing changed");
+        }
+        return Ok(if verb == Some("export") {
+            json!({"ok": true, "config": config})
+        } else {
+            json!({"ok": true, "text": "The window accepts these settings. Nothing changed."})
+        });
+    }
+    if verb == Some("apply") && let Some(expected) = request.get("expected") {
+        ensure!(ui_layer::replacement(expected)? == settings, "the client settings changed before apply");
+    }
     let history_bytes = read_revision(&history_path)?;
     let history = ui_layer::read_history(
         history_bytes.as_deref().map(std::str::from_utf8).transpose().context("ui-layer-history.jsonl is not UTF-8")?,
     )?;
-    match request.get("verb").and_then(Value::as_str) {
+    match verb {
         Some("show") => {
             // The config under the layer: the applied bundle's, else the packaged one.
             let shipped = match read_revision(&path("policy.bundle.json")?)? {
@@ -844,17 +875,28 @@ fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<Str
             if let Some(why) = check(&text) {
                 bail!("the window refuses it: {why}. Nothing changed; the last good setting stays");
             }
-            let mut file = tempfile::NamedTempFile::new_in(dir).context("writing ui-layer.json")?;
-            file.write_all(text.as_bytes()).context("writing ui-layer.json")?;
-            file.as_file().sync_all().context("writing ui-layer.json")?;
-            file.persist(&layer_path).context("writing ui-layer.json")?;
+            ensure!(text.len() <= LIMIT, "settings exceed {LIMIT} bytes");
+            let line = format!("{}\n", plan.entry);
+            ensure!(
+                history_bytes.as_ref().map_or(0, Vec::len) + line.len() <= LIMIT,
+                "the window history would exceed {LIMIT} bytes. Archive ui-layer-history.jsonl before trying again"
+            );
+            // Fail before publication when the history file cannot be opened.
             let mut log = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&history_path)
-                .context("writing ui-layer-history.jsonl")?;
-            writeln!(log, "{}", plan.entry).context("writing ui-layer-history.jsonl")?;
-            Ok(json!({"ok": true, "text": plan.text, "entry": plan.entry}))
+                .context("opening ui-layer-history.jsonl")?;
+            let versioned = ui_git::publish(dir, &text, &plan.entry)?;
+            let mut answer = json!({"ok": true, "text": plan.text, "versioned": versioned});
+            // Snapshot undo and apply receipts must not carry the client's settings.
+            if plan.entry.get("key").is_some() {
+                answer["entry"] = plan.entry.clone();
+            }
+            if let Err(e) = log.write_all(line.as_bytes()).and_then(|()| log.sync_all()) {
+                answer["warning"] = json!(format!("settings applied but history was not saved: {e}"));
+            }
+            Ok(answer)
         }
     }
 }

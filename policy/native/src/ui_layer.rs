@@ -178,7 +178,7 @@ pub fn read_history(text: Option<&str>) -> Result<Vec<Value>> {
         .collect()
 }
 
-/// The entries in effect, oldest first: each set or unset not taken back by an undo.
+/// The entries in effect, oldest first: each set, unset or application not taken back by an undo.
 fn in_effect(history: &[Value]) -> Vec<usize> {
     let mut stack = Vec::new();
     for (i, entry) in history.iter().enumerate() {
@@ -186,7 +186,7 @@ fn in_effect(history: &[Value]) -> Vec<usize> {
             Some("undo") => {
                 stack.pop();
             }
-            Some("set" | "unset") => stack.push(i),
+            Some("set" | "unset" | "apply") => stack.push(i),
             _ => {}
         }
     }
@@ -213,12 +213,61 @@ fn shown(value: Option<&Value>) -> String {
     value.map_or_else(|| "the shipped default".to_owned(), Value::to_string)
 }
 
-/// Plan `request` (verb set, unset or undo; key; value; who; ai; time) over the layer's `settings` and `history`.
+/// A complete replacement carries only client overrides. Check the same locked
+/// fields as a single-key change, including attempts to replace a parent with a
+/// scalar. A sibling such as ui_style.body_size remains independently editable.
+pub fn replacement(config: &Value) -> Result<Value> {
+    ensure!(
+        config.as_object().is_some_and(|obj| obj.len() == 2)
+            && config.get("version").and_then(Value::as_u64) == Some(LAYER_VERSION),
+        "config needs version {LAYER_VERSION} and settings only"
+    );
+    let settings = config.get("settings").and_then(Value::as_object).context("settings must be an object")?;
+    for key in settings.keys() {
+        ensure!(CLIENT_KEYS.contains(&key.as_str()), "{key} is not a client setting");
+    }
+    for (key, why) in LOCKED {
+        let mut node = &config["settings"];
+        let mut parts = key.split('.').peekable();
+        while let Some(part) = parts.next() {
+            let Some(next) = node.get(part) else { break };
+            ensure!(parts.peek().is_some() && next.is_object(), "{key} is locked: {why}");
+            node = next;
+        }
+    }
+    Ok(config["settings"].clone())
+}
+
+/// Plan `request` (verb set, unset, apply or undo; key; value; who; ai; time) over the layer's `settings` and `history`.
 pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan> {
     let verb = field(request, "verb")?;
     let who = field(request, "who")?;
     let ai = request.get("ai").and_then(Value::as_str).unwrap_or("");
     let time = field(request, "time")?;
+    // Keep a whole replacement as one undo step. History stays on the client.
+    let last_apply = if verb == "undo" {
+        in_effect(history).last().copied().filter(|&n| history[n]["verb"] == "apply")
+    } else {
+        None
+    };
+    if verb == "apply" || last_apply.is_some() {
+        let candidate = match last_apply {
+            Some(n) => json!({"version": LAYER_VERSION, "settings": history[n]["before"]}),
+            None => request["config"].clone(),
+        };
+        let next = replacement(&candidate)?;
+        let mut entry = json!({"n": history.len(), "time": time, "who": who, "ai": ai,
+                               "verb": verb, "before": settings, "after": next});
+        if let Some(n) = last_apply {
+            entry["undoes"] = json!(n);
+        }
+        return Ok(Plan {
+            settings: next,
+            entry,
+            text: if last_apply.is_some() { "Restored the previous client settings." }
+                  else { "Applied the client settings." }.to_owned(),
+        });
+    }
     let mut after = settings.clone();
     let (key, before, new, undoes) = match verb {
         "set" | "unset" => {
@@ -244,7 +293,7 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
             let path = key_path(key)?;
             (key.to_owned(), get(settings, &path).cloned(), entry.get("before").cloned(), Some(last))
         }
-        other => bail!("\"{other}\" is not a verb that changes the layer: set, unset or undo"),
+        other => bail!("\"{other}\" is not a verb that changes the layer: set, unset, apply or undo"),
     };
     let path = key_path(&key)?;
     put(&mut after, &path, new.clone())?;
@@ -315,6 +364,42 @@ mod tests {
         *settings = p.settings;
         history.push(p.entry);
         Ok(p.text)
+    }
+
+    #[test]
+    fn client_config_checks_the_envelope_and_every_locked_path() {
+        let good = json!({"version": 1, "settings": {"ui_style": {"body_size": 16}}});
+        assert_eq!(replacement(&good).unwrap(), good["settings"]);
+        for bad in [
+            json!({"version": 2, "settings": {}}),
+            json!({"version": 1, "settings": {}, "other": 3}),
+            json!({"version": 1, "settings": []}),
+            json!({"version": 1, "settings": {"server": {}}}),
+            json!({"version": 1, "settings": {"ui_style": false}}),
+        ] {
+            assert!(replacement(&bad).is_err(), "{bad}");
+        }
+        for (key, _) in LOCKED {
+            let mut config = json!({"version": 1, "settings": {}});
+            put(&mut config["settings"], &key_path(key).unwrap(), Some(json!({}))).unwrap();
+            assert!(replacement(&config).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn apply_replaces_all_settings_in_one_undo_step() {
+        let old = json!({"overlay_opacity": 0.9});
+        let next = json!({"transcript_style":{"scanner_motion":"linear"}});
+        let mut apply = request("apply", "", None);
+        apply["config"] = json!({"version":1, "settings":next});
+        let result = plan(&old, &[], &apply).unwrap();
+        assert_eq!(result.settings, next);
+        let undo = request("undo", "", None);
+        let history = [result.entry];
+        let back = plan(&next, &history, &undo).unwrap();
+        assert_eq!(back.settings, old);
+        assert_eq!(back.entry["undoes"], 0);
+        assert!(plan(&old, &[history[0].clone(), back.entry], &undo).is_err());
     }
 
     #[test]

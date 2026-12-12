@@ -13,6 +13,7 @@
 
 #include "policy/host.h"
 #include "ui_layer.h"
+#include "client_config.h"
 #include "window_app.h"
 #ifdef NEXUS_UI_CALL
 #include "server/ui_call.h"
@@ -120,6 +121,28 @@ int main() {
     std::ifstream log("ui-layer-history.jsonl");
     for (std::string line; std::getline(log, line);) lines += !line.empty();
     CHECK(lines == 4);
+
+    // Check and export use the same validator as apply. A stale template cannot
+    // replace an intervening edit. One undo restores the entire prior layer.
+    {
+        const std::string config = R"({"version":1,"settings":{"overlay_opacity":0.8,"transcript_style":{"scanner_motion":"linear"}}})";
+        const auto before = read("ui-layer.json");
+        const auto logBefore = read("ui-layer-history.jsonl");
+        CHECK(has(nexus::clientConfigCall(kDir, R"({"verb":"check","config":)" + config + "}"), R"("ok":true)"));
+        CHECK(has(call(R"({"verb":"check","config":{"version":1,"settings":{"transcript_style":{"scanner_motion":"wobbly"}}}})"), "scanner_motion must be"));
+        CHECK(has(call(change("apply", R"(,"config":{"version":1,"settings":{"ui_style":{"zoom_step":1}}})")), "locked"));
+        CHECK(has(call(change("apply", R"(,"config":{"version":2,"settings":{}})")), R"("ok":false)"));
+        CHECK(read("ui-layer.json") == before && read("ui-layer-history.jsonl") == logBefore);
+        const auto apply = change("apply", R"(,"expected":{"version":1,"settings":{}},"config":)" + config);
+        const auto answer = call(apply);
+        CHECK(has(answer, R"("ok":true)") && has(answer, "versioned") && !has(answer, "overlay_opacity"));
+        nextFrame(host, window);
+        CHECK(window.overlayOpacity == 0.8f && window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+        CHECK(has(call(R"({"verb":"export"})"), R"("scanner_motion":"linear")"));
+        CHECK(has(call(apply), "changed before apply"));
+        CHECK(has(call(change("undo", "")), R"("ok":true)"));
+        CHECK(read("ui-layer.json") == before);
+    }
 
     // A retired flag left in an older layer is ignored without error: the overlay always hides when the person switches
     // to another app (Glenn, 2026-12-02: "i would settle for just hide"). The rest of the layer still applies.
