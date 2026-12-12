@@ -13,6 +13,8 @@
 namespace nexus::app::application {
 
 inline constexpr std::size_t kBridgeSlotCount = 3;
+inline constexpr std::uint32_t kMaxSurfaceDimensionPx = 16384u;
+inline constexpr std::size_t kMaxSurfaceSlotBytes = 256u * 1024u * 1024u;
 
 class SurfaceBridge {
 public:

@@ -1,5 +1,6 @@
 #include "handover_envelope.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace nexus::app::application {
@@ -175,6 +176,7 @@ bool decode_bridge_handover(const std::uint8_t* data, std::size_t len, AppWindow
     std::uint8_t vis = 0, keyed = 0;
     if (!r.f32(out.views_scroll_y) || !r.str(out.views_filter) || !r.str(out.views_selected_card)) return false;
     if (!r.u8(vis) || !r.u8(keyed) || !r.f32(out.overlay_alpha) || !r.f32(out.overlay_zoom)) return false;
+    if (!std::isfinite(out.views_scroll_y) || !std::isfinite(out.overlay_alpha) || !std::isfinite(out.overlay_zoom)) return false;
     out.overlay_visible = vis != 0;
     out.overlay_keyed = keyed != 0;
 

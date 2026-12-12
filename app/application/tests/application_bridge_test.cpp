@@ -1,5 +1,8 @@
 #include "app/application/application_abi.h"
+#include "app/application/application_module.h"
+#include "app/application/frame_rasterizer.h"
 #include "app/application/handover_envelope.h"
+#include "app/application/surface_bridge.h"
 #include "app/application/overlay_controller.h"
 #include "app/runtime/abi.h"
 #include "core/interface/interface.h"
@@ -8,6 +11,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <limits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -334,11 +338,86 @@ void test_live_dso_surface_and_swap_handover() {
     std::printf("[PASS] live_dso_surface_and_swap_handover\n");
 }
 
+
+void test_abi_surface_and_hardening() {
+    // 1. SurfaceBridge refuses 32-bit stride overflow and oversized dimensions without corrupting existing slots
+    {
+        auto sb = make_surface_bridge();
+        CHECK(sb != nullptr);
+        std::string err;
+        CHECK(!sb->init(0x40000001u, 4u, err));
+        CHECK(!sb->init(kMaxSurfaceDimensionPx + 1u, 16u, err));
+        CHECK(sb->init(64u, 64u, err));
+        CHECK(sb->width_px() == 64u && sb->height_px() == 64u);
+        // Failed resize must preserve previous valid surface
+        CHECK(!sb->resize(0x40000001u, 4u, err));
+        CHECK(!sb->resize(kMaxSurfaceDimensionPx + 1u, 16u, err));
+        CHECK(sb->width_px() == 64u && sb->height_px() == 64u);
+        sb->shutdown();
+    }
+
+    // 2. rasterize_frame_bgra8 guards 32-bit stride wrap and NaN/Inf overlay parameters
+    {
+        std::vector<std::uint8_t> buf(64u * 64u * 4u, 0xAAu);
+        nexus::app::window::RenderedFrame empty{};
+        RasterOverlayParams rop{};
+        rop.visible = true;
+        rop.alpha = std::numeric_limits<float>::quiet_NaN();
+        rop.zoom = std::numeric_limits<float>::infinity();
+        // Overflow width (0x40000001u * 4u == 4u in uint32_t) must be a no-op, never OOB write
+        rasterize_frame_bgra8(empty, 0x40000001u, 1u, 1.0f, rop, buf.data(), 4u);
+        CHECK(buf[0] == 0xAAu);
+        // Valid buffer with NaN/Inf scale/alpha/zoom must not trigger UBSan
+        rasterize_frame_bgra8(empty, 16u, 16u, std::numeric_limits<float>::quiet_NaN(), rop, buf.data(), 16u * 4u);
+    }
+
+    // 3. decode_bridge_handover rejects non-finite NaN/Inf floats even with valid CRC
+    {
+        AppWindowBridgeHandover bad{};
+        bad.overlay_alpha = std::numeric_limits<float>::quiet_NaN();
+        const auto blob = encode_bridge_handover(bad);
+        AppWindowBridgeHandover decoded{};
+        CHECK(!decode_bridge_handover(blob.data(), blob.size(), decoded));
+
+        AppWindowBridgeHandover bad_inf{};
+        bad_inf.views_scroll_y = std::numeric_limits<float>::infinity();
+        const auto blob_inf = encode_bridge_handover(bad_inf);
+        CHECK(!decode_bridge_handover(blob_inf.data(), blob_inf.size(), decoded));
+    }
+
+    // 4. Undersized NexusAppRunOptions must NOT write error_buf out of bounds (verified under ASan)
+    {
+        alignas(NexusAppRunOptions) std::uint32_t tiny_opts[2] = {sizeof(std::uint32_t) * 2u, NEXUS_APP_ABI_VERSION};
+        const BridgeBuildVariant var{};
+        const int rc_srv = bridge_run_server(reinterpret_cast<NexusAppRunOptions*>(tiny_opts), var);
+        const int rc_win = bridge_run_window(reinterpret_cast<NexusAppRunOptions*>(tiny_opts), var);
+        CHECK(rc_srv == static_cast<int>(core_plat::Code::invalid));
+        CHECK(rc_win == static_cast<int>(core_plat::Code::invalid));
+        CHECK(bridge_run_server(nullptr, var) == static_cast<int>(core_plat::Code::invalid));
+        CHECK(bridge_run_window(nullptr, var) == static_cast<int>(core_plat::Code::invalid));
+    }
+
+    // 5. api_v2 rejects nullptr and negative connection_fd
+    {
+        const BridgeBuildVariant var{};
+        const NexusApplicationApiV2* api = bridge_api_v2(var);
+        CHECK(api != nullptr);
+        CHECK(api->run_app_window(nullptr) == static_cast<int>(core_plat::Code::invalid));
+        CHECK(api->run_app_server(nullptr) == static_cast<int>(core_plat::Code::invalid));
+        NexusAppLaunchArgs bad_args{};
+        bad_args.connection_fd = -1;
+        CHECK(api->run_app_window(&bad_args) == static_cast<int>(core_plat::Code::invalid));
+        CHECK(api->run_app_server(&bad_args) == static_cast<int>(core_plat::Code::invalid));
+    }
+    std::printf("[PASS] abi_surface_and_hardening\n");
+}
+
 } // namespace
 
 int main() {
     test_overlay_controller_and_rescue_guard();
     test_handover_envelope_roundtrip();
     test_live_dso_surface_and_swap_handover();
+    test_abi_surface_and_hardening();
     return 0;
 }
