@@ -97,6 +97,10 @@ jobs:
       # planted leg results (timed out, no runner, cancelled, missing, optional), no network.
       - name: The everywhere verdict, as planted
         run: python3 -I .github/everywhere_test.py
+      # Which runs cancel-stale.yml cancels (a pull request's older heads, a closed one's runs; never a push, schedule,
+      # dispatch or other pull request's run) and how (force-cancel, paced), over recorded API runs, no network.
+      - name: The stale-run cancel, as planted
+        run: python3 -I .github/cancel_stale_test.py
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
