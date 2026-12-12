@@ -12,6 +12,13 @@
 \* open. Rule is "full" in the wall; "name" (the old rule) and "real" (its own real path alone, which a swap between
 \* the check and the open defeats) are the reversed witnesses (witnesses/WConfiguredDirsByName.cfg,
 \* witnesses/WConfiguredDirsRealOnly.cfg).
+\*
+\* Who writes what is told by two layers: the server knows each AI's directory as ais.json names it (ServerWriters), the
+\* registry each AI's home checkout and writable_dirs (RegistryWriters), and on a real machine these differ (an AI's
+\* ais.json directory under the work root, its registry home on another volume). Every layer checks against the one
+\* list, their union (NEXUS_AI_WRITERS, built by the server and completed by the launcher); with OneList FALSE the
+\* launcher checks the registry's alone, as it did, and the reversed witness witnesses/WConfiguredDirsTwoLists.cfg is
+\* caught: a directory inside an AI's ais.json directory passes, and that AI swaps it.
 EXTENDS FiniteSets
 
 CONSTANTS
@@ -19,9 +26,11 @@ CONSTANTS
     Parent(_),      \* a directory's parent; "/" is its own
     Roots,          \* the server's wall roots
     Configured,     \* the directories ais.json names, each by its name
-    Writers,        \* the directories an AI's tools write: every AI's own directory, its writable_dirs, the temporary ones
-    Floor,          \* ~/.ssh, ~/.nexus, ~/.config/nova-bus and the credential stores
-    Rule            \* "full" (the wall), "real" or "name" (reversed witnesses)
+    ServerWriters,  \* the directories an AI's tools write, as the server knows them: each AI's ais.json directory, temp
+    RegistryWriters,\* the same, as the registry knows them: each AI's home checkout and writable_dirs
+    Floor,          \* policy/wall_floor.txt: ~/.ssh, ~/.nexus, ~/.aws, the other logins and credential stores
+    Rule,           \* "full" (the wall), "real" or "name" (reversed witnesses)
+    OneList         \* TRUE: every layer checks against both lists; FALSE: the registry's alone (a reversed witness)
 
 VARIABLES
     link,           \* link[c]: where the name c resolves now; c itself while no link stands in its place
@@ -37,6 +46,12 @@ Under(p, r) == r \in Up(p)
 
 InFloor(p) == \E f \in Floor : Under(p, f) \/ Under(f, p)
 
+\* Every directory an AI's tools write, whichever layer knows of it.
+Writers == ServerWriters \cup RegistryWriters
+
+\* What a layer checks a configured directory against.
+Checked == IF OneList THEN Writers ELSE RegistryWriters
+
 \* Whoever writes a directory's parent can rename the directory and put a link to any path in its place.
 Swappable(c) == \E w \in Writers : Under(Parent(c), w)
 
@@ -45,7 +60,7 @@ Passes(c) ==
     CASE Rule = "name" -> \E r \in Roots : Under(c, r)
       [] Rule = "real" -> link[c] = c /\ ~InFloor(c) /\ \E r \in Roots : Under(c, r)
       [] Rule = "full" -> /\ link[c] = c /\ ~InFloor(c) /\ \E r \in Roots : Under(c, r)
-                          /\ ~\E w \in Writers : w # c /\ Under(c, w)
+                          /\ ~\E w \in Checked : w # c /\ Under(c, w)
 
 Init ==
     /\ link = [c \in Configured |-> c]
@@ -84,6 +99,6 @@ TypeOK ==
     /\ checked \subseteq Configured
     /\ granted \subseteq (Configured \X Paths)
 
-\* A granted path's real path is its name, and it lies outside the floor.
-GrantedIsItsName == \A g \in granted : g[2] = g[1] /\ ~InFloor(g[2])
+\* A granted path's real path is its name, it lies outside the floor, and it is inside the wall's roots.
+GrantedIsItsName == \A g \in granted : g[2] = g[1] /\ ~InFloor(g[2]) /\ \E r \in Roots : Under(g[2], r)
 =============================================================================
