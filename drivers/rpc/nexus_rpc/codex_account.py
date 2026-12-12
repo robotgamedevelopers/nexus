@@ -25,7 +25,7 @@ APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_regist
 # How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
 # (tools.json's timeoutSeconds for it), so the server's own timeout answers first. Codex's default is 60 s.
 TOOL_TIMEOUT_SECONDS = served.timeout("nexus_ask_secret")
-# A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
+# Non-admin Codex uses its native macOS sandbox for model commands. The app-server process itself runs directly.
 NEEDS_SANDBOX = True
 _AUTH = (
     "-c",
@@ -302,8 +302,11 @@ MEMORY_OFF = ("features.memories=false", "memories.generate_memories=false", "me
 
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), bus_sender=None,
                  project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None, memory_off=False):
-    """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
-    its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
+    """Start Codex with a named permission profile for model commands.
+
+    Codex reads its private login and thread state in the app server and applies its own Seatbelt policy when it
+    starts a model command. tmp_dir is that command's writable TMPDIR. git_grant names the sockets its git reaches.
+    """
     if admin:
         settings = admin_settings() + (list(MEMORY_OFF) if memory_off else [])
         if project_socket:

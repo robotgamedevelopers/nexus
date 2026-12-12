@@ -754,7 +754,6 @@ class Turn:
         if asker:
             asker.opened()   # RpcAskSecret.tla Open
         home = self.account_home
-        env = process_env(self.harness, home)
         if self.parked and not self.signed_in():
             # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
             await self.release()
@@ -808,6 +807,8 @@ class Turn:
                     if getattr(self, "memory_dir", None):
                         options["memory_dir"] = self.memory_dir
             admin = getattr(self, "no_sandbox", False)
+            if self.harness == "muse" and admin:
+                options["admin"] = True
             project = project_enabled(self.harness, self.limit or admin, self.cwd, self.project_root)
             wall = getattr(self, "sandbox", None)
             if project and not admin and not self.project_root and not (wall and os.access(wall, os.X_OK)):
@@ -909,6 +910,10 @@ class Turn:
                 # The harness starts in its private room, never in the work directory (docs/accounts.md, "Where a
                 # sub-agent starts"): the AI and its sub-agents are told which one is theirs.
                 self.instructions += place_text(self.args.cwd, self.cwd)
+            if self.harness == "muse":
+                env = self.provider.chat_env(home, admin=admin)
+            else:
+                env = process_env(self.harness, home)
             if self.harness == "grok":
                 env["GROK_AGENT"] = "nexus-conversation"
                 if getattr(self, "no_memory", False):
@@ -1476,12 +1481,19 @@ def check_session(args, provider):
            "else install the drivers of this nexus-server's build (~/.nexus/server/current/drivers).")
 
     async def probe():
-        command = provider.chat_command(args.binary, home, args.cwd)
+        options = {}
+        if args.harness == "muse":
+            admin = getattr(args, "no_sandbox", False)
+            options["admin"] = admin
+            env = provider.chat_env(home, admin=admin)
+        else:
+            env = process_env(args.harness, home)
+        command = provider.chat_command(args.binary, home, args.cwd, **options)
         started = time.time()
         tail, stderr = await reach.Tail.open()
         try:
             proc = await asyncio.create_subprocess_exec(
-                *command, env=process_env(args.harness, home), cwd=str(home / "room"), stdin=-1, stdout=-1,
+                *command, env=env, cwd=str(home / "room"), stdin=-1, stdout=-1,
                 stderr=stderr, start_new_session=True, umask=0o077, limit=4 * LIMIT)
         except BaseException:
             tail.close()

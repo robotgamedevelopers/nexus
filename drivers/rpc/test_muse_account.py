@@ -11,10 +11,10 @@ from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from nexus_rpc.account_runtime import process_env, without_browser
+from nexus_rpc.account_runtime import SANDBOX_EXEC, process_env, without_browser
 from nexus_rpc.backends import Failure, uuid7
 from nexus_rpc.driver import Rpc
-from nexus_rpc.muse_account import chat_command, grant_stamp, login_command, staged_login, subscription_tier
+from nexus_rpc.muse_account import chat_command, chat_env, grant_stamp, login_command, staged_login, subscription_tier
 
 
 class AccountTests(unittest.TestCase):
@@ -30,9 +30,66 @@ class AccountTests(unittest.TestCase):
         # session for read-only and ran no git, though project_shell writes in her home.
         from nexus_rpc.project_tools import TOOL
         with tempfile.TemporaryDirectory() as d:
-            self.assertIn("--disable-write", chat_command("muse", Path(d), d))
+            self.assertIn("--disable-write", chat_command("muse", Path(d), d, admin=True))
         self.assertIn("with write access", TOOL["description"])
         self.assertIn("git commit, pull and push", TOOL["description"])
+
+    def test_darwin_sets_private_temp_and_limits_the_mcp_endpoint(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("nexus_rpc.muse_account.sys.platform", "darwin"), \
+             mock.patch("nexus_rpc.muse_account.os.access", return_value=True):
+            home = Path(d).resolve()
+            binary = home / "muse"
+            socket = home / "mcp"
+            plain = chat_command(binary, home, d)
+            tools = chat_command(binary, home, d, project_socket=socket)
+            policy = tools.index("-p")
+            self.assertEqual(tools[0], SANDBOX_EXEC)
+            self.assertEqual(tools[policy + 2:policy + 4], [str(binary), "serve"])
+            self.assertIn(f"TMP={home / 'tmp'}", tools[:policy])
+            self.assertIn(f"SOCKET={socket}", tools[:policy])
+            plain_profile = plain[plain.index("-p") + 1]
+            tools_profile = tools[policy + 1]
+            resolver_and_https = (
+                '(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:443"))'
+            )
+            project_endpoint = '(allow network-outbound (literal (param "SOCKET")))'
+            for profile, expected_rules in (
+                (plain_profile, [resolver_and_https]),
+                (tools_profile, [resolver_and_https, project_endpoint]),
+            ):
+                self.assertIn("(deny default)", profile.splitlines())
+                self.assertEqual(
+                    [line for line in profile.splitlines() if "network-outbound" in line],
+                    expected_rules,
+                )
+            self.assertNotIn('/usr/bin/nc', plain_profile)
+            self.assertEqual((home / "tmp").stat().st_mode & 0o777, 0o700)
+            env = chat_env(home)
+            self.assertEqual(env["TMPDIR"], str(home / "tmp"))
+            self.assertEqual(env["TBH_CREDENTIAL_BACKEND"], "file")
+            self.assertEqual(env["XDG_CACHE_HOME"], str(home / ".cache"))
+
+    def test_darwin_fails_closed_and_admin_or_other_platform_uses_base_command(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("nexus_rpc.muse_account.os.access", return_value=False):
+            home = Path(d)
+            with mock.patch("nexus_rpc.muse_account.sys.platform", "darwin"):
+                with self.assertRaisesRegex(ValueError, "require /usr/bin/sandbox-exec"):
+                    chat_command("muse", home, d)
+                admin = chat_command("muse", home, d, admin=True)
+                self.assertEqual(chat_env(home, admin=True), process_env("muse", home))
+            with mock.patch("nexus_rpc.muse_account.sys.platform", "linux"):
+                self.assertEqual(chat_command("muse", home, d), admin)
+                self.assertEqual(chat_env(home), process_env("muse", home))
+            self.assertEqual(admin[0], "muse")
+            self.assertFalse((home / "tmp").exists())
+
+    def test_darwin_rejects_unsafe_temp_directory(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("nexus_rpc.muse_account.sys.platform", "darwin"), \
+             mock.patch("nexus_rpc.muse_account.os.access", return_value=True):
+            home = Path(d)
+            (home / "tmp").symlink_to(home)
+            with self.assertRaises(Failure):
+                chat_command("muse", home, d)
 
     def test_stamp_accepts_only_private_oauth_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -103,7 +160,7 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        self.env = process_env("muse", self.home)
+        self.env = chat_env(self.home)
         self.env.update({"http_proxy": "http://127.0.0.1:1", "https_proxy": "http://127.0.0.1:1",
                          "NO_PROXY": "127.0.0.1,localhost"})
 
