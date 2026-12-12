@@ -112,6 +112,22 @@ void serverConfig() {
                            "dashboard http://c:2/  Third  one \n", "/s/config", &s, &warnings, &why));
     CHECK(s.dashboards == (std::vector<sync::Dashboard>{{"Build farm", "https://b.example/x"},
                               {"Dashboard", "http://a:1/"}, {"Third  one", "http://c:2/"}}));
+    // Server config and the window use the same address check. Keep the exact spelling of local and remote links.
+    for (const std::string url : {"http://localhost:80", "https://[::1]:65535/a%20b?x=1#today",
+                                  "http://build-farm.local./", "https://example.org?x=1"}) {
+        CHECK(readServerConfig("dashboard " + url + " A\n", "/s/config", &s, &warnings, &why));
+        CHECK(sync::boardAddress(s.dashboards) == url);
+    }
+    for (const std::string url : {"file:///tmp/a", "data:text/plain,x", "//local", "http://?q", "https://#f",
+                                  "https://user@host", "https://a..b", "http://[bad]", "http://::1/",
+                                  "http://999.0.0.1/", "https://a:", "https://a:0", "http://a:65536",
+                                  "http://a:9x", "http://a\\b", "https://a/invalid%2"}) {
+        CHECK(!readServerConfig("machine studio\ndashboard " + url + " A\ndashboard https://b B\n",
+                                "/s/config", &s, &warnings, &why));
+        CHECK(has(why, "/s/config line 2:") && !has(why, url));
+        CHECK(s.machine == "studio" && s.dashboards.size() == 1 && sync::boardAddress(s.dashboards) == "https://b");
+        CHECK(sync::boardAddress({{"A", url}, {"B", "https://b"}}) == "https://b");
+    }
     // Each bad line is an error naming its line, and the good lines stand.
     CHECK(!readServerConfig("dashboard http://a:1/\n", "/s/config", &s, &warnings, &why));
     CHECK(has(why, "/s/config line 1:") && has(why, "dashboard <url> <name>") && s.dashboards.empty());
