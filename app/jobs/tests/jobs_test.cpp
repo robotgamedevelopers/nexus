@@ -218,6 +218,21 @@ void audit_append_and_file_persistence() {
     CHECK(static_cast<bool>(std::getline(in, line1)));
     CHECK(static_cast<bool>(std::getline(in, line2)));
     CHECK(line1.find("job_spawn") != std::string::npos && line2.find("reserve_acquire") != std::string::npos);
+
+    // Malformed / negative / trailing-garbage seq or timestamp lines in persisted audit log must be skipped cleanly.
+    {
+        std::ofstream bad_append(log_path, std::ios::app);
+        bad_append << "12abc\t1700000107\tjob_spawn\temma\tjob-bad1\tok\t\n";
+        bad_append << "-1\t1700000108\tjob_spawn\temma\tjob-bad2\tok\t\n";
+        bad_append << "999999999999999999999999\t1700000109\tjob_spawn\temma\tjob-bad3\tok\t\n";
+        bad_append << "3\t1700000110abc\tjob_spawn\temma\tjob-bad4\tok\t\n";
+    }
+    FileAuditSink reloaded(log_path);
+    const auto reloaded_recs = reloaded.all();
+    CHECK(reloaded_recs.size() == 2 && reloaded_recs.back().seq == 2);
+    AuditLog reloaded_audit(clock, &reloaded);
+    CHECK_OK(reloaded_audit.record(AuditKind::job_exit, "emma", "job-1", "ok", "clean"));
+    CHECK(reloaded_audit.count() == 3 && reloaded.all().back().seq == 3);
 }
 
 void walled_job_runner_and_swap_adoption() {

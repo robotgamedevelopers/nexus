@@ -1,6 +1,8 @@
 #include "jobs/jobs.h"
 
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -15,6 +17,28 @@ public:
         return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
     }
 };
+
+bool parse_u64_strict(const std::string& s, std::uint64_t& out) noexcept {
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false;
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(s.c_str(), &end, 10);
+    if (errno != 0 || end != s.c_str() + s.size()) return false;
+    out = static_cast<std::uint64_t>(v);
+    return true;
+}
+
+bool parse_i64_strict(const std::string& s, std::int64_t& out) noexcept {
+    if (s.empty()) return false;
+    const std::size_t first_digit = (s[0] == '-') ? 1u : 0u;
+    if (first_digit >= s.size() || s.find_first_not_of("0123456789", first_digit) != std::string::npos) return false;
+    errno = 0;
+    char* end = nullptr;
+    const long long v = std::strtoll(s.c_str(), &end, 10);
+    if (errno != 0 || end != s.c_str() + s.size()) return false;
+    out = static_cast<std::int64_t>(v);
+    return true;
+}
 
 std::string sanitize_field(const std::string& s) {
     std::string out;
@@ -102,10 +126,7 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
         cols.push_back(line.substr(pos));
         if (cols.size() < 6) continue;
         AuditRecord rec;
-        try {
-            rec.seq = std::stoull(cols[0]);
-            rec.timestamp = std::stoll(cols[1]);
-        } catch (...) {
+        if (!parse_u64_strict(cols[0], rec.seq) || !parse_i64_strict(cols[1], rec.timestamp)) {
             continue;
         }
         if (!audit_kind_from_name(cols[2], rec.kind)) continue;

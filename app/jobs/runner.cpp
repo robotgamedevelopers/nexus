@@ -67,9 +67,11 @@ bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept {
     for (int i = 0; i <= 19; ++i) {
         if (!(iss >> tok)) return false;
     }
+    if (tok.empty() || tok.find_first_not_of("0123456789") != std::string::npos) return false;
+    errno = 0;
     char* end = nullptr;
     const unsigned long long val = std::strtoull(tok.c_str(), &end, 10);
-    if (end == tok.c_str() || *end != '\0' || val == 0) return false;
+    if (errno != 0 || end != tok.c_str() + tok.size() || val == 0) return false;
     out = static_cast<std::uint64_t>(val);
     return true;
 #else

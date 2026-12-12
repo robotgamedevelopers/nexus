@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <ctime>
 
 #include <dirent.h>
@@ -408,7 +409,11 @@ bool has_open_path_under(const std::string& dir) {
     if (DIR* d = ::opendir("/proc/self/fd")) {
         const int dfd = ::dirfd(d);
         while (struct dirent* e = ::readdir(d)) {
-            if (std::atoi(e->d_name) == dfd) continue;
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            errno = 0;
+            char* fd_end = nullptr;
+            const long fd_num = std::strtol(e->d_name, &fd_end, 10);
+            if (errno == 0 && fd_end != e->d_name && *fd_end == '\0' && fd_num == dfd) continue;
             char lnk[4096]{}; ssize_t n = ::readlink((std::string("/proc/self/fd/") + e->d_name).c_str(), lnk, sizeof lnk - 1);
             if (n > 0 && match(std::string(lnk, static_cast<std::size_t>(n)))) { ::closedir(d); return true; }
         }
@@ -444,8 +449,11 @@ Status ancestor_pids(std::vector<std::int64_t>& out) {
         const char* p = text.c_str() + rp + 2;
         while (*p != '\0' && *p != ' ') ++p;
         while (*p == ' ') ++p;
-        char* end = nullptr; long pp = std::strtol(p, &end, 10);
-        if (end == p) break;
+        errno = 0;
+        char* end = nullptr;
+        const long pp = std::strtol(p, &end, 10);
+        if (errno != 0 || end == p || (*end != ' ' && *end != '\0') ||
+            pp <= 0 || pp > static_cast<long>(std::numeric_limits<pid_t>::max())) break;
         next = static_cast<pid_t>(pp);
 #endif
         if (next <= 0 || next == cur) break;
@@ -467,9 +475,11 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
     char holder[32] = {};
     ssize_t n = ::pread(fd, holder, sizeof holder - 1, 0);
     if (n > 0) {
+        errno = 0;
         char* end = nullptr;
-        long parsed = std::strtol(holder, &end, 10);
-        if (end != holder && parsed > 0) pid = static_cast<std::int64_t>(parsed);
+        const long parsed = std::strtol(holder, &end, 10);
+        const bool tail_ok = (end != holder) && (*end == '\0' || *end == '\n' || *end == '\r' || *end == ' ');
+        if (errno == 0 && tail_ok && parsed > 0) pid = static_cast<std::int64_t>(parsed);
     }
     return Status{};
 }
