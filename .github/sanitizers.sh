@@ -3,7 +3,7 @@
 # build directory configured with the sanitizers (nexus-build's linux-asan), builds and runs every test that runs a
 # program of that build, and fails on any sanitizer report, as well as on any test that fails.
 #
-#   bash .github/sanitizers.sh <build-dir> <reports-dir> [ctest arguments...]   e.g. -j "$TEST_JOBS"
+#   bash .github/sanitizers.sh <build-dir> [ctest arguments...]   e.g. -j 8
 #   bash .github/sanitizers.sh --list <build-dir>   prints the tests it would run, one a line, and builds nothing
 #
 # The tests are never listed by hand: they are the lines of test-targets.txt that name a target (cmake/tiers.cmake
@@ -13,10 +13,15 @@
 # .github/build-tests.sh from the same list, and run through .github/ctest.sh, which fails a run of no tests and a
 # skipped test.
 #
-# A report fails the run even when the program that made it was a child whose exit status a test does not look at:
-# ASan, LeakSanitizer and UBSan write each report to a file of its own under <reports-dir> (log_path), and every one
-# found there after the run is printed and fails it. halt_on_error stops a program at its first report; the build's
-# -fno-sanitize-recover=all makes every UBSan check fatal.
+# A report fails the run even when the program that made it was a child whose exit status a test does not look at, or
+# one started with a cleaned environment: ASan, LeakSanitizer and UBSan write each report to a file of its own under
+# <build-dir>/sanitizer-reports, a directory built into every program (NEXUS_SANITIZER_REPORTS,
+# cmake/sanitizer_reports.cmake; the same options are in the environment too), and every one found there after the run
+# is printed and fails it. halt_on_error stops a program at its first report; the build's -fno-sanitize-recover=all
+# makes every UBSan check fatal.
+#
+# The tests are handed to ctest with --tests-from-file, which needs CMake 3.29 (the project's minimum is 3.28): an
+# older ctest fails here by name before anything runs. The fleet's runners have CMake 4.
 set -euo pipefail
 if [ "${1-}" = --list ]; then
   dir=$2
@@ -26,8 +31,7 @@ if [ "${1-}" = --list ]; then
   exit 0
 fi
 dir=$1
-reports=$2
-shift 2
+shift
 table="$dir/test-targets.txt"
 if [ ! -f "$table" ]; then
   echo "::error::no $table: configure $dir first (cmake/tiers.cmake writes it)"
@@ -37,10 +41,20 @@ if ! grep -q -- '-fsanitize=address,undefined' "$dir/CMakeCache.txt"; then
   echo "::error::$dir is not built with -fsanitize=address,undefined (nexus-build's linux-asan configures it)"
   exit 1
 fi
-rm -rf "$reports"
+if ! grep -q '^NEXUS_SANITIZER_REPORTS:BOOL=ON$' "$dir/CMakeCache.txt"; then
+  echo "::error::$dir is not configured with NEXUS_SANITIZER_REPORTS=ON (nexus-build's linux-asan), so a program started with a cleaned environment would report nowhere"
+  exit 1
+fi
+version=$(ctest --version | sed -n 's/^ctest version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
+read -r major minor <<< "$version"
+if [ -z "$major" ] || [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 29 ]; }; then
+  echo "::error::ctest $(ctest --version | head -1) has no --tests-from-file: this run needs CMake 3.29 or later"
+  exit 1
+fi
+reports="$(cd "$dir" && pwd -P)/sanitizer-reports"
 mkdir -p "$reports"
-reports=$(cd "$reports" && pwd -P)
-list="$reports/tests.txt"
+find "$reports" -mindepth 1 -delete
+list="$dir/sanitizer-tests.txt"
 awk 'NF > 1 { print $1 }' "$table" > "$list"
 count=$(wc -l < "$list" | tr -d ' ')
 if [ "$count" -eq 0 ]; then

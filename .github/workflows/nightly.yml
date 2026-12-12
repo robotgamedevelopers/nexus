@@ -1631,18 +1631,19 @@ jobs:
           set -euo pipefail
           jobs=$(( $(nproc) / 4 ))
           if [ "$jobs" -lt 1 ]; then jobs=1; fi
-          bash .github/sanitizers.sh "$NEXUS_BUILD" "$RUNNER_TEMP/sanitizer-reports" -j "$jobs"
+          bash .github/sanitizers.sh "$NEXUS_BUILD" -j "$jobs"
       - name: The sanitizer reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sanitizer-reports
-          path: ${{ runner.temp }}/sanitizer-reports
+          path: ${{ env.NEXUS_BUILD }}/sanitizer-reports
           if-no-files-found: ignore
 
   # The journal's fuzz target for long (tests/store/journal_fuzz.cpp, docs/ci-tiers.md, "Sanitizers and fuzzing"): 3 million inputs (about 40
-  # minutes at hulk's 1300 a second under the sanitizers), a new seed each night, on a corpus this runner keeps and
-  # grows from night to night under its nexus-ci cache. Counted in inputs, never in time. ci.yml's journal-fuzz runs
+  # minutes at hulk's 1300 a second under the sanitizers), a new seed each night, on a corpus this runner keeps under
+  # its nexus-ci cache and merges down after each night's run (--keep): one corpus per runner, never shared between
+  # them. libFuzzer's own per-input and memory limits are off (.github/journal-fuzz.sh). Counted in inputs, never in time. ci.yml's journal-fuzz runs
   # 10000 with seed 1 on every pull request.
   journal-fuzz:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' journal-fuzz '))
@@ -1668,7 +1669,7 @@ jobs:
           dir: ${{ env.NEXUS_BUILD }}
           targets: journal_fuzz journal_fuzz_seeds
       - name: Fuzz the journal's recovery, 3 million inputs
-        run: bash .github/journal-fuzz.sh "$NEXUS_BUILD" "$HOME/.cache/nexus-ci/$RUNNER_NAME/journal-corpus" "$RUNNER_TEMP/journal-fuzz" 3000000
+        run: bash .github/journal-fuzz.sh --keep "$NEXUS_BUILD" "$HOME/.cache/nexus-ci/$RUNNER_NAME/journal-corpus" "$RUNNER_TEMP/journal-fuzz" 3000000
       - name: The input that broke it
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

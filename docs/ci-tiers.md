@@ -130,25 +130,38 @@ nightly's `sanitizers-linux` (`.github/sanitizers.sh`). Its tests are never list
 build's `test-targets.txt` that names a target (cmake/tiers.cmake writes it at the configure, each test with the programs
 it runs), so a test program added in CMake runs under the sanitizers the night it lands; the trace checks run their
 walks this way. The build is nexus-build's `linux-asan` (Debug, `-fsanitize=address,undefined
--fno-sanitize-recover=all`, without the window and the link), and the job fails on any test that fails and on any
-sanitizer report, a child process's included: every report goes to a file of its own (`log_path`), and each one there
-after the run is printed and fails it. It takes longer than a pull request's 2 minutes (on hulk, 2026-12-12: 1335 tests,
-208 s to build from cold, 181 s to run), so it is a nightly job. The macOS sanitizer job (`sanitizers-macos`) still runs
-its own list.
+-fno-sanitize-recover=all`, without the window and the link). The job fails on any test that fails and on any sanitizer
+report, a child process's included: every program of the build has the sanitizers' options built in
+(`NEXUS_SANITIZER_REPORTS`, cmake/sanitizer_reports.cmake), so each report goes to a file of its own under
+`<build>/sanitizer-reports` even from a program started with a cleaned environment (the server's drivers, a Python
+test's `env=`), and each one there after the run is printed and fails it. It runs on a quarter of the machine's cores:
+the walks and functional tests keep time limits of their own, which ASan on every core ran into. It takes longer than a
+pull request's 2 minutes, so it is a nightly job. The tests go to ctest by `--tests-from-file`, which needs CMake 3.29
+(the project's minimum is 3.28); the script refuses an older ctest by name. The macOS sanitizer job (`sanitizers-macos`)
+still runs its own list.
 
 The hand-written parsers get libFuzzer targets, built with `-DNEXUS_FUZZ=ON` (clang only; `linux-asan` turns it on):
 
 - `journal_fuzz` (tests/store/journal_fuzz.cpp): the store's recovery from the bytes on disk, `Journal::open`'s record
-  and snapshot parsing and `Store::open`'s replay of them, on a MemFs, with checks of what `journal.h` promises (the
-  records returned, the bytes cut and kept aside, the same result opened again, a record appended after it read back).
-  Its input is a store directory (tests/store/journal_fuzz.h): flags, an optional snapshot, the log; flags can make
-  the checksums right so the fuzzer gets past them. `journal_fuzz_seeds` writes its seed corpus from a real store's
-  records (a plain log, a snapshot and log, a torn tail, damage inside with whole records after it, a log the snapshot
-  covers, a gap, a log that ends before its snapshot, a stopped compaction), so no binary corpus is kept.
+  and snapshot parsing and `Store::open`'s replay of them, on a MemFs. The store's sources are compiled again for it
+  with SanitizerCoverage (`nexus_store_fuzz`, `-fsanitize=fuzzer-no-link`), so libFuzzer is led by the parser's own
+  branches. Its checks (tests/store/journal_fuzz_check.cpp) compare each open with a reference reading of the same bytes
+  that shares no code with Journal (open or refuse alike; the same snapshot, records, last number, cut and side file),
+  and hold it to what `journal.h` promises (the same result opened again, a record appended after it read back, a store
+  that opens opening again to the same state). Its input is a store directory (tests/store/journal_fuzz.h): flags, an
+  optional snapshot, the log; flags can make the checksums right so the fuzzer gets past them. The seeds are made from
+  a real store's records (journal_fuzz_corpus.cpp), so no binary corpus is kept.
+- `store_unit_fuzz_checks` (journal_fuzz_selftest, a unit test in every build): the checks pass on every seed, refuse
+  the damaged snapshot, the gap, the log that ends before its snapshot and the snapshot with no log, and catch each of
+  Journal::open's parsing faults (AcceptTorn, CutTooFar, NoTruncate, NoKeepAside, RefuseCovered). Its durability faults
+  (NoSync, NoOpenSync, NoFailCut) need a crash or a failed write to show, and the journal's TLC trace checks reject
+  them.
 
-`.github/journal-fuzz.sh` runs it: `ci.yml`'s `journal-fuzz` on every pull request, 10000 inputs with seed 1 (17 s on a
-loaded hulk); `nightly.yml`'s `journal-fuzz`, 3 million inputs with a new seed each night on a corpus the runner keeps.
-Both count inputs, never time. A failure leaves the input in the job's `journal-fuzz` artifact; to reproduce it:
+`.github/journal-fuzz.sh` runs it: `ci.yml`'s `journal-fuzz` on every pull request, 10000 inputs with seed 1;
+`nightly.yml`'s `journal-fuzz`, 3 million inputs with a new seed each night, on a corpus each runner keeps for itself
+(not shared between runners) and merges down after each run. Both count inputs, never time, and libFuzzer's own
+per-input and memory limits are off; a timeout or out of memory, should one still come, is said by name and is not a
+failure. A failure leaves the input in the job's `journal-fuzz` artifact; to reproduce it:
 
     cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_LINK=OFF \
       -DNEXUS_FUZZ=ON "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all" \

@@ -1492,6 +1492,8 @@ if(NOT WIN32 AND NOT NEXUS_IOS AND NOT NEXUS_ANDROID)
 endif()
 # Every program this configure makes is the one program, a test, or on the shrinking list (cmake/one_program.cmake).
 include(cmake/one_program.cmake)
+# A sanitizer build's report directory, built into every program (cmake/sanitizer_reports.cmake).
+include(cmake/sanitizer_reports.cmake)
 # Each test's tier (tier_pr or tier_nightly, cmake/tiers.cmake and tests/tiers.txt), given once every test above is
 # registered.
 include(cmake/tiers.cmake)

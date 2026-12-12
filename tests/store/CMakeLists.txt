@@ -294,17 +294,42 @@ foreach(fault count volatile vload stale dirty)
                    WALK 1 300 --fault ${fault})
 endforeach()
 
-# The journal's fuzz target (NEXUS_FUZZ, CMakeLists.txt; docs/ci-tiers.md, "Sanitizers and fuzzing"): the log and snapshot a crash or a damaged
-# disk could leave, through Journal::open and Store::open on a MemFs, under AddressSanitizer and
-# UndefinedBehaviorSanitizer. journal_fuzz_seeds writes its seed corpus from a real store's records. No ctest entry: a
-# fuzz run is the CI's (.github/workflows/ci.yml's sanitizers job runs it briefly, the nightly's fuzz job for longer).
+# The journal fuzz target's checks and seeds (journal_fuzz_check.h), in every build: journal_fuzz_seeds writes the seed
+# corpus from a real store's records, and journal_fuzz_selftest (a unit test) runs the checks over the seeds with the
+# journal as it is, where they must pass, and with each of Journal::open's parsing faults, each of which they must
+# catch.
+add_library(nexus_journal_fuzz_checks STATIC journal_fuzz_check.cpp journal_fuzz_corpus.cpp)
+target_link_libraries(nexus_journal_fuzz_checks PUBLIC nexus_store)
+target_compile_options(nexus_journal_fuzz_checks PRIVATE ${warnings})
+
+add_executable(journal_fuzz_seeds journal_fuzz_seeds.cpp)
+target_link_libraries(journal_fuzz_seeds PRIVATE nexus_journal_fuzz_checks)
+target_compile_options(journal_fuzz_seeds PRIVATE ${warnings})
+
+add_executable(journal_fuzz_selftest journal_fuzz_selftest.cpp)
+target_link_libraries(journal_fuzz_selftest PRIVATE nexus_journal_fuzz_checks)
+target_compile_options(journal_fuzz_selftest PRIVATE ${warnings})
+add_test(NAME store_unit_fuzz_checks COMMAND journal_fuzz_selftest)
+set_tests_properties(store_unit_fuzz_checks PROPERTIES LABELS unit TIMEOUT 60)
+
+# The journal's fuzz target (NEXUS_FUZZ, CMakeLists.txt; docs/ci-tiers.md, "Sanitizers and fuzzing"): the log and
+# snapshot a crash or a damaged disk could leave, through Journal::open and Store::open on a MemFs, under
+# AddressSanitizer and UndefinedBehaviorSanitizer. libFuzzer is led by coverage, so the code it reads is built again
+# here with SanitizerCoverage (-fsanitize=fuzzer-no-link): nexus_store's own sources (taken from that target, never
+# listed twice) and the checks, in nexus_store_fuzz, which only journal_fuzz links. No ctest entry: a fuzz run is the
+# CI's (.github/journal-fuzz.sh: ci.yml's journal-fuzz briefly, the nightly's journal-fuzz for long).
 if(NEXUS_FUZZ)
+    get_target_property(store_sources nexus_store SOURCES)
+    get_target_property(store_source_dir nexus_store SOURCE_DIR)
+    list(TRANSFORM store_sources PREPEND "${store_source_dir}/")
+    add_library(nexus_store_fuzz STATIC ${store_sources} journal_fuzz_check.cpp journal_fuzz_corpus.cpp)
+    get_target_property(store_includes nexus_store INCLUDE_DIRECTORIES)
+    target_include_directories(nexus_store_fuzz PUBLIC ${store_includes})
+    target_compile_options(nexus_store_fuzz PRIVATE ${warnings} -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=all)
+
     add_executable(journal_fuzz journal_fuzz.cpp)
-    target_link_libraries(journal_fuzz PRIVATE nexus_store)
+    target_link_libraries(journal_fuzz PRIVATE nexus_store_fuzz)
     target_compile_options(journal_fuzz PRIVATE ${warnings} -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
     target_link_options(journal_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
-
-    add_executable(journal_fuzz_seeds journal_fuzz_seeds.cpp)
-    target_link_libraries(journal_fuzz_seeds PRIVATE nexus_store)
-    target_compile_options(journal_fuzz_seeds PRIVATE ${warnings})
 endif()

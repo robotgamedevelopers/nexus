@@ -19,8 +19,9 @@
 #                  (mac-debug per pull request, mac-release nightly)
 #   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
 #                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
-#   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
-#                  and with the libFuzzer targets (NEXUS_FUZZ: journal_fuzz), (built by all; the PR tier and the sanitizer run build only the targets they name)
+#   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link;
+#                  with the libFuzzer targets (NEXUS_FUZZ: journal_fuzz), and the sanitizers' report directory built
+#                  into every other program (NEXUS_SANITIZER_REPORTS, cmake/sanitizer_reports.cmake)
 # Warnings are errors: CMakeLists.txt sets the flags.
 name: nexus-build
 description: Configure and build nexus
@@ -164,7 +165,7 @@ runs:
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-asan)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${off[@]}" "${launch[@]}" \
-              -DCMAKE_LINKER_TYPE=LLD "${asan[@]}" -DNEXUS_FUZZ=ON ;;
+              -DCMAKE_LINKER_TYPE=LLD "${asan[@]}" -DNEXUS_FUZZ=ON -DNEXUS_SANITIZER_REPORTS=ON ;;
           *) echo "::error::nexus-build: unknown config '$CONFIG'"; exit 1 ;;
         esac
     - name: Build
