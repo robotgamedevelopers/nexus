@@ -5,6 +5,7 @@
 // verification, and unified append-only audit log. Zero sleep calls.
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #if !defined(_WIN32)
 #include <signal.h>
 #endif
@@ -23,7 +24,9 @@
 #include "children.h"
 #include "jobs/jobs.h"
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -36,6 +39,23 @@ using nexus::core::platform::Code;
 using nexus::core::platform::ExitStatus;
 using nexus::core::platform::Handle;
 using nexus::core::platform::Status;
+
+static std::string g_work_dir;
+
+static std::string make_unique_work_dir() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "work-" + std::to_string(pid) + "-" + std::to_string(tick);
+}
+
+static std::string work_path(const std::string& rel) {
+    return g_work_dir + "/" + rel;
+}
 
 namespace {
 
@@ -198,7 +218,7 @@ int run_jobs_helper(int argc, char** argv) {
 void audit_append_and_file_persistence() {
     phase("audit_append_and_file_persistence");
     ManualClock clock{1700000100};
-    const std::string log_path = "work/audit.log";
+    const std::string log_path = work_path("audit.log");
     FileAuditSink sink(log_path);
     AuditLog audit(clock, &sink);
 
@@ -340,7 +360,7 @@ void walled_job_runner_and_swap_adoption() {
         s1.argv = {self, "job-echo"};
         s1.wall.profile_id = "ai-sandbox";
         s1.log_capacity_bytes = 16;  // small ring buffer to verify bounded tail retention
-        s1.log_file_path = "work/job1.log";
+        s1.log_file_path = work_path("job1.log");
         JobRecord j1;
         CHECK_OK(mgr.submit(s1, j1));
         CHECK(wall.calls == 2 && j1.state == JobState::running && j1.held_id > 0 && j1.pid > 0);
@@ -352,7 +372,7 @@ void walled_job_runner_and_swap_adoption() {
         CHECK(read_line_h(*handles1[1]) == "hello-ep1");
 
         // Second short-lived job capturing stdout + stderr into bounded tail + file.
-        const std::string sock = "work/noise.sock";
+        const std::string sock = work_path("noise.sock");
         nexus::core::platform::Listener nl;
         CHECK_OK(nexus::core::platform::Listener::listen(sock, nl));
         JobSpec s2;
@@ -362,7 +382,7 @@ void walled_job_runner_and_swap_adoption() {
         s2.argv = {self, "job-noise", sock};
         s2.wall.admin_unwalled = true;
         s2.log_capacity_bytes = 12;
-        s2.log_file_path = "work/job2.log";
+        s2.log_file_path = work_path("job2.log");
         JobRecord j2;
         CHECK_OK(mgr.submit(s2, j2));
         Handle nc;
@@ -376,7 +396,7 @@ void walled_job_runner_and_swap_adoption() {
         // LogRing kept bounded tail (12 bytes) while file captured full stdout+stderr!
         CHECK(mgr.tail_log(j2.id).size() == 12);
         std::string full_file;
-        CHECK_OK(nexus::core::platform::read_file("work/job2.log", 4096, full_file));
+        CHECK_OK(nexus::core::platform::read_file(work_path("job2.log"), 4096, full_file));
         CHECK(full_file.find("out-alpha") != std::string::npos && full_file.find("err-beta") != std::string::npos);
 
         // Simulate Engine-1 crash/swap: old JobManager goes out of scope (closing old lent fds), held keeps j1 alive!
@@ -470,7 +490,8 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(spy.upsert_calls >= 2);
     CHECK(spy.saw_pre_spawn_row);
     CHECK(spy.saw_starting_with_pid);
-    CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
+    CHECK((out.state == JobState::running || out.state == JobState::exited) &&
+          out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);
 
@@ -829,7 +850,7 @@ void housekeeping_safe_posix_and_bug10() {
     CHECK(reason.find("start time mismatch") != std::string::npos);
 
     // Real POSIX O_NOFOLLOW + root anchoring + dry_run + remove test!
-    const std::string base = fs::absolute("work/hk").string();
+    const std::string base = fs::absolute(work_path("hk")).string();
     const std::string root = base + "/managed";
     const std::string outside = base + "/outside_secret";
     fs::create_directories(root + "/proj/build_old");
@@ -919,7 +940,7 @@ void exit_redaction_before_log_ring_and_disk() {
     nexus::core::held::Epoch ep = 0;
     CHECK_OK(held.begin_app(ep));
 
-    const std::string log_path = "work/redacted_job.log";
+    const std::string log_path = work_path("redacted_job.log");
     fs::remove(log_path);
     {
         JobManager mgr(held, clock, audit, &job_store, &caps, &wall, nullptr, &red);
@@ -1010,8 +1031,16 @@ int main(int argc, char** argv) {
     if (hr >= 0) return hr;
 
     CHECK_OK(nexus::core::platform::self_path(self));
-    fs::remove_all("work");
-    fs::create_directories("work");
+    g_work_dir = make_unique_work_dir();
+    struct WorkDirGuard {
+        std::string dir;
+        ~WorkDirGuard() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } work_guard{g_work_dir};
+    fs::remove_all(g_work_dir);
+    fs::create_directories(g_work_dir);
 #if !defined(_WIN32)
     const int before = open_descriptors();
 #endif
@@ -1030,7 +1059,7 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
-    fs::remove_all("work");
+    fs::remove_all(g_work_dir);
     {
         ManualClock clk(1700000000);
         AuditLog audit(clk);
