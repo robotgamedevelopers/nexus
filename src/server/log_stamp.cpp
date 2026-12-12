@@ -5,6 +5,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <poll.h>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -224,22 +225,31 @@ std::string WholeLines::rest() {
     return out;
 }
 
-Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock, const std::string& logPath) {
+Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock, const std::string& logPath, bool swapped) {
     Installed done;
     struct stat err {};
-    if (::fstat(2, &err) != 0 || !S_ISREG(err.st_mode)) return done;
-    const bool outToo = sameFile(err, 1);
+    if (::fstat(2, &err) != 0) return done;
+    // exec keeps the relay pipe but replaces the FILE streams. Restore just those
+    // streams, never another relay. The inherited descriptors still serve the children.
+    const bool inherited = swapped && S_ISFIFO(err.st_mode) && !logPath.empty();
+    if (!inherited && !S_ISREG(err.st_mode)) return done;
+    struct stat out{};
+    const bool outToo = inherited ? (::fstat(1, &out) == 0 && S_ISFIFO(out.st_mode) &&
+        err.st_dev == out.st_dev && err.st_ino == out.st_ino) : sameFile(err, 1);
     // Never rotate a caller's redirected stderr. Only the configured server.log qualifies.
     std::string path;
-    if (sameLog(err, logPath)) {
+    struct stat named{};
+    if (inherited ? (::lstat(logPath.c_str(), &named) == 0 && sameLog(named, logPath)) : sameLog(err, logPath)) {
         // The relay changes directory to /. Resolve a relative --dir while still beside it.
         if (char* absolute = ::realpath(logPath.c_str(), nullptr)) {
             path = absolute;
             std::free(absolute);
         }
     }
+    if (inherited && path.empty()) return done;
     // The file, for this process's own lines: never inherited (what it starts writes through the relay).
-    const int file = ::fcntl(2, F_DUPFD_CLOEXEC, 3);
+    const int file = inherited ? ::open(path.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+                               : ::fcntl(2, F_DUPFD_CLOEXEC, 3);
     if (file < 0) {
         done.note = std::string("server.log is not stamped: its descriptor could not be copied: ") + std::strerror(errno);
         return done;
@@ -257,6 +267,10 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
     stderr = errStream;
     if (outStream != nullptr) stdout = outStream;
     done.stamped = true;
+    if (inherited) {
+        done.relayed = true;
+        return done;
+    }
     int ends[2] = {-1, -1};
     if (::pipe(ends) != 0) {
         done.note = std::string("the lines of what the server starts are not stamped: no pipe for the log's relay: ") +
@@ -284,41 +298,87 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
     return done;
 }
 
-std::string RelayBudget::take(std::string bytes, std::int64_t now) {
-    if (start_ < 0 || now < start_ || now - start_ >= 60'000) {
+std::string RelayBudget::summary(std::int64_t now) {
+    if (!droppedBytes_) return {};
+    auto text = stamp(now) + "nexus-server: driver and helper log limit reached, dropped " +
+        std::to_string(droppedLines_) + (droppedLines_ == 1 ? " line, " : " lines, ") +
+        std::to_string(droppedBytes_) + (droppedBytes_ == 1 ? " input byte\n" : " input bytes\n");
+    droppedLines_ = droppedBytes_ = 0;
+    return text;
+}
+
+int RelayBudget::waitMs(std::int64_t now) const {
+    if (!droppedBytes_) return -1;
+    if (now < start_ || now - start_ >= kWindowMs) return 0;
+    return kWindowMs - static_cast<int>(now - start_);
+}
+
+std::string RelayBudget::take(std::string_view bytes, std::int64_t now, bool eof) {
+    std::string out;
+    if (start_ < 0 || now < start_ || now - start_ >= kWindowMs) {
+        out = summary(now);
         start_ = now;
         left_ = kBytes;
-        warned_ = false;
     }
-    if (bytes.size() <= left_) {
-        left_ -= bytes.size();
-        return bytes;
+    std::string at;
+    while (!bytes.empty()) {
+        const auto end = bytes.find('\n');
+        const auto part = bytes.substr(0, end == bytes.npos ? bytes.size() : end + 1);
+        bytes.remove_prefix(part.size());
+        if (!dropping_ && line_.empty()) {
+            if (at.empty()) at = stamp(now);
+            line_ = at;
+        }
+        if (dropping_ || line_.size() + part.size() > left_) {
+            if (!dropping_) {
+                ++droppedLines_;
+                droppedBytes_ += line_.size() - kStampSize;
+                line_.clear();
+                left_ = 0;
+            }
+            droppedBytes_ += part.size();
+            dropping_ = end == part.npos;
+        } else {
+            line_.append(part);
+            if (end != part.npos) {
+                left_ -= line_.size();
+                out += line_;
+                line_.clear();
+            }
+        }
     }
-    if (warned_) return {};
-    warned_ = true;
-    const auto end = bytes.substr(0, left_).rfind('\n');
-    left_ = 0;
-    bytes.resize(end == std::string::npos ? 0 : end + 1);
-    bytes += stamp(now) + "nexus-server: driver and helper log limit reached, dropping output for the rest of this minute\n";
-    return bytes;
+    if (eof) {
+        if (!line_.empty()) out += line_ + "\n";
+        line_.clear();
+        out += summary(now);
+    }
+    return out;
 }
 
 int relay(int in, int out, const WallClock& clock, const std::string& path) {
     RelayBudget budget;
-    LineStamper stamper;
-    WholeLines whole;
     char buf[65536];
     for (;;) {
+        // A silent driver may keep its pipe open indefinitely after a burst. Wake once
+        // for its summary, then go back to an ordinary blocking read.
+        const int timeout = budget.waitMs(clock());
+        if (timeout >= 0) {
+            pollfd input{in, POLLIN, 0};
+            const int rc = ::poll(&input, 1, timeout);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc <= 0) {
+                const auto summary = budget.take({}, clock(), rc < 0);
+                (void)writeAll(out, path, summary.data(), summary.size());
+                if (rc < 0) return 1;
+                continue;
+            }
+        }
         const ssize_t n = ::read(in, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            const std::string held = budget.take(whole.rest(), clock());
-            (void)writeAll(out, path, held.data(), held.size());
-            return n == 0 ? 0 : 1;
-        }
-        const auto now = clock();
-        const auto ready = budget.take(whole.take(stamper.feed(std::string_view(buf, static_cast<std::size_t>(n)), now)), now);
+        const std::string_view bytes(buf, n > 0 ? static_cast<std::size_t>(n) : 0);
+        const auto ready = budget.take(bytes, clock(), n <= 0);
         (void)writeAll(out, path, ready.data(), ready.size());
+        if (n <= 0) return n == 0 ? 0 : 1;
     }
 }
 

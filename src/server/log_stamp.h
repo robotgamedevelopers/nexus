@@ -14,7 +14,7 @@
 //     holding the pipe ends. Drivers and helpers inherit the pipe, so each line within the shared allowance is
 //     stamped when it reaches the file, and one written while the server stops, swaps or crashes is still written.
 // A process whose standard error is anything else (a terminal, a pipe a test reads, a relay already) is left as it is.
-// An image swapped to inherits the relay as its standard error, so its lines are stamped by the relay.
+// A swapped image keeps the inherited descriptor for children but restores direct stdio for its own lines.
 
 #pragma once
 
@@ -76,20 +76,26 @@ struct Installed {
 // `relayCommand` is the start of the command line that runs this program in server mode (home.h serverCommand), to
 // which `log-relay` is added. Call it first, while the process has one thread.
 Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock,
-                           const std::string& logPath = {});
+                           const std::string& logPath = {}, bool swapped = false);
 
-// The driver and helper stream stays open even when a noisy child exhausts its share.
-// Bound stamped bytes (including expansion of empty lines), and note a drop only once per
-// minute. A direct line from the server or its supervisor does not spend this allowance.
+// The pipe combines children before we see the bytes. Charge whole stamped lines to
+// one allowance and count dropped input bytes, including newlines but excluding stamps.
+// An oversized line is discarded through its end, even across a window boundary.
 class RelayBudget {
 public:
     static constexpr std::size_t kBytes = 1024 * 1024;
-    std::string take(std::string bytes, std::int64_t now);
+    static constexpr int kWindowMs = 60'000;
+    std::string take(std::string_view bytes, std::int64_t now, bool eof = false);
+    int waitMs(std::int64_t now) const; // -1 for no outstanding summary
 
 private:
+    std::string summary(std::int64_t now);
     std::int64_t start_ = -1;
     std::size_t left_ = kBytes;
-    bool warned_ = false;
+    std::string line_;
+    bool dropping_ = false;
+    std::uint64_t droppedLines_ = 0;
+    std::uint64_t droppedBytes_ = 0;
 };
 
 // Copies `in` to `out` until `in` ends, stamping each line from `clock`: the relay's whole work. 0 at the end of

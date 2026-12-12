@@ -1000,8 +1000,9 @@ one of them has already rotated it during a handover. A service guard drains bot
 streams until shutdown. It can rotate the service log without restarting the service.
 
 Drivers and helpers share the relay inherited across a server swap. Its allowance is
-1 MiB of stamped output per minute, plus a single notice when the allowance runs out.
-It drains excess output without saving it. A noisy child can therefore suppress other
-relayed lines until the next minute. Direct stamped writes by the server and supervisor
-have a separate path. A server that has inherited the relay after a swap shares its
-allowance. These logs are best effort. The durable session store is unaffected.
+1 MiB of stamped output per minute. It drains excess output and reports the number of
+dropped lines and input bytes (including newlines, excluding stamps) once at the end of
+each affected minute or at EOF. A line spanning minutes counts once, when first dropped.
+A noisy child can suppress other relayed lines until the next minute. Direct stamped
+writes by the server and supervisor have a separate path, including after a swap.
+These logs are best effort. The durable session store is unaffected.

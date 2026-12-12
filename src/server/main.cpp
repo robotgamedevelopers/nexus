@@ -260,7 +260,7 @@ int nexusServerMain(int argc, char** argv) {
     // starts (server/log_stamp.h), before it writes anything.
     if (argc >= 2 && (std::strcmp(argv[1], "serve") == 0 || std::strcmp(argv[1], "supervise") == 0)) {
         const nexus::server::logstamp::Installed stamped = nexus::server::logstamp::stampThisProcess(
-            nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs, paths.log);
+            nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs, paths.log, swapFd >= 0);
         if (!stamped.note.empty()) std::fprintf(stderr, "nexus-server: %s\n", stamped.note.c_str());
     }
     if (command == "edges" || command == "asked") {
