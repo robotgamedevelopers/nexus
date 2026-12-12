@@ -217,6 +217,117 @@ std::string snapshot_of(const std::vector<std::string>& recs) {
     return s;
 }
 
+// A whole snapshot file standing for records 1..seq (journal.h's layout), as a disk or a restore could leave it.
+Bytes snapshot_file(std::uint64_t seq, const std::string& payload) {
+    Bytes out(Journal::kSnapshotHeader + payload.size());
+    put_u32(out.data(), 0x4E53584E);  // "NXSN"
+    put_u32(out.data() + 4, 1);
+    put_u64(out.data() + 8, seq);
+    put_u32(out.data() + 16, std::uint32_t(payload.size()));
+    std::copy(payload.begin(), payload.end(), out.begin() + Journal::kSnapshotHeader);
+    std::uint32_t crc = crc32c(std::span<const std::uint8_t>(out.data(), 20));
+    crc = crc32c(std::span<const std::uint8_t>(out.data() + Journal::kSnapshotHeader, payload.size()), crc);
+    put_u32(out.data() + 20, crc);
+    return out;
+}
+
+// A whole record numbered seq (journal.h's layout).
+Bytes record_file(std::uint64_t seq, const std::string& payload) {
+    Bytes out(Journal::kRecordHeader + payload.size());
+    put_u32(out.data(), std::uint32_t(payload.size()));
+    put_u64(out.data() + 8, seq);
+    std::copy(payload.begin(), payload.end(), out.begin() + Journal::kRecordHeader);
+    std::uint32_t crc = crc32c(std::span<const std::uint8_t>(out.data(), 4));
+    crc = crc32c(std::span<const std::uint8_t>(out.data() + 8, out.size() - 8), crc);
+    put_u32(out.data() + 4, crc);
+    return out;
+}
+
+// A journal directory holding `snap` as its snapshot and `log` as its log.
+MemFs journal_disk(const Bytes& snap, const Bytes& log) {
+    MemFs fs;
+    CHECK_OK(fs.make_dir("j"));
+    CHECK_OK(fs.write_new("j/snapshot", snap));
+    CHECK_OK(fs.write_new("j/log", log));
+    return fs;
+}
+
+// Record numbers are u64 and never wrap. The highest, 2^64 - 1, is the last a journal takes: append refuses past it
+// (never record 0 after it) and compaction refuses there, both Refused with nothing changed. Data never becomes
+// unreadable: a journal at the highest number opens, every record and its snapshot readable, and takes no more.
+void test_journal_seq_bound() {
+    constexpr std::uint64_t kMax = UINT64_MAX;
+    // The journal fuzzer's reproducer (journal_fuzz, CRgAAAAAAAAAAAAAAP//////////AAAAAAAAAAA=): a whole snapshot
+    // numbered 2^64 - 1, empty, and an empty log. It opened, took record 0 next, and the open after that refused
+    // ("the log ends at record 0 but the snapshot stands for records to 18446744073709551615"). Now it opens, readable,
+    // and every append and compaction is refused, so the next open reads it the same.
+    for (const std::string& payload : {std::string(), std::string("the state")}) {
+        MemFs fs = journal_disk(snapshot_file(kMax, payload), Bytes{});
+        {
+            OpenedJournal o = open_journal(fs);
+            CHECK_OK(o.st);
+            CHECK(o.rec.snapshot_seq == kMax && o.rec.snapshot == bytes_of(payload) && o.rec.records.empty());
+            CHECK(o.j->last_seq() == kMax && o.j->durable_seq() == kMax);
+            const Status a = o.j->append(span_of("a"));
+            CHECK(a.code() == Status::Code::Refused);
+            CHECK(a.message().find("18446744073709551615") != std::string::npos);
+            CHECK(o.j->compact(span_of("x")).code() == Status::Code::Refused);
+            CHECK_OK(o.j->sync());
+            CHECK(!o.j->failed() && o.j->last_seq() == kMax);
+            CHECK(fs.data("j/log").empty() && fs.data("j/snapshot") == snapshot_file(kMax, payload));
+        }
+        OpenedJournal again = open_journal(fs);
+        CHECK_OK(again.st);
+        CHECK(again.rec.snapshot_seq == kMax && again.rec.snapshot == bytes_of(payload));
+    }
+    // One below the highest: the journal takes record 2^64 - 1, then refuses the next, and goes on (it is not failed).
+    {
+        MemFs fs = journal_disk(snapshot_file(kMax - 1, "s"), Bytes{});
+        {
+            OpenedJournal o = open_journal(fs);
+            CHECK_OK(o.st);
+            CHECK(o.j->last_seq() == kMax - 1);
+            CHECK_OK(o.j->append(span_of("a")));
+            CHECK(o.j->last_seq() == kMax);
+            const Status full = o.j->append(span_of("b"));
+            CHECK(full.code() == Status::Code::Refused);
+            CHECK(full.message().find("18446744073709551615") != std::string::npos);
+            CHECK(o.j->last_seq() == kMax && !o.j->failed());
+            CHECK_OK(o.j->sync());
+            CHECK(o.j->durable_seq() == kMax);
+            CHECK(fs.data("j/log") == record_file(kMax, "a"));              // record 2^64 - 1, and no record 0
+            // at 2^64 - 1 the journal takes no more records: compaction is refused too, and nothing changes on disk
+            const Bytes snap = fs.data("j/snapshot");
+            const Status c = o.j->compact(span_of("s\na"));
+            CHECK(c.code() == Status::Code::Refused);
+            CHECK(fs.data("j/snapshot") == snap && !fs.has("j/snapshot.tmp") && fs.data("j/log") == record_file(kMax, "a"));
+            CHECK(!o.j->failed());
+        }
+        // opened again: the record is there, and the next is refused again
+        OpenedJournal again = open_journal(fs);
+        CHECK_OK(again.st);
+        CHECK(again.j->last_seq() == kMax && again.rec.records.size() == 1);
+        CHECK(again.j->append(span_of("b")).code() == Status::Code::Refused);
+    }
+    // A log whose record 2^64 - 1 is followed by a whole record numbered 0 (what main's wrapping append wrote, synced
+    // and acknowledged): 0 does not follow 2^64 - 1, so the run ends at 2^64 - 1 and record 0 is never replayed as the
+    // next record; but it is whole, so it is kept aside (log.cut.<last>) before the cut, never deleted.
+    {
+        Bytes log = record_file(kMax, "a");
+        const Bytes zero = record_file(0, "b");
+        log.insert(log.end(), zero.begin(), zero.end());
+        MemFs fs = journal_disk(snapshot_file(kMax - 1, "s"), log);
+        OpenedJournal o = open_journal(fs);
+        CHECK_OK(o.st);
+        CHECK(o.j->last_seq() == kMax && o.rec.records.size() == 1);
+        CHECK(o.rec.records.size() == 1 && o.rec.records[0] == bytes_of("a"));
+        CHECK(o.rec.cut_bytes == zero.size());
+        CHECK(o.rec.aside == "log.cut.18446744073709551615" && o.rec.aside_records == 1 && o.rec.aside_last == 0);
+        CHECK(fs.has("j/log.cut.18446744073709551615") && fs.durable("j/log.cut.18446744073709551615") == zero);
+        CHECK(fs.data("j/log") == record_file(kMax, "a"));
+    }
+}
+
 void test_journal() {
     MemFs fs;
     {
@@ -583,6 +694,7 @@ void test_journal() {
         CHECK_OK(o.j->open(rec));
         CHECK_OK(o.j->append(span_of("b")));
     }
+    test_journal_seq_bound();
 }
 
 // Runs `scenario` with a crash injected at each of its mutating calls in turn, each crash taken through several plans;
@@ -994,6 +1106,47 @@ void test_ids() {
         Opened o = open_store(b);
         CHECK((o.st.is_ok()) == (next == 3 && id == 1));
     }
+    // The store's own counters never wrap either: with the next session id and a client's counter at 2^64 - 1 (a
+    // snapshot this store never writes), a session numbered 2^64 - 1 is not made (its next id would be 0, which no
+    // open reads) and the client's next action (0) is refused, nothing journalled; the store opens again as it was.
+    {
+        constexpr std::uint64_t kMax = UINT64_MAX;
+        MemFs b;
+        {
+            Opened first = open_store(b);
+            CHECK_OK(first.st);
+            CHECK_OK(first.s->commit(1, made("ada")));   // record 1, for the snapshot to stand for
+        }
+        {
+            Writer w;
+            w.u8(3);
+            w.u64(kMax);  // next session
+            w.u32(0);     // no sessions
+            w.u32(1);     // one client
+            w.str("w");
+            w.u64(kMax);  // its counter
+            Journal j(b, "store");
+            Journal::Recovery rec;
+            CHECK_OK(j.open(rec));
+            CHECK_OK(j.compact(w.out()));
+        }
+        {
+            Opened o = open_store(b);
+            CHECK_OK(o.st);
+            CHECK(o.s->next_session() == kMax && o.s->applied("w") == kMax);
+            const Status s1 = o.s->commit(kMax, made("max"));
+            CHECK(s1.code() == Status::Code::Refused);
+            CHECK(s1.message().find("18446744073709551615") != std::string::npos);
+            const Status s2 = o.s->commit(0, {}, "w", 0);
+            CHECK(s2.code() == Status::Code::Refused);
+            CHECK(s2.message().find("18446744073709551615") != std::string::npos);
+            CHECK(o.s->session(kMax) == nullptr && o.s->next_session() == kMax && o.s->applied("w") == kMax);
+            CHECK(!o.s->failed());
+        }
+        Opened again = open_store(b);
+        CHECK_OK(again.st);
+        CHECK(again.s->next_session() == kMax && again.s->applied("w") == kMax);
+    }
 }
 
 void test_store_crash() {
@@ -1178,6 +1331,125 @@ MemFs legacy_store(const Bytes& snapshot, const std::vector<Bytes>& records) {
     }
     CHECK_OK(j.sync());
     return fs;
+}
+
+// A format-3 snapshot (one this store reads but no longer writes) with the next session id `next` and, if `id` is not
+// 0, one session `id` whose five info fields are `name`.
+Bytes sessions_snapshot(std::uint64_t next, std::uint64_t id = 0, const std::string& name = "x") {
+    Writer w;
+    w.u8(3);
+    w.u64(next);
+    w.u32(id == 0 ? 0 : 1);
+    if (id != 0) {
+        w.u64(id);
+        for (int i = 0; i < 5; ++i) {
+            w.str(name);
+        }
+        w.u32(0);   // entries
+        w.u32(0);   // prompts
+        w.u64(1);   // the driver
+        w.u64(0);
+        w.str("");
+        w.u32(0);
+    }
+    w.u32(0);       // clients
+    return w.out();
+}
+
+// Data never becomes unreadable at the highest numbers: a store at them opens, reads every session, and refuses only
+// the steps whose numbers would wrap, with Refused, the store not failed.
+void test_at_max() {
+    constexpr std::uint64_t kMax = UINT64_MAX;
+    // Each case returns early when an open fails, so that each one's checks run on main too (red) without the next
+    // dereferencing a store that did not open.
+    // A journal at record 2^64 - 1 (its snapshot stands for it): the store opens and reads it, and a step is Refused,
+    // nothing written, without failing the store (the next step is refused for the same reason, not "an earlier
+    // write failed").
+    [&] {
+        MemFs fs;
+        CHECK_OK(fs.make_dir("store"));
+        const Bytes state = sessions_snapshot(3, 1, "ada");
+        CHECK_OK(fs.write_new("store/snapshot", snapshot_file(kMax, std::string(state.begin(), state.end()))));
+        CHECK_OK(fs.write_new("store/log", Bytes{}));
+        {
+            Opened o = open_store(fs);
+            CHECK_OK(o.st);
+            if (!o.s) return;
+            CHECK(o.s->session(1) != nullptr && o.s->session(1)->info.ai_name == "ada" && o.s->next_session() == 3);
+            for (int i = 0; i < 2; ++i) {
+                const Status st = o.s->commit(1, std::vector<Change>{append("hi")});
+                CHECK(st.code() == Status::Code::Refused);
+                CHECK(st.message().find("18446744073709551615") != std::string::npos);
+                CHECK(!o.s->failed());
+            }
+            CHECK(o.s->session(1)->transcript.empty());
+            CHECK(fs.data("store/log").empty());
+        }
+        Opened again = open_store(fs);
+        CHECK_OK(again.st);
+        if (!again.s) return;
+        CHECK(again.s->session(1) != nullptr && again.s->session(1)->info.ai_name == "ada");
+    }();
+    // A session at the highest id, made by an older server's record (the next id was 2^64 - 1): replayed and opened,
+    // the next id stays at the highest, steps to it go on, no session is made after it, and compaction is refused
+    // (a snapshot cannot hold it: its next id would be 0), so the log keeps every step.
+    [&] {
+        Writer r;
+        r.u8(2);
+        r.u64(kMax);
+        r.u32(1);
+        r.u8(std::uint8_t(Change::Kind::SetInfo));
+        for (const char* f : {"big", "claude", "", "", ""}) {
+            r.str(f);
+        }
+        r.str("");
+        r.u64(0);
+        MemFs fs = legacy_store(sessions_snapshot(kMax), {r.out()});
+        StoreOptions small;
+        small.compact_bytes = 1;
+        {
+            Opened o = open_store(fs, small);
+            CHECK_OK(o.st);
+            if (!o.s) return;
+            CHECK(o.s->session(kMax) != nullptr && o.s->session(kMax)->info.ai_name == "big");
+            CHECK(o.s->next_session() == kMax);
+            CHECK_OK(o.s->commit(kMax, std::vector<Change>{append("more")}));
+            const Status made_after = o.s->commit(5, made("after"));
+            CHECK(made_after.code() == Status::Code::Refused);
+            CHECK(o.s->take_note().find("highest session id") != std::string::npos);
+            CHECK(!o.s->failed() && o.s->next_session() == kMax);
+        }
+        Opened again = open_store(fs, small);
+        CHECK_OK(again.st);
+        if (!again.s) return;
+        CHECK(again.s->session(kMax) != nullptr && texts(again.s->session(kMax)).find("more") != std::string::npos);
+        CHECK(again.s->next_session() == kMax);
+    }();
+    // An AI tab (format 1) read after a snapshot whose next id is the highest: the tab becomes session 2^64 - 1 and
+    // is read; its migration cannot be written (a snapshot cannot hold that id), so the store opens to read only,
+    // refusing steps, and the next open reads the same.
+    [&] {
+        MemFs fs = legacy_store(sessions_snapshot(kMax), {legacy_record("ada", {"one"}, {}, "", 0)});
+        for (int i = 0; i < 2; ++i) {
+            Opened o = open_store(fs);
+            CHECK_OK(o.st);
+            if (!o.s) return;
+            CHECK(o.s->session(kMax) != nullptr && o.s->session(kMax)->info.ai_name == "ada");
+            CHECK(texts(o.s->session(kMax)).find("one") != std::string::npos);
+            CHECK(o.s->next_session() == kMax);
+            const Status st = o.s->commit(kMax, std::vector<Change>{append("two")});
+            CHECK(st.code() == Status::Code::Refused);
+            CHECK(st.message().find("read only") != std::string::npos);
+            CHECK(!o.s->failed());
+        }
+        // A second new tab past it has no id left. Main refused this disk too (the second tab got session 0, "a
+        // change names no session"); now the refusal says why.
+        MemFs two = legacy_store(sessions_snapshot(kMax), {legacy_record("ada", {"one"}, {}, "", 0),
+                                                           legacy_record("bo", {"hi"}, {}, "", 0)});
+        Opened o = open_store(two);
+        CHECK(o.st.code() == Status::Code::Failed);
+        CHECK(o.st.message().find("no id is left") != std::string::npos);
+    }();
 }
 
 // An AI-tab store opens as sessions: each tab a session with its AI and the legacy harness, transcript, queue
@@ -2545,6 +2817,7 @@ const Group kGroups[] = {
     {"store", test_store},
     {"store_crash", test_store_crash},
     {"ids", test_ids},
+    {"at_max", test_at_max},
     {"driver", test_driver},
     {"migrate", test_migrate},
     {"dequeue", test_dequeue},

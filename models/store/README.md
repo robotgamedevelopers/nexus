@@ -31,6 +31,8 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `KeepAside`, `SyncDir` | `Journal::open`, before the cut when whole records lie past it (damage inside the log, or a batch torn in its middle): the cut bytes written to a side file `log.cut.<n>` and synced (`Fs::write_new`), then the directory synced, before the log is cut |
 | `Rot(u)` | a disk fault: one durable unit of the log damaged (a bad sector, a badly restored file; `MemFs::corrupt`), bounded by `MaxRots` |
 
+Record numbers are bounded by `MaxSeq` (2^64 - 1 in the code, a u64) and never wrap: `AppendRec` and `CreateSnapTmp` are taken only below it, `RefuseAtMax` is `Journal::append` and `Journal::compact` refusing at it with nothing changed, and a journal at it still opens, every record readable: `Recover` refuses no number (`Journal::open`; data never becomes unreadable). `NextNum` is the u64's increment, wrapping to 0 past `MaxSeq`, which only the broken variant `wrapseq` takes.
+
 `Bug` selects a broken variant for the reversed witnesses; `"none"` is the code.
 
 ### Properties
@@ -45,6 +47,8 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `CutExact` | after the cut the log is the run of whole records and nothing after it |
 | `NoWholeRecordDestroyed` | no cut removes a whole record that was not first kept in a side file |
 | `RefusesOnlyWithCause` | open refuses only a disk where something would be lost: never one whose log is damaged only inside records its whole snapshot holds (`CoveredLog`) |
+| `NoWrap` | the last record number is within 0 .. `MaxSeq`, every record in any file is numbered 1 .. `MaxSeq`, and no snapshot the code writes stands for `MaxSeq` (compaction is refused there) |
+| `SeqNeverDecreases` (action) | while the journal runs, its last record number never goes down |
 
 ### Instances
 
@@ -53,6 +57,7 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `Journal.cfg` | header 2 units, records of 3, snapshot of 2, up to 4 writes, 3 crashes, 2 compactions | 369,740 distinct states, depth 29, 45 s on four workers (space) |
 | `JournalLens.cfg` | records of 3 or 4 units, 3 writes, 3 crashes, 1 compaction | 221,513 distinct states, depth 21, 24 s on four workers (space) |
 | `JournalRot.cfg` | one damaged durable unit of the log anywhere (`MaxRots` 1), 3 writes, 2 crashes, 1 compaction; every property but `NoAckedLost` and `NotBroken` (damage loses records from the store, and can leave a disk the code refuses, loudly) | 60,100 distinct states, 5 s on four workers (space); it reaches two acknowledged records, the damage, a crash and the side file |
+| `JournalMax.cfg` | `MaxSeq` 2, reached within 4 writes, 2 crashes, 2 compactions; every property, `NoWrap` and `SeqNeverDecreases` | 31,253 distinct states, depth 27 (vision, 2026-12-12) |
 | `JournalLarge.cfg` (nightly) | records of 3 or 4 units, 4 writes, 3 crashes, 2 compactions | 2,358,570 distinct states, depth 27, 54 s on eight workers |
 
 Capacity four (four records or snapshots written) is where a torn tail after a compaction, a crash inside the next compaction and a second recovery all fit in one behaviour.
@@ -78,10 +83,15 @@ Each config in `witnesses/` sets `Bug` to one broken variant on a small instance
 | `JNoAside` | open cuts whole records past a damaged one without keeping them | `NoWholeRecordDestroyed` | two appends, a crash that damages record 1 and keeps record 2 whole, recover cuts at 0 and the truncate takes record 2 (store_unit_journal on main: every case of the torn-tail sweep with record 4 whole past a damaged record 3, and the fixture with acknowledged records on both sides of the damage) |
 | `JCutFails` | not a fault in the code: the cut after a failed flush fails too (`CutFails = TRUE`, no bug) | `NoAckedLost` | append, the flush fails, the cut fails (TruncFail), Exit, recover reads the record from the page cache, the sync writes it damaged, ack, crash, recover cuts it: the loss the journal's message guards against by asking for a restart of the machine first |
 | `JRefuseCovered` | open refuses a log damaged only inside records its snapshot holds, as a log that ends before the snapshot | `RefusesOnlyWithCause` | three appends, sync, damage to a record, a snapshot of all three written, synced and named, crash before log.new replaces the log, recover refuses though the snapshot holds every record (store_unit_journal on main: the same disk, refused) |
+| `JWrapSeq` | append at the highest record number wraps it to 0 (main before the bound: record 0 after 2^64 - 1) | `NoWrap` | append record 1 (`MaxSeq` 1), append again: record 0 |
+| `JWrapSeqOrder` | the same wrap, as an order | `SeqNeverDecreases` | append record 1, append again: the last number goes from 1 to 0 |
+| `JCompactAtMax` | compaction at the highest number writes a snapshot standing for it | `NoWrap` | append record 1 (`MaxSeq` 1), sync, compaction writes a snapshot of 1 |
 
 ## The binding: code traces checked against the spec
 
 `tests/store/journal_walk.cpp` drives the real `Journal` on a `MemFs` with a seeded random walk (`journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync|no-open-sync|no-fail-cut|no-keep-aside] <out.tla>`): appends of 1 to 8 bytes, syncs, compactions with snapshots of 0 to 8 bytes, crashes armed at the batch's write or its flush, or at any of the next nine filesystem calls of a compaction, and crashes inside open as well; a flush that fails with an I/O error the process survives (`MemFs::fail_sync_at`, the step `syncfail`: the journal cuts the batch off, refuses, and the process then ends or crashes), and the process ending with no crash (`MemFs::exit`, the step `exit`: every file as it is, synced or not). Each crash takes a plan drawn from the seed: which of the directory's pending changes survive and, for every file changed, revert or keep a prefix with a damaged run. The walk records every successful filesystem call (its name and length; a write to the log also with each record's length, as one write holds every record since the last sync), each recovery's decision (`Journal::Observer`, called before the decision is checked, so a faulty decision shows even when the disk it leaves is then refused), each crash's plan, and each acknowledgement, with the size of every file and the highest number acknowledged after each step. It writes `JournalTraceData.tla`; seed 1 at 1000 steps gives 1,991 trace steps with 158 crashes, 48 exits, 20 failed syncs, 22 torn tails cut, 1 side file kept and 82 compactions (seed 3 keeps one too). The side file is the step `aside`; its name is outside the spec's, so its size and its directory change are not matched.
+
+With `--max-seq N` the walk lowers the journal's highest record number to N (`Journal::test_max_seq`) and the trace binds `MaxSeq` to it (`TraceMaxSeq`; 1000000 otherwise, past every walk's reach), so the walk reaches the bound: each append and compaction refused there is the step `refuse`, the spec's `RefuseAtMax` (taken only at `seq = MaxSeq`), and the opens after crashes go on at it. `tlc_journal_trace_max_seq_seed_*` run seeds 1 to 3 at `--max-seq 200`, which each walk reaches about halfway (seed 1: 45 compactions, 234 refusals bound to `RefuseAtMax`; a refusal while records wait in memory, unwritten, is not a step, as the spec numbers a record at its write).
 
 With `--rot` the walk also damages a byte the log holds durably now and then (`MemFs::rot`, the spec's `Rot`, the step `rot`), and a walk that meets a disk its open refuses stops there. Those traces are checked by `JournalTraceRot.cfg`, which leaves out `NoAckedLost` and `NotBroken` (damage loses records from the store, and can leave a disk the code refuses) and keeps `NoWholeRecordDestroyed` and `RefusesOnlyWithCause`, so each refusal on the way is one the spec also makes. Seeds 2, 4, 5, 7 and 10 each open from the snapshot once.
 
