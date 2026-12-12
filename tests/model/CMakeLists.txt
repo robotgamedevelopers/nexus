@@ -169,6 +169,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(wsl_foreground_walk PRIVATE ${warnings})
     add_dependencies(model_checks wsl_foreground_walk)
 
+    # Where the device's ssh key is kept (src/link/device_key_store.h), for DeviceKeyMigrationTrace.tla.
+    add_executable(device_key_walk device_key_walk.cpp)
+    target_link_libraries(device_key_walk PRIVATE nexus_device_key)
+    target_compile_options(device_key_walk PRIVATE ${warnings})
+    add_dependencies(model_checks device_key_walk)
+
     # The image menu's gesture (src/image_copy.h; issue #1098), for ImageMenuTrace.tla.
     add_executable(image_menu_walk image_menu_walk.cpp)
     target_link_libraries(image_menu_walk PRIVATE nexus_reply_images)
@@ -1137,6 +1143,23 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_wsl_foreground_trace_faulty_keep_rejected WslForegroundTrace WslForegroundTrace.cfg deadlock
          SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED 1 STEPS 600 FAULTY keep)
+
+# Where the device's ssh key is kept (src/link/device_key_store.h, DeviceKeyMigration.tla): the spec from a fresh
+# install and from an older build's key file, with the app ending, the Keychain locking, an add lost and a file that
+# will not go; a witness per safety property it guards (a locked Keychain taken for an empty one makes a key over the
+# one kept; a file removed without reading the Keychain's copy back loses the key); code traces of the real
+# keepDeviceKey; and a walk whose Keychain answers "no item" when locked rejected (a deadlock).
+tlc_test(tlc_device_key_spec DeviceKeyMigration DeviceKeyMigration.cfg pass)
+tlc_test(tlc_device_key_witness_regenerates DeviceKeyMigration witnesses/WDeviceKeyRegenerates.cfg invariant
+         PROPERTY NeverMakeOverKey)
+tlc_test(tlc_device_key_witness_removes_unverified DeviceKeyMigration witnesses/WDeviceKeyRemovesUnverified.cfg
+         invariant PROPERTY KeyKept)
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_device_key_trace_seed_${seed} DeviceKeyMigrationTrace DeviceKeyMigrationTrace.cfg pass
+             SIMPLEWALK device_key_walk DATA DeviceKeyMigrationTraceData SEED ${seed} STEPS 150)
+endforeach()
+tlc_test(tlc_device_key_trace_faulty_regenerate_rejected DeviceKeyMigrationTrace DeviceKeyMigrationTrace.cfg deadlock
+         SIMPLEWALK device_key_walk DATA DeviceKeyMigrationTraceData SEED 1 STEPS 150 FAULTY regenerate)
 
 # The secret dialog (docs/secrets.md): Secrets.tla on its small instances (MCSecretsBad: a paste not of a token's
 # shape and a failing disk), every property, and a witness per
