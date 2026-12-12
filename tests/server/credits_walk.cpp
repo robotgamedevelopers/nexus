@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
         busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0, calledCleared = 0;
-    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
+    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || grey || staleFault ||
         blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
@@ -879,7 +879,7 @@ int main(int argc, char** argv) {
     std::printf("credits_walk: the model limit: %d Fable limits (%d by the driver's own reading), %d switched to Opus "
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
-    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
+    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || grey || staleFault || blind ||
         resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
@@ -894,7 +894,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the model limit\n");
         return 1;
     }
-    if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
+    if (!(stack || said || stays || sentFault || lost || switchFault || grey || staleFault || blind || resetFault ||
           modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
