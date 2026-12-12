@@ -2,7 +2,8 @@
 // (ClientLockTraceData.tla) for models/ClientLockTrace.tla, under which TLC checks that the trace is a behaviour of
 // models/ClientLock.tla.
 //
-//   lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle | --faulty-input] <out.tla>
+//   lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle] <out.tla>
+//   window_lock_walk <seed> <steps> [--faulty-draw | --faulty-input] <out.tla>
 //
 // Around the lock stands a stand-in for the system: the authenticator, which answers each attempt it was given (the
 // current one or one a relock overtook) at a time drawn from the seed, granting, failing, cancelled or unavailable;
@@ -16,8 +17,8 @@
 //
 // --faulty-stale walks a lock that takes a grant for any attempt still unanswered (an answer that came after the Mac
 // slept unlocks it). --faulty-draw walks one whose frame draws the content while the system's prompt is up.
-// --faulty-idle walks one whose idle timeout never fires. TLC must reject each one's traces; that is the negative check
-// that shows the binding can fail.
+// --faulty-idle walks one whose idle timeout never fires. --faulty-input reports delivery even when the host
+// consumed the letter. TLC must reject each faulty trace.
 
 #include "client_lock.h"
 
@@ -66,6 +67,7 @@ struct Lock {
     Fault fault = Fault::None;
     nexus::WindowLock window;
     const ClientLock& real = window.lock();
+    bool keyBlocked = false, keyPassed = false, screenShown = false, contentShown = false;
 
     nexus::WindowLock::Hooks hooks() {
         nexus::WindowLock::Hooks h;
@@ -99,9 +101,13 @@ struct Lock {
         e.keyboard.key = PrAppKey('a');
         window.input(e, now);
         const bool consumed = host.event(e);
+        if (consumed) keyBlocked = true;
+        else keyPassed = true;
         return !consumed || fault == Fault::Input;
     }
-    bool draws() const {
+    bool draws() {
+        if (view.lockScreen) screenShown = true;
+        else contentShown = true;
         return !view.lockScreen || (fault == Fault::Draw && real.state() == LockState::Prompting);
     }
 };
@@ -127,7 +133,7 @@ struct Lock {
     }
     bool input(double now) {
         if (fault == Fault::Idle) return real.state() == LockState::Unlocked;
-        return real.input(now) || fault == Fault::Input;
+        return real.input(now);
     }
     bool draws() const {
         return real.drawsContent() || (fault == Fault::Draw && real.state() == LockState::Prompting);
@@ -276,6 +282,12 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
             "idle locks %zu): use more steps\n", static_cast<unsigned long long>(seed), unlocks, stale, relocks, idles);
         return 1;
     }
+#ifdef NEXUS_WINDOW_LOCK_WALK
+    if (!lock.keyBlocked || !lock.keyPassed || !lock.screenShown || !lock.contentShown) {
+        std::fprintf(stderr, "window_lock_walk: need both key outcomes and both screen states, use more steps\n");
+        return 1;
+    }
+#endif
     std::printf("lock_walk: %zu steps; unlocks %zu, stale answers %zu, relocks %zu, idle locks %zu\n",
         records.size() - 1, unlocks, stale, relocks, idles);
     return 0;
@@ -294,11 +306,13 @@ int main(int argc, char** argv) {
         else args.push_back(argv[i]);
     }
 #ifdef NEXUS_WINDOW_LOCK_WALK
-    if (fault == Fault::Idle || fault == Fault::Stale) return 2; // core-only faults
-#endif
-    if (args.size() != 3) {
-        std::fprintf(stderr, "usage: lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle | --faulty-input] "
+    if (args.size() != 3 || fault == Fault::Idle || fault == Fault::Stale) {
+        std::fprintf(stderr, "usage: window_lock_walk <seed> <steps> [--faulty-draw | --faulty-input] <out.tla>\n");
+#else
+    if (args.size() != 3 || fault == Fault::Input) {
+        std::fprintf(stderr, "usage: lock_walk <seed> <steps> [--faulty-stale | --faulty-draw | --faulty-idle] "
             "<out.tla>\n");
+#endif
         return 2;
     }
     char* end = nullptr;
