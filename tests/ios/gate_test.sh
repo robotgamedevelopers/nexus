@@ -43,13 +43,25 @@ check_locale() { # LOCALE NAME WANT(run|refuse) EXPECTED_OUTPUT LINE
     fi
 }
 
-# Positive cases: exact bootstrapCommand / remoteLine and history-page shapes
+# Positive cases: bootstrapCommand / remoteLine and the window's auxiliary commands.
 check new run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server new --client window-0123456789abcdef --next 12"     "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server new --client window-0123456789abcdef --next 12)"
 check "all 4 allowed env vars + ipv4" run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=100.76.29.55 nexus-server new --client c1 --next 1"     "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=100.76.29.55 nexus-server new --client c1 --next 1)"
 check "ipv6 NEXUS_UDP_ADDRESS" run "-l -c exec env NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=fd7a:115c:a1e0::1 nexus-server new"     "$(line env NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=fd7a:115c:a1e0::1 nexus-server new)"
 check history run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server history-page 3 1 40"     "$(line env NEXUS_STATE_FORMAT=5 nexus-server history-page 3 1 40)"
 check "history zero offset" run "-l -c exec nexus-server history-page 3 1 0"     "$(line nexus-server history-page 3 1 0)"
 check bare run "-l -c exec nexus-server new" "$(line nexus-server new)"
+check "reply image" run "-l -c exec env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server reply-image 3 /tmp/reply+image.png" \
+    "$(line env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 nexus-server reply-image 3 /tmp/reply+image.png)"
+check "first archived page" run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server archived-page ai.dev-1 0" \
+    "$(line env NEXUS_STATE_FORMAT=5 nexus-server archived-page ai.dev-1 0)"
+check "next archived page" run "-l -c exec nexus-server archived-page ai.dev-1 40" \
+    "$(line nexus-server archived-page ai.dev-1 40)"
+check "vault names" run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server vault-window 3 ai.dev-1 work_2 names" \
+    "$(line env NEXUS_STATE_FORMAT=5 nexus-server vault-window 3 ai.dev-1 work_2 names)"
+check "vault show" run "-l -c exec nexus-server vault-window 3 ai.dev-1 work_2 show DEMO_KEY" \
+    "$(line nexus-server vault-window 3 ai.dev-1 work_2 show DEMO_KEY)"
+check "vault set" run "-l -c exec nexus-server vault-window 3 ai.dev-1 work_2 set _demo2" \
+    "$(line nexus-server vault-window 3 ai.dev-1 work_2 set _demo2)"
 
 # Negative cases: programs, quoting, env allowlist, hostile argument shapes (EDGE-3)
 check "another program" refuse "" "$(line rm -rf /tmp/x)"
@@ -68,8 +80,6 @@ check "invalid NEXUS_HELLO odd length" refuse "" "$(line env NEXUS_HELLO=0a0 nex
 check "invalid NEXUS_ASK_RUNNING value" refuse "" "$(line env NEXUS_ASK_RUNNING=2 nexus-server new)"
 check "invalid NEXUS_UDP_ADDRESS hostname" refuse "" "$(line env NEXUS_UDP_ADDRESS=evil.host nexus-server new)"
 check "another verb" refuse "" "$(line nexus-server stop)"
-check "vault-window verb refused" refuse "" "$(line nexus-server vault-window 1 emma s get)"
-check "reply-image verb refused" refuse "" "$(line nexus-server reply-image 1 /etc/passwd)"
 check "another program with the verb" refuse "" "$(line rm new)"
 check "a shell" refuse "" "bash"
 check "a quote in a word" refuse "" "$(line nexus-server new "a'b")"
@@ -95,12 +105,42 @@ check "history-page too many args refused" refuse "" "$(line nexus-server histor
 check "history-page --dir /tmp/evil refused" refuse "" "$(line nexus-server history-page --dir /tmp/evil 3 1)"
 check "history-page non-digit refused" refuse "" "$(line nexus-server history-page 3 abc 40)"
 
+# Auxiliary command argument validation, using dummy image paths and key names.
+check "image missing path" refuse "" "$(line nexus-server reply-image 3)"
+check "image invalid session" refuse "" "$(line nexus-server reply-image 3x /tmp/image.png)"
+check "image relative path" refuse "" "$(line nexus-server reply-image 3 image.png)"
+check "image directory" refuse "" "$(line nexus-server reply-image 3 /tmp/)"
+check "image root" refuse "" "$(line nexus-server reply-image 3 /)"
+check "image parent component" refuse "" "$(line nexus-server reply-image 3 /tmp/../image.png)"
+check "image dot component" refuse "" "$(line nexus-server reply-image 3 /tmp/./image.png)"
+check "image doubled separator" refuse "" "$(line nexus-server reply-image 3 /tmp//image.png)"
+check "image extra flag" refuse "" "$(line nexus-server reply-image 3 /tmp/image.png --dir /tmp)"
+check "archive missing cursor" refuse "" "$(line nexus-server archived-page ai.dev-1)"
+check "archive invalid cursor" refuse "" "$(line nexus-server archived-page ai.dev-1 -1)"
+check "archive overlong cursor" refuse "" "$(line nexus-server archived-page ai.dev-1 123456789012345678901)"
+check "archive path instead of AI" refuse "" "$(line nexus-server archived-page ./ai 0)"
+check "archive extra argument" refuse "" "$(line nexus-server archived-page ai.dev-1 0 1)"
+check "vault invalid session" refuse "" "$(line nexus-server vault-window x ai.dev-1 work_2 names)"
+check "vault invalid AI" refuse "" "$(line nexus-server vault-window 3 .ai work_2 names)"
+check "vault invalid slot" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 -work names)"
+check "vault unsupported action" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 get DEMO_KEY)"
+check "vault names with a key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 names DEMO_KEY)"
+check "vault show without a key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 show)"
+check "vault set without a key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 set)"
+check "vault invalid key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 set DEMO-KEY)"
+check "vault value in the command" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 set DEMO_KEY dummy)"
+
 # Locale-independence checks (UTF-8 collation must not admit lowercase or accented letters)
 for loc_val in en_US.UTF-8 C.UTF-8 C; do
     check_locale "$loc_val" "utf8 valid new" run "-l -c exec env NEXUS_STATE_FORMAT=5 nexus-server new --client window-1 --next 1"         "$(line env NEXUS_STATE_FORMAT=5 nexus-server new --client window-1 --next 1)"
     check_locale "$loc_val" "utf8 refuses NEXUS_low=1" refuse "" "$(line env NEXUS_low=1 nexus-server new)"
     check_locale "$loc_val" "utf8 refuses NEXUS_Ä=1" refuse "" "$(line env NEXUS_Ä=1 nexus-server new)"
     check_locale "$loc_val" "utf8 refuses client with Ä" refuse "" "$(line nexus-server new --client c_Ä --next 1)"
+    check_locale "$loc_val" "archive accepts an ASCII AI" run "-l -c exec nexus-server archived-page ai.dev-1 0" \
+        "$(line nexus-server archived-page ai.dev-1 0)"
+    check_locale "$loc_val" "archive refuses a non-ASCII AI" refuse "" "$(line nexus-server archived-page ai_Ä 0)"
+    check_locale "$loc_val" "image refuses a non-ASCII path" refuse "" "$(line nexus-server reply-image 3 /tmp/Ä.png)"
+    check_locale "$loc_val" "vault refuses a non-ASCII key" refuse "" "$(line nexus-server vault-window 3 ai.dev-1 work_2 show KEY_Ä)"
 done
 
 [ $failures -eq 0 ] || { echo "gate_test: $failures failed"; exit 1; }

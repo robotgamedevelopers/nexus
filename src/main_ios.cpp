@@ -15,7 +15,7 @@
 //
 // --server-command WORDS, or the client config's `server-command`, is what the link runs there in place of
 // `nexus-server new` (link/bootstrap.h serverCommandWords), as on the desktop: the mock's command (docs/mock.md). A
-// device key behind nexus-ios-gate runs only nexus-server new and history-page, so the gate refuses any other.
+// device key behind nexus-ios-gate is limited to the validated mobile link commands (docs/ios.md).
 //
 // --ssh-port N is the port of the server's sshd when it is not 22, such as a test's own sshd (a launch argument only).
 //
