@@ -65,13 +65,14 @@ jobs:
       - name: Build app/wall and app/users (macos universal)
         run: |
           set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-security-macos")
+          v2env=$(bash .github/v2-build-env.sh "app-security-macos-paired")
           eval "$v2env"
-          jobs=$JOBS
-          cmake -S app/wall -B "$V2_BUILD/wall"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
-          cmake --build "$V2_BUILD/wall" --parallel "$jobs"
-          cmake -S app/users -B "$V2_BUILD/users"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
-          cmake --build "$V2_BUILD/users" --parallel "$jobs"
+          cmake -S .github/paired-app -B "$V2_BUILD" -G Ninja \
+            -DNEXUS_PAIR=security -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF \
+            -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
+          cmake --build "$V2_BUILD" --parallel "$JOBS"
       - name: Run app_wall_test and app_users_test
         run: |
           set -euo pipefail
