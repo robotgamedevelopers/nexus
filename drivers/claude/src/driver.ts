@@ -28,6 +28,7 @@ import { namesIncoming, promptImages, promptText, type ImageBlock, type ImageFil
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
+import { readQuotaRules } from './quota.js';
 import { resetFromText } from './reset_text.js';
 import { networkSign } from './reach.js';
 import { gitRoutes } from './git-grant.js';
@@ -91,13 +92,7 @@ import {
 
 // Both SDK snapshots and rate limit events use the same windows. Only a rejected
 // model window limits one model. An unknown rejection remains a generic throttle.
-type QuotaWindow = { type: 'five_hour' | 'seven_day'; minutes: number; model?: never }
-    | { type: string; minutes: number; model: string };
-interface QuotaRules { windows: QuotaWindow[]; modelLimitPattern: string; accountLimitPattern: string }
-const quotaRules = (JSON.parse(readFileSync(new URL('quota.json', import.meta.url), 'utf8')) as
-    { harnesses: { claude: QuotaRules } }).harnesses.claude;
-const modelLimit = new RegExp(quotaRules.modelLimitPattern, 'i');
-const accountLimit = new RegExp(quotaRules.accountLimitPattern, 'i');
+const { windows: quotaWindows, modelLimit, accountLimit } = readQuotaRules();
 
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
@@ -1365,8 +1360,8 @@ export class Driver {
         }
         void harness.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({skipBehaviors: true}).then(usage => {
             if (!current()) return;
-            for (const rule of quotaRules.windows) {
-                if (rule.model === undefined) {
+            for (const rule of quotaWindows) {
+                if (!('model' in rule)) {
                     const percent = usage.rate_limits?.[rule.type]?.utilization;
                     if (typeof percent === 'number') this.recordQuota(rule.minutes, percent);
                     continue;
@@ -2203,14 +2198,14 @@ export class Driver {
             }
             case 'rate_limit_event': {
                 const info = m.rate_limit_info;
-                const window = quotaRules.windows.find((rule) => rule.type === info.rateLimitType);
+                const window = quotaWindows.find((rule) => rule.type === info.rateLimitType);
                 if (window && typeof info.utilization === 'number') {
-                    this.recordQuota(window.minutes, info.utilization * 100, window.model);
+                    this.recordQuota(window.minutes, info.utilization * 100, 'model' in window ? window.model : undefined);
                 }
                 const turn = this.current();
                 if (turn && info.status === 'rejected') {
                     // Only turn failures consume this observation. Service throttling and quota warnings do not move accounts.
-                    if (window) turn.rejectedLimit = window.model === undefined ? 'usage-limit' : 'model-limit';
+                    if (window) turn.rejectedLimit = 'model' in window ? 'model-limit' : 'usage-limit';
                     else if (info.rateLimitType) turn.rejectedLimit = 'rate-limit';
                     // When the credits come back, only as Claude says it: the window's own reset time, or none.
                     const resets = info.resetsAt;

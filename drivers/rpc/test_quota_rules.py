@@ -1,12 +1,31 @@
 """Billing and quota decisions from the packaged table. No provider, account or clock."""
+import json
+import runpy
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from nexus_rpc import backends, codex_account, usage
+from nexus_rpc import backends, codex_account, quota_rules, usage
 from nexus_rpc.quota_rules import DISALLOWED_PLANS, PAID_PLANS, RULES
 
 
 class QuotaRules(unittest.TestCase):
+    def test_missing_package_data_names_the_file_and_remedy(self):
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError("missing")):
+            with self.assertRaisesRegex(RuntimeError, r"Cannot read quota\.json.*Reinstall"):
+                runpy.run_path(quota_rules.__file__)
+
+    def test_invalid_package_data_fails_at_import(self):
+        table = json.loads(Path(quota_rules.__file__).with_name("quota.json").read_text(encoding="utf-8"))
+        del table["maxResetDays"]
+        samples = {"bad JSON": "{", "missing cap": json.dumps(table)}
+        for value in (0, True, "32"):
+            samples[repr(value)] = json.dumps(dict(table, maxResetDays=value))
+        for name, source in samples.items():
+            with self.subTest(name), patch.object(Path, "read_text", return_value=source):
+                with self.assertRaisesRegex(RuntimeError, r"Invalid quota\.json.*maxResetDays.*rebuild"):
+                    runpy.run_path(quota_rules.__file__)
+
     def test_plan_classes_are_disjoint_and_normalized(self):
         self.assertEqual(set(RULES), {"claude", "codex", "grok", "muse", "antigravity"})
         self.assertEqual(set(PAID_PLANS), {"codex", "grok", "antigravity"})

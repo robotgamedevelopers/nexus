@@ -18,7 +18,7 @@ from .catalog import (account_lock, account_path, acp_models, acp_option, acp_va
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
 from . import image_fit
-from .quota_rules import DISALLOWED_PLANS, PAID_PLANS, RULES
+from .quota_rules import DISALLOWED_PLANS, LATEST_RESET_SECONDS, PAID_PLANS, RULES
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
 from pathlib import Path
@@ -51,9 +51,6 @@ def now():
     return time.time()
 
 
-# The longest wait a harness's "resets in" can name: a subscription's windows are hours to a month. A wait further off
-# is a misreading, never a time to show.
-LATEST_RESET_SECONDS = RULES["antigravity"]["maxResetDays"] * 24 * 3600
 _UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
 

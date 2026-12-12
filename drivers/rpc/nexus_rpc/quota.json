@@ -1,4 +1,5 @@
 {
+  "maxResetDays": 32,
   "disallowedPlans": [
     "free", "freetier", "googleaifree", "none", "api", "apikey",
     "selfservebusinessusagebased", "enterprisecbpusagebased"
@@ -34,8 +35,7 @@
       "wholeNotices": [
         "individual quota reached. please upgrade your subscription to increase your limits.",
         "your ai credits balance is too low to continue."
-      ],
-      "maxResetDays": 32
+      ]
     },
     "muse": {
       "quotaCode": "tierLimit",
