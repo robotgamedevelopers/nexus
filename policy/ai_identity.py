@@ -3,6 +3,7 @@ import errno
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +51,23 @@ def readable_home(name, home):
                              f"{name}'s home ({home}) is not a folder. Correct {name}'s home in nova-config.") from None
     except OSError as error:
         raise HomeUnreadable(home, error, f"{name}'s home folder ({home}) can't be read") from None
+
+
+# What git reads in an AI's home as the server: no program any config there names (the AI writes the checkout).
+GIT_NO_PROGRAMS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=ssh",
+                   "-c", "core.pager=cat", "-c", "core.editor=:", "-c", "core.askPass=", "-c", "credential.helper=")
+
+
+def own_git_dir(name, home):
+    """Refuse a home whose .git is not a real directory of this user's own: a gitfile or a link would have git read a
+    git directory, and its config, of the AI's making elsewhere (the sandbox lets it rename .git aside)."""
+    try:
+        st = os.lstat(Path(home) / ".git")
+    except OSError:
+        st = None
+    if st is None or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise ValueError(f"{name}'s home {home} has no .git directory of the server's own user (a gitfile or a link "
+                         "is refused): its identity is not read")
 
 
 def committed_home_file(git, revision, filename):
@@ -173,7 +191,8 @@ def resolve(config, name, harness=None):
     if not isinstance(files, list) or not 1 <= len(files) <= 32:
         raise ValueError(f"{name} needs an ordered list of home files")
     readable_home(name, home)
-    git = ["git", "-C", home]
+    own_git_dir(name, home)
+    git = ["git", "-C", home, *GIT_NO_PROGRAMS]
     if Path(output([*git, "rev-parse", "--show-toplevel"]).decode().strip()).resolve() != Path(home).resolve():
         raise ValueError(f"{name}'s home must be the root of its checkout")
     revision = output([*git, "rev-parse", "--verify", "HEAD^{commit}"]).decode().strip()
