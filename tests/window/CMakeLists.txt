@@ -273,6 +273,16 @@ if(NEXUS_SERVER_PARTS)
     set_tests_properties(window_functional_overlay_toggle PROPERTIES LABELS functional TIMEOUT 30)
 endif()
 
+# The Linux window's check for a Wayland session before it starts (src/wayland_session.h): the environment as strings and
+# the sockets as a fake set. Pure logic, so it runs wherever a POSIX build does.
+if(NOT WIN32)
+    add_executable(nexus_wayland_session_test wayland_session_test.cpp ${PROJECT_SOURCE_DIR}/src/wayland_session.cpp)
+    target_include_directories(nexus_wayland_session_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_wayland_session_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME window_unit_wayland_session COMMAND nexus_wayland_session_test)
+    set_tests_properties(window_unit_wayland_session PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+
 # The Linux window's notifications (src/desktop_notify.h): the D-Bus messages and what the answers mean, over a fake bus.
 # Pure logic, so it runs wherever a POSIX build does. The functional test is the same code on a real bus, a private
 # dbus-daemon in the test's own directory, beside the Linux window, whose desktop has one (never a skip: with no

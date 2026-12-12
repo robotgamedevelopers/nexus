@@ -1023,7 +1023,7 @@ if(NEXUS_PROGRAM_CLIENT)
         # bus by the little of D-Bus they need (src/desktop_notify.h), on a socket of their own rather than sd-bus
         # (src/dbus_linux.h), so they work on a desktop without systemd too.
         add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
-            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp src/desktop_notify.cpp)
+            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp src/desktop_notify.cpp src/wayland_session.cpp)
         # dbus_linux.cpp loads libsystemd's sd-bus at run time (no build dependency): dlopen is in libdl on older glibc.
         target_link_libraries(nexus PRIVATE ${CMAKE_DL_LIBS})
         # The desktop entry names the icon `nexus`, installed into the hicolor theme (docs/icon/linux, Stella's).

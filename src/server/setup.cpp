@@ -1221,12 +1221,16 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         }
     }
 
-    // links: the server's name, the client policy tool (docs/policy.md) and the attachment receiver on the PATH.
+    // links: the server's name, the client policy tool (docs/policy.md), the Linux window's, and the attachment
+    // receiver on the PATH.
     if (defaultDir) {
         const std::string bin = home + "/.local/bin";
         std::vector<std::string> names = {"nexus-server", "nexus-policy"};
         // Inside WSL, the relay the Windows window runs through wsl.exe (launch_mode.h: the one program, by this name).
         if (ctx.wsl) names.push_back("nexus-link-relay");
+        // The Linux window by its own name, so that `nexus` (and `nexus --toggle`) in a terminal is the window that
+        // setup placed: before, it was only at its full path, and `nexus` said command not found (t-linux-papercuts).
+        if (!ctx.macos && !ctx.wsl && ctx.window) names.push_back("nexus");
         for (const std::string& name : names) {
             std::error_code ec;
             const std::string want = dir + "/current/bin/" + (name == "nexus-link-relay" ? "nexus-server" : name);
