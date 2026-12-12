@@ -65,6 +65,7 @@
 #include "launch_mode.h"
 #include "server/housekeeping_posix.h"
 #include "server/pass.h"
+#include "server/log_stamp.h"
 #include "server/login_life.h"
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
@@ -1203,7 +1204,7 @@ void Server::swapNow() {
     std::string why;
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
     if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
-        std::fflush(stderr);
+        logstamp::flushBeforeExec();
         execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
     }
     // The exec failed: everything it would have carried is this image's again, as it was. Each descriptor is made
@@ -3699,7 +3700,10 @@ int goBackFromSwap(const Paths& p, const std::string& why) {
     std::fprintf(stderr, "nexus-server: going back to %s, which adopts it all again and drains\n", binary.c_str());
     std::fflush(stderr);
     std::string execWhy;
-    if (closeOnExec({p.swap}, false, &execWhy)) execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
+    if (closeOnExec({p.swap}, false, &execWhy)) {
+        logstamp::flushBeforeExec();
+        execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
+    }
     std::fprintf(stderr, "nexus-server: %s: this image ends, and its drivers end with it as at a crash\n",
         execWhy.c_str());
     return kFailedExit;
