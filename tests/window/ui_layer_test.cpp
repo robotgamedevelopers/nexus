@@ -210,6 +210,11 @@ int main() {
         // Every change names who asked and the AI the server named.
         const auto changes = ui("history", "", "", "");
         CHECK(has(changes.receipt, R"("who":"glenn")") && has(changes.receipt, R"("ai":"rowan")"));
+        const auto unknown = nexus::server::uiAnswer("n", "studio", R"({"ok":false,"unknown":true,"why":"Too large."})");
+        CHECK(has(unknown.error, "outcome unknown") && has(unknown.error, "Too large.") &&
+              !has(unknown.error, "keeps the last good settings"));
+        CHECK(has(nexus::server::uiAnswer("n", "studio", "").error, "outcome unknown"));
+        CHECK(has(nexus::server::uiAnswer("n", "studio", "{}").error, "outcome unknown"));
         // A program with no window: refused, saying so.
         House none;
         none.nonce = std::string(32, 'b');
