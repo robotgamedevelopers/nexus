@@ -7,6 +7,9 @@
 #include "server/home.h"
 #include "server/log_stamp.h"
 #include "server/sha256.h"
+#include "server/swap_format.h"
+
+#include <charconv>
 
 #include <algorithm>
 #include <cerrno>
@@ -438,6 +441,18 @@ public:
         hasExited_ = false;
         exitedBuild_.clear();
         lastExit_ = 0;
+    }
+
+    pid_t watchedPid() const override { return directPid_ > 0 ? directPid_ : 0; }
+    bool sawDrain() const override { return adoptedSawDrain_; }
+    void resumeWatch(pid_t pid, const std::string& build, bool draining) override {
+        if (pid > 0) {
+            adoptSpawned(pid, build);
+        } else {
+            adopted_ = true;
+            adoptedSawDrain_ = draining;
+            activeBuild_ = build;
+        }
     }
 
     Status inspect(ChildObs* out) override {
@@ -970,6 +985,71 @@ std::string systemdUnit(const std::string& program, const std::string& serverDir
     return out;
 }
 
+std::vector<std::string> resumeArgs(const Watch& w) {
+    return {"--resume-watch", std::to_string(w.lock), std::to_string(w.child), w.draining ? "1" : "0",
+            w.build, std::to_string(w.since)};
+}
+
+bool decodeResume(const std::vector<std::string>& args, Watch* w) {
+    auto number = [](const std::string& arg, auto& value) {
+        const auto end = arg.data() + arg.size();
+        const auto parsed = std::from_chars(arg.data(), end, value);
+        return parsed.ec == std::errc{} && parsed.ptr == end;
+    };
+    if (args.size() != 6 || args[0] != "--resume-watch" || !number(args[1], w->lock) || w->lock < 3 ||
+        !number(args[2], w->child) || w->child < 0 || (args[3] != "0" && args[3] != "1") ||
+        !builds::isHash(args[4]) || !number(args[5], w->since)) return false;
+    w->draining = args[3] == "1";
+    w->build = args[4];
+    return !w->draining || w->child == 0;
+}
+
+namespace {
+sigset_t stopSignals() {
+    sigset_t stops;
+    sigemptyset(&stops);
+    sigaddset(&stops, SIGINT);
+    sigaddset(&stops, SIGTERM);
+    return stops;
+}
+
+Status replaceSupervisor(const std::string& dir, Watch w, bool launchd) {
+    // Check already verified the full tree. Use its immutable name even if another handover starts now.
+    builds::Manifest target;
+    const std::string root = trimTrailingSlash(dir) + "/" + builds::kBuildsDir;
+    Status s = builds::readBuildManifest(root, w.build, &target);
+    if (!s.is_ok()) return s;
+    const auto* format = builds::findFormat(target.formats, kSupervisorExecFormat);
+    if (!format || format->writes != kSupervisorExecVersion) return Status::ok(); // older rollback target
+    if (!target.tested) return Status::refused("keeping the supervisor: target lacks test evidence");
+    const std::string binary = root + "/" + w.build + "/" + builds::kProgram;
+    sigset_t stops = stopSignals(), saved;
+    if (::sigprocmask(SIG_BLOCK, &stops, &saved) < 0)
+        return Status::failed("cannot block stop signals for supervisor exec: " + std::string(std::strerror(errno)));
+    if (gSuperviseStop) {
+        ::sigprocmask(SIG_SETMASK, &saved, nullptr);
+        return Status::ok();
+    }
+    // A duplicate shares the flock. Never change the old image's close-on-exec descriptor on failure.
+    const int fd = ::fcntl(w.lock, F_DUPFD, 3);
+    if (fd >= 0) {
+        w.lock = fd;
+        std::vector<std::string> args{binary, "supervise", "--dir", dir};
+        for (const auto& arg : resumeArgs(w)) args.push_back(arg);
+        if (launchd) args.push_back("--launchd");
+        std::vector<char*> argv;
+        for (auto& arg : args) argv.push_back(arg.data());
+        argv.push_back(nullptr);
+        ::execv(binary.c_str(), argv.data());
+    }
+    const int error = errno;
+    if (fd >= 0) ::close(fd);
+    ::sigprocmask(SIG_SETMASK, &saved, nullptr);
+    return Status::failed("supervisor kept its image and child: cannot replace with " + binary + ": " +
+                          std::strerror(error) + "; check the placed build");
+}
+} // namespace
+
 struct SupervisorLoop::Run {
     SupervisorLoop& sup;
     Result& r;
@@ -1137,7 +1217,14 @@ struct SupervisorLoop::Run {
             if (fault(Fault::NoSupLock)) {
                 break;
             }
-            s = sup.fs_.lock(sup.superviseDir_, store::LockMode::Exclusive, hold);
+            if (sup.options_.resume) {
+                const int fd = sup.options_.resume->lock;
+                s = sup.fs_.adopt_lock(sup.superviseDir_, fd, hold);
+                if (!s.is_ok()) return finish(s);
+                ::close(fd); // adopt_lock owns a close-on-exec copy
+            } else {
+                s = sup.fs_.lock(sup.superviseDir_, store::LockMode::Exclusive, hold);
+            }
             if (s.is_ok()) {
                 sup.locked_ = true;
                 break;
@@ -1171,6 +1258,19 @@ struct SupervisorLoop::Run {
         std::uint32_t scrashes = 0;
         std::set<std::string> sshunned;
         std::uint64_t servingSince = 0;
+        std::string attempted;
+        if (sup.options_.resume) {
+            const Watch& w = *sup.options_.resume;
+            SuperviseState disk;
+            s = readDisk(&disk);
+            if (!s.is_ok()) return finish(s);
+            sbuild = w.build;
+            scrashes = disk.build == sbuild ? disk.crashes : 0;
+            sshunned = disk.shunned;
+            servingSince = w.since;
+            sup.child_.resumeWatch(w.child, sbuild, w.draining);
+            next = Step::Watch; // no --start, no clearing a stop or a concurrent handover's pick
+        }
         bool stoppedOutcome = false;
         bool haltedOutcome = false;
         bool refusedOutcome = false;
@@ -1579,6 +1679,18 @@ struct SupervisorLoop::Run {
                                 next = Step::Reap;
                             }
                             break;
+                        }
+                        // Check and Spawn committed this build and its crash budget before Watch. Move only
+                        // after the child agrees, once per transition. A failed exec leaves this watcher in place.
+                        if (sup.options_.replace && hold && curNow == sbuild && obs.build == sbuild &&
+                            obs.state == ChildState::Serving && attempted != sbuild) {
+                            attempted = sbuild;
+                            if (sbuild != sup.options_.image) {
+                                const Watch watch{hold->descriptor(), sup.child_.watchedPid(), sup.child_.sawDrain(),
+                                                  sbuild, servingSince};
+                                const Status replaced = sup.options_.replace(watch);
+                                if (!replaced.is_ok()) r.err.push_back(replaced.message());
+                            }
                         }
                         if (!fault(Fault::SwapNotAdopted) && !curNow.empty() && obs.state == ChildState::Serving &&
                             obs.build == curNow && curNow != sbuild) {
@@ -2097,7 +2209,29 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     if (args.size() == 1 && args[0] == "status") {
         statusOnly = true;
     } else {
-        for (const std::string& arg : args) {
+        std::vector<std::string> flags = args;
+        if (!flags.empty() && flags[0] == "--resume-watch") {
+            if (flags.back() == "--launchd") {
+                runOpts.launchd_mode = true;
+                flags.pop_back();
+            }
+            Watch w;
+            if (!decodeResume(flags, &w) || w.build != runOpts.image) {
+                r.err.push_back("invalid supervisor continuation; start with supervise instead");
+                return r.exit = kExitUsage;
+            }
+            if (w.child > 0) {
+                // Do not consume a child exit that arrived during exec. Watch still owes its Reap.
+                siginfo_t info{};
+                if (::waitid(P_PID, static_cast<id_t>(w.child), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+                    r.err.push_back("cannot resume supervisor watch: no such waitable child");
+                    return r.exit = kExitFailed;
+                }
+            }
+            runOpts.resume = w;
+            flags.clear();
+        }
+        for (const std::string& arg : flags) {
             if (arg == "--start") {
                 runOpts.clear_stopped_on_start = true;
             } else if (arg == "--launchd") {
@@ -2146,7 +2280,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     // A supervisor that is not the job of the launch agent running this server starts none of its own: it asks the
     // agent (server/launch_agent.h), so the server runs in the person's gui session, never in the one that ran this
     // command (an ssh session's, whose keychain is locked).
-    if (!statusOnly && !runOpts.stop_requested) {
+    if (!statusOnly && !runOpts.stop_requested && !runOpts.resume) {
         const launch::Launcher launcher(runOpts.launch ? *runOpts.launch : launch::defaultSeam(home));
         if (const std::optional<std::string> label = launcher.agentToStart(serverDir, launcher.seam().home)) {
             const std::string sdir = trimTrailingSlash(serverDir) + "/" + kSuperviseDir;
@@ -2188,6 +2322,20 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         ::sigaction(SIGTERM, &sa, nullptr);
         ::sigaction(SIGINT, &sa, nullptr);
         runOpts.stop_requested = [] { return gSuperviseStop != 0; };
+        if (runOpts.resume) {
+            sigset_t stops = stopSignals();
+            if (::sigprocmask(SIG_UNBLOCK, &stops, nullptr) != 0) {
+                r.err.push_back("cannot restore supervisor stop signals: " + std::string(std::strerror(errno)));
+                return r.exit = kExitFailed;
+            }
+        }
+        if (!runOpts.image.empty()) {
+            runOpts.replace = [&](const Watch& watch) {
+                Status result = replaceSupervisor(serverDir, watch, runOpts.launchd_mode);
+                if (!result.is_ok()) appendServerLog(serverDir + "/server.log", result.message(), logstamp::systemWallMs);
+                return result;
+            };
+        }
     }
 
     SupervisorLoop loop(*fs, *placement, *gate, *child, serverDir + "/" + kSuperviseDir, runOpts);

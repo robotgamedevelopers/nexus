@@ -140,9 +140,29 @@ public:
     virtual bool drainWithdrawn() const { return false; }
     virtual store::Status stopToExit() = 0;
     virtual int consumeExit() = 0;
+    // A direct child stays waitable across exec. An observed server (0) is watched over its socket.
+    virtual pid_t watchedPid() const { return 0; }
+    virtual bool sawDrain() const { return false; }
+    virtual void resumeWatch(pid_t pid, const std::string& build, bool) { adoptSpawned(pid, build); }
 };
 
+// At the Watch boundary all rollback state has been committed. Only the live watch crosses exec.
+struct Watch {
+    int lock = -1;
+    pid_t child = 0;
+    bool draining = false;
+    std::string build;
+    std::uint64_t since = 0;
+    bool operator==(const Watch&) const = default;
+};
+
+std::vector<std::string> resumeArgs(const Watch& watch);
+bool decodeResume(const std::vector<std::string>& args, Watch* watch);
+
 struct Options {
+    std::string image;  // this supervisor's placed build, empty outside a placed image
+    std::optional<Watch> resume;
+    std::function<store::Status(const Watch&)> replace;  // returns only on refusal or failure
     // Called before each step (matching `pc` in Supervision.tla: lock, load, check, spawn, watch, reap, backoff,
     // rb_lock, rollback, rb_unlock, unlock) and with "idle" when supervise ends.
     std::function<void(const std::string& step)> hook;

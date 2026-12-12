@@ -32,4 +32,8 @@ constexpr const char* kSwapFormatName = "server-swap";
 constexpr std::uint32_t kSuperviseSwapVersion = 1;
 constexpr const char* kSuperviseSwapFormatName = "supervise-swap";
 
+// Only an image that accepts this supervisor continuation may inherit the lock and watch.
+constexpr std::uint32_t kSupervisorExecVersion = 1;
+constexpr const char* kSupervisorExecFormat = "supervisor-exec";
+
 } // namespace nexus::server
