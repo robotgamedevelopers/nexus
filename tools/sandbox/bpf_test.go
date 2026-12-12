@@ -8,14 +8,14 @@ import (
 )
 
 // data is the seccomp_data the interpreter evaluates against.
-type data struct{ arch, nr, arg0, arg1, arg2, arg3 uint32 }
+type data struct{ arch, nr, arg0, arg1, arg2, arg3, arg4 uint32 }
 
 // verdict interprets the classic-BPF program the way the kernel does, for the opcodes
 // the program uses, and returns its return value. A jump out of range or an unknown
 // opcode fails the test: the kernel would reject that program.
 func verdict(t *testing.T, p []sockFilter, d data) uint32 {
 	t.Helper()
-	field := map[uint32]uint32{offArch: d.arch, offNr: d.nr, offArg0: d.arg0, offArg1: d.arg1, offArg2: d.arg2, offArg3: d.arg3}
+	field := map[uint32]uint32{offArch: d.arch, offNr: d.nr, offArg0: d.arg0, offArg1: d.arg1, offArg2: d.arg2, offArg3: d.arg3, offArg4: d.arg4}
 	var a uint32
 	for pc := 0; pc < len(p); {
 		in := p[pc]
@@ -156,9 +156,17 @@ func TestSeccompFilter(t *testing.T) {
 func TestFilterNames(t *testing.T) {
 	t.Parallel()
 	_, open := buildFilter(archTable["amd64"], filterOpts{})
-	assert.Equal(t, []string{"kill: another architecture's syscall (i386, x32 compat)", "kill: an x32 syscall number",
-		"eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register", "eperm: socket(AF_UNIX)",
-		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else"}, open, "AF_UNIX is refused under every set of flags")
+	assert.Equal(t, []string{
+		"kill: another architecture's syscall (i386, x32 compat)",
+		"kill: an x32 syscall number",
+		"eperm: ptrace",
+		"eperm: io_uring_setup, io_uring_enter, io_uring_register",
+		"eperm: memfd_create unless MFD_NOEXEC_SEAL without MFD_EXEC",
+		"eperm: execveat with AT_EMPTY_PATH",
+		"eperm: socket(AF_UNIX)",
+		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM",
+		"allow: everything else",
+	}, open, "AF_UNIX is refused under every set of flags")
 	_, closed := buildFilter(archTable["amd64"], filterOpts{net: netClosed})
 	assert.Contains(t, closed, "eperm: socket(AF_UNIX)")
 	assert.Contains(t, closed, "eperm: socket of every family but AF_UNIX and AF_NETLINK (no TCP, UDP, raw or packet socket)")
@@ -216,4 +224,44 @@ func TestSeccompFilterNetTCP(t *testing.T) {
 	}
 	assert.Equal(t, filterOpts{net: netTCPPorts}, filterOptsOf(&wall{netTCP: []uint16{443}}))
 	assert.Equal(t, filterOpts{net: netTCPPorts, listen: true}, filterOptsOf(&wall{netTCP: []uint16{443}, netEphemeral: true}))
+}
+
+// TestSeccompFilterMemfdAndExecveat verifies that executable memfd_create (missing
+// MFD_NOEXEC_SEAL or carrying MFD_EXEC) and execveat(AT_EMPTY_PATH) return EPERM on
+// both amd64 and arm64 under every netRule mode, while sealed non-exec memfd_create
+// and path-based execveat remain allowed.
+func TestSeccompFilterMemfdAndExecveat(t *testing.T) {
+	t.Parallel()
+	const (
+		testMfdNoexecSeal = 0x0008
+		testMfdExec       = 0x0010
+		testMfdCloexec    = 0x0001
+		testAtEmptyPath   = 0x1000
+	)
+	nrs := map[string]struct{ memfd, execveat uint32 }{
+		"amd64": {memfd: 319, execveat: 322},
+		"arm64": {memfd: 279, execveat: 281},
+	}
+	for goarch, nr := range nrs {
+		arch := archTable[goarch]
+		for i, o := range allOpts {
+			prog, _ := buildFilter(arch, o)
+			for _, tc := range []struct {
+				name string
+				d    data
+				want uint32
+			}{
+				{"memfd_create(0)", data{arch: arch.audit, nr: nr.memfd, arg1: 0}, E},
+				{"memfd_create(MFD_CLOEXEC)", data{arch: arch.audit, nr: nr.memfd, arg1: testMfdCloexec}, E},
+				{"memfd_create(MFD_EXEC)", data{arch: arch.audit, nr: nr.memfd, arg1: testMfdExec}, E},
+				{"memfd_create(MFD_NOEXEC_SEAL|MFD_EXEC)", data{arch: arch.audit, nr: nr.memfd, arg1: testMfdNoexecSeal | testMfdExec}, E},
+				{"memfd_create(MFD_NOEXEC_SEAL)", data{arch: arch.audit, nr: nr.memfd, arg1: testMfdNoexecSeal}, A},
+				{"memfd_create(MFD_NOEXEC_SEAL|MFD_CLOEXEC)", data{arch: arch.audit, nr: nr.memfd, arg1: testMfdNoexecSeal | testMfdCloexec}, A},
+				{"execveat(AT_EMPTY_PATH)", data{arch: arch.audit, nr: nr.execveat, arg4: testAtEmptyPath}, E},
+				{"execveat(0)", data{arch: arch.audit, nr: nr.execveat, arg4: 0}, A},
+			} {
+				assert.Equal(t, tc.want, verdict(t, prog, tc.d), "%s %s under %s", goarch, tc.name, optsNames[i])
+			}
+		}
+	}
 }
