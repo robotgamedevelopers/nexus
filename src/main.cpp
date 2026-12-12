@@ -235,6 +235,7 @@ struct App {
     FrameStats stats;
     FrameTrace frameTrace;
     std::function<void()> checkLog;
+    std::string errorLog;  // only the managed destination, for /restart rollback
     // The terminal tabs reopened at launch (client_home_keep.h), by Tab::id, with the directory each starts in, are
     // opened with the window.
     std::vector<std::pair<std::size_t, std::string>> reopen;
@@ -1884,6 +1885,7 @@ int nexusClientMain(int argc, char** argv) {
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
 #if NEXUS_MACOS || defined(_WIN32)
     if (live && !errorLog.empty()) {
+        a.errorLog = errorLog;
         TabOrderStore log;
         log.where = errorLog;
         log.write = [errorLog](const std::string&, std::string* why) { return rotateClientLog(errorLog, why); };
@@ -2037,6 +2039,12 @@ int nexusClientMain(int argc, char** argv) {
                     prAppHotkeyRegister(prStudioWindowApp(a.window), a.registeredHotkey, kHotkeyTag);
             }
             if (ok) {
+#if NEXUS_MACOS || defined(_WIN32)
+                // The child could have rotated the log before it failed. Our old descriptor would keep
+                // writing to nexus.log.1 after we took the home back.
+                if (saved->released && !a.errorLog.empty() && !appendStderrTo(a.errorLog))
+                    std::fprintf(stderr, "nexus: cannot reopen the client log after restart. Check its permissions.\n");
+#endif
                 writer.resume();
                 a.host.composers.resend();  // whatever the new window wrote, this one's are written again
                 if (saved->kept) {

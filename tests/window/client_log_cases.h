@@ -4,7 +4,6 @@
 #include "client_log.h"
 
 #include <fstream>
-#include <iterator>
 
 inline bool clientLogCases(const std::string& path) {
     using namespace nexus;
@@ -12,7 +11,9 @@ inline bool clientLogCases(const std::string& path) {
     const std::string previous = path + ".1";
     const auto read = [](const std::string& name) {
         std::ifstream in(name);
-        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        char prefix[512];
+        in.read(prefix, sizeof prefix);
+        return std::string(prefix, static_cast<std::size_t>(in.gcount()));
     };
     std::ofstream(previous) << "older generation\n";
     const std::string original = read(path);
@@ -36,5 +37,22 @@ inline bool clientLogCases(const std::string& path) {
     fs::resize_file(path, kClientLogBytes + 1);
     if (!rotateClientLog(path, &why) || !read(previous).starts_with(lines) || fs::exists(previous + ".1")) return false;
     std::fprintf(stderr, "still logging\n");
-    return read(path) == "still logging\n";
+    if (read(path) != "still logging\n") return false;
+
+    // A failed /restart child has rotated the file. The reclaiming parent's descriptor still points to .1.
+    fs::rename(path, previous);
+    std::ofstream(path) << "child\n";
+    if (!appendStderrTo(path)) return false;
+    std::fprintf(stderr, "parent\n");
+    if (read(path) != "child\nparent\n" || read(previous) != "still logging\n") return false;
+
+    // A failed rename leaves stderr and the current log intact.
+    fs::remove(previous);
+    fs::create_directory(previous);
+    fs::resize_file(path, kClientLogBytes);
+    const bool rotated = rotateClientLog(path, &why);
+    fs::remove(previous);
+    if (rotated || why.empty()) return false;
+    std::fprintf(stderr, "kept\n");
+    return fs::file_size(path) > kClientLogBytes;
 }
