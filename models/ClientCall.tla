@@ -56,12 +56,12 @@ Next(fault) ==
               Accept(l, sender, id, fault = "id", fault = "link")
     \/ last = 3 /\ (\A l \in Links : pending[l] = 0) /\ UNCHANGED vars
 
-Run(fault) == Init /\ [][Next(fault)]_vars
-Spec == Run("none")
-Misroute == Run("route")
-RepeatCall == Run("repeat")
-StaleId == Run("id")
-OtherLink == Run("link")
+\* Give TLC an explicit initial predicate and a nullary next action per case.
+NextSpec == Next("none")
+NextMisroute == Next("route")
+NextRepeatCall == Next("repeat")
+NextStaleId == Next("id")
+NextOtherLink == Next("link")
 OnlyOrigin == \A l \in Links : pending[l] # 0 => owner[pending[l]] = l
 Once == ~twice
 MatchingReply == ~wrong /\ returned \cap expired = {}
