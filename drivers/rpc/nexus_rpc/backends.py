@@ -2906,7 +2906,8 @@ class Harness:
     settle_on_resume: bool = False
     private_room: bool = False
     reconnect_tools: bool = False
-    audit_version: bool = False
+    # Only Grok currently pins a release. A new row must explicitly opt out of the check.
+    audit_version: bool = True
     classify_prompt_refusal: bool = False
     agent_env: tuple[str, str] | None = None
     no_memory_env: tuple[str, str] | None = None
@@ -2916,10 +2917,12 @@ class Harness:
 # ones a turn needs. The exported maps also serve the driver walks and their fault controls.
 HARNESSES = MappingProxyType({
     "codex": Harness(
+        audit_version=False,
         name="Codex", start=codex, prompt=codex_prompt, reset=codex_reset_query, idle=codex_idle,
         native_shell=True, account_capacity=True, native_goal=True,
     ),
     "antigravity": Harness(
+        audit_version=False,
         name="Antigravity", start=acp, prompt=acp_prompt, reset=antigravity_reset_query, idle=None,
         queues=True, parks=True, reload_notice=True, project_tools=True, worker_context=True,
         acp=Acp(agents=antigravity_agents, append_system_prompt=True, discover_efforts=True, effort_label="Antigravity",
@@ -2934,6 +2937,7 @@ HARNESSES = MappingProxyType({
                 interject="_x.ai/interject", goal_notification=grok_goal),
     ),
     "muse": Harness(
+        audit_version=False,
         name="Muse", start=muse, prompt=muse_prompt, reset=muse_reset_query, idle=muse_idle,
         project_tools=True, subagent_instructions=True, settle_on_resume=True, private_room=True,
         reconnect_tools=True,
