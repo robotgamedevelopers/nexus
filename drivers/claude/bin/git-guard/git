@@ -3,11 +3,17 @@
 # PATH, with NEXUS_REAL_GIT naming the git it pinned at its start, wall.ts pinnedGit). It runs no git inside a
 # submodule: a submodule's git directory, behind a gitfile in any folder, holds a config of the AI's making (a filter
 # whose clean command git runs), and Claude's own git runs outside the sandbox. A .gitmodules entry's `ignore` beats
-# every -c and config setting, so only the command line holds: status, diff, diff-index and diff-files get
-# --ignore-submodules=all, in place of any they were given. `git submodule`, --recurse-submodules (and clone's
-# --recursive) and submodule.recurse set true (by -c, --config-env, GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT) are
-# refused, and every git it runs takes -c submodule.recurse=false. Then it runs the pinned git, never one from PATH,
-# with the PATH the driver named for git (NEXUS_GIT_PATH), never the caller's.
+# diff.ignoreSubmodules, so:
+#   - every command takes submodule.<name>.ignore=all for each submodule .gitmodules names, and
+#     diff.ignoreSubmodules=all, after the caller's settings (stash, describe --dirty, checkout, commit -a and the rest);
+#   - status, diff, diff-index and diff-files take --ignore-submodules=all last among their options, any other
+#     spelling of it dropped;
+#   - git add, which reads no setting before it looks inside a submodule, has the submodules' paths excluded;
+#   - `git submodule`, --recurse-submodules (and clone's --recursive) and submodule.recurse set true (by -c,
+#     --config-env, GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT) are refused, and every git takes
+#     -c submodule.recurse=false.
+# Then it runs the pinned git, never one from PATH, with the PATH the driver named for git (NEXUS_GIT_PATH), never the
+# caller's.
 real=${NEXUS_REAL_GIT:-}
 refuse() {
     printf 'nexus git guard: %s\n' "$1" >&2
@@ -85,12 +91,109 @@ case ${GIT_CONFIG_PARAMETERS:-} in
         fi ;;
 esac
 
-# The arguments, rebuilt in place: global options, the command, then its own arguments up to `--`.
+# git's PATH: the one the driver gave it (NEXUS_GIT_PATH, wall.ts gitGuardPath: only folders the AI cannot write),
+# never the caller's, since git looks up git-<command>, short-named helpers, ssh, the pager and the editor across the
+# whole PATH. Empty and relative entries (the working directory) are dropped here too; with none given, the system's.
+safe_path=
+old_ifs=$IFS
+IFS=:
+set -f
+for d in ${NEXUS_GIT_PATH:-/usr/bin:/bin}; do
+    case $d in
+        /*) safe_path=${safe_path:+$safe_path:}$d ;;
+    esac
+done
+IFS=$old_ifs
+set +f
+PATH=${safe_path:-/usr/bin:/bin}
+export PATH
+
+# First look: the command, and where it runs (-C, --git-dir, --work-tree), changing nothing.
+command= cdir=. gdir= wtree= next=
+for arg in "$@"; do
+    case $next in
+        C) case $arg in /*) cdir=$arg ;; '') ;; *) cdir=$cdir/$arg ;; esac; next=; continue ;;
+        gdir) gdir=$arg next=; continue ;;
+        wtree) wtree=$arg next=; continue ;;
+        skip) next=; continue ;;
+    esac
+    case $arg in
+        -C) next=C ;;
+        --git-dir) next=gdir ;;
+        --git-dir=*) gdir=${arg#--git-dir=} ;;
+        --work-tree) next=wtree ;;
+        --work-tree=*) wtree=${arg#--work-tree=} ;;
+        -c | --config-env | --namespace | --attr-source | --super-prefix) next=skip ;;
+        -*) ;;
+        *) command=$arg; break ;;
+    esac
+done
+
+# The repository's submodules, by name and path, as its .gitmodules names them: read by git config from the file (or
+# the index's or HEAD's copy when the work tree has none), which runs nothing. Each is given
+# submodule.<name>.ignore=all on the command line, which beats .gitmodules, and diff.ignoreSubmodules=all for any
+# gitlink .gitmodules does not name: then no command looks inside a submodule's work tree, but `git add` over one,
+# which reads no setting: its submodule paths are excluded from the pathspec instead.
+sub_names= sub_paths=
+nl='
+'
+case $command in
+    '' | clone | init | version | help | config | credential* | ls-remote) ;;
+    *)
+        top=$(
+            cd "$cdir" 2>/dev/null || exit 0
+            set --
+            [ -z "$gdir" ] || set -- "$@" "--git-dir=$gdir"
+            [ -z "$wtree" ] || set -- "$@" "--work-tree=$wtree"
+            "$real" -c core.fsmonitor=false "$@" rev-parse --show-toplevel 2>/dev/null
+        )
+        if [ -n "$top" ]; then
+            if [ -f "$top/.gitmodules" ]; then src_args=1; else src_args=0; fi
+            read_modules() { # $1: the key or regexp verb and its arguments after the source
+                if [ "$src_args" = 1 ]; then
+                    "$real" config --no-includes --file "$top/.gitmodules" "$@" 2>/dev/null
+                else
+                    "$real" -C "$top" config --no-includes --blob :.gitmodules "$@" 2>/dev/null ||
+                        "$real" -C "$top" config --no-includes --blob HEAD:.gitmodules "$@" 2>/dev/null
+                fi
+            }
+            keys=$(read_modules --name-only --get-regexp '^submodule\..*\.path$')
+            old_ifs=$IFS
+            IFS=$nl
+            set -f
+            for key in $keys; do
+                case $key in
+                    submodule.*.path) ;;
+                    *) refuse "a submodule name in .gitmodules cannot be read safely: nexus runs no git inside a submodule" ;;
+                esac
+                sub=${key#submodule.}
+                sub=${sub%.path}
+                path=$(read_modules --get "submodule.$sub.path")
+                case $sub$path in
+                    *"$nl"*) refuse "a submodule name in .gitmodules cannot be read safely: nexus runs no git inside a submodule" ;;
+                esac
+                sub_names=$sub_names$sub$nl
+                [ -z "$path" ] || sub_paths=$sub_paths$path$nl
+            done
+            IFS=$old_ifs
+            set +f
+        fi ;;
+esac
+NEXUS_GIT_GUARD_ALL=all
+export NEXUS_GIT_GUARD_ALL
+
+# The arguments, rebuilt in place: global options, the guard's settings just before the command (after the caller's,
+# so they win), the command, then its own arguments. status and diff take --ignore-submodules=all last among their
+# options (before `--` or --end-of-options, else at the end), so no earlier spelling of the option wins.
 n=$#
 i=0
-stage=global    # global, value (a global option's value next), cmd (the command's arguments), rest (after --)
+stage=global    # global, value (a global option's value next), cmd (the command's arguments), rest (after -- or --end-of-options)
 want=           # what the value is for: setting, config-env or plain
-command=
+placed=         # the guard's --ignore-submodules is in
+add_mode=       # git add: -A or -u given
+add_spec=       # git add: a pathspec given
+add_value=      # git add: the next argument is an option's value
+dashdash=       # `--` seen
 while [ "$i" -lt "$n" ]; do
     arg=$1
     shift
@@ -105,6 +208,7 @@ while [ "$i" -lt "$n" ]; do
             set -- "$@" "$arg"
             continue ;;
         rest)
+            [ "$command" != add ] || add_spec=1
             set -- "$@" "$arg"
             continue ;;
         global)
@@ -115,21 +219,41 @@ while [ "$i" -lt "$n" ]; do
                 -C | --git-dir | --work-tree | --namespace | --attr-source | --super-prefix) want=plain stage=value ;;
                 -*) ;;
                 *)
-                    command=$arg
+                    case $arg in
+                        submodule) refuse "git submodule is refused: nexus runs no git inside a submodule" ;;
+                    esac
+                    set -- "$@" -c diff.ignoreSubmodules=all
+                    old_ifs=$IFS
+                    IFS=$nl
+                    set -f
+                    for sub in $sub_names; do
+                        set -- "$@" "--config-env=submodule.$sub.ignore=NEXUS_GIT_GUARD_ALL"
+                    done
+                    IFS=$old_ifs
+                    set +f
                     stage=cmd
                     set -- "$@" "$arg"
-                    case $command in
-                        submodule) refuse "git submodule is refused: nexus runs no git inside a submodule" ;;
-                        status | diff | diff-index | diff-files) set -- "$@" --ignore-submodules=all ;;
-                    esac
                     continue ;;
             esac
             set -- "$@" "$arg"
             continue ;;
     esac
     # The command's own arguments.
+    if [ -n "$add_value" ]; then
+        add_value=
+        set -- "$@" "$arg"
+        continue
+    fi
     case $arg in
-        --)
+        -- | --end-of-options)
+            case $command in
+                status | diff | diff-index | diff-files)
+                    if [ -z "$placed" ]; then
+                        set -- "$@" --ignore-submodules=all
+                        placed=1
+                    fi ;;
+            esac
+            [ "$arg" != -- ] || dashdash=1
             stage=rest
             set -- "$@" "$arg"
             continue ;;
@@ -155,30 +279,51 @@ while [ "$i" -lt "$n" ]; do
     esac
     case $command in
         status | diff | diff-index | diff-files)
-            # Any other --ignore-submodules (or a prefix git would read as it) is dropped: the one given stands.
+            # Every spelling git reads as --ignore-submodules (an abbreviation down to --ig, or its --no- form) is
+            # dropped; the guard's own, last, stands.
             case $name in
-                --ignore-s* | --no-ig*)
+                --ig* | --no-ig*)
                     case --ignore-submodules in "$name"*) continue ;; esac
                     case --no-ignore-submodules in "$name"*) continue ;; esac ;;
+            esac ;;
+        add)
+            case $arg in
+                --pathspec-from-file | --pathspec-from-file=*)
+                    [ -z "$sub_paths" ] || refuse "git add --pathspec-from-file is refused in a repository with submodules: nexus leaves submodule paths out of git add" ;;
+                --chmod) add_value=1 ;;
+                --all | --update | --no-ignore-removal | -[!-]*[Au]* | -[Au]*) add_mode=1 ;;
+                -*) ;;
+                *) add_spec=1 ;;
             esac ;;
     esac
     set -- "$@" "$arg"
 done
 [ "$stage" != value ] || refuse "a global option has no value"
-# git runs with the PATH the driver gave it (NEXUS_GIT_PATH, wall.ts gitGuardPath: only folders the AI cannot write),
-# never the caller's: git looks up git-<command>, short-named helpers, ssh, the pager and the editor across the whole
-# PATH. Empty and relative entries (the working directory) are dropped here too; with none given, the system's own.
-safe_path=
-old_ifs=$IFS
-IFS=:
-set -f
-for d in ${NEXUS_GIT_PATH:-/usr/bin:/bin}; do
-    case $d in
-        /*) safe_path=${safe_path:+$safe_path:}$d ;;
-    esac
-done
-IFS=$old_ifs
-set +f
-PATH=${safe_path:-/usr/bin:/bin}
-export PATH
+case $command in
+    status | diff | diff-index | diff-files)
+        if [ -z "$placed" ]; then
+            set -- "$@" --ignore-submodules=all
+        fi ;;
+    add)
+        # git add reads no setting before it looks inside a submodule's work tree, so its paths leave the pathspec.
+        if [ -n "$sub_paths" ] && { [ -n "$add_spec" ] || [ -n "$add_mode" ]; }; then
+            if [ -z "$add_spec" ]; then
+                [ -n "$dashdash" ] || [ "$stage" = rest ] || set -- "$@" --
+                set -- "$@" ':/'
+            elif [ -z "$dashdash" ] && [ "$stage" != rest ]; then
+                set -- "$@" --
+            fi
+            left=
+            old_ifs=$IFS
+            IFS=$nl
+            set -f
+            for path in $sub_paths; do
+                set -- "$@" ":(exclude,top,literal)$path"
+                left=${left:+$left, }$path
+            done
+            IFS=$old_ifs
+            set +f
+            printf 'nexus git guard: git add leaves out the submodule path(s) %s (stage a submodule commit with git update-index --cacheinfo 160000,<commit>,<path>)\n' "$left" >&2
+        fi ;;
+esac
 exec "$real" -c submodule.recurse=false "$@"
