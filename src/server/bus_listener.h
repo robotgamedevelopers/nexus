@@ -82,6 +82,8 @@ public:
     // place (busNamesMarkProblem); a hook whose nova-bus does not take --nexus-server, or refuses it, is reported once
     // and not started again until that nova-bus, or the mark, changes: never a silent retry.
     void setPrefixedNames(bool prefixed) { prefixed_ = prefixed; }
+    // Whether the inboxes are hooked by their prefixed names: their streams are bus:nexus/<name> (busInboxStream).
+    bool prefixedNames() const { return prefixed_; }
     // One plain line for the server's status: the names the inboxes are hooked by, and what stops them, if anything.
     std::string namesStatus() const;
     // The registry grants each enabled inbox access to one loopback Redis address.
@@ -89,7 +91,7 @@ public:
     std::vector<pollfd> fds() const;
     int waitMs() const;
     // Called in Apply. Wait keeps the parsed message for the next pass. Admit requires
-    // a durable receipt keyed by (inbox, message id), written before flushed().
+    // a durable receipt keyed by (inbox, lane, message id) (sync::BusLane), written before flushed().
     bool serve(const Accept& accept);
     // Called after the batch's durable flush. A refused or disconnected helper retries through nova-bus.
     void flushed();

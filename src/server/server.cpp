@@ -2029,7 +2029,9 @@ bool Server::housePass(Millis now) {
     for (const house::Message& m : house_->pass(wall, settings_.askedEvery, ais)) {
         const std::string prompt = "From nexus itself (not a person or another AI):\n\n" + m.body;
         std::string why;
-        if (!hub_->receiveBus(m.to, m.id, house::kSender, m.body, prompt, &why)) {
+        // Nexus's own messages are on no bus stream: no lane (sync::BusLane). Their ids are names, not stream ids, which
+        // v2's receiveBus refuses, as before (main keeps them with Hub::receiveHouse).
+        if (!hub_->receiveBus(m.to, sync::BusLane{}, m.id, house::kSender, m.body, prompt, &why)) {
             if (houseRefused_.insert(m.id + "/" + m.to).second)
                 std::fprintf(stderr, "nexus-server: house: %s for %s waits: %s\n", m.id.c_str(), m.to.c_str(), why.c_str());
             if (hub_->failed()) return changed;

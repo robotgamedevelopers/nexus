@@ -73,6 +73,9 @@ namespace {
 using namespace nexus;
 using namespace nexus::server;
 
+// The recipient's own inbox stream (bus:<name>), as BusInbox gives every message today: its receipt is (lane, id).
+const nexus::sync::BusLane kInboxLane{"00000000000000000000000000000000", true};
+
 int failures = 0;
 
 #define CHECK(cond)                                                                       \
@@ -512,7 +515,7 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     // Another AI's message over the bus, taken into the turn the same way, stands below the reply so far too.
     std::string why;
     s.hub->setBusSenders({{"ada", {"bea"}}});     // bea in ada's roster: windows show her messages
-    if (!s.hub->receiveBus("ada", "100-0", "bea", "and the licence", "and the licence", &why)) {
+    if (!s.hub->receiveBus("ada", kInboxLane, "100-0", "bea", "and the licence", "and the licence", &why)) {
         std::fprintf(stderr, "drivers_functional: the bus message was refused: %s\n", why.c_str());
         CHECK(false);
     }
@@ -1066,14 +1069,14 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.hub->apply(sync::Action{0, sync::ActionKind::Create, 0, "ada", {}, {}}));
     std::string why;
     auto receive = [&](const std::string& id, const std::string& text) {
-        return s.hub->receiveBus("ada", id, "bea", text, text, &why);
+        return s.hub->receiveBus("ada", kInboxLane, id, "bea", text, text, &why);
     };
-    CHECK(!receive("100-0", "/clear") && !s.hub->hasBusReceipt("ada", "100-0"));
+    CHECK(!receive("100-0", "/clear") && !s.hub->hasBusReceipt("ada", kInboxLane, "100-0"));
     s.hub->reportSignedIn("a1", true);
     CHECK(!receive("0100-0", "/clear") && !receive("18446744073709551616-0", "/clear"));
-    CHECK(!s.hub->receiveBus("ada", "100-0", "bea\nspoof", "/clear", "/clear", &why));
-    CHECK(!s.hub->receiveBus("ada", "100-0", "bea", std::string("x\0y", 3), "/clear", &why));
-    CHECK(!s.hub->hasBusReceipt("ada", "100-0"));
+    CHECK(!s.hub->receiveBus("ada", kInboxLane, "100-0", "bea\nspoof", "/clear", "/clear", &why));
+    CHECK(!s.hub->receiveBus("ada", kInboxLane, "100-0", "bea", std::string("x\0y", 3), "/clear", &why));
+    CHECK(!s.hub->hasBusReceipt("ada", kInboxLane, "100-0"));
     CHECK(receive("100-0", "/clear"));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "/clear\n"); }, 10));
     const auto* primary = s.store.find(kAda);
@@ -1084,7 +1087,7 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(receive("99-0", "/model literal"));
     CHECK(s.driver().waiting == std::vector<std::string>{"/model literal"});
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "human queued")));
-    CHECK(!receive("101-0", "later") && !s.hub->hasBusReceipt("ada", "101-0"));
+    CHECK(!receive("101-0", "later") && !s.hub->hasBusReceipt("ada", kInboxLane, "101-0"));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "human queued\n") && idle(s); }, 10));
     CHECK(receive("101-0", "later"));
@@ -1101,7 +1104,7 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     const auto afterClear = primary->transcript.size();
     CHECK(receive("100-0", "different replay body") && why.empty());
     CHECK(primary->transcript.size() == afterClear && primary->driver.nextTurn == 5);
-    CHECK(!s.hub->hasBusReceipt("bea", "100-0") && !s.hub->hasBusReceipt("ada:100-0", "101-0"));
+    CHECK(!s.hub->hasBusReceipt("bea", kInboxLane, "100-0") && !s.hub->hasBusReceipt("ada:100-0", kInboxLane, "101-0"));
 }
 
 // A driver's credential event reports its account signed in, and the driver runs on the session's account: the
@@ -1295,10 +1298,10 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     const std::string current = "Message from bo on the message bus (id 11-0)\nSubject: editing\n\nedit the reference";
     const std::string later = "Message from cy on the message bus (id 12-0)\nSubject: publishing\n\npublish afterwards";
     std::string why;
-    CHECK(s.hub->receiveBus("ada", "10-0", "bea", "[message.txt (4097 bytes)]", past, &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "10-0", "bea", "[message.txt (4097 bytes)]", past, &why));
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
-    CHECK(s.hub->receiveBus("ada", "11-0", "bo", "edit the reference", current, &why));
-    CHECK(s.hub->receiveBus("ada", "12-0", "cy", "publish afterwards", later, &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "11-0", "bo", "edit the reference", current, &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "12-0", "cy", "publish afterwards", later, &why));
     CHECK(s.serveUntil([&] { return none(s) && s.driver().nextTurn == 5; }, 10));
     CHECK(s.store.find(kAda)->info.account == "a2");
     const std::string sends = readFile(dir + "/sends");
@@ -1314,8 +1317,8 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     CHECK(s.hub->apply(s.action(sync::ActionKind::Send, "/compact")));
     const std::string fresh = "Message from bo on the message bus (id 13-0)\n\nreview final draft";
     const std::string queued = "Message from cy on the message bus (id 14-0)\n\nnotify the editor";
-    CHECK(s.hub->receiveBus("ada", "13-0", "bo", "review final draft", fresh, &why));
-    CHECK(s.hub->receiveBus("ada", "14-0", "cy", "notify the editor", queued, &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "13-0", "bo", "review final draft", fresh, &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "14-0", "cy", "notify the editor", queued, &why));
     // The two that waited go together in the next turn, oldest first (Emma, 2026-12-01: a backlog took a turn each).
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 6; }, 10));
     const std::string all = readFile(dir + "/sends");
@@ -1915,7 +1918,7 @@ void busDefaultInstance(Server& s, const std::string& dir, const std::string& fa
     s.hub->reportSignedIn("a1", true);
     CHECK(s.store.size() == 1 && s.store.find(kAda)->info.instance == first.name);
     std::string why;
-    CHECK(s.hub->receiveBus("ada", "100-0", "bea", "second workspace", "second workspace", &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "100-0", "bea", "second workspace", "second workspace", &why));
     const auto next = s.store.find(2);
     CHECK(next && next->info.instance == second.name);
     if (!next) return;
@@ -1924,8 +1927,8 @@ void busDefaultInstance(Server& s, const std::string& dir, const std::string& fa
 
     std::swap(roster.ais.front().instances[0], roster.ais.front().instances[1]);
     CHECK(s.hub->applyAccounts(roster, "restore default", nullptr));
-    CHECK(s.hub->receiveBus("ada", "100-0", "bea", "duplicate", "duplicate", &why));
-    CHECK(s.hub->receiveBus("ada", "101-0", "bea", "first workspace", "first workspace", &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "100-0", "bea", "duplicate", "duplicate", &why));
+    CHECK(s.hub->receiveBus("ada", kInboxLane, "101-0", "bea", "first workspace", "first workspace", &why));
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && !s.driver().openTurn; }, 10));
     CHECK(next->driver.nextTurn == 2 && s.store.size() == 2);
     CHECK(readFile(dir + "/sends") == "send 1:\nsecond workspace\nsend 1:\nfirst workspace\n");

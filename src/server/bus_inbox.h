@@ -8,10 +8,16 @@
 
 namespace nexus::server {
 
+// This machine's own interface addresses (getifaddrs), IPv4 and IPv6, without a scope.
+std::vector<std::string> localAddresses();
+
 // Receives only on this machine's assigned inboxes. The window sees the durable transcript entry.
 class BusInbox {
 public:
-    BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd);
+    // ownAddresses: this machine's own network addresses, by which its Redis may also be dialled (canonicalBusAddress);
+    // the server's are read from its interfaces (localAddresses).
+    BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd,
+             std::vector<std::string> ownAddresses = localAddresses());
     ~BusInbox();
     // sprintBus: the sprint's Redis with prefixed names, "" with bare (BusGrants::refresh).
     void refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now,
@@ -39,6 +45,7 @@ private:
     int serverDirFd_;
     BusGrants grants_;
     std::string home_, machine_, host_, grantError_;
+    std::vector<std::string> ownAddresses_;
     std::map<std::string, std::string> workspaces_, errors_, inboxes_;
     std::map<std::string, Writing> writing_;
     SprintDesk sprint_;

@@ -15,6 +15,7 @@
 #include "sync/hub.h"
 #include "sync/mirror.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -26,6 +27,9 @@ namespace {
 
 using namespace nexus;
 using namespace nexus::sync;
+
+// The recipient's own inbox stream (bus:<name>), as BusInbox gives every message today: its receipt is (lane, id).
+const nexus::sync::BusLane kInboxLane{"00000000000000000000000000000000", true};
 
 int failures = 0;
 
@@ -584,7 +588,7 @@ void test_peer_reconnect() {
             hub.useAccounts(registry, nullptr);
             CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
             driver.peer = true;
-            CHECK(hub.receiveBus("ada", "100-0", "bo", "Shall we?", "Message from bo\n\nShall we?", &why));
+            CHECK(hub.receiveBus("ada", kInboxLane, "100-0", "bo", "Shall we?", "Message from bo\n\nShall we?", &why));
             auto mark = [](EntryKind kind, std::string text, bool peer) {
                 auto e = std::make_shared<SessionEntry>(SessionEntry{kind, std::move(text), true});
                 e->peer = peer;
@@ -595,7 +599,7 @@ void test_peer_reconnect() {
                                  mark(EntryKind::Bus, "bo\nno envelope", true),
                                  mark(EntryKind::AI, "Mine.", false)}, nullptr));
             driver.peer = false;
-            CHECK(hub.receiveBus("ada", "101-0", "bo", "In your turn", "Message from bo\n\nIn your turn", &why));
+            CHECK(hub.receiveBus("ada", kInboxLane, "101-0", "bo", "In your turn", "Message from bo\n\nIn your turn", &why));
         }
         fs.crash(fs.plan_all(false));
         server::DurableStore ds;
@@ -619,6 +623,73 @@ void test_peer_reconnect() {
             for (std::size_t i : {1, 2, 4}) CHECK(session->entries[i]->peer == want[i]);
         CHECK(stored && stored->busPrompts.size() == 2);    // the envelopes kept beside the marks
     }
+}
+
+// A message is (lane, id), never (recipient, id) (sync::BusLane): two streams that mint the same id in the same
+// millisecond (two senders' lanes to one recipient) are two messages, both given, each once, across a restart; a
+// receipt from before 2026-12-12, keyed by (recipient, id) alone, still keeps its message from being given again on
+// the recipient's own inbox stream, and on no other. Plant: key busReceiptKey by (recipient, id) and the second lane's
+// message is dropped; drop the legacy read and the old receipt's message is given twice.
+void test_bus_lanes() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    accounts::Registry registry;
+    registry.ais.push_back({"ada", {}, {}, {}});
+    const BusLane other{"0123456789abcdef0123456789abcdef", false};
+    const auto busEntries = [](const server::DurableStore& ds) {
+        const auto* stored = ds.find(1);
+        return stored ? std::count_if(stored->transcript.begin(), stored->transcript.end(),
+                                      [](const EntryRef& e) { return e->kind == EntryKind::Bus; })
+                      : std::ptrdiff_t{-1};
+    };
+    store::MemFs fs;
+    std::string why;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        // The receipt a server from before wrote for 2000-0 on ada's inbox stream.
+        CHECK(ds.commit(0, {}, "nexus:bus:in:ada:2000-0", 1, &why));
+        CHECK(hub.receiveBus("ada", kInboxLane, "1000-0", "bo", "from bo", "from bo", &why));
+        CHECK(hub.receiveBus("ada", other, "1000-0", "cy", "from cy", "from cy", &why));
+        CHECK(busEntries(ds) == 2);
+        CHECK(hub.hasBusReceipt("ada", kInboxLane, "1000-0") && hub.hasBusReceipt("ada", other, "1000-0"));
+        CHECK(ds.applied(busReceiptKey("ada", kInboxLane, "1000-0")) && ds.applied(busReceiptKey("ada", other, "1000-0")));
+        CHECK(!ds.applied("nexus:bus:in:ada:1000-0"));     // written under the new key only
+        CHECK(busReceiptKey("ada", kInboxLane, "1000-0") ==
+              "nexus:bus:in2:ada:" + kInboxLane.token + ":1000-0");
+        CHECK(hub.hasBusReceipt("ada", kInboxLane, "2000-0") && !hub.hasBusReceipt("ada", other, "2000-0"));
+        CHECK(hub.receiveBus("ada", kInboxLane, "2000-0", "bo", "replayed", "replayed", &why));
+        CHECK(busEntries(ds) == 2);
+        CHECK(hub.receiveBus("ada", other, "2000-0", "cy", "cy's own", "cy's own", &why));
+        CHECK(busEntries(ds) == 3);
+        // An invalid token names no lane: refused, never keyed.
+        CHECK(!hub.receiveBus("ada", BusLane{"ada:1", false}, "3000-0", "cy", "x", "x", &why) &&
+              why == "The message bus stream is invalid.");
+        CHECK(busReceiptKey("ada", BusLane{"0123456789ABCDEF0123456789ABCDEF", false}, "1-0").empty());
+    }
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    for (const auto* lane : {&kInboxLane, &other}) {
+        for (const auto* id : {"1000-0", "2000-0"}) {
+            CHECK(hub.hasBusReceipt("ada", *lane, id));
+            CHECK(hub.receiveBus("ada", *lane, id, "bo", "again", "again", &why));
+        }
+    }
+    CHECK(busEntries(ds) == 3);
 }
 
 // A compaction's entry (SessionEntry::compaction, the light blue bubble, docs/compaction.md) keeps its mark across journal
@@ -789,8 +860,8 @@ void test_bus_history() {
             previous = std::move(next);
         }
     }
-    CHECK(hub.hasBusReceipt("ada", "123-0"));
-    CHECK(hub.receiveBus("ada", "123-0", "eve", "duplicate", "duplicate", nullptr));
+    CHECK(hub.hasBusReceipt("ada", kInboxLane, "123-0"));
+    CHECK(hub.receiveBus("ada", kInboxLane, "123-0", "eve", "duplicate", "duplicate", nullptr));
     const auto* stored = reopened.find(1);
     CHECK(stored && stored->transcript.size() == 6 && stored->transcript[1]->text == retired &&
           stored->transcript[3]->text == alsoAllowed && stored->transcript[4]->text == allowed);
@@ -1526,7 +1597,7 @@ void test_ledger() {
         CHECK(!later.empty() && driver.given.empty());
         CHECK(!hub.deliverHeld() && driver.given.empty());
         // A message over the message bus stays in bo's inbox while it is off duty.
-        CHECK(!hub.receiveBus("bo", "1764590000000-0", "eve", "hello", "hello", &why) && has(why, "bo is off duty"));
+        CHECK(!hub.receiveBus("bo", kInboxLane, "1764590000000-0", "eve", "hello", "hello", &why) && has(why, "bo is off duty"));
         // ada sees what it sent and where it is.
         list = hub.ledgerAsk(1, Ask("list"), why);
         CHECK(has(list, "You sent, not yet given to its recipient:\n- to bo, sent 2025-12-01T12:03:07Z, \"Stop the bench\": "
@@ -1966,7 +2037,7 @@ void test_close_batch() {
 const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"crash", test_crash},
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
-                         {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
+                         {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect}, {"bus_lanes", test_bus_lanes},
                          {"compaction_reconnect", test_compaction_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text},
                          {"native_bus_outside", test_native_bus_outside},
