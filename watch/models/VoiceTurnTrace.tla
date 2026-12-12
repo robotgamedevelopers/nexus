@@ -6,7 +6,7 @@
 (* watch/tests/voice_walk.cpp drives the code with a seeded random walk    *)
 (* and writes VoiceTurnTraceData.tla beside this module: TraceAis, the      *)
 (* AIs it walks with, and Trace, one record per event: what it was      *)
-(* (act), its arguments (b: the microphone allowed, the hold long enough or *)
+(* (act), its arguments (b: the microphone allowed, the hold usable or      *)
 (* the deadline passed; n: a recording or prompt number; route and f: what  *)
 (* the matcher made of the words, and the AI it named), what the code   *)
 (* returned (ok), and the code's state after it (s).                        *)

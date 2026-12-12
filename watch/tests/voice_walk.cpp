@@ -3,7 +3,7 @@
 // module TLC checks is a behaviour of VoiceTurn.tla. With a fault (built with NEXUS_WATCH_FAULTS), the code is planted
 // wrong and the check must reject its trace.
 //
-//   voice_walk <seed> <steps> <out VoiceTurnTraceData.tla> [silent-mic | unread | drop-on-back]
+//   voice_walk <seed> <steps> <out VoiceTurnTraceData.tla> [fault]
 
 #include <cctype>
 #include <cstdio>
@@ -90,6 +90,15 @@ int main(int argc, char** argv) {
     t.setAis(ais);
     std::vector<std::string> trace{record("init", true, false, 0, "", "", t)};
     Ms now = 0, pressedAt = 0, deadline = 0;
+    // A lost release, with the boundary fixed independently of the implementation.
+    trace.push_back(record("back", t.back(), false, 0, "", "", t));
+    t.unlock();
+    trace.push_back(record("unlock", true, false, 0, "", "", t));
+    trace.push_back(record("press", t.press(0, true), true, 0, "", "", t));
+    trace.push_back(record("tick", t.tick(54999), false, 0, "", "", t));
+    now = 55000;
+    trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
+
     // The events, weighted so that turns run to their end as often as they are cut.
     for (long k = 0; k < steps; ++k) {
         const std::size_t e = pick(19);
@@ -102,15 +111,17 @@ int main(int argc, char** argv) {
             b = chance(85);
             now += 10;
             ok = t.press(now, b);
-            if (ok && t.phase() == Phase::Listening)
+            if (ok && t.phase() == Phase::Listening) {
                 pressedAt = now;
+                deadline = now + VoiceTurn::kMaxListenMs;
+            }
         } else if (e <= 4) {
             act = "release";
             b = chance(75);
             now = std::max(now, pressedAt + (b ? 800 : 50));
-            b = now >= pressedAt + VoiceTurn::kMinTalkMs;
+            b = now >= pressedAt + VoiceTurn::kMinTalkMs && now < pressedAt + VoiceTurn::kMaxListenMs;
             ok = t.release(now);
-            if (t.phase() == Phase::Transcribing)
+            if (ok && t.phase() == Phase::Transcribing)
                 deadline = now + VoiceTurn::kTranscribeMs;
         } else if (e <= 6) {
             act = "transcript";

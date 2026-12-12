@@ -1406,7 +1406,9 @@
   (:id "t-iphone-scroll-model" :type :task :title "iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask" :state :todo)
   (:id "t-ios-lock-trace" :type :task :title "iOS lock depth: a trace check binding the iOS lock glue to ClientLock.tla, so the lock the phone shows is the lock the model proves" :state :todo)
   (:id "t-watch-live-lock" :type :task :title "Live, not latched, wrist and lock state: nothing is spoken while locked, including cues and notices (NexusWatchApp.swift:16-20, Client.swift:94-120)" :state :todo)
-  (:id "t-watch-listening-timeout" :type :task :title "A core timeout on Listening, so a voice turn that hears nothing ends (voice_turn.cpp:263)" :state :todo)
+  (:id "t-watch-listening-timeout" :type :task :title "A core timeout on Listening, so a voice turn that hears nothing ends" :state :done
+   :evidence ("watch/tests/core_test.cpp: watch_unit_turn and watch_unit_capi"
+              "watch/models/VoiceTurn.tla: ListeningEnds, WVtNoListenTimeout and tlc_watchapp_trace_voice_fault_no-listen-timeout"))
   (:id "t-watch-two-prompts" :type :task :title "Two prompts to the same AI lose the first reply: keep both (relay.cpp:483, 414-419)" :state :done
    :evidence ("watch/tests/core_test.cpp: watch_unit_twoprompts (#246)"))
   (:id "t-watch-persist" :type :task :title "Persist across restarts: the relay's events_ and awaits_ over a phone restart (relay.h:225,232); epoch_ and ack_ over a watch restart (relay.cpp:282-292); unapplied_ so lost prompts are told (nexus_watch.cpp:46)" :state :todo)

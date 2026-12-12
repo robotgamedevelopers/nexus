@@ -73,7 +73,7 @@ foreach(seed 1 2 3 4)
     watch_tlc(tlc_watchapp_trace_account_${seed} AccountSwitchTrace AccountSwitchTrace.cfg pass
         WALK watch_relay_walk SEED ${seed} STEPS 400 DATA AccountSwitchTraceData)
 endforeach()
-foreach(fault silent-mic unread drop-on-back speak-locked listen-locked)
+foreach(fault silent-mic unread drop-on-back speak-locked listen-locked no-listen-timeout)
     watch_tlc(tlc_watchapp_trace_voice_fault_${fault} VoiceTurnTrace VoiceTurnTrace.cfg fail:Trace
         WALK watch_voice_walk SEED 1 STEPS 1500 DATA VoiceTurnTraceData FAULT ${fault})
 endforeach()
