@@ -613,6 +613,27 @@ void test_shell_terminal_spawn_options() {
     }
 }
 
+void test_render_stride_overflow_and_decstbm_clamp() {
+    Grid g;
+    CHECK(g.init(10, 24, 16).ok());
+    VtParser vt;
+    // CSI DECSTBM with top > 65535 must clamp (NOT wrap 65536 to 0 and set [0..4]).
+    feed_str(vt, g, "\x1b[65537;5r");
+    CHECK(g.scroll_top() == 0 && g.scroll_bottom() == 23);
+    // Valid DECSTBM still sets 0-based [2..7].
+    feed_str(vt, g, "\x1b[3;8r");
+    CHECK(g.scroll_top() == 2 && g.scroll_bottom() == 7);
+
+    // Regression: width_px * 4u must not wrap in 32-bit unsigned arithmetic and bypass stride check.
+    BannerInfo ban{};
+    std::vector<std::uint8_t> small_px(1024, 0);
+    RenderTarget rt_wrap{small_px.data(), 0x40000008u, 16, 64, 1, RenderTarget::PixelFormat::bgra8};
+    CHECK(render_frame(g, ban, rt_wrap, false).code == platform::Code::invalid);
+
+    RenderTarget rt_over_dim{small_px.data(), 16385u, 16, 16385u * 4u, 1, RenderTarget::PixelFormat::bgra8};
+    CHECK(render_frame(g, ban, rt_over_dim, false).code == platform::Code::invalid);
+}
+
 int main() {
     test_macos_keys_type_once();
     test_font_and_hidpi_pixels();
@@ -625,6 +646,7 @@ int main() {
     test_zero_steady_state_allocs();
     test_slice1_bracketed_paste_breakout_and_display_cap();
     test_shell_terminal_spawn_options();
+    test_render_stride_overflow_and_decstbm_clamp();
     std::printf("core_rescue_test: %d failures\n", g_fails);
     return g_fails == 0 ? 0 : 1;
 }

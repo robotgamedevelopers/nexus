@@ -3,6 +3,7 @@
 // process & connection preservation, handover transfer, power-loss recovery, crash-loop -> Rescue + recovery out of
 // Rescue, and ALL 7 acceptance failure modes from docs/design/nexus-2.md. Zero real time, sockets, or child processes.
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -1282,6 +1283,33 @@ int main() {
             CHECK(fsup.snapshot().phase == supervisor::Phase::running);
             CHECK(fsup.snapshot().last_good == fb2);
         }
+    }
+    {
+        const std::string rroot = fs::absolute("sup_audit_hardening").string();
+        fs::remove_all(rroot);
+        fs::create_directories(rroot);
+
+        supervisor::RecordHeldTable htable(rroot);
+        CHECK_OK(htable.save_meta(0, 3));
+        held::HeldSnapshot snap;
+        CHECK_OK(htable.load(snap));
+        CHECK(snap.next_id >= 1);
+
+        // HeldId == UINT64_MAX must refuse Code::invalid instead of wrapping next_id to 0.
+        record::CoreRecord rec_max_id;
+        rec_max_id.held_processes.push_back(
+            {std::to_string(std::numeric_limits<std::uint64_t>::max()), "pty-driver", "tok1", 100ull, 0ull, 1, {}});
+        CHECK_OK(record::save(rroot, rec_max_id));
+        CHECK_REFUSED(htable.load(snap), Code::invalid);
+
+        // pid > INT64_MAX must refuse Code::invalid instead of wrapping signed pid negative.
+        record::CoreRecord rec_neg_pid;
+        const std::uint64_t over_pid = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1ull;
+        rec_neg_pid.held_processes.push_back({"5", "pty-driver", "tok2", over_pid, 0ull, 1, {}});
+        CHECK_OK(record::save(rroot, rec_neg_pid));
+        CHECK_REFUSED(htable.load(snap), Code::invalid);
+
+        fs::remove_all(rroot);
     }
     return check::finish("core_supervisor_test");
 }
