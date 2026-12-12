@@ -122,6 +122,7 @@ struct AccountMenuStyle {
     float paddingX = 14;            // points either side of a row's text
     float radius = 10;              // the menu's corners
     float maxWidthEm = 22;          // the widest the menu grows, in the tab label's em
+    float tabMoveBias = 1;         // sideways distance must beat this multiple of vertical movement
     float tabMoveThreshold = 12;    // points sideways from the press past which the press is the tab's move
     float dialogTextEm = 16;        // the widest a row's text is in the signed-in accounts dialog and the /account
                                     // card, in their text's em
@@ -222,7 +223,7 @@ public:
     std::optional<std::size_t> hovered() const { return hovered_; }
     float originX() const { return ox_; }
     float originY() const { return oy_; }
-    void setThreshold(float t) { threshold_ = t; }
+    void setThreshold(float t, float bias = 1) { threshold_ = t; bias_ = bias; }
 
     // A press. `onActiveAnchor`: it lands on the active AI's tab (or the iPhone's name at the top of an AI's page), and
     // that AI has accounts to show. Only that press opens the menu, and it is the menu's alone.
@@ -253,14 +254,15 @@ public:
         Step s;
         if (phase_ != Phase::Open) return s;
         const float dx = std::fabs(x - ox_), dy = std::fabs(y - oy_);
-        if (!decided_ && dx > threshold_ && dx > dy) {
+        if (!decided_ && dx > threshold_ && dx > dy * bias_) {
             phase_ = Phase::TabMove;
             hovered_.reset();
             s.closed = true;
             s.startTabMove = true;
             return s;
         }
-        if (dy > threshold_ && dy >= dx) decided_ = true;
+        // The first movement outside the dead zone settles the intent. Ties belong to the menu.
+        if (dx > threshold_ || dy > threshold_) decided_ = true;
         hovered_ = layout.rowAt(x, y);
         s.consumed = true;
         return s;
@@ -297,6 +299,7 @@ private:
     Phase phase_ = Phase::Closed;
     float ox_ = 0, oy_ = 0;
     float threshold_;
+    float bias_ = 1;
     bool decided_ = false;
     std::optional<std::size_t> hovered_;
 };

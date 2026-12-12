@@ -13,6 +13,7 @@
 #pragma once
 
 #include "pr/app_event.h"
+#include "ui_settings.h"
 
 namespace nexus {
 
@@ -45,10 +46,10 @@ inline SoftKeyboardMove softKeyboardMove(SoftKeyboardCause cause, bool hardwareK
 // caller says whether a press began in the box, as frame_host.cpp's tap does (FrameHost::watchTap).
 class PromptTap {
 public:
-    static constexpr float kSlop = 10;      // px, as FrameHost's kTapSlop
+    static constexpr double kSlop = UiScroll{}.touch_slop;
 
     // One event the window took; `pressInPrompt` is read on a PointerDown only. True when it ends a tap on the prompt.
-    bool event(const PrAppEvent& e, bool pressInPrompt) {
+    bool event(const PrAppEvent& e, bool pressInPrompt, double slop = kSlop) {
         switch (e.kind) {
             case PrAppEventKind_PointerDown:
                 tapping_ = e.pointer.button == 0 && pressInPrompt;
@@ -58,7 +59,7 @@ public:
             case PrAppEventKind_PointerMove:
                 if (tapping_ && e.pointer.id == pointer_) {
                     const float dx = e.pointer.position.x - down_.x, dy = e.pointer.position.y - down_.y;
-                    if (dx * dx + dy * dy > kSlop * kSlop) tapping_ = false;
+                    if (dx * dx + dy * dy > slop * slop) tapping_ = false;
                 }
                 return false;
             case PrAppEventKind_PointerCancel:

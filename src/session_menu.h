@@ -85,7 +85,7 @@ public:
     bool keyed() const { return keyed_; }
     float originX() const { return ox_; }
     float originY() const { return oy_; }
-    void setThreshold(float t) { threshold_ = t; }
+    void setThreshold(float t, float bias = 1) { threshold_ = t; bias_ = bias; }
     // Whether Up and Down (and Command-Up/Down) wrap at the ends of the rows: ui_flags session_menu_wrap_sessions, read
     // each frame, shipped true (Glenn, 2026-12-05: "let's add wrapping around"; before, 2026-12-04, false: "maybe it
     // should not wrap. yes.").
@@ -134,14 +134,15 @@ public:
         }
         if (phase_ != Phase::Held) return s;
         const float dx = std::fabs(x - ox_), dy = std::fabs(y - oy_);
-        if (!decided_ && dx > threshold_ && dx > dy) {
+        if (!decided_ && dx > threshold_ && dx > dy * bias_) {
             phase_ = Phase::TabMove;
             hovered_.reset();
             s.closed = true;
             s.startTabMove = true;
             return s;
         }
-        if (dy > threshold_ && dy >= dx) decided_ = true;
+        // The first movement outside the dead zone settles the intent. Ties belong to the menu.
+        if (dx > threshold_ || dy > threshold_) decided_ = true;
         hovered_ = layout.rowAt(x, y);
         s.consumed = true;
         return s;
@@ -310,6 +311,7 @@ private:
     Phase phase_ = Phase::Closed;
     float ox_ = 0, oy_ = 0;
     float threshold_;
+    float bias_ = 1;
     bool decided_ = false;
     bool keyed_ = false;
     bool wrap_ = false;

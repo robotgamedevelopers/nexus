@@ -15,6 +15,7 @@
     "padding_x": 14,
     "radius": 10,
     "row_height": 44,
+    "tab_move_bias": 1,
     "tab_move_threshold": 12
   },
   "account_picker_shortcuts": {},
@@ -726,6 +727,10 @@
     "mono": ""
   },
   "ui_scroll": {
+    "touch_slop": 10,
+    "link_slop": 3,
+    "fling_min_speed": 50,
+    "velocity_window_seconds": 0.1,
     "coast_decay_per_ms": 0.99,
     "hold_pixels_per_second": 2000,
     "hold_tap_seconds": 0.08,

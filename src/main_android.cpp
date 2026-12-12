@@ -681,7 +681,7 @@ void watchPromptTap(App& a, PrStudioWindow* window, const PrAppEvent& e) {
             }
         }
     }
-    if (a.promptTap.event(e, inPrompt)) promptTapped();
+    if (a.promptTap.event(e, inPrompt, a.view.windowApp.surface.scroll.touch_slop)) promptTapped();
 }
 
 // An event for the window, as Prax's Studio window gives it: to nexus, and what nexus does not take to the window's ui.
@@ -698,6 +698,8 @@ void take(App& a, PrStudioWindow* window, const PrAppEvent& e) {
 bool event(void* context, PrStudioWindow* window, const PrAppEvent* e) {
     auto& a = appOf(context);
     a.panned.clear();
+    if (e->kind == PrAppEventKind_PointerDown && !a.pan.holding())
+        a.pan.tuning = a.view.windowApp.surface.scroll;
     a.pan.event(*e, a.view.touchPans(), a.panned);
     if (a.panned.size() == 1 && a.panned[0].kind == e->kind) {
         if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)
