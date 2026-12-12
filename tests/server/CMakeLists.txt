@@ -210,6 +210,11 @@ target_compile_options(client_promotion_test PRIVATE ${warnings})
 add_test(NAME server_unit_client_promotion COMMAND client_promotion_test)
 set_tests_properties(server_unit_client_promotion PROPERTIES LABELS unit TIMEOUT 30)
 add_dependencies(model_checks client_promotion_test)
+tlc_test(tlc_client_receipt_spec ClientReceipt ClientReceipt.cfg pass)
+foreach(receipt_fault skipFile skipDir trustVisible)
+    tlc_test(tlc_client_receipt_witness_${receipt_fault} ClientReceipt witnesses/WClientReceipt_${receipt_fault}.cfg
+             invariant PROPERTY ReceiptDurable)
+endforeach()
 tlc_test(tlc_client_promotion_trace ClientPromotion ClientPromotion.cfg pass
          SIMPLEWALK client_promotion_test DATA ClientPromotionData SEED 1 STEPS 18)
 tlc_test(tlc_client_promotion_trace_faulty_early_rejected ClientPromotion ClientPromotion.cfg invariant

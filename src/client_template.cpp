@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "client_config.h"
+#include "client_file.h"
 #include "client_template_plan.h"
 #include "pr/json.h"
 
@@ -40,21 +41,6 @@ bool readReceipt(const std::string& path, std::uint64_t& revision, std::string& 
         return false;
     }
     return true;
-}
-
-bool writeReceipt(const std::string& path, std::uint64_t revision, std::string& why) {
-    const auto tmp = path + ".new";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out << std::to_string(revision);
-    out.close();
-    std::error_code ec;
-    if (out) {
-        std::filesystem::rename(tmp, path, ec);
-        if (!ec) return true;
-    }
-    std::filesystem::remove(tmp, ec);
-    why = "could not save the template receipt";
-    return false;
 }
 
 bool answer(const std::string& json, std::string* config, std::string& why) {
@@ -114,7 +100,9 @@ bool reconcile(const std::string& home, const std::string& bytes, bool source, s
     std::lock_guard<std::mutex> guard(receipts);
     std::uint64_t seen = 0;
     if (!readReceipt(path, seen, why)) return false;
-    if (offer.revision <= seen) return true;
+    // An earlier rename may be visible even though the directory flush failed. A retry
+    // confirms the visible revision without rewriting it or replaying edits.
+    if (offer.revision <= seen) return confirmClientFile(path, why);
     if (!source) {
         std::string before;
         ClientSettings local;
@@ -137,9 +125,10 @@ bool reconcile(const std::string& home, const std::string& bytes, bool source, s
             if (!answer(clientConfigCall(home, request), nullptr, why)) return false;
         }
     }
-    // Never acknowledge before the apply. A failed receipt write leaves this revision
-    // pending. A retry against the same settings skips a duplicate history entry.
-    return writeReceipt(path, offer.revision, why);
+    // The revision is acknowledged only after both the file and its name are durable.
+    if (replaceClientFile(path, std::to_string(offer.revision), why)) return true;
+    why = "could not save the template receipt (" + why + ")";
+    return false;
 }
 } // namespace
 

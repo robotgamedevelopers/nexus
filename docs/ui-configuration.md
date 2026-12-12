@@ -103,7 +103,10 @@ live edit. On its next connection it takes just the changes since its last succe
 change does not undo a promotion. To replace the template, check the desired settings and promote again.
 
 The source gets a second numbered call on the same link after publication. It records the revision without
-writing settings, so edits made since export survive reconnect. If the server cannot confirm publication, the
+writing settings, so edits made since export survive reconnect. On macOS and Linux the client flushes a
+temporary receipt, renames it over the old one and flushes the containing directory before confirming.
+A failed directory flush can leave the new revision visible. A retry flushes the existing file and its
+directory again before confirming it, without replaying edits. If the server cannot confirm publication, the
 source records nothing. If publication succeeds but the source disconnects or cannot save its receipt, the
 template still exists. The source may take the update on reconnect. A lost answer does not guarantee rollback.
 

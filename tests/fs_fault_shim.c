@@ -2,6 +2,7 @@
 // and makes a fault the kernel will not make on demand. Set by the test's environment:
 //
 //   NEXUS_SHIM_DIR_SYNCS=<file>   each fsync of a directory appends "<dev> <ino>\n" of that directory to <file>
+//   NEXUS_SHIM_FSYNC_FAIL=file|directory   fail fsync on that kind of descriptor with EIO
 //   NEXUS_SHIM_READDIR_FAIL=1     every readdir fails with EIO
 //   NEXUS_SHIM_WAITPID_RELEASE=<fifo>  the first waitpid(pid, WNOHANG) writes a line to <fifo> (waiting for its reader)
 //                                 and then waits for pid to end before it asks: a child that ends between a caller's
@@ -28,6 +29,13 @@ int fsync(int fd) {
     }
     const char* log = getenv("NEXUS_SHIM_DIR_SYNCS");
     struct stat st;
+    const char* fail = getenv("NEXUS_SHIM_FSYNC_FAIL");
+    if (fail != NULL && fstat(fd, &st) == 0 &&
+        ((S_ISREG(st.st_mode) && strcmp(fail, "file") == 0) ||
+         (S_ISDIR(st.st_mode) && strcmp(fail, "directory") == 0))) {
+        errno = EIO;
+        return -1;
+    }
     if (log != NULL && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
         const int saved = errno;
         const int out = open(log, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
