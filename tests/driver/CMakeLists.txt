@@ -88,6 +88,8 @@ tlc_test(tlc_claude_driver_secrets ClaudeDriver MCClaudeDriverSecrets.cfg pass W
 # with two secret asks and two setting values (197,452 states, 20 s on eight workers).
 tlc_test(tlc_claude_driver_two_settings ClaudeDriver MCClaudeDriverTwo.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_claude_driver_secrets_wide ClaudeDriver MCClaudeDriverSecretsWide.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_claude_driver_witness_answered_resume WDrvAnsweredResume WDrvAnsweredResume.cfg invariant
+         PROPERTY AnsweredResume)
 tlc_test(tlc_claude_driver_witness_done_left_open WDrvDoneLeftOpen WDrvDoneLeftOpen.cfg invariant PROPERTY OneDone)
 tlc_test(tlc_claude_driver_witness_apply_during_interrupt WDrvApplyDuringInterrupt WDrvApplyDuringInterrupt.cfg
          invariant PROPERTY StopNeverLater)

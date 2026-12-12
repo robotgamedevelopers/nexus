@@ -6,7 +6,7 @@ EXTENDS ClaudeDriver
 DoneLeftOpen ==
     /\ wrote' = CloseText \o <<W("done-stopped", open)>>
     /\ dones' = [dones EXCEPT ![open] = @ + 1]
-    /\ UNCHANGED <<driver, sent, want, turnWant>>
+    /\ UNCHANGED <<driver, sent, answered, want, turnWant>>
 
 BrokenStop(n) == StopWith(n, DoneLeftOpen, StopRunning(n))
 

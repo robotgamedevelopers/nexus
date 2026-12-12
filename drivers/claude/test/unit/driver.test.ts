@@ -1139,6 +1139,92 @@ void test('a --resume id Claude finds unknown only when the turn starts: a new s
     assert.equal(host.exitCode, undefined);
 });
 
+void test('a stopped resume stays pending only if the result reports the session missing', async () => {
+    const why = 'No conversation found with session ID: kept';
+    for (const missing of [true, false]) {
+        const { host, driver } = await started({ resume: 'kept' });
+        const first = host.harness;
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+        await settle();
+        driver.feed(line({ kind: 'stop', turn: 1 }));
+        await settle();
+        first.emit(result('kept', { subtype: 'error_during_execution', errors: [missing ? why : 'Interrupted'] }));
+        await settle();
+        assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'stopped'));
+        assert.equal(host.harnesses.length, 1);
+        driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+        await settle();
+        first.emit(result('kept', { subtype: 'error_during_execution', errors: [why] }));
+        await settle();
+        assert.equal(errorOf(host.take()).code, missing ? 'session-not-found' : 'harness');
+        assert.equal(host.harnesses.length, missing ? 2 : 1);
+        if (missing) assert.deepEqual(host.harness.prompts, ['second']);
+    }
+});
+
+void test('a replacement process has to confirm the resume again', async () => {
+    const host = new TestHost();
+    let failed = false;
+    host.prepare = (h) => {
+        const initial = host.harnesses.length === 1;
+        Object.assign(h, { mcpServerStatus: () => Promise.resolve([{
+            name: 'nexus', status: initial && failed ? 'failed' : 'connected', error: 'drop',
+        }]) });
+    };
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'kept', settingSources: [] });
+    driver.start();
+    await settle();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+    await settle();
+    host.harness.emit(result('kept'));
+    await settle();
+    failed = true;
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+    await settle();
+    assert.equal(host.harnesses.length, 2);
+    assert.equal(host.harness.start.resume, 'kept');
+    host.harness.emit(result('kept', { subtype: 'error_during_execution',
+        errors: ['No conversation found with session ID: kept'] }));
+    await settle();
+    assert.equal(host.harnesses.length, 3);
+    assert.deepEqual(host.harness.prompts, ['second']);
+});
+
+void test('a missing conversation after the resumed query answered never replaces the session or replays a prompt', async () => {
+    for (const source of ['result', 'stream']) {
+        const { host, driver } = await started({ resume: 'kept' });
+        const first = host.harness;
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+        await settle();
+        first.emit(result('kept'));
+        await settle();
+        assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'ok'));
+
+        driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+        await settle();
+        const why = 'No conversation found with session ID: kept';
+        if (source === 'result') {
+            first.emit(result('kept', { subtype: 'error_during_execution', errors: [why] }));
+        } else {
+            first.finish(new Error(why));
+        }
+        await settle();
+        const out = host.take();
+        assert.equal(host.harnesses.length, 1);
+        assert.deepEqual(first.prompts, ['first', 'second']);
+        assert.ok(!out.some((m) => m.kind === 'session'));
+        assert.equal(errorOf(out).code, 'harness');
+        assert.equal(errorOf(out).turn, 2);
+        if (source === 'result') {
+            assert.ok(out.some((m) => m.kind === 'done' && m.turn === 2 && m.outcome === 'error'));
+            assert.equal(host.exitCode, undefined);
+        } else {
+            assert.ok(!out.some((m) => m.kind === 'done'));
+            assert.equal(host.exitCode, 1);
+        }
+    }
+});
+
 void test('a model Claude cannot run goes back to the one before from the next turn', async () => {
     const { host, driver } = await started({ model: 'opus' });
     host.untraced = 'a model Claude cannot run';
@@ -2134,17 +2220,12 @@ void test('nexus_health status meter tracks real Claude fixture shapes, sub-agen
     await settle();
     lost.harness.emit(init(S));
     lost.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.25 }));
-    lost.harness.emit({
-        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
-        modelUsage: { 'claude-opus-5-5': { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
-    } as unknown as SDKMessage);
+    // Supply usage with the first (missing-session) result. A successful result would have
+    // confirmed the resume, so a later stream error must keep that conversation's meter.
+    lost.harness.emit(result('gone-meter', { cost: 0.05, subtype: 'error_during_execution',
+        errors: ['No conversation found with session ID: gone-meter'] }));
     await settle();
-    const lostHealthBefore = lost.harness.start.health;
-    assert.ok(lostHealthBefore);
-    assert.match(await lostHealthBefore(), /cost \$0\.05; quota 5h 75% left\.$/u);
-
-    lost.harness.finish(new Error('Claude Code returned an error result: No conversation found with session ID: gone-meter'));
-    await settle();
+    assert.equal(lost.harnesses.length, 2);
     const lostHealthAfter = lost.harness.start.health;
     assert.ok(lostHealthAfter);
     assert.ok((await lostHealthAfter()).endsWith('\nMeter: quota 5h 75% left.'));
