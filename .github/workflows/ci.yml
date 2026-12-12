@@ -51,7 +51,7 @@ env:
 # A pull request's run is superseded by a newer push to it: one group per workflow and pull request number, and the
 # newer run cancels the older one, queued or running. A run on main never is: each commit to main has a group of its
 # own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
-# finished result. The cancelled run ends at once only because its verdict jobs skip in a cancelled run (ci-everywhere,
+# finished result. The cancelled run ends at once only since its verdict jobs skip in a cancelled run (ci-everywhere,
 # below); the newer run waits for it to end. The reusable workflows it calls (tailscale.yml) set no concurrency of their
 # own: there github.workflow is the caller's, so a group there would be this one, and the call would wait on itself.
 concurrency:
