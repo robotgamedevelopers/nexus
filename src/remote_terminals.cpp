@@ -472,7 +472,6 @@ bool RemoteTerminals::pointer(Tab& t, const PrAppEvent& e) {
             !prUiLocalPoint(kit_->ui, node, wheel ? e.scroll.position : e.pointer.position, &local)) return false;
     }
     PrAppEvent input = e;
-    prAppEventSetPosition(&input, local);
     if (cancel) {
         input.kind = PrAppEventKind_PointerUp;
         input.pointer.button = t.button;
@@ -481,12 +480,20 @@ bool RemoteTerminals::pointer(Tab& t, const PrAppEvent& e) {
     {
         Locked screen(t.view);
         const PrUVec2 extent = prVtermExtent(screen.vterm);
+        const auto columns = std::min(extent.x, t.held->columns);
+        const auto rows = std::min(extent.y, t.held->rows);
+        if (!columns || !rows) return false;
         const bool hit = local.x >= origin.x && local.y >= origin.y &&
-            local.x < origin.x + cell.x * std::min(extent.x, t.held->columns) &&
-            local.y < origin.y + cell.y * std::min(extent.y, t.held->rows);
+            local.x < origin.x + cell.x * columns && local.y < origin.y + cell.y * rows;
         const bool reporting = (prVtermModes(screen.vterm) & PrVtermModeFlag_MouseReports) != 0;
         if (!t.capture.route(event, wheel ? 0 : e.pointer.id, hit,
                 (e.modifiers & PrAppModifierFlag_Shift) != 0, reporting)) return false;
+        // The copy can be larger than the server while resizing. Clamp a captured drag to their overlap.
+        if (!hit) {
+            local.x = std::clamp(local.x, origin.x, origin.x + cell.x * (columns - 0.5f));
+            local.y = std::clamp(local.y, origin.y, origin.y + cell.y * (rows - 0.5f));
+        }
+        prAppEventSetPosition(&input, local);
         if (!wheel) t.lastPoint = local;
         if (event == Event::Press) t.button = e.pointer.button;
         const PrVtermInputDesc desc{.origin = origin, .cellExtent = cell};

@@ -10,6 +10,9 @@ namespace nexus {
 
 class TerminalPointer {
 public:
+#ifdef NEXUS_TERMINAL_POINTER_WALK
+    bool allowOrphan = false;
+#endif
     enum class Event { Press, Move, Release, Wheel };
     bool route(Event event, std::uint32_t id, bool overGrid, bool shift, bool reporting) {
         const bool hit = overGrid && !shift && reporting;
@@ -20,7 +23,12 @@ public:
             return true;
         }
         if (event == Event::Move) return owner_ ? *owner_ == id : hit;
-        if (owner_ != id) return false;
+        if (owner_ != id) {
+#ifdef NEXUS_TERMINAL_POINTER_WALK
+            if (allowOrphan) return true;
+#endif
+            return false;
+        }
         owner_.reset();
         return true;
     }

@@ -116,6 +116,7 @@ public:
     bool takeCloseAsked(std::size_t id) override { return closeAsked_.erase(id) != 0; }
 
 private:
+    friend struct RemoteTerminalFrameTest;
     struct Tab {
         TerminalPointer capture;
         std::uint8_t button = 0;

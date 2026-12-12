@@ -9,6 +9,7 @@
 //
 // No clock (the frames' time is made up), no process, no socket, no network: the screen is painted from the state.
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -19,6 +20,7 @@
 #include "pr/kit_panel.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
+#include "pr/terminal.h"
 #include "pr/text.h"
 #include "pr/ui.h"
 
@@ -30,6 +32,17 @@
 #include "test_link_port.h"
 #include "ui_compositor.h"
 #include "view.h"
+
+namespace nexus {
+
+// Read Prax metrics directly so a wrong origin or cell conversion in the window cannot bless its own result.
+struct RemoteTerminalFrameTest {
+    static PrTerminal* screen(RemoteTerminals& terminals, std::size_t id) {
+        return terminals.tabs_.at(id).view;
+    }
+};
+
+} // namespace nexus
 
 namespace {
 
@@ -201,7 +214,21 @@ void mouseReports() {
         if (w.model.tab(i).kind == TabKind::Terminal) w.model.select_tab(i);
     for (int i = 0; i < 8; ++i) w.frame();
     const PrRect box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, prUiFocus(w.ui), PrLayoutCoordinates_Viewport));
-    const PrVec2 at{box.left + 50, box.top + 6};
+    auto* screen = RemoteTerminalFrameTest::screen(*w.terminals, w.model.tab(w.model.active()).id);
+    const PrVec2 cell = prTerminalCellExtent(screen);
+    const PrVec2 origin = prTerminalScreenOrigin(screen);
+    const PrVec2 at{box.left + origin.x + cell.x / 2, box.top + origin.y + cell.y / 2};
+    // The fake server holds 80 by 24 even if the terminal just requested a larger screen.
+    std::uint32_t columns = 0, rows = 0;
+    for (const auto& action : w.link.sent) {
+        if (action.kind != sync::ActionKind::TerminalResize) continue;
+        columns = std::min<std::uint32_t>(action.columns, 80);
+        rows = std::min<std::uint32_t>(action.rows, 24);
+    }
+    CHECK(columns > 1 && rows > 1);
+    if (columns <= 1 || rows <= 1) return;
+    const PrVec2 last{at.x + cell.x * (columns - 1), at.y + cell.y * (rows - 1)};
+    const std::string edge = std::to_string(columns) + ";" + std::to_string(rows);
     w.link.sent.clear();
     auto pointer = [&](PrAppEventKind kind, PrVec2 point, PrAppModifierFlags modifiers = 0) {
         PrAppEvent e{};
@@ -213,49 +240,56 @@ void mouseReports() {
         e.pointer.type = PrAppPointerType_Mouse;
         return w.host.event(e);
     };
-    auto report = [&](const char* prefix, char end) {
+    auto report = [&](const std::string& expected) {
         CHECK(w.link.sent.size() == 1);
         if (w.link.sent.empty()) return;
         const auto& a = w.link.sent.front();
         CHECK(a.kind == sync::ActionKind::TerminalInput);
         CHECK(a.terminal == (kEpoch << 32 | 1));
-        CHECK(a.secret.bytes().starts_with(prefix));
-        CHECK(!a.secret.empty() && a.secret.bytes().back() == end);
+        CHECK(a.secret.bytes() == expected);
         w.link.sent.clear();
     };
+    CHECK(origin.x > 0);
+    CHECK(!pointer(PrAppEventKind_PointerDown, {box.left + origin.x / 2, at.y}));  // command gutter
+    pointer(PrAppEventKind_PointerUp, at);
     pointer(PrAppEventKind_PointerDown, {at.x, box.bottom + 5});
     pointer(PrAppEventKind_PointerUp, at);
     pointer(PrAppEventKind_PointerDown, at, PrAppModifierFlag_Shift);
     pointer(PrAppEventKind_PointerUp, at);
     CHECK(w.link.sent.empty());
     CHECK(pointer(PrAppEventKind_PointerDown, at));
-    report("\x1b[<0;", 'M');
-    CHECK(pointer(PrAppEventKind_PointerMove, {at.x + 40, at.y}));
-    report("\x1b[<32;", 'M');
-    CHECK(pointer(PrAppEventKind_PointerUp, {box.right + 1, at.y}));
-    report("\x1b[<0;", 'm');
+    report("\x1b[<0;1;1M");
+    const PrVec2 beyond{box.right + 10, box.bottom + 10};
+    CHECK(pointer(PrAppEventKind_PointerMove, beyond));
+    report("\x1b[<32;" + edge + "M");
+    CHECK(pointer(PrAppEventKind_PointerUp, beyond));
+    report("\x1b[<0;" + edge + "m");
+    CHECK(pointer(PrAppEventKind_PointerDown, last));
+    report("\x1b[<0;" + edge + "M");
+    CHECK(pointer(PrAppEventKind_PointerUp, last));
+    report("\x1b[<0;" + edge + "m");
     PrAppEvent wheel{};
     wheel.kind = PrAppEventKind_Scroll;
     wheel.scroll.position = at;
     wheel.scroll.unit = PrAppScrollUnit_Line;
     wheel.scroll.delta.y = -1;
     CHECK(w.host.event(wheel));
-    report("\x1b[<64;", 'M');
+    report("\x1b[<64;1;1M");
     CHECK(pointer(PrAppEventKind_PointerDown, at));
-    report("\x1b[<0;", 'M');
+    report("\x1b[<0;1;1M");
     w.terminals->update(w.model.tab(w.model.active()).id);  // hidden with a press outstanding
-    report("\x1b[<0;", 'm');
+    report("\x1b[<0;1;1m");
     pointer(PrAppEventKind_PointerUp, at);
     CHECK(w.link.sent.empty());
     w.serve("1003,1006");
     w.frame();
     w.link.sent.clear();
-    CHECK(pointer(PrAppEventKind_PointerMove, {at.x + 20, at.y}));
-    report("\x1b[<35;", 'M');
+    CHECK(pointer(PrAppEventKind_PointerMove, {at.x + cell.x, at.y}));
+    report("\x1b[<35;2;1M");
     CHECK(pointer(PrAppEventKind_PointerDown, at));
-    report("\x1b[<0;", 'M');
+    report("\x1b[<0;1;1M");
     CHECK(pointer(PrAppEventKind_PointerCancel, {}));
-    report("\x1b[<0;", 'm');
+    report("\x1b[<0;1;1m");
     w.serve();
     w.frame();
     w.link.sent.clear();

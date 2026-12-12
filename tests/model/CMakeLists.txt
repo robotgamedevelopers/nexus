@@ -1728,8 +1728,9 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(terminal_pointer_walk PRIVATE ${warnings})
     add_dependencies(model_checks terminal_pointer_walk)
     tlc_test(tlc_terminals_pointer_spec TerminalPointer TerminalPointer.cfg pass)
-    tlc_test(tlc_terminals_pointer_orphan TerminalPointer witnesses/WTerminalPointer.cfg invariant
-             PROPERTY OnlyOwnRelease)
+    tlc_test(tlc_terminals_pointer_orphan TerminalPointerTrace TerminalPointerTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1
+             STEPS 200 FAULTY orphan)
     tlc_test(tlc_terminals_pointer_trace TerminalPointerTrace TerminalPointerTrace.cfg pass
              SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1 STEPS 200)
     tlc_test(tlc_terminals_pointer_faulty TerminalPointerTrace TerminalPointerTrace.cfg invariant
