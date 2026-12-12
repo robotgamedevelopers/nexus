@@ -154,12 +154,15 @@ later field goes after them.
   The server's health check sets them (`src/server/ai_health.h`, docs/accounts.md "Is each AI ready?"); a window
   shows a not-ready AI's tab with its state cursor red (the hub shows its idle sessions down), and an older window skips the fields (`ais_unit_health` `wire`).
 - Absent dashboards (a server from before them, or a link of format 3 or older): **none**.
-  `SessionsDiff.dashboards` (`[]Dashboard`, each a `name` and a `url`, both `*string`) is the list of dashboards
-  the server offers, from its config's `dashboard <url> <name>` lines in their order (`~/.nexus/server/config`,
+  `SessionsDiff.dashboards` (`[]Dashboard`, each a `name`, a `url` and an optional `id`, all `*string`) is the list of dashboards
+  the server offers, from its config's `dashboard [id=<id>] <url> <name>` lines in their order (`~/.nexus/server/config`,
   `server/home.h`; none by default), whole in every diff. A window shows one tab per dashboard at the head of its
   strip, labelled with its name, and the page at its address (`sync/dashboards.h` holds the bounds: at most 16, a
   name of 1 to 64 bytes, an `http://` or `https://` address of at most 2048 bytes, no name twice); with none, no
-  dashboard tab. An older window skips the field. Formats 1 to 3 carry none (`sync_unit`
+  dashboard tab. The appended `id` selects the [dashboard profile](ui-configuration.md#dashboard-pages).
+  An explicit ID has 1–64 ASCII letters, digits, dots, hyphens or underscores. An absent ID defaults to the name.
+  Effective IDs must be unique. Older readers skip the added field, so the format number stays the same.
+  Formats 1 to 3 carry none (`sync_unit`
   `sessions_dashboards_appended`).
 - Absent terminals (a server from before them): **the server runs none**. They read through (rule 5): no number moved.
   `SessionsDiff.terminals_served` (`bool`, default false) says the server runs terminals (`docs/terminals.md`);

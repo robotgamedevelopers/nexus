@@ -266,6 +266,7 @@ table Dashboard
 {
     name *string
     url  *string
+    id   *string  // optional stable dashboard profile key, absent means name
 }
 
 // One row of a terminal's screen (sync/terminal_state.h): its index from the top, and its cells as text with the

@@ -2,7 +2,7 @@
 // ~/.nexus/client (client_home.h).
 //
 //   config            the server's settings (config.h): `machine <name>`, this machine's name in the fleet, and a
-//                     `dashboard <url> <name>` line for each dashboard the windows show (sync/dashboards.h)
+//                     `dashboard [id=<id>] <url> <name>` line for each dashboard the windows show (sync/dashboards.h)
 //   drivers           which program is each AI's driver (server/driver_table.h)
 //   store/            the sessions and the applied counters (src/store)
 //   server.sock       the control socket, mode 0600
@@ -59,7 +59,7 @@ inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bu
 // 2026-11-30; sync/bus_peer.h outsideBusName, docs/accounts.md "AIs outside Nexus").
 inline constexpr bool kPrefixedBusNamesDefault = false;
 
-// The list keys: dashboard, `dashboard <url> <name>` on as many lines as there are dashboards, in the order of the
+// The list keys: dashboard, `dashboard [id=<id>] <url> <name>` on as many lines as there are dashboards, in the order of the
 // windows' tabs (sync/dashboards.h). None is the default: the windows then show no dashboard tab.
 inline const std::vector<std::string> kServerConfigListKeys{"dashboard"};
 

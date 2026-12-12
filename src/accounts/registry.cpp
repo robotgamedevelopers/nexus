@@ -10,9 +10,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <memory>
 
 #include "pr/json.h"
+#include "pr/utf8.h"
 
 namespace nexus::accounts {
 
@@ -290,6 +292,22 @@ const char* const kOldHomeRule =
 const char* const kHomeRootRule =
     "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/nexus\"";
 
+// Match projectStateOf in drivers/claude/src/wall.ts. Its regexp replaces each non-ASCII-alphanumeric
+// UTF-16 code unit, so a supplementary code point contributes two dashes, not four UTF-8 bytes.
+std::string claudeProject(std::string_view dir) {
+    std::string project;
+    for (std::size_t pos = 0; pos < dir.size();) {
+        std::uint32_t ch = 0;
+        pos += prUtf8Decode(pr(dir), pos, &ch);
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+            project += static_cast<char>(ch);
+        } else {
+            project += ch > 0xffff ? "--" : "-";
+        }
+    }
+    return project;
+}
+
 } // namespace
 
 unsigned Registry::maxSubagents(std::string_view aiName) const {
@@ -430,6 +448,13 @@ std::vector<std::string> problems(const Registry& r) {
             out.push_back("accounts.json: the account \"" + a.name + "\" is there twice; keep one");
         }
     }
+    // A session can switch to any linked Claude account, even when the default uses another provider.
+    struct Owner {
+        std::string_view ai;
+        const Instance* instance;
+    };
+    using Owners = std::map<std::string_view, Owner>;
+    std::map<std::pair<std::string, std::string>, Owners> projects;
     std::set<std::string> ais;
     std::set<std::string> labels;
     for (const AI& f : r.ais) {
@@ -448,6 +473,7 @@ std::vector<std::string> problems(const Registry& r) {
             out.push_back("ais.json: the AI \"" + f.name + "\" is there twice; keep one");
         }
         std::set<std::string> links;
+        std::vector<std::string_view> claudeAccounts;
         for (const std::string& a : f.accounts) {
             if (r.account(a) == nullptr) {
                 out.push_back("ais.json: the AI \"" + f.name + "\" links to the account \"" + a + "\", which " +
@@ -467,6 +493,7 @@ std::vector<std::string> problems(const Registry& r) {
         // A session on an account billed at API rate is always limited: so its AI may not say otherwise.
         for (const std::string& a : f.accounts) {
             const Account* acc = r.account(a);
+            if (acc && acc->provider == "claude") claudeAccounts.push_back(a);
             if (f.admin && acc != nullptr && acc->billing == Billing::Api) {
                 out.push_back("ais.json: the AI \"" + f.name + "\" has \"admin\": true and links to the account \"" +
                               a + "\", which accounts.json bills at API rate; an AI on an API-billed account is always "
@@ -520,6 +547,22 @@ std::vector<std::string> problems(const Registry& r) {
             if (!isDir(i.dir)) {
                 out.push_back(named + " has the dir \"" + i.dir + "\", which is not an absolute path (" + kDirRule +
                               "); correct it");
+                continue;
+            }
+            if (claudeAccounts.empty()) continue;
+            std::string machine = i.machine;
+            for (char& c : machine) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            auto& owners = projects[{machine, claudeProject(i.dir)}];
+            for (const auto account : claudeAccounts) {
+                const auto [it, inserted] = owners.emplace(account, Owner{f.name, &i});
+                const auto& first = it->second;
+                if (inserted || first.ai == f.name) continue;
+                out.push_back(named + " (" + i.dir + ") shares a Claude project folder with AI " +
+                              quoted(first.ai) + "'s instance " + quoted(first.instance->name) + " (" +
+                              first.instance->dir + ") on account " + quoted(account) + " on " + i.machine +
+                              ". Rename the working directory for " + quoted(f.name) +
+                              " and update its dir so the paths differ by a letter or digit");
+                break;
             }
         }
     }
