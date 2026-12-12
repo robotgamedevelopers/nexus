@@ -3821,7 +3821,7 @@ void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned per
 }
 
 // An account whose usage can be looked up outside a turn (Server::usageCommand): a signed-in Claude subscription with
-// a verified email, or a Codex one. A Claude slot with no email, Grok, Muse and Antigravity say what they say only on
+// a verified email, Codex or Antigravity. A Claude slot with no email, Grok and Muse say what they say only on
 // their own turns, and an API-billed account has no included usage: none is asked at a switch (docs/accounts.md,
 // "Credits at a switch").
 bool Hub::lookable(const std::string& account) const {
@@ -3999,6 +3999,12 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
     if (reading && lookable(account)) {
         const bool codex = row->provider == "codex";
         const bool agy = row->provider == "antigravity";
+        // Cloud Code returns a snapshot. A disabled or retired model must not keep winning the maximum
+        // on /usage or crowd new models out of the bounded cache. Keep the limit mark (window zero).
+        if (agy && (!reading->buckets.empty() || reading->shortWindow >= 0)) {
+            if (auto it = quota_.find(account); it != quota_.end())
+                std::erase_if(it->second, [](const auto& w) { return w.first.first != 0; });
+        }
         setVerifiedQuota(account, reading->weekly, reading->fable, reading->shortWindow,
                          (codex || agy) && reading->beyond);
         for (const auto& bucket : reading->buckets) {

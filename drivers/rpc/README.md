@@ -134,5 +134,11 @@ A `usage-limit` carries `resets_at` only as the harness said it: Muse's failure
 (`quota.resetsAtMs`), else the usage the turn read (Codex's used-up rate-limit
 window, Muse's used-up usage window, Grok's used-up billing period's end), else one
 query of the harness's usage read (`backends.RESET_QUERIES`), made once while the
-account is out. Antigravity reports no quota over ACP, so its limit carries none
-(docs/driver-protocol.md, `usage-limit`).
+account is out. Antigravity reports no quota over ACP. Its reset query reads
+Cloud Code. A verification refusal can also ask Cloud Code for a missing link.
+
+Ordinary Antigravity prompts report their token meter without polling Cloud Code.
+A person's `/usage` or account switch asks the server for model quotas. The
+server shares one lookup per account per five minutes across sessions, with the
+existing exception when a reset arrives. The latest nonempty snapshot replaces
+the previous model windows. The usage card shows the highest percentage.

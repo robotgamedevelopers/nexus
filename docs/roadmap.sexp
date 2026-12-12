@@ -216,7 +216,7 @@
      ("pl-antigravity-sweep" "Harness model lists expire daily; /update makes the next session refresh across every harness")
      ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")
      ("pl-claude-version" "Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does")
-     ("pl-antigravity-usage" "Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline")
+     ("pl-antigravity-usage" "Antigravity’s /usage reads per-model quotas through Cloud Code. Keep that path until an offline fixture verifies the output of agy -p /quota --output-format json and checks login refresh beside a running host. Keep the five-minute limit per account and never start a model turn for /usage.")
      )
    :columns (("done" "done"))
    :cells (
