@@ -251,17 +251,20 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
         None
     };
     if verb == "apply" || last_apply.is_some() {
-        let candidate = match last_apply {
+        let next = match last_apply {
             Some(n) => {
                 ensure!(
                     history[n].get("after") == Some(settings),
                     "the client settings changed since the last apply. Undo would overwrite those changes"
                 );
-                json!({"version": LAYER_VERSION, "settings": history[n]["before"]})
+                // Restore the exact previous local layer, including retired preferences.
+                // The window still validates the result before publishing it.
+                let before = &history[n]["before"];
+                ensure!(before.is_object(), "missing previous settings in client history");
+                before.clone()
             }
-            None => request["config"].clone(),
+            None => replacement(&request["config"])?,
         };
-        let next = replacement(&candidate)?;
         let mut entry = json!({"n": history.len(), "time": time, "who": who, "ai": ai,
                                "verb": verb, "before": settings, "after": next});
         if let Some(n) = last_apply {
@@ -462,6 +465,21 @@ mod tests {
             put(&mut config["settings"], &key_path(key).unwrap(), Some(json!({}))).unwrap();
             assert!(replacement(&config).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn undo_recovers_the_previous_local_layer_without_accepting_it_as_a_new_apply() {
+        let old = json!({"retired_setting":true, "ui_style":{"zoom_step":0.1}});
+        let mut apply = request("apply", "", None);
+        apply["config"] = json!({"version":1, "settings":old});
+        assert!(plan(&json!({}), &[], &apply).is_err());
+        apply["config"] = json!({"version":1, "settings":{}});
+        let saved = plan(&old, &[], &apply).unwrap();
+        let undo = request("undo", "", None);
+        let mut entry = saved.entry;
+        assert_eq!(plan(&saved.settings, &[entry.clone()], &undo).unwrap().settings, old);
+        entry["before"] = Value::Null;
+        assert!(plan(&saved.settings, &[entry], &undo).is_err());
     }
 
     #[test]
