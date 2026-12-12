@@ -1390,7 +1390,7 @@
   (:id "t-ios-client" :type :task :title "iOS client: one universal iPhone and iPad app, a second client of the server (docs/ios.md): the window over Prax's UIKit backend, the link with an in-app ssh, signed for a device by tools/ios-device-run" :state :doing
    :note "Built and tested in CI (.github/workflows/ios.yml): tests/ios (window_ios_state_shot_*, window_ios_status_no_tabs, ios_ssh_unit, ios_ssh_gate, ios_ssh_functional). Next: the iPhone's form (a menu of tabs), voice in and out, and the iPhone's side of the watch's relay (docs/watch.md).")
   (:id "ios-ssh-edges" :type :work-set :children ("t-edge-1" "t-edge-3" "t-edge-4" "t-edge-18"))
-  (:id "t-edge-1" :type :task :title "EDGE-1: the in-app ssh accepts a host key of a type it has not pinned yet for a host it already knows; pin per host, not per key type" :state :todo)
+  (:id "t-edge-1" :type :task :title "EDGE-1: the in-app ssh accepts a host key of a type it has not pinned yet for a host it already knows; pin per host, not per key type" :state :done :evidence ("checkHostKey requires an exact saved type and key for a known host. ios_ssh_unit covers type changes, aliases, separate ports and multiple saved pins."))
   (:id "t-edge-3" :type :task :title "EDGE-3: nexus-ios-gate admits any argument and any NEXUS_ variable; admit only the exact command shapes and the variables the link sends" :state :todo)
   (:id "t-edge-4" :type :task :title "EDGE-4: the device's ssh key is a plain file that goes into backups; keep it in the Keychain, this device only" :state :todo)
   (:id "t-edge-18" :type :task :title "EDGE-18: the device's key file is written without O_NOFOLLOW, fchmod, a full-write loop or fsync; write it the way the journal writes" :state :todo)
