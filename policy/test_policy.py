@@ -489,17 +489,12 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(launch("codex")[0], github["codex"])
         # Every harness takes readable_dirs and writable_dirs (the Nexus parity audit, 2026-11-30): read-only
         # directories were Claude's alone, and the launcher refused them for every other harness.
-        startup["readable_dirs"] = ["/shared/docs"]
-        for harness in ("codex", "grok", "muse", "antigravity"):
+        startup["readable_dirs"] = ["/shared/docs", "/shared/reference files"]
+        for harness in ("claude", "codex", "grok", "muse", "antigravity"):
             with self.subTest(harness=harness):
-                fixture["items"][0]["fields"]["harness"] = harness
-                publish()
-                each = list(command)
-                each[each.index("codex")] = harness
-                run = subprocess.run(each, capture_output=True, text=True)
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                flags, _ = json.loads(run.stdout)
-                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], ["/shared/docs"])
+                flags, _ = launch(harness)
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"],
+                                 startup["readable_dirs"])
                 self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"],
                                  startup["writable_dirs"])
         fixture["items"][0]["fields"]["harness"] = "codex"
