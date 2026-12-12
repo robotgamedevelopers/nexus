@@ -53,21 +53,49 @@ async def _run(command, body, progress):
     proc.stdin.write(body)
     proc.stdin.close()
     kept, cut = bytearray(), False
+
+    def keep(chunk):
+        nonlocal cut
+        kept.extend(chunk)
+        if len(kept) > KEEP:
+            del kept[:len(kept) - KEEP]
+            cut = True
+
+    async def stream_chunked(read_fn):
+        pending = bytearray()
+        while chunk := await read_fn(65536):
+            keep(chunk)
+            if not progress:
+                continue
+            pending.extend(chunk)
+            while True:
+                nl = pending.find(b"\n")
+                if nl < 0:
+                    break
+                await progress(bytes(pending[:nl]).decode(errors="replace"))
+                del pending[:nl + 1]
+            if len(pending) >= KEEP:
+                await progress(bytes(pending).decode(errors="replace"))
+                pending.clear()
+        if progress and pending:
+            await progress(bytes(pending).decode(errors="replace"))
+
     try:
         async with asyncio.timeout(TIMEOUT):
-            while line := await proc.stdout.readline():
-                kept.extend(line)
-                if len(kept) > KEEP:
-                    del kept[:len(kept) - KEEP]
-                    cut = True
-                if progress:
-                    await progress(line.decode(errors="replace").rstrip("\n"))
+            read_fn = getattr(proc.stdout, "read", None)
+            if callable(read_fn):
+                await stream_chunked(read_fn)
+            else:
+                while line := await proc.stdout.readline():
+                    keep(line)
+                    if progress:
+                        await progress(line.decode(errors="replace").rstrip("\n"))
             code = await proc.wait()
     finally:
         if proc.returncode is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             await proc.wait()
     text = kept.decode(errors="replace")
@@ -76,6 +104,9 @@ async def _run(command, body, progress):
 
 async def call(helper, sandbox, name, arguments, progress=None, run=_run, fleet=()):
     """One call of a nova tool. run is the process runner (tests give a fake)."""
+    if not isinstance(arguments, dict):
+        print(log_line(f"{helper} {TOOLS[name][0]}", arguments, "refused"), file=sys.stderr, flush=True)
+        return {"isError": True, "content": [{"type": "text", "text": "Tool arguments must be a JSON object."}]}
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
