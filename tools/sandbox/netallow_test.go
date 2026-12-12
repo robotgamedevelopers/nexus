@@ -134,3 +134,37 @@ func TestParseNetAllow(t *testing.T) {
 	assert.Equal(t, []uint16{80, 443}, linuxConnectPorts(list))
 	assert.Empty(t, linuxConnectPorts(nil), "no --net-allow, no connect port")
 }
+
+// TestNetAllowFollowups: review findings on #1887. Hosts compare as ASCII only (Unicode
+// case folding takes U+017F as s); brackets hold an IPv6 address and nothing else; a
+// signed port is named a sign; a refusal quotes a bounded part of what it was given.
+func TestNetAllowFollowups(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ entry, says string }{
+		{"localhoſt:80", "not loopback"},  // ſ folds to s under Unicode rules
+		{"LOCALHOſT:80", "not loopback"},  // and so does its upper-case spelling
+		{"Klocalhost:80", "not loopback"}, // the Kelvin sign folds to k
+		{"[localhost]:80", "brackets"},    // a name in brackets
+		{"[127.0.0.1]:80", "brackets"},    // an IPv4 address in brackets
+		{"localhost:-80", "sign"},         // a sign, not a range
+		{"localhost:+80", "sign"},         // a sign
+	}
+	for _, c := range cases {
+		for _, goos := range []string{"linux", "darwin"} {
+			got := netAllowRefusal(t, goos, c.entry)
+			assert.Contains(t, got, c.says, "%q on %s", c.entry, goos)
+		}
+	}
+	for _, long := range []string{
+		strings.Repeat("a", 100_000) + ":80",
+		"localhost:" + strings.Repeat("9", 100_000),
+		"[" + strings.Repeat("1", 100_000) + "]:80",
+		"localhost:" + strings.Repeat("x", 100_000),
+		strings.Repeat("::", 50_000) + ":80",
+	} {
+		got := netAllowRefusal(t, "linux", long)
+		assert.NotEmpty(t, got)
+		assert.Less(t, len(got), 600, "a refusal quotes a bounded part of a %d-byte value", len(long))
+		assert.Contains(t, got, "bytes", "a cut value says how long it was")
+	}
+}
