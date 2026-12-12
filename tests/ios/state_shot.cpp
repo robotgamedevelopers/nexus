@@ -5,7 +5,7 @@
 // With --compare, the shot is then compared with a golden image (matches below), and the exit says whether it matched.
 //
 //   nexus_ios_shot STATE OUT.png WIDTH HEIGHT RATIO [--lost] [--tab N] [--status TEXT] [--text-steps N]
-//                  [--ask-server TEXT] [--accounts menu|dialog] [--code-block] [--compare GOLDEN.png]
+//                  [--ask-server TEXT] [--accounts menu|dialog] [--code-block] [--idiom desktop|pad|phone] [--conversation] [--compare GOLDEN.png]
 //
 // STATE `-` is none: the window before the server has sent anything, with no tab. --status sets the link's line (what
 // FrameHost::pollLink writes, sync::linkStatus). The text scale is the one an iOS window starts at
@@ -16,6 +16,7 @@
 // onto the second account (routeAccountMenu, as the window feeds it the pointer); dialog, the signed-in accounts dialog.
 // --code-block adds an AI reply to the selected tab holding a code block of indented lines, some too long for a
 // phone's width (docs/ios.md): each keeps its indent and hangs its next line.
+// --idiom selects the actual form independently of the frame size. --conversation appends long messages and a warning.
 
 #include <algorithm>
 #include <cstdio>
@@ -161,7 +162,7 @@ struct FirstLaunch : nexus::ServerChoice {
 int main(int argc, char** argv) {
     if (argc < 6) {
         std::fprintf(stderr, "usage: nexus_ios_shot STATE|- OUT.png WIDTH HEIGHT RATIO [--lost] [--tab N] [--status TEXT] "
-            "[--text-steps N] [--ask-server TEXT] [--accounts menu|dialog] [--code-block] [--compare GOLDEN.png]\n");
+            "[--text-steps N] [--ask-server TEXT] [--accounts menu|dialog] [--code-block] [--idiom desktop|pad|phone] [--conversation] [--compare GOLDEN.png]\n");
         return 2;
     }
     const std::string state = argv[1];
@@ -177,6 +178,8 @@ int main(int argc, char** argv) {
     const char* askServer = nullptr;
     const char* accounts = nullptr;
     bool codeBlock = false;
+    bool conversation = false;
+    const char* idiom = width >= kRegularFromPoints ? "pad" : "desktop";
     int textSteps = nexus::style::kDefaultTextSteps;
     for (int i = 6; i < argc; ++i) {
         if (std::strcmp(argv[i], "--lost") == 0) {
@@ -192,6 +195,12 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--accounts") == 0 && i + 1 < argc &&
                    (std::strcmp(argv[i + 1], "menu") == 0 || std::strcmp(argv[i + 1], "dialog") == 0)) {
             accounts = argv[++i];
+        } else if (std::strcmp(argv[i], "--idiom") == 0 && i + 1 < argc &&
+                   (std::strcmp(argv[i + 1], "desktop") == 0 || std::strcmp(argv[i + 1], "pad") == 0 ||
+                    std::strcmp(argv[i + 1], "phone") == 0)) {
+            idiom = argv[++i];
+        } else if (std::strcmp(argv[i], "--conversation") == 0) {
+            conversation = true;
         } else if (std::strcmp(argv[i], "--code-block") == 0) {
             codeBlock = true;
         } else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) {
@@ -241,12 +250,28 @@ int main(int argc, char** argv) {
             "A deeply indented line, as a phone shows it:\n\n```\nvoid f() {\n    if (ready) {\n        for (auto& chunk : chunks) {\n"
             "            pending_.append(chunk.substr(0, newline_position_in_the_chunk));\n        }\n    }\n}\n```"});
     }
+    if (conversation) {
+        if (model.tab_count() == 0) {
+            std::fprintf(stderr, "nexus_ios_shot: --conversation needs a state with a tab\n");
+            return 2;
+        }
+        model.append(model.active(), {nexus::EntryKind::Person,
+            "Can you check whether the same test failed on the previous build and tell me what changed?"});
+        model.append(model.active(), {nexus::EntryKind::AI,
+            "The previous build passed. I checked the logs and found that the failing run lost a connection just before the last update."});
+        model.append(model.active(), {nexus::EntryKind::Notice,
+            "Warning: the connection closed before the last update arrived. The results shown here may be incomplete."});
+    }
     view.askedTextSteps = textSteps;
     view.dialogsAtTop = true;   // as the app places a typed dialog (main_ios.cpp, View::dialogsAtTop)
-    // A frame as wide as an iPad's is a tablet's: its prompt and column stand ui_style.tablet_edge from the sides, and
-    // its first tab starts there too (View::idiom "pad", promptWidthFor).
-    view.idiom = width >= kRegularFromPoints ? "pad" : "phone";
-    view.phoneMenu = false;     // the selected tab, not the phone's list of AIs
+    view.idiom = idiom;
+    if (view.idiom == "phone") view.phoneMenu = false;   // show the selected conversation
+    if (view.idiom == "desktop") {
+        // Legacy compact shots use the tab strip at phone width. Keep their original full-width text
+        // without changing the desktop policy. The phone-conversation shot uses the actual phone policy.
+        look.transcriptStyle.replyWidth = 100;
+        look.ui.person_bubble_max_percent = 100;
+    }
     view.touchScreen = true;    // an iPad's or an iPhone's: the double-tap account menu under the tab
     FirstLaunch asked;
     if (askServer != nullptr) {
