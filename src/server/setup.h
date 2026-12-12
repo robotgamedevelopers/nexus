@@ -175,10 +175,28 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
 // with uv when `uv` names it, else `python3`'s venv and pip; `haveVenv` when the interpreter is there already. What comes
 // from the network is source/policy/requirements.lock alone, each wheel by its sha256; nexus's own packages are then
 // built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply). Each uv
-// step has --no-config: no uv.toml or [tool.uv] (the person's, or one where it runs) can name another index for it.
+// step has --no-config: no uv.toml or [tool.uv] (the person's, or one where it runs) can name another index for it; and
+// runs through `env -u` with uvEnvCleared(envNames) (the names in setup's environment), so no UV_ variable can either.
+// pip runs with --isolated, which ignores pip.conf and every PIP_ variable, through `env -u` with
+// pipEnvCleared(envNames) as well; and Python with -I, so no PYTHON* variable or user site reaches it.
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
-                                                  bool haveVenv, const std::string& source);
+                                                  bool haveVenv, const std::string& source,
+                                                  const std::vector<std::string>& envNames = {});
+
+// What the uv steps run through, to clear variables: `env -u NAME ... uv ...`.
+inline constexpr const char* kEnvProgram = "/usr/bin/env";
+// The UV_ variables a uv step runs without: a fixed list, present or not (each can add or swap an index, turn hash
+// checking off, trust a host without TLS, run a keyring program, name a config file or another Python), then every
+// other UV_ name in `envNames` (deny by default: a variable uv adds later is cleared too) but a few that change only
+// uv's timeouts, output, use of a cache at all, and certificate store (UV_CACHE_DIR and UV_LINK_MODE are cleared).
+std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames);
+// The PIP_ variables a pip step runs without: a fixed list (PIP_TARGET, PIP_PREFIX, PIP_ROOT, PIP_USER, the index,
+// host, config and hash ones), then every other PIP_ name in `envNames`. --isolated ignores them already; clearing
+// them too holds whatever pip the venv has, and is what a test can see.
+std::vector<std::string> pipEnvCleared(const std::vector<std::string>& envNames);
+// A step as its failure line names it: the program and its first argument, past an `env -u ...` prefix.
+std::string stepLabel(const std::vector<std::string>& step);
 
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").
