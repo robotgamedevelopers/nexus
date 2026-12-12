@@ -45,6 +45,44 @@ int sync_fd(int fd) {
     return ::fsync(fd);
 }
 
+// Opens (creating if needed) the temp file `tmp` and returns it holding an exclusive flock, or -1 with err set.
+// It retries while another writer renamed or removed the name during the wait, and refuses to write through
+// anything but a regular file of ours with one link (a hardlink planted at the temp name is unlinked, not written).
+int open_locked_temp(const std::string& tmp, int& err) {
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const int fd = ::open(tmp.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) {
+            err = errno;
+            return -1;
+        }
+        while (::flock(fd, LOCK_EX) != 0) {
+            if (errno == EINTR) continue;
+            err = errno;
+            ::close(fd);
+            return -1;
+        }
+        struct stat fst{};
+        struct stat lst{};
+        if (::fstat(fd, &fst) != 0) {
+            err = errno;
+            ::close(fd);
+            return -1;
+        }
+        if (::lstat(tmp.c_str(), &lst) != 0 || lst.st_dev != fst.st_dev || lst.st_ino != fst.st_ino) {
+            ::close(fd); // another writer renamed or removed it while this one waited: take a fresh one
+            continue;
+        }
+        if (!S_ISREG(fst.st_mode) || fst.st_nlink != 1 || fst.st_uid != ::geteuid()) {
+            ::unlink(tmp.c_str());
+            ::close(fd);
+            continue;
+        }
+        return fd;
+    }
+    err = EBUSY;
+    return -1;
+}
+
 struct ScopedFd {
     explicit ScopedFd(int v = -1) : fd(v) {}
     ~ScopedFd() {
@@ -133,8 +171,14 @@ Status ensure_private_dir(const std::string& path) {
                     return Status::fail(ErrorCode::io_error, cur + " exists and is not a directory");
                 }
             } else if (errno == ENOENT) {
-                if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) {
-                    return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
+                if (::mkdir(cur.c_str(), 0700) != 0) {
+                    if (errno != EEXIST) {
+                        return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
+                                            "check parent directory permissions", errno);
+                    }
+                } else if (::chmod(cur.c_str(), 0700) != 0) {
+                    // mkdir's mode is masked by the umask; one that strips owner bits left an unusable directory.
+                    return Status::fail(ErrorCode::io_error, "chmod 0700 failed for " + cur, {}, {}, {},
                                         "check parent directory permissions", errno);
                 }
             } else {
@@ -150,7 +194,7 @@ Status ensure_private_dir(const std::string& path) {
     if (final_st.st_uid != ::geteuid()) {
         return Status::fail(ErrorCode::io_error, "vault directory is owned by another user: " + path);
     }
-    if ((final_st.st_mode & 0077) != 0 && ::chmod(path.c_str(), 0700) != 0) {
+    if ((final_st.st_mode & 0777) != 0700 && ::chmod(path.c_str(), 0700) != 0) {
         return Status::fail(ErrorCode::io_error, "chmod 0700 failed for " + path, {}, {}, {},
                             "restrict directory permissions to 0700", errno);
     }
@@ -224,15 +268,20 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
 #else
     const std::string tmp = path + ".tmp";
     if (auto f = maybe_fault(FsOp::open_temp, tmp); !f.ok()) return f;
-    ScopedFd fd(::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
+    // The temp name is shared by every writer of `path`, so this writer must own it from open to rename: an flock
+    // on the temp inode, held until after the rename, and a check that the name still names the locked inode.
+    // Without it a second writer's O_TRUNC truncated the first writer's temp mid-write and the first rename
+    // published a mix of both (a torn seat vault or key file).
+    int err = 0;
+    ScopedFd fd(open_locked_temp(tmp, err));
     if (fd.fd < 0) {
         return Status::fail(ErrorCode::io_error, "cannot open temp file " + tmp, {}, {}, {},
-                            "verify vault directory is writable and not a symlink", errno);
+                            "verify vault directory is writable and not a symlink", err);
     }
-    if (::fchmod(fd.fd, 0600) != 0) {
+    if (::fchmod(fd.fd, 0600) != 0 || ::ftruncate(fd.fd, 0) != 0) {
         const int e = errno;
         ::unlink(tmp.c_str());
-        return Status::fail(ErrorCode::io_error, "fchmod 0600 failed on " + tmp, {}, {}, {}, {}, e);
+        return Status::fail(ErrorCode::io_error, "fchmod 0600 or truncate failed on " + tmp, {}, {}, {}, {}, e);
     }
     if (auto f = maybe_fault(FsOp::write_temp, tmp); !f.ok()) {
         ::unlink(tmp.c_str());
@@ -264,11 +313,6 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
         ::unlink(tmp.c_str());
         return f;
     }
-    if (::close(fd.release()) != 0 && errno != EINTR) {
-        const int e = errno;
-        ::unlink(tmp.c_str());
-        return Status::fail(ErrorCode::io_error, "close failed on " + tmp, {}, {}, {}, {}, e);
-    }
     if (auto f = maybe_fault(FsOp::rename_temp, path); !f.ok()) {
         ::unlink(tmp.c_str());
         return f;
@@ -278,6 +322,9 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
         ::unlink(tmp.c_str());
         return Status::fail(ErrorCode::io_error, "rename failed onto " + path, {}, {}, {}, {}, e);
     }
+    // The data is fsynced; close (and so unlock) only now, after the rename, so no other writer can reuse the inode
+    // while it is still the temp file.
+    (void)::close(fd.release());
     const std::string dir = parent_dir(path);
     if (auto f = maybe_fault(FsOp::sync_dir, dir); !f.ok()) return f;
     ScopedFd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));

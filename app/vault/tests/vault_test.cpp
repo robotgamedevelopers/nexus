@@ -1235,6 +1235,85 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
 
 } // namespace
 
+void test_durable_replace_owns_its_temp_file() {
+    phase("audit r1: durable_replace owns its temp file (no torn file, no hardlink write-through, umask-proof dirs)");
+#if !defined(_WIN32)
+    std::error_code ec;
+    const fs_std::path root = fs_std::current_path() / "vault-durable-tmp-test";
+    fs_std::remove_all(root, ec);
+    CHECK_OK(fs::ensure_private_dir(root.string()));
+    auto slurp = [](const fs_std::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    };
+
+    // (1) Two writers of one path. Writer A stops after opening its temp file; writer B (another thread) runs
+    //     meanwhile. A's hook waits (bounded by a yield count, no clock) until B reaches sync_temp, which B could
+    //     only do by sharing A's temp inode. The published file must be exactly one writer's bytes.
+    {
+        const std::string path = (root / "seat.nv2").string();
+        const std::string a_bytes(16, 'A');
+        const std::string b_bytes(4096, 'B');
+        std::atomic<bool> b_reached_sync{false};
+        std::atomic<bool> a_paused{false};
+        static thread_local bool is_writer_b = false;
+        Status sb;
+        std::thread tb;
+        fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string&) -> Status {
+            if (is_writer_b) {
+                if (op == fs::FsOp::sync_temp) b_reached_sync = true;
+                return Status::success();
+            }
+            if (op == fs::FsOp::write_temp && !a_paused.exchange(true)) {
+                tb = std::thread([&] {
+                    is_writer_b = true;
+                    sb = fs::durable_replace(path, b_bytes.data(), b_bytes.size());
+                });
+                for (long spin = 0; spin < 20000000L && !b_reached_sync.load(); ++spin) std::this_thread::yield();
+            }
+            return Status::success();
+        });
+        Status sa = fs::durable_replace(path, a_bytes.data(), a_bytes.size());
+        if (tb.joinable()) tb.join();
+        fs::set_fault_hook_for_test({});
+        const std::string got = slurp(path);
+        CHECK(sa.ok() || sb.ok());
+        check::report(got == a_bytes || got == b_bytes, "published file is exactly one writer's bytes", __FILE__, __LINE__,
+                  "published file is a mix of two writers: size " + std::to_string(got.size()) + ", head '" +
+                      got.substr(0, 4) + "', a=" + error_name(sa.code) + " b=" + error_name(sb.code));
+        if (sa.ok() && sb.ok()) CHECK(got == b_bytes); // B committed after A
+    }
+
+    // (2) A hardlink planted at the temp name is never written through.
+    {
+        const fs_std::path victim = root / "victim";
+        { std::ofstream(victim) << "VICTIM-UNCHANGED"; }
+        const std::string path = (root / "key.nxkey").string();
+        CHECK(::link(victim.c_str(), (path + ".tmp").c_str()) == 0);
+        const std::string secret = "SYNTH-SECRET-hardlink-0001";
+        CHECK_OK(fs::durable_replace(path, secret.data(), secret.size()));
+        check::report(slurp(victim) == "VICTIM-UNCHANGED", "hardlink target unchanged", __FILE__, __LINE__, "hardlink target now holds '" + slurp(victim) + "'");
+        CHECK(slurp(path) == secret);
+    }
+
+    // (3) Directories are 0700 whatever the umask, so a narrow umask cannot leave the vault unwritable.
+    {
+        const mode_t old = ::umask(0277);
+        const fs_std::path dir = root / "umask" / "sub";
+        const Status ds = fs::ensure_private_dir(dir.string());
+        const Status ws = fs::durable_replace((dir / "f").string(), "SYNTH", 5);
+        ::umask(old);
+        struct stat st{};
+        CHECK(::stat(dir.c_str(), &st) == 0);
+        CHECK_OK(ds);
+        CHECK_OK(ws);
+        check::report((st.st_mode & 0777) == 0700, "dir mode 0700 under umask 0277", __FILE__, __LINE__, "dir mode " + std::to_string(st.st_mode & 0777));
+        CHECK(::stat((root / "umask").c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
+    }
+    fs_std::remove_all(root, ec);
+#endif
+}
+
 int main() {
     test_crypto_kats();
     test_pq_envelope_and_refusals();
@@ -1245,5 +1324,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_durable_replace_owns_its_temp_file();
     return check::finish("vault_unit_test");
 }
