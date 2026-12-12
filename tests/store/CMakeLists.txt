@@ -293,3 +293,18 @@ foreach(fault count volatile vload stale dirty)
                    PROPERTY Matches WORKERS 1 MODELSDIR ${session_models} WALKER session_close_walk
                    WALK 1 300 --fault ${fault})
 endforeach()
+
+# The journal's fuzz target (NEXUS_FUZZ, CMakeLists.txt; docs/fuzzing.md): the log and snapshot a crash or a damaged
+# disk could leave, through Journal::open and Store::open on a MemFs, under AddressSanitizer and
+# UndefinedBehaviorSanitizer. journal_fuzz_seeds writes its seed corpus from a real store's records. No ctest entry: a
+# fuzz run is the CI's (.github/workflows/ci.yml's sanitizers job runs it briefly, the nightly's fuzz job for longer).
+if(NEXUS_FUZZ)
+    add_executable(journal_fuzz journal_fuzz.cpp)
+    target_link_libraries(journal_fuzz PRIVATE nexus_store)
+    target_compile_options(journal_fuzz PRIVATE ${warnings} -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    target_link_options(journal_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+
+    add_executable(journal_fuzz_seeds journal_fuzz_seeds.cpp)
+    target_link_libraries(journal_fuzz_seeds PRIVATE nexus_store)
+    target_compile_options(journal_fuzz_seeds PRIVATE ${warnings})
+endif()

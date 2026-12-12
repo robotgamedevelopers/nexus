@@ -332,6 +332,15 @@ endif()
 # nexus's built-in Tailscale (docs/tailscale.md): the Go shim over tsnet (src/tailscale), built with the pinned Go
 # toolchain, and its tests. Layer 0 builds it and nothing links it yet, so it is off by default and needs Go when on;
 # src/tailscale/CMakeLists.txt builds it on its own, without Prax, as CI does.
+# libFuzzer targets for the hand-written parsers (docs/fuzzing.md): tests/store's journal_fuzz, with
+# AddressSanitizer and UndefinedBehaviorSanitizer, and the program that writes its seed corpus. Clang only (libFuzzer is
+# clang's); off by default, so no other build changes. The CI's sanitizer jobs turn it on.
+option(NEXUS_FUZZ "Build the libFuzzer targets (clang) and their seed programs" OFF)
+if(NEXUS_FUZZ AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "nexus: NEXUS_FUZZ needs clang's libFuzzer; ${CMAKE_CXX_COMPILER_ID} has none. Configure with "
+        "CXX=clang++, or without -DNEXUS_FUZZ=ON")
+endif()
+
 option(NEXUS_TAILSCALE "Build the Tailscale shim (src/tailscale) and its tests (needs Go)" OFF)
 if(NEXUS_TAILSCALE)
     include(cmake/tailscale.cmake)
