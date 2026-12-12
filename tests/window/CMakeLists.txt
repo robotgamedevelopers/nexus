@@ -475,6 +475,13 @@ set_tests_properties(paste_read_unit PROPERTIES LABELS unit)
 
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
+    # Linux's hotkey motion through a real transparent layout panel. No desktop, fonts or GPU.
+    add_executable(nexus_toggle_layer_tests test_toggle_layer.cpp)
+    target_compile_options(nexus_toggle_layer_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_toggle_layer_tests PRIVATE nexus_model prax::layout)
+    add_test(NAME toggle_layer_unit COMMAND nexus_toggle_layer_tests)
+    set_tests_properties(toggle_layer_unit PROPERTIES LABELS unit)
+
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null
     # network (no socket), QuickJS scripts and the system's fonts, with made-up clocks. A functional test, in a working
     # directory of its own.

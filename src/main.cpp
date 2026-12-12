@@ -128,6 +128,7 @@
 #include "toggle_motion.h"
 #if defined(__linux__)
 #include "hotkey_portal.h"
+#include "toggle_layer.h"
 #include "overlay_toggle.h"
 #endif
 #include "platform.h"
@@ -218,7 +219,7 @@ struct App {
     std::string home;               // the client home, where the toggle's socket is
 #endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
-    ToggleMotion motion;            // the system hotkey's zoom and fade (toggle_motion.h), carried out on macOS
+    ToggleMotion motion;            // the system hotkey's zoom and fade (toggle_motion.h), carried out on macOS and Linux
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
@@ -316,7 +317,7 @@ ToggleTiming toggleTiming(const App& a) {
     return {ui.overlay_show_seconds, ui.overlay_hide_seconds, ui.overlay_scale_from};
 }
 
-// The window's scale about its centre, on macOS (platform.h scaleOverlay); elsewhere it is always whole.
+// The window's scale about its centre, on macOS (platform.h scaleOverlay); Linux scales the content in build().
 void scaleWindow(PrAppWindow* window, double scale) {
 #if NEXUS_MACOS
     PrSurface surface{};
@@ -329,8 +330,15 @@ void scaleWindow(PrAppWindow* window, double scale) {
 
 // The look the toggle gives the window: its alpha and its scale.
 void applyLook(PrAppWindow* window, ToggleLook look) {
+#if defined(__linux__)
+    // build() applies the look. Request a frame even for an instant reveal or reversal, since the last frame
+    // may still be transparent.
+    (void)look;
+    prAppWindowRequestFrame(window);
+#else
     prAppWindowSetOpacity(window, static_cast<float>(look.alpha));
     scaleWindow(window, look.scale);
+#endif
 }
 
 // Does what the overlay's rules answered. Show covers the screen with the window, shows it and gives it the keyboard
@@ -338,7 +346,7 @@ void applyLook(PrAppWindow* window, ToggleLook look) {
 // checks after kKeyCheckSeconds that it has the keyboard. Hide hides it and, on macOS, gives the keyboard back to the
 // app the person was in when the overlay showed, if the overlay held the keyboard and the hide is no `handOff` to the
 // browser (overlay.h overlayReturnsFocus, platform.h returnOverlayFocus).
-// `hotkey`: the act is the person's system hotkey. On macOS its show zooms and fades in from nexus's own frame, and its
+// `hotkey`: the act is the person's system hotkey. On macOS and Linux its show zooms and fades in from nexus's own frame, and its
 // hide zooms and fades out, the window passing clicks and hidden to the rules until it is off the screen (toggle_motion.h;
 // Glenn, 2026-12-04: "get it back, and lock that in. we don't lose that."). Every other show and hide is at once.
 void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false) {
@@ -346,8 +354,8 @@ void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false)
         return;
     PrAppWindow* window = prStudioWindowAppWindow(a.window);
     PrApp* app = prStudioWindowApp(a.window);
-#if !NEXUS_MACOS
-    hotkey = false;     // Windows and Linux: roadmap overlay-toggle-zoom-windows, overlay-toggle-zoom-linux
+#if !NEXUS_MACOS && !defined(__linux__)
+    hotkey = false;     // roadmap overlay-toggle-zoom-windows
 #endif
     // Whether the person sees it as shown: a window fading out after the hotkey's hide is hidden already.
     const bool shown = prAppWindowIsVisible(window) && !a.motion.hiding();
@@ -1042,7 +1050,9 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     if (a.overlay && a.motion.moving()) {
         PrAppWindow* moving = prStudioWindowAppWindow(window);
         const ToggleMotion::Frame step = a.motion.frame(lockNow());
+#if !defined(__linux__)
         applyLook(moving, step.look);
+#endif
         if (step.orderOut) {
             prAppWindowSetVisible(moving, false);
             prAppWindowSetPointerPassthrough(moving, false);
@@ -1166,6 +1176,13 @@ void shutdown(void* context, PrStudioApp*) {
 #endif
 }
 
+// The portal, --toggle and native hotkey events all count as the person's hotkey. Other callers of the
+// overlay rules (a notification, a restart) leave hotkey false and still show or hide at once.
+void toggleByHotkey(App& a) {
+    const auto act = a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a));
+    carryOut(a, act, false, true);
+}
+
 // The app's events: the hotkey, and the key check after a show.
 void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     App& a = appOf(context);
@@ -1203,8 +1220,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
     if (e->kind == PrAppEventKind_Wake && a.overlay && (a.toggle || a.portalHotkey)) {
         const unsigned presses = (a.toggle ? a.toggle->take() : 0) + (a.portalHotkey ? a.portalHotkey->take() : 0);
-        for (unsigned n = presses; n > 0; --n)
-            carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        for (unsigned n = presses; n > 0; --n) toggleByHotkey(a);
     }
 #endif
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
@@ -1243,9 +1259,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         return;
     }
     if (e->kind == PrAppEventKind_Hotkey && e->tag == kHotkeyTag) {
-        // The person's hotkey: its show and hide zoom and fade (carryOut), starting in this event.
-        carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)), false,
-            true);
+        toggleByHotkey(a);
     } else if (e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
         const auto generation = a.view.application->refresh();
         if (generation == a.hotkeyGeneration) return;
@@ -1325,6 +1339,9 @@ void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 exte
     }
 #endif
     a.host.build(prStudioWindowKit(window), root);
+#if defined(__linux__)
+    if (a.overlay) applyToggleLayer(prUiTree(prStudioWindowKit(window)->ui), root, a.motion.look());
+#endif
 }
 
 bool laidOut(void* context, PrStudioWindow* window) {
