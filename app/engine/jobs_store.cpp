@@ -2,7 +2,10 @@
 
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -70,13 +73,34 @@ std::int64_t get_i64(const jl::JsonObject& o, const char* k, std::int64_t def = 
     const auto it = o.find(k);
     if (it == o.end()) return def;
     if (const auto* i = std::get_if<std::int64_t>(&it->second.data)) return *i;
-    if (const auto* d = std::get_if<double>(&it->second.data)) return static_cast<std::int64_t>(*d);
+    if (const auto* d = std::get_if<double>(&it->second.data)) {
+        if (!std::isfinite(*d) || *d < -9223372036854775808.0 || *d >= 9223372036854775808.0) {
+            return def;
+        }
+        return static_cast<std::int64_t>(*d);
+    }
     return def;
 }
 
 std::uint64_t get_u64(const jl::JsonObject& o, const char* k, std::uint64_t def = 0) {
-    const std::int64_t v = get_i64(o, k, static_cast<std::int64_t>(def));
-    return v >= 0 ? static_cast<std::uint64_t>(v) : def;
+    const auto it = o.find(k);
+    if (it == o.end()) return def;
+    if (const auto* i = std::get_if<std::int64_t>(&it->second.data)) {
+        return *i >= 0 ? static_cast<std::uint64_t>(*i) : def;
+    }
+    if (const auto* d = std::get_if<double>(&it->second.data)) {
+        if (!std::isfinite(*d) || *d < 0.0 || *d >= 18446744073709551616.0) {
+            return def;
+        }
+        return static_cast<std::uint64_t>(*d);
+    }
+    return def;
+}
+
+int clamp_i64_to_int(std::int64_t v) {
+    const std::int64_t lo = static_cast<std::int64_t>(std::numeric_limits<int>::min());
+    const std::int64_t hi = static_cast<std::int64_t>(std::numeric_limits<int>::max());
+    return static_cast<int>(std::clamp(v, lo, hi));
 }
 
 jl::JsonArray encode_str_vec(const std::vector<std::string>& xs) {
@@ -175,13 +199,15 @@ Status A2EndedWorkStore::load_all(std::vector<jobs::EndedSessionState>& out) {
         st.pending_lines = decode_ended_lines(o, "pending_lines");
         st.updates = decode_ended_lines(o, "updates");
         st.later_updates = decode_ended_lines(o, "later_updates");
-        st.overflow_count = static_cast<std::size_t>(get_u64(o, "overflow_count", 0));
+        const std::uint64_t oc = get_u64(o, "overflow_count", 0);
+        st.overflow_count = static_cast<std::size_t>(std::min<std::uint64_t>(oc, std::numeric_limits<std::size_t>::max()));
         out.push_back(std::move(st));
     }
     return Status{};
 }
 
 Status A2EndedWorkStore::upsert(const jobs::EndedSessionState& st) {
+    if (st.session_id.empty()) return Status{Code::invalid, 0, "A2EndedWorkStore: empty session_id"};
     jl::JsonObject o;
     o["session_id"] = jl::JsonValue(st.session_id);
     o["live"] = jl::JsonValue(st.live);
@@ -226,9 +252,9 @@ Status A2JobStore::load(std::uint64_t& next_id, std::vector<jobs::JobRecord>& re
         if (js >= 1 && js <= 5) jr.state = static_cast<jobs::JobState>(js);
         jr.has_exit_status = get_bool(o, "has_exit_status");
         jr.exit_status.signaled = get_bool(o, "exit_signaled");
-        jr.exit_status.code = static_cast<int>(get_i64(o, "exit_code", 0));
+        jr.exit_status.code = clamp_i64_to_int(get_i64(o, "exit_code", 0));
         jr.log_file_path = get_str(o, "log_file_path");
-        if (jr.id >= next_id) next_id = jr.id + 1;
+        if (jr.id >= next_id) next_id = (jr.id < std::numeric_limits<std::uint64_t>::max()) ? (jr.id + 1) : jr.id;
         records.push_back(std::move(jr));
     }
     return Status{};
@@ -285,7 +311,7 @@ Status A2TimerStore::load(std::uint64_t& next_id, std::vector<jobs::TimerEntry>&
         t.next_due_unix = get_i64(o, "next_due_unix", 0);
         t.cancelled = get_bool(o, "cancelled");
         t.replaced = get_bool(o, "replaced");
-        if (t.id >= next_id) next_id = t.id + 1;
+        if (t.id >= next_id) next_id = (t.id < std::numeric_limits<std::uint64_t>::max()) ? (t.id + 1) : t.id;
         timers.push_back(std::move(t));
     }
     for (const auto& rec : store_.list(kKindTimer, "r/")) {
@@ -354,6 +380,7 @@ Status A2OwnedStore::save_meta(std::uint64_t next_id) {
 }
 
 Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
+    if (e.owner.empty() || e.id.empty()) return Status{Code::invalid, 0, "A2OwnedStore: empty owner or id"};
     jl::JsonObject o;
     o["id"] = jl::JsonValue(e.id);
     o["owner"] = jl::JsonValue(e.owner);
@@ -368,6 +395,7 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
 }
 
 Status A2OwnedStore::remove(const std::string& owner, const std::string& id) {
+    if (owner.empty() || id.empty()) return Status{Code::invalid, 0, "A2OwnedStore: empty owner or id"};
     return store_erase(store_, kKindOwned, "e/" + owner + "/" + id);
 }
 
@@ -379,8 +407,10 @@ Status A2ReserveStore::load(int& capacity, std::vector<jobs::ReserveLease>& leas
     const auto rec = store_.get(kKindReserve, "state");
     if (!rec.has_value()) return Status{};
     jl::JsonObject o;
-    if (!parse_record_obj(*rec, o)) return Status{};
-    capacity = static_cast<int>(get_i64(o, "capacity", 1));
+    if (!parse_record_obj(*rec, o)) {
+        return Status{Code::invalid, 0, "A2ReserveStore: corrupt state record"};
+    }
+    capacity = clamp_i64_to_int(get_i64(o, "capacity", 1));
     if (capacity < 1) capacity = 1;
     const auto it = o.find("leases");
     if (it != o.end() && it->second.as_array()) {
@@ -391,7 +421,8 @@ Status A2ReserveStore::load(int& capacity, std::vector<jobs::ReserveLease>& leas
             l.owner = get_str(*lo, "owner");
             l.token = get_str(*lo, "token");
             l.expires_unix = get_i64(*lo, "expires_unix", 0);
-            l.slots = static_cast<int>(get_i64(*lo, "slots", 1));
+            l.slots = clamp_i64_to_int(get_i64(*lo, "slots", 1));
+            if (l.slots < 1) l.slots = 1;
             l.exclusive = get_bool(*lo, "exclusive");
             l.job = get_bool(*lo, "job");
             leases.push_back(std::move(l));
@@ -401,6 +432,7 @@ Status A2ReserveStore::load(int& capacity, std::vector<jobs::ReserveLease>& leas
 }
 
 Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>& leases) {
+    if (capacity < 1) return Status{Code::invalid, 0, "A2ReserveStore: capacity must be >= 1"};
     jl::JsonObject o;
     o["capacity"] = jl::JsonValue(static_cast<std::int64_t>(capacity));
     jl::JsonArray arr;

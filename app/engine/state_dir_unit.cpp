@@ -73,6 +73,25 @@ int main() {
 #else
     SU_CHECK(has(refused("", nullptr, "/core"), "the parent of NEXUS_APP_ROOT must be"));
 #endif
+    // Embedded NUL byte, root-normalizing paths, and pre-populated `out` cleared on refusal / aliasing safety.
+    {
+        std::string with_nul = "/tmp/state";
+        with_nul.push_back('\0');
+        with_nul += "extra";
+        SU_CHECK(has(refused(with_nul, nullptr, nullptr), "NUL"));
+    }
+    SU_CHECK(has(refused("/foo/..", nullptr, nullptr), "--state-dir must be"));
+    SU_CHECK(has(refused("/.", nullptr, nullptr), "--state-dir must be"));
+    {
+        std::string pre = "/stale/value";
+        const auto s = resolve_state_dir("", nullptr, nullptr, pre);
+        SU_CHECK(!s.ok() && pre.empty());
+    }
+    {
+        std::string alias = abs_given;
+        SU_CHECK(resolve_state_dir(alias, nullptr, nullptr, alias).ok() && alias == abs_given);
+    }
+
     std::printf("[PASS] resolve_state_dir: order, nothing set, relative and root refusals\n");
     return 0;
 }

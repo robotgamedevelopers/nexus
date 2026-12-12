@@ -16,6 +16,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -155,6 +156,15 @@ void override_beats_app_root(const std::string& base) {
     SD_CHECK(put.find("\"ok\":true") != std::string::npos);
     SD_CHECK(fs::is_directory(over + "/store"));
     SD_CHECK(!fs::exists(home + "/.nexus/store"));
+#if !defined(_WIN32)
+    for (const std::string& p : {over, over + "/store", over + "/vault", over + "/work",
+                                 over + "/work/emma", over + "/tmp", over + "/broker",
+                                 over + "/broker/gh-empty"}) {
+        struct stat st {};
+        SD_CHECK(::lstat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode));
+        SD_CHECK((st.st_mode & 0777) == 0700);
+    }
+#endif
     std::printf("[PASS] NEXUS_ENGINE_STATE_DIR beats the parent of NEXUS_APP_ROOT\n");
 }
 
@@ -195,6 +205,41 @@ int main() {
     override_beats_app_root(base);
     engine_start_is_refused(base, "", "no durable state dir");
     engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=relative-state", "NEXUS_ENGINE_STATE_DIR must be an absolute path");
+#if !defined(_WIN32)
+    {
+        // Pre-existing permissive (0755) state_dir is tightened to 0700 on engine start.
+        const std::string perm_dir = base + "/perm-state";
+        fs::create_directories(perm_dir);
+        SD_CHECK(::chmod(perm_dir.c_str(), 0755) == 0);
+        const std::string perm_home = base + "/perm-home";
+        const std::string perm_root = perm_home + "/.nexus/core";
+        fs::create_directories(perm_home + "/.nexus");
+        const std::string id = place_app(perm_home, perm_root);
+        const std::string res = start_once(perm_home, perm_root, id, "{\"op\":\"store.put\",\"kind\":\"perm-test\",\"key\":\"k\",\"value\":\"v\"}",
+                                           "NEXUS_ENGINE_STATE_DIR=" + perm_dir);
+        SD_CHECK(res.find("\"ok\":true") != std::string::npos);
+        struct stat st {};
+        SD_CHECK(::lstat(perm_dir.c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
+
+        // Symlinked state_dir, vault subdir, and jobs_audit.tsv MUST refuse startup.
+        const std::string real_target = base + "/real-target";
+        fs::create_directories(real_target);
+        const std::string sym_state = base + "/sym-state";
+        SD_CHECK(::symlink(real_target.c_str(), sym_state.c_str()) == 0);
+        engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=" + sym_state, "refusing symbolic link");
+
+        const std::string bad_vault_state = base + "/bad-vault-state";
+        fs::create_directories(bad_vault_state);
+        SD_CHECK(::symlink(real_target.c_str(), (bad_vault_state + "/vault").c_str()) == 0);
+        engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=" + bad_vault_state, "refusing symbolic link");
+
+        const std::string bad_audit_state = base + "/bad-audit-state";
+        fs::create_directories(bad_audit_state);
+        SD_CHECK(::symlink((real_target + "/elsewhere.tsv").c_str(),
+                           (bad_audit_state + "/jobs_audit.tsv").c_str()) == 0);
+        engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=" + bad_audit_state, "symbolic link");
+    }
+#endif
     fs::remove_all(base);
     return 0;
 }

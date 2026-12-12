@@ -3,11 +3,14 @@
 // across a full UnifiedServerEngine close + reopen on the same state_dir, including a real job
 // submitted through JobManager::submit() and a pre-spawn `starting` row recovered on restart.
 #include "app/engine/engine.h"
+#include "app/engine/jobs_store.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
 #include <chrono>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -304,6 +307,53 @@ int main(int argc, char** argv) {
             }
         }
         CHECK(saw_ended_notice);
+    }
+
+    // --- Hardening checks for A2*Store edge inputs (no float-cast UB, empty key, corrupt state) ---
+    {
+        const std::string edge_dir = dir + "/edge-store";
+        (void)platform::remove_tree(edge_dir);
+        auto fs = nexus::app::store::make_os_fs();
+        nexus::app::store::OpenOptions opts;
+        opts.create_if_missing = true;
+        std::unique_ptr<nexus::app::store::Store> st;
+        CHECK(nexus::app::store::Store::open(*fs, edge_dir, opts, st).is_ok());
+
+        engine::A2EndedWorkStore ended_st(*st);
+        jobs::EndedSessionState bad_ended;
+        CHECK(!ended_st.upsert(bad_ended).ok());
+
+        engine::A2OwnedStore owned_st(*st);
+        jobs::OwnedEntry bad_owned;
+        CHECK(!owned_st.upsert(bad_owned).ok());
+        CHECK(!owned_st.remove("", "id-1").ok());
+        CHECK(!owned_st.remove("emma", "").ok());
+
+        engine::A2ReserveStore res_st(*st);
+        std::vector<jobs::ReserveLease> empty_leases;
+        CHECK(!res_st.save(0, empty_leases).ok());
+        const std::string bad_res = "{corrupt-json";
+        CHECK(st->transact([&](nexus::app::store::Transaction& tx) {
+            return tx.put("jobs_reserve", "state",
+                          nexus::app::store::Bytes(bad_res.begin(), bad_res.end()));
+        }).is_ok());
+        int loaded_cap = 0;
+        std::vector<jobs::ReserveLease> loaded_leases;
+        CHECK(!res_st.load(loaded_cap, loaded_leases).ok());
+
+        const std::string edge_job =
+            "{\"id\":42,\"pid\":1e20,\"exit_code\":-1e20,"
+            "\"seat\":\"emma\",\"command\":\"x\",\"state\":\"exited\"}";
+        CHECK(st->transact([&](nexus::app::store::Transaction& tx) {
+            return tx.put("jobs_record", "j/42",
+                          nexus::app::store::Bytes(edge_job.begin(), edge_job.end()));
+        }).is_ok());
+        engine::A2JobStore job_st(*st);
+        std::vector<jobs::JobRecord> recs;
+        std::uint64_t next_id = 0;
+        CHECK(job_st.load(next_id, recs).ok());
+        CHECK(recs.size() == 1 && next_id == 43);
+        CHECK(recs[0].pid == 0 && recs[0].exit_status.code == 0);
     }
 
     (void)platform::remove_tree(dir);

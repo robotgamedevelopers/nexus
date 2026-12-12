@@ -10,6 +10,7 @@
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
+#include <filesystem>
 #include <string>
 #include <vector>
 #if !defined(_WIN32)
@@ -41,6 +42,10 @@ void test_key_made_once_kept_0600() {
     std::vector<std::uint8_t> refused;
     CHECK(!engine::load_or_create_link_key(dir + "/link.key", refused).ok() && refused.empty());
     CHECK(::chmod((dir + "/link.key").c_str(), 0600) == 0);
+    std::filesystem::create_symlink("link.key", dir + "/sym.key");
+    CHECK(!engine::load_or_create_link_key(dir + "/sym.key", refused).ok() && refused.empty());
+    std::filesystem::create_symlink("nonexistent.key", dir + "/dangling.key");
+    CHECK(!engine::load_or_create_link_key(dir + "/dangling.key", refused).ok() && refused.empty());
 #endif
     const std::string short_key(16, 'x');
     CHECK(platform::durable_replace(dir + "/short.key", short_key.data(), short_key.size()).ok());
@@ -65,6 +70,9 @@ void test_connect_file() {
     CHECK(::chmod((dir + "/ready").c_str(), 0640) == 0);
     link::ConnectInfo refused;
     CHECK(!engine::read_connect_file(dir + "/ready", refused).ok() && refused.key.empty());
+    CHECK(::chmod((dir + "/ready").c_str(), 0600) == 0);
+    std::filesystem::create_symlink("ready", dir + "/sym-ready");
+    CHECK(!engine::read_connect_file(dir + "/sym-ready", refused).ok() && refused.key.empty());
 #endif
     CHECK(!engine::read_connect_file(dir + "/missing", ci).ok());
     (void)platform::remove_tree(dir);
