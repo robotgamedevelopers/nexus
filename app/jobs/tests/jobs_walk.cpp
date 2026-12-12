@@ -6,6 +6,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <memory>
 #include <string>
@@ -454,6 +461,29 @@ struct WalkEnv {
 
 }  // namespace
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "wall-wrap") {
         nexus::core::platform::SpawnOptions so;
@@ -509,7 +539,7 @@ int main(int argc, char** argv) {
     // in-memory stores and reloads all state from disk. It lives in the working directory, which
     // tlc.cmake gives each test of its own (WORK/walk): a fixed temp path keyed by seed was shared by
     // app_tlc_jobs_trace_1 and app_tlc_jobs_trace_faulty (both seed 1), which clobbered each other under ctest -j.
-    const fs::path walk_dir = (fs::current_path() / ("jobs_walk_" + std::to_string(args.seed))).lexically_normal();
+    const fs::path walk_dir = (fs::current_path() / ("jobs_walk_" + std::to_string(args.seed) + unique_test_suffix())).lexically_normal();
     std::error_code dir_ec;
     fs::remove_all(walk_dir, dir_ec);
     fs::create_directories(walk_dir, dir_ec);
