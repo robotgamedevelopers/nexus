@@ -6,6 +6,14 @@
 
 namespace nexus {
 
+std::uint32_t CueOverlap::fadeFrames(std::uint32_t rate) const {
+    return std::max(1u, rate * fadeMs / 1000);
+}
+
+float CueOverlap::nextGain(float previous) const {
+    return std::max(floorPercent / 100.f, previous * (repeatPercent / 100.f));
+}
+
 // The packed word: start Hz in bits 0-15, end Hz in 16-31, the duration in ms in 32-44, the notes less one in 45-46,
 // synth in 47, the gain (in 65535ths) in 48-63.
 std::uint64_t packCue(const Chirp& cue) {

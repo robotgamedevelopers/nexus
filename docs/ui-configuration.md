@@ -246,6 +246,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 | `prompt_style` | Prompt dimensions, fill, selection, caret and HDR text |
 | `transcript_style` | Reply/notice/tool/goal presentation, Markdown, filtering, effects and idle animation |
 | `tab_style`, `account_menu`, `message_card` | Tab strip, account selector and message-card presentation |
+| `sound_overlap` | Fade duration and volume reduction when cues overlap (see [policy](policy.md)) |
 | `sounds` | Named sound frequencies, durations, gains, notes and synthesis; `/quiet` mutes the selected conversation and account |
 
 `ui_palette` accepts `accent`, `accentWeak`, `textSelection`, `accentText`, `accentHover`, `accentPress`, `success`,

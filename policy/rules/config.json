@@ -142,6 +142,7 @@
     "width": 98
   },
   "sign_in_on_select": true,
+  "sound_overlap": {"fade_ms": 5, "repeat_percent": 70, "floor_percent": 35},
   "sounds": {
     "cancel": {
       "attack_ms": 12,

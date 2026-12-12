@@ -22,6 +22,15 @@
 
 namespace nexus {
 
+// One atomic word per ticket, so a live edit never mixes two profiles within a transition.
+struct CueOverlap {
+    std::uint32_t fadeMs, repeatPercent, floorPercent;
+    std::uint32_t pack() const { return fadeMs | (repeatPercent << 8) | (floorPercent << 16); }
+    static CueOverlap unpack(std::uint32_t word) { return {word & 255, (word >> 8) & 255, (word >> 16) & 255}; }
+    std::uint32_t fadeFrames(std::uint32_t rate) const;
+    float nextGain(float previous) const;
+};
+
 struct Chirp {
     float startHz = 440, endHz = 440, durationMs = 50, gain = 0;
     bool synth = false;

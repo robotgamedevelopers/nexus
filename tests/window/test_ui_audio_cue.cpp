@@ -72,6 +72,30 @@ CueLevel levelOf(const Chirp& cue) {
     return cueLevel(renderCue(cue, kRate), kRate * kCueLoudnessMs / 1000);
 }
 
+void cueOverlapFromProfile() {
+    AccountSurface surface;
+    for (const auto& profile : {read("policy/rules/config.json"), read("policy/examples/keyboard-client.json"), std::string("{}")}) {
+        CHECK(readSurfaceFrom(profile, surface));
+        const auto mix = CueOverlap::unpack(surface.soundOverlap.pack());
+        for (unsigned rate : {8000u, 22050u, 44100u, 48000u, 96000u, 192000u})
+            CHECK(mix.fadeFrames(rate) == std::max(1u, rate / 200));
+        float old = 1, now = 1;
+        for (int i = 0; i < 10; ++i) {
+            old = std::max(0.35f, old * 0.7f);
+            now = mix.nextGain(now);
+            CHECK(now == old);
+        }
+    }
+    CHECK(readSurfaceFrom(R"({"sound_overlap":{"fade_ms":10,"repeat_percent":50,"floor_percent":20}})", surface));
+    const auto mix = CueOverlap::unpack(surface.soundOverlap.pack());
+    CHECK(mix.fadeFrames(kRate) == 480);
+    CHECK(mix.nextGain(1) == 0.5f);
+    CHECK(mix.nextGain(0.25f) == 0.2f);
+    for (const char* bad : {"false", R"({"fade_ms":0})", R"({"repeat_percent":101})",
+                            R"({"floor_percent":-1})", R"({"repeat_percent":1.5})", R"({"fade_ms":"5"})"})
+        CHECK(!readSurfaceFrom(std::string(R"({"sound_overlap":)") + bad + "}", surface));
+}
+
 // The shipped sounds: the nudge (Glenn chose nudge-a, 2026-12-01: "nudge-a for sure. 100%": two plain sine notes,
 // 660 then 990 Hz) is set, is not the send blip, and sounds a little louder than it: 3 to 4.5 dB by the loudest 50 ms
 // (the aim is 3.5, "slightly louder", never alarming). Its peak stays above the blip's and never more than 4.5 dB
@@ -526,6 +550,7 @@ void notesAreAWholeNumberFromOneToFour() {
 
 int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "--wav") == 0) return writeWavs(argv[2], argc - 3, argv + 3) ? 0 : 1;
+    cueOverlapFromProfile();
     shippedNudgeIsSlightlyLouderThanTheBlip();
     shippedNudgeDarkIsTheNudgeSound();
     oneNoteRendersAsBefore();

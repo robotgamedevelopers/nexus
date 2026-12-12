@@ -755,6 +755,23 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         return false;
     };
     surface = {};
+    const auto overlap = prJsonMember(doc, 0, {"sound_overlap", 13});
+    if (overlap != kPrJsonMissing) {
+        whereIs("sound_overlap");
+        auto percentOrMs = [&](PrStringView name, std::uint32_t& value, int minimum) {
+            const auto field = prJsonMember(doc, overlap, name);
+            if (field == kPrJsonMissing) return true;
+            const double n = prJsonNumber(doc, field, -1);
+            if (prJsonKind(doc, field) != PrJsonKind_Number || !(minimum <= n && n <= 100 && n == std::floor(n))) return false;
+            value = static_cast<std::uint32_t>(n);
+            return true;
+        };
+        auto& mix = surface.soundOverlap;
+        if (prJsonKind(doc, overlap) != PrJsonKind_Object ||
+            !percentOrMs({"fade_ms", 7}, mix.fadeMs, 1) ||
+            !percentOrMs({"repeat_percent", 14}, mix.repeatPercent, 0) ||
+            !percentOrMs({"floor_percent", 13}, mix.floorPercent, 0)) return fail();
+    }
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6}); whereIs("sounds");
     if (sounds != kPrJsonMissing) {
         // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.

@@ -140,6 +140,12 @@ inline constexpr double kLockIdleMinutesMost = 240;
 double lockIdleSeconds(policy::Host& host, std::string& why);
 // The same from the rule's answer (JSON), for the tests.
 double lockIdleSecondsFrom(const std::string& answer, std::string& why);
+inline constexpr CueOverlap kDefaultSoundOverlap{
+#define NEXUS_UI_SOUND_OVERLAP(key, value) value,
+#include "nexus_ui_defaults.inc"
+#undef NEXUS_UI_SOUND_OVERLAP
+};
+
 // The account surface (its sounds, tab style, menu, ...) from a window answer or the config (JSON), as the window reads
 // it; false when it is not valid. For the tests.
 struct AccountSurface;
@@ -166,6 +172,7 @@ struct AccountSurface {
     // archived; played by View::chirpClosed alone, never `close`, which is the overlay hiding.
     // Command-N made a new session (sounds.session_new): played by View::chirpNewSession alone.
     Chirp sessionNewChirp;
+    CueOverlap soundOverlap = kDefaultSoundOverlap;
     std::optional<std::vector<AccountItem>> items;
     std::vector<std::string> tabTitles;
     std::vector<std::string> quietAIs;      // notification_quiet_ais: AIs that post no notification (frame_host.h)
