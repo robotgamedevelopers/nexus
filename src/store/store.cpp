@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 
 namespace nexus::store {
 
@@ -780,6 +781,11 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
         return "session " + std::to_string(session) + " is not held, and the next one made is " +
             std::to_string(next_session_);
     }
+    // Ids never wrap: the session made takes next_session_ to session + 1, and past the highest id that is 0, which no
+    // open reads back.
+    if (t == nullptr && session == std::numeric_limits<std::uint64_t>::max()) {
+        return "session " + std::to_string(session) + " is the highest session id, so no session can be made after it";
+    }
     if (t == nullptr && changes.front().kind != Change::Kind::SetInfo) {
         return "session " + std::to_string(session) + " is not held, and the step does not make it";
     }
@@ -813,6 +819,12 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
     const std::string refused = refusal(session, changes);
     if (!refused.empty()) {
         return Status::refused("store " + dir_ + ": " + refused);
+    }
+    // A client's counter never wraps: past the highest number its next action would be 0.
+    if (!client.empty() && applied(client) == std::numeric_limits<std::uint64_t>::max()) {
+        return Status::refused("store " + dir_ + ": client " + client + " has applied up to " +
+                               std::to_string(applied(client)) + ", the highest action number, so it can take no "
+                               "more actions");
     }
     if (!client.empty() && num != applied(client) + 1) {
         return Status::refused("store " + dir_ + ": client " + client + " has applied up to " +
