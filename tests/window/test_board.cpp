@@ -183,6 +183,7 @@ struct Server {
     bool down = false;              // every request fails as a refused connection
     const char* page = kPage;       // the page's HTML
     std::string build = "b1";
+    bool numberPages = false;       // identify successive responses at the same URL
     int pages = 0;                  // requests for the page
     int polls = 0;                  // requests for /api/sprint
     bool holdPolls = false;
@@ -205,6 +206,7 @@ struct Server {
         if (url == kUrl) {
             ++s.pages;
             s.body = s.page;
+            if (s.numberPages) s.body += "<span hidden id='response-" + std::to_string(s.pages) + "'></span>";
         } else if (has(url, "/api/sprint")) {
             ++s.polls;
             if (s.holdPolls) { s.held.push_back(request); return; }
@@ -567,12 +569,26 @@ void namedProfiles() {
     CHECK(surface.dashboardStyle("Orders").fitSelector == "#totals");
     Harness h(true, {}, true);
     h.model.select_tab(0);
+    h.server.numberPages = true;
     h.server.page = R"HTML(<!doctype html><title>board</title><p id="wordmark">plain</p>
         <script>if (globalThis.label) document.getElementById("wordmark").textContent = label;</script>)HTML";
     const auto select = [&](const std::string& name, int count) {
         h.board->offer(kUrl, name, surface.dashboardStyle(name));
-        for (int i = 0; i < 200 && (h.server.pages < count || !h.board->settled()); ++i) h.frame();
-        CHECK(h.board->settled() && h.server.pages == count);
+        // A request can reach the fake server while settled() still describes the previous
+        // document. Observe the response marker after the inline script on the page thread.
+        // The expected text and stylesheet stay independent assertions below.
+        const std::string marker = "response-" + std::to_string(count);
+        bool current = false;
+        int requests = 0;
+        for (int i = 0; i < 200; ++i) {
+            h.frame();
+            h.dom([&](PrDomDocument* document) {
+                requests = h.server.pages;
+                current = Harness::byId(document, marker.c_str()) != nullptr;
+            });
+            if (current && h.board->settled()) break;
+        }
+        CHECK(current && h.board->settled() && requests == count);
     };
     select("Orders", 1);
     CHECK(has(h.text(), "Orders") && h.hasStyle() && h.rect("wordmark").height == 56);
