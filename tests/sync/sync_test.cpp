@@ -1569,6 +1569,22 @@ void hub_ids_never_wrap() {
     CHECK(stepFits(kMax, &held, kMax, {infoChange(infoOf("cy"))}, &why));
 }
 
+// A client's counter never wraps either: MemoryStore refuses a client at the highest number, as store::Store::commit
+// does, rather than taking its next action as 0 (applied + 1 wrapping).
+void hub_client_counter_never_wraps() {
+    constexpr std::uint64_t kMax = UINT64_MAX;
+    MemoryStore store;
+    std::string why;
+    CHECK(store.commit(1, {infoChange(infoOf("ada"))}, "", 0, &why));
+    store.testSetApplied("w", kMax);   // 2^64 - 1 actions, which no test can take one by one
+    CHECK(!store.commit(0, {}, "w", 0, &why));
+    CHECK(why.find("18446744073709551615") != std::string::npos && why.find("highest") != std::string::npos);
+    CHECK(store.applied("w") == kMax);
+    store.testSetApplied("w", kMax - 1);
+    CHECK(store.commit(0, {}, "w", kMax, &why));
+    CHECK(store.applied("w") == kMax);
+}
+
 // A send, queue, stop or set naming a session the server does not hold changes nothing and makes nothing: refused
 // and counted.
 void hub_unknown_session_refused() {
@@ -4718,6 +4734,7 @@ const Case kCases[] = {
     {"hub_create_copies_settings", hub_create_copies_settings},
     {"hub_ids_never_reused", hub_ids_never_reused},
     {"hub_ids_never_wrap", hub_ids_never_wrap},
+    {"hub_client_counter_never_wraps", hub_client_counter_never_wraps},
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},

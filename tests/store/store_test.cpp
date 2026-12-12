@@ -296,7 +296,7 @@ void test_journal_seq_bound() {
             CHECK_OK(o.j->sync());
             CHECK(o.j->durable_seq() == kMax);
             CHECK(fs.data("j/log") == record_file(kMax, "a"));              // record 2^64 - 1, and no record 0
-            // a snapshot of 2^64 - 1 is one open refuses: compaction refuses to write it, and nothing changes on disk
+            // at 2^64 - 1 the journal takes no more records: compaction is refused too, and nothing changes on disk
             const Bytes snap = fs.data("j/snapshot");
             const Status c = o.j->compact(span_of("s\na"));
             CHECK(c.code() == Status::Code::Refused);
@@ -309,8 +309,9 @@ void test_journal_seq_bound() {
         CHECK(again.j->last_seq() == kMax && again.rec.records.size() == 1);
         CHECK(again.j->append(span_of("b")).code() == Status::Code::Refused);
     }
-    // A log whose record 2^64 - 1 is followed by a whole record numbered 0: 0 does not follow 2^64 - 1, so the run ends
-    // at 2^64 - 1 and record 0 is cut as a torn tail, never replayed as the next record.
+    // A log whose record 2^64 - 1 is followed by a whole record numbered 0 (what main's wrapping append wrote, synced
+    // and acknowledged): 0 does not follow 2^64 - 1, so the run ends at 2^64 - 1 and record 0 is never replayed as the
+    // next record; but it is whole, so it is kept aside (log.cut.<last>) before the cut, never deleted.
     {
         Bytes log = record_file(kMax, "a");
         const Bytes zero = record_file(0, "b");
@@ -321,6 +322,8 @@ void test_journal_seq_bound() {
         CHECK(o.j->last_seq() == kMax && o.rec.records.size() == 1);
         CHECK(o.rec.records.size() == 1 && o.rec.records[0] == bytes_of("a"));
         CHECK(o.rec.cut_bytes == zero.size());
+        CHECK(o.rec.aside == "log.cut.18446744073709551615" && o.rec.aside_records == 1 && o.rec.aside_last == 0);
+        CHECK(fs.has("j/log.cut.18446744073709551615") && fs.durable("j/log.cut.18446744073709551615") == zero);
         CHECK(fs.data("j/log") == record_file(kMax, "a"));
     }
 }
