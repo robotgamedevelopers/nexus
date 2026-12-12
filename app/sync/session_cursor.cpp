@@ -1404,11 +1404,38 @@ bool verify_replicated_r243_sealed(const WindowSync& win,
 
 SessionTranscriptSequencer::SessionTranscriptSequencer(store::Store& store) : store_(store) {}
 
-store::Status SessionTranscriptSequencer::persist_unlocked(store::Transaction& tx,
-                                                           std::uint64_t session_id,
-                                                           const SessionState& st) {
-    return tx.put(kKindSessionTranscript, std::to_string(session_id),
-                  encode_synced_transcript(session_id, st.open_turn_id, st.entries));
+// A newly constructed sequencer may be resuming a committed transcript. Restore it once,
+// including the pending continuation implicit in a notice after a sealed AI chunk.
+Status SessionTranscriptSequencer::load_unlocked(std::uint64_t session_id) const {
+    if (states_.count(session_id)) return Status::ok();
+    SessionState st;
+    if (const auto row = store_.get(kKindSessionTranscript, std::to_string(session_id))) {
+        std::uint64_t id = 0;
+        if (!decode_synced_transcript(row->value, id, st.open_turn_id, st.entries) || id != session_id) {
+            return Status::make(Code::Failed, "cannot restore session transcript");
+        }
+        if (!st.entries.empty()) {
+            st.next_seq = st.entries.back().entry_seq + 1;
+            auto it = st.entries.rbegin();
+            while (it != st.entries.rend() && it->kind == SyncedTranscriptKind::CommandNotice) ++it;
+            st.next_chunk_continues = st.open_turn_id != 0 && it != st.entries.rbegin() &&
+                                      it != st.entries.rend() && it->kind == SyncedTranscriptKind::Ai &&
+                                      it->turn_id == st.open_turn_id;
+        }
+    }
+    states_.emplace(session_id, std::move(st));
+    return Status::ok();
+}
+
+Status SessionTranscriptSequencer::persist_unlocked(std::uint64_t session_id, const SessionState& st) {
+    const auto res = store_.transact([&](store::Transaction& tx) {
+        return tx.put(kKindSessionTranscript, std::to_string(session_id),
+                      encode_synced_transcript(session_id, st.open_turn_id, st.entries));
+    });
+    if (res.is_ok()) return Status::ok();
+    // Discard uncommitted edits so a retry starts from the durable row.
+    states_.erase(session_id);
+    return Status::make(Code::Failed, res.message());
 }
 
 Status SessionTranscriptSequencer::append_streaming_ai(std::uint64_t session_id,
@@ -1416,6 +1443,7 @@ Status SessionTranscriptSequencer::append_streaming_ai(std::uint64_t session_id,
                                                        std::string_view delta) {
     if (session_id == 0 || turn_id == 0) return Status::make(Code::Refused, "invalid session or turn");
     std::lock_guard<std::mutex> g(mu_);
+    if (auto s = load_unlocked(session_id); !s.is_ok()) return s;
     SessionState& st = states_[session_id];
     if (st.open_turn_id != turn_id) {
         if (!st.entries.empty() && !st.entries.back().sealed) {
@@ -1440,14 +1468,14 @@ Status SessionTranscriptSequencer::append_streaming_ai(std::uint64_t session_id,
             st.next_chunk_continues = false;
         }
     }
-    auto res = store_.transact([&](store::Transaction& tx) { return persist_unlocked(tx, session_id, st); });
-    return res.is_ok() ? Status::ok() : Status::make(Code::Failed, res.message());
+    return persist_unlocked(session_id, st);
 }
 
 Status SessionTranscriptSequencer::seal_growing_text_before_command(std::uint64_t session_id,
                                                                     std::string_view command_notice) {
     if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
     std::lock_guard<std::mutex> g(mu_);
+    if (auto s = load_unlocked(session_id); !s.is_ok()) return s;
     SessionState& st = states_[session_id];
     std::uint64_t interrupted_turn = 0;
     if (!st.entries.empty() && !st.entries.back().sealed) {
@@ -1464,13 +1492,13 @@ Status SessionTranscriptSequencer::seal_growing_text_before_command(std::uint64_
     cmd.text.assign(command_notice.data(), command_notice.size());
     st.entries.push_back(std::move(cmd));
 
-    auto res = store_.transact([&](store::Transaction& tx) { return persist_unlocked(tx, session_id, st); });
-    return res.is_ok() ? Status::ok() : Status::make(Code::Failed, res.message());
+    return persist_unlocked(session_id, st);
 }
 
 Status SessionTranscriptSequencer::finish_turn(std::uint64_t session_id, std::uint64_t turn_id) {
     if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
     std::lock_guard<std::mutex> g(mu_);
+    if (auto s = load_unlocked(session_id); !s.is_ok()) return s;
     SessionState& st = states_[session_id];
     if (turn_id == 0 || st.open_turn_id == turn_id) {
         if (!st.entries.empty() && !st.entries.back().sealed) {
@@ -1479,12 +1507,12 @@ Status SessionTranscriptSequencer::finish_turn(std::uint64_t session_id, std::ui
         st.open_turn_id = 0;
         st.next_chunk_continues = false;
     }
-    auto res = store_.transact([&](store::Transaction& tx) { return persist_unlocked(tx, session_id, st); });
-    return res.is_ok() ? Status::ok() : Status::make(Code::Failed, res.message());
+    return persist_unlocked(session_id, st);
 }
 
 std::vector<SyncedTranscriptEntry> SessionTranscriptSequencer::entries_for(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> g(mu_);
+    if (!load_unlocked(session_id).is_ok()) return {};
     auto it = states_.find(session_id);
     return it == states_.end() ? std::vector<SyncedTranscriptEntry>{} : it->second.entries;
 }

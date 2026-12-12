@@ -69,6 +69,44 @@ bool write_trace(const std::string& path, const std::string& mod_name, const std
     return ok;
 }
 
+// Exercise R243 across a cold restart. Use a second, empty Store in the reversed
+// witness to reproduce the old sequencer starting from scratch on first write.
+int run_transcript_walk(const std::string& path, const std::string& faulty) {
+    if (!faulty.empty() && faulty != "forget") return 2;
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    if (!store_ns::Store::open(fs, "timeline", {}, store).is_ok()) return 1;
+    std::vector<std::string> records;
+    auto emit = [&]() {
+        const auto row = store->get(sync_ns::kKindSessionTranscript, "7");
+        std::uint64_t session = 0, turn = 0;
+        std::vector<sync_ns::SyncedTranscriptEntry> entries;
+        if (!row || !sync_ns::decode_synced_transcript(row->value, session, turn, entries)) return false;
+        std::string record = "[turn |-> " + std::to_string(turn) + ", items |-> <<";
+        for (const auto& e : entries) {
+            if (&e != &entries.front()) record += ", ";
+            record += "<<" + std::to_string(e.entry_seq) + ", \"" + e.text + "\", ";
+            record += e.sealed ? "TRUE, " : "FALSE, ";
+            record += e.continues ? "TRUE>>" : "FALSE>>";
+        }
+        records.push_back(record + ">>]");
+        return session == 7;
+    };
+    {
+        sync_ns::SessionTranscriptSequencer seq(*store);
+        if (!seq.append_streaming_ai(7, 100, "before").is_ok() || !emit()) return 1;
+        if (!seq.seal_growing_text_before_command(7, "/usage").is_ok() || !emit()) return 1;
+    }
+    if (!store->close().is_ok()) return 1;
+    store.reset();
+    fs.clean_reboot();
+    if (!store_ns::Store::open(fs, faulty.empty() ? "timeline" : "empty", {}, store).is_ok()) return 1;
+    sync_ns::SessionTranscriptSequencer resumed(*store);
+    if (!resumed.append_streaming_ai(7, 100, "after").is_ok() || !emit()) return 1;
+    if (!resumed.finish_turn(7, 100).is_ok() || !emit()) return 1;
+    return write_trace(path, "AppSyncTranscriptTraceData", records) ? 0 : 1;
+}
+
 int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, const std::string& faulty) {
     bool faulty_pending_grey = faulty == "pendinggrey";
     if (!faulty.empty() && !faulty_pending_grey) return 2;
@@ -273,13 +311,16 @@ int main(int argc, char** argv) {
     std::uint32_t seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     int steps = std::atoi(argv[2]);
     std::string out_path = argv[3];
+    bool transcript_mode = false;
     bool cursor_mode = false;
     std::string faulty;
     for (int i = 4; i < argc; ++i) {
         if (std::strcmp(argv[i], "--cursor") == 0) cursor_mode = true;
+        else if (std::strcmp(argv[i], "--transcript") == 0) transcript_mode = true;
         else if (std::strncmp(argv[i], "--faulty-", 9) == 0) faulty = argv[i] + 9;
         else return 2;
     }
+    if (transcript_mode) return run_transcript_walk(out_path, faulty);
     if (cursor_mode) return run_cursor_walk(seed, steps, out_path, faulty);
 
     bool faulty_dup = faulty == "dupcmd";
