@@ -87,6 +87,17 @@ if(NEXUS_WINDOW_LOGIC)
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_bundle)
         set_tests_properties(client_bundle_unit PROPERTIES LABELS unit)
 
+        # The same, through the real server and the window's real link, with nothing polling the link: a hidden window
+        # takes the server's UI (client_bundle_functional.cpp).
+        if(TARGET nexus_link AND NEXUS_SERVER_PROGRAM)
+            add_executable(nexus_client_bundle_functional client_bundle_functional.cpp)
+            target_compile_options(nexus_client_bundle_functional PRIVATE ${NEXUS_WARNINGS})
+            target_link_libraries(nexus_client_bundle_functional PRIVATE nexus_view nexus_link)
+            add_test(NAME window_functional_client_bundle_hidden COMMAND nexus_client_bundle_functional
+                ${NEXUS_SERVER_PROGRAM} ${CMAKE_CURRENT_BINARY_DIR}/client-bundle-functional)
+            set_tests_properties(window_functional_client_bundle_hidden PROPERTIES LABELS functional TIMEOUT 120)
+        endif()
+
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
         # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /account. Pure
         # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
