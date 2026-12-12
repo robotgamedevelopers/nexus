@@ -983,7 +983,6 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             turnErrored_ = false;
             turnErrorRecovers_ = false;
             turnSlow_ = true;
-            turnAnswered_ = false;
             limitErrored_ = false;
             problem(std::string(errorCodeName(code)), lastCause_);
         } else if (*e->turn == open && open != 0) {
