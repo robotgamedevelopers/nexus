@@ -1293,6 +1293,8 @@ foreach(group format lines whole)
     add_test(NAME log_stamp_unit_${group} COMMAND log_stamp_test ${group})
     set_tests_properties(log_stamp_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+add_test(NAME log_stamp_functional_inherited COMMAND log_stamp_test inherited)
+set_tests_properties(log_stamp_functional_inherited PROPERTIES LABELS functional TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(supervision_functional supervision_functional.cpp)
@@ -2016,6 +2018,11 @@ set(notes_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_notes")
 file(MAKE_DIRECTORY "${notes_unit_dir}")
 add_test(NAME server_unit_notes COMMAND notes_test WORKING_DIRECTORY "${notes_unit_dir}")
 set_tests_properties(server_unit_notes PROPERTIES LABELS unit TIMEOUT 30)
+if(UNIX AND NOT CMAKE_CROSSCOMPILING AND Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+    add_test(NAME server_functional_throttle_roundtrip COMMAND ${Python3_EXECUTABLE} -I
+        ${CMAKE_CURRENT_SOURCE_DIR}/throttle_roundtrip.py $<TARGET_FILE:notes_test>)
+    set_tests_properties(server_functional_throttle_roundtrip PROPERTIES LABELS functional TIMEOUT 60)
+endif()
 # The same with real processes, on Linux (setsid): a driver's two background jobs in sessions of their own, one
 # ignoring SIGTERM, orphaned when the driver quits, ended by the server's stop.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
