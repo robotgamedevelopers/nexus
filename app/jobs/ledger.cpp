@@ -1,5 +1,7 @@
 #include "jobs/jobs.h"
 
+#include "jobs/audit_gate.h"
+
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -146,8 +148,11 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     Status ps = parse_until_spec(until_spec, now, until_unix);
     if (!ps.ok()) return ps;
 
-    const std::string id = "own-" + std::to_string(next_id_++);
-    Status ss = store_->save_meta(next_id_);
+    // Reserve the next ID before the row write. If the row is rejected, a
+    // live retry can reuse this ID. A restart observes the durable reservation
+    // and may skip one ID, but cannot reuse an already committed row's ID.
+    const std::string id = "own-" + std::to_string(next_id_);
+    Status ss = store_->save_meta(next_id_ + 1);
     if (!ss.ok()) return ss;
 
     OwnedEntry entry;
@@ -161,9 +166,16 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     entry.ssh_job = job_id;
     entry.past_until = (until_unix > 0 && now >= until_unix);
     if (!(ss = store_->upsert(entry)).ok()) return ss;
+    ++next_id_;
+    if (Status as = audit_.record(AuditKind::own_declare, owner, id, "ok", what); !as.ok()) {
+        const auto undo = store_->remove(owner, id);
+        // If the undo was refused, keep the persisted job visible for release.
+        if (!undo.ok()) entries_.push_back(entry);
+        return audit_gate::undone("nexus_own declare", as, undo);
+    }
     entries_.push_back(entry);
     out = entry;
-    return audit_.record(AuditKind::own_declare, owner, id, "ok", what);
+    return Status{};
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
@@ -171,8 +183,11 @@ Status OwnedLedger::release(const std::string& owner, const std::string& id) {
         if (it->owner == owner && it->id == id) {
             Status ss = store_->remove(owner, id);
             if (!ss.ok()) return ss;
+            // The SSH completion hook passes the row's own ID by reference.
+            const std::string released_id = it->id;
             entries_.erase(it);
-            return audit_.record(AuditKind::own_release, owner, id, "ok");
+            Status as = audit_.record(AuditKind::own_release, owner, released_id, "ok");
+            return as.ok() ? as : audit_gate::done_unrecorded("nexus_own release", as);
         }
     }
     return Status{Code::not_found, 0, "nexus_own release: unknown declaration " + id};
