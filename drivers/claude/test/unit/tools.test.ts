@@ -86,8 +86,8 @@ void test('root\'s copy is refused when a folder above it, or a program, is anot
     const { name, text } = appArmorProfile(kRootBwrap);
     const files: Record<string, string> = { ...kRestricted, [kRootBwrap]: '', [kRootSocat]: '', [`${kAppArmorDir}/${name}`]: text };
     const good = { ...chain(kRootBwrap), ...chain(kRootSocat) };
-    const { [`${kAppArmorDir}/${name}`]: _dropped, ...noProfile } = files;
-    void _dropped;
+    const noProfile = { ...files };
+    Reflect.deleteProperty(noProfile, `${kAppArmorDir}/${name}`);
     const bad: [string, Record<string, { uid: number; mode: number; kind: 'dir' | 'file' | 'link' }>, Record<string, string>][] = [
         ['a folder another user owns', { ...good, '/usr/local/libexec/nexus': { uid: 1000, mode: 0o755, kind: 'dir' } }, files],
         ['a group-writable folder', { ...good, '/usr/local': { uid: 0, mode: 0o775, kind: 'dir' } }, files],

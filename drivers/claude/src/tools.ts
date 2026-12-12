@@ -114,7 +114,7 @@ export type SandboxTools =
  * refuses the start rather than run the AI unwalled.
  */
 export function sandboxTools(platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>,
-    sys: ToolsSystem = realToolsSystem, check = false): SandboxTools {
+    sys: ToolsSystem = realToolsSystem, _check = false): SandboxTools {
     if (platform !== 'linux') {
         return { path: undefined };
     }
@@ -147,7 +147,6 @@ export function sandboxTools(platform: NodeJS.Platform, env: Readonly<Record<str
         return { path: pathOf(kRootSandboxDir), did: `this kernel restricts user namespaces: Claude's sandbox runs root's own bwrap `
             + `and socat in ${kRootSandboxDir}, not ${dir}'s (${why})` };
     }
-    void check;
     return { cause: 'this kernel\'s AppArmor lets a program make the user namespaces the sandbox needs only with a profile '
         + `(kernel.apparmor_restrict_unprivileged_userns = 1), and nexus runs only a bwrap that is root's alone with its profile: `
         + `${dir}'s ${why}, and ${kRootSandboxDir} has no such copy (${rootCopyRefusal(kRootSandboxDir, sys) ?? ''})`,
