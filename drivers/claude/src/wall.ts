@@ -290,7 +290,8 @@ export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; i
  * writer could put a link in its place. On macOS, whose file systems ignore case by default, compared in one case.
  */
 export function configuredDirRefusal(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
-    realpath: (p: string) => string = realpathSync.native, platform: string = process.platform): string | undefined {
+    realpath: (p: string) => string = realpathSync.native, platform: string = process.platform,
+    forWrite = false): string | undefined {
     const fold = (p: string): string => (platform === 'darwin' ? p.toLowerCase() : p);
     const under = (p: string, r: string): boolean => fold(p) === fold(r) || r === '/' || fold(p).startsWith(`${fold(r)}/`);
     const named = dir.replace(/\/+$/, '') || '/';
@@ -313,12 +314,45 @@ export function configuredDirRefusal(dir: string, home: string, env: Readonly<Re
             }
         }
     }
-    for (const w of (env['NEXUS_AI_WRITERS'] ?? '').split(':').filter((p) => isAbsolute(p) && p !== '/')) {
+    const writers = writerList(env, 'NEXUS_AI_WRITERS', false);
+    if (writers === undefined) {
+        return 'is not granted: no list of the directories AIs write was handed on (NEXUS_AI_WRITERS), so none can be checked';
+    }
+    for (const w of writers) {
         if (fold(w) !== fold(real) && under(real, w)) {
             return `is inside ${w}, a directory an AI writes, which could put a link in its place`;
         }
     }
+    // A directory written is none of the directories another AI writes, nor holds one: this AI could rename that one
+    // and put a link in its place (NEXUS_AI_OTHER_WRITERS, the launcher's list less this AI's own).
+    if (forWrite) {
+        const others = writerList(env, 'NEXUS_AI_OTHER_WRITERS', true);
+        if (others === undefined) {
+            return 'is not granted to write: no list of the directories other AIs write was handed on (NEXUS_AI_OTHER_WRITERS)';
+        }
+        for (const w of others) {
+            if (under(w, real)) {
+                return `${fold(w) === fold(real) ? 'is' : 'holds'} ${w}, a directory another AI writes, which this AI could `
+                    + 'then rename and put a link in its place';
+            }
+        }
+    }
     return undefined;
+}
+
+/** A list the launcher hands on (a JSON array of paths), or undefined when there is none, it is not one, or (unless
+ * `emptyOk`) it is empty: then nothing it would check is granted. */
+function writerList(env: Readonly<Record<string, string | undefined>>, name: string, emptyOk: boolean): string[] | undefined {
+    const value = env[name];
+    if (value === undefined || value === '') return undefined;
+    let items: unknown;
+    try {
+        items = JSON.parse(value);
+    } catch {
+        return undefined;
+    }
+    if (!Array.isArray(items) || (!emptyOk && items.length === 0) || !items.every((p) => typeof p === 'string')) return undefined;
+    return (items as string[]).filter((p) => isAbsolute(p) && p !== '/');
 }
 
 /** The descriptor Claude reads the token from. */
@@ -1111,6 +1145,13 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // name paths that way (macOS: /tmp is /private/tmp).
     const realCwd = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
     refuseWildcard(realCwd);
+    // A walled AI's own directory is granted by its name and opened as it resolves: it must be its own real path (no
+    // link in it; on macOS in its case on disk), or a link put in its place would be what is granted.
+    const nativeCwd = (() => { try { return realpathSync.native(cwd); } catch { return undefined; } })();
+    if (nativeCwd !== undefined && nativeCwd !== (cwd.replace(/\/+$/, '') || '/') && limited) {
+        throw new Error(`The AI's directory ${cwd} is not its own real path (it is ${nativeCwd}): name the directory itself, `
+            + 'by its real path, as its "dir" in ais.json');
+    }
     // With no wall named (no NEXUS_WALL_READ), still the allow-list: its own directory and the temporary ones.
     const wide = limited ? undefined : processWallDirs(env, home, realCwd) ?? {read: [], write: []};
     const here = wide ? realCwd : cwd;
@@ -1167,7 +1208,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, ~/Documents,
     // another AI's directory). Refused, never resolved to what it names.
     for (const dir of [...writeDirs, ...readDirs]) {
-        const refused = configuredDirRefusal(dir, home, env);
+        const refused = configuredDirRefusal(dir, home, env, realpathSync.native, process.platform, writeDirs.includes(dir));
         if (refused !== undefined) {
             throw new Error(`Configured directory ${dir} ${refused}`);
         }

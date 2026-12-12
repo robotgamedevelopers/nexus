@@ -313,7 +313,7 @@ def with_memory(setup, memory):
     return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
 
 
-def extra_dirs(dirs, keep_out=(), account=None):
+def extra_dirs(dirs, keep_out=(), account=None, for_write=False):
     """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each its own real path, for
     the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, is not its
     own real path (a link in any component), or is or overlaps the home itself, a protected directory of the login
@@ -329,7 +329,7 @@ def extra_dirs(dirs, keep_out=(), account=None):
         # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
         # it names, since the launcher checked the name and a link put in its place since would make the wall grant
         # the link's target.
-        refused = wall_dirs.refusal(item)
+        refused = wall_dirs.refusal(item, for_write=for_write)
         if refused:
             raise ValueError(f"The extra directory {item} {refused}.")
         path = Path(item).resolve(strict=True)
@@ -368,7 +368,7 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
         protected.append(Path(account))
     reads = toolchain_reads(path, protected)
     # ais.json's writable_dirs and readable_dirs, for every harness whose AI works in this shell.
-    writes = extra_dirs(write_dirs, keep_out, account)
+    writes = extra_dirs(write_dirs, keep_out, account, for_write=True)
     reads += [r for r in extra_dirs(read_dirs, keep_out, account) if r not in reads and r not in writes]
     env = {}
     github = github_route(routes)

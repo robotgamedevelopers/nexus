@@ -219,7 +219,7 @@ void test('a limited AI starts only where the limit holds, else it is refused be
         return e.cause;
     };
     assert.match(refused(start('/h')), /is the home directory/);
-    assert.match(refused(start('/link')), /is the home directory/, 'a link to HOME is HOME');
+    assert.match(refused(start('/link')), /not its own real path/, 'a link is refused, whatever it names (HOME here)');
     assert.match(refused(start('/')), /root of the file system/);
     assert.match(refused(start('/h/.nexus/server')), /inside ~\/.nexus/);
     assert.match(refused(start('/h/.ssh')), /inside ~\/.ssh/);
@@ -234,8 +234,8 @@ void test('a limited AI starts only where the limit holds, else it is refused be
     assert.ok('account' in start('/h/w', linux, ['--claude', '/bin/claude']), 'the person\'s own Claude keeps the limit');
     // Unlimited, the same places start as before.
     assert.ok('account' in prepare(['--account', 'ready', '--cwd', '/h'], () => true, findAny, () => undefined, undefined, linux));
-    // The directory is resolved once: the path checked is the path the session works in (and limitOf is given). A
-    // link that a second resolve would see moved (to HOME) changes nothing: the first answer is the one used.
+    // The directory must be its own real path: one a link names elsewhere is refused, never resolved and granted
+    // (a link put in its place would be what the wall grants), and it is resolved once.
     let calls = 0;
     const moving = { ...linux, realpath: (p: string): string => {
         if (p !== '/link/w') {
@@ -244,8 +244,8 @@ void test('a limited AI starts only where the limit holds, else it is refused be
         calls += 1;
         return calls === 1 ? '/srv/w' : '/h';
     } };
-    const once = start('/link/w', moving);
-    assert.ok('args' in once && once.args.cwd === '/srv/w' && calls === 1, JSON.stringify(once));
+    assert.match(refused(start('/link/w', moving)), /not its own real path \(it is \/srv\/w\)/);
+    assert.equal(calls, 1);
     assert.match(refused(start('/gone', { ...linux, realpath: () => { throw new Error('ENOENT'); } })), /does not resolve/);
     const plain = prepare(['--account', 'ready', '--cwd', '/link/w'], () => true, findAny, () => undefined, undefined, linux);
     assert.ok('args' in plain && plain.args.cwd === '/link/w', 'unlimited: the directory as given');

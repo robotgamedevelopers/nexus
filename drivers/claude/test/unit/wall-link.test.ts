@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
+import { kMeasuredClaude } from '../../src/claude.js';
+import { prepare } from '../../src/run.js';
 import { configuredDirRefusal, wallOptions } from '../../src/wall.js';
 
 // Outside the driver's own directory, which the wall protects (its programs).
@@ -28,7 +30,8 @@ void test('a configured directory that is a link is refused, whatever it names',
     const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
         token: 'not-a-token' };
     const start = (writeDirs: string[], readDirs: string[]) =>
-        wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, true, [], writeDirs, readDirs);
+        wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', NEXUS_AI_WRITERS: JSON.stringify([cwd]),
+            NEXUS_AI_OTHER_WRITERS: '[]' }, { hook: true }, true, [], writeDirs, readDirs);
     for (const bad of [join(links, 'docs'), join(links, 'other'), join(links, 'other', 'sub'), join(links, 'above', 'shared')]) {
         assert.throws(() => start([bad], []), /not its own real path/, `--write-dir ${bad}`);
         assert.throws(() => start([], [bad]), /not its own real path/, `--read-dir ${bad}`);
@@ -56,18 +59,59 @@ void test('every floor entry, in any case, and a directory inside one an AI writ
     }
     const emma = join(scratch, 'work2', 'emma');
     mkdirSync(join(emma, 'shared'), { recursive: true });
-    assert.match(configuredDirRefusal(join(emma, 'shared'), home, { NEXUS_AI_WRITERS: `/x:${emma}` }) ?? '',
+    assert.match(configuredDirRefusal(join(emma, 'shared'), home, { NEXUS_AI_WRITERS: JSON.stringify(['/x', emma]) }) ?? '',
         new RegExp(`inside ${emma}`));
     if (process.platform === 'darwin') {
-        assert.ok(configuredDirRefusal(join(emma, 'shared'), home, { NEXUS_AI_WRITERS: emma.toUpperCase() }) !== undefined);
+        assert.ok(configuredDirRefusal(join(emma, 'shared'), home, { NEXUS_AI_WRITERS: JSON.stringify([emma.toUpperCase()]) }) !== undefined);
     }
-    assert.equal(configuredDirRefusal(join(emma, 'shared'), home, { NEXUS_AI_WRITERS: join(scratch, 'elsewhere') }), undefined);
+    assert.equal(configuredDirRefusal(join(emma, 'shared'), home, { NEXUS_AI_WRITERS: JSON.stringify([join(scratch, 'elsewhere')]) }), undefined);
     const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
         token: 'not-a-token' };
     const cwd = join(scratch, 'work2', 'review');
     mkdirSync(cwd, { recursive: true });
-    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', NEXUS_AI_WRITERS: emma },
+    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', NEXUS_AI_WRITERS: JSON.stringify([emma]) },
         { hook: true }, true, [], [], [join(emma, 'shared')]), /inside/);
-    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin' },
-        { hook: true }, true, [], [join(home, '.gnupg')], []), /which no AI's wall reaches/);
+    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin',
+        NEXUS_AI_WRITERS: '["/x"]', NEXUS_AI_OTHER_WRITERS: '[]' }, { hook: true }, true, [], [join(home, '.gnupg')], []),
+        /which no AI's wall reaches/);
+});
+
+// A directory written is none of the directories another AI writes (NEXUS_AI_OTHER_WRITERS), nor holds one: this AI
+// could rename that one and leave a link. Without the lists the launcher hands on (missing, empty, not JSON), nothing
+// is granted; a path with a colon is kept whole.
+void test('a directory written is or holds no other AI\'s writer, and without the lists nothing is granted', () => {
+    const home = join(scratch, 'w3-home'), work = join(scratch, 'w3'), emma = join(work, 'emma'), plain = join(work, 'plain');
+    const colon = join(work, 'co:lon');
+    for (const d of [home, emma, plain, join(colon, 'sub')]) mkdirSync(d, { recursive: true });
+    const env = { NEXUS_AI_WRITERS: JSON.stringify([emma, colon]), NEXUS_AI_OTHER_WRITERS: JSON.stringify([emma, colon]) };
+    const r = (d: string, forWrite: boolean, e: Record<string, string | undefined> = env) =>
+        configuredDirRefusal(d, home, e, realpathSync.native, process.platform, forWrite);
+    assert.match(r(emma, true) ?? '', /^is .*another AI writes/);
+    assert.match(r(work, true) ?? '', /^holds .*another AI writes/);
+    assert.equal(r(emma, false), undefined, 'read, another AI\'s directory is granted');
+    assert.equal(r(plain, true), undefined);
+    assert.match(r(join(colon, 'sub'), false) ?? '', /inside .*co:lon/);
+    for (const writers of [undefined, '', '[]', 'not json', `${emma}:${plain}`]) {
+        assert.match(r(plain, false, { NEXUS_AI_WRITERS: writers, NEXUS_AI_OTHER_WRITERS: '[]' }) ?? '',
+            /no list of the directories AIs write/, String(writers));
+    }
+    for (const others of [undefined, '', 'not json']) {
+        assert.match(r(plain, true, { NEXUS_AI_WRITERS: '["/x"]', NEXUS_AI_OTHER_WRITERS: others }) ?? '',
+            /no list of the directories other AIs write/, String(others));
+    }
+});
+
+// A limited AI's own directory must be its own real path: a link is refused at the start, never resolved and granted.
+void test('a limited AI whose directory is a link is not started', () => {
+    const real = join(scratch, 'cwd-real');
+    mkdirSync(real, { recursive: true });
+    symlinkSync(real, join(scratch, 'cwd-link'));
+    const place = { home: join(scratch, 'cwd-home'), platform: 'linux', realpath: (p: string) => realpathSync.native(p) };
+    const findAny = (name: string) => ({ name, dir: '/h/a', configDir: '/h/c', token: 't' });
+    const run = (cwd: string) => prepare(['--account', 'ready', '--cwd', cwd, '--limit', 'cwd'], () => true, findAny,
+        () => undefined, undefined, place, () => ({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` }), () => '/bin/claude');
+    const linked = run(join(scratch, 'cwd-link'));
+    assert.ok('refusal' in linked && JSON.stringify(linked.refusal).includes('not its own real path'), JSON.stringify(linked));
+    const plain = run(real);
+    assert.ok(!('refusal' in plain) || !JSON.stringify(plain.refusal).includes('not its own real path'), JSON.stringify(plain));
 });

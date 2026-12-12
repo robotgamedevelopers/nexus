@@ -261,7 +261,8 @@ class Protocol(unittest.TestCase):
         with directory as root:
             account = Path(root) / ".nexus/server/harness" / harness / name
             account.mkdir(parents=True, mode=0o700, exist_ok=True)
-            workspace = Path(root) / "workspace"
+            # Its own real path, as a walled driver's directory must be (macOS's temporary directory is under /var).
+            workspace = Path(os.path.realpath(root)) / "workspace"
             workspace.mkdir(exist_ok=True)
             if receipt:
                 account_runtime.store_receipt(account, harness)
@@ -612,6 +613,20 @@ class Protocol(unittest.TestCase):
                 self.assertIn("config sign-in sample", error["fix"])
                 self.assertEqual(p.wait(timeout=3), 1)
                 self.assertFalse((account / "sent").exists())
+
+    def test_a_walled_workspace_that_is_a_link_is_refused(self):
+        # The AI's own directory is granted by its name: a link in its place would be what is granted.
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(os.path.realpath(tmp)) / "real"
+            real.mkdir()
+            (Path(os.path.realpath(tmp)) / "link").symlink_to(real)
+            for provider in ("codex", "grok"):
+                with self.subTest(provider=provider), \
+                        self.driver(provider, "--limit", "cwd", "--cwd", str(Path(os.path.realpath(tmp)) / "link")) as (p, account):
+                    said = self.read(p)
+                    self.assertEqual(said["code"], "other", said)
+                    self.assertIn("not its own real path", json.dumps(said))
+                    self.assertEqual(p.wait(timeout=3), 1)
 
     def test_keep_out_requires_scope_and_valid_path(self):
         for extra in (["--keep-out", "/data"], ["--limit", "cwd", "--keep-out", "/"]):

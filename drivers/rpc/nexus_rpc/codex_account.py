@@ -197,7 +197,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
-        refused = wall_dirs.refusal(item, home=str(operator))
+        refused = wall_dirs.refusal(item, home=str(operator), for_write=item in write_dirs)
         if refused:
             # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another writable directory: {item} {refused}.")
@@ -209,7 +209,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a readable directory separate from the protected directories.")
-        refused = wall_dirs.refusal(item, home=str(operator))
+        refused = wall_dirs.refusal(item, home=str(operator), for_write=item in write_dirs)
         if refused:
             # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another readable directory: {item} {refused}.")

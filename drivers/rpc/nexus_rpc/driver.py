@@ -2298,6 +2298,14 @@ def main():
                 raise ValueError("Invalid kept-out directory.")
         if not Path(args.binary).is_absolute() or not Path(args.cwd).is_absolute():
             raise ValueError("Supply absolute harness and workspace paths.")
+        # The AI's own directory is granted by its name and opened as it resolves, so a walled AI's must be its own
+        # real path (no link in it, on macOS in its case on disk), or a link put in its place would be what is granted.
+        if not args.no_sandbox and Path(args.cwd).is_dir():
+            from .wall_dirs import real_path
+            if real_path(args.cwd) != os.path.normpath(args.cwd):
+                raise Refused(f"The workspace {args.cwd} is not its own real path (it is {real_path(args.cwd)}): a "
+                              "link in it would be what the wall grants.", "Name the directory itself, by its real "
+                              "path, as the AI's \"dir\" in ais.json, and start it again.", args.cwd)
         if any(v is not None and not IDENTIFIER.fullmatch(v) for v in (args.model, args.effort)):
             raise ValueError("Invalid driver settings.")
         if args.resume and not SESSION_ID.fullmatch(args.resume):

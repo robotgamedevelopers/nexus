@@ -3,7 +3,8 @@ as every RPC harness's wall takes them (project_tools.extra_dirs, codex_account.
 checked them (policy/ai_identity.py directory_refusal) and the driver checks them again here, before it grants one,
 on the same rules: its own real path (on macOS in the case it has on disk), off the floor (wall_floor.py, from
 policy/wall_floor.txt), and strictly inside no directory an AI writes (NEXUS_AI_WRITERS, the one list the server and
-the launcher hand on)."""
+the launcher hand on; with none, nothing is granted)."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -11,6 +12,9 @@ import sys
 from .wall_floor import FLOOR
 
 WRITERS_VARIABLE = "NEXUS_AI_WRITERS"
+# The part of it that is not this AI's own (another AI's directory, home or writable_dirs; the temporary directories but
+# its own): the launcher hands it on beside, and a directory written is none of these and holds none.
+OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
 
 
 def fold(path):
@@ -43,14 +47,23 @@ def real_path(path):
     return real
 
 
-def writers(environ=None):
-    """The directories an AI writes, as the launcher handed them on (empty when it handed none: a driver run by hand)."""
-    value = (os.environ if environ is None else environ).get(WRITERS_VARIABLE, "")
-    return [p for p in value.split(":") if os.path.isabs(p) and p != "/"]
+def writers(environ=None, variable=WRITERS_VARIABLE, empty_ok=False):
+    """The directories an AI writes, as the launcher handed them on (`variable`, a JSON array of paths), or None when it
+    handed none, an empty list (unless `empty_ok`) or one that is not a JSON array of strings: then no configured
+    directory is granted (fail closed)."""
+    value = (os.environ if environ is None else environ).get(variable)
+    try:
+        items = json.loads(value) if value else None
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or (not items and not empty_ok) or not all(isinstance(p, str) for p in items):
+        return None
+    return [p for p in items if os.path.isabs(p) and p != "/"]
 
 
-def refusal(item, home=None, environ=None):
-    """Why the configured directory `item` is not granted, or ""."""
+def refusal(item, home=None, environ=None, for_write=False):
+    """Why the configured directory `item` is not granted, or "". A directory written (`for_write`) is besides none of
+    the directories another AI writes (OTHERS_VARIABLE), nor holds one."""
     if not isinstance(item, str) or not os.path.isabs(item) or not Path(item).is_dir():
         return "is not an existing absolute directory"
     real = real_path(item)
@@ -63,8 +76,22 @@ def refusal(item, home=None, environ=None):
         for store in FLOOR:
             if under(real, h + "/" + store) or under(h + "/" + store, real):
                 return f"is, holds or is inside ~/{store}, which no AI's wall reaches"
-    for w in writers(environ):
+    listed = writers(environ)
+    if listed is None:
+        return (f"is not granted: no list of the directories AIs write was handed on ({WRITERS_VARIABLE}), so none "
+                "can be checked")
+    for w in listed:
         for form in {os.path.normpath(w), os.path.realpath(w)}:
             if fold(form) != fold(real) and under(real, form):
                 return f"is inside {form}, a directory an AI writes, which could put a link in its place"
+    if for_write:
+        others = writers(environ, OTHERS_VARIABLE, empty_ok=True)
+        if others is None:
+            return (f"is not granted to write: no list of the directories other AIs write was handed on "
+                    f"({OTHERS_VARIABLE}), so none can be checked")
+        for w in others:
+            for form in {os.path.normpath(w), os.path.realpath(w)}:
+                if under(form, real):
+                    return (f"{'is' if fold(form) == fold(real) else 'holds'} {form}, a directory another AI writes, "
+                            "which this AI could then rename and put a link in its place")
     return ""

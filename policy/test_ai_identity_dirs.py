@@ -52,7 +52,14 @@ class ConfiguredDirectories(unittest.TestCase):
         (self.emma / "shared").mkdir(parents=True)
         (self.root / "work" / "plain" / "sub").mkdir(parents=True)
         # What the server names (src/server/drivers.cpp wallEnv): each AI's directory in ais.json and the temporary one.
-        self.patch_env("NEXUS_AI_WRITERS", ":".join([str(self.emma), str(self.checkout), str(self.root / "tmp")]))
+        # The admin's directory (ais.json "admin"), which the server names among them as every AI's.
+        self.admin = self.root / "work" / "rowan"
+        (self.admin / "notes").mkdir(parents=True)
+        # A directory with a colon in its name: the list is a JSON array, so it is not lost to a separator.
+        self.colon = self.root / "work" / "co:lon"
+        (self.colon / "sub").mkdir(parents=True)
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps([str(self.emma), str(self.checkout), str(self.root / "tmp"),
+                                                       str(self.admin), str(self.colon)]))
         self.registry = self.root / "registry"
         self.config = {"nova_config": [str(self.registry)]}
 
@@ -138,8 +145,25 @@ class ConfiguredDirectories(unittest.TestCase):
                 self.refused(key, self.root / "tmp" / "x", re.escape(f"inside {self.root / 'tmp'}"))
         if sys.platform == "darwin":
             # A writer named in another case is the same directory.
-            self.patch_env("NEXUS_AI_WRITERS", str(self.emma).upper())
+            self.patch_env("NEXUS_AI_WRITERS", json.dumps([str(self.emma).upper()]))
             self.refused("readable_dirs", self.emma / "shared", "inside")
+
+    def test_a_directory_written_is_or_holds_no_other_ais_writer(self):
+        # Another AI's directory as ais.json names it, the work root holding it, a volume holding emma's registry home,
+        # the admin's directory: written, each would let this AI rename the other's directory and leave a link.
+        (self.root / "volume" / "emma" / "working").mkdir(parents=True)
+        for path, word in ((self.emma, "is"), (self.root / "work", "holds"), (self.root / "volume", "holds"),
+                           (self.admin, "is"), (self.other, "is")):
+            with self.subTest(path=str(path)):
+                self.refused("writable_dirs", path, re.escape(word + " ") + ".*a directory another AI writes")
+        # Read, each is granted; written, this AI's own home is too.
+        self.assertEqual(self.resolve("readable_dirs", [str(self.emma), str(self.admin)]), [str(self.emma), str(self.admin)])
+        self.assertEqual(self.resolve("writable_dirs", [str(self.checkout)]), [str(self.checkout)])
+
+    def test_a_writer_with_a_colon_is_kept_and_a_bad_list_refused(self):
+        self.refused("readable_dirs", self.colon / "sub", re.escape(f"inside {self.colon}"))
+        self.patch_env("NEXUS_AI_WRITERS", f"{self.emma}:{self.checkout}")
+        self.refused("readable_dirs", self.root / "work" / "plain", "not a JSON array")
 
     def test_without_the_servers_list_the_temporary_directories_stand_in(self):
         self.resolve("readable_dirs", [])
@@ -147,6 +171,7 @@ class ConfiguredDirectories(unittest.TestCase):
         grants = ai_identity.write_grants(self.config)
         self.assertIn(str(self.root / "tmp"), grants)
         self.assertIn("/tmp", grants)
+        self.assertIn("/var/tmp/nova-reserve", grants)
         self.assertNotIn(str(self.emma), grants)
 
     def test_a_plain_directory_is_granted_and_a_missing_one_is_not(self):

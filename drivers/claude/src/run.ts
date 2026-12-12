@@ -19,7 +19,8 @@ export interface Place {
     realpath: (p: string) => string;
 }
 
-const kHere: Place = { home: process.env['HOME'] ?? '', platform: process.platform, realpath: (p) => realpathSync(p) };
+// realpath(3) itself (realpathSync.native): on macOS each component in its case on disk.
+const kHere: Place = { home: process.env['HOME'] ?? '', platform: process.platform, realpath: (p) => realpathSync.native(p) };
 
 /**
  * Why a limited AI (--limit cwd) cannot start here, or undefined: the limit is enforced or the session does not
@@ -137,6 +138,14 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
         if (resolved === undefined) {
             return { refusal: [hello, { kind: 'error', cause: `this AI is limited to its directory, and ${args.cwd} `
                 + 'does not resolve', fix: 'give this instance a working directory that exists, in ais.json (docs/accounts.md, "limit")', code: 'other' }] };
+        }
+        // Its own real path, never what a link in it names: the server and the launcher named it, and a link put in
+        // its place (by whoever writes its parent) would make the wall grant the link's target.
+        if (resolved !== (args.cwd.replace(/\/+$/, '') || '/')) {
+            return { refusal: [hello, { kind: 'error', cause: `this AI is limited to its directory, and ${args.cwd} is `
+                + `not its own real path (it is ${resolved}): a link in it would be what the wall grants`,
+                fix: 'name the directory itself, by its real path, as the instance\'s "dir" in ais.json (docs/accounts.md, "limit")',
+                code: 'other' }] };
         }
         args.cwd = resolved;
     }

@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from ai_identity import WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, resolve, write_grants
+from ai_identity import OTHERS_VARIABLE, WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, resolve, write_grants
 import nova_steer
 
 import starlark
@@ -700,15 +700,24 @@ def cli():
             # the registry's homes and writable_dirs, computed once here. Every configured directory is checked against
             # it, and the driver is handed it, so each layer refuses a directory inside the same ones.
             writers = None
+            cwd_given = next((args.arguments[i + 1] for i in range(len(args.arguments) - 1)
+                              if args.arguments[i] == "--cwd"), None)
             if args.command == "ai-driver" and "--no-sandbox" not in args.arguments:
-                writers = write_grants(config)
+                writers = write_grants(config, name=args.ai, cwd=cwd_given)
+                # The server's own (ais.json's: an AI's old homes, read): the server refused what its list shows, and
+                # this is the whole list.
                 for pos in range(len(args.arguments) - 1):
                     if args.arguments[pos] in ("--read-dir", "--write-dir"):
-                        refused = directory_refusal(args.arguments[pos + 1], writers)
+                        refused = directory_refusal(args.arguments[pos + 1], writers,
+                                                    for_write=args.arguments[pos] == "--write-dir")
                         if refused:
-                            raise ValueError(f"{args.ai}: {args.arguments[pos]} {args.arguments[pos + 1]} {refused}")
-                os.environ[WRITERS_VARIABLE] = ":".join(sorted(w for w in writers if ":" not in w))
-            instructions, identity = resolve(config, args.ai, args.harness, writers=writers)
+                            raise ValueError(f"{args.ai}: ais.json's {args.arguments[pos]} {args.arguments[pos + 1]} "
+                                             f"{refused}")
+                # A JSON array: no path is lost to a separator.
+                os.environ[WRITERS_VARIABLE] = json.dumps(sorted(writers))
+                # And the part that is not this AI's own, which a directory it writes is none of and holds none of.
+                os.environ[OTHERS_VARIABLE] = json.dumps(sorted(writers.others))
+            instructions, identity = resolve(config, args.ai, args.harness, writers=writers, cwd=cwd_given)
             if args.command == "identity":
                 print(json.dumps(identity))
                 return 0

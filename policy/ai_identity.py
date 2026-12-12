@@ -149,6 +149,8 @@ from wall_floor import FLOOR  # noqa: E402
 # The directories an AI's tools write, from the server (src/server/drivers.cpp wallEnv) and then from this launcher for
 # the driver: colon-joined.
 WRITERS_VARIABLE = "NEXUS_AI_WRITERS"
+# The part of the list that is not the AI's own (Writers.others), handed on to the driver beside it.
+OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
 
 
 def _fold(path):
@@ -182,34 +184,74 @@ def real_path(path):
     return real
 
 
-def write_grants(config, environ=None):
+class Writers(set):
+    """The one list of directories an AI's tools write (a set of paths, each as given and as it resolves), with
+    `others`: the part that is not the AI's own (another AI's home, writable_dirs or directory, the temporary
+    directories but its own), which a directory it writes must not be or hold."""
+    others = frozenset()
+
+
+def write_grants(config, environ=None, name=None, cwd=None):
     """The one list of directories an AI's tools write, where a configured directory strictly inside one could be
     renamed and a link put in its place by that AI: what the server names (WRITERS_VARIABLE: each AI's directory in
-    ais.json, its instances', the temporary directories), and each registry row's home checkout and writable_dirs. With
-    no list from the server (a launcher run by hand), the temporary directories stand in for its part. Each as given
-    and as it resolves."""
+    ais.json, its instances', the temporary directories, the nova-reserve ledger), and each registry row's home
+    checkout and writable_dirs. With no list from the server (a launcher run by hand), the temporary directories and
+    the ledger stand in for its part. Each as given and as it resolves. `others` leaves out what is the AI `name`'s
+    own: its registry row's home and writable_dirs, its directory `cwd` and its temporary directory (TMPDIR)."""
     environ = os.environ if environ is None else environ
-    out = set()
-    def add(path):
+    out, others = Writers(), set()
+    def forms(path):
         if isinstance(path, str) and os.path.isabs(path) and path != "/":
-            out.add(os.path.normpath(path))
-            out.add(os.path.realpath(path))
+            return {os.path.normpath(path), os.path.realpath(path)}
+        return set()
+    mine = forms(cwd) | forms(environ.get("TMPDIR"))
     for item in registry_items(config, "list"):
         fields = item.get("fields") if isinstance(item, dict) else None
         startup = fields.get("startup") if isinstance(fields, dict) else None
         if not isinstance(startup, dict):
             continue
-        add(startup.get("home"))
+        row = forms(startup.get("home"))
         for d in startup.get("writable_dirs") or []:
-            add(d)
-    server = environ.get(WRITERS_VARIABLE)
-    for p in (server.split(":") if server is not None else [environ.get("TMPDIR"), "/tmp", "/private/tmp"]):
-        add(p)
+            row |= forms(d)
+        out |= row
+        if name is not None and fields.get("name") == name:
+            mine |= forms(startup.get("home"))
+        else:
+            others.update(row)
+    for p in server_writers(environ):
+        f = forms(p)
+        out |= f
+        others.update(f - mine)
     out.discard("/")
+    out.others = frozenset(others - {"/"})
     return out
 
 
-def directory_refusal(path, grants, home=None):
+# The host's nova-reserve ledger, which every walled shell writes (src/policy/host.h kNovaReserveDir).
+NOVA_RESERVE_DIR = "/var/tmp/nova-reserve"
+
+
+def server_writers(environ=None):
+    """The server's part of the list (WRITERS_VARIABLE, a JSON array of paths, which loses none to a separator); with
+    none (a launcher run by hand), the temporary directories and the nova-reserve ledger stand in for it. A list that is
+    not a JSON array of strings is refused, never read as empty."""
+    environ = os.environ if environ is None else environ
+    value = environ.get(WRITERS_VARIABLE)
+    if value is None:
+        return [p for p in (environ.get("TMPDIR"), "/tmp", "/private/tmp", NOVA_RESERVE_DIR) if p]
+    try:
+        items = json.loads(value)
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or not all(isinstance(p, str) for p in items):
+        raise ValueError(f"{WRITERS_VARIABLE} is not a JSON array of paths")
+    return items
+
+
+
+
+
+def directory_refusal(path, grants, home=None, for_write=False):
     """Why a configured readable or writable directory is refused, or "" when it is not. The wall grants a directory by
     its name and every layer under it resolves the name, so a link anywhere in it would grant the link's target (~/.ssh,
     ~/Documents, another AI's directory): it must be a directory that is its own real path (real_path: on macOS in the
@@ -235,10 +277,16 @@ def directory_refusal(path, grants, home=None):
         if _fold(real) != _fold(g) and _under(real, g):
             return (f"is inside {g}, a directory an AI writes, which could rename it and put a link in its place; "
                     "give a directory no AI writes the parent of")
+    # A directory written is never another AI's writer, nor holds one: this AI could rename that one and put a link in
+    # its place (the work root holding another AI's directory, a volume holding its registry home).
+    for g in sorted(getattr(grants, "others", grants)) if for_write else ():
+        if _under(g, real):
+            return (f"{'is' if _fold(g) == _fold(real) else 'holds'} {g}, a directory another AI writes, which this AI "
+                    "could then rename and put a link in its place")
     return ""
 
 
-def resolve(config, name, harness=None, writers=None):
+def resolve(config, name, harness=None, writers=None, cwd=None):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("invalid AI name")
     items = registry_items(config, "show", name)
@@ -303,11 +351,11 @@ def resolve(config, name, harness=None, writers=None):
                 os.path.normpath(d) != d or d == "/" or any(c in d for c in "\x00\r\n*?[]") for d in roots):
             raise ValueError(f"{name}: {key} must be a list of absolute directories")
         if roots and grants is None:
-            grants = write_grants(config)
+            grants = write_grants(config, name=name, cwd=cwd)
         for d in roots:
-            refused = directory_refusal(d, grants)
+            refused = directory_refusal(d, grants, for_write=key == "writable_dirs")
             if refused:
-                raise ValueError(f"{name}: {key}: {d} {refused}")
+                raise ValueError(f"{name}: nova-config's startup.{key}: {d} {refused}")
         return roots
     prompt = "\n\n".join(pieces)
     return prompt, {"no_sandbox": no_sandbox, "ai": name, "harness": route, "model": model, "home": home,

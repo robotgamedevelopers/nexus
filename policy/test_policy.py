@@ -31,7 +31,7 @@ class PersonalPolicy(unittest.TestCase):
         # The server's list of directories an AI writes (src/server/drivers.cpp wallEnv): this test's temporary one, so
         # where the system's temporary directory is (/tmp on Linux) decides no configured directory's case.
         writers = os.environ.get("NEXUS_AI_WRITERS")
-        os.environ["NEXUS_AI_WRITERS"] = str(self.tmp)
+        os.environ["NEXUS_AI_WRITERS"] = json.dumps([str(self.tmp)])
         self.addCleanup(lambda: os.environ.pop("NEXUS_AI_WRITERS", None) if writers is None
                         else os.environ.update(NEXUS_AI_WRITERS=writers))
 
