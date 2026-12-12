@@ -24,11 +24,17 @@ Which runs a pull request mode touches (select() below; .github/cancel_stale_tes
     two pull requests); a run that names none (GitHub drops the list once a PR closes) is taken as this one's;
   - not finished, and not a run of this workflow (this run never cancels itself);
   - synchronize: head_sha differs from the new head. closed: any head_sha.
+Before anything, a pull request mode reads the pull request: synchronize acts only while its live head is the event's
+head (a late job must not cancel a newer head's runs), closed only while it is still closed. A run whose status reads
+queued is force-cancelled only if none of its latest jobs is in progress (the run's status can lag); else it takes the
+plain-cancel-then-force path.
 A pull request from a fork is skipped with a log line: its pull_request token is read-only. pull_request_target would
 give a write token, but runs in the base's context next to fork code; it is not worth it for a cancel, so it is not used.
 
 Every API call is paced (INTERVAL seconds apart, at least) and a rate-limit answer (403/429 with a reset) waits and
-retries; at most MAX_CANCELS runs are cancelled per invocation. Each cancel is logged: id, workflow, head_sha, status.
+retries; at most MAX_CANCELS runs are cancelled per invocation, in every mode. worst_case_seconds() is the time that
+takes (8.2 min at the defaults); the workflow's timeout-minutes fits it with a minute to spare, as the test checks.
+Each cancel is logged: id, workflow, head_sha, status.
 A run that finishes between listing and cancelling answers 409, which is logged and fine.
 
   python3 .github/cancel-stale.py synchronize NUMBER BRANCH HEAD_REPO HEAD_SHA
@@ -47,7 +53,7 @@ import urllib.request
 
 NOT_STARTED = ("queued", "waiting", "pending", "requested")
 ACTIVE = NOT_STARTED + ("in_progress",)
-MAX_CANCELS = 300
+MAX_CANCELS = 100  # 5 superseded heads of v2's 20 workflows; the next event takes any rest
 
 
 class Api:
@@ -151,14 +157,38 @@ def post(api, run, how, why, out=print):
     return True
 
 
+def live(api, mode, number, head_sha, out=print):
+    """None if the event still describes the pull request, else why not. synchronize events can be handled late (the
+    job queued while newer pushes landed): a job for head B that ran after head C's runs exist would force-cancel C's
+    runs, and C's job would then cancel B's, leaving the pull request no CI on its head. So act only while the pull
+    request's live head is the event's head; and on closed, only while it is still closed (not reopened)."""
+    pr = api.call("GET", f"pulls/{number}")
+    if mode == "synchronize" and (pr.get("head") or {}).get("sha") != head_sha:
+        return f"its head is now {(pr.get('head') or {}).get('sha', '?')[:12]}, not {head_sha[:12]}: that push's job will act"
+    if mode == "closed" and pr.get("state") != "closed":
+        return f"it is {pr.get('state')} again"
+    return None
+
+
+def running(api, run):
+    """True if a run whose status reads queued has a job in progress (the run's status can lag its jobs')."""
+    jobs = api.call("GET", f"actions/runs/{run['id']}/jobs", {"filter": "latest", "per_page": 100})
+    return any(j.get("status") == "in_progress" for j in (jobs or {}).get("jobs", []))
+
+
 def pull_request(api, mode, number, branch, head_repo, head_sha=None, own_id=0, own_path=None, grace=20.0,
                  sleep=time.sleep, out=print):
-    """List, pick, cancel; then, after grace, force-cancel any in-progress pick still not finished."""
+    """Check the event is current; list, pick, cancel; then, after grace, force-cancel any in-progress pick still not
+    finished. A pick that has not started is force-cancelled at once, unless one of its jobs is in progress."""
+    stale = live(api, mode, number, head_sha, out)
+    if stale:
+        out(f"0 cancelled for #{number} {mode} ({head_repo}:{branch}): {stale}")
+        return 0
     picks = select(list_runs(api, "pull_request", branch, ACTIVE), mode, number, branch, head_repo, head_sha, own_id,
                    own_path)[:MAX_CANCELS]
     done, gentle = 0, {}
     for run, why in picks:
-        how = "force-cancel" if run["status"] in NOT_STARTED else "cancel"
+        how = "force-cancel" if run["status"] in NOT_STARTED and not running(api, run) else "cancel"
         if post(api, run, how, why, out):
             done += 1
             if how == "cancel":
@@ -172,10 +202,24 @@ def pull_request(api, mode, number, branch, head_repo, head_sha=None, own_id=0, 
     return done
 
 
+def worst_case_seconds(interval=0.5, grace=20.0, cap=MAX_CANCELS, listed=MAX_CANCELS + 100, latency=1.0):
+    """The longest a pull request mode takes, rate-limit waits aside: each call `interval` (the pace) plus `latency`
+    (an answer's time, allowed in full). One GET of the pull request; two listings of ACTIVE (each status a page, plus a
+    page per 100 runs listed); for each of `cap` picks a jobs check, a cancel, and a force-cancel after grace. push mode
+    takes less: per run at most a compare and a cancel."""
+    listing = len(ACTIVE) + -(-listed // 100)
+    calls = 1 + 2 * listing + 3 * cap
+    return calls * (interval + latency) + grace
+
+
 def push(api, sha, own_id=0):
-    """v2 only: queued push runs on v2 commits the pushed one descends from. Plain cancel, as before."""
+    """v2 only: queued push runs on v2 commits the pushed one descends from. Plain cancel, as before; at most
+    MAX_CANCELS."""
     ancestor, n = {}, 0
     for run in sorted(list_runs(api, "push", "v2", NOT_STARTED), key=lambda r: r["id"]):
+        if n >= MAX_CANCELS:
+            print(f"stopped at {MAX_CANCELS} cancels; the next push sweeps the rest")
+            break
         old = run["head_sha"]
         if run["id"] == own_id or old == sha or run.get("head_branch") != "v2":
             continue

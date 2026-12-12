@@ -50,10 +50,18 @@ class FakeApi:
     """Answers GET actions/runs from a run list, filtered as GitHub filters (event, branch, status), 100 a page; records
     each POST; a run id in `gone` answers 409; a run id in `sticky` stays listed after its cancel."""
 
-    def __init__(self, runs, gone=(), sticky=()):
+    def __init__(self, runs, gone=(), sticky=(), pr=None, busy=()):
         self.runs, self.gone, self.sticky, self.posts = runs, set(gone), set(sticky), []
+        self.pr = pr or {"state": "open", "head": {"sha": new_sha()}}
+        self.busy = set(busy)  # run ids with a job in progress whatever the run's status reads
 
     def call(self, method, path, query=None):
+        if method == "GET" and path == f"pulls/{PR}":
+            return self.pr
+        if method == "GET" and path.startswith("actions/runs/") and path.endswith("/jobs"):
+            run_id = int(path.split("/")[2])
+            assert query == {"filter": "latest", "per_page": 100}, query
+            return {"jobs": [{"status": "completed"}, {"status": "in_progress" if run_id in self.busy else "queued"}]}
         if method == "GET" and path == "actions/runs":
             got = [r for r in self.runs if r["event"] == query["event"] and r["head_branch"] == query["branch"]
                    and r["status"] == query["status"]]
@@ -136,11 +144,54 @@ class Select(unittest.TestCase):
 
 
 class Sequence(unittest.TestCase):
-    def run_it(self, api, mode="synchronize"):
+    def run_it(self, api, mode="synchronize", head=None):
         lines, slept = [], []
-        n = cs.pull_request(api, mode, PR, BRANCH, REPO, new_sha() if mode == "synchronize" else None,
+        n = cs.pull_request(api, mode, PR, BRANCH, REPO, (head or new_sha()) if mode == "synchronize" else None,
                             own_path=OWN_PATH, grace=20, sleep=slept.append, out=lines.append)
         return n, lines, slept
+
+    def test_a_late_synchronize_job_cancels_nothing(self):
+        # Pushes B then C close together; B's job runs after C's runs exist. B's job must not force-cancel C's runs
+        # (they are not started, and their head is not B): it reads the live head, C, and stops.
+        runs = everything()
+        b = next(r["head_sha"] for r in runs if r["head_sha"].startswith(OLD))
+        api = FakeApi(runs, pr={"state": "open", "head": {"sha": new_sha()}})
+        n, lines, _ = self.run_it(api, head=b)
+        self.assertEqual((n, api.posts), (0, []))
+        self.assertEqual(lines, [f"0 cancelled for #{PR} synchronize ({REPO}:{BRANCH}): its head is now "
+                                 f"{new_sha()[:12]}, not {b[:12]}: that push's job will act"])
+        # C's own job then acts, on B's runs only; C's runs are all still unfinished.
+        n, _, _ = self.run_it(api)
+        self.assertEqual(n, 18)
+        self.assertTrue(all(r["status"] != "completed" for r in runs if r["head_sha"] == new_sha()))
+
+    def test_closed_cancels_nothing_once_reopened(self):
+        api = FakeApi(everything(), pr={"state": "open", "head": {"sha": new_sha()}})
+        n, lines, _ = self.run_it(api, "closed")
+        self.assertEqual((n, api.posts), (0, []))
+        self.assertTrue(lines[0].endswith(": it is open again"))
+
+    def test_a_queued_run_with_a_job_in_progress_gets_cancel_first(self):
+        runs = everything()
+        old = [r for r in runs if r["head_sha"].startswith(OLD) and r["status"] == "queued"]
+        api = FakeApi(runs, sticky={old[0]["id"]}, busy={old[0]["id"], old[1]["id"]})
+        n, lines, slept = self.run_it(api)
+        self.assertEqual(n, 18)
+        self.assertEqual(slept, [20])
+        self.assertEqual([h for i, h in api.posts if i == old[0]["id"]], ["cancel", "force-cancel"])
+        self.assertEqual([h for i, h in api.posts if i == old[1]["id"]], ["cancel"])
+        self.assertEqual([h for i, h in api.posts if i == old[2]["id"]], ["force-cancel"])
+
+    def test_at_most_the_cap(self):
+        runs = everything()
+        base = [r for r in runs if r["head_sha"].startswith(OLD) and r["status"] == "queued"][0]
+        for k in range(cs.MAX_CANCELS + 30):
+            extra = copy.deepcopy(base)
+            extra["id"] = 10 ** 12 + k
+            runs.append(extra)
+        api = FakeApi(runs)
+        n, _, _ = self.run_it(api)
+        self.assertEqual(n, cs.MAX_CANCELS)
 
     def test_a_queued_run_is_force_cancelled_and_logged(self):
         api = FakeApi(everything())
@@ -174,7 +225,7 @@ class Sequence(unittest.TestCase):
         self.assertTrue(any(l.startswith(f"skipped {gone} ") for l in lines))
 
     def test_closed_cancels_both_heads_and_touches_nothing_else(self):
-        api = FakeApi(everything())
+        api = FakeApi(everything(), pr={"state": "closed", "head": {"sha": new_sha()}})
         n, _, _ = self.run_it(api, "closed")
         self.assertEqual(n, 38)
         posted = {i for i, _ in api.posts}
@@ -212,6 +263,29 @@ class Push(unittest.TestCase):
         self.assertEqual(set(posted), want)
         self.assertEqual(len(want), 2)
         self.assertEqual(set(posted.values()), {"cancel"})
+
+
+class PushCap(unittest.TestCase):
+    def test_push_mode_stops_at_the_cap(self):
+        base = copy.deepcopy(FIX["push"][0])
+        runs = []
+        for k in range(cs.MAX_CANCELS + 30):
+            r = copy.deepcopy(base)
+            r["id"], r["head_sha"] = 10 ** 12 + k, "a" * 40
+            runs.append(r)
+
+        class V2(FakeApi):
+            def call(self, method, path, query=None):
+                if path.startswith("compare/"):
+                    return {"status": "ahead"}
+                return FakeApi.call(self, method, path, query)
+        api = V2(runs)
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cs.push(api, "b" * 40)
+        self.assertEqual(len(api.posts), cs.MAX_CANCELS)
+        self.assertIn(f"stopped at {cs.MAX_CANCELS} cancels", out.getvalue())
 
 
 class Api(unittest.TestCase):
@@ -277,6 +351,12 @@ class Workflow(unittest.TestCase):
             self.assertRegex(on, r"  push:\n    branches: \[v2\]\n")
         self.assertRegex(text, r"permissions:\n  actions: write\n  contents: read\n")
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+
+    def test_the_timeout_fits_the_cap_at_the_pace(self):
+        with open(os.path.join(HERE, "workflows", "cancel-stale.yml")) as f:
+            minutes = int(re.search(r"^    timeout-minutes: (\d+)$", f.read(), re.M).group(1))
+        # a minute for the runner and the sparse checkout, on top of the paced worst case
+        self.assertGreaterEqual(minutes * 60, cs.worst_case_seconds() + 60)
 
 
 if __name__ == "__main__":
