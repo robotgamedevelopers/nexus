@@ -238,7 +238,8 @@ jobs:
             mkdir -p "$TMPDIR/s" "$TMPDIR/t"
             export NEXUS_SOCKET_ROOT="$TMPDIR/s" TMPDIR="$TMPDIR/t"
           fi
-          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
+          python3 .github/driver-conformance-test.py
+          "$runtime/venv/bin/python" .github/driver-conformance.py rpc
 
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
   # case-insensitive file system), on the fleet Mac. A skip fails the run, as in server-policy.
@@ -361,7 +362,7 @@ jobs:
           export NEXUS_TEST_ROADMAP="$helpers/nexus-roadmap" NEXUS_TEST_RESERVE="$helpers/nexus-reserve"
           npm run build
           npm run lint
-          bash ../../.github/node-tests.sh npm test
+          python3 ../../.github/driver-conformance.py claude
           (cd ../.. && bash .github/node-tests.sh --selftest)
 
   # Every tool schema each driver lists with every binding on (the rpc driver, the bus tool's server, the Claude

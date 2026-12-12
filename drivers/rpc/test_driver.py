@@ -1859,7 +1859,7 @@ class Protocol(unittest.TestCase):
         # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Each one the server writes goes to the harness, in
         # order and after the turn's own prompt, even one written before the turn started, and leaves the queue once
         # the harness took it in. Nothing is stopped.
-        for h in ("codex", "muse", "grok", "antigravity"):
+        for h in HARNESSES:
             with self.subTest(h=h), self.driver(h) as (p, account):
                 self.assertIn("steer", p.driver_features)
                 self.assertIn("settled", p.driver_features)
