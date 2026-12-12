@@ -475,7 +475,7 @@ set_tests_properties(paste_read_unit PROPERTIES LABELS unit)
 
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
-    # Linux's hotkey motion through a real transparent layout panel. No desktop, fonts or GPU.
+    # Linux and Windows hotkey motion through a real transparent layout panel. No desktop, fonts or GPU.
     add_executable(nexus_toggle_layer_tests test_toggle_layer.cpp)
     target_compile_options(nexus_toggle_layer_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_toggle_layer_tests PRIVATE nexus_model prax::layout)
