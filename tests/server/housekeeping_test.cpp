@@ -3,7 +3,8 @@
 // trigger; the run's command line; and the real Fs on files inside this test's working directory (an open file is in
 // use, a read-only tree is erased, a keep mark holds). Time is an argument: no clock, no sockets, no network.
 //
-//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy (all when none)
+//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy aiclone gitguard
+//                               (all when none)
 
 #include "server/housekeeping.h"
 #include "server/housekeeping_posix.h"
@@ -14,6 +15,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -206,14 +209,16 @@ void never() {
     check(!outside.eligible && outside.why == "it is outside the directories nexus manages",
         "judged outside the managed directories: never", outside.why);
 
-    // A clean, pushed clone is listed and stays, by default.
+    // A clean, pushed clone under a host root is listed and stays, by default.
     FakeFs listed;
     listed.add(kRoot + "/ada/old-clone", clone(true, true));
-    const auto byDefault = runAll(listed, settings());
+    Settings hosted = settings();
+    hosted.hostRoots = {kRoot};
+    const auto byDefault = runAll(listed, hosted);
     check(outcomeOf(byDefault, kRoot + "/ada/old-clone") == "listed", "a clean, pushed clone is listed",
         outcomeOf(byDefault, kRoot + "/ada/old-clone"));
     check(listed.has(kRoot + "/ada/old-clone"), "and stays");
-    Settings on = settings();
+    Settings on = hosted;
     on.clones = true;
     check(outcomeOf(runAll(listed, on), kRoot + "/ada/old-clone") == "removed",
         "removed only when housekeeping.remove.clones is on");
@@ -228,6 +233,7 @@ void recheck() {
     fs.add(c, clone(true, true));
     Settings s = settings();
     s.clones = true;
+    s.hostRoots = {kRoot};
     Run run(fs, s, kNow, false, "test");
     check(run.step() && run.phase() == Run::Phase::Claim, "the scan is one step");
     check(run.pending().size() == 3, "it lists all three", std::to_string(run.pending().size()));
@@ -323,6 +329,7 @@ void schedule() {
 void args() {
     Settings s = settings();
     s.keep = {"/k"};
+    s.hostRoots = {kRoot + "/mirrors"};
     s.cache = false;
     s.spill = false;
     s.clones = true;
@@ -336,7 +343,7 @@ void args() {
     back.enabled = s.enabled;
     back.dryRun = s.dryRun;
     check(back.roots == s.roots && back.temps == s.temps && back.jobsDir == s.jobsDir && back.keep == s.keep &&
-        back.tempPrefixes == s.tempPrefixes && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
+        back.tempPrefixes == s.tempPrefixes && back.hostRoots == s.hostRoots && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
         "the same settings");
     check(dryRun && reason == "pressure: x" && busy == std::vector<std::string>{"/busy"}, "dry run, reason, busy");
     check(!parseArgs({"--home", "/h", "--quiet", "-1"}, &back, &dryRun, &reason, &busy, &why) &&
@@ -445,6 +452,135 @@ void posix() {
     fs::remove_all(base, ec);
 }
 
+// A clone an AI may write: housekeeping runs no git in it, keeps it whatever, and says why (2026-12-12: a filter
+// driver planted in an AI clone's .git/config ran as the person on housekeeping's `git status`). Only a clone under a
+// host root, whose .git the Fs finds this user's alone, is asked of git.
+void aiClones() {
+    FakeFs fs;
+    Settings s = settings();
+    s.clones = true;   // even with whole clones on
+    const std::string host = "/srv/mirrors";
+    s.roots.push_back(host);
+    s.hostRoots = {host};
+    fs.add(kRoot + "/ada/old", clone(true, true));
+    fs.add(kRoot + "/ada/old/build", build(kRoot + "/ada/old"));
+    fs.add(host + "/mirror", clone(true, true));
+    Facts shared = clone(true, true);
+    shared.gitRefused = ".git/config may be written by group or others";
+    fs.add(host + "/shared", shared);
+    const auto lines = runAll(fs, floored(s));
+    const Line* ai = lineOf(lines, kRoot + "/ada/old");
+    check(fs.has(kRoot + "/ada/old") && ai && ai->outcome == Outcome::Kept, "a clone in an AI's work root is kept",
+        ai ? outcomeName(ai->outcome) : "no line");
+    check(ai && ai->why == "housekeeping runs no git in it: " + std::string(kNotHostRoot), "and the log says why",
+        ai ? ai->why : "");
+    check(std::find(fs.gitAsked.begin(), fs.gitAsked.end(), kRoot + "/ada/old") == fs.gitAsked.end(),
+        "git is never asked of it");
+    check(outcomeOf(lines, kRoot + "/ada/old/build") == "removed", "a build tree inside it still goes",
+        outcomeOf(lines, kRoot + "/ada/old/build"));
+    check(outcomeOf(lines, host + "/mirror") == "removed", "a clean, pushed clone under a host root can go");
+    const Line* sh = lineOf(lines, host + "/shared");
+    check(fs.has(host + "/shared") && sh && sh->outcome == Outcome::Kept &&
+        sh->why == "housekeeping runs no git in it: .git/config may be written by group or others",
+        "one whose .git the Fs refuses is kept, saying why", sh ? sh->why : "no line");
+    // The judgement itself refuses it, whatever else holds.
+    Facts lying = clone(true, true);
+    lying.gitRefused = "x";
+    check(!judge(Kind::Clone, lying, s, kNow, true).eligible, "judged: never eligible");
+    // A host root outside every root is dropped.
+    Settings f = settings();
+    f.hostRoots = {"/elsewhere", kRoot + "/mirrors"};
+    std::vector<std::string> dropped;
+    f = floored(f, &dropped);
+    check(f.hostRoots == std::vector<std::string>{kRoot + "/mirrors"} &&
+        std::find(dropped.begin(), dropped.end(), "/elsewhere") != dropped.end(), "a host root must be inside a root");
+}
+
+// The real Fs and real git: a clone with a filter driver planted in its .git/config (what an AI can write) is kept and
+// no git runs in it, so the filter never runs; under a host root, one whose .git group or others may write is kept the
+// same; a host clone whose .git is this user's alone is asked of git; a plain build tree beside them still goes.
+void gitGuard() {
+    namespace fs = std::filesystem;
+    ::umask(022);
+    char fixture[] = "housekeeping-git-XXXXXX";
+    if (!::mkdtemp(fixture)) {
+        check(false, "create a private housekeeping fixture", std::strerror(errno));
+        return;
+    }
+    const fs::path base = fs::absolute(fixture);
+    std::ofstream(base / ".metadata_never_index");
+    const fs::path marker = base / "FILTER-RAN";
+    auto sh = [](const std::string& cmd) { return std::system(cmd.c_str()) == 0; };
+    auto q = [](const fs::path& p) { return "'" + p.string() + "'"; };
+    // A clean, pushed clone: a bare remote, one commit pushed, then the filter planted after (git add would run it).
+    auto makeClone = [&](const fs::path& dir, bool plant) {
+        fs::create_directories(dir.parent_path());
+        const fs::path remote = base / ("remote-" + dir.filename().string() + ".git");
+        bool ok = sh("git init -q --bare " + q(remote)) && sh("git init -q " + q(dir)) &&
+            sh("printf 'hello\\n' > " + q(dir / "a")) && sh("printf '* filter=x\\n' > " + q(dir / ".gitattributes")) &&
+            sh("git -C " + q(dir) + " add a .gitattributes") &&
+            sh("git -C " + q(dir) + " -c user.name=t -c user.email=t@t commit -q -m one") &&
+            sh("git -C " + q(dir) + " remote add origin " + q(remote)) &&
+            sh("git -C " + q(dir) + " push -q origin HEAD:refs/heads/main") &&
+            sh("git -C " + q(dir) + " fetch -q origin");
+        if (plant) ok = ok && sh("git -C " + q(dir) + " config filter.x.clean " + q("touch " + marker.string() + "; cat"));
+        check(ok, "make the clone", dir.string());
+    };
+    const fs::path aiRoot = base / "work", hostRoot = base / "host";
+    makeClone(aiRoot / "ada/planted", true);
+    makeClone(hostRoot / "shared", true);
+    makeClone(hostRoot / "mine", false);
+    ::chmod((hostRoot / "shared/.git/config").c_str(), 0664);
+    fs::create_directories(aiRoot / "ada/proj/build");
+    fs::create_directories(aiRoot / "ada/proj/src");
+    std::ofstream(aiRoot / "ada/proj/build/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" +
+        (aiRoot / "ada/proj").string() + "\n";
+    // Everything a month before kNow: each tracked file's time no longer matches the index, so a `git status` in a
+    // clone hashes it again, through its clean filter.
+    for (const auto& e : fs::recursive_directory_iterator(base)) {
+        const timespec times[2] = {{kNow - 30 * kDay, 0}, {kNow - 30 * kDay, 0}};
+        ::utimensat(AT_FDCWD, e.path().c_str(), times, AT_SYMLINK_NOFOLLOW);
+    }
+    Settings s;
+    s.home = "/nonexistent-home";
+    s.roots = {aiRoot.string(), hostRoot.string()};
+    s.hostRoots = {hostRoot.string()};
+    const auto real = makePosixFs({});
+    Run run(*real, s, kNow, false, "test");
+    while (run.step()) {}
+    for (const auto& l : run.lines()) std::fprintf(stderr, "  %s\n", lineText(l, kNow).c_str());
+    check(!fs::exists(marker), "the planted filter never ran");
+    const Line* planted = lineOf(run.lines(), (aiRoot / "ada/planted").string());
+    check(fs::exists(aiRoot / "ada/planted/.git") && planted && planted->outcome == Outcome::Kept &&
+        planted->why == "housekeeping runs no git in it: " + std::string(kNotHostRoot),
+        "the AI's clone is kept, and the log says why", planted ? planted->why : "no line");
+    const Line* shared = lineOf(run.lines(), (hostRoot / "shared").string());
+    check(fs::exists(hostRoot / "shared/.git") && shared && shared->outcome == Outcome::Kept &&
+        shared->why == "housekeeping runs no git in it: .git/config may be written by group or others",
+        "a host clone whose .git others may write is kept, saying why", shared ? shared->why : "no line");
+    const Line* mine = lineOf(run.lines(), (hostRoot / "mine").string());
+    check(fs::exists(hostRoot / "mine") && mine && mine->outcome == Outcome::Listed,
+        "a host clone that is this user's alone is asked of git: clean and pushed, listed",
+        mine ? std::string(outcomeName(mine->outcome)) + ": " + mine->why : "no line");
+    check(!fs::exists(aiRoot / "ada/proj/build") && fs::exists(aiRoot / "ada/proj/src"),
+        "a plain build tree is still erased, its source kept");
+    // The real Fs alone refuses a .git that is a link or a file, even asked for git.
+    fs::create_directories(hostRoot / "linked");
+    fs::create_directory_symlink(hostRoot / "mine/.git", hostRoot / "linked/.git");
+    fs::create_directories(hostRoot / "gitfile");
+    std::ofstream(hostRoot / "gitfile/.git") << "gitdir: " << (hostRoot / "mine/.git").string() << "\n";
+    const Facts linked = real->facts((hostRoot / "linked").string(), false, true);
+    check(!linked.git || linked.gitRefused == "its .git is a symbolic link", "a linked .git is refused",
+        linked.gitRefused);
+    const Facts gitfile = real->facts((hostRoot / "gitfile").string(), false, true);
+    check(gitfile.gitRefused == "its .git is a file naming another repository, not a directory of its own",
+        "a gitfile is refused", gitfile.gitRefused);
+    check(!fs::exists(marker), "and still no filter ran");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    check(!ec, "remove the private housekeeping fixture", ec.message());
+}
+
 // The packaged server rules' answer (policy/rules/server/housekeeping.star), read into settings.
 void policy() {
     nexus::policy::Host host("server");
@@ -479,6 +615,10 @@ void policy() {
         s.everySeconds == 60, "clones can be turned on; the timer is at least a minute");
     check(fromPolicy("{\"remove\": {\"spill\": false}}", kHome, &s, &why) && !s.spill && s.temp,
         "spilled tool answers can be listed only", why);
+    check(s.hostRoots.empty(), "no host roots by default: housekeeping runs git in no clone");
+    check(fromPolicy("{\"roots\": [\"/srv/m\"], \"host_roots\": [\"/srv/m\"]}", kHome, &s, &why) &&
+        s.hostRoots == std::vector<std::string>{"/srv/m"}, "host roots read", why);
+    check(!fromPolicy("{\"host_roots\": \"/srv/m\"}", kHome, &s, &why), "host roots must be a list");
 }
 
 } // namespace
@@ -486,7 +626,8 @@ void policy() {
 int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
     const std::pair<const char*, void (*)()> groups[] = {{"rules", rules}, {"never", never}, {"recheck", recheck},
-        {"dry", dry}, {"schedule", schedule}, {"args", args}, {"floor", rootFloors}, {"posix", posix}, {"policy", policy}};
+        {"dry", dry}, {"schedule", schedule}, {"args", args}, {"floor", rootFloors}, {"posix", posix}, {"policy", policy},
+        {"aiclone", aiClones}, {"gitguard", gitGuard}};
     bool ran = false;
     for (const auto& [name, fn] : groups) {
         if (!only.empty() && only != name) continue;
