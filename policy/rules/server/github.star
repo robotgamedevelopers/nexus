@@ -71,6 +71,8 @@ GH_ACCOUNT_WIDE = {"status": None, "search": None, "repo": ["gitignore", "licens
 # Flags whose value gh reads as a local file (or, for --field, may: `@path`). A file for a release goes as a positional
 # argument from the AI's home (files); a body goes inline.
 GH_FILE_FLAGS = ["--input", "--body-file", "--field", "--notes-file", "--recover", "--attach"]
+GH_FILE_SHORT = ["F"]
+GH_AT_ME_FLAGS = ["--author", "--assignee", "-A", "-a"]
 GH_BLOCKED_FLAGS = ["--web", "--editor"]
 GH_VALUE_LONG = [
     "--repo", "--jq", "--template", "--body", "--body-file", "--notes", "--notes-file", "--attach", "--input",
@@ -124,6 +126,9 @@ API_REPO_READS = ["pulls", "issues", "commits", "compare", "contents", "readme",
                   "check-runs", "check-suites", "statuses", "status", "labels", "milestones", "contributors",
                   "languages", "topics", "deployments", "stats", "events", "license", "assignees", "comments", "forks",
                   "stargazers", "subscribers", "community/profile"]
+
+# Account reads match the whole path. The final search component is lowercase letters only.
+API_ACCOUNT_READS = ["user", "rate_limit", "graphql", "users/*", "users/*/repos|orgs", "orgs/*", "orgs/*/repos", "search/@"]
 
 # gh api writes under repos/OWNER/NAME: what pull-request, issue, review, label, release and Actions-run work needs, and
 # git data a push could write anyway. Each is the methods and the path's parts: a word, words joined by |, # (a
@@ -381,7 +386,7 @@ def graphql_mutations(document):
     return (fields, None)
 
 def _matches(parts, pattern):
-    """True if the path's parts match an API_WRITES pattern's parts."""
+    """Match an API path. @ is a lowercase search resource, # is an integer."""
     want = pattern.split("/")
     for k in range(len(want)):
         w = want[k]
@@ -391,6 +396,9 @@ def _matches(parts, pattern):
             return False
         if w == "#":
             if not _is_number(parts[k]):
+                return False
+        elif w == "@":
+            if not _only(parts[k], "abcdefghijklmnopqrstuvwxyz"):
                 return False
         elif w != "*" and parts[k] not in w.split("|"):
             return False
@@ -409,14 +417,9 @@ def _api_read(parts):
             if rest[:len(want)] == want:
                 return True
         return False
-    if parts == ["user"] or parts == ["rate_limit"] or parts == ["graphql"]:
-        return True
-    if parts[0] == "users" and (len(parts) == 2 or (len(parts) == 3 and parts[2] in ("repos", "orgs"))):
-        return True
-    if parts[0] == "orgs" and (len(parts) == 2 or (len(parts) == 3 and parts[2] == "repos")):
-        return True
-    if parts[0] == "search" and len(parts) == 2 and _only(parts[1], "abcdefghijklmnopqrstuvwxyz"):
-        return True
+    for pattern in API_ACCOUNT_READS:
+        if _matches(parts, pattern):
+            return True
     return False
 
 def _api(args):
@@ -567,14 +570,14 @@ def _long_takes_value(flag, command, subcommand):
 def _is_at_me(args, i):
     arg = args[i]
     if arg == "@me":
-        return i > 0 and args[i - 1] in ("--author", "--assignee", "-A", "-a")
+        return i > 0 and args[i - 1] in GH_AT_ME_FLAGS
     flag, eq, value = arg.partition("=")
-    return eq == "=" and value == "@me" and flag in ("--author", "--assignee")
+    return eq == "=" and value == "@me" and flag.startswith("--") and flag in GH_AT_ME_FLAGS
 
 def _scan_flags(args, command, subcommand):
     """Validate flags, -R/--repo, -w/--web/-e/--editor, file flags, and positional URLs across gh commands."""
     pr_create = (command, subcommand) == ("pr", "create")
-    short = ["F", "T"] if pr_create else ["F"]
+    short = GH_FILE_SHORT + ["T"] if pr_create else GH_FILE_SHORT
     start = 1 if subcommand == None else 2
     repos = []
     taken = []
