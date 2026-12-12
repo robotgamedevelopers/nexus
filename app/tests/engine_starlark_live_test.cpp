@@ -16,6 +16,18 @@
         }                                                                                   \
     } while (0)
 
+namespace {
+// emma may add and set machines and run the sprint dealer: the live calls below are authorised for the caller
+// handle_rpc is given, never for the payload's actor (audit r2, identity).
+class FleetCaps final : public nexus::app::jobs::CapabilityChecker {
+public:
+    bool granted(const std::string& principal, const std::string& capability) const override {
+        return principal == "emma" && (capability == "registry.machine.add" || capability == "registry.machine.set" ||
+                                       capability == "sprint.coordinate");
+    }
+};
+}  // namespace
+
 int main() {
     using namespace nexus::app::engine;
     const auto tmp = std::filesystem::temp_directory_path() / "nexus_engine_starlark_live_test";
@@ -26,6 +38,8 @@ int main() {
     EngineConfig cfg;
     cfg.state_dir = tmp.string();
     cfg.repo_root = NEXUS_LIVE_REPO_ROOT;
+    FleetCaps fleet_caps;
+    cfg.bridge_caps = &fleet_caps;
 
     UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);

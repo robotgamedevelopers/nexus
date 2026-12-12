@@ -99,7 +99,7 @@ def run_walk(seed, steps, faulty = ""):
     bus_set_session("coord", "sess1")
     bus_set_session("w1", "sess1")
     bus_set_session("w2", "sess1")
-    hook_seat("coord", "coordinator", "sess1", "ai", ["pro"], True)
+    hook_seat("coord", "coordinator", "sess1")
     set_identity("Emma Antigravity", "emma@example.com", "walk")
     hook_seat("w1", "worker", "sess1")
     hook_seat("w2", "worker", "sess1")

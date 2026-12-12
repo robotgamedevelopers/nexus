@@ -102,12 +102,27 @@ public:
         std::string& out_json,
         bool& handled)>;
 
+    // Like CustomDispatcher, but also handed the caller bound to the evaluation that made the call (the
+    // identity its transport authenticated; empty when none is bound). Identity is bound at the transport
+    // and travels with the call, never read from a payload field. When set, it is used in place of the
+    // CustomDispatcher.
+    using CallerDispatcher = std::function<bool(
+        const std::string& caller,
+        const std::string& capability,
+        const std::string& args_json,
+        std::string& out_json,
+        bool& handled)>;
+
     void set_trace_sink(std::function<void(const TraceRecord&)> sink);
     void set_custom_dispatcher(CustomDispatcher dispatcher);
+    void set_caller_dispatcher(CallerDispatcher dispatcher);
     using ScrubFn = std::function<std::string(std::string_view)>;
     void set_scrubber(ScrubFn fn);
 
     [[nodiscard]] bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
+    // dispatch with the evaluation's bound caller (see CallerDispatcher); the three-argument form binds none.
+    [[nodiscard]] bool dispatch(const std::string& capability, const std::string& args_json, std::string& out,
+                                const std::string& caller);
     void reset_dry_run_state();
     [[nodiscard]] std::unique_ptr<CapabilityHost> make_dry_run_sandbox() const;
 
@@ -157,6 +172,7 @@ private:
     std::deque<AuditEntry> audits_;
     std::function<void(const TraceRecord&)> trace_sink_;
     CustomDispatcher custom_dispatcher_;
+    CallerDispatcher caller_dispatcher_;
     ScrubFn scrubber_;
 };
 
@@ -262,6 +278,16 @@ public:
         EvalStats* out_stats = nullptr,
         std::optional<EvalLimits> limits = std::nullopt) const;
 
+    // call with `caller` bound for this one evaluation: every host capability it invokes is dispatched with
+    // that caller (CapabilityHost::CallerDispatcher). The binding lives on this call's stack, so concurrent
+    // calls (each on its own eval worker) never see one another's caller. call and call_into bind none.
+    [[nodiscard]] CallResult call_as(
+        const std::string& caller,
+        const std::string& module_name,
+        const std::string& fn_name,
+        const std::string& args_json = "[]",
+        std::optional<EvalLimits> limits = std::nullopt) const;
+
     [[nodiscard]] UiEvalResult eval_ui(
         const std::string& module_name,
         const std::string& fn_name,
@@ -275,6 +301,17 @@ public:
     [[nodiscard]] std::string last_error() const;
 
 private:
+    // call_into with bound_caller (null: none bound) handed to every host capability the evaluation invokes.
+    [[nodiscard]] bool call_into_bound(
+        std::string_view module_name,
+        std::string_view fn_name,
+        std::string_view args_json,
+        std::string& out_result_json,
+        std::string& out_error,
+        EvalStats* out_stats,
+        std::optional<EvalLimits> limits,
+        const std::string* bound_caller) const;
+
     // Caller must hold reload_mu_.
     [[nodiscard]] ReloadResult load_modules_locked(
         const std::vector<ModuleSource>& modules,

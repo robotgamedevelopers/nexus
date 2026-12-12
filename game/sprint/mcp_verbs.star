@@ -137,7 +137,7 @@ def dispatch(action, params = {}, caller = "", now_ms = 0):
             return {"ok": True, "identity": meta["identity"]}
         return set_identity(params.get("name", ""), params.get("email", ""), params.get("reason", "set identity"))
     if action == "hook":
-        return hook_seat(caller, params.get("role", ""), params.get("session", ""), params.get("kind", "ai"), params.get("tiers", ["pro"]), params.get("held", None), params.get("take_over", False))
+        return hook_seat(caller, params.get("role", ""), params.get("session", ""), params.get("kind", "ai"), params.get("tiers", ["pro"]), take_over = params.get("take_over", False))
     if action == "rehook":
         return rehook_seat(params.get("seat", caller), params.get("session", ""), now_ms)
     if action == "unhook":
@@ -201,3 +201,28 @@ def test_mcp_verbs_end_to_end():
     assert_true(dispatch("hold", {"kind": "row", "target": "w1", "reason": "pause"}, "emma")["ok"], "hold w1")
     assert_true(dispatch("unhold", {"kind": "row", "target": "w1", "reason": "resume"}, "emma")["ok"], "unhold w1")
     assert_eq(dispatch("unknown-cmd", {}, "emma")["code"], "unknown_verb", "unknown verb refused")
+
+def test_held_seat_cannot_lift_its_own_hold():
+    # held is server-owned: only the coordinator's hold/unhold verbs move it. A held seat that unhooks and
+    # hooks again, asking for held=false, stays held; asking for held=true does not hold an unheld seat.
+    store_reset()
+    edges_setup_stream("s1", "1111111111111111111111111111111111111111")
+    bus_set_session("emma", "bus-0")
+    bus_set_session("bob", "bus-1")
+    bus_set_session("carol", "bus-2")
+    assert_true(dispatch("hook", {"role": "coordinator"}, "emma")["ok"], "hook coord")
+    assert_true(dispatch("identity", {"name": "Emma", "email": "emma@example.com", "reason": "init"}, "emma")["ok"], "identity")
+    assert_true(dispatch("hook", {"role": "worker"}, "bob")["ok"], "hook bob")
+    assert_true(dispatch("hold", {"kind": "row", "target": "bob", "reason": "pause"}, "emma")["ok"], "coord holds bob")
+    assert_true(dispatch("unhook", {}, "bob")["ok"], "bob unhooks")
+    assert_true(dispatch("hook", {"role": "worker", "session": "bus-1b", "held": False}, "bob")["ok"], "bob hooks again")
+    shown = dispatch("show", {"target": "bob"}, "bob")["record"]
+    assert_true(shown["held"], "bob stays held after hooking again with held=false")
+    assert_eq(shown["hold_reason"], "pause", "hold reason kept")
+    assert_true(dispatch("unhold", {"kind": "row", "target": "bob", "reason": "resume"}, "emma")["ok"], "coord unholds bob")
+    assert_true(not dispatch("show", {"target": "bob"}, "bob")["record"]["held"], "unhold lifts it")
+    # A new seat cannot hold itself (nor, by the same rule, unhold itself) through the hook request.
+    assert_true(dispatch("hook", {"role": "worker", "held": True}, "carol")["ok"], "hook carol")
+    assert_true(not dispatch("show", {"target": "carol"}, "carol")["record"]["held"], "new worker not held by request")
+    # The coordinator's own default hold stays the rule for a new coordinator row.
+    assert_true(dispatch("show", {"target": "emma"}, "emma")["record"]["held"], "new coordinator held by default")

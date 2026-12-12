@@ -14,6 +14,16 @@
 
 namespace fs = std::filesystem;
 
+namespace {
+// rowan is the admin: the write below is authorised for the caller handle_rpc is given (audit r2, identity).
+class AdminCaps final : public nexus::app::jobs::CapabilityChecker {
+public:
+    bool granted(const std::string& principal, const std::string& capability) const override {
+        return principal == "rowan" && capability == "admin";
+    }
+};
+}  // namespace
+
 int main() {
     int checks = 0;
     int failed = 0;
@@ -36,6 +46,8 @@ int main() {
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = (root / "state").string();
     cfg.repo_root = NEXUS_TEST_REPO_ROOT;
+    AdminCaps caps;
+    cfg.bridge_caps = &caps;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     check(eng.open().ok(), "eng.open().ok()", __LINE__);
 

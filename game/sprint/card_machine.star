@@ -176,7 +176,10 @@ def add_card(stream_name, card_id, paths, done_when, needs = [], tier = "pro", p
         return {"ok": True, "expected": {KEY_CARD + card_id: 0}, "writes": {KEY_CARD + card_id: card}, "result": card}
     return _tx_cas(_build)
 
-def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], held = None, take_over = False):
+def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], take_over = False):
+    # held is server-owned: a hook never takes it from the request. An existing row keeps its hold; a new row is
+    # not held unless it is a coordinator (coordinator_default_held). Only hold_target / unhold_target, the
+    # coordinator's verbs, change it; a held seat that unhooks and hooks again stays held.
     if not validate_slug(seat):
         return _fail("bad_seat", "invalid seat name")
     if role not in ["worker", "reader", "coordinator"]:
@@ -222,9 +225,7 @@ def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], held = 
         row["tiers"] = list(tiers)
         row["session"] = live_sess
         row["online"] = True
-        if held != None:
-            row["held"] = bool(held)
-        elif role == "coordinator" and not rec["exists"]:
+        if role == "coordinator" and not rec["exists"]:
             row["held"] = DEFAULT_POLICY["coordinator_default_held"]
         writes[KEY_ROW + seat] = row
         return {"ok": True, "expected": expected, "writes": writes, "result": row}

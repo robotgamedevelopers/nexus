@@ -228,7 +228,7 @@ void run_whole_stack_3tier_e2e(
         eng1, 2,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{"
         "\"name\":\"nexus_game_call\",\"arguments\":{"
-        "\"module\":\"game/policy/ssh_github.star\",\"fn\":\"classify_domain\","
+        "\"module\":\"game/policy/credentials.star\",\"fn\":\"classify_domain\","
         "\"args\":[\"github.com/robotgamedevelopers/nexus\"]}}}");
     E2E_CHECK(s2_pol.find("\"result\"") != std::string::npos);
 
@@ -243,40 +243,48 @@ void run_whole_stack_3tier_e2e(
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
         "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");
-    E2E_CHECK(s5_fleet_1.find("\"ok\":true") != std::string::npos);
+    // The shipped server has no capability checker and no admin seat, and its window link is attributed to
+    // "emma": a fleet write naming "rowan" as actor is refused (identity is bound at the transport, never
+    // taken from the payload's actor; audit r2, identity), and nothing is written.
+    E2E_CHECK(s5_fleet_1.find("forbidden") != std::string::npos);
 
     const std::string s5_fleet_2 = l6_rpc(
         eng1, 5,
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"mini-m5\","
         "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
-    E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(s5_fleet_2.find("forbidden") != std::string::npos);
 
+    // The sprint's coordinator verbs act for the link's bound caller ("emma" here) and need its
+    // sprint.coordinate grant, which the shipped server (no checker, no admin seat) gives nobody: each is
+    // refused and nothing is written. The card machine's internal steps are not callable over RPC at all.
     E2E_CHECK(l6_rpc(
         eng1, 6,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-        "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"identity\",{\"name\":\"Emma Antigravity\",\"email\":\"emma@mas-bandwidth.com\",\"reason\":\"cutover\"}]}")
+                  .find("forbidden") != std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 7,
         "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
         "\"fn\":\"hook_seat\",\"args\":[\"emma\",\"worker\",\"live-emma\"]}")
-                  .find("\"ok\":true") != std::string::npos);
+                  .find("forbidden") != std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 8,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-        "\"fn\":\"add_stream\",\"args\":[\"v2-unified\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"stream add\",{\"stream\":\"v2-unified\",\"repo\":\"robotgamedevelopers/nexus\",\"base\":\"v2\","
+        "\"base_sha\":\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"}]}")
+                  .find("forbidden") != std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 9,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-        "\"fn\":\"add_card\",\"args\":[\"v2-unified\",\"card-31-layers\",[\"app/\",\"core/\",\"game/\"],[\"ctest --output-on-failure\"]]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"add\",{\"stream\":\"v2-unified\",\"card\":\"card-31-layers\",\"paths\":[\"app/\",\"core/\",\"game/\"],"
+        "\"done_when\":[\"ctest --output-on-failure\"]}]}")
+                  .find("forbidden") != std::string::npos);
 
     const std::string s8_tick = l6_rpc(
         eng1, 10,
         "{\"op\":\"starlark.call\",\"module\":\"game/sprint/run.star\",\"fn\":\"run_tick\",\"args\":[1000]}");
-    E2E_CHECK(s8_tick.find("card-31-layers") != std::string::npos || s8_tick.find("\"dealt_work\"") != std::string::npos);
+    E2E_CHECK(s8_tick.find("forbidden") != std::string::npos);
 
     E2E_CHECK(l6_rpc(
         eng1, 11,
@@ -441,15 +449,16 @@ void run_whole_stack_3tier_e2e(
         eng2, 22,
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_list\",\"args\":[\"machine\"]}");
-    E2E_CHECK(after_fleet.find("vision") != std::string::npos);
-    E2E_CHECK(after_fleet.find("mini-m5") != std::string::npos);
+    E2E_CHECK(after_fleet.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(after_fleet.find("vision") == std::string::npos);
+    E2E_CHECK(after_fleet.find("mini-m5") == std::string::npos);
 
     const std::string after_sprint = l6_rpc(
         eng2, 23,
         "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\","
         "\"fn\":\"verb_show\",\"args\":[\"card-31-layers\",true]}");
-    E2E_CHECK(after_sprint.find("v2-unified") != std::string::npos);
-    E2E_CHECK(after_sprint.find("card-31-layers") != std::string::npos);
+    E2E_CHECK(after_sprint.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(after_sprint.find("v2-unified") == std::string::npos);
 
     sdesc.frame_number = 3;
     E2E_CHECK(display.presenter().submit_surface(1, sdesc, frame1_rgba.data()).ok());
@@ -521,7 +530,9 @@ void run_whole_stack_3tier_e2e(
     E2E_CHECK(ae::run_ssp_client_e2e(client_cfg, "127.0.0.1", cinfo.port, cinfo.key, true, ssp_rep).ok());
     E2E_CHECK(ssp_rep.connected);
     E2E_CHECK(ssp_rep.policy_ok);
-    E2E_CHECK(ssp_rep.sprint_landed);
+    // The probe's sprint card goes through the coordinator verbs, which act for the link's bound caller and
+    // need sprint.coordinate; the shipped server grants it to nobody, so the card is refused, not landed.
+    E2E_CHECK(!ssp_rep.sprint_landed);
     E2E_CHECK(ssp_rep.sync_replicated);
     E2E_CHECK(ssp_rep.iosurface_or_shm_presented);
 

@@ -1062,6 +1062,44 @@ void test_capability_host_bounded_retention_h4() {
 }
 
 
+// Identity bound at the transport (audit r2, identity): call_as hands its caller to every host capability the
+// evaluation invokes, call binds none, and concurrent evaluations never see one another's caller.
+void test_call_as_binds_caller_per_evaluation() {
+    CapabilityHost cap_host;
+    cap_host.set_caller_dispatcher([](const std::string& caller, const std::string& cap, const std::string& args,
+                                      std::string& out, bool& handled) {
+        if (cap != "host_has_grant") return false;
+        handled = true;
+        // The script passes the name it expects to be bound as the payload actor.
+        const std::string want = "\"actor\":\"" + caller + "\"";
+        out = (!caller.empty() && args.find(want) != std::string::npos) ? "true" : "false";
+        return true;
+    });
+    StarlarkHost host(cap_host);
+    CHECK(host.load_modules(with_user_module("who.star", "def bound_as(name):\n    return host_has_grant(name, \"g\")\n")).ok);
+
+    const auto a = host.call_as("bob", "who.star", "bound_as", "[\"bob\"]");
+    CHECK(a.ok && a.result_json == "true");
+    const auto b = host.call_as("bob", "who.star", "bound_as", "[\"rowan\"]");
+    CHECK(b.ok && b.result_json == "false");
+    const auto c = host.call("who.star", "bound_as", "[\"bob\"]");
+    CHECK(c.ok && c.result_json == "false");
+
+    std::atomic<int> wrong{0};
+    auto worker = [&](const std::string& name) {
+        for (int i = 0; i < 200; ++i) {
+            const auto r = host.call_as(name, "who.star", "bound_as", "[\"" + name + "\"]");
+            if (!r.ok || r.result_json != "true") wrong.fetch_add(1);
+        }
+    };
+    std::thread t1(worker, std::string("alice"));
+    std::thread t2(worker, std::string("bob"));
+    t1.join();
+    t2.join();
+    CHECK(wrong.load() == 0);
+    std::printf("[PASS] test_call_as_binds_caller_per_evaluation\n");
+}
+
 void test_custom_dispatcher_enforces_capability_policy_h2() {
     CapabilityHost host;
     int custom_calls = 0;
@@ -1560,6 +1598,7 @@ int main() {
     test_step_deadline_heap_recursion_bounds();
     test_capability_isolation_and_secret_ref_safety();
     test_custom_dispatcher_enforces_capability_policy_h2();
+    test_call_as_binds_caller_per_evaluation();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
     test_reload_benchmark_under_100ms();

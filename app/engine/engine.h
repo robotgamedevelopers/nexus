@@ -35,6 +35,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -70,6 +71,13 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
+    // for test fixtures only; production leaves it empty. test_* and _private names are never callable.
+    std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
+    // Of those extra exports, the ones treated as sprint verbs: a caller without sprint.coordinate may write
+    // sprint card, consumer and judge records only while a sprint verb runs. For test fixtures only (to reach
+    // the per-field rules sprint_store_cas_tx applies under a verb); production leaves it empty.
+    std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
 };
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
@@ -164,11 +172,31 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // With no caller bound (an evaluation outside handle_rpc): every identity-bearing capability fails closed.
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
         std::string& out_json,
         bool& handled);
+    // caller is the identity handle_rpc was given for the evaluation (bound at the transport, carried by
+    // StarlarkHost::call_as), never a payload field.
+    bool dispatch_starlark_capability(
+        const std::string& caller,
+        const std::string& cap,
+        const std::string& args_json,
+        std::string& out_json,
+        bool& handled);
+    // Whether the bound caller holds grant (or admin): the configured CapabilityChecker, else only the vault's
+    // admin seat. Empty caller or grant: false.
+    [[nodiscard]] bool caller_holds_grant(const std::string& caller, const std::string& grant) const;
+    // Gate for a Starlark call over RPC: only the exported list is callable (never test_*, _private or walk_*),
+    // an export's grant is checked, and an export's caller argument is set to caller_ai (args_json is
+    // rewritten; a request naming any other seat there is refused). False with why when refused.
+    // Whether (mod, fn) is a sprint verb export (StarlarkRpcExport::sprint_verb, or a test's extra one).
+    [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
+    [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
+                                              const std::string& fn, std::string& args_json,
+                                              std::string& why) const;
 
     EngineConfig cfg_;
     bool open_ = false;
