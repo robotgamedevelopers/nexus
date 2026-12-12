@@ -773,18 +773,54 @@ fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<Str
             let mut file = tempfile::NamedTempFile::new_in(dir).context("writing ui-layer.json")?;
             file.write_all(text.as_bytes()).context("writing ui-layer.json")?;
             file.as_file().sync_all().context("writing ui-layer.json")?;
-            file.persist(&layer_path).context("writing ui-layer.json")?;
-            if let Ok(hmeta) = std::fs::symlink_metadata(&history_path) {
-                ensure!(hmeta.is_file(), "ui-layer-history.jsonl must be a regular file, not a symlink");
+            let (mut log, created_new) = open_history_log_for_append(&history_path)?;
+            if let Err(e) = file.persist(&layer_path) {
+                if created_new {
+                    let _ = std::fs::remove_file(&history_path);
+                }
+                return Err(e).context("writing ui-layer.json");
             }
-            let mut log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&history_path)
-                .context("writing ui-layer-history.jsonl")?;
             writeln!(log, "{}", plan.entry).context("writing ui-layer-history.jsonl")?;
             Ok(json!({"ok": true, "text": plan.text, "entry": plan.entry}))
         }
+    }
+}
+
+fn open_history_log_for_append(history_path: &str) -> Result<(std::fs::File, bool)> {
+    match std::fs::symlink_metadata(history_path) {
+        Ok(hmeta) => {
+            ensure!(
+                hmeta.is_file(),
+                "ui-layer-history.jsonl must be a regular file, not a symlink"
+            );
+            let log = std::fs::OpenOptions::new()
+                .append(true)
+                .open(history_path)
+                .context("writing ui-layer-history.jsonl")?;
+            let fmeta = log.metadata().context("writing ui-layer-history.jsonl")?;
+            ensure!(
+                fmeta.is_file(),
+                "ui-layer-history.jsonl must be a regular file, not a symlink"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                ensure!(
+                    hmeta.dev() == fmeta.dev() && hmeta.ino() == fmeta.ino(),
+                    "ui-layer-history.jsonl changed concurrently (possible symlink swap)"
+                );
+            }
+            Ok((log, false))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let log = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(history_path)
+                .context("writing ui-layer-history.jsonl")?;
+            Ok((log, true))
+        }
+        Err(e) => Err(e).context("writing ui-layer-history.jsonl"),
     }
 }
 
@@ -1001,5 +1037,33 @@ mod tests {
         let res = ui_call(td.path().to_str().unwrap(), &req, |_| None);
         assert!(res.is_err(), "ui_call must refuse symlinked history file");
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!td.path().join(ui_layer::LAYER_FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ui_call_toctou_symlink_swap_during_check_writes_nothing() {
+        let td = tempfile::tempdir().unwrap();
+        let target = td.path().join("outside.txt");
+        std::fs::write(&target, b"original").unwrap();
+        let hist_link = td.path().join(ui_layer::HISTORY_FILE);
+        let req = json!({
+            "verb": "set",
+            "key": "transcript_style.scanner_motion",
+            "value": "linear",
+            "who": "glenn",
+            "ai": "emma",
+            "time": "2026-12-12T00:00:00Z"
+        });
+        let res = ui_call(td.path().to_str().unwrap(), &req, |_| {
+            std::os::unix::fs::symlink(&target, &hist_link).unwrap();
+            None
+        });
+        assert!(res.is_err(), "ui_call must refuse history symlink planted during check");
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(
+            !td.path().join(ui_layer::LAYER_FILE).exists(),
+            "refused ui_call must not leave ui-layer.json persisted on disk"
+        );
     }
 }
