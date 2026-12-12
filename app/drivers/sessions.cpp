@@ -295,7 +295,7 @@ private:
                 emit_len = tail_start;
             }
             if (buf_.size() - emit_len >= 65536u) {
-                emit_len = buf_.size();
+                emit_len = (hold_tail && (buf_.size() - tail_start) < 65536u) ? tail_start : buf_.size();
             }
             if (emit_len == 0) return {};
             const std::string_view slice(buf_.data(), emit_len);
@@ -804,7 +804,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // EndedWork.tla StartDriver: commit durable_live BEFORE spawning the child process!
     rt.snap.durable_live = true;
     Status ps = persist_session(rt.snap);
-    if (!ps.is_ok()) return ps;
+    if (!ps.is_ok()) {
+        rt.snap.durable_live = false;
+        return ps;
+    }
 
     std::unique_ptr<ProcessHandle> proc;
     Status sp = host_.spawn(spec, preserve_fds, proc);

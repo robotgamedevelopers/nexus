@@ -5400,6 +5400,8 @@ static void test_sessions_and_meter_hardening() {
             CHECK(ov != nullptr);
             CHECK(ov->config.max_subagents == kMostMaxSubagents);
             CHECK(ov->return_owed > 0);
+            CHECK(ov->config.read_dirs.empty() && ov->config.keep_out.empty() && ov->config.deny_write.empty());
+            CHECK(!ov->config.net_tcp.has_value());
         }
     }
 
@@ -5562,6 +5564,25 @@ static void test_sessions_and_meter_hardening() {
         // Must have flushed scrubbed output into growing_text rather than holding >= 80 KiB unboundedly!
         CHECK(mgr->session("s-rc")->growing_text.find("[REDACTED:AUTH_TOKEN]") != std::string::npos);
         CHECK(mgr->session("s-rc")->growing_text.size() < 200);
+
+        // Bounded 64 KiB cap after "Bearer <64KiB spaces>" must still hold a trailing secret prefix
+        // across chunk boundaries rather than splitting and leaking it unredacted.
+        SessionConfig cfg2 = cfg;
+        cfg2.session_id = "s-rc-split";
+        CHECK(mgr->create_or_update_session(cfg2).is_ok());
+        CHECK(mgr->submit_prompt("s-rc-split", "go").is_ok());
+        proto::Text s1;
+        s1.turn = 1;
+        s1.delta = "Bearer " + std::string(65536, ' ') + "sk-ant-api03-12";
+        proto::Text s2;
+        s2.turn = 1;
+        s2.delta = "34567890abcdef ";
+        host.enqueue_stdout_all(proto::encode_driver_message(s1));
+        CHECK(mgr->poll_session("s-rc-split", 0, 1100ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(s2));
+        CHECK(mgr->poll_session("s-rc-split", 0, 1200ULL).is_ok());
+        CHECK(mgr->session("s-rc-split")->growing_text.find("[REDACTED:API_KEY]") != std::string::npos);
+        CHECK(mgr->session("s-rc-split")->growing_text.find("sk-ant-api03-") == std::string::npos);
     }
 
     // 5. poll_session MUST reap exited driver even when Done->drain_queue->write_line fails with EPIPE.
