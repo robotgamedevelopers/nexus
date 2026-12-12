@@ -1,6 +1,7 @@
 // The parent, command launcher and fixture are separate processes. Every path belongs
 // to the fixture, including the lock that detects two running copies of a service.
 #include "server/service_process.h"
+#include "server/bounded_log.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -97,6 +98,19 @@ int fixture(const fs::path& dir, const std::string& mode, const char* arg) {
     }
     std::cout << "fixture stdout\n" << std::flush;
     std::cerr << "fixture stderr\n";
+    if (mode == "detached") {
+        const pid_t child = ::fork();
+        if (child < 0) return 73;
+        if (child == 0) {
+            if (::setsid() < 0) ::_exit(74);
+            std::ofstream(dir / "detached-ready") << "ready";
+            if (!eventually([&] { return fs::exists(dir / "write"); })) ::_exit(75);
+            if (::write(STDERR_FILENO, "after guard\n", 12) != 12) ::_exit(76);
+            std::ofstream(dir / "survived") << "done";
+            ::_exit(0);
+        }
+        if (!eventually([&] { return fs::exists(dir / "detached-ready"); })) return 74;
+    }
     if (mode == "descendant") {
         // The leader exits on TERM. Its child ignores TERM and keeps the witness
         // lock, so reaping the leader alone cannot make the replacement safe.
@@ -172,10 +186,143 @@ void pump(ServiceProcesses& processes, std::uint64_t now) {
     std::this_thread::sleep_for(10ms);
 }
 
+void rotation() {
+    using namespace nexus::server::logstamp;
+    Temp temp;
+    const auto path = (temp.path / "service.log").string();
+    const auto previous = path + ".1";
+    std::ofstream(path) << "old";
+    // A supervisor following the log must not rotate behind an older server's open descriptor.
+    const int inherited = ::open(path.c_str(), O_WRONLY | O_APPEND);
+    require(inherited >= 0 && appendLog(path, "following", kFollowOnly), "follow failed");
+    require(::write(inherited, "relay", 5) == 5, "old relay write");
+    ::close(inherited);
+    require(contents(path) == "oldfollowingrelay" && !fs::exists(previous), "old relay left behind");
+    fs::create_directory(previous);
+    require(appendLog(path, "first", 4) && appendLog(path, "second", 4), "refusal stopped logging");
+    const auto kept = contents(path);
+    require(kept == "oldfollowingrelay\nnexus-server: cannot rotate log, continuing past size limit\nfirstsecond",
+            "rotation warning missing, repeated or lost output");
+    fs::remove(previous);
+    require(appendLog(path, "next", 4) && contents(path) == "next" && contents(previous) == kept,
+            "rotation did not recover");
+    fs::remove(path);
+    fs::create_symlink(previous, path);
+    static int warnings = 0;
+    const auto record = [] { ++warnings; };
+    require(!appendLog(path, "unexpected", 4, 0, record) && contents(previous) == kept, "followed active log link");
+    require(appendLog(path, "", 4, 0, record) && !appendLog(path, "again", 4, 0, record) && warnings == 1,
+            "failure outside the log was silent or repeated");
+    fs::remove(path);
+    require(appendLog(path, "back", 4, 0, record), "log failed to recover");
+    fs::remove(path);
+    fs::create_directory(path);
+    require(!appendLog(path, "next", 4, 0, record) && warnings == 2, "second outage went unreported");
+}
+
+void inheritedOutput() {
+    using namespace nexus::server::logstamp;
+    Temp temp;
+    const auto path = (temp.path / "server.log").string();
+    const auto held = path + ".held";
+    const int fd = openServerLog(path);
+    require(fd >= 0 && markedLog(fd), "fresh log missing marker");
+    static int warnings = 0;
+    const auto record = [] { ++warnings; };
+    LogWriter writer{fd, true};
+    static int calls = 0;
+    writer.write = [](int out, const void* data, std::size_t) -> ssize_t {
+        if (++calls == 1) return ::write(out, data, 2);
+        errno = EIO;
+        return -1;
+    };
+    require(appendLog(path, "one", 100, 0, record, writer) && calls == 2 && contents(path) == "one",
+            "partial append duplicated its prefix or lost its suffix");
+    require(warnings == 1, "partial write fallback went unreported");
+    writer.write = ::write;
+    require(appendLog(path, "-", 100, 0, record, writer), "named append did not recover");
+    warnings = 0;
+    fs::create_hard_link(path, held);
+    require(openServerLog(path) < 0 && errno == EMLINK, "reopened a hard link");
+    require(appendLog(path, "two", 100, 0, record, writer) && contents(held) == "one-two" && warnings == 1,
+            "lost inherited output on a hard link");
+    fs::remove(path);
+    fs::create_directory(path);
+    require(appendLog(path, "three", 100, 0, record, writer) && contents(held) == "one-twothree" && warnings == 1,
+            "lost inherited output when a directory occupied the log path");
+    fs::remove(held);
+    require(!appendLog(path, "four", 100, 0, record, writer) && warnings == 1, "silent write to unlinked log");
+    ::close(fd);
+    int pipeEnds[2];
+    require(::pipe(pipeEnds) == 0, "make synthetic relay");
+    require(!appendInherited(pipeEnds[1], "loop"), "fallback fed a relay");
+    ::close(pipeEnds[0]);
+    ::close(pipeEnds[1]);
+    const auto other = path + ".other";
+    fs::create_directory(other);
+    require(!appendLog(other, "no", 100, 0, record) && warnings == 2, "first outage hid a second target");
+    fs::remove(other);
+    require(appendLog(other, "back", 100, 0, record), "second target failed to recover");
+    require(!appendLog(path, "no", 100, 0, record) && warnings == 2, "unrelated recovery repeated first notice");
+}
+
+void legacyAge() {
+    using namespace nexus::server::logstamp;
+    Temp temp;
+    const auto path = (temp.path / "server.log").string();
+    const auto old = path + ".legacy";
+    std::ofstream(old) << "still writing";
+    std::ofstream(path) << "full";
+    struct stat st{};
+    require(::stat(old.c_str(), &st) == 0, "read legacy timestamp");
+    static std::time_t now;
+    now = st.st_mtime + kLegacyAge;
+    LogWriter writer{-1, true};
+    writer.now = [] { return now; };
+    const auto append = [&](std::string_view line) { return appendLog(path, line, 4, 0, systemLogFailure, writer); };
+    require(append("A") && append("B") && contents(old) == "still writing", "replaced recent legacy writer");
+    const auto kept = contents(path);
+    const auto warning = kept.find("server.log.legacy has recent activity");
+    require(warning != std::string::npos && kept.rfind("server.log.legacy") == warning && kept.ends_with("AB"),
+            "recent legacy warning missing or repeated");
+    ++now;
+    require(append("C") && contents(old) == kept && contents(path) == "C", "stale legacy slot not reclaimed");
+    fs::remove(path);
+    require(appendLog(path, "full", kFollowOnly, 0, systemLogFailure, writer), "supervisor append");
+    require(append("D") && contents(path + ".1") == "full" && contents(old) == kept,
+            "supervisor-created log not marked");
+}
+
+void detachedOutput(const std::string& self) {
+    Temp temp;
+    ServiceProcesses services(self, temp.leasePath());
+    // Block the logger's first append until shutdown is underway. The group
+    // can disappear before either stream has reached the file.
+    const int held = ::open((temp.path / "service.log").c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+    require(held >= 0 && ::flock(held, LOCK_EX) == 0, "hold service log");
+    services.configure({spec(self, temp.path, "detached")}, 10000);
+    require(eventually([&] { services.tick(10000); return starts(temp.path) == 1; }), "detached child not ready");
+    std::thread release([held] {
+        std::this_thread::sleep_for(250ms);
+        ::close(held);
+    });
+    services.stop();
+    const auto atStop = contents(temp.path / "service.log");
+    release.join();
+    require(atStop.find("fixture stderr") != std::string::npos, "guard returned before draining queued output");
+    std::ofstream(temp.path / "write") << "go";
+    require(eventually([&] {
+        return fs::exists(temp.path / "survived") && contents(temp.path / "service.log").find("after guard") != std::string::npos;
+    }), "output pipe closed when the service guard exited");
+}
+
 void keepAlive(const std::string& self) {
     Temp temp;
     ServiceProcesses services(self, temp.leasePath());
     std::uint64_t now = 10000;
+    const auto path = temp.path / "service.log";
+    std::ofstream(path) << "old";
+    fs::resize_file(path, 16 * 1024 * 1024);
     services.configure({spec(self, temp.path, "quick")}, now);
     require(eventually([&] { services.tick(now); return starts(temp.path) == 1; }), "keepalive first start");
     for (int i = 0; i < 15; ++i) pump(services, now);
@@ -186,6 +333,7 @@ void keepAlive(const std::string& self) {
     require(eventually([&] {
         now += 100; services.tick(now); return contents(temp.path / "starts").find("holding") != std::string::npos;
     }), "changed argv did not replace old service");
+    require(fs::file_size(temp.path / "service.log.1") == 16 * 1024 * 1024, "previous log size changed");
     const auto log = contents(temp.path / "service.log");
     require(log.find("fixture stdout") != std::string::npos && log.find("fixture stderr") != std::string::npos,
             "missing child stdout or stderr");
@@ -384,6 +532,10 @@ int main(int argc, char** argv) {
             scheduled(self, argv[2]);
             return 0;
         }
+        rotation();
+        inheritedOutput();
+        legacyAge();
+        detachedOutput(self);
         keepAlive(self);
         scheduled(self);
         scheduledHandoff(self);

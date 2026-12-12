@@ -1,4 +1,5 @@
 #include "server/server.h"
+#include "server/bounded_log.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -2040,11 +2041,16 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
         *why = "the server does not know its own program, so it cannot start a run";
         return false;
     }
+    const int logFd = logstamp::openServerLog(paths_.log); // O_NOFOLLOW
+    if (logFd < 0) {
+        *why = logstamp::serverLogError(errno);
+        return false;
+    }
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&files, 2, paths_.log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    posix_spawn_file_actions_adddup2(&files, logFd, 2);
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
     // No other file of this process (the store's lock among them): on macOS by POSIX_SPAWN_CLOEXEC_DEFAULT, on Linux
@@ -2066,6 +2072,7 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
     argv.push_back(nullptr);
     pid_t pid = 0;
     const int rc = posix_spawn(&pid, paths_.self.c_str(), &files, &attr, argv.data(), environ);
+    ::close(logFd);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     if (rc != 0) {
@@ -3493,10 +3500,15 @@ int Server::run() {
 // standard output and error to the log, and no other file of this process open, so that ssh's channel closes when
 // `new` exits.
 bool startServer(const Paths& p, const std::string& self, pid_t* started, std::string* why) {
+    const int logFd = logstamp::openServerLog(p.log); // O_NOFOLLOW
+    if (logFd < 0) {
+        *why = logstamp::serverLogError(errno);
+        return false;
+    }
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&files, 1, p.log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    posix_spawn_file_actions_adddup2(&files, logFd, 1);
     posix_spawn_file_actions_adddup2(&files, 1, 2);
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
@@ -3515,6 +3527,7 @@ bool startServer(const Paths& p, const std::string& self, pid_t* started, std::s
     argv.push_back(nullptr);
     pid_t pid = 0;
     const int rc = posix_spawn(&pid, self.c_str(), &files, &attr, argv.data(), environ);
+    ::close(logFd);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     if (rc != 0) {

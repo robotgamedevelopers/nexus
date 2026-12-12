@@ -1,6 +1,7 @@
 // Setup: the first install from a build tree (server/setup.h, docs/setup.md).
 
 #include "server/setup.h"
+#include "server/bounded_log.h"
 
 #include "accounts/product_names.h"
 #include "accounts/registry.h"
@@ -1621,28 +1622,32 @@ std::string whichOn(const std::string& path, const std::string& program) {
 bool startDetached(const std::string& dir, std::string* why) {
     const std::string program = dir + "/current/bin/nexus-server";
     const std::string log = dir + "/server.log";
+    const int out = logstamp::openServerLog(log);
+    if (out < 0) {
+        *why = logstamp::serverLogError(errno);
+        return false;
+    }
     const pid_t pid = ::fork();
     if (pid < 0) {
         *why = std::string("fork: ") + std::strerror(errno);
+        ::close(out);
         return false;
     }
     if (pid == 0) {
         ::setsid();
         if (::fork() != 0) _exit(0);
         const int devnull = ::open("/dev/null", O_RDONLY);
-        const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (devnull >= 0) {
             ::dup2(devnull, 0);
             if (devnull > 2) ::close(devnull);
         }
-        if (out >= 0) {
-            ::dup2(out, 1);
-            ::dup2(out, 2);
-            if (out > 2) ::close(out);
-        }
+        ::dup2(out, 1);
+        ::dup2(out, 2);
+        ::close(out);
         ::execl(program.c_str(), program.c_str(), "supervise", "--start", "--dir", dir.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
+    ::close(out);
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     return true;

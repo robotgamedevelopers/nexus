@@ -74,10 +74,11 @@ bool stamped(const std::string& line) {
 
 // Runs `argv` with standard input /dev/null and standard output and error appended to `log`, in a session of its own,
 // as `new` starts `serve`. Its pid, or -1.
-pid_t start(const std::vector<std::string>& argv, const std::string& log) {
+pid_t start(const std::vector<std::string>& argv, const std::string& log, int input = -1) {
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
-    posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+    if (input < 0) posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+    else posix_spawn_file_actions_adddup2(&files, input, 0);
     posix_spawn_file_actions_addopen(&files, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
     posix_spawn_file_actions_adddup2(&files, 1, 2);
     posix_spawnattr_t attr;
@@ -130,6 +131,13 @@ int main(int argc, char** argv) {
     CHECK(::mkdir(top.c_str(), 0700) == 0 && ::mkdir(dir.c_str(), 0700) == 0 && ::mkdir(home.c_str(), 0700) == 0 &&
           ::mkdir(work.c_str(), 0700) == 0);
     CHECK(::setenv("HOME", home.c_str(), 1) == 0);
+    // paths() fails before server.log can be resolved or the relay started.
+    const auto early = top + "/early.log";
+    const pid_t refused = start({server, "serve", "--dir", dir + "/" + std::string(512, 'x')}, early);
+    int earlyStatus = 0;
+    CHECK(refused > 0 && ::waitpid(refused, &earlyStatus, 0) == refused &&
+          WIFEXITED(earlyStatus) && WEXITSTATUS(earlyStatus) == 1);
+    CHECK(stamped(readFile(early)) && has(readFile(early), "give a shorter directory"));
     // The driver writes its line to standard error each time it runs, then answers --check as a driver does.
     const std::string driver = top + "/driver";
     CHECK(writeFile(driver,
@@ -142,6 +150,30 @@ int main(int argc, char** argv) {
     // An unknown key in the config: one more line of the server's own, written before it serves.
     CHECK(writeFile(dir + "/config", "port 9\n", 0600));
 
+    // Begin at the size limit. Both the server and its relay must follow the new name,
+    // even though each inherited an older relay's unmarked file. Keep that
+    // writer alive across two fresh starts, independent of the swap path.
+    CHECK(writeFile(log, "previous generation\n", 0600));
+    CHECK(::truncate(log.c_str(), 16 * 1024 * 1024) == 0);
+    // The no-path form of log-relay, as started by earlier builds, holds
+    // the same descriptor until EOF and knows nothing about rotations.
+    int legacy[2];
+    if (::pipe(legacy) != 0) return 1;
+    CHECK(::fcntl(legacy[1], F_SETFD, FD_CLOEXEC) == 0);
+    const pid_t relay = start({server, "log-relay"}, log, legacy[0]);
+    ::close(legacy[0]);
+    if (relay < 0) { ::close(legacy[1]); return 1; }
+    const auto tail = [](const std::string& path) {
+        std::ifstream input(path);
+        input.seekg(16 * 1024 * 1024);
+        std::string text, part;
+        while (std::getline(input, part)) {
+            if (stamped(part)) text += part.substr(25) + "\n";
+        }
+        return text;
+    };
+    CHECK(::write(legacy[1], "before\n", 7) == 7);
+    CHECK(waitUntil([&] { return tail(log) == "before\n"; }, 10));
     const pid_t pid = start({server, "serve", "--dir", dir}, log);
     CHECK(pid > 0);
     CHECK(waitUntil([&] { return run({server, "status", "--dir", dir}) == 0; }, 30));
@@ -151,6 +183,11 @@ int main(int argc, char** argv) {
     int status = 0;
     CHECK(waitUntil([&] { return ::waitpid(pid, &status, WNOHANG) == pid; }, 30));
 
+    struct stat previous{}, current{};
+    CHECK(::write(legacy[1], "between\n", 8) == 8);
+    CHECK(waitUntil([&] { return tail(log + ".legacy") == "before\nbetween\n"; }, 10));
+    CHECK(::stat((log + ".legacy").c_str(), &previous) == 0);
+    CHECK(::stat(log.c_str(), &current) == 0 && (current.st_mode & 0777) == 0600 && current.st_ino != previous.st_ino);
     const std::string text = readFile(log);
     std::istringstream lines(text);
     std::string line;
@@ -174,6 +211,18 @@ int main(int argc, char** argv) {
     CHECK(driverStamped);
     CHECK(servingStamped);
     CHECK(configStamped);
+    CHECK(::truncate(log.c_str(), 16 * 1024 * 1024) == 0);
+    const pid_t fresh = start({server, "serve", "--dir", dir}, log);
+    CHECK(fresh > 0);
+    CHECK(waitUntil([&] { return run({server, "status", "--dir", dir}) == 0; }, 30));
+    CHECK(run({server, "stop", "--dir", dir}) == 0);
+    CHECK(waitUntil([&] { return ::waitpid(fresh, &status, WNOHANG) == fresh; }, 30));
+    CHECK(::write(legacy[1], "after\n", 6) == 6);
+    ::close(legacy[1]);
+    CHECK(waitUntil([&] { return ::waitpid(relay, &status, WNOHANG) == relay; }, 10));
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(::stat((log + ".1").c_str(), &previous) == 0 && previous.st_size == 16 * 1024 * 1024);
+    CHECK(tail(log + ".legacy") == "before\nbetween\nafter\n");
     if (failures != 0) std::printf("--- server log ---\n%s------------------\n", text.c_str());
     run({"/bin/rm", "-rf", top});
     std::printf("server_log: %d lines, %s\n", count, failures == 0 ? "ok" : "FAILED");

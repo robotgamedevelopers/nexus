@@ -1002,3 +1002,46 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 
 Exit statuses of `nexus-server supervise`: `0` stopped cleanly; `1` failed; `2` usage; `3` refused (no current build or
 untested); `4` lock busy; `78` halted after exhausting rollback and restart bounds.
+
+## Server and managed service logs
+
+Nexus rotates `server.log` and each managed service log at 16 MiB. It keeps one
+previous generation at the same path with a `.1` suffix. A supervisor follows
+renames and leaves rotation to the server and its relay. A server that swaps in
+place inherits the running relay, so a relay that predates rotation waits for a
+fresh server start.
+
+A fresh server can still share its log with a surviving older relay. Nexus marks
+server logs it creates with the `user.nexus.rotation` extended attribute. It
+rotates an unmarked log to `server.log.legacy` so that the older relay can keep
+appending to that file through subsequent rotations. This additional file can
+grow while the old writer runs. Its modification time is a heuristic. Nexus
+replaces it only if another unmarked log needs the slot and the last write was
+more than seven days ago. A writer silent that long may still be alive and lose
+its next lines if its file has been replaced. A rollback can also start a
+pre-rotation relay on an already marked file. If that relay is still writing
+when the next two rotations move the file to `.1` and then replace it, later
+output from that relay is lost.
+
+On filesystems without extended attributes all server logs are treated as
+unmarked. If the legacy slot was recently written, the active file can grow
+by about seven days of output instead of staying within the usual 32 MiB
+combined budget. Continued writes to the legacy slot can extend that period.
+
+When a recent `.legacy` file occupies the slot or rotation is otherwise refused,
+each writer warns once and keeps appending past the limit until rotation succeeds.
+If a writer cannot finish appending by name, it tries only the unwritten suffix
+on its existing descriptor. This can put lines in an archive. The descriptor
+must still name a linked regular file owned by the user and open for append.
+The writer reports the first failure of each named destination to the system
+log even when the inherited descriptor saves the bytes. A successful append
+by name resets that warning. The notice omits the path and the failed input.
+
+A fresh start refuses a multiply linked `server.log` and names the hard links
+in its error. A log open error before spawn does not consume a build restart
+or trigger rollback. Remove the extra links before starting the server again.
+
+A service has its own logger, which drains stdout and stderr until the last writer
+closes them. After a service group exits, the guard waits within its shutdown
+grace for the logger to drain queued output. A detached writer can continue
+logging after that point.

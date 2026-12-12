@@ -77,6 +77,7 @@
 #endif
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -192,18 +193,25 @@ int nexusServerMain(int argc, char** argv) {
         --argc;
     }
     // The relay that stamps what the server and what it starts write to server.log (server/log_stamp.h).
-    if (argc >= 2 && std::strcmp(argv[1], "log-relay") == 0)
-        return argc == 2 ? nexus::server::logstamp::relayMain() : usage();
-    // A server or a supervisor writing to server.log stamps each line with its time, its own and those of everything it
-    // starts (server/log_stamp.h), before it writes anything.
-    if (argc >= 2 && (std::strcmp(argv[1], "serve") == 0 || std::strcmp(argv[1], "supervise") == 0)) {
-        const nexus::server::logstamp::Installed stamped = nexus::server::logstamp::stampThisProcess(
-            nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs);
-        if (!stamped.note.empty()) std::fprintf(stderr, "nexus-server: %s\n", stamped.note.c_str());
+    if (argc >= 2 && std::strcmp(argv[1], "log-relay") == 0) {
+        if (argc == 4 && std::strcmp(argv[3], "--follow") == 0)
+            return nexus::server::logstamp::relayMain(argv[2], false);
+        return argc == 2 || argc == 3 ? nexus::server::logstamp::relayMain(argc == 3 ? argv[2] : "") : usage();
     }
+    // Before paths() can identify server.log, stamp early errors on a regular
+    // file only. A pipe inherited across exec already has a stamping relay.
+    const bool logging = argc >= 2 && (std::strcmp(argv[1], "serve") == 0 || std::strcmp(argv[1], "supervise") == 0);
+    const auto earlyStamp = [logging]() {
+        struct stat st{};
+        if (logging && ::fstat(STDERR_FILENO, &st) == 0 && S_ISREG(st.st_mode))
+            return nexus::server::logstamp::stamp(nexus::server::logstamp::systemWallMs());
+        return std::string{};
+    };
     // No core file holds a secret this process wrote (no_core.h).
     if (!nexus::noCoreDumps()) {
-        std::fprintf(stderr, "nexus-server: core dumps could not be turned off: %s\n", std::strerror(errno));
+        const int error = errno;
+        std::fprintf(stderr, "%snexus-server: core dumps could not be turned off: %s\n",
+                     earlyStamp().c_str(), std::strerror(error));
     }
     if (argc < 2)
         return usage();
@@ -260,8 +268,15 @@ int nexusServerMain(int argc, char** argv) {
     nexus::server::Paths paths;
     std::string why;
     if (!nexus::server::paths(dir, &paths, &why)) {
-        std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+        std::fprintf(stderr, "%snexus-server: %s\n", earlyStamp().c_str(), why.c_str());
         return 1;
+    }
+    // A server or a supervisor writing to server.log stamps each line with its time, its own and those of everything it
+    // starts (server/log_stamp.h), before it writes anything.
+    if (logging) {
+        const nexus::server::logstamp::Installed stamped = nexus::server::logstamp::stampThisProcess(
+            nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs, paths.log, command == "serve");
+        if (!stamped.note.empty()) std::fprintf(stderr, "nexus-server: %s\n", stamped.note.c_str());
     }
     if (command == "edges" || command == "asked") {
         // The house (docs/house.md): what the AIs reported and answered, read from DIR/house; changes nothing.

@@ -6,6 +6,7 @@
 #include "launch_mode.h"
 #include "server/home.h"
 #include "server/log_stamp.h"
+#include "server/bounded_log.h"
 #include "server/sha256.h"
 
 #include <algorithm>
@@ -80,10 +81,9 @@ std::string trimTrailingSlash(std::string s) {
 // Appends one line to server.log (`<time> nexus-server: supervise: <text>`), its time from `wall`
 // (server/log_stamp.h), best effort.
 void appendServerLog(const std::string& logPath, const std::string& text, const logstamp::WallClock& wall) {
-    if (std::FILE* f = std::fopen(logPath.c_str(), "a")) {
-        std::fprintf(f, "%snexus-server: supervise: %s\n", logstamp::stamp(wall()).c_str(), text.c_str());
-        std::fclose(f);
-    }
+    (void)logstamp::appendLog(logPath, logstamp::stamp(wall()) + "nexus-server: supervise: " + text + "\n",
+                              logstamp::kFollowOnly, logstamp::kStampSize, logstamp::systemLogFailure,
+                              logstamp::LogWriter{-1, true});
 }
 
 // A supervisor ending without a server serving says why in server.log: stopped (supervise/stopped), halted, refused,
@@ -558,8 +558,17 @@ public:
             return Status::ok();
         }
 
+        // No child has run if its log cannot be opened. Returning a port
+        // error here avoids counting a build crash or triggering rollback.
+        const int logFd = logstamp::openServerLog(logPath_);
+        if (logFd < 0) {
+            const int error = errno;
+            activeBuild_.clear();
+            const auto why = logstamp::serverLogError(error);
+            return error == EMLINK ? Status::refused(why) : Status::failed(why);
+        }
         std::string spawnWhy;
-        if (!spawnDirect(&spawnWhy)) {
+        if (!spawnDirect(logFd, &spawnWhy)) {
             appendServerLog(logPath_, spawnWhy, logstamp::systemWallMs);
             hasExited_ = true;
             exitedBuild_ = expectedBuild;
@@ -771,11 +780,11 @@ public:
     }
 
 private:
-    bool spawnDirect(std::string* why) {
+    bool spawnDirect(int logFd, std::string* why) {
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_addopen(&files, 1, logPath_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        posix_spawn_file_actions_adddup2(&files, logFd, 1);
         posix_spawn_file_actions_adddup2(&files, 1, 2);
         posix_spawnattr_t attr;
         posix_spawnattr_init(&attr);
@@ -794,6 +803,7 @@ private:
         argv.push_back(nullptr);
         pid_t pid = -1;
         const int rc = ::posix_spawn(&pid, programPath_.c_str(), &files, &attr, argv.data(), environ);
+        ::close(logFd);
         posix_spawn_file_actions_destroy(&files);
         posix_spawnattr_destroy(&attr);
         if (rc != 0) {

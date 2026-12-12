@@ -1,6 +1,7 @@
 // The time at the start of every line of server.log: see log_stamp.h.
 
 #include "server/log_stamp.h"
+#include "server/bounded_log.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -27,16 +28,12 @@ bool digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// One append request per ready line, even when a relay read returned a batch.
-bool writeAll(int fd, const char* bytes, std::size_t size) {
-    return appendLines(std::string_view(bytes, size), [fd](std::string_view line) {
-        while (!line.empty()) {
-            const ssize_t n = ::write(fd, line.data(), line.size());
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return false;
-            line.remove_prefix(static_cast<std::size_t>(n));
-        }
-        return true;
+// A relay read can return several lines. Check rotation between complete lines.
+bool writeAll(int fd, const std::string& path, bool rotate, const char* bytes, std::size_t size) {
+    return appendLines(std::string_view(bytes, size), [&](std::string_view line) {
+        if (path.empty()) return reportAppend(appendBytes(fd, line), "fd:" + std::to_string(fd));
+        return appendLog(path, line, rotate ? kGenerationBytes : kFollowOnly, kStampSize,
+                         systemLogFailure, LogWriter{fd, true});
     });
 }
 
@@ -47,12 +44,14 @@ struct Stream {
     LineStamper stamper;
     WholeLines whole;
     WallClock clock;
+    std::string path;
+    bool rotate = false;
 };
 
 std::size_t writeStream(Stream* s, const char* bytes, std::size_t size) {
     const std::string_view input(bytes, size);
     const std::string out = s->clock ? s->whole.take(s->stamper.feed(input, s->clock())) : s->whole.take(input);
-    (void)writeAll(s->fd, out.data(), out.size());
+    (void)writeAll(s->fd, s->path, s->rotate, out.data(), out.size());
     return size;
 }
 
@@ -63,7 +62,7 @@ void writeHeld() {
     for (Stream* s : gStreams) {
         if (s == nullptr) continue;
         const std::string out = s->whole.rest();
-        (void)writeAll(s->fd, out.data(), out.size());
+        (void)writeAll(s->fd, s->path, s->rotate, out.data(), out.size());
     }
 }
 
@@ -79,8 +78,8 @@ ssize_t gnuWrite(void* cookie, const char* bytes, std::size_t size) {
 
 // A stdio stream that gathers lines, stamping them unless the inherited relay will (empty clock). Kept for the
 // process's life, as stderr is.
-std::FILE* stampedStream(int fd, const WallClock& clock) {
-    auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock};
+std::FILE* stampedStream(int fd, const WallClock& clock, const std::string& path) {
+    auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock, path};
 #if defined(__APPLE__)
     std::FILE* f = ::funopen(s, nullptr, appleWrite, nullptr, nullptr);
 #else
@@ -111,7 +110,7 @@ bool sameFile(const struct stat& a, int fd) {
 
 // Starts the relay on the pipe's reading end `in`, writing to the log `out`, in a session of its own (a stop of the
 // server's group or its service does not end it: it ends when the last writer does). Its pid, or -1 with `why`.
-pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::string* why) {
+pid_t startRelay(const std::vector<std::string>& command, int in, int out, const std::string& path, bool rotate, std::string* why) {
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_adddup2(&files, in, 0);
@@ -130,11 +129,15 @@ pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::
 #endif
     std::vector<std::string> args = command;
     args.push_back("log-relay");
+    if (!path.empty()) {
+        args.push_back(path);
+        if (!rotate) args.push_back("--follow");
+    }
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
     pid_t pid = -1;
-    const int rc = args.size() < 2 ? EINVAL : ::posix_spawn(&pid, args[0].c_str(), &files, &attr, argv.data(), environ);
+    const int rc = command.empty() ? EINVAL : ::posix_spawn(&pid, args[0].c_str(), &files, &attr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     if (rc != 0) {
@@ -161,12 +164,12 @@ void useInheritedRelay() {
     if (gStreams[0] != nullptr || ::fstat(2, &err) != 0 || !S_ISFIFO(err.st_mode)) return;
     const bool outToo = ::fstat(1, &out) == 0 && S_ISFIFO(out.st_mode) &&
         out.st_dev == err.st_dev && out.st_ino == err.st_ino;
-    if (std::FILE* stream = stampedStream(2, {})) {
+    if (std::FILE* stream = stampedStream(2, {}, {})) {
         std::fflush(stderr);
         stderr = stream;
     }
     if (outToo) {
-        if (std::FILE* stream = stampedStream(1, {})) {
+        if (std::FILE* stream = stampedStream(1, {}, {})) {
             std::fflush(stdout);
             stdout = stream;
         }
@@ -246,19 +249,29 @@ std::string WholeLines::rest() {
     return out;
 }
 
-Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock) {
+Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock, const std::string& logPath, bool rotate) {
     Installed done;
     struct stat err {};
+    // After a swap fd 2 may still be an old relay. Do not rename the file beneath it.
     if (::fstat(2, &err) != 0 || !S_ISREG(err.st_mode)) return done;
     const bool outToo = sameFile(err, 1);
-    // The file, for this process's own lines: never inherited (what it starts writes through the relay).
+    std::string path;
+    struct stat named{};
+    if (::lstat(logPath.c_str(), &named) == 0 && S_ISREG(named.st_mode) &&
+        named.st_dev == err.st_dev && named.st_ino == err.st_ino) {
+        // The relay changes directory to /. Resolve a relative --dir while still beside it.
+        if (char* absolute = ::realpath(logPath.c_str(), nullptr)) {
+            path = absolute;
+            std::free(absolute);
+        }
+    }
     const int file = ::fcntl(2, F_DUPFD_CLOEXEC, 3);
     if (file < 0) {
         done.note = std::string("server.log is not stamped: its descriptor could not be copied: ") + std::strerror(errno);
         return done;
     }
-    std::FILE* errStream = stampedStream(file, clock);
-    std::FILE* outStream = outToo ? stampedStream(file, clock) : nullptr;
+    std::FILE* errStream = stampedStream(file, clock, path);
+    std::FILE* outStream = outToo ? stampedStream(file, clock, path) : nullptr;
     if (errStream == nullptr || (outToo && outStream == nullptr)) {
         if (errStream != nullptr) std::fclose(errStream);
         ::close(file);
@@ -278,7 +291,7 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
     }
     for (int fd : ends) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
     std::string why;
-    if (startRelay(relayCommand, ends[0], file, &why) < 0) {
+    if (startRelay(relayCommand, ends[0], file, path, rotate, &why) < 0) {
         ::close(ends[0]);
         ::close(ends[1]);
         done.note = "the lines of what the server starts are not stamped: " + why;
@@ -293,11 +306,14 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
         done.note = std::string("the lines of what the server starts may not be stamped: ") + std::strerror(moveError);
         return done;
     }
+    // Only a freshly started server with a path-aware relay may rotate. A supervisor
+    // can adopt an old server and must follow renames without initiating one itself.
+    for (Stream* stream : gStreams) if (stream) stream->rotate = rotate;
     done.relayed = true;
     return done;
 }
 
-int relay(int in, int out, const WallClock& clock) {
+int relay(int in, int out, const WallClock& clock, const std::string& path, bool rotate) {
     LineStamper stamper;
     WholeLines whole;
     char buf[65536];
@@ -306,25 +322,25 @@ int relay(int in, int out, const WallClock& clock) {
         if (n < 0) {
             if (errno == EINTR) continue;
             const std::string held = whole.rest();
-            (void)writeAll(out, held.data(), held.size());
+            (void)writeAll(out, path, rotate, held.data(), held.size());
             return 1;
         }
         if (n == 0) {
             const std::string held = whole.rest();
-            (void)writeAll(out, held.data(), held.size());
+            (void)writeAll(out, path, rotate, held.data(), held.size());
             return 0;
         }
         const std::string ready =
             whole.take(stamper.feed(std::string_view(buf, static_cast<std::size_t>(n)), clock()));
-        (void)writeAll(out, ready.data(), ready.size());
+        (void)writeAll(out, path, rotate, ready.data(), ready.size());
     }
 }
 
-int relayMain() {
+int relayMain(const std::string& path, bool rotate) {
     // A service manager's stop of the server's group or session reaches the relay too: it ends when its writers do.
     for (int s : {SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGQUIT}) ::signal(s, SIG_IGN);
     (void)::chdir("/");
-    return relay(0, 1, systemWallMs);
+    return relay(0, 1, systemWallMs, path, rotate);
 }
 
 } // namespace nexus::server::logstamp
