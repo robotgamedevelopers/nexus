@@ -9,6 +9,15 @@ from unittest.mock import AsyncMock, Mock, patch
 from nexus_rpc import account_runtime, backends, grok_account, muse_account, refresh_catalog
 
 
+# The release's literal Grok profile and project suffix, before the shared profile builder.
+GROK_PROFILE = (Path(__file__).parent / "fixtures/grok-db87c4c8.sb").read_bytes()
+PROJECT_SUFFIX = """
+(allow process-fork)
+(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))
+(allow network-outbound (literal (param "SOCKET")))
+"""
+
+
 class MuseWall(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -36,14 +45,24 @@ class MuseWall(unittest.TestCase):
         self.assertTrue(muse_account.LINUX_WALL)
         for tools in (False, True):
             command = self.command(True, project_socket=self.socket if tools else None, dial_fd=8)
-            expected = account_runtime.wall_command(self.wall, self.exe, reads=[self.home], writes=self.write,
-                                                     net=["443"], dial_fd=8 if tools else None)
+            expected = [str(self.wall), "--exec", str(self.exe), "--read", str(self.home)]
+            for directory in self.write:
+                expected.extend(["--write", str(directory)])
+            expected.extend(["--net-tcp", "443"])
+            if tools:
+                expected.extend(["--exec", str(self.wall), "--dial-fd", "8"])
+            expected.extend(["--", str(self.exe)])
             self.assertEqual(command[:len(expected)], expected)
             self.assertEqual(command[len(expected)], "serve")
             self.assertIn("--disable-shell", command)
             self.assertIn("--disable-write", command)
         with self.assertRaisesRegex(ValueError, "dial descriptor"):
             self.command(True, project_socket=self.socket)
+
+    def test_grok_generated_profile_matches_the_release_byte_for_byte(self):
+        self.assertEqual(grok_account._SANDBOX.encode(), GROK_PROFILE)
+        self.assertEqual(grok_account.project_profile(grok_account._SANDBOX).encode(),
+                         GROK_PROFILE + PROJECT_SUFFIX.encode())
 
     def test_mac_uses_the_same_private_profile_with_muse_state_only(self):
         for tools in (False, True):
@@ -56,8 +75,12 @@ class MuseWall(unittest.TestCase):
             if tools:
                 expected["SOCKET"] = self.socket
             self.assertEqual(params, expected)
-            profile = account_runtime.private_profile(("CONFIG", "DATA", "STATE", "CACHE", "TMP"))
-            self.assertEqual(command[i + 1], grok_account.project_profile(profile) if tools else profile)
+            # The only differences from the pinned Grok policy are its named agent and state roots.
+            profile = GROK_PROFILE.decode().replace('(literal (param "AGENT")) ', '').replace(
+                '(subpath (param "DATA"))',
+                '(subpath (param "CONFIG")) (subpath (param "DATA")) (subpath (param "STATE")) '
+                '(subpath (param "CACHE")) (subpath (param "TMP"))')
+            self.assertEqual(command[i + 1], profile + PROJECT_SUFFIX if tools else profile)
             self.assertEqual(command[i + 2:i + 4], [str(self.exe), "serve"])
             self.assertIn("(deny default)", profile)
             self.assertNotIn('(param "AGENT")', profile)
