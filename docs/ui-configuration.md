@@ -570,8 +570,28 @@ checks every row of this table with the setting on and off for Linux and Windows
 
 ## ui_scroll
 
+A list drag or Android pan starts at `touch_slop` logical pixels of vertical travel (1–64).
+The same distance is the tolerance for tapping outside a modal, ending prompt editing, tapping
+the Android prompt and holding an image. A transcript link has its own tolerance, `link_slop`
+(1–64 pixels on each axis). Crossing it cancels the link even if the pointer returns.
+The finger list and Android pan measure release speed over recent moves within
+`velocity_window_seconds` (0.001–1 second). At least `fling_min_speed` (1–10000 pixels per
+second) starts a fling. Motion stops below that speed.
+
+For both the session and account menus, the first drag past `account_menu.tab_move_threshold`
+on either axis decides the gesture. Moving the tab wins only when horizontal travel exceeds
+both the threshold and vertical travel multiplied by `account_menu.tab_move_bias`. The menu
+keeps ties and retains the gesture even if the drag later turns sideways. For example, setting
+`{"account_menu":{"tab_move_bias":2},"ui_scroll":{"touch_slop":16}}` keeps a 20-point
+sideways, 10-point downward drag in the menu and lets a finger move farther before scrolling.
+Platform gestures intercepted before the window receives an event keep the platform's rules.
+
 | Field | Shipped default |
 |---|---|
+| `touch_slop` | `10` |
+| `link_slop` | `3` |
+| `fling_min_speed` | `50` |
+| `velocity_window_seconds` | `0.1` |
 | `coast_decay_per_ms` | `0.99` |
 | `hold_pixels_per_second` | `2000` |
 | `hold_tap_seconds` | `0.08` |

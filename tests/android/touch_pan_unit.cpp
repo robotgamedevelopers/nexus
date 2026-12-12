@@ -75,6 +75,26 @@ bool isScroll(const PrAppEvent& e, PrAppScrollPhase phase) {
 }
 
 // A tap is a tap: a press that moves less than the slop passes as it came, down, moves and up.
+void tunedPan() {
+    auto flick = [](double speed, double window) {
+        TouchPan pan;
+        pan.tuning.touch_slop = 20;
+        pan.tuning.fling_min_speed = speed;
+        pan.tuning.velocity_window_seconds = window;
+        feed(pan, finger(PrAppEventKind_PointerDown, 400, 0));
+        feed(pan, finger(PrAppEventKind_PointerMove, 385, 0.01));
+        expect(pan.phase() == TouchPanPhase::Track, "inside tuned slop");
+        feed(pan, finger(PrAppEventKind_PointerMove, 380, 0.02));
+        expect(pan.phase() == TouchPanPhase::Pan, "at tuned slop");
+        feed(pan, finger(PrAppEventKind_PointerMove, 360, 0.04));
+        feed(pan, finger(PrAppEventKind_PointerUp, 360, 0.04));
+        return pan.coasting();
+    };
+    expect(flick(900, 0.1), "fast enough");
+    expect(!flick(1100, 0.1), "too slow");
+    expect(!flick(900, 0.01), "old sample outside window");
+}
+
 void tapPasses() {
     TouchPan pan;
     auto out = feed(pan, finger(PrAppEventKind_PointerDown, 500, 0));
@@ -211,6 +231,7 @@ void cancelEnds() {
 
 int main(int argc, char** argv) {
     const std::vector<std::pair<const char*, std::function<void()>>> cases{
+        {"tunedPan", tunedPan},
         {"tapPasses", tapPasses},
         {"dragPans", dragPans},
         {"flickCoasts", flickCoasts},

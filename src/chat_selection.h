@@ -2,6 +2,7 @@
 
 #include "image_clip.h"
 #include "pr/app_event.h"
+#include "ui_settings.h"
 #include "pr/layout_tree.h"
 
 #include <compare>
@@ -71,7 +72,8 @@ public:
     // C with the copy key (edit_keys.h outputCopyModifiers: Command or Control on a Mac; on a PC keyboard Alt with
     // `macMode`, Control without) copies the selection.
     bool event(const PrAppEvent& event, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
-               const std::function<void(const std::string&)>& open = {}, bool macMode = true);
+               const std::function<void(const std::string&)>& open = {}, bool macMode = true,
+               double linkSlop = UiScroll{}.link_slop);
 private:
     struct Link { PrLayoutNode leaf; std::string url; };
     std::vector<Link> links_;

@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "pr/app_event.h"
+#include "ui_settings.h"
 
 namespace nexus {
 
@@ -41,6 +42,7 @@ const char* touchPanPhaseName(TouchPanPhase phase);
 
 class TouchPan {
 public:
+    UiScroll tuning;
     // The window's event `e`, while a finger's drag pans or not (`pans`, View::touchPans()): the events the window
     // takes in its place go to `out`, in order (the event itself when the pan leaves it alone).
     void event(const PrAppEvent& e, bool pans, std::vector<PrAppEvent>& out);

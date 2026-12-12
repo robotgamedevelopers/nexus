@@ -10740,7 +10740,8 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         return false;
     }
     gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
-    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
+    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold,
+                         view.windowApp.surface.accountMenu.tabMoveBias);
     const PrVec2 p = event.pointer.position;
     SessionMenuGesture::Step step;
     const auto pick = [&](const std::vector<SessionMenuRow>& rows, std::optional<std::size_t> chosen) {
@@ -11095,7 +11096,7 @@ void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event) {
             break;
         }
         case PrAppEventKind_PointerMove:
-            view.longPress.move(p.x, p.y, float(kSlopPixels));
+            view.longPress.move(p.x, p.y, float(view.windowApp.surface.scroll.touch_slop));
             break;
         case PrAppEventKind_PointerUp:
         case PrAppEventKind_PointerCancel:
@@ -11125,7 +11126,8 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     if (!view.touchScreen) return false;
     auto& menu = view.accounts;
     auto& gesture = menu.gesture;
-    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
+    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold,
+                         view.windowApp.surface.accountMenu.tabMoveBias);
     const PrVec2 p = event.pointer.position;
     AccountMenuGesture::Step step;
     switch (event.kind) {

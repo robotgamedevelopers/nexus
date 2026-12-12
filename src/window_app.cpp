@@ -905,6 +905,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
                 !readPoints(doc, drop, {"padding_x", 9}, menu.paddingX, 0, 64) ||
                 !readPoints(doc, drop, {"radius", 6}, menu.radius, 0, 64) ||
                 !readPoints(doc, drop, {"max_width_em", 12}, menu.maxWidthEm, 4, 80) ||
+                !readPoints(doc, drop, {"tab_move_bias", 13}, menu.tabMoveBias, 0.25, 4) ||
                 !readPoints(doc, drop, {"tab_move_threshold", 18}, menu.tabMoveThreshold, 4, 128) ||
                 !readPoints(doc, drop, {"dialog_text_em", 14}, menu.dialogTextEm, 4, 80) ||
                 !readPoints(doc, drop, {"hover_opacity", 13}, menu.hoverOpacity, 0, 1) ||
@@ -1068,7 +1069,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
     whereIs("the ui_style and ui_scroll values together (a zoom, size or time out of its range)");
-    if (surface.scroll.coast_decay_per_ms >= 1) return fail();
+    if (surface.scroll.coast_decay_per_ms >= 1 || surface.scroll.touch_slop < 1 || surface.scroll.touch_slop > 64 ||
+        surface.scroll.link_slop < 1 || surface.scroll.link_slop > 64 || surface.scroll.fling_min_speed < 1 ||
+        surface.scroll.velocity_window_seconds < 0.001 || surface.scroll.velocity_window_seconds > 1) return fail();
     if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return fail();
     if (surface.ui.overlay_show_seconds > 1 || surface.ui.overlay_hide_seconds > 1 ||
         surface.ui.overlay_scale_from < 0.5 || surface.ui.overlay_scale_from > 1) return fail();
