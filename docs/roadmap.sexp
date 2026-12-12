@@ -702,7 +702,9 @@
      ("linux-papercuts" "done" "t-linux-papercuts")
      ("overlay-toggle-zoom-linux" "done" "t-overlay-toggle-zoom-linux")
      ))
-  (:id "t-overlay-toggle-zoom-linux" :type :task :title "The hotkey zoom and fade on the Linux overlay, as on macOS" :state :todo)
+  (:id "t-overlay-toggle-zoom-linux" :type :task :title "The hotkey zoom and fade on the Linux overlay, as on macOS" :state :todo
+   :note "The portal shortcut and --toggle use ToggleMotion. Linux composites the transparent overlay panel about its centre, leaving the fullscreen Wayland surface in place. Verify the live animation and reversal on a layer surface and a GNOME fullscreen window."
+   :evidence ("src/main.cpp carryOut, build and appEvent" "src/toggle_layer.h" "tests/window/test_toggle_layer.cpp" "models/ToggleMotion.tla"))
   (:id "t-linux-cold" :type :task :title "docs/setup.md followed cold on a clean Ubuntu 24.04 desktop" :state :done
    :note "2026-12-01, Rowan: an AWS spot c7i.8xlarge, Ubuntu 24.04.5, GNOME 46 on Wayland (headless virtual monitor, lavapipe), main plus #576. The docs' two apt lines (18 s, 7 s), rustup, Go, Node, uv, the harness, clone, configure (10 s), build (205 s at -j32), then `build/nexus-server setup` (85 s: 293 unit tests passed, both units written, Alt-` bound in GNOME, SERVING). A real Alt-` through GNOME's shortcut showed the sign-in card. No step of the docs needed a guess on this path."
    :evidence ("docs/setup.md Linux" "the cold run's screenshot, in Rowan's dogfood-2026-12-01/linux-window"))
