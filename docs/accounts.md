@@ -536,6 +536,7 @@ session menu's in `models/SessionMenu.tla`.
 | `limit_keeps_out` | top | no (none) | a list of absolute directories, each once, never `"/"`: more places every limited AI is kept out of, on top of the ones it always is (below, "limit"), as a second data volume or a network mount; it can only add, never let a limited AI read more. Written back only when it holds one |
 | `ais` | top | yes | a list of AIs, at most 256, in every version; `[]` for none. A file with more is refused whole, with the count and the limit, and nothing changes (a version 1 file too, before any upgrade); adding one in the window at the limit is refused the same way |
 | `name` | each AI | yes | 1 to 64 letters, digits, `-`, `_` or `.`, not starting with `.` or `-`; unique among the AIs |
+| `id` | each AI | no (the original `name`) | the stable address of a renamed AI, with the same spelling rules as `name`. Keep it unchanged across renames |
 | `admin` | each AI | no (`false`) | `true` or `false`, without quotes: the AI that administers nexus and the fleet, which runs with no sandbox at all on every harness (below, "admin"); written only when `true`. An admin's `limit` defaults to `false`, and `true` beside it is refused, as is an admin that links an account with `"billing": "api"` |
 | `limit` | each AI | no (`true`) | `true` or `false`, without quotes: whether the AI reads and writes only in its instance's directory (below, "limit"); `false` is refused for an AI that links an account with `"billing": "api"` |
 | `retire_at_idle` | each AI | no (`true`) | `true` or `false`, without quotes: whether a driver of the AI that an install adopted from an older build is retired at its next idle point, so the next prompt starts one of the new build ([builds](builds.md), "The swap"); `false` keeps it until it ends of itself, and `nexus-server stale` lists it. Written only when `false`. A build before 2026-12-01 refuses the key, so set it after the install that brings it |
@@ -553,11 +554,16 @@ session menu's in `models/SessionMenu.tla`.
 | `machine` | each instance | yes | the machine it runs on, by its name in the fleet, as `studio` (1 to 253 letters, digits, `-` or `.`, not starting with `-` or `.`; never a user, a port or an address with them); this server's own when it equals, ignoring case, the server's machine (below) |
 | `dir` | each instance | yes | the absolute path, on that machine, of the directory it works in (starting with `/`, printable, at most 4096 bytes) |
 
-An AI is known by its `name`, everywhere: the window's tab, the saved tab order, a kept draft. Renaming an AI in
-the file is a remove of the old name and an add of the new: the old name's tab goes (its draft kept under the old name)
-and the new name gets a new tab, and the old name's sessions stay with the old name, which is out of the file. Rename as
-one change, which would carry the sessions, the tab and its draft to the new name, is not built (`docs/roadmap.sexp`
-`ai-rename`).
+To rename an AI, update the server and window first. In the same edit of `ais.json`, set `id` to the original
+name and change `name`. For example, replace `"name": "ada"` with `"id": "ada", "name": "cy"`, keeping the
+rest of that AI's entry. Later change only `name`. No other AI may use either spelling. Older servers refuse
+the new field and older windows continue to show the original name.
+
+The window shows Cy's sessions together under `cy` in the same tab, with its saved place and draft. The
+server commits the configuration once. After a restart the committed name applies, even if the window missed
+the update. Sessions, preferences, driver paths, memory and bus addresses still use `ada`. Use that ID in
+commands. Changing the ID (including changing a name without supplying an ID) removes one AI and adds another.
+The previous sessions and draft stay under the old ID.
 
 The two files must agree: every account an AI links to is set up in accounts.json, and every default is one of its
 AI's accounts. Moving an instance (its `machine` or `dir`) is an edit like any other, and every session of it is

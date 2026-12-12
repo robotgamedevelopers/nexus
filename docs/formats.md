@@ -144,6 +144,9 @@ later field goes after them.
   is sent, adds a tab for each new one and removes none, as a window did before the list. Formats 1 to 3 carry none,
   byte for byte as before (`sync_unit` `ais_cross_the_wire`, `ais_not_in_older_formats`,
   `ais_sent_only_when_changed`).
+- Absent `AI.public_name` (optional string, 1 to 64 bytes when set) means the tab shows `AI.name`.
+  A renamed AI carries its current name there. `AI.name` stays the stable ID of the tab and its sessions.
+  Older readers skip the field and show the ID. See `sync_test ai_rename`.
 - Absent readiness of an AI (a server from before the health check): **unknown**. Each `AI` record may carry
   `readiness` (enum `Readiness`: `Unknown`, `Checking`, `Ready`, `NotReady`; absent and a value this build does not
   know read `Unknown`, which claims least), and with `NotReady` the plain `ready_reason` and `ready_fix`

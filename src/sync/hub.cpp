@@ -3595,7 +3595,7 @@ std::string accountRosterProblem(const accounts::Registry& registry) {
     std::size_t textBytes = 0;
     std::size_t rows = 0;
     for (const auto& f : registry.ais) {
-        textBytes += f.name.size();
+        textBytes += f.name.size() + f.publicName.size();
         rows++;
         for (const auto& name : f.accounts) {
             if (const auto account = index.find(name); account != index.end()) {

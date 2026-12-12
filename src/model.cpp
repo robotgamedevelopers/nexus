@@ -50,8 +50,11 @@ Model::Model(const std::vector<AIInfo>& ais, const std::vector<std::string>& das
             continue;
         tabs_.push_back(Tab{id++, name, {}, {}, {}, {}, TabKind::Dashboard, {}, home_group(TabKind::Dashboard)});
     }
-    for (std::size_t f = 0; f < ais.size(); ++f)
+    for (std::size_t f = 0; f < ais.size(); ++f) {
         tabs_.push_back(Tab{f, ais[f].name, ais[f].model, {}, {}, {}, TabKind::AI, {}, home_group(TabKind::AI)});
+        tabs_.back().title = ais[f].title;
+        tabs_.back().harness = ais[f].harness;
+    }
     next_id_ = id;
     if (!tabs_.empty())
         history_.push_back(tabs_[0].id);

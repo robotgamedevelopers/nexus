@@ -751,6 +751,10 @@ tlc_test(tlc_trace_faulty_remove_board_rejected WindowTrace WindowTrace.cfg inva
 # The AI tabs from the server's state (src/sync/ai_strip.h): AIStrip.tla on two AIs (three nightly), its
 # reversed witnesses (one a window writing its kept drafts over the file other windows share), and the code's random
 # walks checked against it, with two faulty walks that must be rejected.
+tlc_test(tlc_ai_rename AIRename AIRename-normal.cfg pass)
+tlc_test(tlc_ai_rename_early AIRename AIRename-early.cfg invariant PROPERTY OnlyCommitted)
+tlc_test(tlc_ai_rename_rekey AIRename AIRename-rekey.cfg invariant PROPERTY IdentityKept)
+tlc_test(tlc_ai_rename_trace AIRenameTrace AIRenameTrace.cfg pass STRIPWALK)
 tlc_test(tlc_spec_strip MCAIStrip MCAIStrip.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_spec_strip_three MCAIStrip MCAIStrip3.cfg pass WORKERS 8 NIGHTLY)
 # And with another window of the server sharing the kept drafts' file (150,016 states, about 22 s on 4 workers).

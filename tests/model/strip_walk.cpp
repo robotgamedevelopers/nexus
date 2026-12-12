@@ -15,6 +15,8 @@
 // both; they are the negative checks that show the binding can fail.
 
 #include "model.h"
+#include "sync/hub.h"
+#include "sync/tab_sessions.h"
 #include "sync/ai_strip.h"
 #include "sync/sessions.h"
 
@@ -108,9 +110,96 @@ std::string record(const char* act, const std::vector<std::string>& list, bool e
     return o.str();
 }
 
+// Interrupt the server on either side of keeper.keep. A window can stay behind
+// through another rename, and a cold one starts with the original saved keys.
+int renameWalk(const char* path) {
+    struct Keeper final : AccountsKeeper {
+        std::string disk;
+        bool refuse = false;
+        bool keep(const nexus::accounts::Registry& r, const std::string&, std::string* why) override {
+            if (refuse) { *why = "interrupted"; return false; }
+            disk = nexus::accounts::aisText(r);
+            return true;
+        }
+        nexus::accounts::Registry read() const {
+            nexus::accounts::Registry r;
+            if (!nexus::accounts::readAIs(disk, "ais.json", &r).ok) std::abort();
+            return r;
+        }
+    } keeper;
+    nexus::accounts::Registry first;
+    first.ais = {{"a", {}, ""}, {"b", {}, ""}};
+    keeper.disk = nexus::accounts::aisText(first);
+    MemoryStore store;
+    auto server = std::make_unique<Hub>(store);
+    server->useAccounts(first, &keeper);
+    for (int i = 0; i < 2; ++i) {
+        Action a;
+        a.kind = ActionKind::Create;
+        a.aiName = "a";
+        if (!server->apply(a)) return 1;
+    }
+    std::ofstream out(path);
+    out << "---- MODULE AIRenameTraceData ----\nTrace == <<\n";
+    std::unique_ptr<Model> model;
+    std::unique_ptr<AIStrip> strip;
+    std::size_t tab = 0;
+    Sessions window;
+    unsigned count = 0;
+    auto step = [&](std::string op, std::string name = "a") {
+        if (op == "recover") {
+            server = std::make_unique<Hub>(store);
+            server->useAccounts(keeper.read(), &keeper);
+        } else if (op == "refuse" || op == "stop" || op == "commit") {
+            auto next = keeper.read();
+            next.ais[0].publicName = name;
+            keeper.refuse = op == "refuse";
+            std::vector<std::string> report;
+            if (op == "stop") {
+                std::string why;
+                if (!keeper.keep(next, "rename", &why)) std::abort();
+                server.reset();
+            } else if (server->applyAccounts(next, "rename", &report) == keeper.refuse) std::abort();
+        } else {
+            const bool cold = op != "show";
+            if (cold) {
+                model = std::make_unique<Model>(std::vector<nexus::AIInfo>{});
+                strip = std::make_unique<AIStrip>(std::vector<std::string>{"b", "a"}, "a", KeptDrafts{{"a", "note"}});
+                window = Sessions{};
+            }
+            window.apply_string(server->state().diff_from(window));
+            strip->take(*model, window);
+            if (cold) tab = model->tab(1).id;
+        }
+        const auto& a = model->tab(1);
+        const auto roster = server ? server->state().ais().front() : ServerAI{""};
+        const bool ok = model->tab_count() == 2 && model->active() == 1 && a.id == tab && a.name == "a" &&
+            model->tab(0).name == "b" && a.draft == "note" && sessionRows(window, a.name, 1, {}).size() == 2;
+        out << (count++ ? ",\n" : "") << "[op |-> " << str(op) << ", name |-> " << str(name)
+            << ", committed |-> " << str(keeper.read().ais[0].currentName())
+            << ", published |-> " << str(roster.publicName.empty() ? roster.name : roster.publicName)
+            << ", shown |-> " << str(a.displayName()) << ", preserved |-> " << (ok ? "TRUE" : "FALSE") << "]";
+    };
+    step("start");
+    step("refuse", "c");
+    step("show");
+    step("commit", "c");
+    step("show");
+    step("stop", "d");
+    step("recover");
+    step("reopen");
+    step("commit", "a");
+    step("commit", "c");
+    step("show");
+    out << "\n>>\n====\n";
+    out.close();
+    return out ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--rename") == 0) return renameWalk(argv[2]);
     bool forget = false;
     bool ignoreSaved = false;
     std::vector<const char*> args;
