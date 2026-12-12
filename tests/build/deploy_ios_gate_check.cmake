@@ -6,7 +6,9 @@
 #   3. the same gate again changes nothing and leaves .prev as it was;
 #   4. a failing copy (bin dir not writable) returns nonzero with a named `deploy:` line and the old gate intact;
 #   5. a missing source fails loud;
-#   6. the script calls the block after the install.
+#   6. a directory where the gate goes, a symlinked target and a symlinked .prev are each refused, changing nothing and
+#      never written through (the link's destination keeps its bytes);
+#   7. the script calls the block, and before the server install, so a gate failure leaves the server untouched.
 #   cmake -DROOT=<repository> -DWORK=<empty folder> [-DPLANT=no-backup] -P deploy_ios_gate_check.cmake
 # PLANT=no-backup drops the backup step, and the check must go red (build_unit_deploy_ios_gate_detects_no_backup).
 # Pure: files in WORK only, no network, no time, no sockets; never the real ~/.local/bin.
@@ -56,7 +58,7 @@ function(install_gate src out_rc out_text)
     set(${out_text} "${o}${e}" PARENT_SCOPE)
 endfunction()
 function(mode_of path out)
-    execute_process(COMMAND ${BASH} -c "stat -f %Lp '${path}' 2>/dev/null || stat -c %a '${path}'" OUTPUT_VARIABLE m OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND ${BASH} -c "stat -c %a '${path}' 2>/dev/null || stat -f %Lp '${path}'" OUTPUT_VARIABLE m OUTPUT_STRIP_TRAILING_WHITESPACE)
     set(${out} "${m}" PARENT_SCOPE)
 endfunction()
 
@@ -120,10 +122,49 @@ install_gate("${WORK}/nope" rc text)
 expect("5: a missing source fails" NOT rc EQUAL 0)
 expect("5: it is named (${text})" text MATCHES "deploy: nexus-ios-gate: [^\n]*nope is missing")
 
-# 6. the script calls the block
+# 6. a directory, a symlinked target, a symlinked .prev: refused, nothing written through
+file(WRITE "${gate}" "#!/bin/sh\necho gate four\n")
+file(WRITE "${WORK}/victim" "victim\n")
+file(READ "${bin}/nexus-ios-gate" keep)
+file(READ "${bin}/nexus-ios-gate.prev" keepprev)
+# 6a. .prev is a symlink (to the victim)
+file(REMOVE "${bin}/nexus-ios-gate.prev")
+file(CREATE_LINK "${WORK}/victim" "${bin}/nexus-ios-gate.prev" SYMBOLIC)
+install_gate("${gate}" rc text)
+expect("6a: a symlinked .prev is refused (exit ${rc})" NOT rc EQUAL 0)
+expect("6a: named (${text})" text MATCHES "deploy: nexus-ios-gate: [^\n]*nexus-ios-gate.prev is a symlink")
+file(READ "${WORK}/victim" v)
+expect("6a: the link's destination is untouched" v STREQUAL "victim\n")
+file(READ "${bin}/nexus-ios-gate" got)
+expect("6a: the installed gate is unchanged" got STREQUAL "${keep}")
+file(REMOVE "${bin}/nexus-ios-gate.prev")
+file(WRITE "${bin}/nexus-ios-gate.prev" "${keepprev}")
+# 6b. the target is a symlink (to the victim)
+file(REMOVE "${bin}/nexus-ios-gate")
+file(CREATE_LINK "${WORK}/victim" "${bin}/nexus-ios-gate" SYMBOLIC)
+install_gate("${gate}" rc text)
+expect("6b: a symlinked target is refused (exit ${rc})" NOT rc EQUAL 0)
+expect("6b: named (${text})" text MATCHES "deploy: nexus-ios-gate: [^\n]*nexus-ios-gate is a symlink")
+file(READ "${WORK}/victim" v)
+expect("6b: the link's destination is untouched" v STREQUAL "victim\n")
+file(REMOVE "${bin}/nexus-ios-gate")
+# 6c. the target is a directory
+file(MAKE_DIRECTORY "${bin}/nexus-ios-gate")
+install_gate("${gate}" rc text)
+expect("6c: a directory target is refused (exit ${rc})" NOT rc EQUAL 0)
+expect("6c: named (${text})" text MATCHES "deploy: nexus-ios-gate: [^\n]*not a regular file")
+expect("6c: still a directory" IS_DIRECTORY "${bin}/nexus-ios-gate")
+file(GLOB leftovers "${bin}/.nexus-ios-gate.*")
+list(LENGTH leftovers nleft)
+expect("6c: no temp file left" nleft EQUAL 0)
+
+# 7. the script calls the block, and before the server install
 file(READ "${script}" whole)
 string(FIND "${whole}" "install_ios_gate tools/nexus-ios-gate ~/.local/bin || exit 1" at)
-expect("6: the deploy script calls install_ios_gate" NOT at EQUAL -1)
+expect("7: the deploy script calls install_ios_gate" NOT at EQUAL -1)
+string(FIND "${whole}" "\"$N\" server install \"$H\"" server_at)
+expect("7: the server install is there" NOT server_at EQUAL -1)
+expect("7: the gate is installed before the server (${at} < ${server_at})" at LESS server_at)
 
 if(failures)
     message(FATAL_ERROR "deploy_ios_gate:FAIL ${failures} case(s) not as expected")
