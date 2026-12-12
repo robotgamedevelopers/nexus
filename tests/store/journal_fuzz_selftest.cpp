@@ -1,9 +1,9 @@
 // The journal fuzz target's own test (ctest store_unit_fuzz_checks): its checks (journal_fuzz_check.h) pass on every
 // seed with the journal as it is, and catch each fault Journal::open can be built with that changes what it reads
 // from the bytes: with each, at least one seed must break a check, or the checks would let that bug through. The seeds
-// that stand for a damaged snapshot, a gap after the snapshot, a log that ends before it, a snapshot with no log and a
-// snapshot standing for the highest record number must be refused; the store whose last record is the highest number
-// opens, and refuses the next record cleanly (journal_fuzz_check.cpp).
+// that stand for a damaged snapshot, a gap after the snapshot, a log that ends before it and a snapshot with no log
+// must be refused. The seeds at the highest record number (max-snapshot, max-record) must open, the journal and the
+// store refusing the next record cleanly with nothing changed (journal_fuzz_check.cpp), and must reach that number.
 //
 // The journal's durability faults (NoSync, NoOpenSync, NoFailCut) change what reaches the disk across a crash or a
 // failed write, which one open of bytes in memory cannot see: the journal's trace walk under TLC rejects them
@@ -30,8 +30,7 @@ int main() {
             ++failed;
         }
     }
-    const std::set<std::string> refused = {"damaged-snapshot", "gap", "log-before-snapshot", "snapshot-no-log",
-                                           "max-snapshot"};
+    const std::set<std::string> refused = {"damaged-snapshot", "gap", "log-before-snapshot", "snapshot-no-log"};
     std::set<std::string> seen;
     for (const auto& [name, input] : seeds) {
         if (refused.count(name) == 0)
@@ -39,6 +38,12 @@ int main() {
         seen.insert(name);
         if (fz::opens(input)) {
             std::printf("FAIL seed %s: Journal::open opened it\n", name.c_str());
+            ++failed;
+        }
+    }
+    for (const auto& [name, input] : seeds) {
+        if ((name == "max-snapshot" || name == "max-record") && !fz::opens_at_max(input)) {
+            std::printf("FAIL seed %s: does not open at the highest record number\n", name.c_str());
             ++failed;
         }
     }

@@ -220,8 +220,9 @@ std::vector<std::pair<std::string, Bytes>> seeds() {
     Bytes bad = c.snapshot;
     bad.back() ^= 0x01;
     seed("damaged-snapshot", fz::kSnapshot, &bad, c.log);
-    // The highest record number (the fuzzer's first finding, fixed in PR #1993): a snapshot standing for it, which open
-    // refuses; and a snapshot one before it with the record numbered it after, which opens and takes no more records.
+    // The highest record number (the fuzzer's first finding, PR #1993: numbers never wrap): a snapshot standing for it,
+    // with no record after; and a snapshot one before it with the record numbered it after. Both open, and take no
+    // more records.
     const std::uint64_t max = ~std::uint64_t(0);
     const Bytes at_max = snapshot_with(c.snapshot, max);
     seed("max-snapshot", fz::kSnapshot, &at_max, Bytes{});

@@ -22,6 +22,9 @@ std::string check(std::span<const std::uint8_t> input, Journal::Fault fault = Jo
 // Whether Journal::open, with no fault, opens the store directory this input stands for.
 bool opens(std::span<const std::uint8_t> input);
 
+// Whether Journal::open, with no fault, opens it with last_seq() at the highest record number, 2^64 - 1.
+bool opens_at_max(std::span<const std::uint8_t> input);
+
 // The seed corpus, made from the bytes a real Store wrote: each a name and an input. Exits the process, saying why,
 // when the Store does not leave the shapes the seeds need.
 std::vector<std::pair<std::string, Bytes>> seeds();

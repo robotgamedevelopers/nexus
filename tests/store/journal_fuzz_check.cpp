@@ -170,12 +170,6 @@ Expect reference(const Input& in) {
             return e;
         }
         e.snapshot_seq = get_u64(s.data() + 8);
-        // A snapshot standing for the highest record number leaves none for the next record: no journal writes one,
-        // and open refuses it (journal.cpp kMaxSeq, Journal.tla MaxSeq).
-        if (e.snapshot_seq == kMaxSeq) {
-            e.why = "a snapshot standing for the highest record number";
-            return e;
-        }
         e.snapshot.assign(s.begin() + Journal::kSnapshotHeader, s.end());
     }
     if (!in.has_log) {
@@ -196,7 +190,8 @@ Expect reference(const Input& in) {
         std::uint64_t seq = 0;
         if (!whole_record(log.data() + cut, size - cut, n, seq))
             break;
-        if (!run.empty() && seq != run.back().first + 1)
+        // One after another; nothing follows the highest number (journal.h: numbers never wrap).
+        if (!run.empty() && (run.back().first == kMaxSeq || seq != run.back().first + 1))
             break;
         run.emplace_back(seq, Bytes(log.begin() + std::ptrdiff_t(cut + Journal::kRecordHeader),
                                     log.begin() + std::ptrdiff_t(cut + Journal::kRecordHeader + n)));
@@ -305,10 +300,16 @@ std::string check_journal(const MemFs& disk, const Input& in, Journal::Fault fau
                 return "the side file does not hold the cut bytes exactly";
         }
         if (last == kMaxSeq) {
-            // At the highest number the next record is refused before anything changes, and the journal goes on.
+            // At the highest number the next record (and a compaction) is refused before anything changes, the
+            // journal does not fail, and goes on; reopened below, it holds what it held.
+            const std::uint64_t bytes = j.log_bytes();
             const Status a = j.append(appended);
-            if (a.code() != Status::Code::Refused || j.failed() || j.last_seq() != last || !j.sync().is_ok())
+            if (a.code() != Status::Code::Refused || j.failed() || j.last_seq() != last || j.log_bytes() != bytes ||
+                !j.sync().is_ok())
                 return "a record after the highest number was not refused cleanly";
+            const Status c = j.compact(appended);
+            if (c.code() != Status::Code::Refused || j.failed())
+                return "a compaction at the highest number was not refused cleanly";
         } else if (!j.append(appended).is_ok() || !j.sync().is_ok()) {
             return "a record could not be appended after open";
         }
@@ -348,6 +349,14 @@ std::string check_store(const MemFs& disk) {
         if (!Store::open(fs, kDir, StoreOptions{}, s).is_ok())
             return "";
         first = StoreState{s->sessions(), s->next_session(), s->applied_from("")};
+        if (s->journal().last_seq() == kMaxSeq) {
+            // At the highest record number a step is refused, nothing changes, and the store goes on, readable.
+            const Status c = s->commit(0, std::vector<Change>{}, "journal-fuzz", s->applied("journal-fuzz") + 1);
+            if (c.code() != Status::Code::Refused || s->failed())
+                return "a step at the highest record number was not refused cleanly";
+            if (!(StoreState{s->sessions(), s->next_session(), s->applied_from("")} == first))
+                return "a step refused at the highest record number changed the store";
+        }
     }
     std::unique_ptr<Store> s;
     const Status st = Store::open(fs, kDir, StoreOptions{}, s);
@@ -377,6 +386,14 @@ bool opens(std::span<const std::uint8_t> input) {
     Journal::Recovery out;
     Journal j(fs, kDir);
     return j.open(out).is_ok();
+}
+
+bool opens_at_max(std::span<const std::uint8_t> input) {
+    const Input in = decode(input);
+    MemFs fs = disk_of(in);
+    Journal::Recovery out;
+    Journal j(fs, kDir);
+    return j.open(out).is_ok() && j.last_seq() == kMaxSeq;
 }
 
 } // namespace nexus::store::fuzz
