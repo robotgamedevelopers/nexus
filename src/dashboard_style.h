@@ -10,6 +10,8 @@ struct DashboardStyle {
     std::string script;         // JavaScript, or @sprint for its bundled prelude
     std::string fitSelector;    // one panel to stretch to the viewport, if any
 
+    std::string origin{};      // optional exact serialized web origin, without a trailing slash
+
     bool operator==(const DashboardStyle&) const = default;
 };
 

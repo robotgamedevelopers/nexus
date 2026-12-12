@@ -558,8 +558,10 @@ void namedProfiles() {
     AccountSurface surface;
     CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"script":42}}})", surface));
     CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"unknown":""}}})", surface));
+    CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{},"Orders":{}}})", surface));
+    CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"origin":"https://board.test/path"}}})", surface));
     CHECK(readSurfaceFrom(R"({"dashboards":{"Orders":{"style":"#wordmark{height:56px}",
-        "script":"globalThis.label='Orders';","fit_selector":"#totals"}}})", surface));
+        "script":"globalThis.label='Orders';","fit_selector":"#totals","origin":"http://board.test:8080"}}})", surface));
     CHECK(surface.dashboardStyle("Orders").fitSelector == "#totals");
     Harness h(true, {}, true);
     h.model.select_tab(0);
@@ -575,7 +577,13 @@ void namedProfiles() {
     surface.dashboards["Orders"].script = "globalThis.label='Today';";
     select("Orders", 2);
     CHECK(has(h.text(), "Today"));
-    select("Other", 3);
+    surface.dashboards["Orders"].origin = "https://other.test";
+    select("Orders", 3);
+    CHECK(has(h.text(), "plain") && !h.hasStyle());
+    surface.dashboards["Orders"].origin.clear();
+    select("Orders", 4);
+    CHECK(has(h.text(), "Today") && h.hasStyle());
+    select("Other", 5);
     CHECK(has(h.text(), "plain") && !h.hasStyle());
 }
 

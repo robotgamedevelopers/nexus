@@ -1002,8 +1002,10 @@ void PraxBoard::documentCommitted(void* context, PrHtmlPage* page) {
     if (!webLink(b.pageUrl_) ||
         prUrlCreate(sv(b.pageUrl_), nullptr, PrCharset_Utf8, &url) != PrStatus_Ok) return;
     const auto address = taken(prUrlSerialize(url, PrUrlSerialization_ExcludeFragment));
+    const auto& pin = b.requestedLook_.origin;
+    const bool matches = pin.empty() || pin == taken(prUrlOrigin(url));
     prUrlDestroy(url);
-    if (address.empty() || withoutFragment(b.pageUrl()) != address) return;
+    if (!matches || address.empty() || withoutFragment(b.pageUrl()) != address) return;
     JSContext* ctx = prJsHtmlEngineRealm(b.engine_, page);
     if (!ctx) return;
     b.documentLook_ = b.requestedLook_;

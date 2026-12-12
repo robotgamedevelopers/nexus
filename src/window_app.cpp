@@ -766,16 +766,26 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             whereIs("dashboards needs a valid tab name and an object for each dashboard");
             if (name.empty() || name.size() > sync::kDashboardNameMax || prJsonKind(doc, entry) != PrJsonKind_Object ||
                 std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return fail();
-            DashboardStyle& look = surface.dashboards[name];
+            whereIs("dashboards needs unique names");
+            auto [it, added] = surface.dashboards.try_emplace(name);
+            if (!added) return fail();
+            DashboardStyle& look = it->second;
             for (auto j = prJsonFirst(doc, entry); j != kPrJsonMissing; j = prJsonAfter(doc, entry, j)) {
                 const auto key = stringAt(doc, j);
                 const auto value = prJsonMember(doc, entry, {key.data(), key.size()});
-                whereIs("dashboards." + name + "." + std::string(key) + " must be style, script or fit_selector (strings)");
+                whereIs("dashboards." + name + "." + std::string(key) + " must be style, script, fit_selector or origin (strings)");
                 if (prJsonKind(doc, value) != PrJsonKind_String) return fail();
                 const auto text = stringAt(doc, value);
                 if (key == "style") look.style = text;
                 else if (key == "script") look.script = text;
                 else if (key == "fit_selector") look.fitSelector = text;
+                else if (key == "origin") {
+                    whereIs("dashboards." + name + ".origin needs an HTTP(S) origin without a path");
+                    if (!(text.starts_with("http://") || text.starts_with("https://"))) return fail();
+                    const auto host = text.substr(text.find("://") + 3);
+                    if (host.empty() || host.find_first_of("/?#@ \t\r\n") != std::string_view::npos) return fail();
+                    look.origin = text;
+                }
                 else return fail();
             }
         }

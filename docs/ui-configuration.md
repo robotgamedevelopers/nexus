@@ -134,8 +134,10 @@ each runs on its own rules as before.
 
 ## Dashboard pages
 
-The server still supplies each tab's address and name through `dashboard <url> <name>`. In the client profile,
-`dashboards` maps that exact name, including case, to the page's optional CSS, JavaScript and panel selector.
+The server supplies each tab’s address and name through `dashboard <url> <name>`. Edit `dashboards` in the client
+profile (`policy/rules/config.json`). The server sends this profile to linked windows in its client policy bundle.
+The `nexus_ui` tool and the local customization layer cannot change dashboard profiles. Each entry matches a unique
+tab name exactly, including case.
 The shipped entry is `Sprint`. Here a second entry changes the build board too.
 
 ```json
@@ -143,6 +145,7 @@ The shipped entry is `Sprint`. Here a second entry changes the build board too.
   "dashboards": {
     "Sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
     "Build farm": {
+      "origin": "https://build.example",
       "style": "body { font-size: 18px }",
       "script": "globalThis.displayMode = 'compact';",
       "fit_selector": "#results"
@@ -151,7 +154,10 @@ The shipped entry is `Sprint`. Here a second entry changes the build board too.
 }
 ```
 
-An unlisted dashboard keeps the page as served. Each field is a string and an omitted or empty field does nothing.
+An unlisted dashboard keeps the page as served. By default the script follows the tab name if the server changes
+the URL, even across hosts. To restrict the whole entry to one site, set `origin` to the browser’s exact serialized
+origin (scheme, lowercase host, and port if non-default, without a trailing slash). On a mismatch the window shows
+the unmodified page. The other three fields are optional strings and an empty string does nothing.
 `@sprint` selects the bundled Sprint sheet and labels in `style`, or the Sprint refresh and formatting prelude in
 `script`. Move that entry to the server's actual tab name if the board has another label. Use a CSS selector for a
 single panel in `fit_selector` to make the panel reach one gap above the bottom of the first screen.
