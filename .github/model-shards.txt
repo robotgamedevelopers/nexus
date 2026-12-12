@@ -74,6 +74,9 @@ takeover-rest        pr       ^tlc_takeover_                                 -  
 claude-driver        nightly  ^tlc_claude_driver$                            -    -
 claude-secrets       nightly  ^tlc_claude_driver_secrets$                    -    -
 claude-rest          pr       ^tlc_claude                                    node ^tlc_claude_driver(_secrets)?$
+# git_routes_walk.py imports the compiled Claude driver. Share its build in models-apps.
+# Only the three seeds and five faulty walks need Node. The spec and witnesses stay in window.
+git-routes-trace     pr       ^tlc_git_routes_trace_                         node -
 witnesses            pr       ^tlc_witness                                   -    -
 # The secret dialog's instances and witnesses (models/Secrets.tla), then its code's walks against
 # SecretsTrace.tla (about 90 records each) and their faults.
@@ -156,7 +159,7 @@ window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_bo
 # Keeping each harness up to date (models/HarnessUpdate.tla, 2026-12-01): its four instances, seven reversed witnesses,
 # and harness_update_walk's sixteen traces and four faulty walks.
 harness-update       pr       ^tlc_harness_update_                          -    -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|voice|touch_pan|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_|terminals_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|git_routes_trace_|witness|secrets|glide|overlay|watch|voice|touch_pan|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_|terminals_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
@@ -210,7 +213,7 @@ pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest rollback
-pack models-apps             watch-app claude-rest link-rest
+pack models-apps             watch-app claude-rest git-routes-trace link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest ssh-job config-journal
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 slices models-supervisor     7
