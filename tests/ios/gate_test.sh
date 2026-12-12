@@ -46,6 +46,16 @@ reject() {
     check "$name" refuse "" "$(line "$@")"
 }
 client=window-0123456789abcdef
+hello=$(printf '%01024d' 0)
+accept longest_hello env NEXUS_STATE_FORMAT=4 NEXUS_HELLO="$hello" nexus-server new
+reject long_hello env NEXUS_STATE_FORMAT=4 NEXUS_HELLO="${hello}00" nexus-server new
+reject legacy_hello env NEXUS_STATE_FORMAT=3 NEXUS_HELLO=aa nexus-server new
+accept loopback env NEXUS_UDP_ADDRESS=::1 nexus-server new
+accept full env NEXUS_UDP_ADDRESS=2001:db8:1:2:3:4:5:6 nexus-server new
+reject incomplete env NEXUS_UDP_ADDRESS=2001:db8:1:2:3:4:5 nexus-server new
+reject overfull env NEXUS_UDP_ADDRESS=2001:db8:1:2:3:4:5::6 nexus-server new
+reject client_width nexus-server new --client window-0123456789abcde --next 1
+reject client_digits nexus-server new --client window-0123456789abcdeg --next 1
 accept initial env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_UDP_ADDRESS=192.0.2.1 nexus-server new --client "$client" --next 1
 accept redial env NEXUS_STATE_FORMAT=5 NEXUS_HELLO=0a0b NEXUS_ASK_RUNNING=1 NEXUS_UDP_ADDRESS=2001:db8::2 nexus-server new --client "$client" --next 12
 accept mapped env NEXUS_UDP_ADDRESS=::ffff:192.0.2.1 nexus-server new
