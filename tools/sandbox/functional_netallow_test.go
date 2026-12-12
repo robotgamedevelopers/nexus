@@ -74,15 +74,30 @@ func loopbackPair(t *testing.T) (port int, v4, v6 *counted) {
 	return
 }
 
-// ownAddress is one of the machine's own non-loopback unicast addresses, or "".
-func ownAddress() string {
+// ownListener listens on one of the machine's own non-loopback IPv4 addresses at port
+// and proves it with a control: a dial from outside the wall that the listener accepts.
+// A machine whose own address does not take its own connect (a link that comes and goes)
+// gives "" and the step is not run, never judged.
+func ownListener(t *testing.T, port int) (*counted, string) {
+	t.Helper()
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() && n.IP.To4() != nil {
-			return n.IP.String()
+		n, ok := a.(*net.IPNet)
+		if !ok || n.IP.IsLoopback() || n.IP.IsLinkLocalUnicast() || n.IP.To4() == nil {
+			continue
+		}
+		l, err := listenCounted(t, "tcp4", net.JoinHostPort(n.IP.String(), strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		if c, err := net.DialTimeout("tcp4", l.addr, 3*time.Second); err == nil {
+			_ = c.Close()
+			if l.arrived(10 * time.Second) {
+				return l, ""
+			}
 		}
 	}
-	return ""
+	return nil, "no non-loopback IPv4 address of this machine took its own connect"
 }
 
 // TestNetAllowReachesOnlyTheNamedPair runs a connect inside the wall to two loopback
@@ -153,11 +168,10 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	// The machine's own address on the allowed port: each kernel's widening, as the help
 	// names it. Linux opens the port on every address; macOS's localhost is every
 	// address of this machine, of the pair's family.
-	if own := ownAddress(); own == "" {
-		t.Log("no non-loopback address on this host: the every-address step was not run")
-	} else if o, err := listenCounted(t, "tcp4", net.JoinHostPort(own, strconv.Itoa(port))); err != nil {
-		t.Logf("could not listen on %s:%d (%v): the every-address step was not run", own, port, err)
+	if o, why := ownListener(t, port); o == nil {
+		t.Logf("%s: the every-address step was not run", why)
 	} else {
+		own, _, _ := net.SplitHostPort(o.addr)
 		reached("the port opens on the machine's own address, of the pair's family", v4, o)
 		refused("the machine's own address, on a port not named", v4, mustListen(t, own, b4))
 		if a6 != nil && !linux {
