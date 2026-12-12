@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 )
 
@@ -129,9 +130,9 @@ const maxABI = 6
 
 // linuxHost is what the kernel offers the wall.
 type linuxHost struct {
-	landlock    bool
-	abi         int // the kernel's Landlock ABI
-	seccomp     bool
+	landlock     bool
+	abi          int // the kernel's Landlock ABI
+	seccomp      bool
 	resolverFile string
 }
 
@@ -180,6 +181,10 @@ func planLinux(w *wall, h linuxHost) (*linuxPlan, []refusal) {
 func resolverFileOf(conf string) string {
 	resolved, err := filepath.EvalSymlinks(conf)
 	if err != nil || resolved == "" || resolved == "/" || resolved == "." {
+		return ""
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
 	return resolved

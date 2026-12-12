@@ -1767,7 +1767,6 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
            << "(allow sysctl-read)\n"
            << "(allow mach-lookup\n"
            << "  (global-name \"com.apple.system.opendirectoryd.libinfo\")\n"
-           << "  (global-name \"com.apple.SecurityServer\")\n"
            << "  (global-name \"com.apple.system.logger\")\n"
            << "  (global-name \"com.apple.trustd.agent\"))\n"
            << "(allow file-read* (literal \"/\") (literal \"/etc\") (literal \"/tmp\") (literal \"/var\"))\n"
@@ -1928,8 +1927,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const std::string& lr : linux_system_roots()) {
             plan.linux_plan.rules.push_back({lr, read_mask, false});
         }
-        if (!host.resolver_dir.empty()) {
-            plan.linux_plan.rules.push_back({host.resolver_dir, read_mask, false});
+        if (!plan.net_deny && !host.resolver_file.empty()) {
+            bool covered = false;
+            for (const std::string& lr : linux_system_roots()) {
+                if (host.resolver_file == lr ||
+                    (host.resolver_file.size() > lr.size() &&
+                     host.resolver_file.compare(0, lr.size(), lr) == 0 &&
+                     host.resolver_file[lr.size()] == '/')) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) {
+                plan.linux_plan.rules.push_back({host.resolver_file, kFsReadFile, false});
+            }
         }
         for (const char* rf : {"/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}) {
             plan.linux_plan.rules.push_back({rf, kFsReadFile, false});
@@ -1937,7 +1948,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const char* wf : {"/dev/null", "/dev/tty"}) {
             plan.linux_plan.rules.push_back({wf, file_mask, false});
         }
-        plan.linux_plan.rules.push_back({"/dev/shm", plan.linux_plan.handled_fs & ~kFsReadDir, false});
+        plan.linux_plan.rules.push_back({"/dev/shm", plan.linux_plan.handled_fs & ~(kFsReadDir | kFsExecute), false});
         for (const std::string& rd : plan.read_dirs) {
             if (std::find(plan.write_dirs.begin(), plan.write_dirs.end(), rd) == plan.write_dirs.end()) {
                 plan.linux_plan.rules.push_back({rd, read_mask, true});

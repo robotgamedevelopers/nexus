@@ -71,19 +71,19 @@ bool probe_seccomp() {
     return r == -1 && errno == EFAULT;
 }
 
-std::string detect_resolver_dir() {
+std::string detect_resolver_file() {
     char buf[PATH_MAX];
     if (::realpath("/etc/resolv.conf", buf) == nullptr) return {};
+    struct stat st{};
+    if (::stat(buf, &st) != 0 || !S_ISREG(st.st_mode)) return {};
     std::string p(buf);
-    std::size_t sl = p.rfind('/');
-    if (sl == std::string::npos || sl == 0) return {};
-    std::string dir = p.substr(0, sl);
+    if (p.empty() || p == "/" || p == ".") return {};
     for (const std::string& root : linux_system_roots()) {
-        if (dir == root || (dir.size() > root.size() && dir.compare(0, root.size(), root) == 0 && dir[root.size()] == '/')) {
+        if (p == root || (p.size() > root.size() && p.compare(0, root.size(), root) == 0 && p[root.size()] == '/')) {
             return {};
         }
     }
-    return dir;
+    return p;
 }
 
 std::uint64_t file_mask_for_abi(int abi) {
@@ -144,7 +144,7 @@ HostCapabilities probe_host_os() {
     hc.landlock_abi = probe_landlock_abi();
     hc.landlock_available = hc.landlock_abi >= 1;
     hc.seccomp_available = probe_seccomp();
-    hc.resolver_dir = detect_resolver_dir();
+    hc.resolver_file = detect_resolver_file();
     hc.note = "Landlock ABI " + std::to_string(hc.landlock_abi) +
               (hc.seccomp_available ? "; seccomp available" : "; no seccomp");
     return hc;

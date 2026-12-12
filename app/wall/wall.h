@@ -95,7 +95,7 @@ struct HostCapabilities {
     bool landlock_available = false;
     int landlock_abi = 0;
     bool seccomp_available = false;
-    std::string resolver_dir;
+    std::string resolver_file;
     std::vector<std::string> darwin_opt_roots;
     std::string note;
 };
