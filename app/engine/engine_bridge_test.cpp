@@ -149,6 +149,44 @@ int main() {
             (void)::kill(gc_pid, SIGKILL);
         }
         CHECK(gc_dead);
+
+        // 4. store.put / store.get refuse internal engine store kinds and empty kind/key.
+        for (const char* bad_kind : {"bus.msg", "bus_state", "sync.dedup", "drivers.session", "vault.meta", "cursor.state"}) {
+            const std::string put_r = eng.handle_rpc(
+                "emma", std::string(R"({"op":"store.put","kind":")") + bad_kind + R"(","key":"k1","value":"forged"})");
+            CHECK(put_r.find("\"ok\":false") != std::string::npos);
+            const std::string get_r = eng.handle_rpc(
+                "emma", std::string(R"({"op":"store.get","kind":")") + bad_kind + R"(","key":"k1"})");
+            CHECK(get_r.find("\"ok\":false") != std::string::npos);
+        }
+        CHECK(eng.handle_rpc("emma", R"({"op":"store.put","kind":"kv","key":"","value":"x"})").find("\"ok\":false") != std::string::npos);
+        // Normal user kind still works.
+        CHECK(eng.handle_rpc("emma", R"({"op":"store.put","kind":"kv","key":"ok1","value":"v1"})").find("\"ok\":true") != std::string::npos);
+
+        // 5. Empty caller_ai cannot impersonate emma/rowan on bus.send, cursor.set_working, or jsonrpc.
+        CHECK(eng.handle_rpc("", R"({"op":"bus.send","to":"emma","subject":"s","body":"b"})").find("\"ok\":false") != std::string::npos);
+        CHECK(eng.handle_rpc("", R"({"op":"cursor.set_working","session_id":1,"open_turn":true,"agents":1})").find("\"ok\":false") != std::string::npos);
+        CHECK(eng.handle_rpc("", R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})").find("\"ok\":false") != std::string::npos);
+
+        // 6. cursor.set_working rejects negative session_id and negative/excessive agents.
+        CHECK(eng.handle_rpc("emma", R"({"op":"cursor.set_working","session_id":-1,"open_turn":true,"agents":1})").find("\"ok\":false") != std::string::npos);
+        CHECK(eng.handle_rpc("emma", R"({"op":"cursor.set_working","session_id":1,"open_turn":true,"agents":-5})").find("\"ok\":false") != std::string::npos);
+        CHECK(eng.handle_rpc("emma", R"({"op":"cursor.set_working","session_id":1,"open_turn":true,"agents":999999})").find("\"ok\":false") != std::string::npos);
+
+        // 7. nova.cli.bridge refuses symlinked tool binary in nova_bin_dir.
+        const fs::path sym_target = root / "real_target.sh";
+        {
+            std::ofstream out(sym_target);
+            out << "#!/bin/sh\necho symlink-ran\n";
+        }
+        ::chmod(sym_target.c_str(), 0755);
+        const fs::path sym_tool = bin_dir / "nova-roadmap";
+        fs::create_symlink(sym_target, sym_tool);
+        const std::string sym_resp = eng.handle_rpc(
+            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-roadmap","args":[]})");
+        CHECK(sym_resp.find("\"ok\":false") != std::string::npos);
+        CHECK(sym_resp.find("symlink-ran") == std::string::npos);
+
         eng.close();
     }
 

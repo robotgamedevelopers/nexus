@@ -208,8 +208,16 @@ std::string run_day1_nova_cli_bridge(
     std::string resolved;
     std::error_code ec;
     for (const auto& d : search_dirs) {
-        const auto cand = std::filesystem::path(d) / tool;
-        if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
+        const std::filesystem::path dp(d);
+        if (!dp.is_absolute()) continue;
+        bool has_dotdot = false;
+        for (const auto& part : dp) {
+            if (part == "..") { has_dotdot = true; break; }
+        }
+        if (has_dotdot) continue;
+        const auto cand = dp / tool;
+        const auto st = std::filesystem::symlink_status(cand, ec);
+        if (!ec && !std::filesystem::is_symlink(st) && std::filesystem::is_regular_file(st)) {
             resolved = cand.string();
             break;
         }
@@ -1631,8 +1639,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
     };
     if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
-        return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
-               "' is unusable (failed vault load at startup)\"}";
+        return "{\"ok\":false,\"error\":" +
+               scrub_escape("REFUSED: seat '" + caller_ai + "' is unusable (failed vault load at startup)") + "}";
     }
     jl::JsonValue req;
     std::string perr;
@@ -1664,8 +1672,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             }
             (void)args_str;
         }
+        if (caller_ai.empty()) {
+            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
+        }
         broker::CallerContext caller;
-        caller.ai_name = caller_ai.empty() ? "emma" : caller_ai;
+        caller.ai_name = caller_ai;
         caller.owner = "glenn";
         caller.workspace_org = "robotgamedevelopers";
         caller.session_id = "1";
@@ -1709,8 +1720,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     if (op == "bus.send") {
+        if (caller_ai.empty()) {
+            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
+        }
         bus::SendRequest sreq;
-        sreq.from_ai = caller_ai.empty() ? "rowan" : caller_ai;
+        sreq.from_ai = caller_ai;
         sreq.to = (obj.count("to") && obj.at("to").as_string()) ? *obj.at("to").as_string() : "emma";
         sreq.subject = (obj.count("subject") && obj.at("subject").as_string()) ? *obj.at("subject").as_string() : "ping";
         sreq.body = (obj.count("body") && obj.at("body").as_string()) ? *obj.at("body").as_string() : "";
@@ -1782,10 +1796,25 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
+    auto is_reserved_store_kind = [](const std::string& k) -> bool {
+        if (k.empty() || k == "bus_state") return true;
+        for (const char* pfx : {"bus.", "sync.", "drivers.", "driver.", "vault.", "cursor.", "jobs.", "audit.", "engine."}) {
+            const std::size_t n = std::strlen(pfx);
+            if (k.size() >= n && k.compare(0, n, pfx) == 0) return true;
+        }
+        return false;
+    };
+
     if (op == "store.put") {
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
         const std::string val = (obj.count("value") && obj.at("value").as_string()) ? *obj.at("value").as_string() : "";
+        if (is_reserved_store_kind(kind)) {
+            return "{\"ok\":false,\"error\":\"forbidden: internal store kind\"}";
+        }
+        if (key.empty()) {
+            return "{\"ok\":false,\"error\":\"invalid store key\"}";
+        }
         std::uint64_t seq = 0;
         const auto st = store_->transact([&](store::Transaction& tx) {
             return tx.put(kind, key, str_to_bytes(val));
@@ -1798,6 +1827,12 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     if (op == "store.get") {
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        if (is_reserved_store_kind(kind)) {
+            return "{\"ok\":false,\"error\":\"forbidden: internal store kind\"}";
+        }
+        if (key.empty()) {
+            return "{\"ok\":false,\"error\":\"invalid store key\"}";
+        }
         store::Record rec;
         if (!store_->get_into(kind, key, rec)) {
             return "{\"ok\":true,\"found\":false}";
@@ -1807,11 +1842,19 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     if (op == "cursor.set_working") {
+        if (caller_ai.empty()) {
+            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
+        }
+        const std::int64_t raw_sid = obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(-1) : 1;
+        const std::int64_t raw_agents = obj.count("agents") ? jv_int(obj.at("agents")).value_or(-1) : 3;
+        if (raw_sid <= 0 || raw_agents < 0 || raw_agents > 4096) {
+            return "{\"ok\":false,\"error\":\"invalid cursor.set_working arguments\"}";
+        }
         sync::SessionActivityInputs in;
-        in.session_id = static_cast<std::uint64_t>(obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(1) : 1);
-        in.ai = caller_ai.empty() ? "emma" : caller_ai;
-                in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
-        in.child_agents = static_cast<std::uint32_t>(obj.count("agents") ? jv_int(obj.at("agents")).value_or(3) : 3);
+        in.session_id = static_cast<std::uint64_t>(raw_sid);
+        in.ai = caller_ai;
+        in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
+        in.child_agents = static_cast<std::uint32_t>(raw_agents);
         const auto cs = cursor_->set_session_state(in);
         pump_sync();
         return cs.is_ok() ? "{\"ok\":true}" : "{\"ok\":false}";
