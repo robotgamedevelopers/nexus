@@ -306,6 +306,8 @@ def blow_heap():
     compr_cap.max_duration_ms = 50;
     auto r_compr = host.call("bounds.star", "loop_compr", "[5000000]", compr_cap);
     CHECK(!r_compr.ok);
+    CHECK(r_compr.error.find("2000 ticks has been exceeded") != std::string::npos ||
+          r_compr.error.find("wall-clock deadline exceeded") != std::string::npos);
 
     // 3. Callstack depth limit.
     EvalLimits depth_cap{};
@@ -1577,31 +1579,40 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
 }
 
-} // namespace
+void run_unit_tests() {
+    test_custom_dispatcher_enforces_capability_policy_h2();
+    test_capability_host_bounded_retention_h4();
+}
 
-int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--reload-bench") == 0) {
-        test_reload_benchmark_under_100ms();
-        return 0;
-    }
-    CHECK(argc == 1 || (argc == 2 && std::strcmp(argv[1], "--unit") == 0));
+// Evaluator calls have real deadline guards, even with default limits.
+// These checks also read the game tree, publish file edits or use OS threads.
+void run_functional_tests() {
     test_s1_prelude_load_and_self_tests();
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
     test_capability_isolation_and_secret_ref_safety();
-    test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
-    if (argc == 1) test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
     test_unhandled_capability_fails_closed_no_silent_mock();
-
     test_heap_limit_no_overshoot_or_oom_abort();
-    test_capability_host_bounded_retention_h4();
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
-    std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const bool all = argc == 1;
+    const bool unit = all || (argc == 2 && std::strcmp(argv[1], "--unit") == 0);
+    const bool functional = all || (argc == 2 && std::strcmp(argv[1], "--functional") == 0);
+    const bool bench = all || (argc == 2 && std::strcmp(argv[1], "--reload-bench") == 0);
+    CHECK(unit || functional || bench);
+    if (unit) run_unit_tests();
+    if (functional) run_functional_tests();
+    if (bench) test_reload_benchmark_under_100ms();
+    if (all) std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

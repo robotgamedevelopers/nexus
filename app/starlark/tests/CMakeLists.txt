@@ -18,6 +18,8 @@ if(NEXUS_STARLARK_TESTS)
         NEXUS_S1_PRELUDE_DIR="${NEXUS_S1_PRELUDE_DIR}")
     add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test --unit)
     set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120 LABELS unit)
+    add_test(NAME a13_starlark_functional COMMAND nexus_a13_starlark_test --functional)
+    set_tests_properties(a13_starlark_functional PROPERTIES TIMEOUT 120 LABELS functional)
     # The 100 ms release gate measures wall time. Keep other CPU-heavy CTests
     # off the benchmark's cores without serializing the rest of the A13 suite.
     add_test(NAME a13_starlark_reload_bench COMMAND nexus_a13_starlark_test --reload-bench)
