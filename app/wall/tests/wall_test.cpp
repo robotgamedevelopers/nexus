@@ -1416,7 +1416,9 @@ int main(int argc, char** argv) {
                  "LD_LIBRARY_PATH", "LD_AUDIT", "Ld_Preload", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
                  "NODE_OPTIONS", "Node_Options", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
                  "BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS",
-                 "GIT_EXTERNAL_DIFF", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) {
+                 "GIT_EXTERNAL_DIFF", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
+                 "GIT_CONFIG_VALUE_0", "BASH_FUNC_ls%%", "PERL5DB",
+                 "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) {
             WallPolicySpec sp_pass = make_base();
             sp_pass.pass_env = {bad_var};
             const WallPlan pl_pass = build_plan(sp_pass, lin);
@@ -1456,7 +1458,7 @@ int main(int argc, char** argv) {
         }
 
         // explicit_env cannot override walled seat HOME, TMPDIR, TEMP, or TMP.
-        for (const char* seat_var : {"HOME", "TMPDIR", "TEMP", "TMP"}) {
+        for (const char* seat_var : {"HOME", "home", "TMPDIR", "tmpdir", "TEMP", "Temp", "TMP", "tmp"}) {
             WallPolicySpec sp = make_base();
             sp.explicit_env = {std::string(seat_var) + "=/tmp/sibling-seat"};
             const WallPlan pl = build_plan(sp, lin);

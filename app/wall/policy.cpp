@@ -371,7 +371,7 @@ bool is_ssh_or_credential_env(const std::string& name) {
         }
         return true;
     };
-    if (ci_pfx("LD_") || ci_pfx("DYLD_")) return true;
+    if (ci_pfx("LD_") || ci_pfx("DYLD_") || ci_pfx("GIT_CONFIG_KEY_") || ci_pfx("GIT_CONFIG_VALUE_") || ci_pfx("BASH_FUNC_")) return true;
     static const char* const kBlocked[] = {
         // SSH / credential / askpass
         "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
@@ -381,12 +381,12 @@ bool is_ssh_or_credential_env(const std::string& name) {
         // Runtime / interpreter startup injection
         "NODE_OPTIONS", "NODE_PATH",
         "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE",
-        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB",
+        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB",
         "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
         // Shell startup injection
         "BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "CDPATH", "FPATH", "PS4", "IFS",
         // Git execution / config injection
-        "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL",
+        "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_SYSTEM", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
         // Cross-seat session / runtime socket directories
         "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
@@ -1702,9 +1702,19 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             continue;
         }
         if (!plan.unwalled) {
-            const bool home_override = (!spec.ai_home.empty() && name == "HOME");
+            auto ci_name_eq = [](const std::string& a, const char* b) -> bool {
+                const std::size_t n = std::strlen(b);
+                if (a.size() != n) return false;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+                    const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+                    if (ca != cb) return false;
+                }
+                return true;
+            };
+            const bool home_override = (!spec.ai_home.empty() && ci_name_eq(name, "HOME"));
             const bool tmp_override =
-                (!spec.tmp_dir.empty() && (name == "TMPDIR" || name == "TEMP" || name == "TMP"));
+                (!spec.tmp_dir.empty() && (ci_name_eq(name, "TMPDIR") || ci_name_eq(name, "TEMP") || ci_name_eq(name, "TMP")));
             if (home_override || tmp_override) {
                 plan.refusals.push_back({"seat_env_override_refused",
                                          "explicit env " + name + " cannot override walled seat home/tmp_dir"});

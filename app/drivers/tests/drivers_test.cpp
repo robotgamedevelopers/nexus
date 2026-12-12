@@ -1305,6 +1305,12 @@ void test_build_process_env_strips_runtime_and_cross_seat_vars() {
         {"ZDOTDIR", "/tmp/evil-zsh"},
         {"GIT_SSH_COMMAND", "ssh -i /tmp/k"},
         {"GIT_EXEC_PATH", "/tmp/evil-git"},
+        {"GIT_CONFIG", "/tmp/evil-gitconfig"},
+        {"GIT_CONFIG_COUNT", "1"},
+        {"GIT_CONFIG_KEY_0", "core.fsmonitor"},
+        {"GIT_CONFIG_VALUE_0", "/tmp/evil.sh"},
+        {"BASH_FUNC_ls%%", "() { /tmp/evil.sh; }"},
+        {"PERL5DB", "BEGIN { system('/tmp/evil.sh') }"},
         {"XDG_RUNTIME_DIR", "/run/user/1000"},
         {"DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"},
         {"TEMP", "/tmp/shared-parent"},
@@ -1314,7 +1320,9 @@ void test_build_process_env_strips_runtime_and_cross_seat_vars() {
     for (const char* k : {
              "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS",
              "PYTHONSTARTUP", "PYTHONPATH", "BASH_ENV", "ENV", "ZDOTDIR",
-             "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) {
+             "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG", "GIT_CONFIG_COUNT",
+             "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "BASH_FUNC_ls%%", "PERL5DB",
+             "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) {
         CHECK(env.find(k) == env.end());
     }
     CHECK(env.at("TMPDIR") == "/tmp/seat-emma/tmp");
