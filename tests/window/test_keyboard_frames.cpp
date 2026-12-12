@@ -361,12 +361,25 @@ void openOnPrompt(Window& w, const char* draft = nullptr) {
     }
 }
 
-void dashboardFillsSafeArea(const Device& d) {
+void dashboardFillsSafeArea(const Device& d, const char* idiom) {
+    struct Page final : Board {
+        bool show(PrLayoutNode, PrVec2, std::string*) override { return true; }
+        void hidden() override {}
+        void setTextScale(float) override {}
+        void home() override {}
+        void reload() override {}
+        void hold(bool) override {}
+    } page;
     Window w(d);
+    w.view.board = &page;
+    w.view.idiom = idiom;
     const Arrival bar{"lingering shortcut bar", -1, false, false, 55};
     for (int i = 0; i < 10; ++i) w.frame(bar, true);
     CHECK(dashboardPage(w.view));
     const auto board = w.model.active();
+    w.view.help.open = true;
+    CHECK(tabKeyboardRoom(w.view, 400) == 400);
+    w.view.help.open = false;
     openOnPrompt(w, "kept");
     CHECK(w.editing);
     w.model.select_tab(board);
@@ -375,6 +388,8 @@ void dashboardFillsSafeArea(const Device& d) {
         CHECK(!w.editing);
         CHECK(w.rect.top > 0 && w.rect.top < w.extent.y - w.safe.bottom);
         CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);
+        const auto bottom = w.boundsOf(w.view.boardBox).bottom;
+        CHECK(bottom >= w.extent.y - w.safe.bottom - 0.5f && bottom <= w.extent.y - w.safe.bottom + 0.5f);
         if (i == 0) w.turn();
     }
     w.model.select_tab(w.tabOf("rowan"));
@@ -586,8 +601,9 @@ int main() {
         firstSwitch(kIPad, a);
         firstSwitch(kIPhone, a);
     }
+    dashboardFillsSafeArea(kIPad, "pad");
+    dashboardFillsSafeArea(kIPhone, "phone");
     for (const Device& d : {kIPad, kIPhone}) {
-        dashboardFillsSafeArea(d);
         keyboardDown(d);
         tapOutside(d);
         notATapOutside(d);
