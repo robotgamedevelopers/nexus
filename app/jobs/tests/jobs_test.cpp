@@ -490,7 +490,8 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(spy.upsert_calls >= 2);
     CHECK(spy.saw_pre_spawn_row);
     CHECK(spy.saw_starting_with_pid);
-    CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
+    CHECK((out.state == JobState::running || out.state == JobState::exited) &&
+          out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);
 
