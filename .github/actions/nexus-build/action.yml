@@ -19,6 +19,9 @@
 #                  (mac-debug per pull request, mac-release nightly)
 #   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
 #                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
+#   linux-window-release  linux-window as plain Release, nexus's own code at -O3 too (NEXUS_OWN_OPTIMIZATION named
+#                  empty): nightly.yml's linux-window-release, in a build directory of its own, so the window's code is
+#                  still built and tested optimised on Linux while the per-pull-request linux-window jobs build it at -O0
 #   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
 # Warnings are errors: CMakeLists.txt sets the flags.
 name: nexus-build
@@ -29,7 +32,7 @@ inputs:
     default: ""
 
   config:
-    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-pr, linux-window or linux-asan
+    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-pr, linux-window, linux-window-release or linux-asan
     required: true
   targets:
     description: the targets to build (empty for all, unless `selection` is given)
@@ -42,7 +45,7 @@ inputs:
     default: ""
   lto:
     description: >-
-      NEXUS_LTO for the Release configurations (mac-release, linux-release, linux-window, android), ON or OFF: whole-program optimisation
+      NEXUS_LTO for the Release configurations (mac-release, linux-release, linux-window, linux-window-release, android), ON or OFF: whole-program optimisation
       (CMakeLists.txt). ci.yml and cache-warm.yml give OFF for the pull requests' build directories; the nightly keeps
       the default.
     default: "ON"
@@ -160,6 +163,10 @@ runs:
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-window)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
+              -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
+          linux-window-release)
+            CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION= \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-asan)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${off[@]}" "${launch[@]}" \
