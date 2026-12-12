@@ -211,7 +211,7 @@
    :rows (
      ("pl-throttle" "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery: today a harness error is retried at 5 s, 30 s and 120 s. Built and parked on branch rowan/throttle-no-retry (driver code rate-limit, Supervisor.tla NoRecoveryForThrottle with witness WSupThrottleRecovers)")
      ("pl-muse-check" "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and at a start, whether or not a session uses the account; making the check local conflicts with the locked rule that an AI that cannot run says so before any prompt, so it needs the owner's word, or a session probe run only on a change (a sign-in, the drivers file, check-ais)")
-     ("pl-muse-mint" "Muse reads account/read and usage/read on a turn and mints only at sign-in or after an auth failure")
+     ("pl-muse-mint" "Muse reads account/read and usage/read on a turn. After an auth failure, only the next sign-in mints a key.")
      ("pl-muse-grant" "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s")
      ("pl-antigravity-sweep" "Harness model lists expire daily; /update makes the next session refresh across every harness")
      ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")

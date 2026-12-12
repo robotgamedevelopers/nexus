@@ -1492,12 +1492,17 @@ class Protocol(unittest.TestCase):
             self.assertEqual(reply[-2].get("resets_at"), 1796090400, reply)
 
     def test_muse_account_refusals_end_the_driver_without_another_turn(self):
-        for detail in ({"code": 401}, {"code": 402}, {"code": 403},
-                       {"code": -32000, "data": {"kind": "payment"}},
-                       {"code": -32000, "message": "Payment required"},
-                       {"code": -32000, "message": "Authentication required."}):
-            with self.subTest(start=detail), self.driver("muse") as (p, home):
-                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": detail}}))
+        # MSP TurnError from muse schema generate-ts. A successful turn/start can
+        # still end in authRequired. Only its kind requests another sign-in.
+        payment = "Muse Code requires a payment method — subscribe at …, then log in again."
+        for message, retryable in ((payment, False), ("Model API requires a payment method …", False),
+                                   ("Please sign in again.", True)):
+            with self.subTest(message=message, retryable=retryable), self.driver("muse") as (p, home):
+                detail = {"kind": "authRequired", "message": message, "retryable": retryable}
+                ended = {"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t",
+                                                                "terminal": "failed", "error": detail}}
+                (home / "prompt-errors.json").write_text(json.dumps({"events": [ended],
+                                                                      "response": {"result": {"turnId": "t"}}}))
                 events = self.reply(p, 1)
                 self.assertEqual(events[-2]["code"], "no-credential", events)
                 self.assertIn("sign-in", events[-2]["fix"])
@@ -1507,19 +1512,15 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(methods.count("turn/start"), 1)
                 self.assertNotIn("usage/refresh", methods)
 
-        for detail, code in (({"kind": "auth"}, "no-credential"),
-                             ({"kind": "payment"}, "no-credential"),
-                             ({"kind": "internal", "message": "payment processor offline"}, "harness"),
-                             ({"quota": {"limitKind": "tierLimit"}}, "usage-limit")):
-            with self.subTest(end=detail), self.driver("muse") as (p, home):
-                ended = {"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t",
-                                                                "terminal": "failed", "error": detail}}
-                (home / "prompt-errors.json").write_text(json.dumps({"events": [ended],
-                                                                      "response": {"result": {"turnId": "t"}}}))
-                events = self.reply(p, 1)
-                self.assertEqual(events[-2]["code"], code, events)
-                if code == "no-credential":
-                    self.assertEqual(p.wait(timeout=3), 1)
+        # Even identical words without the typed refusal cannot sign an account out.
+        with self.driver("muse") as (p, home):
+            ended = {"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t",
+                                                            "terminal": "failed", "error": {"message": payment}}}
+            (home / "prompt-errors.json").write_text(json.dumps({"events": [ended],
+                                                                  "response": {"result": {"turnId": "t"}}}))
+            events = self.reply(p, 1)
+            self.assertEqual(events[-2]["code"], "harness", events)
+            self.assertTrue((home / account_runtime.RECEIPT).exists())
 
     def test_muse_turns_only_read_the_account_and_usage_cache(self):
         with self.driver("muse") as (p, home):

@@ -120,28 +120,6 @@ def turn_throttle(error):
         isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
 
 
-def muse_account_refusal(error):
-    """A Muse turn refused for authentication or payment needs sign-in, not a retry.
-    Inspect only the RPC failure or failed TurnError, never message items or tool output."""
-    if not isinstance(error, dict):
-        return None
-    data = error.get("data", error)
-    fields = data if isinstance(data, dict) else {}
-    message = str(error.get("message", "")).lower().strip(". ")
-    if (error.get("code") in (401, 402, 403)
-            or fields.get("kind") in ("auth", "authentication", "payment")
-            or message == "payment required"):
-        return Failure("Muse refused the account or its subscription.", "no-credential", revoked=True)
-    # As at session/start, a bare authentication failure can also mean a failed
-    # network check. Let reach.refusal_cut distinguish that case before sign-out.
-    if message in ("auth required", "authentication required", "unauthorized", "not authenticated", "not logged in",
-                   "invalid token", "invalid_grant"):
-        failure = Failure("Muse requires authentication.", "no-credential", revoked=True)
-        failure.ambiguous = True
-        return failure
-    return None
-
-
 def turn_quota(provider, error):
     """Classify a provider's turn failure, never content from the transcript."""
     if not isinstance(error, dict) or error.get("code") in (401, 403):
@@ -2740,9 +2718,10 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
             await turn.steered_end(rpc)
             if params["terminal"] == "failed":
                 error = params.get("error")
-                refusal = muse_account_refusal(error)
-                if refusal:
-                    raise refusal
+                # MSP TurnError.kind explicitly asks for sign-in, including when the
+                # subscription needs attention. Its retryable flag cannot supply that login.
+                if isinstance(error, dict) and error.get("kind") == "authRequired":
+                    raise Failure("Muse requires a new sign-in.", "no-credential", revoked=True)
                 if turn_quota("muse", error):
                     raise usage_limit(quota_reset("muse", error))
             if params["terminal"] != "completed":

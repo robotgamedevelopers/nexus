@@ -379,10 +379,6 @@ class Rpc:
                         return None
                     err = msg["error"]
                     detail = str(err.get("message", "")).lower()
-                    if quota_provider == "muse" and method == "turn/start":
-                        refusal = backends.muse_account_refusal(err)
-                        if refusal:
-                            raise refusal
                     # Only retry a missing session before any user input was sent.
                     if method in {"session/load", "thread/resume", "session/resume"} and any(
                         s in detail
