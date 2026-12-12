@@ -851,7 +851,15 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
                 cwd.c_str());
         }
     }
-    wall = policy::limitedWall(wall, argv, temp);
+    // Every place an AI's tools write: each AI's directory and the temporary directories. A configured directory inside
+    // one is refused (policy::configuredDirRefusal), since that AI could rename it and put a link in its place.
+    std::vector<std::string> writers = context.aiDirs;
+    writers.insert(writers.end(), context.temp.begin(), context.temp.end());
+    writers.insert(writers.end(), temp.begin(), temp.end());
+    std::vector<std::string> refused;
+    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
+    for (const std::string& r : refused)
+        std::fprintf(stderr, "nexus-server: the wall does not grant %s\n", r.c_str());
     wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
     std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
