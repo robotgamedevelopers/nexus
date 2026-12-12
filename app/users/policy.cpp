@@ -2,6 +2,7 @@
 // OS user creation plans (macOS dscl/sysadminctl, Linux groupadd/useradd), sudoers generation,
 // and pre-flight validation of launch_as before privilege drop and Engine A5 Wall entry.
 #include "internal.h"
+#include "common/seat_key.h"
 
 #include <algorithm>
 #include <cctype>
@@ -246,6 +247,18 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
         if (!seen_ai.insert(s.ai_name).second) {
             out.refusals.push_back({"duplicate_ai", "duplicate AI seat name '" + s.ai_name + "'"});
             continue;
+        }
+        // Two seats whose ssh key tags are equal (patrick-ai and patrick_ai: ID_PATRICK_AI) would share a key name:
+        // refused, by the one rule the broker, edges and vault use (common/seat_key.h, audit r2 identity B).
+        {
+            std::string clash;
+            std::string tag;
+            if (seat_key::tag(s.ai_name, tag) == nullptr &&
+                seat_key::refusal_among(s.ai_name, seen_ai, &clash) != nullptr) {
+                out.refusals.push_back({"key_tag_collision", "AI seat '" + s.ai_name + "' has the ssh key tag ID_" +
+                                                                 tag + " of AI seat '" + clash + "'"});
+                continue;
+            }
         }
         std::string why;
         if (!is_valid_owner_login(s.owner_user, &why)) {

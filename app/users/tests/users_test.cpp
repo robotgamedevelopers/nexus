@@ -251,6 +251,23 @@ void test_roster_and_shared_machine_isolation() {
     auto priv_grp = specs;
     priv_grp[1].extra_groups = {"docker"};
     CHECK(has_code(plan_roster(priv_grp).refusals, "privileged_group"));
+
+    // Audit r2 identity B: two seats whose ssh key tags are equal (pat-worker and pat_worker: ID_PAT_WORKER) are
+    // refused, with the reason naming both seats and the tag.
+    auto tag_clash = specs;
+    tag_clash.push_back({"pat_worker", "patbot2", "patrick", 502, "staff", "/home/patrick", "/srv/nexus/patbot2",
+                         "/tmp/patbot2", {}, 0, {}, false, wall::TargetOS::linux_os});
+    const RosterPlan tc = plan_roster(tag_clash);
+    CHECK(has_code(tc.refusals, "key_tag_collision"));
+    bool named = false;
+    for (const auto& r : tc.refusals) {
+        if (r.code == "key_tag_collision") {
+            named = r.detail.find("pat_worker") != std::string::npos && r.detail.find("pat-worker") != std::string::npos &&
+                    r.detail.find("ID_PAT_WORKER") != std::string::npos;
+        }
+    }
+    CHECK(named);
+    CHECK(!has_code(plan_roster(specs).refusals, "key_tag_collision"));
 }
 
 void test_helper_verbs_and_sudoers() {

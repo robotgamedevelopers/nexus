@@ -1,5 +1,6 @@
 #include "edges/edges.h"
 #include "edges/commit_identity.h"
+#include "common/seat_key.h"
 
 #include <algorithm>
 #include <cctype>
@@ -380,11 +381,36 @@ Status resolve_target_repo(const GitEngine& engine, AuditLog& audit, const std::
 
 }  // namespace
 
+namespace {
+
+// The seat's key tag, by the one seat-slug rule app/broker shares (common/seat_key.h, audit r2 identity B). A
+// caller-supplied ssh_key_prefix is accepted only when it is the seat's own tag (either case); anything else is refused.
+Status seat_key_tag(const CallerIdentity& caller, std::string& out_tag) {
+    out_tag.clear();
+    std::string tag;
+    if (const char* why = seat_key::tag(caller.principal, tag)) {
+        return Status{Code::invalid, 0, std::string("git domain: caller principal refused: ") + why};
+    }
+    if (!caller.ssh_key_prefix.empty() && caller.ssh_key_prefix != tag && caller.ssh_key_prefix != caller.principal) {
+        return Status{Code::invalid, 0, "git domain: ssh_key_prefix is not the caller's own seat"};
+    }
+    out_tag = std::move(tag);
+    return Status{};
+}
+
+}  // namespace
+
 Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& repo,
                                    const std::string& requested_mirror_path, DomainDecision& out) const {
     out = DomainDecision{};
     if (caller.principal.empty()) {
         return Status{Code::invalid, 0, "git domain: caller principal is required"};
+    }
+    std::string key_tag;
+    Status ks = seat_key_tag(caller, key_tag);
+    if (!ks.ok()) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:ssh-key", "refused", ks.what);
+        return ks;
     }
     AccessDomain repo_dom = AccessDomain::robot;
     if (!lookup_domain_grant(policy_.domain_grants, repo.org, repo_dom)) {
@@ -442,10 +468,8 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
         out.mirror_root = domain_mirror->mirror_root;
     }
 
-    std::string prefix = caller.ssh_key_prefix.empty() ? caller.principal : caller.ssh_key_prefix;
-    for (char& c : prefix) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     const std::string key_name =
-        repo_dom == AccessDomain::mas ? ("ID_" + prefix + "_MAS") : ("ID_" + prefix);
+        seat_key::key_name(key_tag, repo_dom == AccessDomain::mas);
     out.key_names.push_back(key_name);
     if (!policy_.ssh_keys_dir.empty()) {
         out.identity_key_path = policy_.ssh_keys_dir + "/" + key_name;

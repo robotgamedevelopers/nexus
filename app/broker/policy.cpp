@@ -2,6 +2,7 @@
 #include "app/broker/policy.h"
 
 #include "app/common/ai_name.h"
+#include "app/common/seat_key.h"
 
 #include <algorithm>
 #include <array>
@@ -47,13 +48,6 @@ bool valid_ai_token(std::string_view s) {
         if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return false;
     }
     return ai_name::windows_alias_reason(s) == nullptr;
-}
-
-std::string upper_secret_ai(std::string_view ai) {
-    std::string out;
-    out.reserve(ai.size());
-    for (const unsigned char c : ai) out.push_back(std::isalnum(c) ? static_cast<char>(std::toupper(c)) : '_');
-    return out;
 }
 
 bool is_allowed_pq_kex(std::string_view kex) {
@@ -1047,10 +1041,17 @@ bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out
     out_keys.clear();
     why.clear();
     if (!caller.is_valid()) { why = "CREDENTIAL REFUSED: invalid server caller identity"; return false; }
-    const std::string tag = upper_secret_ai(caller.ai_name);
-    out_keys.push_back("ID_" + tag);
+    // The key names come from the seat slug only, by the rule app/edges, vault and users share (common/seat_key.h,
+    // audit r2 identity B): names outside it get none, and seats whose tags are equal are refused at creation, so no
+    // seat name reaches another seat's key.
+    std::string tag;
+    if (const char* reason = seat_key::tag(caller.ai_name, tag)) {
+        why = std::string("CREDENTIAL REFUSED: no ssh key for this seat name: ") + reason;
+        return false;
+    }
+    out_keys.push_back(seat_key::key_name(tag, false));
     if (to_lower(caller.owner) == "glenn" && caller.access_domain() == AccessDomain::mas_bandwidth) {
-        out_keys.push_back("ID_" + tag + "_MAS");
+        out_keys.push_back(seat_key::key_name(tag, true));
     }
     return true;
 }

@@ -616,7 +616,7 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
 
     GitEngine git(jobs, clock, audit, pol);
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "s1", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick_ai", "PATRICK_AI", AiOwner::patrick, "s1", "robotgamedevelopers"};
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s2", "mas-bandwidth"};
     CallerIdentity emma_robot_ws{"emma", "EMMA", AiOwner::glenn, "s3", "robotgamedevelopers"};
 
@@ -666,6 +666,86 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
         CHECK_REFUSED(git.parse_repo("github-rowan:mas-bandwidth/nexus.git", r), Code::invalid);
         CHECK_REFUSED(git.parse_repo("https://github.com./mas-bandwidth/nexus.git", r), Code::invalid);
     }
+
+    CHECK_OK(held.shutdown());
+}
+
+// Audit r2 (identity), finding B: the ssh key name comes from the validated seat slug only. A principal that is
+// not a slug (^[a-z][a-z0-9_-]{0,30}$), a slug ending in the "_mas" domain suffix, or an ssh_key_prefix that is not
+// the seat's own is refused, so no seat can name another seat's key (rowan_mas -> ID_ROWAN_MAS, Rowan -> ID_ROWAN)
+// or a path outside the keys dir.
+void ssh_key_names_bound_to_seat_slug(const std::string& git_bin, const std::string& ssh_bin) {
+    phase("ssh_key_names_bound_to_seat_slug");
+    ManualClock clock{1700012000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    GitPolicy pol;
+    pol.pinned_git_path = git_bin;
+    pol.pinned_ssh_path = ssh_bin;
+    pol.wall.profile_id = "git-wall";
+    pol.ssh_keys_dir = "/etc/nexus/ssh";
+    GitEngine git(jobs, clock, audit, pol);
+
+    RepoRef robot_repo{"robotgamedevelopers", "arena"};
+    RepoRef mas_repo{"mas-bandwidth", "nexus"};
+    DomainDecision dec;
+
+    // The rightful seat: its own key per domain, with or without its own prefix spelled out.
+    CallerIdentity rowan{"rowan", "", AiOwner::glenn, "s1", "mas-bandwidth"};
+    CHECK_OK(git.authorize_domain(rowan, mas_repo, {}, dec));
+    CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_ROWAN_MAS");
+    CHECK(dec.identity_key_path == "/etc/nexus/ssh/ID_ROWAN_MAS");
+    CHECK_OK(git.authorize_domain(rowan, robot_repo, {}, dec));
+    CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_ROWAN");
+    for (const char* own : {"ROWAN", "rowan"}) {
+        CallerIdentity c = rowan;
+        c.ssh_key_prefix = own;
+        CHECK_OK(git.authorize_domain(c, robot_repo, {}, dec));
+        CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_ROWAN");
+    }
+
+    // A seat whose slug ends in the domain suffix would name (or look like) rowan's mas key on a robot repo: refused.
+    for (const char* mas_like : {"rowan_mas", "rowan-mas"}) {
+        CallerIdentity rowan_mas{mas_like, "", AiOwner::patrick, "s2", "robotgamedevelopers"};
+        dec = DomainDecision{};
+        CHECK_REFUSED(git.authorize_domain(rowan_mas, robot_repo, {}, dec), Code::invalid);
+        CHECK(dec.key_names.empty() && dec.identity_key_path.empty());
+    }
+
+    // A principal that is not a seat slug (upper case, path, empty, leading digit, too long): refused.
+    for (const std::string& bad : {std::string("Rowan"), std::string("ROWAN"), std::string("a/b"),
+                                   std::string("../rowan"), std::string("1rowan"), std::string("-rowan"),
+                                   std::string("ro wan"), std::string(32, 'a')}) {
+        CallerIdentity c{bad, "", AiOwner::patrick, "s3", "robotgamedevelopers"};
+        dec = DomainDecision{};
+        CHECK_REFUSED(git.authorize_domain(c, robot_repo, {}, dec), Code::invalid);
+        CHECK(dec.key_names.empty());
+    }
+
+    // A prefix that is not the seat's own: another seat's tag, a suffix trick, or a path. Refused.
+    for (const std::string& bad : {std::string("ROWAN"), std::string("ROWAN_MAS"), std::string("MALLORY_X"),
+                                   std::string("../../etc/ssh/ssh_host_ed25519_key"), std::string("A/B"),
+                                   std::string("MALLORY/../ROWAN")}) {
+        CallerIdentity c{"mallory", bad, AiOwner::glenn, "s4", "mas-bandwidth"};
+        dec = DomainDecision{};
+        CHECK_REFUSED(git.authorize_domain(c, mas_repo, {}, dec), Code::invalid);
+        CHECK(dec.key_names.empty() && dec.identity_key_path.empty());
+    }
+
+    // '-' is '_' in a key tag, so key names are valid environment names; patrick-ai and patrick_ai share a tag, and
+    // the second such seat is refused where seats are made (vault, users), so tags are unique by construction.
+    CallerIdentity dash{"patrick-ai", "", AiOwner::patrick, "s5", "robotgamedevelopers"};
+    CHECK_OK(git.authorize_domain(dash, robot_repo, {}, dec));
+    CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_PATRICK_AI");
+    CHECK(dec.identity_key_path == "/etc/nexus/ssh/ID_PATRICK_AI");
 
     CHECK_OK(held.shutdown());
 }
@@ -756,7 +836,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     pol.push_guard.push_guard_dir = base + "/guard";
 
     GitEngine git(jobs, clock, audit, pol);
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick_ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "se", "mas-bandwidth"};
 
     // 1. Patrick refused cloning mas_bare.
@@ -2356,6 +2436,7 @@ int main(int argc, char** argv) {
     allowed_paths_empty_and_edge_cases();
     runner_deadline_and_stderr_flood();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
+    ssh_key_names_bound_to_seat_slug(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
