@@ -23,11 +23,23 @@ class Selection(unittest.TestCase):
             ("docs/builds.md README.md", "roadmap"),
             ("docs/roadmap.sexp", "roadmap"),
             ("src/view.cpp", window),
+            ("tests/window/test_input.cpp", window),
+            ("macos/Info.plist", "macos"),
+            ("src/main_android.cpp", "android"),
+            ("src/command.cpp", window + " linux"),
+            ("src/chat_selection.cpp", window),
+            ("src/overlay.cpp", window + " linux"),
+            ("src/prompt_quotes.h", window + " linux"),
+            ("tests/model/model_test.cpp", "runners linux macos android"),
+            ("src/accounts/registry.cpp", window + " linux macos-link"),
+            ("src/tailscale/shim.go", window + " linux macos-link tailscale"),
+            ("tests/driver/test_fleet_stage.py", server + " python-macos server-policy-rpc "
+             "tool-schemas claude-driver fleet-pin"),
             ("src/platform_linux.cpp", "linux-window linux-window-program"),
             ("src/link/bootstrap.cpp", window + " linux macos-link"),
             ("src/server/hub.cpp", server),
-            ("drivers/claude/src/driver.ts", "claude-driver tool-schemas"),
-            ("drivers/rpc/backends.py", "python-macos server-policy-rpc tool-schemas"),
+            ("drivers/claude/src/driver.ts", "claude-driver tool-schemas linux macos"),
+            ("drivers/rpc/backends.py", "python-macos server-policy-rpc tool-schemas linux macos-link"),
             ("policy/rules/client/window.star", window + " linux macos-link python-macos "
              "server-policy server-policy-rpc claude-driver tool-schemas"),
             ("models/Journal.tla", "linux runners"),
@@ -38,7 +50,11 @@ class Selection(unittest.TestCase):
                 self.assertEqual(ci.select(files.split()), sorted(expected.split()))
         for path in ("src/sync/a.cpp", "src/store/a.h", "tests/window/CMakeLists.txt",
                      "policy/native/Cargo.lock", "cmake/pins.cmake", ".github/workflows/ci.yml",
-                     "src/new/unknown.cpp", "drivers/rpc/toolchain.pin"):
+                     "src/new/unknown.cpp", "drivers/rpc/toolchain.pin", "docs/setup.md",
+                     "docs/the-code-that-runs-you.md", "docs/nexus-banner.png", "docs/icon/app.svg",
+                     "docs/icon/README.md", "docs/example.txt", "policy/native/Cargo.toml",
+                     "drivers/claude/package.json", "drivers/claude/package-lock.json",
+                     "src/tailscale/go.mod", "src/tailscale/go.sum", "src/tailscale/pins.cmake"):
             self.assertEqual(ci.select(["docs/a.md", path]), full, path)
         self.assertEqual(ci.select([]), full)
 

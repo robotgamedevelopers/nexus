@@ -885,7 +885,7 @@ jobs:
   # The Tailscale shim built alone on macOS and Linux, with its unit tests (.github/workflows/tailscale.yml, which says
   # how its caches are kept so that only a pin change is cold; its functional tests and Windows, tailscale-windows.yml,
   # run in the nightly). On a pull request it builds the head, not the merge commit, and each OS's verdict is the commit
-  # status tailscale-<os> on that head, which a lander waits for; statuses: write sets it. A pull request from a fork has
+  # status tailscale-<os> on that head when selected. Landers wait for ci-gate. A pull request from a fork has
   # a read-only token, so its jobs build and test but set no status (a lander of a fork's pull request reads the jobs).
   tailscale:
     needs: paths

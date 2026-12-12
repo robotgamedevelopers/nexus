@@ -38,7 +38,9 @@ The Linux `paths` job compares the checked-out merge tree with its first parent
 after verifying both event SHAs. A move counts at both paths. The union of
 `.github/ci_paths.py` selections determines the checks. Shared code, build files,
 pins, workflow changes, unclassified paths, uncertain diffs, pushes and manual
-runs keep the full set. Documentation alone selects just the roadmap lint.
+runs keep the full set. Prose Markdown and docs/roadmap.sexp alone select just the roadmap lint.
+The setup guide and the code-that-runs-you page are test inputs. They run all
+checks, as do icons and other non-prose files under docs/.
 Model edits select Linux and the runner checks. TLC stays nightly.
 
 The selection table and its workflow wiring are checked in

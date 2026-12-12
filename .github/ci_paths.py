@@ -19,11 +19,17 @@ def checks(path):
     name = PurePosixPath(path).name
     if (path.startswith((".github/", "cmake/", "src/sync/", "src/store/"))
             or name.startswith("CMake") or name.endswith((".cmake", ".lock", ".pin"))
-            or "toolchain" in name.lower() or name in {"go.mod", "go.sum", "package-lock.json"}):
+            or "toolchain" in name.lower() or name in {"go.mod", "go.sum", "package-lock.json",
+                                                        "Cargo.toml", "package.json"}):
         return ALL
-    if path.startswith("docs/") or path in {"README.md", "AGENTS.md", "LICENSE"}:
+    if path in {"docs/setup.md", "docs/the-code-that-runs-you.md"}:
+        return ALL
+    if (path in {"README.md", "AGENTS.md", "docs/roadmap.sexp"}
+            or (path.startswith("docs/") and path.endswith(".md") and not path.startswith("docs/icon/"))):
         return {"roadmap"}
-    if path.startswith(("models/", "tests/model/")):
+    if path.startswith("tests/model/"):
+        return {"runners", "linux", "macos", "android"}
+    if path.startswith("models/"):
         # Configure the model registrations. TLC itself stays nightly.
         return {"runners", "linux"}
     if path.startswith(("src/tailscale/", "tests/tailscale/")):
@@ -37,19 +43,21 @@ def checks(path):
     if path.startswith(("policy/", "src/policy/", "tests/policy/")):
         return SERVER | WINDOW | RPC | {"server-policy", "claude-driver"}
     if path.startswith("drivers/claude/"):
-        return {"claude-driver", "tool-schemas"}
+        return {"claude-driver", "tool-schemas", "linux", "macos"}
     if path.startswith("drivers/rpc/"):
-        return RPC
+        return RPC | {"linux", "macos-link"}
     if path.startswith(("src/driver/", "tests/driver/")):
-        return SERVER | RPC | {"claude-driver"}
+        return SERVER | RPC | {"claude-driver", "fleet-pin"}
     if path.startswith(("tests/android/", "src/android/", "src/android_", "src/main_android.")):
         return {"android"}
     if path.startswith(("linux/", "src/platform_linux.", "src/hotkey_portal.", "src/dbus_linux.")):
         return {"linux-window", "linux-window-program"}
     if path.startswith(("macos/", "src/platform_mac.", "src/key_forward_mac.")):
         return {"macos"}
+    if path.startswith(("src/overlay", "src/prompt_quotes.")):
+        return WINDOW | {"linux"}
     if path.startswith(("tests/window/", "tests/ios/", "src/window/", "src/view.",
-                        "src/frame_host.", "src/window_", "src/overlay", "src/terminals.",
+                        "src/frame_host.", "src/window_", "src/terminals.",
                         "src/remote_terminals.", "src/account_menu.", "src/account_picker.")):
         return WINDOW
     if path.count("/") == 1 and path.startswith("src/") and PurePosixPath(path).stem in {
@@ -61,7 +69,7 @@ def checks(path):
     if path.count("/") == 1 and path.startswith("src/") and PurePosixPath(path).stem in {
         "main", "clip_write", "chat_markdown", "chat_selection", "native_tabs",
         "font_prefetch", "help_sheet", "ui_layer", "client_bundle", "client_home_keep",
-        "url_opener", "signin_forward", "style", "prompt_quotes", "session_menu",
+        "url_opener", "signin_forward", "style", "session_menu",
     }:
         return WINDOW
     return ALL
