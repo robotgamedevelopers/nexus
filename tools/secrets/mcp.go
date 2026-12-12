@@ -154,12 +154,46 @@ func emptyNames(ai, account string) string {
 		"reads the server login's own store, not this vault.", ai, account, ai, account)
 }
 
+// The driver's last argument to mcp-call: who in the session made this call, as the harness stamped it on the call
+// (drivers/claude/src/callers.ts), never as the request says. Only kCallerMain opens exec.
+const (
+	kCallerMain  = "caller=main"
+	kCallerChild = "caller=child"
+)
+
+const kExecRefusedChild = "SECRETS EXEC REFUSED reason=child: nexus_secrets exec runs only in the admin AI's own " +
+	"session, never in a sub-agent's (v2-secrets-exec-scope)"
+const kExecRefusedUnknown = "SECRETS EXEC REFUSED reason=caller: nexus_secrets exec runs only in the admin AI's own " +
+	"session, and this driver did not say the session itself made the call (v2-secrets-exec-scope)"
+
+// sessionItself refuses free-form exec unless the driver said the AI's own session made the call. It fails closed:
+// a sub-agent's call, and a call no driver vouched for, are both refused.
+func sessionItself(caller string) error {
+	switch caller {
+	case kCallerMain:
+		return nil
+	case kCallerChild:
+		return errors.New(kExecRefusedChild)
+	default:
+		return errors.New(kExecRefusedUnknown)
+	}
+}
+
 func mcpVault(args []string, in io.Reader, out io.Writer) error {
 	return mcpVaultOn(serverHost, args, in, out)
 }
 
 // mcpVaultOn is mcpVault on a machine: serverHost, or a test's fake one.
 func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Reader, out io.Writer) error {
+	// The driver's caller argument, when it gives one, comes last (kCallerMain or kCallerChild); none is no word that
+	// the session itself made the call, and exec is refused (the RPC drivers give none: they cannot tell).
+	caller := ""
+	if n := len(args); n >= 2 && strings.HasPrefix(args[n-1], "caller=") {
+		if args[n-1] != kCallerMain && args[n-1] != kCallerChild {
+			return errors.New("invalid caller")
+		}
+		caller, args = args[n-1], args[:n-1]
+	}
 	if len(args) < 1 || len(args) > 2 || !filepath.IsAbs(args[0]) {
 		return errors.New("missing vault binding")
 	}
@@ -226,6 +260,9 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 				}
 				return capabilities.Refusal(root, ai, execGrant)
 			}
+			if err := sessionItself(caller); err != nil {
+				return err
+			}
 			host, err := machine()
 			if err != nil {
 				return err
@@ -236,6 +273,11 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 			}
 			_, err = io.WriteString(out, text)
 			return err
+		}
+		// A named job is the operator's argv, grant-gated (runJob); a sub-agent still runs none, as the broker refuses
+		// every exec of a child. A call with no caller word runs one as before: the RPC drivers cannot tell.
+		if caller == kCallerChild {
+			return errors.New(kExecRefusedChild)
 		}
 		if !slotName.MatchString(q.Name) {
 			return errors.New("invalid job")

@@ -32,6 +32,7 @@ import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredent
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
+import { withCallerHooks } from './callers.js';
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
@@ -210,8 +211,11 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             },
             // A limited AI (--limit cwd) reads and writes only its directory (wall.ts limitOf).
             // An AI with no sandbox (the admin mark) still has the root rule's hook (roots.ts): nothing it runs acts on /.
-            ...(wall ?? {sandbox: {enabled: false}, hooks: rootHooks(start.cwd, process.env['HOME'] ?? ''),
+            ...(wall ?? {sandbox: {enabled: false},
                 spawnClaudeCodeProcess: spawnWithToken(account.token, data => process.stderr.write(data))}),
+            // The wall's hook, or the root rule's alone, with the one that records who made each nexus_secrets call:
+            // the session or a sub-agent, as Claude stamps it (callers.ts); the helper refuses a sub-agent's exec.
+            hooks: withCallerHooks(wall ? wall.hooks : rootHooks(start.cwd, process.env['HOME'] ?? '')),
             // The AI's own memory, whatever the account (memory.ts): Claude's auto-memory directory, in the flag
             // settings. Without it Claude keeps memory per account and per directory.
             ...(memorySettings === undefined ? {} : { settings: memorySettings }),

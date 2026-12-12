@@ -40,13 +40,23 @@ func (s *execServer) grants(t *testing.T, lines string) {
 	require.NoError(t, os.WriteFile(filepath.Join(s.root, "tool-grants"), []byte(lines), 0o600))
 }
 
-// call is one nexus_secrets call by ai on account, as a driver makes it.
+// call is one nexus_secrets call by ai on account, as the Claude driver makes it for the AI's own session: the
+// harness said the call came from the session itself, not a sub-agent (drivers/claude/src/callers.ts).
 func (s *execServer) call(t *testing.T, ai, account string, request map[string]any) (string, error) {
+	return s.callFrom(t, ai, account, request, kCallerMain)
+}
+
+// callFrom is one call with the driver's caller argument: kCallerMain, kCallerChild, or none at all ("").
+func (s *execServer) callFrom(t *testing.T, ai, account string, request map[string]any, caller string) (string, error) {
 	raw, err := json.Marshal(request)
 	require.NoError(t, err)
 	var out bytes.Buffer
 	machine := func() (storeExecHost, error) { return execHost(s.h, "token=sk-sealed-two\n", 0, &s.runs), nil }
-	err = mcpVaultOn(machine, []string{filepath.Join(s.root, "vault", ai, account), t.TempDir()}, bytes.NewReader(raw), &out)
+	args := []string{filepath.Join(s.root, "vault", ai, account), t.TempDir()}
+	if caller != "" {
+		args = append(args, caller)
+	}
+	err = mcpVaultOn(machine, args, bytes.NewReader(raw), &out)
 	return out.String(), err
 }
 
@@ -141,4 +151,69 @@ func TestTheOtherVaultActionsAreUnchangedByTheExecGate(t *testing.T) {
 	require.Error(t, err, "a named job still needs its own grant, admin or not")
 	assert.Contains(t, err.Error(), `requires the secrets.exec.deploy capability, which rowan does not hold`)
 	assert.Contains(t, err.Error(), `"rowan secrets.exec.deploy"`)
+}
+
+func TestExecRefusesTheAdminAIsSubAgents(t *testing.T) {
+	s := newExecServer(t)
+
+	// A sub-agent of the admin AI is refused before anything runs, free-form or a named job, as the v2 broker's
+	// policy refuses it (app/broker/policy.cpp v2-secrets-exec-scope: non-child admin AIs only).
+	_, err := s.callFrom(t, "rowan", "work", freeForm, kCallerChild)
+	require.Error(t, err)
+	assert.Equal(t, kExecRefusedChild, err.Error())
+	s.grants(t, "rowan secrets.exec.deploy\n")
+	_, err = s.callFrom(t, "rowan", "work", map[string]any{"action": "exec", "name": "deploy"}, kCallerChild)
+	require.Error(t, err)
+	assert.Equal(t, kExecRefusedChild, err.Error())
+	assert.Empty(t, s.runs, "a sub-agent never runs a command")
+
+	// A call no driver vouched for is refused too: only the harness's own word that the session made it opens it.
+	_, err = s.callFrom(t, "rowan", "work", freeForm, "")
+	require.Error(t, err)
+	assert.Equal(t, kExecRefusedUnknown, err.Error())
+	assert.Empty(t, s.runs)
+
+	// The admin AI's own session runs it.
+	_, err = s.callFrom(t, "rowan", "work", freeForm, kCallerMain)
+	require.NoError(t, err)
+	assert.Len(t, s.runs, 1)
+}
+
+func TestTheCallerIsNeverTakenFromThePayload(t *testing.T) {
+	s := newExecServer(t)
+
+	// Whatever the request says of who sent it, it is not read: an unknown field is refused whole, so a sub-agent's
+	// payload that claims to be the session runs nothing.
+	for _, claim := range []map[string]any{
+		{"caller": "main"}, {"child": false}, {"is_child": false}, {"agent_id": ""},
+	} {
+		request := map[string]any{}
+		for k, v := range freeForm {
+			request[k] = v
+		}
+		for k, v := range claim {
+			request[k] = v
+		}
+		_, err := s.callFrom(t, "rowan", "work", request, kCallerChild)
+		require.Error(t, err, "%v", claim)
+		_, err = s.callFrom(t, "rowan", "work", request, "")
+		require.Error(t, err, "%v", claim)
+	}
+	assert.Empty(t, s.runs)
+
+	// The caller argument is one of the two words, last, after the binding; anything else is a malformed call.
+	for _, bad := range []string{"caller=root", "caller=", "caller=main ", "caller=MAIN"} {
+		_, err := s.callFrom(t, "rowan", "work", freeForm, bad)
+		require.Error(t, err, bad)
+	}
+	assert.Empty(t, s.runs)
+}
+
+func TestTheOtherVaultActionsReadNoCaller(t *testing.T) {
+	s := newExecServer(t)
+	for _, caller := range []string{kCallerMain, kCallerChild, ""} {
+		text, err := s.callFrom(t, "stella", "work", map[string]any{"action": "names"}, caller)
+		require.NoError(t, err, caller)
+		assert.True(t, strings.HasPrefix(text, "None."), text)
+	}
 }
