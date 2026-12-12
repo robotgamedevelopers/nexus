@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: recovery-models-${{ github.ref }}
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -76,7 +76,7 @@ jobs:
   recovery-models-verdict-legs:
     name: recovery-models-verdict-legs
     needs: [changes, trace]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -107,7 +107,7 @@ jobs:
       || ((needs.recovery-models-verdict-legs.outputs.state != 'passed' && needs.recovery-models-verdict-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [recovery-models-verdict-legs]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}
