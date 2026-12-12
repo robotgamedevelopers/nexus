@@ -91,6 +91,7 @@ struct SessionsChange {
     std::vector<ServerAI> ais;
     std::vector<SignInOffer> offers;
     std::uint64_t nextAction = 0;
+    std::vector<std::uint64_t> staleActions{};
     std::vector<Dashboard> dashboards;  // the dashboards the server offers, in order
     SessionId viewing = 0;              // what the server holds this window to view
     // The server's terminals: whether it runs them (false: a server from before them), its run's epoch, and each.

@@ -658,6 +658,7 @@ void hub_send_and_queue() {
     // The first prompt names the session (SessionInfo promptName); nothing else of its info moves.
     auto named = infoOf("ada");
     named.promptName = "hello";
+    named.stopGeneration = 1;
     CHECK(t->info == named);
     CHECK(hub.state().find(sid("bo")) == nullptr);
     const auto epoch = t->info.contextEpoch;
@@ -1498,6 +1499,12 @@ SessionInfo madeClean(SessionInfo info) {
     return info;
 }
 
+// Projection on the wire, including the nonzero initial generation.
+SessionInfo newSessionView(SessionInfo info) {
+    info.stopGeneration = 1;
+    return madeClean(std::move(info));
+}
+
 // An ensure makes a session only for an AI that has none: two windows ensuring one AI give it one session, and
 // both are counted. Ids are minted from 1, in order.
 void hub_ensure_makes_one() {
@@ -1511,7 +1518,7 @@ void hub_ensure_makes_one() {
     CHECK(hub.apply(ensure(2, "bo"), &why, "w2"));
     CHECK(store.size() == 2 && store.nextId() == 3);
     CHECK(store.applied("w1") == 2 && store.applied("w2") == 2);
-    CHECK(hub.state().find(1)->info == madeClean(SessionInfo{"ada", "harness-ada", "acct", "m0", "e0"}));
+    CHECK(hub.state().find(1)->info == newSessionView(SessionInfo{"ada", "harness-ada", "acct", "m0", "e0"}));
     CHECK(hub.state().find(2)->info.aiName == "bo");
     CHECK(hub.state().first("ada")->id == 1 && hub.state().first("cy") == nullptr);
     // refused, counted, nothing made: an AI named by nothing, or past the limit, or text carried
@@ -1537,15 +1544,15 @@ void hub_create_copies_settings() {
     CHECK(!hub.apply(create(7, "ada", 9), &why, "w"));
     CHECK(why == "no session 9 to copy");
     CHECK(store.size() == 3 && store.applied("w") == 7);
-    CHECK(hub.state().find(2)->info == madeClean(SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
-    CHECK(hub.state().find(3)->info == madeClean(SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
+    CHECK(hub.state().find(2)->info == newSessionView(SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
+    CHECK(hub.state().find(3)->info == newSessionView(SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
     // the AI's first session is still the lowest id
     CHECK(hub.state().first("ada")->id == 1);
     // without a responder, the default harness and no settings
     MemoryStore plain;
     Hub bare(plain);
     CHECK(bare.apply(create(1, "ada", 0)));
-    CHECK(bare.state().find(1)->info == madeClean(infoOf("ada")));
+    CHECK(bare.state().find(1)->info == newSessionView(infoOf("ada")));
 }
 
 // Ids are never reused: the store's counter outlives the hub, and a session once made stays.
@@ -1809,14 +1816,70 @@ void hub_stop_reaches_the_responder_once() {
     CHECK(r.stopped.size() == 1 && r.sentTo.back() == "1 committed");
 }
 
-void hub_stop_without_responder_changes_nothing() {
+void hub_stop_without_responder() {
     MemoryStore store;
     Hub hub(store);
     withSessions(hub, {"ada"});
     CHECK(hub.apply(Action{1, ActionKind::Send, sid("ada"), "", "hi", {}}));
     const Sessions before = hub.state();
     CHECK(hub.apply(Action{2, ActionKind::Stop, sid("ada"), "", "", {}}));
-    CHECK(hub.state() == before);
+    SessionView expected = *before.find(1);
+    ++expected.info.stopGeneration;
+    CHECK(*hub.state().find(1) == expected);
+}
+
+// One window starts an upload. A second stops the AI in a different session before that upload gets a number.
+// Exercise both schema directions and a server restart. A refusal consumes the number, never the stop.
+void hub_cross_window_stop() {
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada", "bea"});
+    CHECK(hub.apply(Action{0, ActionKind::Create, 1, "ada", "", {}}));
+    Sessions window;
+    window.apply_string(hub.state().init_diff());
+    const auto stamp = window.find(1)->info.stopGeneration;
+    CHECK(stamp == 1 && window.find(3)->info.stopGeneration == stamp);
+    Actions uploading;
+    for (auto kind : {ActionKind::Send, ActionKind::Queue, ActionKind::TakeQueue}) {
+        auto pending = act(kind, 1, kind == ActionKind::TakeQueue ? "" : "late");
+        pending.stopGeneration = stamp;
+        uploading.add(pending);
+    }
+    Action choice = act(ActionKind::ResolveLimit, 1, "account");
+    choice.stopGeneration = stamp;
+    choice.request = 17;
+    uploading.add(choice);
+    CHECK(hub.apply(Action{1, ActionKind::Stop, 3, "", "", {}}, nullptr, "other"));
+    window.apply_string(hub.state().diff_from(window));
+    CHECK(window.find(1)->info.stopGeneration == stamp + 1);
+    CHECK(window.find(2)->info.stopGeneration == stamp);
+    CHECK(hub.apply(Action{2, ActionKind::Stop, 3, "", "", {}}, nullptr, "other"));
+    Hub restored(store);
+    CHECK(restored.state().find(1)->info.stopGeneration == stamp + 2);
+    std::string why;
+    for (const Action& sent : Actions::parse(uploading.init_diff())) {
+        CHECK(!restored.apply(sent, &why, "phone"));
+        CHECK(why.find("not sent") != std::string::npos && store.applied("phone") == sent.num);
+        CHECK(restored.stopped("ada") && store.find(1)->queue.empty());
+        const auto& lines = store.find(1)->transcript;
+        CHECK(lines.size() == sent.num && lines.back()->kind == EntryKind::Notice && lines.back()->answer &&
+              lines.back()->text == why);
+    }
+    Sessions receipt;
+    receipt.apply_string(restored.stateFor("", "phone").init_diff());
+    CHECK(receipt.staleActions() == (std::vector<std::uint64_t>{1, 2}));
+    CHECK(restored.stateFor("", "other").staleActions().empty());
+    Action fresh{5, ActionKind::Send, 1, "", "after", {}};
+    fresh.staleSeen = 2;
+    fresh.stopGeneration = stamp + 3; // ahead guess must still be accepted
+    CHECK(restored.apply(fresh, &why, "phone") && !restored.stopped("ada"));
+    CHECK(restored.stateFor("", "phone").staleActions().empty());
+    fresh.num++;
+    fresh.stopGeneration = stamp + 1;
+    CHECK(!restored.apply(fresh, &why, "phone")); // a later prompt never makes an old send current
+    fresh.num++;
+    fresh.stopGeneration = 0;
+    CHECK(restored.apply(fresh, &why, "phone")); // a pre-generation window
 }
 
 void hub_queue_goes_to_the_responder() {
@@ -4032,7 +4095,7 @@ struct StopRecordFails : MemoryStore {
     bool fail = true;
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client, std::uint64_t num,
                 std::string* why) override {
-        if (fail && client.starts_with("nexus:stopped:")) {
+        if (fail && (client.starts_with("nexus:stopped:") || client.starts_with("nexus:stop-generation:"))) {
             if (why) *why = "the disk is full";
             return false;
         }
@@ -4057,6 +4120,7 @@ void stop_holds_when_its_record_fails() {
     CHECK(hub.apply(numbered(num++, act(ActionKind::Stop, ada, "")), &why, "window"));
     CHECK(hub.stopped("ada"));          // the stop holds in this run, the record or not
     CHECK(store.applied("nexus:stopped:ada") == 0);
+    CHECK(store.applied("nexus:stop-generation:ada") == 0 && hub.state().find(ada)->info.stopGeneration == 2);
     CHECK(std::any_of(logged.begin(), logged.end(), [](const std::string& l) {
         return l.find("ERROR") != std::string::npos && l.find("the disk is full") != std::string::npos;
     }));
@@ -4071,6 +4135,7 @@ void stop_holds_when_its_record_fails() {
     // A hub started again reads it from the store.
     Hub again(store);
     CHECK(again.stopped("ada"));
+    CHECK(store.applied("nexus:stop-generation:ada") == 2 && again.state().find(ada)->info.stopGeneration == 3);
 }
 
 void stop_all_stops_every_session_of_the_ai() {
@@ -4734,7 +4799,8 @@ const Case kCases[] = {
     {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
     {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
-    {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
+    {"hub_cross_window_stop", hub_cross_window_stop},
+    {"hub_stop_without_responder", hub_stop_without_responder},
     {"hub_queue_goes_to_the_responder", hub_queue_goes_to_the_responder},
     {"memory_store_take_refusals", memory_store_take_refusals},
     {"hub_open_entry", hub_open_entry},

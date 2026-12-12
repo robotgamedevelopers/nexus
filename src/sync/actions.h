@@ -118,6 +118,8 @@ struct Action {
     std::uint64_t terminal = 0;     // the terminal a terminal action names; 0 for the rest
     std::uint32_t columns = 0;      // a terminal create's or resize's screen; 0 for the rest
     std::uint32_t rows = 0;
+    std::uint64_t stopGeneration = 0; // observed at composition; zero from an older peer
+    std::uint64_t staleSeen = 0; // latest refusal receipt seen by this window
     bool operator==(const Action&) const = default;
 };
 

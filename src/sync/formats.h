@@ -97,7 +97,11 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // sync/ui_bundle.h) read through: an older server skips the window's stamp and sends no bundle, and an older window
 // states no "ui-bundle" capability, so its link carries none (and would skip both fields if it got them); each keeps
 // the window on its own file.
-constexpr std::uint64_t kSchemaBuild = 0x78739ca66cbf0969ull;
+// Dashboard.id (#1894, the optional stable dashboard profile key) reads through: an older reader skips it, and its
+// absence means the name (docs/formats.md, as #1894 decided; it left this number behind, and main stopped building).
+// The stop generation, refusal receipts and their acknowledgement read through. Older peers
+// have no cross-window barrier and cannot recover refused prompts from receipt numbers.
+constexpr std::uint64_t kSchemaBuild = 0x27f4738278df128cull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before

@@ -141,6 +141,7 @@ std::string writeTables(const SessionsChange& change) {
         x->info.limit_request = s.info.limitRequest;
         putText(b.main, x->info.limit_account, s.info.limitAccount, scratch);
         x->info.context_epoch = s.info.contextEpoch;
+        x->info.stop_generation = s.info.stopGeneration;
         putText(b.main, x->info.catalog, s.info.catalog, scratch);
         putText(b.main, x->info.goal, s.info.goal, scratch);
         x->info.goal_next_ms = s.info.goalNextMs;
@@ -241,6 +242,8 @@ std::string writeTables(const SessionsChange& change) {
         if (!x.id.empty()) putText(b.main, w->id, x.id, scratch);
     }
     d->next_action = change.nextAction;
+    for (auto number : change.staleActions)
+        *added(wire::SessionsDiffStaleActionsAdd(b.main, d->stale_actions)) = number;
     for (const SignInOffer& o : change.offers) {
         wire::SignInOffer* x = added(wire::SessionsDiffSigninsAdd(b.main, d->signins));
         x->id = o.id;
@@ -317,6 +320,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
     *unknown = report.unknown;
     SessionsChange out;
     out.nextAction = d->next_action;
+    for (auto number : d->stale_actions) out.staleActions.push_back(number);
     out.viewing = d->viewing;
     out.dashboards.reserve(static_cast<std::size_t>(d->dashboards.size()));
     for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url), textOf(x.id)});
@@ -335,6 +339,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.limitRequest = x.info.limit_request;
             s.info.limitAccount = textOf(x.info.limit_account);
             s.info.contextEpoch = x.info.context_epoch;
+            s.info.stopGeneration = x.info.stop_generation;
             s.info.catalog = textOf(x.info.catalog);
             s.info.goal = textOf(x.info.goal);
             s.info.goalNextMs = x.info.goal_next_ms;

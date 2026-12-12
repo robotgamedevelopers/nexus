@@ -612,6 +612,7 @@ struct View {
         bool hidden = false;
         uint64_t session = 0;
         bool wakeOnSend = false;
+        std::optional<std::string> uploadedDraft{}; // restore typed text only, never synthetic file markers
     };
     // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (tabSession; unset: every
     // one of its tab's).

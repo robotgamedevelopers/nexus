@@ -1307,12 +1307,19 @@ private:
     std::map<std::string, std::uint64_t> stopSince_;  // when this run stopped each AI it holds stopped (who's for Ns)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
     bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure
+    std::uint64_t stopGeneration(const std::string& ai) const;
+    std::map<std::string, std::uint64_t> pendingGenerations_;
+    std::map<std::string, std::vector<std::uint64_t>> staleActions_; // refusal receipts per connected window
+    void writeGenerations();
     void writeStops();                           // each one unwritten, again
     std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)
     std::set<SessionId> driverRestarted_;    // sessions whose driver restarted, awaiting returnSummary availability restore
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
     // goalClock_): what friends() says of how long.
     std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
+    // Why each session's pip shows the colour it does (refresh): what `who <name>` says beside it, so an AI asked "why
+    // is your pip red?" reads the cause from nexus (Glenn, 2026-12-12: a red pip no one could explain).
+    std::map<SessionId, std::string> pipWhy_;
     mutable std::map<std::string, std::uint64_t> lastOnline_;  // by AI: when friends() last found it online
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;

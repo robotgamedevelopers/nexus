@@ -93,12 +93,13 @@ class PageQueue {
 public:
     // Command-N's page: the opening prompt `text` goes first ("" sends nothing). A Send marked Action::opening, which
     // the server names no session from. True if one was queued.
-    bool open(std::size_t tab, const std::string& text) {
+    bool open(std::size_t tab, const std::string& text, std::uint64_t generation = 0) {
         if (text.empty()) return false;
         Action action;
         action.kind = ActionKind::Send;
         action.text = text;
         action.opening = true;
+        action.stopGeneration = generation;
         auto& queued = queued_[tab];
         queued.insert(queued.begin(), std::move(action));
         return true;

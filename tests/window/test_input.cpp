@@ -10849,6 +10849,7 @@ void fableLimitOffersKeyboardAndMouseChoices() {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 19;
         session->info = {"f1", "claude", "first", "fable", ""};
+        session->info.stopGeneration = 16;
         session->info.limitRequest = request;
         session->info.limitAccount = std::move(next);
         session->info.limitModel = std::move(model);
@@ -10885,6 +10886,7 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     CHECK(link.sent.size() == 1);
     if (link.sent.size() != 1) return;
     const auto& first = link.sent.front();
+    CHECK(first.stopGeneration == 16);
     CHECK(first.kind == sync::ActionKind::ResolveLimit && first.session == 19 && first.request == 87);
     CHECK(first.account == "first" && first.text == "model" && first.aiName == "opus");
     // The choice made, the card is gone and the prompt back, never waiting for the server (fableChoiceNeverWaits).
@@ -12074,6 +12076,7 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     auto session = std::make_shared<sync::SessionView>();
     session->id = 17;
     session->info = {"f1", "codex", "a", "", ""};
+    session->info.stopGeneration = 7;
     link.state.phase = sync::LinkPhase::Connected;
     link.state.loopback = true;
     auto other = std::make_shared<sync::SessionView>();
@@ -12153,6 +12156,8 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         h.type("new prompt");
         h.enter(style::kCommand);
         CHECK(link.sent.size() == stops + 1 && link.sent[stops].text == "new prompt");
+        if (stop == "/stop" && link.sent.size() > stops)
+            CHECK(link.sent[stops].stopGeneration == 8); // same-window stop is ahead on the wire
         sample("fresh");
         if (beforeWorker) loader.run(host);
         host.finishUpload();
@@ -12163,6 +12168,15 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
         CHECK(link.sent.size() == stops + 1 && loader.jobs.empty() && h.active().held.empty());
         CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.view.problem.empty());
+        if (stop == "/stop" && !trace) {
+            // Acknowledged without an advance, e.g. the stop was a merge pass. Retire the local guess.
+            link.state.sessions.setNextAction(link.sent.size() + 1);
+            link.changed = true;
+            host.pollLink();
+            h.type("after ack");
+            h.enter(style::kCommand);
+            CHECK(link.sent.back().text == "after ack" && link.sent.back().stopGeneration == 7);
+        }
         return;
     }
     for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
@@ -12179,6 +12193,13 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     }
     CHECK(link.sent.size() == 4);
     link.sent.clear();
+    // Another window stopped the AI while the first prompt was uploading. Nothing waiting
+    // on it may acquire the new generation, including the bubble's TakeQueue.
+    auto changed = std::make_shared<sync::SessionView>(*session);
+    ++changed->info.stopGeneration;
+    link.state.sessions.replaceSessions({changed, other});
+    link.changed = true;
+    host.pollLink();
     loader.run(host);
     host.finishUpload();
     // On first-upload failure the first prompt goes back to held. The queued commands
@@ -12205,6 +12226,18 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     host.finishUpload();
     CHECK(link.sent.size() == offset + 6 && link.sent[offset + 4].text == "/goal incoming/u2/goal.txt\nsecond" &&
           link.sent[offset + 5].text == "/name changed");
+    for (const auto& sent : link.sent) CHECK(sent.stopGeneration == 7);
+    // Only the successful first upload produced both action IDs used in the refusal snapshot.
+    if (fail) return;
+    h.type("new typing");
+    link.state.sessions.setStaleActions({1, 7});
+    link.state.sessions.setNextAction(9);
+    link.changed = true;
+    host.pollLink();
+    CHECK(h.active().draft == "first\n\n/goal second\n\nnew typing");
+    link.changed = true;
+    host.pollLink();
+    CHECK(h.active().draft == "first\n\n/goal second\n\nnew typing");
 }
 
 void sendCarriesTheLoadingOnesOver() {
