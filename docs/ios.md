@@ -72,8 +72,9 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   exchange, so a server whose sshd does not allow it is refused at the handshake, with the reason in the link's line;
   it never falls back to a classical exchange. OpenSSH 9.9 and later allow it by default, and an sshd may be set to
   allow only the hybrids (`KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`). The other
-  hybrid, `sntrup761x25519-sha512@openssh.com`, is not in libssh2. The host keys asked for are ECDSA first, as before,
-  so a host key already kept is the one shown again.
+  hybrid, `sntrup761x25519-sha512@openssh.com`, is not in libssh2. The app asks for ECDSA first on a new host. On return it
+  asks for saved key types first, including both RSA SHA-2 variants for a saved RSA key. It still requires an exact
+  match to a saved key and its type. A refusal lists the presented type and the saved types for that host and port.
 - **What it runs there.** `nexus-server new`, unless the client config's `server-command <words>` (or
   `--server-command <words>` at launch) names another command, as on the desktop: words split at spaces and tabs, with no
   quoting (`src/link/bootstrap.h` serverCommandWords), such as the mock's `/usr/bin/env HOME=<home> <nexus-server> new

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -164,20 +165,19 @@ void initLibssh2() {
     std::call_once(initialized, [] { libssh2_init(0); });
 }
 
-// The session offers the post-quantum key exchange alone, and the host keys in the order the device has always asked
-// for them (inapp_ssh.h). False, with why, if libssh2 takes either list only in part or not at all.
-bool offerMethods(LIBSSH2_SESSION* session, std::string* why) {
+// Use the same complete set of algorithms for every host. Only the order of the host keys can vary.
+bool offerMethods(LIBSSH2_SESSION* session, const std::string& hostKeys, std::string* why) {
     if (libssh2_session_method_pref(session, LIBSSH2_METHOD_KEX, kInAppSshKex) != 0) {
         *why = std::string("this build's ssh has no ") + kInAppSshKex + " key exchange: " + sshError(session);
         return false;
     }
-    if (libssh2_session_method_pref(session, LIBSSH2_METHOD_HOSTKEY, kInAppSshHostKeys) != 0) {
-        *why = "this build's ssh takes none of the host keys " + std::string(kInAppSshHostKeys) + ": " +
+    if (libssh2_session_method_pref(session, LIBSSH2_METHOD_HOSTKEY, hostKeys.c_str()) != 0) {
+        *why = "this build's ssh takes none of the host keys " + hostKeys + ": " +
             sshError(session);
         return false;
     }
     // libssh2 keeps the names it has and drops the others without a word: each must be there, every one.
-    const char* const kinds[] = {kInAppSshKex, kInAppSshHostKeys};
+    const char* const kinds[] = {kInAppSshKex, hostKeys.c_str()};
     const int methods[] = {LIBSSH2_METHOD_KEX, LIBSSH2_METHOD_HOSTKEY};
     for (int i = 0; i < 2; ++i) {
         const char** names = nullptr;
@@ -263,6 +263,18 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
             if (!writeFile(o.publicCopy, key.publicLine + "\n", 0644, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
     }
 
+    // As OpenSSH names it in known_hosts: the host, or [host]:port off port 22.
+    const std::string hostId = o.port == 22 ? call.host : "[" + call.host + "]:" + std::to_string(o.port);
+    const std::string knownPath = o.dir + "/known_hosts";
+    // This snapshot only orders the offer. Re-read the file under the lock after the handshake
+    // so a pin saved by another connection also applies to this one.
+    std::string hostKeys;
+    {
+        std::lock_guard<std::mutex> lock(fileLock());
+        std::string known;
+        readFile(knownPath, &known);
+        hostKeys = preferredHostKeys(known, hostId);
+    }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
     const int fd = dial(call.host, o.port, 10000, &why);
     if (fd < 0) return failed(255, why);
@@ -278,7 +290,7 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     };
     libssh2_session_set_blocking(session, 1);
     libssh2_session_set_timeout(session, long(timeoutSeconds) * 1000);
-    if (!offerMethods(session, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
+    if (!offerMethods(session, hostKeys, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
     if (libssh2_session_handshake(session, fd) != 0)
         return finish(
             failed(255, handshakeFailure(where, libssh2_session_last_errno(session), sshError(session))));
@@ -291,11 +303,8 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         return finish(failed(255, "ssh to " + where + ": the server showed no host key"));
     const std::string type = hostKeyType(keyType);
     const std::string encoded = base64(reinterpret_cast<const std::uint8_t*>(hostKey), keyLength);
-    // As OpenSSH names it in known_hosts: the host, or [host]:port off port 22.
-    const std::string hostId = o.port == 22 ? call.host : "[" + call.host + "]:" + std::to_string(o.port);
     {
         std::lock_guard<std::mutex> lock(fileLock());
-        const std::string knownPath = o.dir + "/known_hosts";
         std::string known;
         readFile(knownPath, &known);
         switch (checkHostKey(known, hostId, type, encoded)) {
@@ -307,9 +316,8 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
                 return finish(failed(255, why));
             break;
         case HostKeyCheck::Changed:
-            return finish(failed(255, "ssh to " + where + ": the server's " + type + " host key is not the one kept "
-                "for it in " + knownPath + ". If its keys were made again, remove its line there; otherwise "
-                "something stands between this device and the server"));
+            return finish(failed(255, "ssh to " + where + ": " + hostKeyMismatch(known, hostId, type) +
+                ". Verify the server's key independently before updating " + knownPath));
         }
     }
 
@@ -393,7 +401,7 @@ bool inAppSshOffers(std::string* why) {
         *why = "libssh2 made no session";
         return false;
     }
-    const bool ok = offerMethods(session, why);
+    const bool ok = offerMethods(session, kInAppSshHostKeys, why);
     libssh2_session_free(session);
     return ok;
 }
@@ -440,11 +448,17 @@ std::string ecdsaPublicLine(const std::vector<std::uint8_t>& point, const std::s
     return line;
 }
 
-HostKeyCheck checkHostKey(const std::string& text, const std::string& host, const std::string& type,
-                          const std::string& base64Key) {
+namespace {
+
+struct HostPin {
+    std::string type;
+    std::string key;
+};
+
+std::vector<HostPin> pinsFor(const std::string& text, const std::string& host) {
+    std::vector<HostPin> pins;
     std::istringstream lines(text);
     std::string line;
-    bool seen = false;
     while (std::getline(lines, line)) {
         std::istringstream words(line);
         std::string hosts, keptType, kept;
@@ -453,11 +467,47 @@ HostKeyCheck checkHostKey(const std::string& text, const std::string& host, cons
         std::istringstream names(hosts);
         std::string name;
         while (std::getline(names, name, ',')) named = named || name == host;
-        if (!named) continue;
-        seen = true;
-        if (keptType == type && kept == base64Key) return HostKeyCheck::Known;
+        if (named) pins.push_back({keptType, kept});
     }
-    return seen ? HostKeyCheck::Changed : HostKeyCheck::New;
+    return pins;
+}
+
+} // namespace
+
+HostKeyCheck checkHostKey(const std::string& text, const std::string& host, const std::string& type,
+                          const std::string& base64Key) {
+    const auto pins = pinsFor(text, host);
+    for (const auto& pin : pins)
+        if (pin.type == type && pin.key == base64Key) return HostKeyCheck::Known;
+    return pins.empty() ? HostKeyCheck::New : HostKeyCheck::Changed;
+}
+
+std::string preferredHostKeys(const std::string& text, const std::string& host) {
+    const auto pins = pinsFor(text, host);
+    if (pins.empty()) return kInAppSshHostKeys;
+    std::istringstream defaults(kInAppSshHostKeys);
+    std::string algorithm, preferred, rest;
+    while (std::getline(defaults, algorithm, ',')) {
+        // Both SHA-2 signatures use an ssh-rsa public key. Never offer a method from the file itself.
+        const std::string type = algorithm == "rsa-sha2-512" || algorithm == "rsa-sha2-256" ? "ssh-rsa" : algorithm;
+        const bool pinned = std::any_of(pins.begin(), pins.end(), [&](const HostPin& pin) { return pin.type == type; });
+        std::string& list = pinned ? preferred : rest;
+        if (!list.empty()) list += ',';
+        list += algorithm;
+    }
+    return preferred.empty() || rest.empty() ? kInAppSshHostKeys : preferred + "," + rest;
+}
+
+std::string hostKeyMismatch(const std::string& text, const std::string& host, const std::string& type) {
+    std::vector<std::string> seen;
+    std::string types;
+    for (const auto& pin : pinsFor(text, host)) {
+        if (std::find(seen.begin(), seen.end(), pin.type) != seen.end()) continue;
+        seen.push_back(pin.type);
+        if (!types.empty()) types += ", ";
+        types += pin.type;
+    }
+    return "the server's " + type + " host key does not match any pin for " + host + " (pinned types: " + types + ")";
 }
 
 std::string knownHostLine(const std::string& host, const std::string& type, const std::string& base64Key) {
