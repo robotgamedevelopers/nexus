@@ -126,6 +126,7 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
     }
 
     secure_wipe_string(card_.pill.secret_bytes);
+    card_.pill.secret_bytes.reserve(16384u);
     card_.open = true;
     card_.tab_id = tab_id;
     card_.vault_scope = "vault/" + ai_name + "/" + account;
@@ -150,7 +151,7 @@ Status SecretDialogController::paste(std::string_view text) {
     if (text.size() > 16384) return Status::refused("pasted secret exceeds 16 KiB");
     for (char rc : text) {
         const unsigned char c = static_cast<unsigned char>(rc);
-        if (c == '\0' || c == '\r' || c == '\n') {
+        if (c < 0x20 || c == 0x7F) {
             return Status::refused("secret contains forbidden control byte");
         }
     }

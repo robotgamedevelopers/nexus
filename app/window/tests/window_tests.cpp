@@ -1946,6 +1946,174 @@ void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
     }
 }
 
+
+void test_security_bounds_ub_and_secret_hygiene() {
+    const float f_nan = std::numeric_limits<float>::quiet_NaN();
+    const float f_inf = std::numeric_limits<float>::infinity();
+    const double d_nan = std::numeric_limits<double>::quiet_NaN();
+    const double d_inf = std::numeric_limits<double>::infinity();
+
+    // 1. ClientLock: NaN/Inf idle_seconds or timestamps must NEVER disable idle auto-lock!
+    {
+        ClientLock lock(60.0, true);
+        CHECK(!lock.set_idle_seconds_from_engine(d_nan).is_ok());
+        CHECK(!lock.set_idle_seconds_from_engine(d_inf).is_ok());
+        CHECK(!lock.set_idle_seconds_from_engine(-d_inf).is_ok());
+        const auto attempt = lock.prompt();
+        CHECK(lock.answer(attempt, LockAnswer::Granted, 100.0, "ok"));
+        CHECK(lock.draws_content());
+        // Non-finite input/tick timestamps must not poison last_input_sec_.
+        CHECK(!lock.input(d_nan));
+        lock.tick(d_nan);
+        lock.tick(165.0);
+        CHECK(!lock.draws_content());
+        CHECK(lock.reason() == LockReason::Idle);
+
+        ClientLock nan_ctor(d_nan, true);
+        const auto a2 = nan_ctor.prompt();
+        CHECK(nan_ctor.answer(a2, LockAnswer::Granted, 10.0, "ok"));
+        nan_ctor.tick(20.0);
+        CHECK(!nan_ctor.draws_content());
+
+        ClientLock inf_ctor(d_inf, true);
+        const auto a3 = inf_ctor.prompt();
+        CHECK(inf_ctor.answer(a3, LockAnswer::Granted, 10.0, "ok"));
+        inf_ctor.tick(100000.0);
+        CHECK(!inf_ctor.draws_content());
+    }
+
+    // 2. SecretDialogController: paste rejects C0/DEL control bytes; secret_bytes does not reallocate on typing;
+    //    AskPillState move/copy assignment wipes prior secret bytes.
+    {
+        SecretDialogController dlg;
+        CHECK(dlg.open_user_prompt(1, "emma", "default", "API_KEY").is_ok());
+        CHECK(!dlg.paste("abc\x1b[31mdef").is_ok());
+        CHECK(!dlg.paste("bell\x07here").is_ok());
+        CHECK(!dlg.paste("del\x7fhere").is_ok());
+        CHECK(dlg.card().pill.secret_bytes.empty());
+
+        const char* initial_ptr = dlg.card().pill.secret_bytes.data();
+        CHECK(dlg.card().pill.secret_bytes.capacity() >= 1024u);
+        for (int i = 0; i < 128; ++i) {
+            CHECK(dlg.type_char('a' + (i % 26)).is_ok());
+        }
+        CHECK(dlg.card().pill.secret_bytes.data() == initial_ptr);
+
+        AskPillState a;
+        a.secret_bytes = "top-secret-alpha-0123456789abcdef";
+        AskPillState b;
+        b.secret_bytes = "top-secret-bravo-0123456789abcdef";
+        a = std::move(b);
+        CHECK(b.secret_bytes.empty());
+        CHECK(a.secret_bytes == "top-secret-bravo-0123456789abcdef");
+    }
+
+    // 3. TerminalTabView & Audio: CSI overflow UB, OOB line_text, unbounded resize, NaN/high-rate audio.
+    {
+        TerminalTabView term(1, 80, 24);
+        term.feed_output("\x1b[99999999999999999999H\x1b[99999999999999999999;99999999999999999999f\x1b[99999999999999999999m");
+        CHECK(term.line_text(999999u).empty());
+
+        TerminalTabView huge(2, 1000000000u, 1000000000u);
+        CHECK(huge.cols() <= 1024u && huge.rows() <= 1024u);
+        huge.resize(1000000000u, 1000000000u);
+        CHECK(huge.cols() <= 1024u && huge.rows() <= 1024u);
+
+        const PackedCue nan_cue = pack_cue(CueSpec{f_nan, f_nan, f_nan, f_nan, 1, false, 0.0f});
+        CHECK(nan_cue.word == 0u);
+        const SynthesizedCue hi_rate = synthesize_cue(default_cue_for(CueSlot::Tab), 0xFFFFFFFFu);
+        CHECK(hi_rate.sample_rate <= 384000u);
+        CHECK(!hi_rate.samples.empty());
+
+        UiAudioEngine audio;
+        const auto bad_slot = static_cast<CueSlot>(250);
+        audio.set_slot(bad_slot, default_cue_for(CueSlot::Tab));
+        CHECK(!audio.play(bad_slot, true, 1.0, 0xFFFFFFFFu));
+    }
+
+    // 4. Window handover: NaN/huge scroll_y encode UB + truncated reserve-before-validate OOM bomb.
+    {
+        WindowHandoverState st;
+        TabState tab;
+        tab.tab_id = 1;
+        tab.group = TabGroup::Ai;
+        tab.title = "emma";
+        tab.scroll_y = f_nan;
+        st.tabs.push_back(tab);
+        tab.tab_id = 2;
+        tab.scroll_y = f_inf;
+        st.tabs.push_back(tab);
+        tab.tab_id = 3;
+        tab.scroll_y = 1.0e20f;
+        st.tabs.push_back(tab);
+        const store_ns::Bytes enc = encode_window_handover(st);
+        WindowHandoverState dec;
+        CHECK(decode_window_handover(enc, dec).is_ok());
+
+        // Truncated handover claiming 1,000,000 transcript entries in a tiny blob must be refused cleanly.
+        store_ns::Writer w;
+        w.u32(0x3148574Eu);  // kHandoverMagic
+        w.u16(4u);           // version
+        w.u8(0); w.u8(0); w.u64(0); w.u8(0); w.u8(0); w.str("");
+        w.u32(0); w.u32(0); w.u32(0); w.u32(0);  // tabs, closed, drafts, selections
+        w.u8(0);             // hide_mode
+        w.u32(0);            // terminals
+        w.u32(1);            // 1 transcript
+        w.u64(1); w.u64(1); w.u64(0); w.u64(0); w.u8(0); w.str(""); w.u32(0);
+        w.u32(1000000u);     // entry_cnt bomb with 0 bytes remaining
+        WindowHandoverState bomb_out;
+        CHECK(!decode_window_handover(w.take(), bomb_out).is_ok());
+    }
+
+    // 5. WidgetRenderer NaN/huge coords UB & TabStrip::validate_config NaN bypass.
+    {
+        TabStrip strip;
+        ChromeConfig cfg;
+        cfg.tab_style.height = f_nan;
+        CHECK(!strip.validate_config(cfg).is_ok());
+        cfg = ChromeConfig{};
+        cfg.tab_style.tab_height = f_nan;
+        CHECK(!strip.validate_config(cfg).is_ok());
+        cfg = ChromeConfig{};
+        cfg.tab_style.selected_radius = f_nan;
+        CHECK(!strip.validate_config(cfg).is_ok());
+        cfg = ChromeConfig{};
+        cfg.tablet_edge = f_nan;
+        CHECK(!strip.validate_config(cfg).is_ok());
+        cfg = ChromeConfig{};
+        cfg.scanner_share_percent = f_nan;
+        CHECK(!strip.validate_config(cfg).is_ok());
+
+        WidgetTree tree;
+        WidgetNode scroll;
+        scroll.kind = WidgetKind::Scroll;
+        scroll.visible = true;
+        scroll.scroll_y = 1.0e30f;
+        scroll.row_height = 1.0e-20f;
+        scroll.total_rows = 1000000u;
+        tree.add_node(scroll, kInvalidNode);
+        WidgetNode btn;
+        btn.kind = WidgetKind::Button;
+        btn.visible = true;
+        btn.interactive = true;
+        tree.add_node(btn, 0);
+
+        WidgetRenderer r;
+        ClientLock unlocked(60.0, false);
+        ResponsiveMetrics m;
+        m.viewport_w = 1280.0f;
+        m.viewport_h = 800.0f;
+        m.content_right = 1280.0f;
+        m.content_bottom = 800.0f;
+        const RenderedFrame frame = r.render_frame(tree, nullptr, 0, unlocked, m, 0);
+        CHECK(frame.boxes != nullptr);
+        CHECK(frame.boxes[0].first_virtual_row <= scroll.total_rows);
+        CHECK(frame.boxes[0].last_virtual_row <= scroll.total_rows);
+        CHECK(r.hit_test(f_nan, f_nan) == nullptr);
+        CHECK(r.hit_test(f_inf, 10.0f) == nullptr);
+    }
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1970,6 +2138,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_security_bounds_ub_and_secret_hygiene();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }
