@@ -201,12 +201,13 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 			cmd.Reads = []string{context[1]}
 			cmd.Args = append([]string{"--read", context[1]}, cmd.Args...)
 		}
-		if err := wallHolds(cmd.Reads, cmd.Writes, env); err != nil {
+		checked, err := checkedGrants(cmd.Reads, cmd.Writes, env)
+		if err != nil {
 			return refuse(err)
 		}
-		// nova-sandbox gets each grant as it was checked (resolved), and the wall itself, which it checks again on its
-		// own final resolution: a link swapped in after this check is refused there, never granted.
-		cmd.Args = withDenies(resolvedGrants(cmd.Args), env)
+		// nova-sandbox gets each grant as it was checked (resolved once, for the check), and the wall itself, which it
+		// checks again on its own final resolution: a link swapped in after this check is refused there, never granted.
+		cmd.Args = withDenies(resolvedGrants(cmd.Args, checked), env)
 		cmd.Env = append(cmd.Env, wallEnv(env)...)
 		// The command runs in the first directory it is granted, writable first: the driver's own working directory is the
 		// server's (~/.nexus/server for a service), which no grant may name, so nova-sandbox would refuse every run there.

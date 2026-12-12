@@ -146,3 +146,31 @@ func wallFloorFile(t *testing.T) []string {
 	}
 	return out
 }
+
+// One resolution, checked and granted: a grant resolved for the wall check is the path nova-sandbox is given, never
+// what a second resolution finds after a link was swapped in between (here: the second resolution of the grant names
+// ~/.ssh).
+func TestTheCheckedResolutionIsTheOneGranted(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	work, home := realTemp(t), realTemp(t)
+	mkdirs(t, filepath.Join(work, "dir"), filepath.Join(home, ".ssh"))
+	grant := filepath.Join(work, "dir")
+	seen := 0
+	was := realPath
+	realPath = func(p string) string {
+		if p == grant {
+			seen++
+			if seen > 1 {
+				return filepath.Join(home, ".ssh")
+			}
+		}
+		return was(p)
+	}
+	t.Cleanup(func() { realPath = was })
+	env := []string{"HOME=" + home, "NEXUS_WALL_READ=" + work, "NEXUS_WALL_WRITE=" + work}
+	var got ran
+	code, out := call(t, "sandbox", wall, `{"action":"run","write":["`+grant+`"],"argv":["/bin/ls"]}`, env, fake("", 0, &got))
+	if code != 0 || len(got.args) < 2 || got.args[1] != grant {
+		t.Errorf("exit %d %q: nova-sandbox was given %v, want the checked %s", code, out, got.args, grant)
+	}
+}

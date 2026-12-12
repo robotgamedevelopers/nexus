@@ -143,12 +143,19 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
-// resolvedGrants is nova-sandbox's arguments with each --read and --write value as the file system resolves it now.
-func resolvedGrants(args []string) []string {
+// resolvedGrants is nova-sandbox's arguments with each --read and --write value as the wall check resolved it
+// (`checked`, from checkedGrants): the very path that was checked is the one granted, never one a second resolution
+// finds after a link was swapped in. A value the check did not see is resolved now.
+func resolvedGrants(args []string, checked map[string]string) []string {
 	out := append([]string(nil), args...)
 	for i := 0; i+1 < len(out) && out[i] != "--"; i++ {
 		if out[i] == "--read" || out[i] == "--write" {
-			out[i+1] = realPath(filepath.Clean(out[i+1]))
+			clean := filepath.Clean(out[i+1])
+			if r, ok := checked[clean]; ok {
+				out[i+1] = r
+			} else {
+				out[i+1] = realPath(clean)
+			}
 			i++
 		}
 	}
@@ -199,13 +206,21 @@ func wallEnv(env []string) []string {
 // wallHolds says why a grant is outside the wall, or nil when every one is inside: each read in the read list, each
 // write in the write list, as the file system resolves it (the form nova-sandbox is given), never on the floor.
 func wallHolds(reads, writes []string, env []string) error {
+	_, err := checkedGrants(reads, writes, env)
+	return err
+}
+
+// checkedGrants is wallHolds, with each grant as it was resolved for the check (by its cleaned form), for
+// resolvedGrants to hand nova-sandbox: one resolution, checked and granted.
+func checkedGrants(reads, writes []string, env []string) (map[string]string, error) {
+	resolved := map[string]string{}
 	if len(reads) == 0 && len(writes) == 0 {
-		return nil
+		return resolved, nil
 	}
 	readRoots, okR := wallList(env, wallReadVariable)
 	writeRoots, okW := wallList(env, wallWriteVariable)
 	if !okR || !okW {
-		return errors.New("this server named no process wall (" + wallReadVariable + ", " + wallWriteVariable +
+		return nil, errors.New("this server named no process wall (" + wallReadVariable + ", " + wallWriteVariable +
 			"), so nexus_sandbox grants no directory; run it with no read or write")
 	}
 	var homes []string
@@ -223,7 +238,10 @@ func wallHolds(reads, writes []string, env []string) error {
 				return fmt.Errorf("%s %s is not an absolute path", flag, g)
 			}
 			clean := filepath.Clean(g)
-			for _, p := range []string{clean, realPath(clean)} {
+			// Resolved once: the deny, floor and wall checks and the grant (resolvedGrants) all take this one path.
+			real := realPath(clean)
+			resolved[clean] = real
+			for _, p := range []string{clean, real} {
 				for _, d := range denied {
 					if p == d || strings.HasPrefix(p, d+"/") {
 						return fmt.Errorf("%s %s is inside %s, a directory this AI is kept out of", flag, g, d)
@@ -232,7 +250,6 @@ func wallHolds(reads, writes []string, env []string) error {
 			}
 			// Judged as it resolves, the form nova-sandbox is given (resolvedGrants): /tmp/x on macOS is
 			// /private/tmp/x, and a link inside a root to a place outside the wall is outside it.
-			real := realPath(clean)
 			if inFloor(clean, homes, flag == "read") || inFloor(real, homes, flag == "read") {
 				return fmt.Errorf("%s %s is, holds or is inside ~/.ssh, ~/.nexus, ~/.config/nova-bus or a credential "+
 					"store, which no grant reaches", flag, g)
@@ -247,9 +264,12 @@ func wallHolds(reads, writes []string, env []string) error {
 	}
 	// Named as the tool's own fields, read and write, which the AI gives.
 	if err := check("read", reads, readRoots); err != nil {
-		return err
+		return nil, err
 	}
-	return check("write", writes, writeRoots)
+	if err := check("write", writes, writeRoots); err != nil {
+		return nil, err
+	}
+	return resolved, nil
 }
 
 // cacheWallHolds enforces NEXUS_WALL_DENY unconditionally and NEXUS_WALL_READ/WRITE when set on nexus_go_cache_clean.
