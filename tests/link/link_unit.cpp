@@ -366,7 +366,7 @@ void bootstrap_failures_never_show_the_environment() {
 // Even a custom command and a stale remote preset must not resolve the local label or
 // let the server listen on the LAN. A fake ssh would map localhost to a different host.
 void local_server_stays_on_loopback() {
-    for (const auto* name : {"localhost", "127.0.0.1", "::1", "[::1]"}) CHECK(localServerName(name));
+    for (const auto* name : {"localhost", "LOCALHOST.", "LocalHost", "127.0.0.1", "::1", "[::1]"}) CHECK(localServerName(name));
     for (const auto* name : {"me@localhost", "localhost.example", "studio"}) CHECK(!localServerName(name));
     Bootstrap b;
     b.local = true;

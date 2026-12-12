@@ -27,8 +27,10 @@ On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](win
 On macOS the client starts hidden at login and connects to its server. Command plus the tilde key
 (the physical key left of 1, without Shift) toggles the overlay from any app. `nexus server setup` (docs/setup.md)
 writes the window's login item, which starts it from `~/.nexus/server/current/Nexus.app`. With no `server` line in
-`~/.nexus/client/config` the window runs its server on this machine directly, with no ssh. A `server <host>` line
-(for example, `server buildbox`) names a server on another machine, reached over ssh with no password prompt.
+`~/.nexus/client/config` the window runs its server on this machine directly, with no ssh. On macOS, `localhost`,
+`127.0.0.1`, `::1` and `[::1]` also select this local route. Even with a custom `server-command`, both ends use
+`127.0.0.1` without a host lookup. To reach another machine, name its ssh destination (for example, `server buildbox`).
+Explicit remote connections use your ssh configuration and network.
 
 To update a running macOS client from a local build, run the following in the checkout.
 

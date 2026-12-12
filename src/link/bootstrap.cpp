@@ -270,7 +270,12 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
 }
 
 bool localServerName(std::string_view name) {
-    return name == "localhost" || name == kLocalAddress || name == "::1" || name == "[::1]";
+    if (name == kLocalAddress || name == "::1" || name == "[::1]") return true;
+    if (name.ends_with('.')) name.remove_suffix(1);
+    constexpr std::string_view localhost = "localhost";
+    return name.size() == localhost.size() &&
+        std::equal(name.begin(), name.end(), localhost.begin(),
+                   [](unsigned char c, char expected) { return std::tolower(c) == expected; });
 }
 
 bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why,
