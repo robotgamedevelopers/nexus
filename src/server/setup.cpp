@@ -328,8 +328,12 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::vector<std::string>> steps;
     std::vector<std::string> install;
     if (!uv.empty()) {
-        if (!haveVenv) steps.push_back({uv, "venv", "--prompt", kVenvName, "--python", "3.12", venv});
-        install = {uv, "pip", "install", "--python", venvPython};
+        // Copies, and no cache that outlives the step: with uv's Linux default (hard links into its cache) a write to
+        // the live venv is a write to the cache entry, and a later venv built from that cache comes out the same.
+        if (!haveVenv)
+            steps.push_back({uv, "venv", "--link-mode", "copy", "--no-cache", "--prompt", kVenvName, "--python", "3.12",
+                             venv});
+        install = {uv, "pip", "install", "--link-mode", "copy", "--no-cache", "--python", venvPython};
     } else {
         if (!haveVenv) steps.push_back({python3, "-m", "venv", "--prompt", kVenvName, venv});
         install = {venvPython, "-m", "pip", "install", "--quiet"};
@@ -340,7 +344,42 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::string> own = install;
     own.insert(own.end(), {"--no-build-isolation", "--no-deps", source + "/policy", source + "/drivers/rpc"});
     steps.push_back(own);
+    steps.push_back({venvPython, "-I", "-c", venvCheckScript()});
     return steps;
+}
+
+std::string venvCheckScript() {
+    std::string modules;
+    for (const char* m : kVenvModules) modules += std::string(modules.empty() ? "" : ", ") + "'" + m + "'";
+    return "import base64, hashlib, importlib, importlib.metadata as md, os, sys\n"
+           "prefix = os.path.realpath(sys.prefix) + os.sep\n"
+           "bad = []\n"
+           "for name in (" + modules + "):\n"
+           "    try:\n"
+           "        where = os.path.realpath(importlib.import_module(name).__file__)\n"
+           "    except Exception as e:\n"
+           "        bad.append('cannot import %s: %s' % (name, e))\n"
+           "        continue\n"
+           "    if not where.startswith(prefix):\n"
+           "        bad.append('%s is outside the venv: %s' % (name, where))\n"
+           "for d in md.distributions():\n"
+           "    if not os.path.realpath(str(d.locate_file(''))).startswith(prefix):\n"
+           "        continue\n"
+           "    for f in d.files or ():\n"
+           "        if not f.hash:\n"
+           "            continue\n"
+           "        p = d.locate_file(f)\n"
+           "        try:\n"
+           "            data = open(p, 'rb').read()\n"
+           "        except OSError as e:\n"
+           "            bad.append('%s: %s' % (p, e))\n"
+           "            continue\n"
+           "        got = base64.urlsafe_b64encode(hashlib.new(f.hash.mode, data).digest()).rstrip(b'=').decode()\n"
+           "        if got != f.hash.value:\n"
+           "            bad.append('%s does not match its RECORD' % p)\n"
+           "for line in bad:\n"
+           "    print('venv check: ' + line, file=sys.stderr)\n"
+           "sys.exit(1 if bad else 0)\n";
 }
 
 std::string lockHash(const std::string& source) {
@@ -1169,7 +1208,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         }
     }
 
-    // python: the drivers' launcher, inside the server directory.
+    // python: the drivers' launcher, inside the server directory. A venv.old left by a swap cut short (no exchange,
+    // the process gone between its two renames) is unused and unmarked: it goes first.
+    if (!o.dryRun) {
+        std::error_code ec;
+        fs::remove_all(dir + "/" + kVenvName + kVenvOldSuffix, ec);
+    }
     if (!venvReady) {
         const std::string venv = dir + "/" + kVenvName;
         if (o.dryRun) {
@@ -1188,6 +1232,10 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 const Run p = ports.run(step, source, false);
                 if (p.code != 0) {
                     fs::remove_all(fresh, ec);
+                    if (&step == &steps.back())
+                        return s.fail(kExitFailed, "the check of the new " + venv + " (every module nexus runs, inside "
+                                                   "it; every installed file against its RECORD) failed, so it is not "
+                                                   "used (its output is above)");
                     return s.fail(kExitFailed, "`" + step[0] + " " + step[1] + "` for " + venv + " exited " +
                                                std::to_string(p.code) + " (its output is above)");
                 }
