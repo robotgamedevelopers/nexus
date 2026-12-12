@@ -76,6 +76,12 @@ bool swapTargetFrom(const store::Status& s, const builds::Manifest& m, const std
         *why = refusal;
         return false;
     }
+    // SWAP-11: restoreAll can commit (and compact) before driver adoption refuses the swap. The old image
+    // returns by exec, without a builds back disk check. Require the same formats rule on that return trip.
+    if (std::string refusal = builds::formatsRefusal(running, runningBuild, m.formats, hash); !refusal.empty()) {
+        *why = "cannot guarantee --swap-back after restore, so drain instead: " + refusal;
+        return false;
+    }
     *binary = serverDir + "/builds/" + hash + "/bin/nexus-server";
     return true;
 }

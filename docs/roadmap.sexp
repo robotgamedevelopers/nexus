@@ -458,7 +458,7 @@
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"
    :rows (
      ("sw-hash-off-loop" "SWAP-9: `swap <hash>` checks the whole build by its hashes on the server's one loop thread, twice (when asked, and again at the swap point), so a large build stalls the windows, drivers and requests it serves for as long as the hash takes; hash off the loop and take the answer at the next pass")
-     ("sw-back-after-write" "SWAP-11 (a suspicion): a refused swap goes back with --swap-back from points after the image swapped to has opened and replayed the store (a socket answered by another server, a lock held); whether that replay can write anything the build gone back to cannot read is not settled; check it, and refuse before the replay if it can")
+     ("sw-back-after-write" "SWAP-11: the build taking --swap-back can read what the target writes before serving")
      ("sw-exit-environment" "SWAP-19: a full disk or a failed store ends the server with exit 1, which the supervisor counts as the build crashing, so a good build is rolled back and shunned for a fault of the machine; a distinct exit for a failed store, not counted as a crash, with Supervision.tla's Reap taking it")
      )
    :columns (("done" "done"))
@@ -468,7 +468,9 @@
      ("sw-exit-environment" "done" "t-sw-exit-environment")
      ))
   (:id "t-sw-hash-off-loop" :type :task :title "SWAP-9: hash a swap's target off the server's loop" :state :todo)
-  (:id "t-sw-back-after-write" :type :task :title "SWAP-11: settle whether a swap gone back after the replay can leave a store the old build cannot read" :state :todo)
+  (:id "t-sw-back-after-write" :type :task :title "SWAP-11: keep the store readable on --swap-back" :state :done
+   :note "Replay preserves the format of an already migrated session store. Restore can still commit and compact before the last refusal. Check reader floors both ways before exec."
+   :evidence ("src/server/swap.cpp swapTargetFrom, tests/server/swap_test.cpp swap_unit_target" "tests/store/store_test.cpp store_unit_formats and store_unit_migrate" "docs/builds.md The swap"))
   (:id "t-sw-exit-environment" :type :task :title "SWAP-19: a failed store's exit, not counted as the build crashing" :state :todo)
   ; Glenn, 2026-12-08, asked whether nexus runs before he logs in (it does not: the server and the window are launch
   ; agents of his login session): "Can we do this? It would be good and then I could set my machine so if it reboots,

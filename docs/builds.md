@@ -595,6 +595,13 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that
   refuses the record execs the old binary back with it (`--swap-back`), which adopts it all again and drains. In every
   one of these nothing it runs ends.
+- **Can the old build still read the store?** A server that reached its swap point already migrated any legacy
+  AI tabs on its first open. Replaying its session records alone leaves their format intact. But the target can
+  still refuse after restoring accounts or ensuring the primary session. Those steps can commit a record and
+  trigger a snapshot before the new server starts serving. At the request and again before exec, the running
+  server therefore checks the formats rule in both directions for records, snapshots and config. A higher target
+  writer is fine if its minimum reader still fits the running build. Otherwise the server drains before the target
+  can replay the store. This extra check applies to in-place swaps only (`swap_unit_target`, `store_unit_formats`).
 - **What the swap point keeps.** The record carries the drivers, the services, the store's lock and the directory, and
   nothing else, so the swap point waits for whatever else the server holds: a pasted value held for its file (it has
   one chance), a sign-in's process being cancelled, a config push's child (`ExecDropsNothing` in
