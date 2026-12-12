@@ -405,8 +405,7 @@ async def _linked_account(rpc):
         raise Failure("Muse could not verify the browser-linked account.")
 
 
-def _tier(snapshot):
-    tier = snapshot.get("tierName")
+def _tier(tier):
     return tier if isinstance(tier, str) and 0 < len(tier.strip()) <= 128 else "subscription"
 
 
@@ -418,9 +417,10 @@ async def turn_tier(rpc, report_usage):
     if not isinstance(snapshot, dict):
         return "subscription"
     usage = snapshot.get("usage")
-    if isinstance(usage, dict):
-        report_usage(usage)
-    return _tier(snapshot)
+    if not isinstance(usage, dict):
+        return "subscription"
+    report_usage(usage)
+    return _tier(usage.get("tier"))
 
 
 async def subscription_tier(rpc):
@@ -432,7 +432,7 @@ async def subscription_tier(rpc):
         raise Failure("Muse reports this account has no active subscription.", "no-credential", revoked=True)
     if result.get("subscriptionActive") is not True:
         raise Failure("Muse could not verify an active subscription.")
-    return _tier(result)
+    return _tier(result.get("tierName"))
 
 
 @contextmanager

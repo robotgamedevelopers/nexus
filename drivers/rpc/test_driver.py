@@ -1491,9 +1491,40 @@ class Protocol(unittest.TestCase):
             self.assertEqual(reply[-2]["code"], "usage-limit", reply)
             self.assertEqual(reply[-2].get("resets_at"), 1796090400, reply)
 
+    def test_muse_account_refusals_end_the_driver_without_another_turn(self):
+        for detail in ({"code": 401}, {"code": 402}, {"code": 403},
+                       {"code": -32000, "data": {"kind": "payment"}},
+                       {"code": -32000, "message": "Payment required"},
+                       {"code": -32000, "message": "Authentication required."}):
+            with self.subTest(start=detail), self.driver("muse") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": detail}}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-2]["code"], "no-credential", events)
+                self.assertIn("sign-in", events[-2]["fix"])
+                self.assertEqual(events[-1]["outcome"], "error")
+                self.assertEqual(p.wait(timeout=3), 1)
+                methods = (home / "methods.log").read_text().split()
+                self.assertEqual(methods.count("turn/start"), 1)
+                self.assertNotIn("usage/refresh", methods)
+
+        for detail, code in (({"kind": "auth"}, "no-credential"),
+                             ({"kind": "payment"}, "no-credential"),
+                             ({"kind": "internal", "message": "payment processor offline"}, "harness"),
+                             ({"quota": {"limitKind": "tierLimit"}}, "usage-limit")):
+            with self.subTest(end=detail), self.driver("muse") as (p, home):
+                ended = {"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t",
+                                                                "terminal": "failed", "error": detail}}
+                (home / "prompt-errors.json").write_text(json.dumps({"events": [ended],
+                                                                      "response": {"result": {"turnId": "t"}}}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-2]["code"], code, events)
+                if code == "no-credential":
+                    self.assertEqual(p.wait(timeout=3), 1)
+
     def test_muse_turns_only_read_the_account_and_usage_cache(self):
         with self.driver("muse") as (p, home):
-            for n, cache in enumerate(({}, {"usage": None}, {"usage": {"weekly": {"usedPercent": 37}}}), 1):
+            cached = {"usage": {"tier": "Plan", "weekly": {"usedPercent": 37}}}
+            for n, cache in enumerate(({}, {"usage": None}, cached), 1):
                 (home / "usage-answers.json").write_text(json.dumps({"usage/read": cache}))
                 reply = self.reply(p, n)
                 self.assertEqual(reply[-1]["outcome"], "ok", reply)
@@ -1501,9 +1532,10 @@ class Protocol(unittest.TestCase):
                 self.assertNotIn("usage/refresh", methods)
                 self.assertEqual(methods.count("account/read"), n)
                 self.assertEqual(methods.count("usage/read"), n)
-                if n == 2:
+                if n <= 2:
                     self.assertFalse(any(event["kind"] == "quota" for event in reply))
                 if n == 3:
+                    self.assertIn({"kind": "credential", "billing": "subscription", "plan": "Plan"}, reply)
                     self.assertIn({"kind": "quota", "minutes": 10080, "used_percent": 37}, reply)
 
     def test_out_of_credits_reset_from_the_usage_the_turn_read(self):

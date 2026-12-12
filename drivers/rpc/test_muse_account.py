@@ -71,11 +71,11 @@ class AccountTests(unittest.TestCase):
                 return self.account if method == "account/read" else self.snapshot
 
         linked = {"state": "accountLogin", "credentialRequired": True}
-        quota = {"weekly": {"usedPercent": 27}}
+        quota = {"tier": "Plan", "weekly": {"usedPercent": 27}}
         for snapshot, plan, expected in (
                 (None, "subscription", []),
                 ({}, "subscription", []),
-                ({"tierName": "Plan", "usage": quota}, "Plan", [quota])):
+                ({"usage": quota}, "Plan", [quota])):
             rpc, reported = Stub(linked, snapshot), []
             self.assertEqual(asyncio.run(turn_tier(rpc, reported.append)), plan)
             self.assertEqual(reported, expected)

@@ -283,7 +283,7 @@ for line in sys.stdin:
     elif m == "usage/refresh":
         result = {"subscriptionActive": not bad, "tierName": "test-subscription"}
     elif m == "usage/read":
-        result = {"usage": {"weekly": {"usedPercent": 112}}}
+        result = {"usage": {"tier": "test-subscription", "weekly": {"usedPercent": 112}}}
     elif m in {
         "thread/start",
         "thread/resume",
@@ -595,13 +595,13 @@ for line in sys.stdin:
             steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
             refuse = prompt == "steer-refuse"
     # A test's answers to the usage reads (usage/read, usage/refresh, account/rateLimits/read, _x.ai/billing): each
-    # method's fields replace those above.
+    # method's fields replace those above. Replace the whole Muse snapshot so {} is a truly empty cache.
     answers = home / "usage-answers.json"
     if answers.exists():
         replies = json.loads(answers.read_text())
         key = "usage/read-after-prompt" if m == "usage/read" and prompts and "usage/read-after-prompt" in replies else m
         if key in replies:
-            result = {**result, **replies[key]}
+            result = replies[key] if m == "usage/read" else {**result, **replies[key]}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
         if method == AWAIT:
