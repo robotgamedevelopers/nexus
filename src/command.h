@@ -25,6 +25,8 @@ struct CommandResult {
     int code = 0;               // the exit status, or the signal
     std::string out;
     std::string err;
+    // Optional short, local wording for a small screen. Never copied from command output.
+    std::string failureLine = {};
 };
 
 // Runs a command, giving up after `timeoutSeconds`. The seam that tests fill with a fake: no test spawns a process.
