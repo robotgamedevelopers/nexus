@@ -17,6 +17,7 @@ if(NOT ROOT)
 endif()
 set(failures "")
 include("${CMAKE_CURRENT_LIST_DIR}/network_scan.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/tailscale_link.cmake")
 
 # Info.plists: the usage descriptions each may declare.
 set(plists

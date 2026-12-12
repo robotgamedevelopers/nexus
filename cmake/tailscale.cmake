@@ -21,6 +21,35 @@
 #   NEXUS_GO_BUILDCACHE      Go's build cache (default: <build>/go/build)
 #   NEXUS_TAILSCALE_DOWNLOADS  llvm-mingw on Windows (default: <build>/go/downloads)
 
+# Links the shim into target: nexus's build, or with TESTHOOKS the test program's; the build order; and on Windows the
+# manifest and the DLL beside the program.
+function(nexus_link_tailscale target)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "TESTHOOKS" "" "")
+    # At this pin tsnet can probe the LAN even when the selected peer is on the tailnet.
+    # Keep that stack out of the Mac application until a no-probe transport is verified.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT (arg_TESTHOOKS AND target STREQUAL "tailscale_test"))
+        message(FATAL_ERROR "Local Network: the embedded node is test-only on macOS (docs/tailscale.md)")
+    endif()
+    set(variant nts)
+    if(arg_TESTHOOKS)
+        set(variant nts_test)
+    endif()
+    set(library ${nexus_ts_target_${variant}})
+    target_link_libraries(${target} PRIVATE ${library})
+    add_dependencies(${target} ${library}_shim)
+    if(WIN32)
+        target_sources(${target} PRIVATE ${nexus_ts_root}/cmake/windows10.manifest)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${nexus_ts_dll_${variant}} $<TARGET_FILE_DIR:${target}>
+            VERBATIM)
+    endif()
+endfunction()
+
+# The offline Mac link test imports the same function, without setting up Go or the build tree.
+if(CMAKE_SCRIPT_MODE_FILE)
+    return()
+endif()
+
 get_filename_component(nexus_ts_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 include(${nexus_ts_root}/src/tailscale/pins.cmake)
 set(nexus_ts_source ${nexus_ts_root}/src/tailscale)
@@ -263,27 +292,3 @@ add_custom_target(nexus_tailscale_environment
     WORKING_DIRECTORY ${nexus_ts_source}
     COMMENT "Writing src/tailscale/shim/environment.go from src/tailscale/environment.txt"
     VERBATIM)
-
-# Links the shim into target: nexus's build, or with TESTHOOKS the test program's; the build order; and on Windows the
-# manifest and the DLL beside the program.
-function(nexus_link_tailscale target)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "TESTHOOKS" "" "")
-    # At this pin tsnet can probe the LAN even when the selected peer is on the tailnet.
-    # Keep that stack out of the Mac application until a no-probe transport is verified.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT (arg_TESTHOOKS AND target STREQUAL "tailscale_test"))
-        message(FATAL_ERROR "Local Network: the embedded node is test-only on macOS (docs/tailscale.md)")
-    endif()
-    set(variant nts)
-    if(arg_TESTHOOKS)
-        set(variant nts_test)
-    endif()
-    set(library ${nexus_ts_target_${variant}})
-    target_link_libraries(${target} PRIVATE ${library})
-    add_dependencies(${target} ${library}_shim)
-    if(WIN32)
-        target_sources(${target} PRIVATE ${nexus_ts_root}/cmake/windows10.manifest)
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${nexus_ts_dll_${variant}} $<TARGET_FILE_DIR:${target}>
-            VERBATIM)
-    endif()
-endfunction()

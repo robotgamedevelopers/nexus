@@ -115,6 +115,11 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
 // only a label on that path. An explicit ssh destination (including user@host) is a separate path.
 bool localServerName(std::string_view name);
 
+// Pure desktop route selection, shared by the window and its offline tests. A command
+// override changes the command alone. The local route is also used for attachment uploads.
+bool desktopBootstrap(const std::string& host, bool defaultServer, bool macOS, const std::string& command,
+                      Bootstrap* out, std::string* why);
+
 // Local always resolves to numeric loopback, without ssh or DNS. For a remote server, take the
 // preset numeric address if supplied, otherwise resolve ssh's HostName (ssh -G), IPv4 first.
 bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why,

@@ -1733,10 +1733,10 @@ int nexusClientMain(int argc, char** argv) {
 #if NEXUS_LIVE_LINK
     // No server named, by --server or a `server` line in the config: the server on this machine, reached with no ssh
     // (docs/setup.md; below).
-    bool localServer = false;
+    [[maybe_unused]] bool defaultServer = false;
     if (server == nullptr && state == nullptr && shot == nullptr && !demo && !demoTerminal && !bench && !printConfig) {
         server = clientConfig().serverHost.c_str();
-        localServer = !clientConfig().serverSet;
+        defaultServer = !clientConfig().serverSet;
     }
 #endif
     if (server != nullptr) {
@@ -2056,35 +2056,19 @@ int nexusClientMain(int argc, char** argv) {
     if (server != nullptr) {
 #if NEXUS_LINK
         link::ClientLink::Options options;
-        if (std::string why; !link::sshHostUsable(server, &why)) {
-            std::fprintf(stderr, "nexus: the server: %s\n", why.c_str());
+        const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;
+        if (std::string why; !link::desktopBootstrap(server, defaultServer, NEXUS_MACOS, command,
+                                                      &options.bootstrap, &why)) {
+            std::fprintf(stderr, "nexus: %s\n", why.c_str());
             return 2;
         }
-        options.bootstrap.host = server;
-        // --server-command, else the config's server-command: run in place of nexus-server new (the mock, docs/mock.md).
-        const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;
-        // The server on this machine (no server named): `nexus-server new` run here, with no ssh, so a Mac needs no
-        // Remote Login and no key to itself; the one `nexus server setup` placed, by its path, since a login shell's
-        // PATH need not hold ~/.local/bin (docs/setup.md).
-        // A custom command changes what runs, never where it runs. On macOS even an explicit
-        // localhost must stay here: an ssh alias for it could otherwise point at the LAN.
-#if NEXUS_MACOS
-        localServer = localServer || link::localServerName(server);
-#endif
-        options.bootstrap.local = localServer;
-        a.host.localServer = localServer;
-        if (localServer && command.empty()) {
+        a.host.localServer = options.bootstrap.local;
+        // Use the server setup placed here even when the login shell's PATH omits ~/.local/bin.
+        if (options.bootstrap.local && command.empty()) {
             if (const char* homeVar = std::getenv("HOME"); homeVar != nullptr && *homeVar == '/') {
                 const std::string placed = std::string(homeVar) + "/.nexus/server/current/bin/nexus-server";
                 std::error_code ec;
                 if (std::filesystem::exists(placed, ec)) options.bootstrap.command = {placed, "new"};
-            }
-        }
-        if (!command.empty()) {
-            std::string why;
-            if (!link::serverCommandWords(command, &options.bootstrap.command, &why)) {
-                std::fprintf(stderr, "nexus: --server-command: %s\n", why.c_str());
-                return 2;
             }
         }
 #else
