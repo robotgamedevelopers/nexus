@@ -1213,8 +1213,8 @@
   (:id "t-look-settings-sweep" :type :task :title "Move every remaining hard-coded look value, timing, sound cue and client rule into config or Starlark" :state :todo
    :note "Started with scanner_motion and caret_motion (2026-11-30). The list of what remains, with file and line, was made by a sweep of src/view.cpp, window_app, frame_host, main, cursor, credits_bubble, ui_audio and the rest. 2026-11-30, Glenn: \"Please add all these to roadmap\" (this sweep, still open; not duplicated in fleet-nexus).")
   (:id "t-ui-rules-to-config" :type :task :title "Sprint tab at Command-1, AI tabs and terminals move into the client config" :state :done
-   :evidence ("policy/rules/config.json tab_groups, policy/native/src/ui_layer.rs tab_groups_are_local_and_number_keys_follow_the_strip, tests/window/ui_layer_test.cpp ui_layer_unit")
-   :note "The machine's ui-layer.json can override the bundle's tab groups through nexus_ui. Command-1 still selects the first tab. The git history and remote relay for the broader client config remain in t-client-config.")
+   :evidence ("policy/rules/config.json tab_groups, policy/native/src/ui_layer.rs shipped_tab_groups_are_visible_and_locked, tests/window/ui_layer_test.cpp ui_layer_unit")
+   :note "The shipped client config defines dashboards first (sprint at Command-1), then AIs, then terminals. Only terminals are closable. nexus_ui can show the groups but cannot change them.")
   (:id "t-server-config-json" :type :task :title "Server key-value config and drivers file as documented JSON in nexus-config" :state :todo)
   (:id "t-config-remote-signin" :type :task :title "In-app GitHub sign-in for config pushes" :state :todo)
   (:id "t-config-history-pruning" :type :task :title "Config history pruning: whether and how" :state :todo)

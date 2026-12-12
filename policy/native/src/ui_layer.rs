@@ -46,6 +46,7 @@ pub const LOCKED: &[(&str, &str)] = &[
     ("hold_on_enter", "Enter holds the message in its AI tab (AGENTS.md, \"AI tabs\")"),
     ("model_effort_keys", "Command-M and Command-E open the model and effort pickers (AGENTS.md, \"AI tabs\")"),
     ("hide_mode_keys", "Command-H toggles hide mode (AGENTS.md, \"AI tabs\")"),
+    ("tab_groups", "the strip holds the sprint tab, then the AIs, then the terminals (AGENTS.md, \"Tabs\")"),
     ("tab_reorder", "Command-Shift-PageUp and PageDown reorder a tab within its group (AGENTS.md, \"Tabs\")"),
     ("reorder_tabs", "click-drag reorders a tab within its group (AGENTS.md, \"Tabs\")"),
     ("ui_style.zoom_step", "the text scale moves in steps of 0.1 (AGENTS.md, \"Tabs\")"),
@@ -347,48 +348,33 @@ mod tests {
     }
 
     #[test]
-    fn tab_groups_are_local_and_number_keys_follow_the_strip() {
-        fn window(settings: &Value) -> Value {
-            let layer = layer_text(settings);
-            let program = crate::compile_inputs(&None, "client", None, Some(layer.as_bytes())).unwrap();
-            let state = json!({"tab": "terminal", "active_tab": 2, "tab_count": 3, "prompt_open": false,
-                               "has_status": false, "ui": {}});
-            let result = program.call("handle", "window", state).unwrap();
-            serde_json::from_str(&result).unwrap()
-        }
-        let (mut settings, mut history) = (json!({}), Vec::new());
-        let default = window(&settings);
-        let custom = json!([
-            {"id": "terminals", "types": ["terminal"], "closable": true},
-            {"id": "ais", "types": ["ai"]},
-            {"id": "dashboards", "types": ["dashboard"]}
-        ]);
-        run(&mut settings, &mut history, request("set", "tab_groups", Some(custom.clone()))).unwrap();
+    fn shipped_tab_groups_are_visible_and_locked() {
         let shipped: Value = serde_json::from_str(crate::SHIPPED_CONFIG).unwrap();
-        let shown = show(&shipped, &settings, Some("tab_groups")).unwrap();
-        assert_eq!(shown["effective"], custom);
-        assert_eq!(shown["shipped"], json!([
+        let shown = show(&shipped, &json!({}), Some("tab_groups")).unwrap();
+        assert!(shown["locked"].as_str().unwrap().contains("locked"));
+        assert_eq!(shown["effective"], json!([
             {"id": "dashboards", "types": ["dashboard"], "closable": false},
             {"id": "ais", "types": ["ai"], "closable": false},
             {"id": "terminals", "types": ["terminal"], "closable": true}
         ]));
-        let changed = window(&settings);
-        for (app, expected) in [(&default, &shown["shipped"]), (&changed, &custom)] {
-            assert_eq!(app["tab_groups"].as_array().unwrap().len(), 3);
-            for i in 0..3 {
-                assert_eq!(app["tab_groups"][i]["types"], expected[i]["types"]);
+        let program = crate::compile_inputs(&None, "client", None, None).unwrap();
+        let state = json!({"tab": "dashboard", "active_tab": 0, "tab_count": 3, "prompt_open": false,
+                           "has_status": false, "ui": {}});
+        let result = program.call("handle", "window", state).unwrap();
+        let app: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(app["tab_groups"].as_array().unwrap().len(), 3);
+        for i in 0..3 {
+            for key in ["id", "types", "closable"] {
+                assert_eq!(app["tab_groups"][i][key], shown["effective"][i][key]);
             }
-            assert_eq!(app["closable"], true);
-            assert!(app["shortcuts"].as_array().unwrap().contains(&json!(["Command+1", "select_tab", 0])));
         }
-        run(&mut settings, &mut history, request("undo", "", None)).unwrap();
-        assert_eq!(window(&settings), default);
+        assert!(app["shortcuts"].as_array().unwrap().contains(&json!(["Command+1", "select_tab", 0])));
     }
 
     #[test]
     fn locked_and_unknown_keys_are_refused() {
         let s = json!({});
-        for key in ["overlay_hotkey", "ui_scroll.spring_omega", "ui_keys.submit", "tab_reorder", "reorder_tabs"] {
+        for key in ["overlay_hotkey", "ui_scroll.spring_omega", "ui_keys.submit", "tab_groups"] {
             let why = plan(&s, &[], &request("set", key, Some(json!(1)))).unwrap_err().to_string();
             assert!(why.contains("locked") && why.contains("AGENTS.md"), "{key}: {why}");
         }
