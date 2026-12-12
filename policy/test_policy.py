@@ -680,6 +680,25 @@ class PersonalPolicy(unittest.TestCase):
         prompt, _ = ai_identity.resolve(config, "review", "codex")
         self.assertIn(f"Home checkout: {real}\n", prompt)
 
+    def test_a_home_whose_git_is_a_gitfile_or_link_is_refused(self):
+        # The sandbox lets an AI rename its home's .git aside and put a gitfile or a link to a git directory of its
+        # own making there: the server's git would read that config. Refused, and no git runs in it.
+        import ai_identity
+        home = self.committed_home()
+        aside = home.parent / "aside"
+        (home / ".git").rename(aside)
+        for how in ("gitfile", "symlink"):
+            (home / ".git").unlink(missing_ok=True)
+            if how == "gitfile":
+                (home / ".git").write_text(f"gitdir: {aside}\n")
+            else:
+                (home / ".git").symlink_to(aside)
+            self.checked_ai(home)
+            config = json.loads((self.profile / "identities.json").read_text())
+            with self.assertRaises(ValueError) as caught:
+                ai_identity.resolve(config, "review", "codex")
+            self.assertIn("gitfile or a link", str(caught.exception))
+
     def test_check_starts_the_driver_and_publishes_nothing(self):
         server = self.profile.parent / "server-home"
         server.mkdir()
