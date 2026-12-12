@@ -457,6 +457,29 @@ void test_board_cas_and_concurrency() {
     check(bus.board("emma", true).find("[taken by ") != std::string::npos, "taken note visible in board all");
 }
 
+// No cap on open board notes per author: one AI's 51st and 200th notes post (Glenn, 2026-12-12, "There should be no
+// limit to board size"). Pending wakes keep kMaxOpenWakesPerAuthor.
+void test_board_no_cap_per_author() {
+    std::printf("-- board_no_cap_per_author\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    bool all_ok = true, ok51 = false, ok200 = false;
+    for (int i = 1; i <= 200; ++i) {
+        const BoardPostReceipt rc = bus.board_post(BoardPostRequest{"emma", {}, "note " + std::to_string(i), {}});
+        all_ok = all_ok && rc.status.ok && !rc.id.empty();
+        if (i == 51) ok51 = rc.status.ok;
+        if (i == 200) ok200 = rc.status.ok;
+    }
+    check(ok51, "51st open note from one AI posts");
+    check(ok200, "200th open note from one AI posts");
+    check(all_ok, "every one of 200 open notes from one AI posts");
+}
+
 
 void test_store_refusals_cas_and_corruption() {
     std::printf("-- store_refusals_cas_and_corruption\n");
@@ -946,6 +969,7 @@ int main() {
     test_reconcile_and_wake_failures();
     test_scheduled_and_repeating();
     test_board_cas_and_concurrency();
+    test_board_no_cap_per_author();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
