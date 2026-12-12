@@ -2,6 +2,7 @@
 // intentional stops (exit 0), and post-start build failures (models/supervision/Supervision.tla).
 
 #include "server/supervision.h"
+#include "server/supervisor_build.h"
 
 #include "launch_mode.h"
 #include "server/home.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -975,6 +977,7 @@ struct SupervisorLoop::Run {
     Result& r;
     std::unique_ptr<store::FileLock> hold;
     std::unique_ptr<store::FileLock> rbHold;
+    SupervisorBuild runningBuild;
     bool pastLock = false;
 
     Run(SupervisorLoop& s, Result& res) : sup(s), r(res) {}
@@ -982,6 +985,7 @@ struct SupervisorLoop::Run {
     ~Run() {
         rbHold.reset();
         sup.rbLocked_ = false;
+        runningBuild.reset();
         hold.reset();
         sup.locked_ = false;
         sup.phase_ = "idle";
@@ -1026,6 +1030,7 @@ struct SupervisorLoop::Run {
         }
         if (pastLock) {
             at("unlock");
+            runningBuild.reset();
             hold.reset();
             sup.locked_ = false;
             pastLock = false;
@@ -1140,6 +1145,8 @@ struct SupervisorLoop::Run {
             s = sup.fs_.lock(sup.superviseDir_, store::LockMode::Exclusive, hold);
             if (s.is_ok()) {
                 sup.locked_ = true;
+                if (!sup.options_.running_program.empty())
+                    runningBuild.publish(sup.superviseDir_, sup.options_.running_program);
                 break;
             }
             if (s.code() != Status::Code::Busy) {
@@ -2182,6 +2189,11 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     }
 
     if (!statusOnly && !runOpts.stop_requested) {
+#if defined(__linux__)
+        // Resolve our own program once. A supervisor resumed by exec reports the new image under the same PID.
+        char self[PATH_MAX];
+        if (::realpath("/proc/self/exe", self)) runOpts.running_program = self;
+#endif
         gSuperviseStop = 0;
         struct sigaction sa{};
         sa.sa_handler = onSuperviseSignal;

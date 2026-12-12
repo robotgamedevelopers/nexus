@@ -11,6 +11,7 @@
 //                           released by the OS however the process ends) keeps at most one supervisor running
 //   supervise/state         durable supervision record: `build`, `crashes`, `halted`, `stopped`, `picked`, and `shun`
 //                           (builds already rolled back from so a dual-broken pair never ping-pongs across restarts)
+//   supervise/running-build live Linux supervisor hash, valid only with a matching process-owned record lock
 //   supervise/stopped       atomic intentional-stop marker written by `nexus-server stop` / `Reap(0)`
 //   supervise/picked        atomic explicit-handover target marker (`<hash>\n`) written by `handover <target>`
 //   supervise/.state-*      interrupted state/marker writes, removed under the lock after syncing `supervise/`
@@ -168,6 +169,7 @@ struct Options {
     Fault fault = Fault::None;
     // How a start reaches launchd (server/launch_agent.h); unset: the real one for the home given.
     std::optional<launch::Seam> launch;
+    std::string running_program{};  // resolved supervisor program for live build reporting on Linux
 };
 
 struct Result {
