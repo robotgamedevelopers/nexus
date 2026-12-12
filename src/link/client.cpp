@@ -132,6 +132,7 @@ void ClientLink::run() {
     bool failedLast = false;    // the latest attempt failed: the phase says so, with why
     bool lostLogged = false;
     std::uint64_t handed = 0;   // actions moved into a session (each once: one sent again is not counted again)
+    sync::UiBundleRef bundleHanded;   // the client UI bundle last handed to uiBundleArrived, as the link read it
     int lastUnknown = 0;
     std::string why;
     const CommandRunner run = linkRunner(options_.run);
@@ -312,6 +313,13 @@ void ClientLink::run() {
                 s.sent != lastHanded || s.reconnects != lastReconnects || s.phase != lastPhase) {
             if (live) {
                 s.sessions = session->state();
+                // The server's client UI bundle, to the window's taker now, on this thread: never from a frame, which a
+                // hidden overlay does not draw (models/UiBundle.tla Settles; window_functional_client_bundle_hidden).
+                if (const sync::UiBundleRef& bundle = s.sessions.uiBundle();
+                        bundle && options_.uiBundleArrived && bundle != bundleHanded) {
+                    bundleHanded = bundle;
+                    options_.uiBundleArrived(bundle);
+                }
                 // What a later server's state held that this window skipped (sync/sessions.h): logged when it changes,
                 // so a window that shows a notice for an unknown entry kind says why.
                 if (s.sessions.unknown() != lastUnknown) {

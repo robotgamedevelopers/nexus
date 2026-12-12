@@ -148,6 +148,11 @@ Next ==
     \/ \E b \in Bundles : Deploy(b)
     \/ \E w \in Windows, b \in Bundles : LocalEdit(w, b)
 
+\* Weak fairness on Deliver is an obligation on the code: a window takes in what its link carries whatever else it
+\* is doing. 1.0.70 broke it: the bundle was handed over only from a frame (FrameHost::pollLink), and an overlay not
+\* yet shown after a launch or restart draws none, so Deliver stayed enabled and was never taken (the MacBook,
+\* 2026-12-12). The link's thread hands it over now (src/link/client.cpp, ClientLink::Options::uiBundleArrived),
+\* checked by window_functional_client_bundle_hidden.
 Spec == Init /\ [][Next]_vars /\ \A w \in Windows : WF_vars(Deliver(w))
 
 ----------------------------------------------------------------------------

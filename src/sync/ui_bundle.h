@@ -20,6 +20,9 @@
 // before this states no kCapUiBundle, and its link carries none (and one that got the field would skip it, as schema's
 // tables skip a field a reader does not know).
 //
+// The window takes in each bundle on its link's thread (link::ClientLink::Options::uiBundleArrived), never from a
+// frame: a hidden overlay draws none (models/UiBundle.tla, the fairness on Deliver).
+//
 // models/UiBundle.tla is the model (InSync, NeverAdoptInvalid, OlderLeavesLocal, WritesOnlyOverBase), and
 // tests/sync/ui_bundle_walk.cpp binds this code to it through models/UiBundleTrace.tla. No OS, no time.
 
