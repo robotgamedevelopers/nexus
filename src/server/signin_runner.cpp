@@ -784,6 +784,12 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
                     case 15: reason = "The Personal workspace reports the Free plan. This slot requires a paid ChatGPT subscription."; break;
                 }
             }
+            if (provider == "muse" && status && WIFEXITED(st) && !endedByUs && !reported) {
+                switch (WEXITSTATUS(st)) {
+                    case 25: reason = sync::kMuseUnavailable; break;
+                    case 26: reason = sync::kMuseStartFresh; break;
+                }
+            }
             events_.exited(account, id, reason);
         }
         return;

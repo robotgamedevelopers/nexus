@@ -70,6 +70,8 @@ CODEX_CODE = re.compile(r"one-time code[^\r\n]*[\r\n]+\s*([A-Z0-9]{2,16}(?:-[A-Z
 # notice names it: SignInDesk::exited), and its page says so.
 CODEX_NO_DEVICE = b"device code login is not enabled"
 CODEX_NO_DEVICE_STATUS = 24
+MUSE_UNAVAILABLE = 25
+MUSE_START_FRESH = 26
 PAGE_SAY = "?page "
 
 
@@ -253,6 +255,44 @@ def staging_directory(home, resume=None):
 class GrantCheckAttempted(OSError):
     """Another recovery attempt could mint a second Muse key."""
 
+    status = 1
+
+
+def muse_outage(stage):
+    """Count failed checks on this stage only. Older helpers can still read its journal."""
+    failure = GrantCheckAttempted(errno.EAGAIN, "Muse unavailable")
+    with locked_directory(stage, exclusive=True) as fd:
+        try:
+            os.mkdir(".nexus-muse-retry", 0o700, dir_fd=fd)
+            failure.status = MUSE_UNAVAILABLE
+        except FileExistsError:
+            try:
+                os.mkdir(".nexus-muse-fresh", 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            failure.status = MUSE_START_FRESH
+        os.fsync(fd)
+    return failure
+
+
+def muse_replacement(home):
+    """A new sign-in may supersede this exact failed check. Keep it if the person cancels."""
+    with locked_directory(home) as fd:
+        encoded = read_pending(fd)
+    if encoded is None:
+        return None
+    record = Pending.decode(encoded)
+    if record.provider != "muse" or record.phase != "checking":
+        return None
+    stage = home / record.stage
+    if not _stage_exists(home, stage) or _identity(stage) != record.stage_id:
+        return None
+    try:
+        marker = (stage / ".nexus-muse-fresh").lstat()
+    except FileNotFoundError:
+        return None
+    return encoded if stat.S_ISDIR(marker.st_mode) else None
+
 
 def _retryable(error):
     if isinstance(error, GrantCheckAttempted):
@@ -315,10 +355,18 @@ def recover(home, provider, module, binary, *, promote=None, expected_pending=No
         # Both prepare and Login.poll retry local I/O. Until the new phase is durable
         # that retry would also repeat the provider call. Leave recovery to the next sign-in.
         try:
-            if not module.check_grant(binary, stage):
+            try:
+                active = module.check_grant(binary, stage)
+            except OSError as error:
+                if error.errno == errno.EAGAIN:
+                    raise muse_outage(stage) from error
+                raise
+            if not active:
                 return abandon()
             approved = record._replace(stamp=module.grant_stamp(stage), phase="approved")
             _publish(home, approved.encode(), replaces=encoded)
+        except GrantCheckAttempted:
+            raise
         except OSError as error:
             raise GrantCheckAttempted(error.errno, "Could not finish the Muse grant check") from error
         record, encoded = approved, approved.encode()
@@ -376,7 +424,8 @@ def prepare(home, provider, module, binary, *, sleep=time.sleep):
     enrolled; else (False, the provider's grant stamp before this login)."""
     for attempt in range(len(RETRY_DELAYS) + 1):
         try:
-            if recover(home, provider, module, binary) or enrolled(home, provider):
+            fresh = provider == "muse" and muse_replacement(home) is not None
+            if not fresh and (recover(home, provider, module, binary) or enrolled(home, provider)):
                 return True, None
             prior = module.grant_stamp(home)
             break
@@ -417,6 +466,7 @@ class Login:
         self.binary = binary
         self.prior = prior
         self.pending = None
+        self.replaces = muse_replacement(home) if provider == "muse" else None
         self.published = False
         self.retry_at = 0
         self.retries = 0
@@ -531,8 +581,13 @@ class Login:
                     _identity(stage) if stage else None,
                     "saving" if saving else ("checking" if checking else "approved"),
                 ).encode()
-            _publish(self.home, self.pending)
+            _publish(self.home, self.pending, replaces=self.replaces)
             self.published = True
+            if self.replaces is not None:
+                old = Pending.decode(self.replaces)
+                stage = self.home / old.stage
+                if _stage_exists(self.home, stage) and _identity(stage) == old.stage_id:
+                    shutil.rmtree(stage)
         if not recover(
             self.home,
             self.provider,
@@ -580,6 +635,8 @@ class Login:
                     self.retry_at = time.monotonic() + RETRY_DELAYS[self.retries]
                     self.retries += 1
                     return
+                if isinstance(error, GrantCheckAttempted):
+                    self.result = error.status
             except EnrollmentRefused as error:
                 self.result = error.code
             except (ValueError, RuntimeError):
@@ -925,7 +982,10 @@ def main():
     # The device flows print their verification page. A CLI opening the OS browser directly
     # would send it to whichever desktop happens to host the server. Keep that command local.
     with enrollment_lock(home):
-        done, prior = prepare(home, args.provider, module, str(args.binary))
+        try:
+            done, prior = prepare(home, args.provider, module, str(args.binary))
+        except GrantCheckAttempted as error:
+            return error.status
         if done:
             return 0
         staging = (

@@ -931,15 +931,9 @@ class EnrollmentRecovery(unittest.TestCase):
                         login.poll()
                         clock.return_value += 60
                         self.assertEqual(login.state()["phase"], "failed")
+                        self.assertEqual(login.result, 25)
                         check.assert_called_once_with("/fixture", stage)
                 self.assertEqual(muse_account.grant_stamp(home), old)
-                with patch.object(muse_account, "check_grant", side_effect=transient) as check:
-                    sleep = Mock()
-                    with self.assertRaises(OSError) as unavailable:
-                        prepare(home, "muse", muse_account, "/fixture", sleep=sleep)
-                    self.assertEqual(unavailable.exception.errno, errno.EAGAIN)
-                    check.assert_called_once_with("/fixture", stage)
-                    sleep.assert_not_called()
 
                 def recheck(binary, stage, active=active):
                     if active:
@@ -965,6 +959,50 @@ class EnrollmentRecovery(unittest.TestCase):
         return login
 
     @patch("nexus_rpc.enroll.time.monotonic", return_value=10)
+    def test_muse_second_outage_offers_fresh_sign_in_and_keeps_cancelled_stage(self, clock):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            self.write_grant(home, "muse", "old-fixture")
+            old = muse_account.grant_stamp(home)
+            sleep = Mock()
+
+            def begin():
+                return prepare(home, "muse", muse_account, "/fixture", sleep=sleep)
+
+            with patch.object(muse_account, "check_grant", side_effect=OSError(errno.EAGAIN, "fixture")) as check:
+                with muse_account.staged_login(home) as (stage, promote):
+                    self.write_grant(stage, "muse", "pending-fixture")
+                    login = self.muse_login(home, stage, promote)
+                    login.poll()
+                    self.assertEqual(login.result, 25)
+                    pending = (home / PENDING).read_bytes()
+                with self.assertRaises(OSError) as unavailable:
+                    begin()
+                self.assertEqual(unavailable.exception.errno, errno.EAGAIN)
+                self.assertEqual(unavailable.exception.status, 26)
+                self.assertEqual(begin(), (False, old))
+                with muse_account.staged_login(home) as (cancelled, _):
+                    pass
+                self.assertFalse(cancelled.exists())
+                self.assertTrue(stage.exists())
+                self.assertEqual((home / PENDING).read_bytes(), pending)
+                self.assertEqual(begin(), (False, old))
+                self.assertEqual(check.call_count, 2)
+                sleep.assert_not_called()
+            with muse_account.staged_login(home) as (fresh, promote):
+                self.write_grant(fresh, "muse", "replacement-fixture")
+                login = self.muse_login(home, fresh, promote)
+                self.assertEqual(muse_account.grant_stamp(home), old)
+                with patch.object(muse_account, "check_grant", return_value=True) as check:
+                    login.poll()
+                    check.assert_called_once_with("/fixture", fresh)
+                self.assertEqual(login.result, 0)
+            self.assertFalse(stage.exists())
+            self.assertFalse((home / PENDING).exists())
+            self.assertIsNotNone(enrolled(home, "muse"))
+            self.assertNotEqual(muse_account.grant_stamp(home), old)
+
+    @patch("nexus_rpc.enroll.time.monotonic", return_value=10)
     def test_muse_disk_retries_never_repeat_subscription_check(self, clock):
         from nexus_rpc import enroll
 
@@ -978,7 +1016,7 @@ class EnrollmentRecovery(unittest.TestCase):
                     publish = enroll._publish
 
                     def interrupt(*args, **kwargs):
-                        if "replaces" in kwargs:
+                        if kwargs.get("replaces") is not None:
                             raise OSError(errno.ENOSPC, "fixture")
                         return publish(*args, **kwargs)
 

@@ -2548,6 +2548,14 @@ void codex_device_desk() {
     b.claim(4, "w1", 0, false);
     const sync::SignInEffects plain = b.exited("c1", 4, "it exited 24");
     CHECK(plain.notes.size() == 1 && !holds(plain.notes[0].text, "device code"));
+    for (const auto* message : {sync::kMuseUnavailable, sync::kMuseStartFresh, "other exit"}) {
+        sync::SignInDesk muse;
+        muse.need(5, "m1", "muse");
+        muse.claim(5, "w1", 0, false);
+        const auto ended = muse.exited("m1", 5, message);
+        CHECK(ended.notes.size() == 1 && holds(ended.notes[0].text, message) == (std::string(message) != "other exit"));
+        CHECK(ended.start.empty() && ended.needAgain == std::vector<std::string>{"m1"});
+    }
 }
 
 // The hub hands a claim's offMachine to the desk (Hub::apply, SignInClaim): the Codex flow it starts is the device flow

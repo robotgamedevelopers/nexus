@@ -20,31 +20,36 @@ def walk(steps, directory):
             fixture.write_grant(stage, "muse", "fixture")
             login = fixture.muse_login(home, stage, promote)
             with patch("nexus_rpc.enroll.time.monotonic", return_value=1) as clock:
-                for _ in range(len(enroll.RETRY_DELAYS) + 1):
+                for _ in range(16):
                     login.poll()
                     clock.return_value += 60
-                yield "end"
+                yield str(login.result)
         for _ in range(steps - 1):
             try:
-                enroll.prepare(home, "muse", muse_account, "/fixture", sleep=lambda _: None)
-            except OSError as error:
-                if error.errno != errno.EAGAIN:
-                    raise
-            yield "end"
+                done, _ = enroll.prepare(home, "muse", muse_account, "/fixture", sleep=lambda _: None)
+            except enroll.GrantCheckAttempted as error:
+                yield str(error.status)
+            else:
+                yield "enrolled" if done else "fresh"
 
 
 def main():
     _, _seed, steps, target, *faults = sys.argv
-    if faults not in ([], ["--faulty-retry"]):
-        raise SystemExit("expected [--faulty-retry]")
+    if faults not in ([], ["--faulty-retry"], ["--faulty-stuck"]):
+        raise SystemExit("expected [--faulty-retry | --faulty-stuck]")
     events = []
 
     def outage(*args):
         events.append('"check"')
         raise OSError(errno.EAGAIN, "fixture")
 
-    retry = (lambda error: error.errno == errno.EAGAIN) if faults else enroll._retryable
-    with patch.object(muse_account, "check_grant", side_effect=outage), patch.object(enroll, "_retryable", retry):
+    retry = (lambda error: error.errno == errno.EAGAIN) if "--faulty-retry" in faults else enroll._retryable
+    replacement = (lambda home: None) if "--faulty-stuck" in faults else enroll.muse_replacement
+    with (
+        patch.object(muse_account, "check_grant", side_effect=outage),
+        patch.object(enroll, "_retryable", retry),
+        patch.object(enroll, "muse_replacement", replacement),
+    ):
         for event in walk(int(steps), Path(target).parent):
             events.append(f'"{event}"')
     Path(target).write_text("---- MODULE MuseGrantTraceData ----\nTrace == <<" + ", ".join(events) + ">>\n====\n")

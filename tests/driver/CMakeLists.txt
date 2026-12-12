@@ -382,6 +382,8 @@ tlc_test(tlc_enroll_journal_muse_grant MuseGrantTrace MuseGrantTrace.cfg pass
          PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3)
 tlc_test(tlc_enroll_journal_muse_grant_retry MuseGrantTrace MuseGrantTrace.cfg invariant
          PROPERTY SingleCheck PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3 FAULTY retry)
+tlc_test(tlc_enroll_journal_muse_grant_stuck MuseGrantTrace MuseGrantTrace.cfg invariant
+         PROPERTY FreshOffered PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3 FAULTY stuck)
 tlc_test(tlc_enroll_journal_witness_no_sweep EnrollJournal witnesses/WEnrollNoSweep.cfg invariant
          PROPERTY NoStageLeak)
 tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnrollKeepPending.cfg invariant

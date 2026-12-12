@@ -823,10 +823,14 @@ SignInEffects SignInDesk::exited(const std::string& account, std::uint64_t id, c
     // Codex refused its device flow (enroll.py's status 24: "device code login is not enabled"): the notice says so,
     // and what still works, rather than the plain "ended without a login".
     const bool refused = it->second.device && it->second.provider == "codex" && why == "it exited 24";
+    const bool muse = !it->second.denied && it->second.provider == "muse" &&
+        (why == kMuseUnavailable || why == kMuseStartFresh);
     end(account, it->second.denied ? SignInState::Cancelled : SignInState::Failed, out);
     if (refused && !out.notes.empty() && out.notes.back().account == account) {
         out.notes.back().text = account + "'s sign-in was refused by Codex: device code login is not enabled for its "
             "server. Sign in from nexus on the server machine, where Codex's browser sign-in works.";
+    } else if (muse && !out.notes.empty() && out.notes.back().account == account) {
+        out.notes.back().text = account + ": " + why;
     }
     // Its process has ended already: nothing to stop.
     out.stop.erase(std::remove(out.stop.begin(), out.stop.end(), account), out.stop.end());

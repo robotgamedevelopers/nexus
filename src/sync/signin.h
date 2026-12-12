@@ -114,6 +114,9 @@ bool claudePastePage(std::string_view url);
 bool signsInOnDevicePage(std::string_view provider);
 // Whether `provider`'s login is always its device flow, wherever the claim came from (Grok, Muse; not Codex).
 bool alwaysOnDevicePage(std::string_view provider);
+// Fixed Muse helper exits. The runner and the window show only these messages.
+inline constexpr char kMuseUnavailable[] = "Muse unavailable, try again later.";
+inline constexpr char kMuseStartFresh[] = "Muse unavailable again. Choose Sign In to start a fresh Muse sign-in.";
 // The enrollment helper's flags for a flow of `provider` (enroll.py): "--device" for a Codex flow that runs its device
 // flow (SignInDesk::startOf), so the helper runs `codex login --device-auth`; none for any other.
 std::vector<std::string> helperFlags(std::string_view provider, bool device);
