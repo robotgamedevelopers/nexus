@@ -1663,7 +1663,8 @@ void test('nexus_ask_secret agrees with the shared dialog cases', async () => {
     interface DialogCase {
         name: string;
         request: {account: string; what: string; why: string};
-        reply?: {outcome: 'stored'} | {outcome: 'refused'; reason: string};
+        scenario?: 'no-client' | 'busy' | 'turn-end';
+        reply?: {outcome: 'stored' | 'refused'; reason?: string; extra?: string};
         result: string;
     }
     const path = new URL('../../../../../tests/driver/ask_secret_cases.json', import.meta.url);
@@ -1671,21 +1672,34 @@ void test('nexus_ask_secret agrees with the shared dialog cases', async () => {
     assert.ok(cases.length > 0);
     for (const c of cases) {
         const { host, driver } = await started();
-        driver.feed(line({ kind: 'server', features: ['secrets'] }));
+        driver.feed(line({ kind: 'server', features: c.scenario === 'no-client' ? [] : ['secrets'] }));
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
         await settle();
         const { account, what, why } = c.request;
         const pending = host.harness.start.askSecret(account, what, why);
         await settle();
-        if (c.reply) {
-            assert.deepEqual(host.take(), [{ kind: 'ask-secret', ask: 1, ...c.request }], c.name);
+        const expected = c.reply || c.scenario === 'turn-end' ? [{ kind: 'ask-secret', ask: 1, ...c.request }] : [];
+        assert.deepEqual(host.take(), expected, c.name);
+        let answer: string;
+        if (c.scenario === 'busy') {
+            answer = await host.harness.start.askSecret(account, what, why);
             driver.feed(line({ kind: 'secret', ask: 1, ...c.reply }));
+            assert.equal(await pending, 'stored', c.name);
         } else {
-            assert.deepEqual(host.take(), [], c.name);
+            if (c.scenario === 'turn-end') {
+                host.harness.emit(result(S));
+                await settle();
+            } else if (c.reply) {
+                driver.feed(line({ kind: 'secret', ask: 1, ...c.reply }));
+            }
+            answer = await pending;
         }
-        assert.equal(await pending, c.result, c.name);
-        host.harness.emit(result(S));
+        assert.equal(answer, c.result, c.name);
+        if (c.scenario !== 'turn-end') host.harness.emit(result(S));
         await settle();
+        const output = host.take();
+        assert.deepEqual(output.map((m) => m.kind), ['done'], c.name);
+        if (c.reply?.extra) assert.ok(!JSON.stringify([answer, output, host.logs]).includes(c.reply.extra), c.name);
     }
 });
 
