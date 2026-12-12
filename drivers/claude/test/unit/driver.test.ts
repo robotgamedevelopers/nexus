@@ -1982,9 +1982,18 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     await settle();
     const ask = host.harness.start.ledger;
     assert.ok(ask);
-    const sweep = host.take().find(m => m.kind === 'ledger');
-    assert.ok(sweep?.kind === 'ledger' && sweep.action === 'list');
-    driver.feed(line({kind: 'bus-result', nonce: sweep.nonce, receipt: '', error: ''}));
+    // The automatic sweep also asks the ledger at each turn boundary. Answer it so the driver's
+    // delivery timer cannot outlive the test, and check its bus step follows the boundary in the trace.
+    const answerSweep = (boundary: string): void => {
+        const requests = host.take().filter(m => m.kind === 'ledger');
+        assert.equal(requests.length, 1);
+        const request = requests[0];
+        assert.ok(request?.action === 'list' && request.turn === 1);
+        driver.feed(line({kind: 'bus-result', nonce: request.nonce, receipt: '', error: ''}));
+        const ops = host.trace.records.map(r => r['op']);
+        assert.ok(ops.includes(boundary) && ops.lastIndexOf('bus-send') > ops.lastIndexOf(boundary), JSON.stringify(ops));
+    };
+    answerSweep('send');
     const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
     const sent = host.take().find(m => m.kind === 'ledger');
     assert.ok(sent?.kind === 'ledger');
@@ -2002,9 +2011,7 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     assert.equal((await duty).receipt, 'Off duty: reading.');
     host.harness.emit(result(S));
     await settle();
-    const after = host.take().find(m => m.kind === 'ledger');
-    assert.ok(after?.kind === 'ledger' && after.action === 'list');
-    driver.feed(line({kind: 'bus-result', nonce: after.nonce, receipt: '', error: ''}));
+    answerSweep('result');
     assert.deepEqual(host.trace.records.map(r => r['op']), [
         'init', 'checked', 'server', 'send', 'bus-send', 'apply', 'push', 'take', 'bus-send', 'bus-send',
         'result', 'bus-send',

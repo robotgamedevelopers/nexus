@@ -2607,9 +2607,11 @@ export class Driver {
             }
         }
         this.write(done);
-        // Stopped or not: finished jobs' declarations go now, and while any is held, every kSweepEveryMs.
-        // Finish the enclosing result or stop step before the sweep writes its own bus-send.
-        queueMicrotask(() => { if (!this.ended) this.jobSweeper.kick(); });
+        // Let the caller finish recording the step that wrote done before the sweep writes its own
+        // ledger request. A newer turn starts its own sweep (docs/coming-back.md).
+        queueMicrotask(() => {
+            if (!this.ended && this.lastTurn === t.turn) this.jobSweeper.kick();
+        });
         this.reportTitle();
     }
 }
