@@ -31,7 +31,7 @@
 (*   phase    "wait": no relay, the next after the backoff; "hello": a     *)
 (*            relay live, its Hello not read; "running": its Hello read;   *)
 (*            "stopped": the window is exiting                             *)
-(*   procs    relay processes running (the world's)                        *)
+(*   procs    wsl.exe children running for this port                        *)
 (*   gen      relays started; the live one is gen                          *)
 (*   age      completed seconds of the current relay, capped at ten       *)
 (*   left     seconds left of the backoff, with "wait"                     *)
@@ -49,7 +49,7 @@
 (*   ap       ap[n]: the relays whose delivery of n the server applied     *)
 (*                                                                         *)
 (* Properties:                                                             *)
-(*   OneRelay       never two relay processes at once                      *)
+(*   OneRelay       at most one wsl.exe child per port                      *)
 (*   AppliedOnce    the server applies each action at most once            *)
 (*   AckTrue        every action the window counts acknowledged, the       *)
 (*                  server applied                                         *)
@@ -179,7 +179,7 @@ Ack ==
 \* What a relay's end cuts: the actions written to it and not acknowledged.
 Lost == {n \in (base + 1) .. written : n > ackHigh}
 
-\* The live relay ends, and its process has exited. The next waits First after one that ran well, else the backoff;
+\* The port observes wsl.exe exit. The next waits First after one that ran well, else the backoff;
 \* the backoff after that doubles, to at most Last.
 DeathWith(Cuts, Rewind, Grow(_)) ==
     /\ Live
@@ -253,6 +253,7 @@ Fairness == WF_vars(Tick) /\ WF_vars(Start) /\ WF_vars(Tell)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
+\* Only the Windows child is observable. Linux process lifetime is outside this model.
 OneRelay == procs <= 1
 
 AppliedOnce == \A n \in Actions : Cardinality(ap[n]) <= 1

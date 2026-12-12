@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "relay/relay_ends.h"
+#include "relay/wsl_child.h"
 #include "relay/relay_life.h"
 #include "model.h"
 #include "relay/relay_wire.h"
@@ -390,8 +391,31 @@ void life_backoff() {
     CHECK(life.leftMs(now + 1) == 2000);
 }
 
-// One relay at a time: no start while one is live, and none after the window's exit.
+// One wsl.exe child at a time: no start while one is live, and none after the window's exit.
 void life_one_relay() {
+    // Only a signaled child or a failed launch allows another attempt. Pipe EOF alone leaves the child live.
+    for (const auto status : {0u, 258u, 0xffffffffu}) {
+        RelayLife port;
+        CHECK(port.started(0));
+        WslChild child(true);
+        int calls = 0;
+        CHECK(child.waitForExit(17, [&](int handle, std::uint32_t timeout) {
+            CHECK(handle == 17 && timeout == 0xffffffffu);
+            ++calls;
+            return status;
+        }) == (status == 0));
+        CHECK(calls == 1);
+        CHECK(child.finish(port, "closed", 1) == (status == 0));
+        CHECK(port.mayStart(1001) == (status == 0));
+        LinkState state;
+        CHECK(port.poll(&state) && state.phase == sync::LinkPhase::Failed);
+    }
+    for (const bool launched : {false, true}) {
+        RelayLife port;
+        CHECK(port.started(0));
+        CHECK(WslChild(launched).finish(port, "no wait", 1) == !launched);
+        CHECK(port.mayStart(1001) == !launched);
+    }
     RelayLife life;
     CHECK(life.started(0) && life.live() && life.relays() == 1);
     CHECK(!life.mayStart(100000) && !life.started(100000) && life.relays() == 1);

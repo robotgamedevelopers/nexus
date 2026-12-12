@@ -6,8 +6,8 @@
 // relay's frames and wakes the window, one copies the relay's standard error to the window's (its log). Neither poll
 // nor send waits on the relay.
 //
-// When the relay ends (it crashed, WSL2 stopped, or its bytes were not the protocol), the port waits for its process to
-// exit before it tells RelayLife, so that two relays never run at once. The state's phase is then Failed and its
+// The port waits for its wsl.exe child before retrying. A failed wait stops retries. Neither EOF nor the
+// child handle proves that the Linux relay has exited. The state's phase is then Failed and its
 // problem says why (its exit code, the last line of its standard error, and what its process wrote before the
 // relay's Hello, as plain text: wsl.exe writes its own errors there, in UTF-16), with the sessions the window had; the
 // actions the relay took with it unacknowledged are in the state's cut, for the window to show; the next relay starts
