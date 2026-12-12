@@ -74,7 +74,7 @@ file(GLOB_RECURSE sources
 foreach(f IN LISTS sources)
     file(RELATIVE_PATH rel "${ROOT}" "${f}")
     # Tests may name a guarded folder or API to show it is refused (tools/sandbox's walks, the wall's tests).
-    if(rel IN_LIST exempt OR rel MATCHES "(_test\\.go|\\.test\\.ts|/test_[^/]*\\.py|/tests?/|/testdata/|/node_modules/)")
+    if(rel IN_LIST exempt OR rel MATCHES "(_test\\.go|_test\\.cpp|\\.test\\.ts|/test_[^/]*\\.py|/tests?/|/testdata/|/node_modules/)")
         continue()
     endif()
     if(NOT rel MATCHES "\\.(c|cc|cpp|h|hpp|m|mm|swift|go|ts|js|py|star|sh|txt|json|plist|in)$")

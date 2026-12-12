@@ -101,6 +101,50 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # nova-sandbox (tools/sandbox): the C++ helper. The binary is nexus-sandbox.
+    if(UNIX)
+        if(MSVC)
+            set(nexus_sandbox_warnings /W4 /WX)
+        else()
+            set(nexus_sandbox_warnings -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        find_package(Threads REQUIRED)
+        set(nexus_sandbox_sources
+            tools/sandbox/outer.cpp
+            tools/sandbox/spec.cpp
+            tools/sandbox/rules.cpp
+            tools/sandbox/bpf.cpp
+            tools/sandbox/profile.cpp
+            tools/sandbox/closefds.cpp
+            tools/sandbox/wall.cpp
+            tools/sandbox/supervise.cpp
+            tools/sandbox/probe.cpp
+            tools/sandbox/cli.cpp)
+        add_executable(nexus_sandbox_tool
+            tools/sandbox/main.cpp
+            ${nexus_sandbox_sources})
+        target_compile_options(nexus_sandbox_tool PRIVATE ${nexus_sandbox_warnings})
+        target_link_libraries(nexus_sandbox_tool PRIVATE Threads::Threads)
+        set_target_properties(nexus_sandbox_tool PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            OUTPUT_NAME nexus-sandbox
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        add_executable(nexus_sandbox_test
+            tools/sandbox/sandbox_test.cpp
+            ${nexus_sandbox_sources})
+        target_compile_options(nexus_sandbox_test PRIVATE ${nexus_sandbox_warnings})
+        target_link_libraries(nexus_sandbox_test PRIVATE Threads::Threads)
+        set_target_properties(nexus_sandbox_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME sandbox_test
+            COMMAND nexus_sandbox_test "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(sandbox_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -897,7 +941,32 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    # nova-sandbox, folded to C++. Custom target like the other helpers so one_program_check.cmake
+    # sees only nexus and test executables; same output path beside nexus-server.
+    set(nexus_sandbox_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox)
+    set(nexus_sandbox_core_srcs
+        ${nexus_sandbox_src}/outer.cpp ${nexus_sandbox_src}/spec.cpp ${nexus_sandbox_src}/rules.cpp
+        ${nexus_sandbox_src}/bpf.cpp ${nexus_sandbox_src}/profile.cpp ${nexus_sandbox_src}/closefds.cpp
+        ${nexus_sandbox_src}/wall.cpp ${nexus_sandbox_src}/supervise.cpp ${nexus_sandbox_src}/probe.cpp
+        ${nexus_sandbox_src}/cli.cpp)
+    set(nexus_sandbox_headers
+        ${nexus_sandbox_src}/sandbox.hpp ${nexus_sandbox_src}/cli_text.inc ${nexus_sandbox_src}/darwin_sb.inc)
+    set(nexus_sandbox_flags -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wswitch-enum -Werror -pthread)
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND nexus_sandbox_flags -isysroot "${CMAKE_OSX_SYSROOT}")
+    endif()
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND nexus_sandbox_flags "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox
+        COMMAND ${CMAKE_CXX_COMPILER} ${nexus_sandbox_flags}
+                -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox
+                ${nexus_sandbox_src}/main.cpp ${nexus_sandbox_core_srcs}
+        DEPENDS ${nexus_sandbox_src}/main.cpp ${nexus_sandbox_core_srcs} ${nexus_sandbox_headers}
+        VERBATIM)
+    add_custom_target(nexus_sandbox_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox)
+
+    foreach(helper IN ITEMS tools secrets config sprint nova)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
