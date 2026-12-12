@@ -215,7 +215,15 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
 			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
-			if !adminAI(root, ai, account) && !capabilities.Granted(root, ai, execGrant) {
+			if !adminAI(root, ai, account) {
+				if capabilities.Granted(root, ai, execGrant) {
+					// v1 runs a granted AI's command inside the packaged wall (exec_wall.go); this helper has no
+					// wall, and an unwalled command runs as the server login. Refused until the wall is here, as
+					// the v2 broker's policy refuses every non-admin exec (audit r2 vault F4).
+					return errors.New("SECRETS EXEC REFUSED reason=wall: on this build nexus_secrets exec runs only " +
+						"for the admin AI; a secrets.exec grant does not open it, because no wall here keeps a " +
+						"granted AI's command out of the server login's files")
+				}
 				return capabilities.Refusal(root, ai, execGrant)
 			}
 			host, err := machine()
