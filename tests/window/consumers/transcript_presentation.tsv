@@ -1,0 +1,4 @@
+transcript_style.group_tools	src/view.cpp	.groupTools	tests/window/test_input.cpp#workGroupsShowTheLatestThreeLines
+transcript_style.inline_details	src/view.cpp	.inlineDetails	tests/window/test_input.cpp#driverErrorShowsItsDetailOneClickAway
+transcript_style.warning_width	src/view.cpp	.warningWidth	tests/window/test_input.cpp#warningsUseReplyWidthFromTheLeft
+transcript_style.work_ellipsis	src/view.cpp	.workEllipsis	tests/window/test_input.cpp#workGroupsShowTheLatestThreeLines
