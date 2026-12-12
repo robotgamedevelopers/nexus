@@ -158,6 +158,8 @@ struct Watch {
 
 std::vector<std::string> resumeArgs(const Watch& watch);
 bool decodeResume(const std::vector<std::string>& args, Watch* watch);
+// Exec the verified program with a copy of the watch lock. The isolated model walk execs its own test binary.
+store::Status execWatch(const std::string& binary, const std::string& dir, Watch watch, bool launchd);
 
 struct Options {
     std::string image;  // this supervisor's placed build, empty outside a placed image

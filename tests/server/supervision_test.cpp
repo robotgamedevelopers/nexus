@@ -5,6 +5,8 @@
 #include "store/fs.h"
 
 #include <cstdio>
+#include <unistd.h>
+#include <fstream>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -127,6 +129,12 @@ public:
     std::map<std::string, Mode> modes{{kB1, Mode::Healthy}, {kB2, Mode::Healthy}, {kB3, Mode::Healthy}};
     std::map<std::string, int> crashQuota;  // optional transient crash count before becoming healthy
     ChildObs current;
+    pid_t pid = 0;
+    pid_t watchedPid() const override { return pid; }
+    void resumeWatch(pid_t id, const std::string& build, bool) override {
+        pid = id;
+        current = {ChildState::Serving, build, 0};
+    }
     std::vector<std::string> spawned;
     int drainCalls = 0;
     int stopCalls = 0;
@@ -143,6 +151,7 @@ public:
     }
 
     store::Status spawn(const std::string& expectedBuild, std::uint64_t, ChildObs* out) override {
+        if (pid > 0) ++pid;
         spawned.push_back(expectedBuild);
         const Mode m = modes.count(expectedBuild) ? modes[expectedBuild] : Mode::Healthy;
         if (m == Mode::StartupFail) {
@@ -798,6 +807,14 @@ void testSwapAdopted() {
     opts.now_ms = [&] { return clockMs; };
     opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
     opts.stop_requested = [&] { return stopSig; };
+    int attempts = 0;
+    opts.image = kB1;
+    opts.replace = [&](const Watch& w) {
+        CHECK(w.build == kB2 && child.current.build == w.build);
+        CHECK(loadStateFromMem(fs).build == kB2);
+        ++attempts;
+        return store::Status::failed("simulated exec failure");
+    };
     opts.hook = [&](const std::string& step) {
         if (step == "watch") {
             ++watches;
@@ -823,11 +840,125 @@ void testSwapAdopted() {
     Result r;
     CHECK(loop.run(r) == kExitOk);
     CHECK(backoffs == 1);
+    CHECK(attempts == 1);
     CHECK((child.spawned == std::vector<std::string>{kB1}));
+}
+
+// Exercise the continuation on the real directory flock in the model job's private directory.
+// Exec this test binary, using a fake child and fake placement. No service or control socket is started.
+void reexecTrace(const std::string& self, const std::string& path, const Watch* watch) {
+    const std::string dir = path + ".supervise";
+    auto fs = store::make_posix_fs();
+    CHECK(fs->private_dir(dir).is_ok());
+    SuperviseState disk;
+    disk.build = kB2;
+    disk.shunned = {kB3};
+    disk.crashes = 1;
+    if (!watch) CHECK(writeStateFile(*fs, dir, disk).is_ok());
+    FakePlacement placement;
+    placement.cur = kB2;
+    placement.prev = kB1;
+    FakeHandoverGate gate(*fs, path + ".handover");
+    FakeChildPort child;
+    child.current = {ChildState::Serving, kB2, 0};
+    child.pid = 73;
+    std::ofstream out(path, watch ? std::ios::app : std::ios::trunc);
+    if (!watch) out << "---- MODULE ReexecData ----\nRows == <<\n";
+    int rows = watch ? 1 : 0;
+    auto sample = [&](const std::string& phase, const std::string& image, int pid) {
+        std::unique_ptr<store::FileLock> other;
+        const auto status = fs->lock(dir, store::LockMode::Exclusive, other);
+        CHECK(status.code() == store::Status::Code::Busy);
+        const auto state = loadStateFromMem(*fs, dir);
+        if (rows++) out << ",\n";
+        out << " [phase |-> \"" << phase << "\", image |-> " << image[0] << ", child |-> " << pid
+            << ", owners |-> " << (other ? 2 : 1) << ", crashes |-> " << state.crashes
+            << ", shunned |-> " << (state.shunned.count(kB3) ? "TRUE" : "FALSE")
+            << ", bad |-> " << (state.shunned.count(kB2) ? "TRUE" : "FALSE")
+            << ", active |-> " << placement.cur[0] << "]";
+    };
+
+    Result r;
+    if (!watch) {
+        Options before;
+        before.image = kB1;
+        before.now_ms = [] { return 42U; };
+        before.sleep_ms = [](std::uint64_t) { CHECK(false); };
+        before.replace = [&](const Watch& w) -> store::Status {
+            CHECK(w.lock >= 0 && w.child == 73 && w.build == kB2 && w.since == 42);
+            sample("watch", before.image, w.child);
+            out.close();
+            CHECK(out.good());
+            std::ofstream(path + ".pid") << ::getpid();
+            return execWatch(self, path, w, true);
+        };
+        SupervisorLoop loop(*fs, placement, gate, child, dir, before);
+        (void)loop.run(r);
+        CHECK(false);
+        return;
+    }
+    pid_t original = 0;
+    CHECK((std::ifstream(path + ".pid") >> original) && original == ::getpid());
+    CHECK(watch->since == 42 && watch->build == kB2 && !watch->draining);
+    sample("handoff", kB1, watch->child);
+    FakeChildPort resumed;
+    Options after;
+    after.image = kB2;
+    after.resume = *watch;
+    after.now_ms = [] { return 43U; };
+    after.sleep_ms = [](std::uint64_t) {};
+    bool stop = false;
+    after.stop_requested = [&] { return stop; };
+    after.hook = [&](const std::string& step) {
+        CHECK(step != "load");
+        if (step == "watch") {
+            if (placement.cur == kB2) {
+                CHECK(resumed.spawned.empty() && resumed.current.build == kB2 && resumed.pid == 73);
+                sample("resumed", after.image, resumed.pid);
+                resumed.current = {ChildState::Exited, kB2, 139};
+            } else {
+                CHECK(placement.cur == kB1 && resumed.spawned == std::vector<std::string>{kB1});
+                sample("rollback", after.image, resumed.pid);
+                stop = true;
+            }
+        }
+    };
+    SupervisorLoop loop(*fs, placement, gate, resumed, dir, after);
+    CHECK(loop.run(r) == kExitOk && rows == 4);
+    out << "\n>>\n====\n";
+    CHECK(out.good());
+}
+
+void testContinuation() {
+    for (const auto& w : {Watch{5, 73, false, kB2, 42}, Watch{6, 0, true, kB1, 0}}) {
+        Watch decoded;
+        CHECK(decodeResume(resumeArgs(w), &decoded) && w == decoded);
+        for (const auto& bad : {"2", "3x", "-1", "99999999999999999999999"}) {
+            auto args = resumeArgs(w);
+            args[1] = bad;
+            CHECK(!decodeResume(args, &decoded));
+        }
+    }
+    Watch decoded;
+    CHECK(!decodeResume(resumeArgs({5, 73, true, kB2, 42}), &decoded));
+    CHECK(!decodeResume(resumeArgs({5, 73, false, "broken", 42}), &decoded));
+    CHECK(!decodeResume({"--resume-watch"}, &decoded));
 }
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "all";
+    if (group == "reexec_trace" && argc == 3) {
+        reexecTrace(argv[0], argv[2], nullptr);
+        return 0;
+    }
+    if (group == "supervise") {
+        CHECK(argc == 11 && std::string(argv[2]) == "--dir" && std::string(argv[10]) == "--launchd");
+        Watch watch;
+        CHECK(decodeResume(std::vector<std::string>(argv + 4, argv + 10), &watch));
+        reexecTrace(argv[0], argv[3], &watch);
+        return 0;
+    }
+    if (group == "all" || group == "continuation") testContinuation();
     if (group == "all" || group == "state") {
         testState();
     }

@@ -647,6 +647,14 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   handover's pick), so a crash of it is counted against the build that crashed and a rollback shuns that build; until
   2026-11-30 it was counted against the build first spawned and forgiven once (`SwapAdopted`, witness
   `SSwapNotAdopted`).
+  A supervisor running from a placed build follows a serving child into the verified current build when its
+  formats include `format supervisor-exec 1 1`. It execs that build by hash and carries a duplicate of its exclusive
+  directory lock into the new image. The same PID keeps the same child, including a waitable exit during exec.
+  A server started elsewhere is still observed over its socket. The supervisor restores the watch and stability
+  clock, reads the persisted crash and shun records, and leaves any new handover pick in place. It never repeats
+  `--start`. An older target or a failed exec leaves the old supervisor watching. A new transition can try again.
+  The isolated `ReexecTrace` check execs a test program over the real directory lock and follows the next crash
+  through rollback using a simulated server.
   A supervisor from before (the studio's on 2026-11-30, build 89af07c1) drained a swapped server as stale and killed
   it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
   swap back that never came, and ten minutes later the kill cut three AIs' turns.

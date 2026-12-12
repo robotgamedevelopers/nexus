@@ -1023,6 +1023,11 @@ Status replaceSupervisor(const std::string& dir, Watch w, bool launchd) {
     if (!format || format->writes != kSupervisorExecVersion) return Status::ok(); // older rollback target
     if (!target.tested) return Status::refused("keeping the supervisor: target lacks test evidence");
     const std::string binary = root + "/" + w.build + "/" + builds::kProgram;
+    return execWatch(binary, dir, w, launchd);
+}
+} // namespace
+
+Status execWatch(const std::string& binary, const std::string& dir, Watch w, bool launchd) {
     sigset_t stops = stopSignals(), saved;
     if (::sigprocmask(SIG_BLOCK, &stops, &saved) < 0)
         return Status::failed("cannot block stop signals for supervisor exec: " + std::string(std::strerror(errno)));
@@ -1048,7 +1053,6 @@ Status replaceSupervisor(const std::string& dir, Watch w, bool launchd) {
     return Status::failed("supervisor kept its image and child: cannot replace with " + binary + ": " +
                           std::strerror(error) + "; check the placed build");
 }
-} // namespace
 
 struct SupervisorLoop::Run {
     SupervisorLoop& sup;
