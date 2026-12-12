@@ -1043,6 +1043,7 @@ Status SessionCursorEngine::finish_ssh_job(const std::string& job_id) {
     std::lock_guard<std::mutex> g(mu_);
     for (auto& j : ledger_.ssh_jobs) {
         if (j.id == job_id) {
+            const bool prev_finished = j.finished;
             j.finished = true;
             auto st = store_.transact([&](store::Transaction& tx) {
                 auto ps = tx.put(kKindSessionWaits, ssh_key(j.id), encode_ssh(j));
@@ -1051,7 +1052,11 @@ Status SessionCursorEngine::finish_ssh_job(const std::string& job_id) {
                 if (it != sessions_.end()) return flush_session_unlocked(tx, it->second);
                 return store::Status::ok();
             });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+            if (!st.is_ok()) {
+                j.finished = prev_finished;
+                return Status::make(Code::Failed, st.message());
+            }
+            return Status::ok();
         }
     }
     return Status::make(Code::NotFound, "unknown job_id");
