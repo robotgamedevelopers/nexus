@@ -8,7 +8,10 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <filesystem>
+#include <cctype>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 #include <map>
 #include <set>
 #include <string>
@@ -718,6 +721,178 @@ void python() {
     CHECK(hashes >= pinned.size());
 }
 
+// The pyprojects and the lock agree (follow-up to audit r2, supply): every requirement policy/pyproject.toml and
+// drivers/rpc/pyproject.toml declare (each [build-system] requires and [project] dependencies) is pinned in
+// policy/requirements.lock at a version it allows, and every pin is one of them. Bumping one without the other fails
+// here, not at a person's setup (where pip would refuse the build for want of what the lock never installed).
+std::string pinName(std::string name) {
+    for (char& c : name) c = c == '_' || c == '.' ? '-' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return name;
+}
+
+// A release version's numeric parts ("84.2.1" -> 84, 2, 1); false for anything else (a pre-release, a local tag).
+bool versionParts(const std::string& v, std::vector<long>* parts) {
+    parts->clear();
+    std::size_t at = 0;
+    while (at <= v.size()) {
+        const std::size_t dot = v.find('.', at);
+        const std::string part = v.substr(at, dot == std::string::npos ? std::string::npos : dot - at);
+        if (part.empty() || part.find_first_not_of("0123456789") != std::string::npos) return false;
+        parts->push_back(std::stol(part));
+        if (dot == std::string::npos) return true;
+        at = dot + 1;
+    }
+    return false;
+}
+
+int versionCompare(std::vector<long> a, std::vector<long> b) {
+    const std::size_t n = std::max(a.size(), b.size());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    return a < b ? -1 : a == b ? 0 : 1;
+}
+
+// Whether `version` meets the specifier list `spec` (">=68", "==0.6.0", ">=1,<2", "~=1.4"); false for one it cannot read.
+bool allows(const std::string& spec, const std::string& version) {
+    std::vector<long> have;
+    if (!versionParts(version, &have)) return false;
+    std::size_t at = 0;
+    while (at < spec.size()) {
+        std::size_t comma = spec.find(',', at);
+        if (comma == std::string::npos) comma = spec.size();
+        std::string one = spec.substr(at, comma - at);
+        at = comma + 1;
+        one.erase(std::remove(one.begin(), one.end(), ' '), one.end());
+        const std::size_t digits = one.find_first_of("0123456789");
+        if (digits == std::string::npos || digits == 0) return false;
+        const std::string op = one.substr(0, digits);
+        std::vector<long> want;
+        if (!versionParts(one.substr(digits), &want)) return false;
+        const int c = versionCompare(have, want);
+        if (op == "==") { if (c != 0) return false; }
+        else if (op == "!=") { if (c == 0) return false; }
+        else if (op == ">=") { if (c < 0) return false; }
+        else if (op == "<=") { if (c > 0) return false; }
+        else if (op == ">") { if (c <= 0) return false; }
+        else if (op == "<") { if (c >= 0) return false; }
+        else if (op == "~=") {
+            if (want.size() < 2 || c < 0) return false;
+            std::vector<long> prefix(want.begin(), want.end() - 1);
+            std::vector<long> mine = have;
+            mine.resize(std::max(mine.size(), want.size()), 0);
+            if (!std::equal(prefix.begin(), prefix.end(), mine.begin())) return false;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The quoted strings of `key = [ ... ]` under the table `[table]` of a pyproject's text (one or more lines).
+std::vector<std::string> tomlList(const std::string& text, const std::string& table, const std::string& key) {
+    std::vector<std::string> out;
+    std::size_t start = text.find("[" + table + "]\n");
+    if (start == std::string::npos) return out;
+    std::size_t end = text.find("\n[", start + 1);
+    if (end == std::string::npos) end = text.size();
+    const std::string body = text.substr(start, end - start);
+    const std::size_t k = body.find("\n" + key + " = [");
+    if (k == std::string::npos) return out;
+    const std::size_t open = body.find('[', k), close = body.find(']', open);
+    if (close == std::string::npos) return out;
+    const std::string list = body.substr(open + 1, close - open - 1);
+    for (std::size_t q = list.find('"'); q != std::string::npos; q = list.find('"', q + 1)) {
+        const std::size_t r = list.find('"', q + 1);
+        if (r == std::string::npos) break;
+        out.push_back(list.substr(q + 1, r - q - 1));
+        q = r;
+    }
+    return out;
+}
+
+// A requirement's name and its specifiers ("setuptools>=68" -> setuptools, ">=68"); the name alone with no specifier.
+std::pair<std::string, std::string> splitRequirement(const std::string& req) {
+    const std::size_t op = req.find_first_of("<>=!~ ");
+    if (op == std::string::npos) return {pinName(req), ""};
+    return {pinName(req.substr(0, op)), req.substr(op)};
+}
+
+// The lock's pins, name -> version.
+std::map<std::string, std::string> lockPins(const std::string& text) {
+    std::map<std::string, std::string> pins;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty() || line[0] == '#' || line[0] == ' ') continue;
+        const std::size_t eq = line.find("==");
+        if (eq == std::string::npos) continue;
+        std::size_t stop = line.find_first_of(" \\", eq);
+        pins[pinName(line.substr(0, eq))] = line.substr(eq + 2, stop == std::string::npos ? std::string::npos : stop - eq - 2);
+    }
+    return pins;
+}
+
+// What disagrees between the pyprojects' requirements and the lock's pins, one line each; empty when they agree.
+std::vector<std::string> pinDisagreements(const std::vector<std::string>& requirements,
+                                          const std::map<std::string, std::string>& pins) {
+    std::vector<std::string> out;
+    std::set<std::string> named;
+    for (const std::string& req : requirements) {
+        if (req.find_first_of(";[@") != std::string::npos) {
+            out.push_back(req + ": a marker, extra or URL this check does not read");
+            continue;
+        }
+        const auto [name, spec] = splitRequirement(req);
+        named.insert(name);
+        const auto it = pins.find(name);
+        if (it == pins.end()) out.push_back(req + ": not in the lock");
+        else if (!spec.empty() && !allows(spec, it->second)) out.push_back(req + ": the lock pins " + it->second);
+    }
+    for (const auto& [name, version] : pins)
+        if (!named.count(name)) out.push_back(name + "==" + version + ": in the lock, required by no pyproject");
+    return out;
+}
+
+void pinsAgree() {
+    // The checker itself, on made-up text: a bump on either side alone is caught.
+    CHECK(allows(">=68", "84.2.1") && allows("==0.6.0", "0.6.0") && allows(">=1,<2", "1.9") && allows("~=1.4", "1.7.2"));
+    CHECK(!allows(">=90", "84.2.1") && !allows("==0.6.1", "0.6.0") && !allows(">=1,<2", "2.0") && !allows("~=1.4", "2.0"));
+    CHECK(!allows("==0.6.0", "0.6.0rc1") && !allows("=>1", "1"));
+    const std::string toml = "[build-system]\nrequires = [\"setuptools>=68\"]\n\n[project]\nname = \"x\"\n"
+                             "dependencies = [\n  \"starlark==0.6.0\",\n]\n";
+    CHECK((tomlList(toml, "build-system", "requires") == std::vector<std::string>{"setuptools>=68"}));
+    CHECK((tomlList(toml, "project", "dependencies") == std::vector<std::string>{"starlark==0.6.0"}));
+    const std::string lock = "# c\nsetuptools==84.2.1 \\\n    --hash=sha256:aa\nStarlark==0.6.0 \\\n    --hash=sha256:bb\n";
+    CHECK((lockPins(lock) == std::map<std::string, std::string>{{"setuptools", "84.2.1"}, {"starlark", "0.6.0"}}));
+    CHECK(pinDisagreements({"setuptools>=68", "starlark==0.6.0"}, lockPins(lock)).empty());
+    CHECK(pinDisagreements({"setuptools>=68", "starlark==0.6.1"}, lockPins(lock)).size() == 1);   // pyproject bumped
+    CHECK(pinDisagreements({"setuptools>=90", "starlark==0.6.0"}, lockPins(lock)).size() == 1);   // backend floor raised
+    CHECK(pinDisagreements({"setuptools>=68"}, lockPins(lock)).size() == 1);                       // a stale pin
+    CHECK(pinDisagreements({"setuptools>=68", "starlark==0.6.0", "rich"}, lockPins(lock)).size() == 1);   // unpinned
+
+    // The checkout's own.
+    const auto readAll = [](const std::string& path, std::string* out) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return true;
+    };
+    std::vector<std::string> requirements;
+    for (const char* project : {"/policy/pyproject.toml", "/drivers/rpc/pyproject.toml"}) {
+        std::string text;
+        CHECK(readAll(std::string(NEXUS_SOURCE_DIR) + project, &text));
+        for (const char* table : {"build-system", "project"})
+            for (const std::string& req : tomlList(text, table, table == std::string("project") ? "dependencies" : "requires"))
+                requirements.push_back(req);
+    }
+    CHECK(!requirements.empty());
+    std::string lockText;
+    CHECK(readAll(NEXUS_SOURCE_DIR "/policy/requirements.lock", &lockText));
+    const auto disagree = pinDisagreements(requirements, lockPins(lockText));
+    for (const std::string& line : disagree)
+        std::fprintf(stderr, "policy/requirements.lock and the pyprojects disagree: %s\n", line.c_str());
+    CHECK(disagree.empty());
+}
+
 } // namespace
 
 // The confirm waits for SERVING, not draining, as handover's and install's do: a server still draining at the deadline
@@ -820,8 +995,9 @@ int main(int argc, char** argv) {
     else if (group == "confirm") confirm();
     else if (group == "write") writeFails();
     else if (group == "python") python();
+    else if (group == "pins") pinsAgree();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python|pins\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
