@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <set>
 
 #include "pr/json.h"
 #include "pr/utf8.h"
@@ -456,24 +457,12 @@ std::vector<std::string> problems(const Registry& r) {
     using Owners = std::map<std::string_view, Owner>;
     std::map<std::pair<std::string, std::string>, Owners> projects;
     std::set<std::string> ais;
-    // An AI's name folded by case: Rowan and rowan would be one seat wherever a name is matched without case (a home
-    // directory on a case-insensitive volume, a key tag, an OS user), so a second name that folds onto another is
-    // refused (audit r2, identity).
-    std::map<std::string, std::string> folded;
-    const auto fold = [](std::string_view s) {
-        std::string o(s);
-        for (char& c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return o;
-    };
     for (const AI& f : r.ais) {
         if (!isName(f.name)) {
             out.push_back("ais.json: the AI \"" + f.name + "\" is not a name (" + kNameRule + "); rename it");
         }
         if (!ais.insert(f.name).second) {
             out.push_back("ais.json: the AI \"" + f.name + "\" is there twice; keep one");
-        } else if (const auto [it, fresh] = folded.emplace(fold(f.name), f.name); !fresh) {
-            out.push_back("ais.json: the AI \"" + f.name + "\" is the AI \"" + it->second +
-                          "\" but for case, and names are one seat whatever their case; rename one");
         }
         std::set<std::string> links;
         std::vector<std::string_view> claudeAccounts;
@@ -1059,6 +1048,67 @@ std::vector<std::string> withoutMock(Registry* registry) {
             return true;
         }
         return false;
+    });
+    return out;
+}
+
+std::string foldName(std::string_view name) {
+    std::string out(name);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');   // ASCII only: never the locale's
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
+namespace {
+
+// The AIs a case clash refuses, each with the AI it clashes with: in each group of names one fold makes the same,
+// the admin is kept (the first admin, if more than one), else the first listed; the rest are refused.
+std::vector<std::pair<std::string, std::string>> clashRefusals(const Registry& registry) {
+    std::map<std::string, std::string> keeper;   // fold -> the name kept
+    for (const AI& f : registry.ais) {
+        if (!f.admin) continue;
+        keeper.emplace(foldName(f.name), f.name);
+    }
+    for (const AI& f : registry.ais) {
+        keeper.emplace(foldName(f.name), f.name);
+    }
+    std::vector<std::pair<std::string, std::string>> out;
+    std::set<std::string> refused;
+    for (const AI& f : registry.ais) {
+        const std::string& kept = keeper.at(foldName(f.name));
+        if (f.name != kept && refused.insert(f.name).second) out.emplace_back(f.name, kept);
+    }
+    return out;
+}
+
+std::string clashLine(const std::string& name, const std::string& kept) {
+    return "the AI \"" + name + "\" in ais.json is refused: its name is the AI \"" + kept +
+           "\"'s but for case or a trailing dot or space, and those name one seat (one home on a case-insensitive "
+           "or Windows volume, one key, one user); rename it. The other AIs run.";
+}
+
+}  // namespace
+
+std::vector<std::string> caseClashes(const Registry& registry) {
+    std::vector<std::string> out;
+    for (const auto& [name, kept] : clashRefusals(registry)) out.push_back(clashLine(name, kept));
+    return out;
+}
+
+std::vector<std::string> withoutCaseClashes(Registry* registry, std::vector<AI>* refused) {
+    std::vector<std::string> out;
+    std::set<std::string> drop;
+    for (const auto& [name, kept] : clashRefusals(*registry)) {
+        out.push_back(clashLine(name, kept));
+        drop.insert(name);
+    }
+    if (drop.empty()) return out;
+    std::erase_if(registry->ais, [&](const AI& ai) {
+        if (!drop.contains(ai.name)) return false;
+        if (refused != nullptr) refused->push_back(ai);
+        return true;
     });
     return out;
 }

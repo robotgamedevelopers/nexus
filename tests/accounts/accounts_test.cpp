@@ -199,16 +199,12 @@ void consistency() {
     r = sample();
     r.ais.push_back({"bo", {}, ""});
     CHECK(has(accounts::problems(r), "the AI \"bo\" is there twice"));
-    // A name that folds onto another AI's by case is the same seat: refused, whichever comes first.
+    // A name that folds onto another AI's is not a problem of the files (problems() would stop every AI): it is a
+    // clash, refused alone (caseClashes, hubCaseClash).
     r = sample();
     r.ais.push_back({"Bo", {}, ""});
-    CHECK(has(accounts::problems(r), "the AI \"Bo\" is the AI \"bo\" but for case"));
-    r = sample();
-    r.ais.insert(r.ais.begin(), accounts::AI{"BO", {}, ""});
-    CHECK(has(accounts::problems(r), "the AI \"bo\" is the AI \"BO\" but for case"));
-    r = sample();
-    r.ais.push_back({"bo2", {}, ""});
-    CHECK(!has(accounts::problems(r), "but for case"));
+    CHECK(accounts::problems(r).empty());
+    CHECK(has(accounts::caseClashes(r), "the AI \"Bo\" in ais.json is refused: its name is the AI \"bo\"'s"));
 }
 
 // An AI's instances: the AI on a machine, in a directory. Read, written in the one layout, checked, and told
@@ -1380,6 +1376,63 @@ void keepsOut() {
 // The state the windows receive carries the registry's AIs, in its order (sync/hub.h stateAIs): none known
 // before the hub holds a registry; set when it takes one; changed by a reload that adds or drops an AI and by a
 // window's AddAI; and kept across the state's rebuilds (a session made).
+// A case clash in ais.json refuses only the clashing AI (review of #2011): the rest of the roster and the admin run,
+// the refused line names both AIs, and it stays in the files. The fold is ASCII A-Z only, and trailing dots and
+// spaces (dropped by Windows) fold away too.
+void hubCaseClash() {
+    CHECK(accounts::foldName("RoWaN") == "rowan" && accounts::foldName("rowan.") == "rowan" &&
+          accounts::foldName("rowan. ") == "rowan" && accounts::foldName("ada-2_X") == "ada-2_x");
+    CHECK(accounts::foldName("\xC3\x89mile") == "\xC3\x89mile");   // no locale: a non-ASCII byte is left as it is
+    Registry r = sample();   // ada, bo
+    accounts::AI admin{"Emma", {}, ""};
+    admin.admin = true;
+    admin.limit = false;   // an admin runs unsandboxed (problems() refuses admin with limit)
+    r.ais.insert(r.ais.begin(), accounts::AI{"emma", {}, ""});   // listed first, but the admin wins its group
+    r.ais.push_back(admin);
+    r.ais.push_back({"ADA", {}, ""});                            // clashes with ada (listed first): refused
+    r.ais.push_back({"bo.", {}, ""});                            // a trailing dot: refused on every volume
+    r.ais.push_back({"cy", {}, ""});                             // good
+    CHECK(accounts::problems(r).empty());
+    const auto clashes = accounts::caseClashes(r);
+    CHECK(clashes.size() == 3);
+    CHECK(has(clashes, "the AI \"emma\" in ais.json is refused: its name is the AI \"Emma\"'s"));
+    CHECK(has(clashes, "the AI \"ADA\" in ais.json is refused: its name is the AI \"ada\"'s"));
+    CHECK(has(clashes, "the AI \"bo.\" in ais.json is refused: its name is the AI \"bo\"'s"));
+
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    Keeper keeper;
+    const std::vector<std::string> report = hub.useAccounts(r, &keeper);
+    CHECK(has(report, "the AI \"ADA\" in ais.json is refused") && has(report, "the AI \"emma\" in ais.json is refused") &&
+          has(report, "the AI \"bo.\" in ais.json is refused"));
+    CHECK(hub.accounts() != nullptr);
+    if (hub.accounts() != nullptr) {
+        std::vector<std::string> names;
+        for (const accounts::AI& f : hub.accounts()->ais) names.push_back(f.name);
+        CHECK((names == std::vector<std::string>{"ada", "bo", "Emma", "cy"}));
+        CHECK(hub.accounts()->aiNamed("Emma")->admin);
+    }
+    CHECK(hub.state().aisKnown() && hub.state().ais().size() == 4);
+    // A window edit commits the refused lines back: the person's ais.json keeps them.
+    std::string why;
+    CHECK(hub.apply(act(1, sync::ActionKind::AddAI, "dee", ""), &why, "w"));
+    CHECK(!keeper.kept.empty());
+    if (!keeper.kept.empty()) {
+        CHECK(keeper.kept.back().aiNamed("ADA") != nullptr && keeper.kept.back().aiNamed("bo.") != nullptr &&
+              keeper.kept.back().aiNamed("emma") != nullptr && keeper.kept.back().aiNamed("dee") != nullptr);
+    }
+    CHECK(hub.accounts()->aiNamed("dee") != nullptr && hub.accounts()->aiNamed("ADA") == nullptr);
+    // A window asking for a name that clashes is refused whole.
+    CHECK(!hub.apply(act(2, sync::ActionKind::AddAI, "DEE", ""), &why, "w"));
+    CHECK(has({why}, "the AI \"DEE\" in ais.json is refused"));
+    CHECK(hub.accounts()->aiNamed("DEE") == nullptr);
+    // A reload of the same files: applied, the clashes said again, the others run.
+    std::vector<std::string> lines;
+    CHECK(hub.applyAccounts(r, "reload", &lines));
+    CHECK(has(lines, "the AI \"ADA\" in ais.json is refused") && hub.accounts()->aiNamed("Emma") != nullptr &&
+          hub.accounts()->aiNamed("ada") != nullptr && hub.accounts()->aiNamed("cy") != nullptr);
+}
+
 void hubAIs() {
     using Names = std::vector<sync::ServerAI>;
     sync::MemoryStore store;
@@ -1448,6 +1501,7 @@ void wayOutCases() {
 
 const Group kGroups[] = {
     {"layout", layout},
+    {"hub_case_clash", hubCaseClash},
     {"way_out", wayOutCases},
     {"refusals", refusals},
     {"versions", versions},

@@ -3653,11 +3653,25 @@ std::vector<std::string> Hub::useAccounts(accounts::Registry registry, AccountsK
     for (const std::string& line : mock) {
         report.push_back("took out " + line + ": " + std::string(accounts::kMockTakenOut));
     }
+    // An AI whose name folds onto another's (accounts::caseClashes) is refused alone, and said: the rest of the
+    // roster, the admin included, runs. Its line stays in ais.json (refusedAIs_ goes back with every commit).
+    refusedAIs_.clear();
+    for (std::string& line : accounts::withoutCaseClashes(&registry, &refusedAIs_)) {
+        report.push_back(std::move(line));
+    }
     if (startedMs_ == 0) startedMs_ = goalClock_();
     take(std::move(registry));
     keeper_ = keeper;
     settle(&report, "as the server started");
     return report;
+}
+
+accounts::Registry Hub::withRefused(const accounts::Registry& running) const {
+    accounts::Registry out = running;
+    for (const accounts::AI& ai : refusedAIs_) {
+        if (out.aiNamed(ai.name) == nullptr) out.ais.push_back(ai);
+    }
+    return out;
 }
 
 bool Hub::applyAccounts(const accounts::Registry& given, const std::string& message, std::vector<std::string>* report) {
@@ -3680,6 +3694,10 @@ bool Hub::applyAccounts(const accounts::Registry& given, const std::string& mess
         }
         return false;
     }
+    // Committed as given; an AI whose name folds onto another's is refused alone (as at the start), and said.
+    std::vector<accounts::AI> refused;
+    const std::vector<std::string> clashes = accounts::withoutCaseClashes(&next, &refused);
+    refusedAIs_ = std::move(refused);
     // With none held before (the committed files did not read at the start), no AI was known to be in or out: the
     // sessions are settled as at a start, and then each is told, from `next` alone, whether its AI is in it. It is
     // never diffed against an empty registry, which would read every AI as put back (models/Supervisor.tla Learn).
@@ -3699,6 +3717,7 @@ bool Hub::applyAccounts(const accounts::Registry& given, const std::string& mess
     for (const std::string& line : mock) {
         lines.push_back("left out " + line + ": " + std::string(accounts::kMockTakenOut));
     }
+    lines.insert(lines.end(), clashes.begin(), clashes.end());
     if (report != nullptr) {
         *report = std::move(lines);
     }
@@ -4364,7 +4383,7 @@ void Hub::signInEnrolled(const std::string& account, const std::string& provider
         }
         const std::string message = "the account " + account + " signed in as " + identity + " (its email, recorded)";
         std::string failed;
-        if (keeper_ != nullptr && !keeper_->keep(next, message, &failed)) {
+        if (keeper_ != nullptr && !keeper_->keep(withRefused(next), message, &failed)) {
             tellAccount(account, "Signed in to " + account + " as " + identity + ", but its email was not recorded (" +
                         failed + "), so the login is not used. Sign in again.");
             if (signOut_ && accounts_->account(account)) signOut_(*accounts_->account(account));
@@ -5305,6 +5324,10 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
     if (auto problem = accountRosterProblem(next); !problem.empty()) {
         return counted(action, problem, why, client);
     }
+    // A change that makes a name fold onto another AI's is refused whole: it is asked for now, not found in a file.
+    if (const auto clash = accounts::caseClashes(withRefused(next)); clash.size() > refusedAIs_.size()) {
+        return counted(action, "the accounts were not changed: " + clash.back(), why, client);
+    }
     const std::vector<std::string> lines = accounts::changes(*accounts_, next);
     std::string message;
     for (const std::string& l : lines) {
@@ -5312,7 +5335,7 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
     }
     message += client.empty() ? std::string(" (asked by an action)") : " (asked by the window " + client + ")";
     std::string failed;
-    if (keeper_ != nullptr && !keeper_->keep(next, message, &failed)) {
+    if (keeper_ != nullptr && !keeper_->keep(withRefused(next), message, &failed)) {
         return counted(action, "the accounts were not changed: " + failed, why, client);
     }
     const accounts::Registry before = *accounts_;
