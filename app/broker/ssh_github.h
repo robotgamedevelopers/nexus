@@ -35,6 +35,12 @@ public:
                          const std::string& stop, std::string& id, std::string& why) = 0;
     virtual bool release(const std::string& owner, const std::string& id, std::string& why) = 0;
     virtual std::vector<OwnedWorkItem> list(const std::string& owner) const = 0;
+    // No observed job ID. Separate calls may be different jobs, even on the same host.
+    virtual bool unconfirmed(const std::string& owner, const std::string& host,
+                             std::string& id, std::string& why) {
+        return declare(owner, "unconfirmed job on " + host, "+2h",
+                       "check status on " + host + " before releasing", id, why);
+    }
     // A repeated start returns the same declaration. A repeated finish succeeds with an empty ID.
     virtual bool started(const std::string& owner, const std::string& host, const std::string& job,
                          std::string& id, std::string& why) = 0;

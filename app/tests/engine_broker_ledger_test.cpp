@@ -76,6 +76,62 @@ bool walk(bool transient, std::vector<Observation>& trace) {
     return true;
 }
 
+void timeout_budget() {
+    store::MemFs fs;
+    store::OpenOptions options;
+    options.create_if_missing = true;
+    jobs::ManualClock clock;
+    std::string first, id, why;
+    constexpr auto limit = jobs::kMaxOwnedDeclarations;
+    for (int generation = 0; generation < 2; ++generation) {
+        if (generation) {
+            fs.clean_reboot();
+            clock.advance(7201);
+        }
+        std::unique_ptr<store::Store> db;
+        CHECK(store::Store::open(fs, "jobs", options, db).is_ok());
+        if (!db) return;
+        engine::A2OwnedStore rows(*db);
+        jobs::AuditLog audit(clock);
+        jobs::OwnedLedger owned(clock, audit, &rows);
+        CHECK_OK(owned.load());
+        std::mutex mutex;
+        engine::BrokerLedger adapter(owned, mutex);
+        broker::BrokerConfig config;
+        config.work_ledger = &adapter;
+        broker::McpServer server(std::move(config));
+        auto& ledger = server.ledger();
+        if (!generation) {
+            for (std::size_t i = 0; i < limit; ++i) {
+                CHECK(ledger.unconfirmed("a", "host", id, why));
+                if (!i) first = id;
+            }
+            CHECK(ledger.list("a").size() == limit);
+            CHECK(!ledger.unconfirmed("a", "host", id, why) && !why.empty());
+            CHECK(ledger.unconfirmed("b", "host", id, why));
+            continue;
+        }
+        // Past the expected time, reminders must still be visible until manually released.
+        const auto saved = owned.list("a");
+        CHECK(saved.size() == limit);
+        for (const auto& e : saved) CHECK(e.past_until && e.ssh_host == "host" && e.ssh_job.empty());
+        CHECK(!ledger.unconfirmed("a", "host", id, why));
+        CHECK(!owned.note_ssh_job_finished("a", "host", "").ok());
+        CHECK(ledger.started("a", "host", "job", id, why));
+        CHECK(ledger.declare("a", "sprint", "+1h", "stop", id, why));
+        // Manual text identical to a reminder still consumes a normal declaration.
+        for (std::size_t i = 2; i < limit; ++i) {
+            CHECK(ledger.declare("a", "unconfirmed job on host", "+2h", "check status on host before releasing", id, why));
+        }
+        CHECK(!ledger.declare("a", "overflow", "+1h", "stop", id, why));
+        CHECK(ledger.finished("a", "host", "job", id, why) && !id.empty());
+        CHECK(!ledger.unconfirmed("a", "host", id, why));
+        CHECK(ledger.release("a", first, why));
+        CHECK(ledger.unconfirmed("a", "host", id, why) && id != first);
+        CHECK(ledger.list("a").size() == 2 * limit - 1);
+    }
+}
+
 struct RejectingStore final : jobs::MemoryOwnedStore {
     bool refuse = true;
     jobs::Status remove(const std::string& owner, const std::string& id) override {
@@ -121,6 +177,7 @@ int main(int argc, char** argv) {
     if (!walk(transient, trace) || trace.size() != 5) return 1;
     if (argc == 1) {
         retry();
+        timeout_budget();
         for (std::size_t i = 0; i < trace.size(); ++i) {
             CHECK(trace[i].count == (i < 3 ? 1u : 0u));
             CHECK(trace[i].original == (i < 3));

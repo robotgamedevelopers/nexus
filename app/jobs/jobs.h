@@ -536,6 +536,8 @@ public:
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
+    // A host without a job ID marks a reminder. Manual declarations have neither field.
+    Status note_ssh_job_unconfirmed(const std::string& owner, const std::string& host, OwnedEntry& out);
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
                                 const std::string& command_preview, OwnedEntry& out,
                                 const std::string& until_spec = "");

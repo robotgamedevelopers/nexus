@@ -37,6 +37,16 @@ public:
         return items;
     }
 
+    bool unconfirmed(const std::string& owner, const std::string& host,
+                     std::string& id, std::string& why) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        jobs::OwnedEntry entry;
+        const auto status = ledger_.note_ssh_job_unconfirmed(owner, host, entry);
+        id = entry.id;
+        why = status.what;
+        return status.ok();
+    }
+
     bool started(const std::string& owner, const std::string& host, const std::string& job,
                  std::string& id, std::string& why) override {
         std::lock_guard<std::mutex> lock(mutex_);

@@ -846,10 +846,7 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
                 notice = "declared: " + id + " for ssh job " + job_id;
             }
         } else if (out.timed_out) {
-            // A timeout without an observed identity is a separate manual
-            // follow-up. Different jobs on a host must not share a fake key.
-            if (ledger.declare(caller.ai_name, "unconfirmed job on " + host, "+2h",
-                               "check status on " + host + " before releasing", id, issue)) {
+            if (ledger.unconfirmed(caller.ai_name, host, id, issue)) {
                 notice = "declared: " + id + " (no job id, check status before retrying)";
             }
         }
