@@ -12,10 +12,14 @@ import (
 // The pair is what the command named, and the wall grants nothing wider than the
 // kernel can tell apart:
 //
-//   - macOS: sandbox-exec names the family and the port. 127.0.0.1:P is (remote tcp4
-//     "localhost:P"), which admits 127.0.0.1 alone; [::1]:P is (remote tcp6
-//     "localhost:P"), ::1 alone; localhost:P is (remote tcp "localhost:P"), both.
-//     Another port, another loopback address (127.0.0.2), UDP: refused.
+//   - macOS: sandbox-exec names the family and the port, and as a host takes only "*"
+//     or "localhost". 127.0.0.1:P is (remote tcp4 "localhost:P"), [::1]:P is (remote
+//     tcp6 "localhost:P"), localhost:P is (remote tcp "localhost:P"). Its localhost is
+//     every address of this machine, so the port also opens on the machine's own
+//     addresses of that family (measured on macOS 27: 127.0.0.1:P reached P on the
+//     LAN and tailnet addresses, not on ::1, and not on 127.0.0.2). That is macOS's
+//     one widening, and it never reaches another machine. Another port, the other
+//     family, another loopback address (127.0.0.2), UDP: refused.
 //   - Linux: Landlock checks a TCP connect by port alone, so an allowed port opens on
 //     every address, both families, loopback or not. That is the only widening: UDP,
 //     listen, accept and TCP Fast Open stay refused by seccomp (bpf.go), and every

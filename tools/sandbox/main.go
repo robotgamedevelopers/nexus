@@ -43,11 +43,13 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --net-allow <h:port>  under --net-deny, reopen TCP connect to one loopback pair. The host
                         is localhost (both), 127.0.0.1 or [::1]; the port 1-65535. A
                         wildcard, a range, a list, port 0 or any other host is refused.
-                        macOS: that address and port alone. Linux: that port on every
-                        address, both families, loopback or not (Landlock checks the port
-                        alone); the one widening. Both: UDP stays closed, and on Linux
-                        listen, accept and TCP Fast Open are refused on every socket.
-                        Repeatable.
+                        Each kernel widens it one way, and no other: macOS, that port on
+                        the loopback address and on the machine's own addresses of that
+                        family (sandbox-exec's localhost is every local address, never a
+                        remote one); Linux, that port on every address, both families,
+                        remote too (Landlock checks the port alone). UDP stays closed, and
+                        on Linux listen, accept and TCP Fast Open are refused on every
+                        socket. Repeatable.
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
