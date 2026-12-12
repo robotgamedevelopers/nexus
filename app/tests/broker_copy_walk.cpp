@@ -58,6 +58,25 @@ int main(int argc, char** argv) {
     // A reader already holding the previous file must retain its complete snapshot.
     std::ofstream(dest) << "old";
 #ifdef _WIN32
+    // A reader sharing writes but not deletion blocks the final rename. Check cleanup
+    // before retrying below with a reader that permits replacement.
+    HANDLE blocking_reader = CreateFileW(dest.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (blocking_reader == INVALID_HANDLE_VALUE) return 1;
+    bool was_published = true;
+    const bool copied = confined_commit_copy_from(source.string(), root.string(), "nested/file", why, &was_published);
+    CloseHandle(blocking_reader);
+    if (copied || was_published || why.find("cannot publish") == std::string::npos || read_file(dest) != "old") {
+        std::cerr << "expected clean Windows rename refusal: " << why << '\n';
+        return 1;
+    }
+    for (const auto& entry : fs::directory_iterator(dest.parent_path())) {
+        if (entry.path().filename() != dest.filename()) {
+            std::cerr << "unexpected sibling after Windows rename refusal: " << entry.path() << '\n';
+            return 1;
+        }
+    }
+    why.clear();
     HANDLE reader = CreateFileW(dest.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (reader == INVALID_HANDLE_VALUE) return 1;
