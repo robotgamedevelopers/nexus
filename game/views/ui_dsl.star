@@ -426,17 +426,17 @@ def _has_open_overlay_node(root):
             continue
         ntype = node.get("type", "")
         np = node.get("props", {})
-        if ntype == "modal" and np.get("open", False):
-            return True
-        if ntype == "select" and np.get("open", False):
-            return True
-        if np.get("menu_open", False) and ntype != "composer":
-            return True
+        if type(np) == "dict":
+            if ntype == "modal" and np.get("open", False):
+                return True
+            if ntype == "select" and np.get("open", False):
+                return True
+            if np.get("menu_open", False) and ntype != "composer":
+                return True
         kids = node.get("children", [])
-        if type(kids) != "list":
-            return {"ok": False, "error": "widget children must be a list"}
-        for ch in kids:
-            work.append(ch)
+        if type(kids) == "list":
+            for ch in kids:
+                work.append(ch)
     return False
 
 def suppress_prompt_for_overlay(root, suppress = True):
@@ -533,6 +533,8 @@ def _check_serializable(val):
 def validate_surface(surf):
     if type(surf) != "dict" or surf.get("kind") != "surface":
         return {"ok": False, "error": "not a surface"}
+    if "root" not in surf:
+        return {"ok": False, "error": "surface missing root"}
     ser = _check_serializable(surf)
     if not ser["ok"]:
         return ser
@@ -568,7 +570,10 @@ def validate_surface(surf):
                 return {"ok": False, "error": "duplicate widget key: " + k}
             seen_keys[k] = True
             ephemeral.append(k)
-        for ch in node.get("children", []):
+        kids = node.get("children", [])
+        if type(kids) != "list":
+            return {"ok": False, "error": "widget children must be a list"}
+        for ch in kids:
             work.append(ch)
     return {"ok": False, "error": "surface widget tree too deep"}
 
@@ -924,14 +929,24 @@ def test_v1044_passive_waits_1024_defaults_and_agents_table():
 
 def test_ui_dsl_rejects_nan_and_malformed_widget_trees():
     bad_kr = {"type": "knight_rider", "props": {"max_width_fraction": float("nan"), "requested_lamps": 4, "wrap": False}, "children": []}
-    if validate_surface({"id": "s", "title": "S", "root": bad_kr})["ok"]:
-        fail("NaN max_width_fraction must be rejected by validate_surface")
+    r_kr = validate_surface({"kind": "surface", "id": "s", "title": "S", "root": bad_kr})
+    if r_kr["ok"] or "max_width_fraction" not in r_kr["error"]:
+        fail("NaN max_width_fraction must be rejected by validate_surface, got: " + str(r_kr))
     bad_props = {"type": "text", "props": "not-a-dict", "children": []}
-    if validate_surface({"id": "s", "title": "S", "root": bad_props})["ok"]:
-        fail("non-dict widget props must be rejected")
+    r_props = validate_surface({"kind": "surface", "id": "s", "title": "S", "root": bad_props})
+    if r_props["ok"] or "props" not in r_props["error"]:
+        fail("non-dict widget props must be rejected, got: " + str(r_props))
     bad_kids = {"type": "row", "props": {}, "children": "not-a-list"}
-    if validate_surface({"id": "s", "title": "S", "root": bad_kids})["ok"]:
-        fail("non-list widget children must be rejected")
+    r_kids = validate_surface({"kind": "surface", "id": "s", "title": "S", "root": bad_kids})
+    if r_kids["ok"] or "children" not in r_kids["error"]:
+        fail("non-list widget children must be rejected, got: " + str(r_kids))
+    bad_kids_int = {"type": "row", "props": {}, "children": 42}
+    r_kids_int = validate_surface({"kind": "surface", "id": "s", "title": "S", "root": bad_kids_int})
+    if r_kids_int["ok"] or "children" not in r_kids_int["error"]:
+        fail("int widget children must be rejected, got: " + str(r_kids_int))
+    r_no_root = validate_surface({"kind": "surface", "id": "s", "title": "S"})
+    if r_no_root["ok"] or "root" not in r_no_root["error"]:
+        fail("surface missing root must be rejected, got: " + str(r_no_root))
     m_nan = meter(float("nan"), 100)
     if m_nan["props"]["percent"] != 0:
         fail("meter(NaN) must clamp to 0%")
