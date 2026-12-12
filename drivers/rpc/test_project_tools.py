@@ -257,7 +257,10 @@ def helper_missing(var, binary, source):
     """Why the helper binary environment variable `var` names cannot run, in one line naming the binary, which way it
     is missing and the fix (build it from `source` as CI does, ci.yml); None when it can."""
     path = os.environ.get(var)
-    fix = f"build it: cd {source} && go build -o <dir>/{binary} . ; then export {var}=<dir>/{binary}"
+    if source == "tools/cairn":
+        fix = f"build it: cd {source} && sh build.sh tool <dir>/{binary} ; then export {var}=<dir>/{binary}"
+    else:
+        fix = f"build it: cd {source} && go build -o <dir>/{binary} . ; then export {var}=<dir>/{binary}"
     if not path:
         return f"this test needs the {binary} binary and {var} is not set; {fix}"
     if not os.path.exists(path):

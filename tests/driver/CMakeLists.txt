@@ -529,11 +529,22 @@ if(TARGET nexus_roadmap_tool)
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
-if(TARGET nexus_cairn_tool)
-    nexus_go_tests_compiled(cairn ${PROJECT_SOURCE_DIR}/tools/cairn)
-    add_test(NAME driver_cairn COMMAND ${NEXUS_GO} test ./...)
-    set_tests_properties(driver_cairn PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/cairn
-        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+if(NOT WIN32 AND TARGET nexus_cairn_tool)
+    set(nexus_cairn_src ${PROJECT_SOURCE_DIR}/tools/cairn)
+    add_executable(nexus_cairn_test
+        cairn_test_main.cpp
+        ${nexus_cairn_src}/util.cpp ${nexus_cairn_src}/store.cpp ${nexus_cairn_src}/memory.cpp
+        ${nexus_cairn_src}/verify.cpp ${nexus_cairn_src}/selftalk.cpp ${nexus_cairn_src}/call.cpp
+        ${nexus_cairn_src}/cli.cpp)
+    target_include_directories(nexus_cairn_test PRIVATE ${nexus_cairn_src})
+    target_compile_options(nexus_cairn_test PRIVATE ${warnings})
+    target_link_libraries(nexus_cairn_test PRIVATE Threads::Threads)
+    set_target_properties(nexus_cairn_test PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    add_test(NAME driver_cairn COMMAND nexus_cairn_test "${PROJECT_SOURCE_DIR}/tools/cairn")
+    set_tests_properties(driver_cairn PROPERTIES LABELS unit TIMEOUT 120)
 endif()
 
 if(TARGET nexus_reserve_tool)

@@ -69,7 +69,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn append (session store)",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -85,7 +85,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn index (session store)",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -93,7 +93,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn check",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -101,7 +101,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn search (session) or document-search (supplied corpus)",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -109,7 +109,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn stats",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -117,7 +117,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn verify",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -125,7 +125,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn open",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -133,7 +133,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn receipt (session store)",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -141,7 +141,7 @@
     "status": "adapted",
     "nexus": "nexus_cairn self-talk",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "cairn",
@@ -149,7 +149,7 @@
     "status": "available",
     "nexus": "nexus_cairn version",
     "scope": "Session corpus or supplied text",
-    "evidence": "tools/cairn/call_test.go"
+    "evidence": "tools/cairn/tests/cairn_test.cpp"
   },
   {
     "tool": "config",

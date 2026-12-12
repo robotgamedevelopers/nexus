@@ -79,7 +79,11 @@ GO=/opt/homebrew/bin/go
 GB=$WORK/nexus-main-$SHA-go; rm -rf "$GB"; mkdir -p "$GB"
 for h in roadmap cairn reserve tools sandbox secrets config sprint nova; do
   d=tools/$h; [ "$h" = tools ] && d=tools/toolkit
-  (cd "$d" && CGO_ENABLED=0 GOTOOLCHAIN=local nice -n 10 "$GO" build -trimpath -buildvcs=false -o "$GB/nexus-$h" .) > go-build-$h-$SHA.log 2>&1 || { tail -20 go-build-$h-$SHA.log; echo "deploy: go helper nexus-$h build failed"; exit 1; }
+  if [ "$h" = cairn ]; then
+    (cd "$d" && nice -n 10 sh build.sh tool "$GB/nexus-$h") > go-build-$h-$SHA.log 2>&1 || { tail -20 go-build-$h-$SHA.log; echo "deploy: c++ helper nexus-$h build failed"; exit 1; }
+  else
+    (cd "$d" && CGO_ENABLED=0 GOTOOLCHAIN=local nice -n 10 "$GO" build -trimpath -buildvcs=false -o "$GB/nexus-$h" .) > go-build-$h-$SHA.log 2>&1 || { tail -20 go-build-$h-$SHA.log; echo "deploy: go helper nexus-$h build failed"; exit 1; }
+  fi
 done
 for dep in sops age-keygen; do
   pkg=filippo.io/age/cmd/age-keygen; [ "$dep" = sops ] && pkg=github.com/getsops/sops/v3/cmd/sops

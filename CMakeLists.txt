@@ -101,6 +101,47 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # nova-cairn (tools/cairn): the C++17 helper. The binary is nexus-cairn.
+    if(UNIX)
+        if(MSVC)
+            set(nexus_cairn_warnings /W4 /WX)
+        else()
+            set(nexus_cairn_warnings -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        set(nexus_cairn_core_srcs
+            tools/cairn/util.cpp
+            tools/cairn/store.cpp
+            tools/cairn/memory.cpp
+            tools/cairn/verify.cpp
+            tools/cairn/selftalk.cpp
+            tools/cairn/call.cpp
+            tools/cairn/cli.cpp)
+        add_executable(nexus_cairn_tool
+            tools/cairn/main.cpp
+            ${nexus_cairn_core_srcs})
+        target_compile_options(nexus_cairn_tool PRIVATE ${nexus_cairn_warnings})
+        set_target_properties(nexus_cairn_tool PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            OUTPUT_NAME nexus-cairn
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        find_package(Threads REQUIRED)
+        add_executable(nexus_cairn_test
+            tools/cairn/tests/cairn_test.cpp
+            ${nexus_cairn_core_srcs})
+        target_include_directories(nexus_cairn_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn")
+        target_compile_options(nexus_cairn_test PRIVATE ${nexus_cairn_warnings})
+        target_link_libraries(nexus_cairn_test PRIVATE Threads::Threads)
+        set_target_properties(nexus_cairn_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME cairn_test
+            COMMAND nexus_cairn_test "${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn")
+        set_tests_properties(cairn_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -877,13 +918,29 @@ if(NEXUS_LINK)
         DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/paths.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
         VERBATIM)
     add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
-    set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
+    # nova-cairn, folded to C++17. Custom target like the other helpers so one_program_check.cmake
+    # sees only nexus and test executables; same output path beside nexus-server.
+    set(nexus_cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
+    set(nexus_cairn_core_srcs
+        ${nexus_cairn_src}/util.cpp ${nexus_cairn_src}/store.cpp ${nexus_cairn_src}/memory.cpp
+        ${nexus_cairn_src}/verify.cpp ${nexus_cairn_src}/selftalk.cpp ${nexus_cairn_src}/call.cpp
+        ${nexus_cairn_src}/cli.cpp)
+    set(nexus_cairn_headers
+        ${nexus_cairn_src}/util.hpp ${nexus_cairn_src}/store.hpp ${nexus_cairn_src}/memory.hpp
+        ${nexus_cairn_src}/verify.hpp ${nexus_cairn_src}/selftalk.hpp ${nexus_cairn_src}/call.hpp
+        ${nexus_cairn_src}/cli.hpp)
+    set(nexus_cairn_flags -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror)
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND nexus_cairn_flags -isysroot "${CMAKE_OSX_SYSROOT}")
+    endif()
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND nexus_cairn_flags "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
-        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn .
-        WORKING_DIRECTORY ${cairn_src}
-        DEPENDS ${cairn_src}/go.mod ${cairn_src}/main.go ${cairn_src}/call.go ${cairn_src}/store.go
-                ${cairn_src}/inspect.go ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
+        COMMAND ${CMAKE_CXX_COMPILER} ${nexus_cairn_flags}
+                -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
+                ${nexus_cairn_src}/main.cpp ${nexus_cairn_core_srcs}
+        DEPENDS ${nexus_cairn_src}/main.cpp ${nexus_cairn_core_srcs} ${nexus_cairn_headers}
         VERBATIM)
     add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
     set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)

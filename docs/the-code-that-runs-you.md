@@ -278,7 +278,7 @@ commit with the build the server names (`nexus-server status` says which build i
 
 A path to take through it, if you want one: section 1's `Supervisor::prompt`, then your own driver's turn
 (`Driver.take` or `Turn.run`), then one tool end to end (`nexus_cairn` is the smallest: `drivers/claude/src/cairn.ts`
-or `drivers/rpc/nexus_rpc/cairn_tool.py`, then `tools/cairn/call.go`), then `Hub::sendBus`. Read the model beside each
+or `drivers/rpc/nexus_rpc/cairn_tool.py`, then `tools/cairn/call.cpp`), then `Hub::sendBus`. Read the model beside each
 when the code's rule is not plain from the code.
 
 ## Things that surprise a first reader
