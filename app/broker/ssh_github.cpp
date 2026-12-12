@@ -807,7 +807,12 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     }
     if (action == "copy_from" && !out.timed_out && out.exit_code == 0) {
         std::string commit_err;
-        if (!confined_commit_copy_from(scp_stage.file, local_target.root, local_target.rel, commit_err)) {
+        bool published = false;
+        if (!confined_commit_copy_from(scp_stage.file, local_target.root, local_target.rel, commit_err, &published)) {
+            if (published) {
+                return BrokerInfraResult{false, false, "SSH ERROR: " + commit_err, dec.capability, host, action,
+                                         dec.domain, dec.key_names};
+            }
             return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, commit_err);
         }
     }

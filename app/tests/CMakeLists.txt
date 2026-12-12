@@ -202,3 +202,11 @@ app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
 app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+
+# Compile just the copy code with deterministic stops. The broker never links these hooks.
+add_executable(app_broker_copy_walk broker_copy_walk.cpp ../broker/confined_io.cpp)
+target_compile_definitions(app_broker_copy_walk PRIVATE ${test_definitions} NEXUS_BROKER_COPY_TEST)
+target_include_directories(app_broker_copy_walk PRIVATE ${PROJECT_SOURCE_DIR}/..)
+target_compile_options(app_broker_copy_walk PRIVATE ${test_warnings})
+add_test(NAME app_broker_copy_recovery COMMAND app_broker_copy_walk)
+add_dependencies(app_test_suite app_broker_copy_walk)

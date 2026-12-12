@@ -24,9 +24,15 @@ namespace nexus::app::broker {
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
                             std::string& why);
 
-// Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
+// Writes the bytes of staged_path into <root>/<rel>, atomically replacing a regular one-link file or creating it.
+// Atomic replacement requires permission to create and rename siblings, even for an existing writable file.
+// POSIX preserves owner, group and ordinary mode or refuses the replacement. Special mode bits are refused.
+// POSIX does not transfer extended attributes or custom ACLs. Windows refuses a change of owner, group or
+// DACL and refuses named streams. Other metadata such as creation time belongs to the new file.
+// A hard stop can strand a temporary sibling. Never sweep by prefix alone in a user-owned directory.
+// On failure, *published distinguishes a visible replacement with uncertain durability from a refused copy.
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why);
+                               std::string& why, bool* published = nullptr);
 
 // Tests only: skip openat2 on Linux so the component walk is exercised there too.
 void confined_io_force_walk_for_tests(bool on);
