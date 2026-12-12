@@ -59,7 +59,8 @@ labelled with its name, and none when it has no such line. Cmd-1 to Cmd-0 select
 reorder the tabs; the order is kept across launches. The [shipped keyboard profile](policy.md#start-with-the-keyboard-driven-client) enables message staging. Enter holds ordinary text locally and an empty Enter releases the held text. With an empty composer and no local hold, Command-Enter gives feedback without interrupting a turn. For the other send and interrupt cases, see [prompt controls](ui-configuration.md#prompt-controls). Cmd-Escape is stop. Cmd-plus and Cmd-minus make all text larger and smaller,
 and the size is kept across launches.
 
-Cmd-T opens a terminal tab, the login shell in the home directory, after the AI tabs; its title stays blank until the shell name is available.
+Cmd-T opens a terminal tab after the AI tabs. By default the login shell starts in your home directory.
+The title stays blank until the shell name is available.
 Cmd-W closes the console and selects its left neighbor in the same group, or its right neighbor at the left edge.
 Closing the last console in the group returns to the previously selected open tab. The console also closes when its shell exits. Terminal tabs can be dragged among themselves, never in among the AIs. The
 terminal tabs open at quit come back at the next launch, in the same order, each a new login shell in the directory
@@ -67,7 +68,17 @@ its shell was last in (the home directory if that is gone); what a terminal show
 not come back. On a terminal tab every key that is not a Command chord, Escape included, goes to the shell. The
 window opens on the tab that was selected when it quit, a terminal tab included.
 
-On Windows a terminal tab is a WSL2 shell, never cmd.exe or PowerShell: the default WSL2 distribution's login bash in
+The desktop window reads these optional lines from `~/.nexus/client/config` at launch. On Windows the file is
+`%USERPROFILE%\.nexus\client\config`. The shell and its arguments stay fixed.
+
+- `terminal-directory /work/my project` starts new tabs in that directory. Use an absolute path, inside WSL2 on
+  Windows. Spaces are literal. Restored tabs still use their saved directories. Missing directories fall back to home.
+- `terminal-scrollback 20000` keeps up to 20,000 lines per tab. The default is 10,000. Choose 1 through 1,000,000.
+- `terminal-prewarm off` waits for a tab before starting its shell. By default macOS and Linux prepare a spare shell
+  in the configured directory. Windows always waits.
+- `terminal-wsl-term xterm` sets TERM inside WSL2. The default is `xterm-256color`.
+
+On Windows a terminal tab runs the default WSL2 distribution's login bash. By default it starts in
 its home directory (`wsl.exe --cd ~ --exec /usr/bin/env TERM=xterm-256color /bin/bash --login -i`), with the prompt its
 own `.bashrc` sets. A restored tab starts in the directory its shell was last in when that is a Linux directory still
 there, and in the WSL2 home otherwise. Without WSL2, or with no Linux distribution it can start, the tab shows one line
@@ -99,7 +110,7 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
 
 ```
 ~/.nexus/client/                the window
-    config                      its settings: `nova-config <path>`, `server <host>`
+    config                      its settings, including the terminal preferences above
     tab-order.txt, tab-layout.json, selected-tab.txt, text-scale.txt, hide-mode.txt, terminals.txt
                                 its saved order, layout, selection, text size, hide mode and terminals (every
                                 window, desktop, iOS and Android, keeps these through src/client_home_keep.h)

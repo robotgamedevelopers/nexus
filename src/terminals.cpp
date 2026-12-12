@@ -18,6 +18,8 @@
 
 namespace nexus {
 
+static_assert(TerminalConfig::maxScrollback == kPrVtermMaxScrollback);
+
 namespace {
 
 // The monospaced family the terminals are set in, as Prax's terminal app sets them (terminal_app.cpp kMono): the
@@ -192,7 +194,7 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
         done.shell = static_cast<int>(s.id % 0x7ffffffe) + 1;
     }
     const TerminalLaunch launch = terminalLaunch(kShellHost, s.program, where,
-        done.shell > 0 ? terminalMark(done.shell) : std::string());
+        done.shell > 0 ? terminalMark(done.shell) : std::string(), s.wslPlainXterm);
     std::vector<PrStringView> arguments;
     for (const std::string& a : launch.arguments) {
         arguments.push_back(view(a));
@@ -210,7 +212,7 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
     desc.arguments = arguments.empty() ? nullptr : arguments.data();
     desc.argumentCount = uint32_t(arguments.size());
     desc.directory = launch.directory.empty() ? prRawStringView(&home) : view(launch.directory);
-    desc.scrollback = kPrTerminalScrollbackDefault;
+    desc.scrollback = s.scrollback;
     desc.notificationTag = ++notificationTag_;
     done.terminal = prTerminalCreate(&desc);
     if (done.terminal) {
@@ -543,6 +545,8 @@ void PraxTerminals::startPending(PrVec2 extent) {
         std::lock_guard lock(mutex_);
         for (auto& entry : awaitingSize_) {
             auto& pending = entry.second;
+            pending.scrollback = scrollback;
+            pending.wslPlainXterm = wslPlainXterm;
             pending.extent = extent;
             pending.palette = kit_->theme.palette;
             pending.scale = scale_;

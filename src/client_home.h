@@ -3,7 +3,7 @@
 // while nexus-server inside WSL2 has its own $HOME/.nexus/server there: two directories on purpose, each side with its
 // own config.
 //
-//   config            the window's settings (config.h): `nova-config <path>` and `server <host>`
+//   config            the window's settings (config.h): see ClientConfig below
 //   tab-order.txt, tab-layout.json, selected-tab.txt, text-scale.txt, hide-mode.txt, terminals.txt
 //                     its saved preferences (tab_order.h); these and the two below are opened, read and saved for every
 //                     window (desktop, iOS, Android) by client_home_keep.h ClientHome, and by no entry point itself
@@ -19,6 +19,8 @@
 // mode 0700, itself.
 
 #pragma once
+
+#include "terminal_config.h"
 
 #include <string>
 #include <string_view>
@@ -52,12 +54,14 @@ struct ClientConfig {
     bool serverSet = false;         // the file has a `server` line (else serverHost is the default)
     std::string serverCommand;      // `server-command <words>`: run on the server's machine in place of `nexus-server new`
                                     // (link/bootstrap.h serverCommandWords; the mock, docs/mock.md); empty: that
+    TerminalConfig terminal;
     std::vector<std::string> problems;  // one line each: the errors, then the warnings
 };
 
 // The keys the window's config takes.
 // (The dashboards, once `sprint` and `sprint-url` here, are nexus-server's: its config's `dashboard` lines.)
-inline const std::vector<std::string> kClientConfigKeys{"nova-config", "server", "server-command"};
+inline const std::vector<std::string> kClientConfigKeys{"nova-config", "server", "server-command",
+    "terminal-directory", "terminal-scrollback", "terminal-prewarm", "terminal-wsl-term"};
 
 // The settings in `text`, the file at `path`. Pure.
 ClientConfig clientConfigFrom(std::string_view text, const std::string& path);

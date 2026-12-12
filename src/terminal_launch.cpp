@@ -9,9 +9,6 @@ namespace nexus {
 
 namespace {
 
-// The shell of a WSL2 terminal tab, after `wsl.exe --cd <dir>` (terminal_launch.h).
-const char* const kWsl2Shell[] = {"--exec", "/usr/bin/env", "TERM=xterm-256color", "/bin/bash", "--login", "-i"};
-
 void appendUtf8(std::string& out, uint32_t c) {
     if (c < 0x80) {
         out += char(c);
@@ -83,7 +80,7 @@ bool isLinuxPath(std::string_view dir) {
 }
 
 TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir,
-        const std::string& mark) {
+        const std::string& mark, bool plainXterm) {
     TerminalLaunch launch;
     if (host == ShellHost::Posix || !program.empty()) {
         launch.program = program;
@@ -91,14 +88,10 @@ TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const 
         return launch;
     }
     launch.program = systemWsl();
-    launch.arguments = {"--cd", isLinuxPath(dir) ? dir : std::string("~")};
-    for (const char* a : kWsl2Shell) {
-        launch.arguments.emplace_back(a);
-        // The mark goes to env beside TERM, so that bash starts with it in its environment.
-        if (!mark.empty() && std::string_view(a) == "TERM=xterm-256color") {
-            launch.arguments.push_back(std::string(kWslMarkVariable) + "=" + mark);
-        }
-    }
+    launch.arguments = {"--cd", isLinuxPath(dir) ? dir : std::string("~"), "--exec", "/usr/bin/env",
+        plainXterm ? "TERM=xterm" : "TERM=xterm-256color"};
+    if (!mark.empty()) launch.arguments.push_back(std::string(kWslMarkVariable) + "=" + mark);
+    launch.arguments.insert(launch.arguments.end(), {"/bin/bash", "--login", "-i"});
     return launch;
 }
 

@@ -224,6 +224,7 @@ struct App {
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the session menu open (routeSessionMenu)
     bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's modal (view.cpp modalCard)
+    TerminalConfig terminalConfig;
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
@@ -813,7 +814,10 @@ bool open(void* context, PrStudioWindow* window) {
     warmShaper(a.view.windowShaper, a.fonts, a.overlay);
     a.terminals = std::make_unique<PraxTerminals>(prStudioWindowKit(window), a.fonts, prStudioWindowApp(window),
         prStudioWindowAppWindow(window));
-    a.terminals->keepShellReady = kShellHost == ShellHost::Posix;
+    a.terminals->directory = a.terminalConfig.directory;
+    a.terminals->keepShellReady = kShellHost == ShellHost::Posix && a.terminalConfig.prewarm;
+    if (a.terminalConfig.scrollback) a.terminals->scrollback = a.terminalConfig.scrollback;
+    a.terminals->wslPlainXterm = a.terminalConfig.wslPlainXterm;
     a.terminals->machines = a.machines;
     a.view.terminals = a.terminals.get();
     // The terminal tabs kept from the last launch, each a new shell in its directory; a tab whose shell cannot start
@@ -1875,6 +1879,7 @@ int nexusClientMain(int argc, char** argv) {
         for (const std::string& dir : clientHomeKept.kept().terminals) reopen.emplace_back(model.add_terminal(), dir);
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
+    if (live && state == nullptr) a.terminalConfig = clientConfig().terminal;
 #if defined(__linux__)
     a.home = home;
 #endif

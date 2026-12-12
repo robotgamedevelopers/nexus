@@ -101,6 +101,11 @@ void windowsShellCarriesItsMark() {
     const TerminalLaunch posix = terminalLaunch(ShellHost::Posix, "", "/tmp", "4242-7");
     CHECK(posix.program.empty() && posix.arguments.empty() && posix.directory == "/tmp");
     CHECK(wslShellMark(4242, 7) == "4242-7");
+    marked[1] = "/work/a b";
+    marked[4] = "TERM=xterm";
+    const auto configured = terminalLaunch(ShellHost::Wsl2, "", marked[1], "4242-7", true);
+    CHECK(configured.arguments == marked && configured.program == systemWsl());
+    CHECK(terminalLaunch(ShellHost::Posix, "", marked[1], "", true).arguments.empty());
 }
 
 // A saved directory that is a Linux path is where the restored shell starts; a Windows path (what a shell that never
