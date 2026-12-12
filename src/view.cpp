@@ -174,9 +174,6 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The text of a menu item in the kit's dialogs (the signed-in accounts dialog's and the /account card's rows), and the
-// room kept either side of a dialog whose rows are cut to fit (accountDialog).
-constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
 // The AI's text an item of the transcript draws as one (TranscriptItems): the text of its first entry `entry`, then of
 // each AI entry after it among its `count`, each of which goes on the block before it (Entry::continues: the server cut
@@ -1568,24 +1565,58 @@ struct Builder {
     // (SelectorBackground: past the card's own box by message_card's extensions), as /account draws it, and the outline
     // goes on the face, or the face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the
     // golden outline treatment"); without, the card is its own face, the same padding all round (the ask card).
-    void selectorModalCard(PrLayoutNode card, float widthEm, bool face) {
+    void selectorModalCard(PrLayoutNode card, float widthEm, bool face, float margin, bool compact = false) {
         auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
         auto& group = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, group);
         // A modal owns a separate viewport: resolve the card's percentage against the window, not itself.
         const float side = face ? look.messageCard.sideExtension : 0.0f;
-        const float width = std::min(widthEm * look.ui.body_size * k(),
-            face ? view.extent.x / (1 + 2 * side / 100) : view.extent.x - 2 * look.ui.dialog_margin * k());
+        const float available = view.extent.x - 2 * margin;
+        const float width = compact ? available : std::min(widthEm * look.ui.body_size * k(), available / (1 + 2 * side / 100));
         box.width = box.maxWidth = px(std::max(0.0f, width));
         if (!face) padding(box, look.ui.bubble_padding_y * k(), look.ui.bubble_padding_x * k(),
                            look.ui.bubble_padding_y * k(), look.ui.bubble_padding_x * k());
         group = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        modalOutline(face ? element(card, Part::SelectorBackground) : card);
+        const auto background = face ? element(card, Part::SelectorBackground) : card;
+        if (compact) {
+            // The rows already occupy the whole inset face. Only the vertical extension remains.
+            auto style = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, background));
+            auto& boxGroup = style.groups[PrLayoutGroup_Box];
+            auto backdrop = prLayoutBoxStyleRecord(tree, boxGroup);
+            backdrop.inset[PrRectSide_Left] = backdrop.inset[PrRectSide_Right] = px(0);
+            boxGroup = prLayoutBoxStyleIntern(tree, &backdrop);
+            prLayoutTreeFrameSetStyle(tree, background, prLayoutStyleIntern(tree, &style));
+        }
+        modalOutline(background);
     }
 
-    void accountSelector(PrLayoutNode parent, const std::vector<AccountItem>& items, bool modal = false) {
+    // The selector and its buttons have pixel padding and borders. Fit the whole label (including
+    // the current account's check) in the same face the button draws after each selection change.
+    std::string accountRowLabel(PrLayoutNode card, PrLayoutNode row, const std::string& text, PrKitTextRole role, bool compact) {
+        const auto boxOf = [&](PrLayoutNode node) {
+            const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            return prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        };
+        const auto insets = [](const PrLayoutBoxStyle& box) {
+            const auto inset = [&](PrRectSide side) {
+                return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
+            };
+            return inset(PrRectSide_Left) + inset(PrRectSide_Right);
+        };
+        const auto panel = boxOf(card);
+        const float width = prLayoutUnitToPx(prLayoutWordPxValue(panel.width.bits));
+        float room = std::min(view.windowApp.surface.accountMenu.dialogTextEm * kit->theme.types[role].size,
+                              width - insets(panel) - insets(boxOf(row)));
+        // Keep the wide card's text measure. On a narrow card only the actual insets cost space.
+        if (!compact) room = std::min(room, width - 2 * look.ui.bubble_padding_x * k());
+        return ellipsize(text, std::max(0.f, room), [&](std::string_view t) { return menuTextWidth(t, role); });
+    }
+
+    void accountSelector(PrLayoutNode parent, const std::vector<AccountItem>& items, std::string_view modalKind = {}) {
         if (items.empty()) return;
+        const bool modal = !modalKind.empty();
+        const bool signedAccounts = modalKind == "account_dialog";
         // In the window's middle (popupLayer), or, as a modal's content, where Prax's modal puts it.
         const auto layer = modal ? parent : popupLayer(true);
         const auto card = modal ? parent : element(layer, Part::SelectorCard);
@@ -1608,7 +1639,10 @@ struct Builder {
         // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
         // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
         // treatment"). Every selector: /account's modal, the signed-out selector, and the model, effort and AI choices.
-        if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true);
+        const float margin = signedAccounts ? look.ui.dialog_margin * k() : 0.f;
+        const float preferred = look.messageCard.selectorWidthEm * look.ui.body_size * k();
+        const bool compact = signedAccounts && view.extent.x - 2 * margin < preferred * (1 + 2 * look.messageCard.sideExtension / 100);
+        if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true, margin, compact);
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
@@ -1648,7 +1682,11 @@ struct Builder {
             afterHeading = false;
             place.align = PrKitAlign_Stretch;
             prKitPlace(kit, row, place);
-            const auto email = label(row, item.text, textStyle(static_cast<PrKitTextRole>(item.selected ? PrKitTextRole_Strong : kAccountRole), PrKitTone_Inverse, PrKitTextAlign_Center));
+            const auto role = static_cast<PrKitTextRole>(item.selected ? PrKitTextRole_Strong : kAccountRole);
+            auto appearance = textStyle(role, PrKitTone_Inverse, PrKitTextAlign_Center);
+            if (signedAccounts) appearance.wrap = PrKitWrap_Clip;
+            const auto email = signedAccounts ? label(row, accountRowLabel(card, row, item.text, role, compact), appearance)
+                                              : label(row, item.text, appearance);
             view.accountRows.push_back(row);
             if (item.selected) {
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
@@ -8118,21 +8156,11 @@ struct Builder {
         } else if (!count) {
             items.push_back({uiFormat(look.words.no_signed_in_account, {{"ai", std::string(model.tab(model.active()).displayName())}}), "", false});
         } else {
-            // A row's text is cut with "…" to the card's inside, and never past account_menu.dialog_text_em of the row's
-            // text: a long email never runs out of the card, on an iPad or an iPhone (`accountDialogRowsStayInTheCard`).
-            // The current account carries the menu's mark before it.
-            const auto& s = view.windowApp.surface.accountMenu;
-            const float card = std::min(look.messageCard.selectorWidthEm * look.ui.body_size * k(),
-                                        view.extent.x / (1 + 2 * look.messageCard.sideExtension / 100));
-            const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
-                                                       card - 2 * look.ui.bubble_padding_x * k()));
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
-                const std::string mark = row.current ? s.mark + " " : std::string();
-                const std::string shown = mark + ellipsize(row.signIn ? look.words.sign_in_another : row.text,
-                    room - (mark.empty() ? 0 : menuTextWidth(mark, kDialogRowRole)),
-                    [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
-                items.push_back({shown, "signed:" + std::to_string(i), i == menu.loginHighlighted});
+                const std::string mark = row.current ? view.windowApp.surface.accountMenu.mark + " " : std::string();
+                items.push_back({mark + (row.signIn ? look.words.sign_in_another : row.text),
+                                 "signed:" + std::to_string(i), i == menu.loginHighlighted});
             }
         }
         const PrLayoutNode card = selectionCard(window, menu.slotPicker() ? "account_modal" : "account_dialog", key, items);
@@ -8333,7 +8361,8 @@ struct Builder {
         if (answer.card == kPrLayoutNodeNone) return answer;
         const PrLayoutNode card = answer.card;
         popupShown(kind, card);
-        selectorModalCard(card, spec.field ? look.messageCard.askWidthEm : look.messageCard.selectorWidthEm, false);
+        selectorModalCard(card, spec.field ? look.messageCard.askWidthEm : look.messageCard.selectorWidthEm, false,
+                          look.ui.dialog_margin * k());
         // The title is centred across the card unless the declaration says title_align "left" (Glenn, 2026-12-04:
         // "CENTER THE TITLE HORIZONTALLY").
         auto title = textStyle(spec.titleLarge ? PrKitTextRole_Display : PrKitTextRole_Body, PrKitTone_Inverse,
@@ -8412,7 +8441,7 @@ struct Builder {
         const PrLayoutNode card = modalLayer(window, key);
         if (card == kPrLayoutNodeNone) return card;
         popupShown(kind, card);
-        accountSelector(card, items, true);
+        accountSelector(card, items, kind);
         return card;
     }
 
