@@ -141,6 +141,7 @@ std::string writeTables(const SessionsChange& change) {
         x->info.limit_request = s.info.limitRequest;
         putText(b.main, x->info.limit_account, s.info.limitAccount, scratch);
         x->info.context_epoch = s.info.contextEpoch;
+        x->info.stop_generation = s.info.stopGeneration;
         putText(b.main, x->info.catalog, s.info.catalog, scratch);
         putText(b.main, x->info.goal, s.info.goal, scratch);
         x->info.goal_next_ms = s.info.goalNextMs;
@@ -334,6 +335,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.limitRequest = x.info.limit_request;
             s.info.limitAccount = textOf(x.info.limit_account);
             s.info.contextEpoch = x.info.context_epoch;
+            s.info.stopGeneration = x.info.stop_generation;
             s.info.catalog = textOf(x.info.catalog);
             s.info.goal = textOf(x.info.goal);
             s.info.goalNextMs = x.info.goal_next_ms;

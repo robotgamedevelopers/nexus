@@ -1307,6 +1307,9 @@ private:
     std::map<std::string, std::uint64_t> stopSince_;  // when this run stopped each AI it holds stopped (who's for Ns)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
     bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure
+    std::uint64_t stopGeneration(const std::string& ai) const;
+    std::map<std::string, std::uint64_t> pendingGenerations_;
+    void writeGenerations();
     void writeStops();                           // each one unwritten, again
     std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)
     std::set<SessionId> driverRestarted_;    // sessions whose driver restarted, awaiting returnSummary availability restore

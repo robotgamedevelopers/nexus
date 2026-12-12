@@ -648,3 +648,11 @@ foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 2 to 7, 11, 12 and 39 walk
 endforeach()
 tlc_test(tlc_merge_trace_faulty_nostop_rejected MergeTrace MergeTrace.cfg deadlock
          SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY nostop)
+
+# The stopping window and a second window with a prompt still in flight.
+tlc_test(tlc_stop_generation StopGeneration StopGeneration.cfg pass)
+tlc_test(tlc_stop_generation_unchecked StopGeneration witnesses/WStopGenerationUnchecked.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_stop_generation_restamp StopGeneration witnesses/WStopGenerationRestamp.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_stop_generation_only_while_stopped StopGeneration witnesses/WStopGenerationOnlyWhileStopped.cfg
+         invariant PROPERTY NoLateSend)
+tlc_test(tlc_stop_generation_volatile StopGeneration witnesses/WStopGenerationVolatile.cfg invariant PROPERTY BarrierDurable)

@@ -116,6 +116,7 @@ table SessionInfo
     prompt_name *string
     clean bool
     archived_ms uint64
+    stop_generation uint64
 }
 
 // One entry a sessions diff carries: its kind, whether it is closed, how many bytes of its text the state diffed from
@@ -409,6 +410,7 @@ table Action
     rows        uint32
     off_machine bool
     opening     bool
+    stop_generation uint64
 }
 
 // An actions diff (Actions::diff_from): the number of its first action, and the actions from there, one unbroken run.

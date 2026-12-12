@@ -597,7 +597,11 @@ private:
     CursorState cursorShown(std::size_t tabId) const;
     // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
     bool sendRefused(std::size_t i, const std::string& text) const;
-    void sendTakeQueue(sync::SessionId session);
+    void sendTakeQueue(sync::SessionId session, std::uint64_t generation);
+    void sendStop(const std::string& ai, sync::Action action);
+    std::uint64_t composedUnder(const std::string& ai) const;
+    struct LocalStop { std::uint64_t number, generation; };
+    std::map<std::string, LocalStop> localStops_;
     void sendAfterChoice(const sync::Sessions& state);
     struct AfterChoice { std::size_t tab; sync::Action action; };
     std::map<sync::SessionId, std::vector<AfterChoice>> afterChoice_;   // sent while a limit choice is on its way

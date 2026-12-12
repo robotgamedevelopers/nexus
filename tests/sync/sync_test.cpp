@@ -1809,14 +1809,57 @@ void hub_stop_reaches_the_responder_once() {
     CHECK(r.stopped.size() == 1 && r.sentTo.back() == "1 committed");
 }
 
-void hub_stop_without_responder_changes_nothing() {
+void hub_stop_without_responder() {
     MemoryStore store;
     Hub hub(store);
     withSessions(hub, {"ada"});
     CHECK(hub.apply(Action{1, ActionKind::Send, sid("ada"), "", "hi", {}}));
     const Sessions before = hub.state();
     CHECK(hub.apply(Action{2, ActionKind::Stop, sid("ada"), "", "", {}}));
-    CHECK(hub.state() == before);
+    SessionView expected = *before.find(1);
+    ++expected.info.stopGeneration;
+    CHECK(*hub.state().find(1) == expected);
+}
+
+// One window starts an upload. A second stops the AI in a different session before that upload gets a number.
+// Exercise both schema directions and a server restart. A refusal consumes the number, never the stop.
+void hub_cross_window_stop() {
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada", "bea"});
+    CHECK(hub.apply(Action{0, ActionKind::Create, 1, "ada", "", {}}));
+    Sessions window;
+    window.apply_string(hub.state().init_diff());
+    const auto stamp = window.find(1)->info.stopGeneration;
+    CHECK(stamp == 1 && window.find(3)->info.stopGeneration == stamp);
+    Actions uploading;
+    for (auto kind : {ActionKind::Send, ActionKind::Queue, ActionKind::TakeQueue}) {
+        auto pending = act(kind, 1, kind == ActionKind::TakeQueue ? "" : "late");
+        pending.stopGeneration = stamp;
+        uploading.add(pending);
+    }
+    CHECK(hub.apply(Action{1, ActionKind::Stop, 3, "", "", {}}, nullptr, "other"));
+    window.apply_string(hub.state().diff_from(window));
+    CHECK(window.find(1)->info.stopGeneration == stamp + 1);
+    CHECK(window.find(2)->info.stopGeneration == stamp);
+    CHECK(hub.apply(Action{2, ActionKind::Stop, 3, "", "", {}}, nullptr, "other"));
+    Hub restored(store);
+    CHECK(restored.state().find(1)->info.stopGeneration == stamp + 2);
+    std::string why;
+    for (const Action& sent : Actions::parse(uploading.init_diff())) {
+        CHECK(!restored.apply(sent, &why, "phone"));
+        CHECK(why.find("discarded") != std::string::npos && store.applied("phone") == sent.num);
+        CHECK(restored.stopped("ada") && store.find(1)->queue.empty() && store.find(1)->transcript.empty());
+    }
+    Action fresh{4, ActionKind::Send, 1, "", "after", {}};
+    fresh.stopGeneration = stamp + 2;
+    CHECK(restored.apply(fresh, &why, "phone") && !restored.stopped("ada"));
+    fresh.num++;
+    fresh.stopGeneration = stamp + 1;
+    CHECK(!restored.apply(fresh, &why, "phone")); // a later prompt never makes an old send current
+    fresh.num++;
+    fresh.stopGeneration = 0;
+    CHECK(restored.apply(fresh, &why, "phone")); // a pre-generation window
 }
 
 void hub_queue_goes_to_the_responder() {
@@ -4732,7 +4775,8 @@ const Case kCases[] = {
     {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
     {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
-    {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
+    {"hub_cross_window_stop", hub_cross_window_stop},
+    {"hub_stop_without_responder", hub_stop_without_responder},
     {"hub_queue_goes_to_the_responder", hub_queue_goes_to_the_responder},
     {"memory_store_take_refusals", memory_store_take_refusals},
     {"hub_open_entry", hub_open_entry},

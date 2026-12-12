@@ -577,9 +577,25 @@ void LinkSignIn::step() {
     }
 }
 
-void FrameHost::sendTakeQueue(sync::SessionId session) {
+// A stop and the very next Enter from this window are ordered. While the stop travels, the latter
+// belongs to its successor generation. A further stop from another window still invalidates it.
+std::uint64_t FrameHost::composedUnder(const std::string& ai) const {
+    const auto* session = accountState_.first(ai);
+    const auto seen = session ? session->info.stopGeneration : 0;
+    const auto pending = localStops_.find(ai);
+    return pending == localStops_.end() ? seen : std::max(seen, pending->second.generation);
+}
+
+void FrameHost::sendStop(const std::string& ai, sync::Action action) {
+    const auto seen = composedUnder(ai);
+    const auto number = link->send(std::move(action));
+    if (seen && number) localStops_[ai] = {number, seen + 1};
+}
+
+void FrameHost::sendTakeQueue(sync::SessionId session, std::uint64_t generation) {
     sync::Action action;
     action.kind = sync::ActionKind::TakeQueue;
+    action.stopGeneration = generation;
     action.session = session;
     takes_.insert(session);
     blipped_.erase(session);
@@ -734,10 +750,11 @@ void FrameHost::completeUpload(UploadResult result) {
         // An image sent shows in the person's message, from the window's own copy.
         for (auto& [path, bytes] : result.placed) view->keepSentPicture(result.tab, path, std::move(bytes));
         const auto session = result.action.session;
+        const auto generation = result.action.stopGeneration;
         const auto number = link->send(std::move(result.action));
         if (bubble != view->outgoing.end()) {
             bubble->action = number;
-            if (bubble->wakeOnSend) sendTakeQueue(session);
+            if (bubble->wakeOnSend) sendTakeQueue(session, generation);
         }
         return;
     }
@@ -858,6 +875,7 @@ void FrameHost::pollLink() {
             return done;
         });
         accountState_ = s.sessions;
+        std::erase_if(localStops_, [&](const auto& p) { return s.sessions.nextAction() > p.second.number; });
         settlePressed();
         std::erase_if(accountSelections_, [&](const auto& pending) {
             return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
@@ -1193,7 +1211,7 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
                 const auto number = link->send(sync::Action(action));
                 if (bubble != view->outgoing.end()) {
                     bubble->action = number;
-                    if (bubble->wakeOnSend) sendTakeQueue(it->first);
+                    if (bubble->wakeOnSend) sendTakeQueue(it->first, action.stopGeneration);
                 }
                 continue;
             }
@@ -1268,7 +1286,8 @@ sync::SessionWords FrameHost::sessionWords() const {
 // (Action::opening). "" sends nothing. Only here, for a session Command-N made: a switch, a load or a session the
 // server made sends nothing.
 void FrameHost::queueOpening(std::size_t tabId) {
-    if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
+    if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening,
+            composedUnder(model->tab(model->active()).name))) return;
     view->outgoing.push_back({tabId, 0, sessionWords().opening, true, 0});
 }
 
@@ -1296,7 +1315,7 @@ void FrameHost::sendAfterCreate() {
             if (bubble != view->outgoing.end()) {
                 bubble->action = number;
                 bubble->session = made;
-                if (bubble->wakeOnSend) sendTakeQueue(made);
+                if (bubble->wakeOnSend) sendTakeQueue(made, action.stopGeneration);
             }
         }
         // The opening is the window's own: its hidden entry goes, and it never goes into the person's held bubble.
@@ -2145,6 +2164,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             sync::Action request;
             request.kind = sync::ActionKind::Send;
             request.session = id;
+            request.stopGeneration = composedUnder(service);
             request.text = text;
             link->send(std::move(request));
             return {};
@@ -2220,6 +2240,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 // A Nexus command played no blip on the press (view.cpp); a "/" line that is no command did.
                 if (command && View::goalSetText(text).empty()) unblipped_.insert({tabId, text});
                 action.text = std::move(text);
+                action.stopGeneration = composedUnder(model->tab(i).name);
                 afterCreate_.enter(tabId, std::move(action));
             } else if (!why.empty()) {
                 view->problem = why;
@@ -2251,6 +2272,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.session = session;
             const auto tabId = model->tab(i).id;
             action.text = std::move(text);
+            action.stopGeneration = composedUnder(model->tab(i).name);
             Submission submission{std::move(action), tabId, model->tab(i).name,
                 current ? current->info.instance : "",
                 command && goal.empty() ? std::vector<Attachment>{} : attachments_.take(tabId),
@@ -2275,7 +2297,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             sync::Action action;
             action.kind = sync::ActionKind::Stop;
             action.session = session;
-            link->send(std::move(action));
+            sendStop(model->tab(model->active()).name, std::move(action));
         }
     };
     // /stop all: a stop of every live session of the tab's AI, the shown one first (sync::stopAllActions), sent as
@@ -2286,7 +2308,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         if (tab.kind != TabKind::AI) return;
         cancelUploads(tab.name);
         for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id), serverCapabilities_))
-            link->send(std::move(action));
+            sendStop(tab.name, std::move(action));
     };
     view->sendRefused = [this](std::size_t i, const std::string& text) { return sendRefused(i, text); };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
@@ -2303,7 +2325,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             }
         }
         sync::SessionId session = 0;
-        if (sync::stopTarget(*model, model->active(), mirror, &session)) sendTakeQueue(session);
+        if (sync::stopTarget(*model, model->active(), mirror, &session))
+            sendTakeQueue(session, composedUnder(model->tab(model->active()).name));
     };
     // Command-N: a create of a session with the AI of the tab in front, copying the session it shows; the tab shows the
     // new one as soon as a state holds it (Mirror::awaitNew). The server decides (its limit on sessions, the AI).

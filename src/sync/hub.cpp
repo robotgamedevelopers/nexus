@@ -554,6 +554,12 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return loadSession(action, why, client);
     if (action.kind == ActionKind::View)
         return viewAction(action, why, client);
+    // Check before a prompt can end the stop, release held mail, or alter the queue. Zero is an old window.
+    if (action.stopGeneration && (action.kind == ActionKind::Send || action.kind == ActionKind::Queue ||
+                                  action.kind == ActionKind::TakeQueue)) {
+        if (const auto* s = store_.find(action.session); s && action.stopGeneration != stopGeneration(s->info.aiName))
+            return counted(action, "The AI was stopped. This earlier request was discarded.", why, client);
+    }
     if (action.kind == ActionKind::TakeQueue) {
         const StoredSession* session = store_.find(action.session);
         if (session == nullptr)
@@ -5634,6 +5640,7 @@ void Hub::refresh(SessionId id) {
         view.info.primaryAccount = primaryChoice();
         view.info.primaryName = primaryName_;
     }
+    view.info.stopGeneration = stopGeneration(stored->info.aiName);
     if (responder_) view.info.catalog = responder_->catalog(stored->info);
     if (stored->driver.modelLimitPending)
         offerLimitChoice(id, stored->driver, view.info);
@@ -5869,7 +5876,26 @@ bool Hub::writeStop(const std::string& ai) {
     return true;
 }
 
+// Unlike stopped(), this barrier survives the next prompt and advances on a second stop while already stopped.
+// One durable counter per AI. Like the stop itself, a failed write holds in memory and is retried each pass.
+std::uint64_t Hub::stopGeneration(const std::string& ai) const {
+    const auto it = pendingGenerations_.find(ai);
+    return it != pendingGenerations_.end() ? it->second : 1 + store_.applied("nexus:stop-generation:" + ai);
+}
+
+void Hub::writeGenerations() {
+    for (auto it = pendingGenerations_.begin(); it != pendingGenerations_.end();) {
+        const auto key = "nexus:stop-generation:" + it->first;
+        std::string failed;
+        while (store_.applied(key) + 1 < it->second)
+            if (!storeCommit(0, {}, key, store_.applied(key) + 1, &failed)) break;
+        if (store_.applied(key) + 1 == it->second) it = pendingGenerations_.erase(it);
+        else ++it;
+    }
+}
+
 void Hub::writeStops() {
+    writeGenerations();
     for (const std::string& ai : std::vector<std::string>(stopUnwritten_.begin(), stopUnwritten_.end())) writeStop(ai);
 }
 
@@ -5949,6 +5975,10 @@ std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::st
 void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried) {
     // A stop of the AI first (stopped()): nothing given below, and nothing after, opens a turn of it until the person
     // prompts it (Glenn, 2026-12-09 evening: "stay stopped."; models/StopGrey.tla BlankIsStopped).
+    pendingGenerations_[ai] = stopGeneration(ai) + 1;
+    writeGenerations();
+    if (pendingGenerations_.contains(ai) && quietLog_)
+        quietLog_("ERROR: " + ai + ": stop generation not stored. Retrying while this server holds the stop.");
     setStopped(ai, true, "the blank slate");
     std::vector<SessionId> sessions;
     // A merge's summary pass is the merge's, not the AI's work: it runs on, and the merge completes (docs/merge.md).

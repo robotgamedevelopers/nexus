@@ -95,6 +95,7 @@ struct SessionInfo {
     // archived). Only a page of archived sessions carries it (Hub::archivedPage, `nexus-server archived-page`); a live
     // session's is 0.
     std::uint64_t archivedMs = 0;
+    std::uint64_t stopGeneration = 0; // projected by the hub, zero from an older server
     bool operator==(const SessionInfo&) const = default;
 };
 
