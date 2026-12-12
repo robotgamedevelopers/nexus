@@ -1111,8 +1111,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             !readPoints(doc, box, {"text_peak", 9}, prompt.textPeak, 1, 8) ||
             !readPoints(doc, box, {"caret_peak", 10}, prompt.caretPeak, 1, 8) ||
             !readFlag(doc, box, {"bold", 4}, prompt.bold))) return fail();
-    whereIs("prompt_command, show_tabs, reorder_tabs, draft_commands_only, focus_prompt and voice_mic must each be true or false");
-    if (!readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
+    whereIs("prompt_query, prompt_command, show_tabs, reorder_tabs, draft_commands_only, focus_prompt and voice_mic must each be true or false");
+    if (!readFlag(doc, 0, {"prompt_query", 12}, surface.promptQuery) ||
+        !readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
             !readFlag(doc, 0, {"show_tabs", 9}, surface.showTabs) ||
             !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs) ||
             !readFlag(doc, 0, {"draft_commands_only", 19}, surface.draftCommandsOnly) ||

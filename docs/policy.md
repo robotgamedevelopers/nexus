@@ -1198,9 +1198,10 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
-Nexus commands leave ready files in the attachment strip for the next prompt. Even during an upload, a command
-goes directly to the server without a file path ahead of its verb. A slash line Nexus does not recognize still
-travels as a prompt with its attachments.
+While a prompt uploads, bare queries (`/info`, `/usage`, `/name`, `/model`, `/effort`, `/agents`) can pass it.
+Changes such as `/clear`, `/compact` and `/model opus medium` wait in submission order for the upload to finish.
+Commands leave ready files for the next prompt. `/goal <text>` is itself a prompt and takes the ready files
+with it, after the verb. A slash line Nexus does not recognize also travels as a prompt with its attachments.
 
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
 the harness's list), a full id, and an optional effort as a second word. One that takes, a change or a no-op, prints

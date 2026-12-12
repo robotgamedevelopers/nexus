@@ -591,9 +591,112 @@ void FrameHost::unblip(sync::SessionId session) {
     if (auto quiet = blipped_.find(session); quiet != blipped_.end() && --quiet->second <= 0) blipped_.erase(quiet);
 }
 
+void FrameHost::deliver(Submission submission) {
+    auto& [action, tabId, aiName, instance, taken, command, afterChoice, blipped] = submission;
+    const auto session = action.session;
+    auto text = std::move(action.text);
+    const auto goal = View::goalSetText(text);
+    struct StagedFile {
+        std::string marker, name;
+        std::shared_ptr<const std::string> bytes;
+    };
+    std::vector<StagedFile> files;
+    std::string markers;
+    for (const auto& a : taken) {
+        files.push_back({"[" + (a.name == "pasted.txt" ? std::string("Pasted") : a.name) + " (" +
+            std::to_string(a.bytes->size()) + " bytes) #" + std::to_string(a.id) + "]", a.name, a.bytes});
+        markers += files.back().marker + "\n";
+    }
+    const std::string typed = text;
+    action.text = text.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + text;
+    if (!files.empty() && !goal.empty()) action.text = "/goal " + markers + goal;
+    if (files.empty()) {
+        // The sent bubble shows on the press, and with it the AI at work (cursorShown), until the server's
+        // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
+        if (afterChoice) {
+            // Shown sending from the press; sent once the choice lands.
+            view->outgoing.push_back({tabId, 0, action.text, false, session});
+            afterChoice_[session].push_back({tabId, std::move(action)});
+        } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
+            auto shown = action.text;
+            const auto* before = accountState_.find(session);
+            const std::uint64_t total = before ? before->total() : 0;
+            const auto number = link->send(std::move(action));
+            view->outgoing.push_back({tabId, number, std::move(shown), false, session});
+            if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
+        } else {
+            auto sent = action.text;
+            noteSetting(session, sent, link->send(std::move(action)));
+        }
+        return;
+    }
+#if NEXUS_PROCESSES
+    view->outgoing.push_back({tabId, 0, action.text, false, session});
+    // The sending bubble shows each image at its top from the first frame, by its marker, so the message
+    // does not change shape when the upload ends and the server's own entry replaces it.
+    for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
+    auto ready = std::make_shared<std::promise<UploadResult>>();
+    upload_ = ready->get_future();
+    auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
+            target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
+            run = uploadCommand, blipped]() mutable {
+        UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
+        result.original = result.action.text;
+        for (const auto& file : files) {
+            const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
+                std::to_string(file.bytes->size()) + "\n";
+            const Command command = receiveCommand(target, local, throughWsl);
+            // ssh and wsl.exe are started by full path only (launch_paths.h): a missing one is said, by name.
+            if (!run) {
+                if (const std::string missing = missingProgram(command.program, isFileHere); !missing.empty()) {
+                    result.error = "Attachment upload failed for " + file.name + ": " + missing + ".";
+                    break;
+                }
+            }
+            auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
+            if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
+            if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
+                !reply.out.ends_with("/" + file.name) || reply.out.find('\n') != std::string::npos) {
+                result.error = "Attachment upload failed for " + file.name + ". " +
+                    (reply.err.empty() ? "Check the server connection and nexus-receive installation." : reply.err);
+                break;
+            }
+            result.placed.emplace_back(reply.out, file.bytes);
+            // Replace only the original composer markers. The remote path preserves the basename.
+            for (size_t pos = 0; (pos = result.action.text.find(file.marker, pos)) != std::string::npos;) {
+                result.action.text.replace(pos, file.marker.size(), reply.out);
+                pos += reply.out.size();
+            }
+        }
+        if (result.action.text.size() > kPromptBytes) result.error = "Attachment paths exceed the prompt limit.";
+        ready->set_value(std::move(result));
+        if (wake) wake();
+    };
+    if (attachmentLoader) attachmentLoader(std::move(job));
+    else uploadWorker_ = std::async(std::launch::async, std::move(job));
+    return;
+#else
+    // Unreachable: this build stages no file (beginAttachment), so no send takes one.
+    (void)aiName;
+    (void)instance;
+    (void)typed;
+    link->send(std::move(action));
+    return;
+#endif
+}
+
 void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    auto result = upload_.get();
+    completeUpload(upload_.get());
+    // Drain on both success and failure. A deferred goal can start the next upload.
+    while (!upload_.valid() && !afterUpload_.empty()) {
+        auto next = std::move(afterUpload_.front());
+        afterUpload_.pop_front();
+        deliver(std::move(next));
+    }
+}
+
+void FrameHost::completeUpload(UploadResult result) {
     auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
         [&](const auto& b) { return b.tab == result.tab && b.session == result.action.session && b.text == result.original && b.action == 0 && !b.hidden; });
     if (result.error.empty()) {
@@ -2118,96 +2221,16 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
             const auto tabId = model->tab(i).id;
-            // A command is a stutter in PromptAttachments.tla. Its verb must reach the server first:
-            // an incoming/ path before it turns it into a prompt. Keep the files for the next message.
-            auto taken = command ? std::vector<Attachment>{} : attachments_.take(tabId);
-            struct StagedFile {
-                std::string marker, name;
-                std::shared_ptr<const std::string> bytes;
-            };
-            std::vector<StagedFile> files;
-            std::string markers;
-            for (const auto& a : taken) {
-                files.push_back({"[" + (a.name == "pasted.txt" ? std::string("Pasted") : a.name) + " (" +
-                    std::to_string(a.bytes->size()) + " bytes) #" + std::to_string(a.id) + "]", a.name, a.bytes});
-                markers += files.back().marker + "\n";
-            }
-            const std::string typed = text;
-            action.text = text.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + text;
-            if (files.empty()) {
-                // The sent bubble shows on the press, and with it the AI at work (cursorShown), until the server's
-                // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
-                if (afterChoice) {
-                    // Shown sending from the press; sent once the choice lands.
-                    view->outgoing.push_back({tabId, 0, action.text, false, session});
-                    afterChoice_[session].push_back({tabId, std::move(action)});
-                } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
-                    auto shown = action.text;
-                    const auto* before = accountState_.find(session);
-                    const std::uint64_t total = before ? before->total() : 0;
-                    const auto number = link->send(std::move(action));
-                    view->outgoing.push_back({tabId, number, std::move(shown), false, session});
-                    if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
-                } else {
-                    auto sent = action.text;
-                    noteSetting(session, sent, link->send(std::move(action)));
-                }
-                return;
-            }
-#if NEXUS_PROCESSES
-            const auto aiName = model->tab(i).name;
-            const auto instance = current ? current->info.instance : "";
-            view->outgoing.push_back({tabId, 0, action.text, false, session});
-            // The sending bubble shows each image at its top from the first frame, by its marker, so the message
-            // does not change shape when the upload ends and the server's own entry replaces it.
-            for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
-            auto ready = std::make_shared<std::promise<UploadResult>>();
-            upload_ = ready->get_future();
-            auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
-                    target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
-                    run = uploadCommand, blipped]() mutable {
-                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
-                result.original = result.action.text;
-                for (const auto& file : files) {
-                    const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
-                        std::to_string(file.bytes->size()) + "\n";
-                    const Command command = receiveCommand(target, local, throughWsl);
-                    // ssh and wsl.exe are started by full path only (launch_paths.h): a missing one is said, by name.
-                    if (!run) {
-                        if (const std::string missing = missingProgram(command.program, isFileHere); !missing.empty()) {
-                            result.error = "Attachment upload failed for " + file.name + ": " + missing + ".";
-                            break;
-                        }
-                    }
-                    auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
-                    if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
-                    if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
-                        !reply.out.ends_with("/" + file.name) || reply.out.find('\n') != std::string::npos) {
-                        result.error = "Attachment upload failed for " + file.name + ". " +
-                            (reply.err.empty() ? "Check the server connection and nexus-receive installation." : reply.err);
-                        break;
-                    }
-                    result.placed.emplace_back(reply.out, file.bytes);
-                    // Replace only the original composer markers. The remote path preserves the basename.
-                    for (size_t pos = 0; (pos = result.action.text.find(file.marker, pos)) != std::string::npos;) {
-                        result.action.text.replace(pos, file.marker.size(), reply.out);
-                        pos += reply.out.size();
-                    }
-                }
-                if (result.action.text.size() > kPromptBytes) result.error = "Attachment paths exceed the prompt limit.";
-                ready->set_value(std::move(result));
-                if (wake) wake();
-            };
-            if (attachmentLoader) attachmentLoader(std::move(job));
-            else uploadWorker_ = std::async(std::launch::async, std::move(job));
+            action.text = std::move(text);
+            Submission submission{std::move(action), tabId, model->tab(i).name,
+                current ? current->info.instance : "",
+                command && goal.empty() ? std::vector<Attachment>{} : attachments_.take(tabId),
+                command, afterChoice, blipped};
+            if (upload_.valid() && !(command && view->windowApp.surface.promptQuery))
+                afterUpload_.push_back(std::move(submission));
+            else
+                deliver(std::move(submission));
             return;
-#else
-            // Unreachable: this build stages no file (beginAttachment), so no send takes one.
-            (void)current;
-            (void)typed;
-            link->send(std::move(action));
-            return;
-#endif
         }
         if (!why.empty())
             view->problem = why;

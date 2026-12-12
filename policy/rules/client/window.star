@@ -1158,6 +1158,8 @@ def handle(event, state, config):
         words = state.get("ui", {}).get("draft", "").split()
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
+        # Only observations may overtake a prompt whose files are still uploading.
+        window["prompt_query"] = len(words) == 1 and words[0] in ["/info", "/usage", "/name", "/model", "/effort", "/agents"]
         window["prompt_command"] = _nexus_command(state.get("ui", {}).get("draft", ""), config)
         # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
         # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a

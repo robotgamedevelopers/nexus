@@ -11980,6 +11980,89 @@ void stagingStaysInsideTheBudget() {
 // it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
 // next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
 // command answers as nexus-receive does.
+void commandsDuringUpload() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    bool uploadFails = false;
+    std::vector<std::string> uploaded;
+    host.uploadCommand = [&](const Command&, int, std::string_view input) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        // The header's third line is the file's name.
+        std::string header(input.substr(0, 256));
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.push_back(header.substr(at, next - at));
+        uploaded.push_back(lines.size() == 3 ? lines[2] : "");
+        if (uploadFails) {
+            reply.code = 1;
+            reply.err = "nexus-receive: the disk is full.";
+        } else {
+            reply.out = "incoming/u" + std::to_string(uploaded.size()) + "/" + uploaded.back() + "\n";
+        }
+        return reply;
+    };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 17;
+    session->info = {"f1", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({session});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    link.sent.clear();
+
+    CHECK(host.stageFile("first.txt", "a"));
+    loader.run(host);
+    h.type("first");
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    CHECK(host.stageFile("goal.txt", "b"));
+    loader.run(host, 1);
+    for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
+        h.type(command);
+        h.enter();
+        CHECK(h.active().draft.empty() && link.sent.empty());
+    }
+    CHECK(!host.attachments().readyIn(h.active().id));
+    CHECK(loader.jobs.size() == 1);
+    for (auto query : {"/info", "/usage", "/name", "/agents"}) {
+        h.type(query);
+        h.enter();
+        CHECK(!link.sent.empty() && link.sent.back().text == query);
+    }
+    CHECK(link.sent.size() == 4);
+    link.sent.clear();
+    loader.run(host);
+    host.finishUpload();
+    CHECK(link.sent.size() == 6);
+    CHECK(loader.jobs.size() == 1);
+    if (link.sent.size() != 6 || loader.jobs.size() != 1) return;
+    CHECK(link.sent[0].text == "incoming/u1/first.txt\nfirst");
+    CHECK(link.sent[1].kind == sync::ActionKind::TakeQueue);
+    CHECK(link.sent[2].text == "/model opus medium");
+    CHECK(link.sent[3].text == "/effort high");
+    CHECK(link.sent[4].text == "/clear" && link.sent[5].text == "/compact");
+    loader.run(host);
+    host.finishUpload();
+    CHECK(link.sent.size() == 8 && link.sent[6].text == "/goal incoming/u2/goal.txt\nsecond" &&
+          link.sent[7].text == "/name changed");
+}
+
 void sendCarriesTheLoadingOnesOver() {
     Harness h(aisNamed(2), true, true);
     test::FakeLink link;
@@ -15051,6 +15134,7 @@ const InputCase kInputCases[] = {
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
     {"severalPastesInFlight", [] { severalPastesInFlight(); }},
     {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
+    {"commandsDuringUpload", commandsDuringUpload},
     {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
     {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
     {"pendingImagesAreTheirOwnBubbles", [] { pendingImagesAreTheirOwnBubbles(); }},
