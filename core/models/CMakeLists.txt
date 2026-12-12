@@ -111,6 +111,7 @@ core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invari
 
 # The connection (CoreConnection.tla, layer 4).
 core_tlc(core_tlc_connection CoreConnection CoreConnection.cfg pass)
+core_tlc(core_tlc_connection_hold CoreConnection CoreConnectionHold.cfg pass)
 core_tlc(core_tlc_connection_auth CoreConnection witnesses/WConnectionAuth.cfg invariant PROPERTY AuthBeforeRoam)
 core_tlc(core_tlc_connection_replay CoreConnection witnesses/WConnectionReplay.cfg invariant PROPERTY NoReplayAccepted)
 core_tlc(core_tlc_connection_stale_roam CoreConnection witnesses/WConnectionStaleRoam.cfg invariant PROPERTY NoStaleRoam)

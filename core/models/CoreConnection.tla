@@ -13,7 +13,8 @@ CONSTANTS
     MaxRoams,    \* max endpoint roams (e.g. 1)
     MaxDrops,    \* max packet drops outside outage (e.g. 1)
     Mode         \* "ok" or witness: "noauth", "noreplay", "dropoutage", "noroam", "unordered", "noncereuse", "weakkey",
-                 \*  "staleroam" (the roam rule before audit r2: any packet at or above the last roam moves the peer)
+                 \*  "hold" (an attacker holds back one packet; safety only), "staleroam" ("hold" with the roam
+                 \*  rule before audit r2: any packet at or above the last roam moves the peer)
 
 ASSUME MaxState >= 1 /\ MaxSeq >= 4
 
@@ -163,7 +164,10 @@ Newest(seq) == \A x \in rxSeen: seq > x
 
 \* An on-path attacker holds back one authentic packet in flight, then sends it from another address, after the
 \* client has sent newer ones (audit r2: before it, that moved the server's peer to the attacker).
+\* Enabled in the "hold" check (the rule now, safety only: its state space would cost the liveness check its time
+\* cap) and in the "staleroam" witness.
 AttackerHold ==
+    /\ Mode \in {"hold", "staleroam"}
     /\ holdCount < 1
     /\ \E p \in pendingC2S:
         /\ p.auth
