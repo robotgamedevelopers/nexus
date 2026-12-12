@@ -1013,6 +1013,46 @@ sigset_t stopSignals() {
     return stops;
 }
 
+// The probe never serves. A normal exit (including an early launchd refusal) cannot acknowledge it.
+constexpr int kWatchReady = 76;
+
+bool waitable(pid_t child, bool requireRunning) {
+    if (child == 0) return true;
+    siginfo_t info{};
+    while (::waitid(P_PID, static_cast<id_t>(child), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+        if (errno != EINTR) return false;
+    }
+    return !requireRunning || info.si_pid == 0;
+}
+
+Status checkImage(const std::string& binary, char* const* argv) {
+    // Fork only after building argv. The child does nothing in this image but exec or _exit.
+    const pid_t probe = ::fork();
+    if (probe < 0) return Status::failed("cannot fork supervisor self-check: " + std::string(std::strerror(errno)));
+    if (probe == 0) {
+        ::execv(binary.c_str(), argv);
+        ::_exit(127);
+    }
+    const auto start = steadyMs();
+    for (;;) {
+        int status = 0;
+        const pid_t done = ::waitpid(probe, &status, WNOHANG);
+        if (done == probe) {
+            if (WIFEXITED(status) && WEXITSTATUS(status) == kWatchReady) return Status::ok();
+            return Status::failed("supervisor self-check refused " + binary + "; keeping the current supervisor");
+        }
+        if (done < 0 && errno != EINTR)
+            return Status::failed("cannot wait for supervisor self-check: " + std::string(std::strerror(errno)));
+        if (gSuperviseStop || steadyMs() - start >= kStartWaitMs) {
+            ::kill(probe, SIGKILL);
+            while (::waitpid(probe, &status, 0) < 0 && errno == EINTR) {}
+            return Status::failed("stopped or timed out checking " + binary + "; keeping the current supervisor");
+        }
+        realSleep(kPollMs);
+    }
+}
+} // namespace
+
 Status replaceSupervisor(const std::string& dir, Watch w, bool launchd) {
     // Check already verified the full tree. Use its immutable name even if another handover starts now.
     builds::Manifest target;
@@ -1020,36 +1060,39 @@ Status replaceSupervisor(const std::string& dir, Watch w, bool launchd) {
     Status s = builds::readBuildManifest(root, w.build, &target);
     if (!s.is_ok()) return s;
     const auto* format = builds::findFormat(target.formats, kSupervisorExecFormat);
-    if (!format || format->writes != kSupervisorExecVersion) return Status::ok(); // older rollback target
+    if (!format || format->writes != kSupervisorExecVersion)
+        return Status::refused("keeping the supervisor: target does not support supervisor-exec 1");
     if (!target.tested) return Status::refused("keeping the supervisor: target lacks test evidence");
     const std::string binary = root + "/" + w.build + "/" + builds::kProgram;
-    return execWatch(binary, dir, w, launchd);
-}
-} // namespace
-
-Status execWatch(const std::string& binary, const std::string& dir, Watch w, bool launchd) {
-    sigset_t stops = stopSignals(), saved;
-    if (::sigprocmask(SIG_BLOCK, &stops, &saved) < 0)
-        return Status::failed("cannot block stop signals for supervisor exec: " + std::string(std::strerror(errno)));
-    if (gSuperviseStop) {
-        ::sigprocmask(SIG_SETMASK, &saved, nullptr);
-        return Status::ok();
-    }
-    // A duplicate shares the flock. Never change the old image's close-on-exec descriptor on failure.
+    // A duplicate shares the flock. The old image's descriptor always stays close-on-exec.
     const int fd = ::fcntl(w.lock, F_DUPFD, 3);
-    if (fd >= 0) {
-        w.lock = fd;
-        std::vector<std::string> args{binary, "supervise", "--dir", dir};
-        for (const auto& arg : resumeArgs(w)) args.push_back(arg);
-        if (launchd) args.push_back("--launchd");
-        std::vector<char*> argv;
-        for (auto& arg : args) argv.push_back(arg.data());
-        argv.push_back(nullptr);
-        ::execv(binary.c_str(), argv.data());
+    if (fd < 0) return Status::failed("cannot copy supervisor lock: " + std::string(std::strerror(errno)));
+    w.lock = fd;
+    std::vector<std::string> args{binary, "supervise", "--dir", dir};
+    for (const auto& arg : resumeArgs(w)) args.push_back(arg);
+    if (launchd) args.push_back("--launchd");
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    char check[] = "--check-watch";
+    argv[4] = check;
+    s = checkImage(binary, argv.data());
+    if (!s.is_ok() || !waitable(w.child, true)) {
+        ::close(fd);
+        return s; // A child exit during the probe belongs to this image's next Watch.
     }
+    argv[4] = args[4].data();
+    sigset_t stops = stopSignals(), saved;
+    if (::sigprocmask(SIG_BLOCK, &stops, &saved) < 0) {
+        const int error = errno;
+        ::close(fd);
+        return Status::failed("cannot block stop signals for supervisor exec: " + std::string(std::strerror(error)));
+    }
+    if (!gSuperviseStop) ::execv(binary.c_str(), argv.data());
     const int error = errno;
-    if (fd >= 0) ::close(fd);
+    ::close(fd);
     ::sigprocmask(SIG_SETMASK, &saved, nullptr);
+    if (gSuperviseStop) return Status::ok();
     return Status::failed("supervisor kept its image and child: cannot replace with " + binary + ": " +
                           std::strerror(error) + "; check the placed build");
 }
@@ -1273,6 +1316,7 @@ struct SupervisorLoop::Run {
             sshunned = disk.shunned;
             servingSince = w.since;
             sup.child_.resumeWatch(w.child, sbuild, w.draining);
+            if (sup.options_.resumed) sup.options_.resumed(sup.child_.watchedPid());
             next = Step::Watch; // no --start, no clearing a stop or a concurrent handover's pick
         }
         bool stoppedOutcome = false;
@@ -1687,10 +1731,12 @@ struct SupervisorLoop::Run {
                         // Check and Spawn committed this build and its crash budget before Watch. Move only
                         // after the child agrees, once per transition. A failed exec leaves this watcher in place.
                         if (sup.options_.replace && hold && curNow == sbuild && obs.build == sbuild &&
-                            obs.state == ChildState::Serving && attempted != sbuild) {
+                            obs.state == ChildState::Serving && attempted != sbuild &&
+                            now() - servingSince >= sup.options_.stable_ms) {
                             attempted = sbuild;
                             if (sbuild != sup.options_.image) {
-                                const Watch watch{hold->descriptor(), sup.child_.watchedPid(), sup.child_.sawDrain(),
+                                const pid_t pid = sup.child_.watchedPid();
+                                const Watch watch{hold->descriptor(), pid, pid == 0 && sup.child_.sawDrain(),
                                                   sbuild, servingSince};
                                 const Status replaced = sup.options_.replace(watch);
                                 if (!replaced.is_ok()) r.err.push_back(replaced.message());
@@ -2209,11 +2255,14 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     }
 
     bool statusOnly = false;
+    bool checking = false;
     Options runOpts = options;
     if (args.size() == 1 && args[0] == "status") {
         statusOnly = true;
     } else {
         std::vector<std::string> flags = args;
+        checking = !flags.empty() && flags[0] == "--check-watch";
+        if (checking) flags[0] = "--resume-watch";
         if (!flags.empty() && flags[0] == "--resume-watch") {
             if (flags.back() == "--launchd") {
                 runOpts.launchd_mode = true;
@@ -2224,13 +2273,11 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
                 r.err.push_back("invalid supervisor continuation; start with supervise instead");
                 return r.exit = kExitUsage;
             }
-            if (w.child > 0) {
-                // Do not consume a child exit that arrived during exec. Watch still owes its Reap.
-                siginfo_t info{};
-                if (::waitid(P_PID, static_cast<id_t>(w.child), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
-                    r.err.push_back("cannot resume supervisor watch: no such waitable child");
-                    return r.exit = kExitFailed;
-                }
+            // The probe is a sibling, never the parent. The real image still owns even an
+            // already-exited child and must leave its status for Reap.
+            if (!checking && !waitable(w.child, false)) {
+                r.err.push_back("cannot resume supervisor watch: no such waitable child");
+                return r.exit = kExitFailed;
             }
             runOpts.resume = w;
             flags.clear();
@@ -2269,6 +2316,21 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
                 return r.exit;
             }
         }
+    }
+
+    if (checking) {
+        // Verify the continuation against this image, including directory identity, the shared
+        // exclusive lock and rollback state. Never enter Watch or take ownership of the child.
+        const std::string dir = serverDir + "/" + kSuperviseDir;
+        std::unique_ptr<store::FileLock> hold;
+        Status s = fs->adopt_lock(dir, runOpts.resume->lock, hold);
+        SuperviseState disk;
+        if (s.is_ok()) s = loadEffectiveState(*fs, dir, &disk);
+        if (!s.is_ok() || disk.build != runOpts.image || disk.stopped || disk.halted) {
+            r.err.push_back(s.is_ok() ? "supervisor watch is no longer current" : s.message());
+            return r.exit = kExitFailed;
+        }
+        return r.exit = kWatchReady;
     }
 
     builds::Options bOpts;
@@ -2335,9 +2397,13 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         }
         if (!runOpts.image.empty()) {
             runOpts.replace = [&](const Watch& watch) {
-                Status result = replaceSupervisor(serverDir, watch, runOpts.launchd_mode);
-                if (!result.is_ok()) appendServerLog(serverDir + "/server.log", result.message(), logstamp::systemWallMs);
-                return result;
+                const std::string log = trimTrailingSlash(serverDir) + "/server.log";
+                const auto wall = runOpts.wall_ms ? runOpts.wall_ms : logstamp::WallClock(logstamp::systemWallMs);
+                for (const auto& message : r.err) appendServerLog(log, message, wall);
+                r.err.clear();
+                const Status result = replaceSupervisor(serverDir, watch, runOpts.launchd_mode);
+                if (!result.is_ok()) appendServerLog(log, result.message(), wall);
+                return Status::ok(); // outcome already recorded even if the child serves indefinitely
             };
         }
     }

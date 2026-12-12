@@ -1340,7 +1340,7 @@ if(NOT WIN32)
             list(APPEND defs -DPROPERTY=${T_PROPERTY})
         endif()
         if(T_WALK AND module STREQUAL "ReexecTrace")
-            list(APPEND defs -DWALK=$<TARGET_FILE:supervision_test> -DWALK_ARGS=reexec_trace -DWALK_OUT=ReexecData.tla)
+            list(APPEND defs -DWALK=$<TARGET_FILE:supervision_test> -DWALK_ARGS=reexec_trace,${T_WALK} -DWALK_OUT=ReexecData.tla)
         elseif(T_WALK)
             string(REPLACE ";" "," walk_args "${T_WALK}")
             list(APPEND defs -DWALK=$<TARGET_FILE:supervision_walk> -DWALK_ARGS=${walk_args}
@@ -1356,7 +1356,11 @@ if(NOT WIN32)
     supervision_tlc_test(tlc_supervision_reexec_forget witnesses/Reexecforget.cfg Reexec invariant PROPERTY ChildKept)
     supervision_tlc_test(tlc_supervision_reexec_reset witnesses/Reexecreset.cfg Reexec invariant PROPERTY RollbackIntact)
     supervision_tlc_test(tlc_supervision_reexec_trace ReexecTrace.cfg ReexecTrace invariant
-                         PROPERTY TraceUnfinished WALK reexec_trace)
+                         PROPERTY TraceUnfinished WALK none)
+    foreach(fault unlock forget reset)
+        supervision_tlc_test(tlc_supervision_reexec_trace_${fault} ReexecTrace.cfg ReexecTrace invariant
+                             PROPERTY TraceMatches WALK ${fault})
+    endforeach()
 
     supervision_tlc_test(tlc_supervision_spec Supervision.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_rollback SupervisionRollback.cfg Supervision pass WORKERS 4 CAP 80)

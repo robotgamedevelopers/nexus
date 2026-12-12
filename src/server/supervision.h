@@ -158,12 +158,13 @@ struct Watch {
 
 std::vector<std::string> resumeArgs(const Watch& watch);
 bool decodeResume(const std::vector<std::string>& args, Watch* watch);
-// Exec the verified program with a copy of the watch lock. The isolated model walk execs its own test binary.
-store::Status execWatch(const std::string& binary, const std::string& dir, Watch watch, bool launchd);
+// Check the target in a fork before replacing this process. Returns only on refusal, stop or failure.
+store::Status replaceSupervisor(const std::string& dir, Watch watch, bool launchd);
 
 struct Options {
     std::string image;  // this supervisor's placed build, empty outside a placed image
     std::optional<Watch> resume;
+    std::function<void(pid_t)> resumed;  // model walk observes the restored child before the first Watch
     std::function<store::Status(const Watch&)> replace;  // returns only on refusal or failure
     // Called before each step (matching `pc` in Supervision.tla: lock, load, check, spawn, watch, reap, backoff,
     // rb_lock, rollback, rb_unlock, unlock) and with "idle" when supervise ends.

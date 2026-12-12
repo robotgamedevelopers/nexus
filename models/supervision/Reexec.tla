@@ -21,12 +21,12 @@ Replace == /\ s.phase = "handoff"
                               !.crashes = IF Bug = "reset" THEN 0 ELSE s.crashes]
 Refuse == /\ s.phase = "handoff"
           /\ s' = [s EXCEPT !.phase = "refused"]
-\* The next crash reaches the rollback limit. Reap, Rollback and Spawn
-\* (checked separately by Supervision) replace the failed child with 74.
+\* The next crash reaches the rollback limit. Reap, Rollback and selection
+\* (checked separately by Supervision) retire the failed child before the new spawn.
 Crash == /\ s.phase \in {"resumed", "refused"}
          /\ s.crashes + 1 = 2
          /\ s' = [s EXCEPT !.phase = "rollback", !.active = 1,
-                            !.bad = TRUE, !.crashes = 0, !.child = 74]
+                            !.bad = TRUE, !.crashes = 0, !.child = 0]
 Next == /\ UNCHANGED initial
         /\ (Prepare \/ Replace \/ Refuse \/ Crash)
 Spec == Init /\ [][Next]_vars
