@@ -118,8 +118,11 @@ bubble held in the tab (typed, not sent) and every draft stay, as AGENTS.md's lo
 person's send or Command-Delete takes a held bubble). What the window was still sending to that AI goes, as `/stop`
 cancels it: a prompt whose attachments are uploading and the commands queued behind it (`FrameHost::cancelUploads`,
 run by `/restart` as by `/stop`, `/stop all` and Command-Escape), so nothing typed before the restart reaches the fresh
-driver after it. The window sends the restart at once, never behind an upload, and does nothing more: the restart is
-the server's.
+driver after it. The window sends the restart at once, never behind an upload, through the stop's own sender
+(`FrameHost::sendStop`), so the next Enter is stamped with the AI's next stop generation, as after `/stop`: the
+restart's blank slate advances it (`Hub::blankSlate`), and a prompt composed before the restart, in this window or
+another, is refused as stale. The restart itself carries no generation and is never refused. The restart is the
+server's.
 
 **Never refused by the window's rules**: `/stop`, `/stop all` and `/restart` typed exactly (whitespace aside) in an AI's
 tab, and Command-Escape, are acted on natively before the client policy is asked (`nativeCommand` in `src/view.cpp`,

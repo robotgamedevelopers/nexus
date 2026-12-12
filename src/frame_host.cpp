@@ -2484,9 +2484,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     // /restart: the send to the session the tab shows, for the server to run the person's stop for its AI (the same
     // Hub::blankSlate /stop runs) and then start a fresh driver (Drivers::restartAI), which answers in that session.
-    // The window's share of the stop is the same as /stop's and /stop all's: that AI's uploads and the commands queued
-    // behind them cancelled here (cancelUploads), so nothing typed before the restart reaches the fresh driver after it.
-    // Sent at once, never behind an upload.
+    // The window's share of the stop is the same as /stop's and /stop all's (cancelUploads, then sendStop). Sent at once,
+    // never behind an upload.
     view->restartAI = [this] {
         if (!model->tab_count()) return;
         const Tab& tab = model->tab(model->active());
@@ -2497,8 +2496,12 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             view->problem = why;
             return;
         }
+        // As /stop: that AI's uploads cancelled first, then the send, with the stop's local generation prediction
+        // (sendStop), since the server runs the stop's blank slate for it (Hub::blankSlate advances the AI's stop
+        // generation): the very next Enter belongs to the successor generation and is not refused as composed before
+        // it. The /restart itself carries no generation, so the server never refuses it as stale.
         cancelUploads(tab.name);
-        link->send(std::move(send));
+        sendStop(tab.name, std::move(send));
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {

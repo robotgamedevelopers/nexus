@@ -1209,13 +1209,25 @@ void restart_reaches_only_its_ai() {
     withSessions(hub, {"ada", "bea"});
     const auto before = store.find(2)->transcript.size();
     const auto other = store.find(1)->transcript.size();
+    const auto generation = hub.state().find(2)->info.stopGeneration;
+    const auto otherGeneration = hub.state().find(1)->info.stopGeneration;
     CHECK(hub.apply(act(ActionKind::Send, 2, "/restart")));
+    // The stop's own blank slate (Hub::blankSlate): ada's stop generation advances, bea's does not, and a prompt
+    // composed under ada's old one is refused as composed before the restart (below).
+    CHECK(hub.state().find(2)->info.stopGeneration == generation + 1);
+    CHECK(hub.state().find(1)->info.stopGeneration == otherGeneration);
     CHECK(responder.asked == std::vector<SessionId>{2});
     CHECK((responder.committed == std::vector<std::pair<SessionId, bool>>{{2, true}}));
     const auto* s = store.find(2);
     CHECK(s->transcript.size() == before + 1 && s->transcript.back()->kind == EntryKind::Notice &&
           s->transcript.back()->answer && s->transcript.back()->text.find("Restarting ada") != std::string::npos);
     CHECK(s->queue.empty() && s->driver.waiting.empty() && store.find(1)->transcript.size() == other);
+    {
+        Action stale = act(ActionKind::Send, 2, "typed before the restart");
+        stale.stopGeneration = generation;
+        CHECK(!hub.apply(stale));
+        CHECK(responder.asked.size() == 1);
+    }
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/restart")) && responder.asked.size() == 2 && store.find(2)->queue.empty());
     hub.apply(act(ActionKind::Send, 2, "/restart now"));
     CHECK(responder.asked.size() == 2 && store.find(2)->transcript.back()->text.find("/restart window") != std::string::npos);

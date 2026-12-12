@@ -12166,8 +12166,9 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         h.type("new prompt");
         h.enter(style::kCommand);
         CHECK(link.sent.size() == stops + 1 && link.sent[stops].text == "new prompt");
-        if (stop == "/stop" && link.sent.size() > stops)
-            CHECK(link.sent[stops].stopGeneration == 8); // same-window stop is ahead on the wire
+        if ((stop == "/stop" || stop == "/restart") && link.sent.size() > stops)
+            CHECK(link.sent[stops].stopGeneration == 8); // same-window stop (or restart, its blank slate) is ahead
+        if (stop == "/restart") CHECK(link.sent[0].stopGeneration == 0);   // the restart itself is never refused stale
         sample("fresh");
         if (beforeWorker) loader.run(host);
         host.finishUpload();
