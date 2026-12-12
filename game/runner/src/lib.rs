@@ -407,7 +407,7 @@ fn cmd_trace(
                     "target": if want_mas { "space" } else { "vision" },
                     "key_requested": if want_mas { "ID_EMMA_MAS" } else { "ID_EMMA" }
                 });
-                let res = call_json(creds, "resolve_credentials", &[ask, serde_json::json!({})])?;
+                let res = call_json(creds, "resolve_credentials", &[ask, serde_json::json!({"seats": ["emma"]})])?;
                 let mas_allowed = owner == "glenn" && org == "mas-bandwidth";
                 if want_mas && !mas_allowed {
                     ensure!(res.get("outcome").and_then(|x| x.as_str()) == Some("refused"));

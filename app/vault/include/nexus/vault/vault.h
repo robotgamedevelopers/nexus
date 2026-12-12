@@ -162,6 +162,10 @@ private:
     void record_audit(AuditEvent ev);
 
     std::string root_dir_;
+    // Whether the vault's volume ignores case (APFS and HFS+ by default, NTFS): then a seat's files are named by its
+    // folded name (ASCII A-Z to a-z), so Rowan and rowan can never be two files that are one. Probed once, when made.
+    bool fold_paths_ = false;
+    std::string path_name(std::string_view seat) const;
     std::string recovery_recipient_;
     std::map<std::string, SeatRecord, std::less<>> seats_;
     SecretObserver secret_observer_;

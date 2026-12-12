@@ -252,13 +252,21 @@ void test_roster_and_shared_machine_isolation() {
     priv_grp[1].extra_groups = {"docker"};
     CHECK(has_code(plan_roster(priv_grp).refusals, "privileged_group"));
 
-    // A seat name that folds onto another's by case is that seat: refused, and the roster is not ok.
+    // A seat name that folds onto an earlier seat's (case, or a trailing dot) is that seat: it alone is left out,
+    // named; the roster stays ok and every other seat, the admin first, is planned.
     auto folded = specs;
     folded.push_back({"Emma", "emma2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/emma2", "/tmp/emma2", {}, 0, {}, false, wall::TargetOS::macos});
+    folded.push_back({"stella.", "stella2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/stella2", "/tmp/stella2", {}, 0, {}, false, wall::TargetOS::macos});
+    folded.push_back({"ROWAN", "rowan2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/rowan2", "/tmp/rowan2", {}, 0, {}, false, wall::TargetOS::macos});
     const RosterPlan fp = plan_roster(folded);
-    CHECK(!fp.ok());
-    CHECK(has_code(fp.refusals, "case_folded_ai"));
-    CHECK(!has_code(plan_roster(specs).refusals, "case_folded_ai"));
+    CHECK(fp.ok());
+    CHECK(fp.seats.size() == 4 && fp.seats[0].role == wall::SeatRole::admin);
+    CHECK(fp.dropped.size() == 3 && has_code(fp.dropped, "case_folded_ai"));
+    bool named = false;
+    for (const auto& d : fp.dropped) named = named || d.detail.find("'Emma' left out: its name is seat 'emma'") != std::string::npos;
+    CHECK(named);
+    CHECK(plan_roster(specs).dropped.empty());
+    CHECK(fold_seat_name("RoWaN. ") == "rowan" && fold_seat_name("\xC3\x89mile") == "\xC3\x89mile");
 }
 
 void test_helper_verbs_and_sudoers() {

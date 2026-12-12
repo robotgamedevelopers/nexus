@@ -99,7 +99,14 @@ def resolve_credentials(ask, config = {}):
     # whose tag is another configured seat's, is refused every op that names a key.
     ai_tag = seat_key_tag(ai)
     if op in ["ssh", "bsky", "mail", "discord"]:
-        why = seat_key_refusal_among(ai, config.get("seats", []))
+        # The roster is the server's (config "seats"): with none passed, or without this AI in it, no key is named,
+        # since a tag clash could not be checked.
+        seats = config.get("seats", None)
+        if type(seats) != "list" or len(seats) == 0:
+            return _fail_msg("no seat roster was passed, so no key is named for AI '" + ai + "'")
+        if ai not in seats:
+            return _fail_msg("AI '" + ai + "' is not in the seat roster")
+        why = seat_key_refusal_among(ai, seats)
         if why:
             return _fail_msg("AI '" + ai + "' may hold no key: " + why)
 
@@ -156,45 +163,47 @@ def resolve_credentials(ask, config = {}):
 def _empty_cairn_store_for_trace():
     return {"sessions": {}, "entries": {}, "log": []}
 
+_ROSTER = {"seats": ["emma", "muse", "patrick-ai"]}
+
 def test_credentials_policy():
     # Glenn + mas-bandwidth -> robot + _MAS keys
-    r1 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth"})
+    r1 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth"}, _ROSTER)
     if r1["outcome"] != "allowed" or r1["keys"] != ["ID_EMMA", "ID_EMMA_MAS"]:
         fail("expected glenn+mas to load ID_EMMA and ID_EMMA_MAS")
 
     # Unknown or mixed org falls back to robotgamedevelopers -> ONLY ID_EMMA, refuses _MAS!
-    r2 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth,robotgamedevelopers", "op": "ssh", "target": "vision"})
+    r2 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth,robotgamedevelopers", "op": "ssh", "target": "vision"}, _ROSTER)
     if r2["keys"] != ["ID_EMMA"] or r2["domain"] != "robotgamedevelopers":
         fail("mixed workspace must drop to robotgamedevelopers")
-    r3 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth", "key_requested": "ID_EMMA_MAS"})
+    r3 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth", "key_requested": "ID_EMMA_MAS"}, _ROSTER)
     if r3["outcome"] != "refused":
         fail("robot workspace must refuse _MAS key")
 
     # Non-owner (patrick) NEVER gets _MAS even in mas-bandwidth workspace!
-    r4 = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "key_requested": "ID_MUSE_MAS"})
+    r4 = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "key_requested": "ID_MUSE_MAS"}, _ROSTER)
     if r4["outcome"] != "refused":
         fail("non-owner patrick must never load _MAS key")
-    r5 = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "bench"})
+    r5 = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "bench"}, _ROSTER)
     if r5["keys"] != ["ID_MUSE"]:
         fail("patrick SSH must load ID_MUSE only")
 
     # secrets.exec admin-only non-child enforcement
-    e1 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": False, "is_child": False, "op": "secrets.exec"})
-    e2 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": True, "op": "secrets.exec"})
-    e3 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": False, "op": "secrets.exec"})
+    e1 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": False, "is_child": False, "op": "secrets.exec"}, _ROSTER)
+    e2 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": True, "op": "secrets.exec"}, _ROSTER)
+    e3 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": False, "op": "secrets.exec"}, _ROSTER)
     if e1["outcome"] != "refused" or e2["outcome"] != "refused" or e3["outcome"] != "allowed":
         fail("secrets.exec must allow non-child admin only")
 
     # Service keys + cross-AI refusal
-    s1 = resolve_credentials({"ai": "emma", "owner": "glenn", "op": "bsky"})
-    s2 = resolve_credentials({"ai": "muse", "owner": "patrick", "op": "mail", "requested_ai": "emma"})
+    s1 = resolve_credentials({"ai": "emma", "owner": "glenn", "op": "bsky"}, _ROSTER)
+    s2 = resolve_credentials({"ai": "muse", "owner": "patrick", "op": "mail", "requested_ai": "emma"}, _ROSTER)
     if s1["secret"] != "BSKY_EMMA" or s2["outcome"] != "refused":
         fail("service credential isolation failed")
 
     # R241 secrets.set live masked vault prompt binding & child/raw-secret refusal
-    p_ok = resolve_credentials({"ai": "emma", "owner": "glenn", "account": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"})
-    p_ch = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": True, "op": "secrets.set", "target": "OPENAI_API_KEY"})
-    p_raw = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY", "value": "sk-secret"})
+    p_ok = resolve_credentials({"ai": "emma", "owner": "glenn", "account": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"}, _ROSTER)
+    p_ch = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": True, "op": "secrets.set", "target": "OPENAI_API_KEY"}, _ROSTER)
+    p_raw = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY", "value": "sk-secret"}, _ROSTER)
     if p_ok["outcome"] != "allowed" or p_ok["vault_path"] != "vault/emma/glenn" or not p_ok["interactive_masked"]:
         fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
     if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
@@ -212,16 +221,17 @@ def test_credentials_seat_key_rule():
     # The tag is the seat slug's upper case with '-' as '_' (app/common/seat_key.h).
     _expect_eq(seat_key_tag("patrick-ai"), "PATRICK_AI", "dash folds to underscore")
     _expect_eq(seat_key_tag("w2"), "W2", "digits kept")
-    r = resolve_credentials({"ai": "patrick-ai", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "vision"})
+    r = resolve_credentials({"ai": "patrick-ai", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "vision"}, _ROSTER)
     _expect_eq(r["keys"], ["ID_PATRICK_AI"], "dash seat gets its key")
     # Names outside the slug rule get no key name: the old fold made Emma and emma, or a.b and a_b, one key.
     for bad in ["Emma", "a.b", "emma_mas", "emma-mas", "9lives", "x" * 32]:
         for op in ["ssh", "bsky", "mail", "discord"]:
-            rb = resolve_credentials({"ai": bad, "owner": "glenn", "workspace_org": "mas-bandwidth", "op": op, "target": "space"})
+            rb = resolve_credentials({"ai": bad, "owner": "glenn", "workspace_org": "mas-bandwidth", "op": op, "target": "space"}, {"seats": [bad, "emma"]})
+            _expect_true("may hold no key" in rb["reason"], bad + " refused by the slug rule for " + op)
             _expect_eq(rb["outcome"], "refused", bad + " refused for " + op)
             _expect_eq(rb["keys"], [], bad + " gets no key for " + op)
     # A tag that is another configured seat's is refused (patrick-ai beside patrick_ai: ID_PATRICK_AI).
-    seats = {"seats": ["patrick_ai", "emma"]}
+    seats = {"seats": ["patrick_ai", "patrick-ai", "emma"]}
     rc = resolve_credentials({"ai": "patrick-ai", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "vision"}, seats)
     _expect_eq(rc["outcome"], "refused", "tag collision refused")
     _expect_true("patrick_ai" in rc["reason"], "names the clashing seat")
@@ -231,3 +241,17 @@ def test_credentials_seat_key_rule():
     ro = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space"}, seats)
     _expect_eq(ro["keys"], ["ID_EMMA", "ID_EMMA_MAS"], "own name in roster is fine")
     _expect_eq(seat_key_refusal_among("patrick-ai", ["patrick-ai"]), "", "same seat skipped")
+
+def test_credentials_need_a_roster():
+    ask = {"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space"}
+    for op in ["ssh", "bsky", "mail", "discord"]:
+        a = dict(ask)
+        a["op"] = op
+        for cfg in [{}, {"seats": []}, {"seats": "emma"}]:
+            r = resolve_credentials(a, cfg)
+            _expect_eq(r["outcome"], "refused", op + " with no roster")
+            _expect_eq(r["keys"], [], op + " names no key with no roster")
+        r = resolve_credentials(a, {"seats": ["muse"]})
+        _expect_eq(r["outcome"], "refused", op + " for an AI not in the roster")
+    _expect_eq(resolve_credentials(ask)["outcome"], "refused", "no config at all")
+    _expect_eq(resolve_credentials(ask, {"seats": ["emma"]})["keys"], ["ID_EMMA", "ID_EMMA_MAS"], "in the roster")

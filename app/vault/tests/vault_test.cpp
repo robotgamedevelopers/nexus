@@ -307,6 +307,12 @@ void test_seats_durability_minting_broker_and_exec() {
                   ErrorCode::duplicate_seat);
     CHECK_REFUSED(store.register_seat("bob", "bob", Owner::patrick, id_emma.pub.bech32),
                   ErrorCode::duplicate_recipient);
+    // A seat that folds onto another's by case is that seat (one file on a case-insensitive volume): refused, on
+    // every volume, and the first seat's files are untouched.
+    CHECK_REFUSED(store.register_seat("Emma", "emma-other", Owner::glenn, id_stranger.pub.bech32),
+                  ErrorCode::duplicate_seat);
+    CHECK_REFUSED(store.register_seat("ALICE", "alice-other", Owner::patrick, id_stranger.pub.bech32),
+                  ErrorCode::duplicate_seat);
     CHECK_REFUSED(store.register_seat("recovery", "rec", Owner::glenn, id_stranger.pub.bech32),
                   ErrorCode::invalid_argument);
     CHECK_REFUSED(store.register_seat("bob", "bob", Owner::glenn, "age1invalidclassic"),

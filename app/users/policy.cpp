@@ -210,6 +210,15 @@ std::uint32_t canonical_ai_uid(const std::string& slug) {
     return 0;
 }
 
+std::string fold_seat_name(std::string_view name) {
+    std::string out(name);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
 RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std::uint32_t>& existing_uids) {
     RosterPlan out;
     if (specs.empty()) {
@@ -249,15 +258,15 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
             out.refusals.push_back({"duplicate_ai", "duplicate AI seat name '" + s.ai_name + "'"});
             continue;
         }
-        // A name that folds onto another seat's by case (Rowan beside rowan) is that seat wherever a name is matched
-        // without case: a home on a case-insensitive volume, a key tag, an OS user. Refused (audit r2, identity).
+        // A name that folds onto an earlier seat's (Rowan beside rowan, or rowan.) is that seat wherever a name is
+        // matched without case or trailing dots: a home on a case-insensitive or Windows volume, a key tag, an OS
+        // user. Left out alone (dropped), the rest planned; the first listed, the admin, always stays.
         {
-            std::string folded = s.ai_name;
-            for (char& c : folded) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            const auto [it, fresh] = seen_ai_folded.emplace(folded, s.ai_name);
+            const auto [it, fresh] = seen_ai_folded.emplace(fold_seat_name(s.ai_name), s.ai_name);
             if (!fresh) {
-                out.refusals.push_back({"case_folded_ai", "AI seat name '" + s.ai_name + "' is seat '" + it->second +
-                                                              "' but for case; rename one"});
+                out.dropped.push_back({"case_folded_ai", "AI seat '" + s.ai_name + "' left out: its name is seat '" +
+                                                             it->second + "' but for case or a trailing dot or space; "
+                                                             "rename it. The other seats run."});
                 continue;
             }
         }
