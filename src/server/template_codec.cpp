@@ -55,7 +55,7 @@ bool flatten(PrJson* d, PrJsonValueIndex object, const std::string& prefix, Leav
 }
 
 bool decode(const std::string& bytes, ClientTemplate& out, bool published) {
-    if (bytes.size() > kMaxTemplateBytes) return false;
+    if (published && bytes.size() > kMaxTemplateBytes) return false;
     Json json(prJsonCreate(), prJsonDestroy);
     auto* d = json.get();
     if (!d || !prJsonParse(d, {bytes.data(), bytes.size()}, nullptr) ||
@@ -132,8 +132,20 @@ bool parseTemplate(const std::string& bytes, ClientTemplate& out, std::string& w
 
 bool templateLeaves(const std::string& configJSON, Leaves& leaves, std::string& why) {
     ClientTemplate candidate;
-    if (!decode(configJSON, candidate, false)) {
+    if (configJSON.size() > kMaxTemplateBytes || !decode(configJSON, candidate, false)) {
         why = "Expected version 1 client settings with unambiguous paths within 64 KiB.";
+        return false;
+    }
+    leaves = std::move(candidate.leaves);
+    why.clear();
+    return true;
+}
+
+bool localConfigLeaves(const std::string& configJSON, Leaves& leaves, std::string& why) {
+    constexpr std::size_t limit = 2 * 1024 * 1024; // policy/native/src/lib.rs LIMIT
+    ClientTemplate candidate;
+    if (configJSON.size() > limit || !decode(configJSON, candidate, false)) {
+        why = "Expected version 1 local settings with unambiguous paths within 2 MiB.";
         return false;
     }
     leaves = std::move(candidate.leaves);

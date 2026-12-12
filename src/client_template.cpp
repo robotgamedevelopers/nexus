@@ -1,6 +1,7 @@
 #include "client_template.h"
 
 #include <charconv>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -72,6 +73,10 @@ bool answer(const std::string& json, std::string* config, std::string& why) {
         }
         return false;
     }
+    if (!config && prJsonKind(doc.get(), prJsonMember(doc.get(), 0, {"warning", 7})) == PrJsonKind_String) {
+        // The layer was saved. Retrying won't recreate the missing undo record.
+        std::fprintf(stderr, "nexus: client template applied but history was not saved. Undo may be unavailable.\n");
+    }
     if (config) {
         const auto value = prJsonMember(doc.get(), 0, {"config", 6});
         std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> writer(prJsonWriterCreate(), prJsonWriterDestroy);
@@ -119,7 +124,7 @@ bool reconcile(const std::string& home, const std::string& bytes, bool source, s
         std::string before;
         ClientSettings local;
         if (!answer(clientConfigCall(home, R"({"verb":"export"})"), &before, why) ||
-            !server::templateLeaves(before, local, why)) return false;
+            !server::localConfigLeaves(before, local, why)) return false;
         const auto merged = withTemplate(local, offer, seen);
         if (merged != local) {
             const auto after = server::templateConfig(merged);

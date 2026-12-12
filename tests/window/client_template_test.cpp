@@ -61,6 +61,21 @@ int main() {
     CHECK(nexus::rememberTemplate(fresh, first, why));
     CHECK(nexus::takeClientTemplate(fresh, first, why));
     CHECK(!std::filesystem::exists(fresh + "/ui-layer.json"));
+    // The wire budget bounds the template only. A valid, larger local override
+    // survives a small unrelated update through the real export and apply path.
+    const auto largeHome = home + "/large";
+    CHECK(std::filesystem::create_directory(largeHome));
+    const auto largeLayer = largeHome + "/ui-layer.json";
+    const std::string help(65537, 'x');
+    {
+        std::ofstream out(largeLayer);
+        out << R"({"version":1,"settings":{"command_help":{"/example":")" << help << R"("}}})";
+        out.close();
+        CHECK(out);
+    }
+    CHECK(nexus::takeClientTemplate(largeHome, first, why));
+    const auto merged = read(largeLayer);
+    CHECK(merged.find(help) != std::string::npos && merged.find("overlay_opacity") != std::string::npos);
     std::filesystem::remove_all(home);
     return 0;
 }
