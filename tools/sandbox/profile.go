@@ -81,7 +81,14 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		if msg := badPath("darwin", a); msg != "" {
 			return "", nil, fmt.Errorf("deny ancestor %s %s", a, msg)
 		}
-		denies = append(denies, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, a))
+		if fi, err := os.Lstat(a); err == nil && !fi.IsDir() {
+			// A non-directory intermediate ancestor (e.g. a git worktree .git file) must not be
+			// overwritten (rewriting gitdir:) or unlinked/renamed.
+			denies = append(denies, fmt.Sprintf(`(deny file-write* (literal "%s"))`, a))
+		} else {
+			// Block unlink/rename of existing dirs and creation (e.g. symlink planting) of missing ones.
+			denies = append(denies, fmt.Sprintf(`(deny file-write-unlink file-write-create (literal "%s"))`, a))
+		}
 	}
 	// A --deny is never read, written, run or connected to, even inside a grant.
 	for i, p := range w.denies {
@@ -91,6 +98,7 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 	// After the denies, last of all: a --deny-sockets keeps its directory's files as granted and takes back only its
 	// unix sockets (project_shell's /tmp: tmux's and the ssh agent's sockets are there).
 	for i, p := range w.denySockets {
+		denies = append(denies, fmt.Sprintf(`(deny file-write-unlink (subpath (param "NOSOCK%d")))`, i))
 		denies = append(denies, fmt.Sprintf(`(deny network-outbound (subpath (param "NOSOCK%d")))`, i))
 		params = append(params, fmt.Sprintf("NOSOCK%d=%s", i, p))
 	}

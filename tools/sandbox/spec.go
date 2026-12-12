@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // refusal is one reason the wall will not start. Every independent problem is
@@ -60,7 +61,7 @@ func evalSymlinksPrefix(p string) (string, error) {
 				got = filepath.Join(got, tail[i])
 			}
 			return got, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return "", err
 		}
 		parent := filepath.Dir(cur)
@@ -110,7 +111,12 @@ func build(s spec, goos string) (*wall, []refusal) {
 			continue
 		}
 		forms := []string{c}
-		if got, err := evalSymlinksPrefix(c); err == nil && got != c {
+		got, err := evalSymlinksPrefix(c)
+		if err != nil {
+			bad = append(bad, refuse("bad_deny", "--deny %s could not be resolved: %v", c, err))
+			continue
+		}
+		if got != c {
 			if msg := badPath(goos, got); msg != "" {
 				bad = append(bad, refuse("bad_deny", "--deny %s resolves to %s (%s)", c, got, msg))
 				continue
@@ -137,7 +143,12 @@ func build(s spec, goos string) (*wall, []refusal) {
 			continue
 		}
 		forms := []string{c}
-		if got, err := evalSymlinksPrefix(c); err == nil && got != c {
+		got, err := evalSymlinksPrefix(c)
+		if err != nil {
+			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %s could not be resolved: %v", c, err))
+			continue
+		}
+		if got != c {
 			if msg := badPath(goos, got); msg != "" {
 				bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %s resolves to %s (%s)", c, got, msg))
 				continue

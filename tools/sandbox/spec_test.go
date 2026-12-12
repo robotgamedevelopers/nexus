@@ -394,3 +394,26 @@ func TestDenyNonExistentUnderSymlinkResolvesAncestor(t *testing.T) {
 	}, "linux")
 	assert.Contains(t, reasons(bad), "deny_inside", "linux must refuse non-existent --deny under symlink into --write")
 }
+
+// TestDenyEvalSymlinksErrorFailsClosed: non-ErrNotExist resolution errors (such as ELOOP)
+// on --deny and --deny-sockets must refuse the start rather than fail open.
+func TestDenyEvalSymlinksErrorFailsClosed(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(base)
+	require.NoError(t, err)
+	loopA := filepath.Join(base, "loopA")
+	loopB := filepath.Join(base, "loopB")
+	require.NoError(t, os.Symlink(loopB, loopA))
+	require.NoError(t, os.Symlink(loopA, loopB))
+
+	for _, goos := range []string{"darwin", "linux"} {
+		_, bad := build(spec{
+			denies:      []string{filepath.Join(loopA, "secret")},
+			denySockets: []string{filepath.Join(loopA, "socks")},
+			argv:        []string{"/bin/sh"},
+		}, goos)
+		assert.Contains(t, reasons(bad), "bad_deny", "ELOOP on --deny must refuse on %s", goos)
+		assert.Contains(t, reasons(bad), "bad_deny_sockets", "ELOOP on --deny-sockets must refuse on %s", goos)
+	}
+}

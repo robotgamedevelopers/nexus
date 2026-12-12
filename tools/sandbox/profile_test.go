@@ -241,16 +241,40 @@ func TestDarwinDenyIntermediateAncestorsBlockRename(t *testing.T) {
 	got := lines(text)
 
 	// Intermediate ancestors for deepDeny: root/a and root/a/b.
-	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "a")))
-	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "a", "b")))
+	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink file-write-create (literal "%s"))`, filepath.Join(root, "a")))
+	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink file-write-create (literal "%s"))`, filepath.Join(root, "a", "b")))
 	// Intermediate ancestor for deepSock: root/x.
-	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "x")))
+	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink file-write-create (literal "%s"))`, filepath.Join(root, "x")))
 	// The write root itself must NOT be unlinked-denied as an intermediate ancestor, nor directDeny's parent (which is root).
-	assert.NotContains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, root))
+	assert.NotContains(t, got, fmt.Sprintf(`(deny file-write-unlink file-write-create (literal "%s"))`, root))
 
 	// Unlink denies must appear after the --write allow so they win in SBPL evaluation.
 	writeIdx := slices.Index(got, `(allow file-read* file-write* (subpath (param "WRITE0")))`)
-	unlinkIdx := slices.Index(got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "a")))
+	unlinkIdx := slices.Index(got, fmt.Sprintf(`(deny file-write-unlink file-write-create (literal "%s"))`, filepath.Join(root, "a")))
 	require.GreaterOrEqual(t, writeIdx, 0)
 	require.Greater(t, unlinkIdx, writeIdx, "intermediate unlink deny must come after the --write allow")
+}
+
+// TestDarwinDenySocketsBlocksSubpathUnlink: --deny-sockets must also deny file-write-unlink on
+// (subpath (param "NOSOCKi")) so neither the denied directory nor a socket inside it can be
+// renamed out into a writable directory.
+func TestDarwinDenySocketsBlocksSubpathUnlink(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	sockDir := mkdir(t, root, "S")
+
+	w, bad := build(spec{
+		writes:      []string{root},
+		denySockets: []string{sockDir},
+		argv:        []string{"/bin/sh"},
+	}, "darwin")
+	require.Empty(t, bad)
+
+	text, _, err := darwinProfile(w)
+	require.NoError(t, err)
+	got := lines(text)
+	assert.Contains(t, got, `(deny file-write-unlink (subpath (param "NOSOCK0")))`)
+	assert.Equal(t, `(deny network-outbound (subpath (param "NOSOCK0")))`, got[len(got)-1])
 }
