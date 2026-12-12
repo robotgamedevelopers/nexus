@@ -11,6 +11,9 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -71,34 +74,46 @@ void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) 
         }
     }
 #endif
-    // Fallback 1: enumerate /proc/self/fd (Linux) or /dev/fd (macOS/POSIX) so arbitrarily high FDs are closed.
+    // Fallback 1: enumerate /proc/self/fd (Linux) or /dev/fd (macOS/POSIX) with a fixed stack batch (zero heap allocs).
     const char* const fd_dirs[] = {"/proc/self/fd", "/dev/fd"};
     for (const char* dpath : fd_dirs) {
-        DIR* dp = ::opendir(dpath);
-        if (dp == nullptr) continue;
-        const int dfd = ::dirfd(dp);
-        std::vector<int> to_close;
-        while (struct dirent* de = ::readdir(dp)) {
-            if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-            long v = 0;
-            bool digits = true;
-            for (const char* p = de->d_name; *p != '\0'; ++p) {
-                if (*p < '0' || *p > '9' || v > (INT_MAX / 10)) {
-                    digits = false;
+        bool opened = false;
+        int batch[256];
+        for (int pass = 0; pass < 64; ++pass) {
+            DIR* dp = ::opendir(dpath);
+            if (dp == nullptr) break;
+            opened = true;
+            const int dfd = ::dirfd(dp);
+            std::size_t count = 0;
+            bool more = false;
+            while (struct dirent* de = ::readdir(dp)) {
+                if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+                long v = 0;
+                bool digits = true;
+                for (const char* p = de->d_name; *p != '\0'; ++p) {
+                    if (*p < '0' || *p > '9' || v > (INT_MAX / 10)) {
+                        digits = false;
+                        break;
+                    }
+                    v = v * 10 + (*p - '0');
+                }
+                if (!digits) continue;
+                const int fd = static_cast<int>(v);
+                if (fd < 3 || fd == dfd || is_kept_fd(fd, sorted_keep, keep_count)) continue;
+                if (count < 256) {
+                    batch[count++] = fd;
+                } else {
+                    more = true;
                     break;
                 }
-                v = v * 10 + (*p - '0');
             }
-            if (!digits) continue;
-            const int fd = static_cast<int>(v);
-            if (fd < 3 || fd == dfd || is_kept_fd(fd, sorted_keep, keep_count)) continue;
-            to_close.push_back(fd);
+            ::closedir(dp);
+            for (std::size_t i = 0; i < count; ++i) {
+                (void)::close(batch[i]);
+            }
+            if (!more) return;
         }
-        ::closedir(dp);
-        for (int fd : to_close) {
-            (void)::close(fd);
-        }
-        return;
+        if (opened) return;
     }
 
     // Fallback 2: full RLIMIT_NOFILE sweep (never truncating at 1024).
@@ -215,6 +230,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
 
     if (observer != nullptr) observer->on_step(WallStep::spawn, &res.plan);
 
+    const pid_t parent_pid = ::getpid();
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(fail_pipe[0]);
@@ -230,6 +246,13 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     }
 
     if (pid == 0) {
+#if defined(__linux__)
+        if (::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 || ::getppid() != parent_pid) {
+            ::_exit(125);
+        }
+#else
+        (void)parent_pid;
+#endif
         struct sigaction sa_pipe{};
         sa_pipe.sa_handler = SIG_DFL;
         sigemptyset(&sa_pipe.sa_mask);

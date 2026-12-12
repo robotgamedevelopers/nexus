@@ -392,7 +392,7 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         CHECK(p_mac.darwin.profile_text.find("(deny default (with no-report))") != std::string::npos);
         CHECK(p_mac.darwin.profile_text.find("(deny network-outbound (remote ip \"*:22\"))") != std::string::npos);
         CHECK(p_mac.darwin.profile_text.find("/usr/bin/ssh") != std::string::npos);
-        CHECK(p_mac.darwin.profile_text.find("ID_[^/.]*$") != std::string::npos);
+        CHECK(p_mac.darwin.profile_text.find("[iI][dD]_[^/.]*$") != std::string::npos);
         CHECK(p_mac.darwin.profile_text.find("(allow file-read* (subpath \"/\"))") == std::string::npos);
         CHECK(p_mac.darwin.profile_text.find("(allow file-read* (subpath \"/Users\"))") == std::string::npos);
 
@@ -483,8 +483,8 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
 
         HostCapabilities abi2 = fake_linux;
         abi2.landlock_abi = 2;
-        // ABI 2 + net_deny=true with empty ports works via seccomp; net_deny=false + no_ssh fails ssh_unenforceable!
-        CHECK(build_plan(s, abi2).ok());
+        // ABI < 6 must be refused with abi_too_old (matching v1 minABI = 6); net_deny=false + no_ssh also reports ssh_unenforceable.
+        CHECK(contains_code(build_plan(s, abi2).refusals, "abi_too_old"));
         s.net_deny = false;
         CHECK(contains_code(build_plan(s, abi2).refusals, "ssh_unenforceable"));
     }
@@ -1382,6 +1382,112 @@ int main(int argc, char** argv) {
         fs::remove_all(wroot);
     }
 #endif
+
+    // Round 2 hardening: minABI = 6 floor, expanded seccomp syscall blocks (x86_64 & arm64), and macOS no_ssh SBPL.
+    {
+        auto eval_seccomp_bpf = [](const std::vector<BpfInsn>& prog, std::uint32_t audit_arch, std::uint32_t nr,
+                                   std::uint64_t a0 = 0, std::uint64_t a1 = 0, std::uint64_t a2 = 0,
+                                   std::uint64_t a3 = 0) -> std::uint32_t {
+            std::uint32_t acc = 0;
+            auto load_word = [&](std::uint32_t off) -> std::uint32_t {
+                switch (off) {
+                    case 0: return nr;
+                    case 4: return audit_arch;
+                    case 16: return static_cast<std::uint32_t>(a0 & 0xffffffffu);
+                    case 24: return static_cast<std::uint32_t>(a1 & 0xffffffffu);
+                    case 32: return static_cast<std::uint32_t>(a2 & 0xffffffffu);
+                    case 40: return static_cast<std::uint32_t>(a3 & 0xffffffffu);
+                    default: return 0;
+                }
+            };
+            std::size_t pc = 0;
+            while (pc < prog.size()) {
+                const BpfInsn& ins = prog[pc];
+                switch (ins.code) {
+                    case 0x20: acc = load_word(ins.k); pc += 1; break;                         // BPF_LD|W|ABS
+                    case 0x54: acc &= ins.k; pc += 1; break;                                   // BPF_ALU|AND|K
+                    case 0x15: pc += 1 + ((acc == ins.k) ? ins.jt : ins.jf); break;            // BPF_JMP|JEQ|K
+                    case 0x35: pc += 1 + ((acc >= ins.k) ? ins.jt : ins.jf); break;            // BPF_JMP|JGE|K
+                    case 0x05: pc += 1 + ins.k; break;                                         // BPF_JMP|JA
+                    case 0x06: return ins.k;                                                   // BPF_RET|K
+                    default: return 0;
+                }
+            }
+            return 0;
+        };
+
+        const fs::path r2_root = fs::temp_directory_path() / "nexus_wall_r2_seccomp_abi6";
+        fs::create_directories(r2_root / "alice" / "emma");
+        fs::create_directories(r2_root / "tmp");
+        WallPolicySpec s;
+        s.role = SeatRole::ai;
+        s.seat_name = "emma";
+        s.login_home = (r2_root / "alice").string();
+        s.ai_home = (r2_root / "alice" / "emma").string();
+        s.tmp_dir = (r2_root / "tmp").string();
+        s.cwd = s.ai_home;
+        s.net_deny = true;
+        s.preflight_command = false;
+        s.argv = {"/bin/sh"};
+
+        // 1) Landlock ABI 5 must be refused with abi_too_old; ABI 6 succeeds.
+        HostCapabilities lin5;
+        lin5.os = TargetOS::linux_os;
+        lin5.arch = CpuArch::x86_64;
+        lin5.landlock_available = true;
+        lin5.landlock_abi = 5;
+        lin5.seccomp_available = true;
+        const WallPlan p5 = build_plan(s, lin5);
+        CHECK(!p5.ok());
+        CHECK(contains_code(p5.refusals, "abi_too_old"));
+
+        HostCapabilities lin6 = lin5;
+        lin6.landlock_abi = 6;
+        const WallPlan p6 = build_plan(s, lin6);
+        CHECK(p6.ok());
+
+        // 2) Seccomp BPF must return EPERM (0x00050001) for all newly blocked syscalls on x86_64 & arm64.
+        constexpr std::uint32_t kEperm = 0x00050001u;
+        constexpr std::uint32_t kAllow = 0x7fff0000u;
+        const std::vector<std::uint32_t> x64_blocked = {
+            310, 311,       // process_vm_readv, process_vm_writev
+            434, 438,       // pidfd_open, pidfd_getfd
+            248, 249, 250,  // add_key, request_key, keyctl
+            29, 30,         // shmget, shmat
+            272, 323,       // unshare, userfaultfd
+        };
+        for (std::uint32_t nr : x64_blocked) {
+            CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, nr) == kEperm);
+        }
+        CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, 39) == kAllow);  // getpid
+
+        HostCapabilities arm6 = lin6;
+        arm6.arch = CpuArch::arm64;
+        const WallPlan pa6 = build_plan(s, arm6);
+        CHECK(pa6.ok());
+        const std::vector<std::uint32_t> arm64_blocked = {
+            270, 271,       // process_vm_readv, process_vm_writev
+            434, 438,       // pidfd_open, pidfd_getfd
+            217, 218, 219,  // add_key, request_key, keyctl
+            194, 196,       // shmget, shmat
+            97, 282,        // unshare, userfaultfd
+        };
+        for (std::uint32_t nr : arm64_blocked) {
+            CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, nr) == kEperm);
+        }
+        CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, 172) == kAllow);  // getpid
+
+        // 3) macOS no_ssh SBPL must deny lowercase id_* keys and /opt/homebrew/bin/ssh.
+        HostCapabilities mac;
+        mac.os = TargetOS::macos;
+        mac.arch = CpuArch::arm64;
+        mac.sandbox_exec_available = true;
+        const WallPlan pmac = build_plan(s, mac);
+        CHECK(pmac.ok());
+        CHECK(pmac.darwin.profile_text.find("(deny file-read-data (regex #\"/[iI][dD]_[^/.]*$\"))") != std::string::npos);
+        CHECK(pmac.darwin.profile_text.find("(literal \"/opt/homebrew/bin/ssh\")") != std::string::npos);
+        fs::remove_all(r2_root);
+    }
 
     return wall_check::finish("app_wall_test");
 }

@@ -822,13 +822,20 @@ struct ArchNums {
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
     std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    std::uint32_t process_vm_readv, process_vm_writev;
+    std::uint32_t pidfd_open, pidfd_getfd;
+    std::uint32_t add_key, request_key, keyctl;
+    std::uint32_t shmget, shmat;
+    std::uint32_t unshare, userfaultfd;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242,
+                270, 271, 434, 438, 217, 218, 219, 194, 196, 97, 282};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288,
+            310, 311, 434, 438, 248, 249, 250, 29, 30, 272, 323};
 }
 
 struct SymInsn {
@@ -882,10 +889,13 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
-    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register}) {
+    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register,
+                             a.process_vm_readv, a.process_vm_writev, a.pidfd_open, a.pidfd_getfd,
+                             a.add_key, a.request_key, a.keyctl, a.shmget, a.shmat, a.unshare, a.userfaultfd}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
-    dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    dst.seccomp_descriptions.push_back(
+        "eperm: ptrace, io_uring, process_vm_rw, pidfd_open/getfd, keyring, sysv shm, unshare, userfaultfd");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -1865,8 +1875,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                << "(deny file-read-data process-exec* "
                   "(literal \"/usr/bin/ssh\") (literal \"/usr/bin/scp\") (literal \"/usr/bin/sftp\") "
                   "(literal \"/usr/bin/slogin\") (literal \"/usr/bin/ssh-add\") (literal \"/usr/bin/ssh-agent\") "
-                  "(literal \"/usr/bin/ssh-keygen\") (literal \"/usr/bin/ssh-keyscan\"))\n"
-               << "(deny file-read-data (regex #\"/ID_[^/.]*$\"))\n";
+                  "(literal \"/usr/bin/ssh-keygen\") (literal \"/usr/bin/ssh-keyscan\") "
+                  "(literal \"/opt/homebrew/bin/ssh\") (literal \"/opt/homebrew/bin/scp\") "
+                  "(literal \"/opt/homebrew/bin/sftp\") (literal \"/opt/homebrew/bin/slogin\") "
+                  "(literal \"/opt/homebrew/bin/ssh-add\") (literal \"/opt/homebrew/bin/ssh-agent\") "
+                  "(literal \"/opt/homebrew/bin/ssh-keygen\") (literal \"/opt/homebrew/bin/ssh-keyscan\"))\n"
+               << "(deny file-read-data (regex #\"/[iI][dD]_[^/.]*$\"))\n";
         }
         if (spec.allow_gpu) {
             sb << "(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\" \"IOSurfaceRootUserClient\"))\n"
@@ -1880,8 +1894,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.darwin.params.clear();
         }
     } else if (!plan.unwalled && host.os == TargetOS::linux_os) {
+        constexpr int kMinLandlockAbi = 6;
         if (!host.landlock_available || host.landlock_abi < 1) {
             plan.refusals.push_back({"no_sandbox", "kernel has no Landlock LSM; cannot enforce wall"});
+        } else if (host.landlock_abi < kMinLandlockAbi) {
+            plan.refusals.push_back(
+                {"abi_too_old", "Landlock ABI " + std::to_string(host.landlock_abi) +
+                                    " is below 6 (kernel 6.12); cannot scope signals or abstract unix sockets"});
         }
         if (!plan.deny_write.empty()) {
             // Landlock only adds access, so a read-only hole in a write grant would need the grant split by
