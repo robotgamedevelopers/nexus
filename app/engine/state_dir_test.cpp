@@ -155,6 +155,17 @@ void override_beats_app_root(const std::string& base) {
     SD_CHECK(put.find("\"ok\":true") != std::string::npos);
     SD_CHECK(fs::is_directory(over + "/store"));
     SD_CHECK(!fs::exists(home + "/.nexus/store"));
+    // Reopen the same store through a user-provided state link, with tmp
+    // redirected independently. Both paths worked before durable mkdir.
+    fs::rename(over, over + "-actual");
+    fs::create_directory_symlink(over + "-actual", over);
+    fs::rename(over + "/tmp", over + "-tmp");
+    fs::create_directory_symlink(over + "-tmp", over + "/tmp");
+    const std::string get = start_once(home, root, id,
+        R"({"op":"store.get","kind":"state-dir-test","key":"k"})",
+        "NEXUS_ENGINE_STATE_DIR=" + over);
+    SD_CHECK(get.find(R"("found":true)") != std::string::npos);
+    SD_CHECK(fs::is_symlink(over) && fs::is_symlink(over + "/tmp"));
     std::printf("[PASS] NEXUS_ENGINE_STATE_DIR beats the parent of NEXUS_APP_ROOT\n");
 }
 

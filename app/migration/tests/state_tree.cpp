@@ -12,9 +12,35 @@ using nexus::app::common::publish_state_tree;
 using nexus::core::platform::Code;
 using nexus::core::platform::Status;
 
+#ifndef _WIN32
+static bool traverse_only_parent() {
+    using nexus::app::common::durable_state_tree;
+    const fs::path parent = "traverse-only";
+    if (!fs::create_directory(parent) || !fs::create_directory(parent / "existing")) return false;
+    fs::permissions(parent, fs::perms::owner_write | fs::perms::owner_exec |
+                            fs::perms::group_exec | fs::perms::others_exec);
+    // A privileged user can still read the directory and publish a new entry.
+    std::error_code ec;
+    const fs::directory_iterator probe(parent, ec);
+    const bool denied = ec == std::errc::permission_denied;
+    const auto existing = durable_state_tree((parent / "existing").string());
+    const auto fresh = durable_state_tree((parent / "fresh").string());
+    fs::permissions(parent, fs::perms::owner_all);
+    const bool ok = existing.ok() && (denied ? !fresh.ok() && !fs::exists(parent / "fresh") : fresh.ok());
+    fs::remove_all(parent);
+    return ok;
+}
+#endif
+
 int main(int argc, char** argv) {
     const bool trace = argc == 4 || argc == 5;
     const bool skip_existing = argc == 5 && std::string(argv[4]) == "--faulty-existing";
+#ifndef _WIN32
+    if (!trace && !traverse_only_parent()) {
+        std::fprintf(stderr, "traverse-only parent compatibility failed\n");
+        return 1;
+    }
+#endif
     std::ofstream out;
     if (trace) {
         out.open(argv[3]);

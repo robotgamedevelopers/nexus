@@ -760,7 +760,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
     if (auto st = common::durable_state_tree(cfg_.state_dir); !st.ok()) return st;
     for (const char* sub : {"/vault", "/work", "/work/emma", "/tmp"}) {
-        auto st = core::platform::durable_make_directory(cfg_.state_dir + sub);
+        auto st = common::durable_state_tree(cfg_.state_dir + sub);
         if (!st.ok()) return st;
     }
 

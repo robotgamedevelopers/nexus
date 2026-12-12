@@ -5,6 +5,11 @@
 #include <filesystem>
 #include <vector>
 
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#endif
+
 namespace nexus::app::common {
 
 // Publish each component before creating the next. On retry the deepest
@@ -24,15 +29,36 @@ core::platform::Status publish_state_tree(std::filesystem::path dir, Publish pub
         std::error_code ec;
         const bool found = fs::exists(dir, ec);
         if (ec) return Status{Code::os, ec.value(), "checking state directory " + dir.string() + ": " + ec.message()};
-        // An existing symlink above the state tree (e.g. /tmp on macOS)
-        // cannot have been created by our interrupted mkdir.
-        if (found && !chain.empty() && fs::is_symlink(dir, ec)) break;
+        // Pre-existing directory links (including the configured root)
+        // belong to the host. Our interrupted mkdir cannot leave a link.
+        if (found && !fs::is_directory(dir, ec))
+            return Status{Code::exists, ec.value(), "not a state directory: " + dir.string()};
+        if (found && fs::is_symlink(dir, ec)) break;
         if (ec) return Status{Code::os, ec.value(), "checking state directory " + dir.string() + ": " + ec.message()};
         chain.push_back(dir);
         if (found) break;
         dir = dir.parent_path();
     }
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+#ifndef _WIN32
+        // A host may supply a state directory under a traverse-only parent.
+        // Check access before mkdir so a denied parent cannot leave a fresh
+        // component that looks pre-existing on retry. Never suppress an
+        // error from the actual publication or flush.
+        const auto parent = it->has_parent_path() ? it->parent_path() : fs::path(".");
+        int fd;
+        do {
+            fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            const int err = errno;
+            std::error_code ec;
+            if (err == EACCES && fs::is_directory(*it, ec)) continue;
+            return Status{Code::os, err, "opening state parent " + parent.string() + ": " +
+                                         std::generic_category().message(err)};
+        }
+        core::platform::Handle checked_parent(fd);
+#endif
         auto st = publish(it->u8string());
         if (!st.ok()) return st;
     }
