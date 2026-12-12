@@ -77,9 +77,9 @@ public:
     // swap_test `check` and swap_point_walk --faulty-inline). The server never sets it.
     enum class Fault { None, Inline };
 
-    // `spawn` empty: a thread of its own (std::async).
+    // With no custom spawn the detached worker owns the entire read-back. Capture all inputs by value.
     explicit SwapCheck(Spawn spawn = {}, Fault fault = Fault::None);
-    // The read-back of `target` started, any earlier one set aside (its thread finishes alone, unread); returns at once.
+    // The latest ask wins. At most one worker reads a build and one request waits to replace it.
     void start(const std::string& target, ReadBack readBack);
     // Whether the read-back has ended, looked at without waiting: Running becomes Whole or Damaged.
     void look();
@@ -96,7 +96,8 @@ private:
     std::string target_;
     std::string why_;
     std::future<std::string> running_;
-    std::vector<std::future<std::string>> dropped_;
+    ReadBack queued_;  // if set, running_ belongs to a superseded ask and its result cannot be used
+    void launch(ReadBack readBack);
 };
 
 // The swap pending once `swap <hash>` has been answered (audit SWAP-16): the latest ask decides. Accepted (`binary` not

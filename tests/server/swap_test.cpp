@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -355,14 +356,76 @@ int checkSwapRequest(SwapCheck::Fault fault, const std::string& serverDir, const
     check.look();
     CHECK(check.state() == SwapCheck::State::Damaged);
     CHECK(contains(check.why(), "is damaged"));
-    // Set aside while it runs: never waited for, and a new one starts at once.
+    // Set aside while it runs: never waited for, and no longer the target.
     check.start(good, readBack);
     check.clear();
     CHECK(check.state() == SwapCheck::State::None);
     return failures - before;
 }
 
+// Hold the first worker while a burst supersedes it. Only the last request may survive the burst, and even a
+// successful abandoned read must never allow the new target to exec.
+void checkReplacement() {
+    std::vector<std::packaged_task<std::string()>> jobs;
+    SwapCheck check([&](SwapCheck::ReadBack read) {
+        jobs.emplace_back(std::move(read));
+        return jobs.back().get_future();
+    });
+    check.start("first", [] { return std::string(); });
+    for (int i = 0; i != 100; ++i) {
+        check.start(std::to_string(i), [i] { return std::to_string(i); });
+        check.look();
+    }
+    CHECK(jobs.size() == 1);
+    CHECK(check.state() == SwapCheck::State::Running && check.target() == "99");
+    jobs.front()();
+    check.look();
+    CHECK(jobs.size() == 2);
+    CHECK(check.state() == SwapCheck::State::Running && check.why().empty());
+    jobs.back()();
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Damaged && check.why() == "99");
+
+    check.start("active", [] { return std::string("old"); });
+    check.start("queued", [] { return std::string("queued"); });
+    check.clear();
+    jobs.back()();
+    check.look();
+    CHECK(check.state() == SwapCheck::State::None);
+    CHECK(jobs.size() == 3);
+    check.start("last", [] { return std::string(); });
+    jobs.back()();
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Whole && check.target() == "last");
+}
+
+// The production worker cannot complete until its owner has been destroyed. The gate and both handshakes
+// depend only on the order of events. An async future joining in the destructor would deadlock this test.
+void checkAbandonedShutdown() {
+    auto entered = std::make_shared<std::promise<void>>();
+    auto finished = std::make_shared<std::promise<void>>();
+    std::promise<void> release;
+    {
+        SwapCheck check;
+        check.start("active", [entered, finished, gate = release.get_future().share()] {
+            entered->set_value();
+            gate.wait();
+            finished->set_value();
+            return std::string();
+        });
+        CHECK(check.state() == SwapCheck::State::Running);
+        if (check.state() != SwapCheck::State::Running) return;
+        entered->get_future().wait();
+        check.clear();
+        check.start("queued", [] { return std::string(); });
+    }
+    release.set_value();
+    finished->get_future().wait();
+}
+
 void testCheck() {
+    checkReplacement();
+    checkAbandonedShutdown();
     const fs::path work = fs::current_path() / "swap_test_work" / "check";
     removeAll(work);
     fs::create_directories(work);

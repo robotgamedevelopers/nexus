@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <thread>
+#include <utility>
 
 #include "launch_mode.h"
 #include "server/builds.h"
@@ -133,25 +135,35 @@ std::string swapReadBack(const std::string& serverDir, const std::string& hash) 
 
 SwapCheck::SwapCheck(Spawn spawn, Fault fault) : spawn_(std::move(spawn)), fault_(fault) {
     if (!spawn_) {
-        spawn_ = [](ReadBack readBack) { return std::async(std::launch::async, std::move(readBack)); };
+        spawn_ = [](ReadBack readBack) {
+            // A future from std::async joins on last release. The task owns its inputs and result independently
+            // of the loop, so destroying a server cannot wait on the last build's disk reads.
+            std::packaged_task<std::string()> task(std::move(readBack));
+            auto result = task.get_future();
+            std::thread(std::move(task)).detach();
+            return result;
+        };
     }
 }
 
 void SwapCheck::start(const std::string& target, ReadBack readBack) {
     clear();
     target_ = target;
-    why_.clear();
+    state_ = State::Running;
+    queued_ = std::move(readBack);
+    look();
+}
+
+void SwapCheck::launch(ReadBack readBack) {
     if (fault_ == Fault::Inline) {
         // The code before 2026-12-04: the read-back run here, inside the request, on the loop.
         std::promise<std::string> done;
         done.set_value(readBack());
         running_ = done.get_future();
-        state_ = State::Running;
         return;
     }
     try {
         running_ = spawn_(std::move(readBack));
-        state_ = State::Running;
     } catch (const std::system_error& e) {
         state_ = State::Damaged;
         why_ = std::string("its read-back could not be started (") + e.what() + ")";
@@ -160,15 +172,21 @@ void SwapCheck::start(const std::string& target, ReadBack readBack) {
 
 void SwapCheck::look() {
     using namespace std::chrono_literals;
-    std::erase_if(dropped_, [](const std::future<std::string>& f) { return f.wait_for(0ms) == std::future_status::ready; });
-    if (state_ != State::Running || !running_.valid() || running_.wait_for(0ms) != std::future_status::ready) return;
+    if (state_ != State::Running) return;
+    if (running_.valid() && running_.wait_for(0ms) != std::future_status::ready) return;
+    if (queued_) {
+        // The old result, even for a repeat of the same hash, belongs to a different request.
+        running_ = {};
+        launch(std::exchange(queued_, {}));
+        return;
+    }
     why_ = running_.get();
     state_ = why_.empty() ? State::Whole : State::Damaged;
 }
 
 void SwapCheck::clear() {
-    if (running_.valid()) dropped_.push_back(std::move(running_));
-    running_ = {};
+    // Keep the worker slot occupied until the abandoned read ends. Discard only the unstarted request.
+    queued_ = {};
     target_.clear();
     why_.clear();
     state_ = State::None;

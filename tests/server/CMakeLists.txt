@@ -1619,6 +1619,17 @@ foreach(group decisions target check descriptors file)
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
+# Read-backs are serialized even across clear and replacement. Dropping the server never joins a reader.
+add_executable(swap_read_walk swap_read_walk.cpp)
+target_link_libraries(swap_read_walk PRIVATE nexus_handover)
+target_compile_options(swap_read_walk PRIVATE ${warnings})
+add_dependencies(model_checks swap_read_walk)
+tlc_test(tlc_swap_read SwapRead SwapRead.cfg pass)
+tlc_test(tlc_swap_read_unbounded SwapRead witnesses/WSwapReadUnbounded.cfg invariant PROPERTY OneReader)
+tlc_test(tlc_swap_read_join SwapRead witnesses/WSwapReadJoin.cfg invariant PROPERTY StopReturns)
+tlc_test(tlc_swap_read_trace SwapReadTrace SwapReadTrace.cfg pass
+         SIMPLEWALK swap_read_walk DATA SwapReadTraceData SEED 1 STEPS 100)
+
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
 # pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
 # round. Four reversed witnesses, and swap_point_walk's traces of the server's own decision checked against
