@@ -1589,13 +1589,16 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # what is known (blind: the window before the check), an "out" answer kept past its reset time (reset), Fable's own
 # limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept),
 # and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
-# keep what comes during that wait and send it after (a wake, a bus message).
-# Seeds whose walks reach every part, the model limit's and a restart while held too (the walk fails one that does not).
-foreach(seed 2 107 198 240)
+# keep what comes during that wait and send it after (a wake, a bus message). Another AI's message (Supervisor::bus) is
+# walked at rest and into the person's check: grey (the old grey pip at rest while out) and mail (the message taken as
+# the person's while out, Emma's 28 prompts of 2026-12-12) are rejected too.
+# Seeds whose walks reach every part, the model limit's and a restart while held too (the walk fails one that does not);
+# 2 and 365 also walk other AIs' messages into the person's check and the check a reset time allows.
+foreach(seed 2 107 240 365)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch grey stale blind reset modelout modelkept waitsent forget trying)
+foreach(fault stack said stays sent lost switch grey mail stale blind reset modelout modelkept waitsent forget trying)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 2 STEPS 1000 FAULTY ${fault})
 endforeach()

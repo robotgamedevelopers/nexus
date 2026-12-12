@@ -574,9 +574,16 @@ public:
     bool mailHeld() const;
     // Out of credits (server/credits.h), a reset time known or not: only the person's own prompt checks the account
     // (Glenn, 2026-12-12: "She should STAY in the red out of credit state, try to recover, realize she is still out of
-    // credits... back to the same red cursor"). Another AI's message is neither written into the turn that checks nor
-    // opens one: it waits for the credits to come back (Drivers::preparePrompt, mailHeld; OutOfCredits.tla MailWaitsOut).
+    // credits... back to the same red cursor"). Another AI's message is never written into the turn that checks, and
+    // opens no turn (Drivers::preparePrompt, busHeld, mailHeld; OutOfCredits.tla MailWaitsOut), but one: once the reset
+    // time the harness gave has come, the first message waiting is the check (mailMayCheck), and if the account is still
+    // out it is red again with nothing said, as after the person's check. One check per reset time (mailChecked).
     bool creditsOut() const { return credits_.out(); }
+    bool mailMayCheck() const;
+    // Out, or the open turn's limit reported and the rotation not yet decided (a turn that waits must not open on it in
+    // between: limitSeen_).
+    bool mailWaitsOut() const { return (credits_.out() || limitSeen_) && !mailMayCheck(); }
+    bool mailChecked() const { return mailChecked_; }
     // The person has stopped the AI (Config::stopped): nothing opens a turn by itself (sync::opensByItself).
     bool stoppedNow() const;
     // Something waits that may be written now: a prompt that is not another AI's message held by mailHeld.
@@ -894,6 +901,12 @@ private:
     // The front of what waits is the person's own queued prompt, taken while the AI is stopped (take): it goes, as the
     // queue contract keeps it; nothing else waiting does.
     bool personNext_ = false;
+    // The check another AI's message made of an account out of credits once its reset time came (mailMayCheck):
+    // cleared when the credits are back or a new reset time is ahead (finish).
+    bool mailChecked_ = false;
+    // The open turn reported its account's usage limit, and neither the rotation (rotationExhausted, setAccount) nor an
+    // answer has said what follows: another AI's message waiting does not open a turn meanwhile.
+    bool limitSeen_ = false;
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;

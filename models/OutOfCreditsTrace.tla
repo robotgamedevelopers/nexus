@@ -26,14 +26,15 @@
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
 VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, l
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, mailed, checked, l
 
 C == INSTANCE OutOfCredits
 
 specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-              known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due>>
+              known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, mailed, checked>>
 traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-               known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, l>>
+               known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, mailed, checked,
+               l>>
 
 \* The walk writes what the hub knows of each account as a record by account name.
 ByAccount(rec) == [a \in C!Accounts |-> rec[a]]
@@ -54,6 +55,7 @@ Is(k) ==
     /\ known = ByAccount(r.known) /\ kreset = ByAccount(r.kreset) /\ fresh = r.fresh /\ watch = r.watch
     /\ shownOn = r.shownOn /\ flying = r.flying /\ asking = r.asking
     /\ model = r.model /\ pending = r.pending /\ modelOut = r.modelOut /\ waits = r.waits /\ due = r.due
+    /\ mailed = r.mailed /\ checked = r.checked
     /\ Sound(r)
 
 Becomes(k) ==
@@ -64,6 +66,7 @@ Becomes(k) ==
     /\ known' = ByAccount(r.known) /\ kreset' = ByAccount(r.kreset) /\ fresh' = r.fresh /\ watch' = r.watch
     /\ shownOn' = r.shownOn /\ flying' = r.flying /\ asking' = r.asking
     /\ model' = r.model /\ pending' = r.pending /\ modelOut' = r.modelOut /\ waits' = r.waits /\ due' = r.due
+    /\ mailed' = r.mailed /\ checked' = r.checked
     /\ Sound(r)
 
 TraceMatches == Is(l)
@@ -90,6 +93,8 @@ TryingIsBlue == C!TryingIsBlue
 RedWhenBroken == C!RedWhenBroken
 HeldOnlyWhileOut == C!HeldOnlyWhileOut
 NothingSentWhileHeld == C!NothingSentWhileHeld
+MailWaitsOut == C!MailWaitsOut
+CheckedOnlyWhileOut == C!CheckedOnlyWhileOut
 ResetKept == C!ResetKept
 HeldWhileAhead == C!HeldWhileAhead
 AccountNamed == C!AccountNamed

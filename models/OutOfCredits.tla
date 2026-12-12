@@ -154,14 +154,16 @@ Verdicts == {"unknown", "have", "out"}
 Models == {"fable", "opus"}
 
 VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due,
+          mailed, checked
 
 waitVars == <<waits, due>>
 supVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, due>>
 hubVars == <<known, kreset, fresh, watch, shownOn, flying, asking>>
 modelVars == <<model, pending, modelOut>>
 vars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due>>
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, mailed, checked>>
+mailVars == <<mailed, checked>>
 
 TypeOK ==
     /\ credits \in {"have", "out"} /\ held \in BOOLEAN /\ open \in BOOLEAN /\ errored \in BOOLEAN
@@ -173,6 +175,7 @@ TypeOK ==
     /\ asking \subseteq Accounts
     /\ model \in Models /\ pending \in BOOLEAN /\ modelOut \in Nat
     /\ waits \in BOOLEAN /\ due \in BOOLEAN
+    /\ mailed \in Nat /\ checked \in BOOLEAN
 
 \* The session shows the bubble while no turn runs: its own turn's limit (the supervisor's), or the answer about the
 \* account it watches. While a turn runs (`open`), the bubble hides and the cursor pulses blue as it tries (the owner,
@@ -239,6 +242,7 @@ Init ==
     /\ watch = "none" /\ shownOn = "none" /\ flying = {} /\ asking = {}
     /\ model = "fable" /\ pending = FALSE /\ modelOut = 0
     /\ waits = FALSE /\ due = FALSE
+    /\ mailed = 0 /\ checked = FALSE
 
 \* A turn opens: with no bubble shown from an answer it is the check, and the watch is over, so that no later answer
 \* paints over work that runs; a bubble shown stays through the check.
@@ -259,7 +263,8 @@ Prompt ==
     /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
     /\ UNCHANGED modelVars
 
-\* A turn the person did not ask for opens (a wake, a bus message, a goal reminder, a recovery): only while not held
+\* A turn the person did not ask for opens (a wake, a goal reminder, a recovery; another AI's message is MailTurnWith,
+\* and never opens one while out but as the check at a reset time): only while not held
 \* and no stated wait is ahead (Supervisor::creditsHeld). It may be what was kept (due), or another. "sent": the server
 \* before the hold, which opened it anyway while held; "waitsent": the server before the stated wait was held, which
 \* opened it while that wait was ahead. "stuck": the server that kept what came and never sent it.
@@ -273,17 +278,42 @@ ServerTurnWith(mode) ==
     /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
     /\ UNCHANGED modelVars
 
-\* Another AI's message goes into the turn that runs. While out, that turn is the person's check of the account, and
-\* nothing of another AI's goes into it (Supervisor::bus, Drivers::preparePrompt, creditsOut): it waits in its inbox
-\* for the credits to come back. "mailout": the server before it (Emma, 2026-12-12), which wrote 28 messages into her
-\* check turn, each answered "Your AI credits balance is too low to continue."; counted in sent, as a turn the person
-\* did not type that reached the account while it could not answer.
+\* Another AI's message (Supervisor::bus; Drivers::preparePrompt, busHeld). While out of credits only the person's
+\* prompt checks the account (Glenn, 2026-12-12: "She should STAY in the red out of credit state"): another AI's
+\* message never goes into the turn that checks, and opens no turn, but one: once the reset time the harness gave has
+\* come, the first message is the check (`checked` from then until the credits are back or a new reset time is
+\* ahead), and if the account is still out, the same red comes back with nothing said, as after the person's check.
+\* `mailed` counts the messages that reached the account against this rule. "mailout": the server before it (Emma,
+\* 2026-12-12), which wrote 28 messages into her check turn, each answered "Your AI credits balance is too low to
+\* continue.".
+MayMail == credits = "out" /\ reset = "past" /\ ~checked
+
+\* Into the turn that runs.
 MailWith(mode) ==
     /\ open /\ ~pending /\ ~held /\ ~waits /\ (credits = "have" \/ mode = "mailout")
-    /\ sent' = IF credits = "out" THEN sent + 1 ELSE sent
-    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, reset, given, account, outOn, blockedOn, waits, due>>
+    /\ mailed' = IF credits = "out" THEN mailed + 1 ELSE mailed
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, due>>
+    /\ UNCHANGED <<checked>>
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
+
+\* A turn of its own.
+MailTurnWith(mode) ==
+    /\ ~open /\ ~pending /\ ~held /\ ~waits /\ (credits = "have" \/ MayMail \/ mode = "mailout")
+    /\ open' = TRUE /\ errored' = FALSE /\ blockedOn' = "none"
+    /\ mailed' = IF credits = "out" /\ ~MayMail THEN mailed + 1 ELSE mailed
+    /\ checked' = (checked \/ credits = "out")
+    /\ due' \in {due, FALSE}
+    /\ Opens
+    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, waits>>
+    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
+    /\ UNCHANGED modelVars
+
+\* Every other step: no message of another AI's; the check a reset time allows is new again once the credits are back
+\* or a new reset time is ahead (Supervisor::finish).
+MailKept ==
+    /\ mailed' = mailed
+    /\ checked' = IF credits' = "have" \/ held' THEN FALSE ELSE checked
 
 \* What was kept goes: the turn the person did not ask for, once nothing holds.
 DeliverWith(mode) == ServerTurnWith(mode) /\ due /\ ~due'
@@ -557,10 +587,12 @@ LiftCreditHold ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
-NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ MailWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
+OldNextWith(mode) ==
+    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
     Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
+
+NextWith(mode) == (OldNextWith(mode) /\ MailKept) \/ MailWith(mode) \/ MailTurnWith(mode)
 
 Spec == Init /\ [][NextWith("fixed")]_vars
 
@@ -606,9 +638,15 @@ NothingSaidWhileOut == said = 0
 HeldOnlyWhileOut == held => credits = "out"
 
 \* Before the reset time the harness gave, or the wait the provider stated with a rate limit, no turn opens on the
-\* account that the person did not type; and while out, nothing of another AI's goes into the turn that checks it
-\* (MailWith).
+\* account that the person did not type.
 NothingSentWhileHeld == sent = 0
+
+\* While out, another AI's message neither goes into the turn that checks the account nor opens one, but the one check
+\* a reset time that came allows (MailWith, MailTurnWith; Supervisor::mailWaitsOut).
+MailWaitsOut == mailed = 0
+
+\* That check is used only while out and not held.
+CheckedOnlyWhileOut == checked => credits = "out" /\ ~held
 
 \* The reset time, once the harness gave it, stays with the bubble until the credits are back or the account changes;
 \* a newer one replaces it.
@@ -707,6 +745,6 @@ NoWait == ~waits /\ ~due
 \* changes: never by a restart (the credits book).
 HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account \/ known'[account] = "have"]_vars
 
-Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
+Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3 /\ mailed <= 3
 
 =============================================================================

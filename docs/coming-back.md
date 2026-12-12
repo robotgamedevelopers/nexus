@@ -148,8 +148,8 @@ turn (the stopped one until its done), a sub-agent or background program its har
 of that wait."); a held wake, message or ledger declaration does not keep it blue. The pip and the waking read one rule,
 in one place (`src/sync/stop_rule.h`: `opensByItself`, `pendingShowsWork`; `Hub::stopped`, `Hub::holdReason`,
 `Supervisor::Config::stopped`, `Supervisor::activity`, `Hub::refresh`; re-d8dd5c9e), which also keeps an AI out of
-credits from showing what is only pending as work: grey under the out-of-credits card (Glenn, 2026-12-10, re-5627d95c:
-"I always want to see the grey pip, even if out of credits."). The person's own queue, typed before the stop, and their
+credits from showing what is only pending as work: red under the out-of-credits card (Glenn, 2026-12-12: "back to
+the same red cursor, red out of credits notice", superseding 2026-12-10's grey pip, re-5627d95c). The person's own queue, typed before the stop, and their
 words written into the stopped turn that the harness never took in are dropped by the stop (Glenn, 2026-12-10: "stop
 clears queued prompts"; models/TurnStop.tla `StopClearsQueue`, which supersedes the locked `StopKeepsQueue`, "still goes
 once the stopped turn is done"; `ais_functional_steer_into_turn`, `supervisor_unit_blank_slate_drops_given_back_steers`,

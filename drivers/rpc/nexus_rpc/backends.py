@@ -2378,6 +2378,29 @@ def executor_failure(said):
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
+# The longest warning line agy says (its warning sign first, one line) that the held-notice path shows once a turn.
+WARNING_LINE_LIMIT = 300
+
+
+def said_before(turn, text):
+    """Whether `text`, an Antigravity reply held as a possible notice (its warning sign first) and released as text, is
+    one warning line already shown in this turn: agy says its warning once for every prompt written into its turn, so
+    one error must never fill the transcript (Emma, 2026-12-12, "⚠ Your AI credits balance is too low to continue." ten
+    times over; Glenn: "We don't want to see this at all."). Only this path: a model's own words, and any other
+    harness's, are never dropped."""
+    warning = text.strip()
+    if not warning.startswith("\u26a0") or "\n" in warning or len(warning) > WARNING_LINE_LIMIT:
+        return False
+    said = getattr(turn, "_warnings", None)
+    if said is None or said[0] != getattr(turn, "number", None):
+        said = (getattr(turn, "number", None), set())
+        turn._warnings = said
+    if warning in said[1]:
+        return True
+    said[1].add(warning)
+    return False
+
+
 def acp_update(turn):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
@@ -2409,6 +2432,8 @@ def acp_update(turn):
             raise executor_failure(text)
         if verification_notice(turn.harness, text):
             raise account_verification(_verification_from(text))
+        if text and said_before(turn, text):
+            return
         if text:
             turn.delta(text)
 

@@ -178,6 +178,18 @@ class QuotaCases(unittest.TestCase):
             self.assertEqual(said, warning, events)
             self.assertEqual(events[-1]["outcome"], "ok", events)
 
+    def test_only_agy_held_warnings_are_said_once(self):
+        # The dedupe is the held-notice path's alone: another harness's warning, said three times, is said three times.
+        warning = "\u26a0 Something went wrong, retrying."
+        steps = [{"method": "session/update", "params": {"sessionId": SESSION, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": warning}}}}] * 3
+        with mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), self.driver("grok") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "events": steps, "response": {"result": {"stopReason": "end_turn"}}}))
+            events = self.reply(p, 1)
+            said = "".join(e.get("delta", "") for e in events if e["kind"] == "text")
+            self.assertEqual(said, warning * 3, events)
+
 
 class ResetIn(unittest.TestCase):
     """backends.reset_in and quota_notice: the time now is an argument."""
