@@ -95,6 +95,11 @@ struct SessionInfo {
     // archived). Only a page of archived sessions carries it (Hub::archivedPage, `nexus-server archived-page`); a live
     // session's is 0.
     std::uint64_t archivedMs = 0;
+    // The hold's wall deadline survives a new process and a new monotonic clock. Zero means inactive.
+    std::uint64_t headsDownUntilMs = 0;
+    // Server-only bounds of the away report, including the first transcript index after arming.
+    std::uint64_t headsDownStartMs = 0;
+    std::uint64_t headsDownFromEntry = 0;
     bool operator==(const SessionInfo&) const = default;
 };
 

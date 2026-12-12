@@ -1,12 +1,25 @@
+add_executable(heads_down_report_test heads_down_report_test.cpp)
+target_link_libraries(heads_down_report_test PRIVATE nexus_supervisor)
+target_compile_options(heads_down_report_test PRIVATE ${warnings})
+add_test(NAME server_unit_heads_down_report COMMAND heads_down_report_test)
+set_tests_properties(server_unit_heads_down_report PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(heads_down_walk heads_down_walk.cpp)
-target_link_libraries(heads_down_walk PRIVATE nexus_supervisor)
+target_link_libraries(heads_down_walk PRIVATE nexus_drivers nexus_durable)
+target_include_directories(heads_down_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
 target_compile_options(heads_down_walk PRIVATE ${warnings})
+add_dependencies(heads_down_walk heads_down_report_test)
 add_dependencies(supervisor_walk heads_down_walk)
 
 tlc_test(tlc_heads_down HeadsDown HeadsDown.cfg pass)
+tlc_test(tlc_heads_down_early_rejected HeadsDown witnesses/WHeadsDownEarly.cfg invariant PROPERTY Hold)
 tlc_test(tlc_heads_down_keep_rejected HeadsDown witnesses/WHeadsDownKeep.cfg invariant PROPERTY StopClears)
+tlc_test(tlc_heads_down_wake_rejected HeadsDown witnesses/WHeadsDownWake.cfg action PROPERTY HeldTypingKeepsStop)
 tlc_test(tlc_heads_down_repeat_rejected HeadsDown witnesses/WHeadsDownRepeat.cfg invariant PROPERTY OneReport)
+tlc_test(tlc_heads_down_late_rejected HeadsDown witnesses/WHeadsDownLate.cfg invariant PROPERTY Order)
+tlc_test(tlc_heads_down_stuck_rejected HeadsDown witnesses/WHeadsDownStuck.cfg liveness)
+tlc_test(tlc_heads_down_forget_rejected HeadsDown witnesses/WHeadsDownForget.cfg action PROPERTY SwapCarries)
 tlc_test(tlc_heads_down_trace HeadsDownTrace HeadsDownTrace.cfg pass
-         SIMPLEWALK heads_down_walk DATA HeadsDownTraceData SEED 1 STEPS 18)
+         SIMPLEWALK heads_down_walk DATA HeadsDownTraceData SEED 1 STEPS 26)
 tlc_test(tlc_heads_down_trace_skip_stop_rejected HeadsDownTrace HeadsDownTrace.cfg invariant PROPERTY Matches
-         SIMPLEWALK heads_down_walk DATA HeadsDownTraceData SEED 1 STEPS 18 FAULTY skip-stop)
+         SIMPLEWALK heads_down_walk DATA HeadsDownTraceData SEED 1 STEPS 26 FAULTY skip-stop)

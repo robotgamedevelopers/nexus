@@ -174,6 +174,7 @@ EntryKind entryKind(Effect::What what) {
 
 Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue)
     : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)), lastNow_(now) {
+    if (config_.headsDownUntilMs) headsDownUntil_ = config_.headsDownUntilMs;
     const bool interrupted = state_.working || state_.openTurn != 0;
     if (state_.openTurn != 0) {
         effect(Effect::What::Cut, "The reply was cut short: nexus-server restarted while " + config_.name +
@@ -242,6 +243,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
     Supervisor sup;
     sup.config_ = std::move(config);
+    if (sup.config_.headsDownUntilMs) sup.headsDownUntil_ = sup.config_.headsDownUntilMs;
     sup.state_ = std::move(s.state);
     sup.queue_ = std::move(s.queue);
     sup.phase_ = s.phase;
@@ -801,7 +803,14 @@ std::optional<Millis> Supervisor::creditDeadline() const {
 
 std::optional<Millis> Supervisor::deadline() const {
     std::optional<Millis> soonest = deadline_;
-    for (const std::optional<Millis> d : {recoveryDue(), forgetDue(), creditDeadline(), headsDownUntil_}) {
+    // The wall clock may change while the server sleeps. Recheck it at least once per second.
+    if (headsDownUntil_) {
+        const Millis wall = config_.wallMs ? config_.wallMs() : lastNow_;
+        const Millis delay = *headsDownUntil_ > wall ? *headsDownUntil_ - wall : 0;
+        const auto next = lastNow_ + std::min<Millis>({1000, delay, UINT64_MAX - lastNow_});
+        if (!soonest || next < *soonest) soonest = next;
+    }
+    for (const std::optional<Millis> d : {recoveryDue(), forgetDue(), creditDeadline()}) {
         if (d && (!soonest || *d < *soonest)) {
             soonest = d;
         }
@@ -1951,26 +1960,33 @@ Output Supervisor::presenceSeen(Millis now) {
     return finish();
 }
 
-Output Supervisor::armHeadsDown(Millis now, Millis duration) {
+Output Supervisor::armHeadsDown(Millis now, Millis deadlineMs) {
     lastNow_ = now;
-    if (!down_ && !headsDown() && duration && duration <= UINT64_MAX - now)
-        headsDownUntil_ = now + duration;
+    if (!down_ && !headsDown() && deadlineMs) headsDownUntil_ = deadlineMs;
+    return finish();
+}
+
+Output Supervisor::endHeadsDown(Millis now) {
+    lastNow_ = now;
+    if (headsDown()) {
+        headsDownUntil_.reset();
+        flush(true);   // seal a growing reply before the delayed answer
+        // Drivers renders this answer from the committed interval and clears the deadline
+        // in the same store record, ahead of any prompt taken by advance().
+        Effect report{Effect::What::Notice, "Heads-down ended."};
+        report.answer = true;
+        out_.effects.push_back(std::move(report));
+        out_.durable = true;
+        if (!queue_.empty()) joinNext_ = "\n\n";
+        advance(now);
+    }
     return finish();
 }
 
 Output Supervisor::tick(Millis now) {
     lastNow_ = now;
-    if (headsDownUntil_ && now >= *headsDownUntil_) {
-        headsDownUntil_.reset();
-        flush(true);   // seal a growing reply before the delayed answer
-        const auto count = queue_.size();
-        Effect report{Effect::What::Notice, "Heads-down ended. " + std::to_string(count) +
-            (count == 1 ? " prompt queued." : " prompts queued.")};
-        report.answer = true;
-        out_.effects.push_back(std::move(report));
-        out_.durable = true;
-        advance(now);
-    }
+    if (headsDownUntil_ && (config_.wallMs ? config_.wallMs() : now) >= *headsDownUntil_)
+        return endHeadsDown(now);
     liftCreditsHold();
     // A wake kept through a stated wait or 5h limit hold goes once nothing holds the account (OutOfCredits.tla
     // Deliver), as it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent

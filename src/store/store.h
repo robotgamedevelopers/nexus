@@ -145,6 +145,10 @@ struct Info {
     // turn mail), after 0xA9.
     bool archived = false;
     std::uint64_t archived_ms = 0;
+    // Optional 0xAF tail of a SetInfo or snapshot session. No tail means no pending report.
+    std::uint64_t heads_down_until_ms = 0;
+    std::uint64_t heads_down_start_ms = 0;
+    std::uint64_t heads_down_from_entry = 0;
     bool operator==(const Info&) const = default;
 };
 
@@ -184,6 +188,8 @@ struct StoreOptions {
     // across an exec with the lock held on it (Fs::adopt_lock), which stays the caller's: the store holds a copy. -1:
     // taken as always.
     int inherited_lock = -1;
+    // Test-only: stop parsing info after the archive tag, as a reader predating the timer did.
+    bool test_pre_heads_down_reader = false;
 };
 
 // What open() found.

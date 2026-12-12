@@ -51,7 +51,7 @@ foreach(group codec memfs journal journal_crash store ids store_crash driver mig
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
-foreach(group restart resend crash batch batch_flush take migrate kinds switch_notice_reconnect answer_reconnect peer_reconnect compaction_reconnect entry_time bus_reconnect
+foreach(group restart resend crash batch batch_flush heads_down take migrate kinds switch_notice_reconnect answer_reconnect peer_reconnect compaction_reconnect entry_time bus_reconnect
               bus_history native_bus bus_sent_time native_bus_held ledger ledger_text ledger_backlog return_brief
               native_bus_outside native_bus_outside_session friend_status friend_notes friend_notes_hub native_bus_envelope close archive_writes_nothing clean close_batch load
               several_sessions)

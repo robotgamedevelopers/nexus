@@ -373,6 +373,106 @@ EntryRef entry(EntryKind kind, const std::string& text) {
     return std::make_shared<const SessionEntry>(SessionEntry{kind, text, true});
 }
 
+// The window's action counter, timer and report have the same commit boundary. Exercise both
+// replay paths and both sides of the flush that releases the held text. Times are supplied.
+void test_heads_down() {
+    for (bool compact : {false, true}) {
+        for (bool flushed : {false, true}) {
+            store::MemFs fs;
+            store::StoreOptions options;
+            if (compact) options.compact_bytes = 0;
+            std::string why;
+            {
+                server::DurableStore ds;
+                CHECK(openOn(fs, ds, options));
+                Hub hub(ds);
+                CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+                if (!ds.find(1)) { CHECK(false); return; }
+                SessionInfo info = ds.find(1)->info;
+                CHECK(info.headsDownUntilMs == 0);
+                info.headsDownStartMs = 1764892800123;
+                info.headsDownUntilMs = info.headsDownStartMs + 60000;
+                info.headsDownFromEntry = ds.find(1)->transcript.size() + 1;
+                CHECK(ds.commit(1, {{entry(EntryKind::Notice, "Before"), {}}, infoChange(info)}, "w", 2, &why));
+                CHECK(ds.commit(1, {{nullptr, "held"}}, "w", 3, &why));
+            }
+            fs.crash(fs.plan_all(false));
+            {
+                // On a separate copy use the previous reader's stopping point, then deliver
+                // the prompt. No timer is known to that reader and no counter is reused.
+                store::MemFs rollback(fs);
+                auto older = options;
+                older.test_pre_heads_down_reader = true;
+                std::size_t before = 0;
+                {
+                    server::DurableStore ds;
+                    CHECK(openOn(rollback, ds, older));
+                    CHECK(ds.report().skipped == 1);
+                    CHECK((ds.report().records == 0) == compact);
+                    const auto* s = ds.find(1);
+                    if (!s || s->queue.empty()) { CHECK(false); return; }
+                    CHECK(s->info.headsDownUntilMs == 0 && s->info.headsDownStartMs == 0 &&
+                          s->info.headsDownFromEntry == 0);
+                    CHECK(s->queue == std::vector<std::string>{"held"});
+                    CHECK(ds.applied("w") == 3);
+                    before = s->transcript.size();
+                    Hub hub(ds);
+                    const auto prompt = entry(EntryKind::Person, s->queue.front());
+                    CHECK(hub.commit(1, {takeQueued(), {prompt, {}}}, &why));
+                }
+                // An older server can restart again after delivery. Neither another prompt
+                // nor an away report should appear, and a second take must be refused.
+                rollback.crash(rollback.plan_all(false));
+                server::DurableStore reopened;
+                CHECK(openOn(rollback, reopened, older));
+                const auto* delivered = reopened.find(1);
+                if (!delivered) { CHECK(false); return; }
+                CHECK(reopened.applied("w") == 3);
+                CHECK(delivered->info.headsDownUntilMs == 0 && delivered->queue.empty());
+                CHECK(delivered->transcript.size() == before + 1 &&
+                      delivered->transcript.back()->kind == EntryKind::Person &&
+                      delivered->transcript.back()->text == "held");
+                Hub hub(reopened);
+                CHECK(!hub.commit(1, {takeQueued()}, &why));
+            }
+            {
+                server::DurableStore ds;
+                CHECK(openOn(fs, ds, options));
+                const auto* s = ds.find(1);
+                if (!s) { CHECK(false); return; }
+                CHECK(ds.applied("w") == 3);
+                CHECK(s->info.headsDownStartMs == 1764892800123);
+                CHECK(s->info.headsDownUntilMs == 1764892860123);
+                CHECK(s->info.headsDownFromEntry == s->transcript.size());
+                CHECK(s->queue == std::vector<std::string>{"held"});
+                SessionInfo done = s->info;
+                done.headsDownStartMs = done.headsDownUntilMs = done.headsDownFromEntry = 0;
+                ds.beginBatch();
+                CHECK(ds.commit(1, {infoChange(done), {entry(EntryKind::Notice, "Away report"), {}},
+                    takeQueued(), {entry(EntryKind::Person, "held"), {}}}, "w", 4, &why));
+                if (flushed) CHECK(ds.flush(&why));
+            }
+            fs.crash(fs.plan_all(false));
+            server::DurableStore ds;
+            CHECK(openOn(fs, ds));
+            const auto* s = ds.find(1);
+            if (!s) { CHECK(false); return; }
+            CHECK(ds.applied("w") == (flushed ? 4u : 3u));
+            CHECK(s->info.headsDownUntilMs == (flushed ? 0 : 1764892860123));
+            CHECK(s->info.headsDownStartMs == (flushed ? 0 : 1764892800123));
+            CHECK(s->info.headsDownFromEntry == (flushed ? 0 : s->transcript.size()));
+            CHECK(s->queue.empty() == flushed);
+            if (flushed) {
+                const auto n = s->transcript.size();
+                CHECK(n >= 3 && s->transcript[n-3]->text == "Before" &&
+                      s->transcript[n-2]->text == "Away report" && s->transcript[n-1]->text == "held");
+            } else {
+                CHECK(!s->transcript.empty() && s->transcript.back()->text == "Before");
+            }
+        }
+    }
+}
+
 // A queued prompt delivered at a turn's end, and the AI's text still growing, across a restart: the take is
 // durable (the prompt left the queue once, and is in the transcript once); the open entry is not, and a closed entry
 // is kept once.
@@ -3117,6 +3217,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"compaction_reconnect", test_compaction_reconnect},
+                         {"heads_down", test_heads_down},
                          {"entry_time", test_entry_time},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text}, {"ledger_backlog", test_ledger_backlog}, {"return_brief", test_return_brief},
                          {"native_bus_outside", test_native_bus_outside},

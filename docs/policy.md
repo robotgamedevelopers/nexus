@@ -1175,7 +1175,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|:--|:--|:--|
 | `/help` | window | no | runs | runs |
 | `/info` | server | no | answers | answers |
-| `/heads-down <minutes>` | server | no | runs | runs |
+| `/heads-down <minutes>` or `/heads-down off` | server | no | runs | runs |
 | `/update` | server | no | marks all harness binaries and model lists due | answers in the current conversation |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/agents` | server | no | answers | answers |
@@ -1239,12 +1239,11 @@ deadline even if asked again. Work already running can finish. A prompt sent or 
 during that time waits in the same server queue. Empty Enter leaves it there. Commands,
 goal reminders and messages from other AIs keep their usual routes.
 
-At expiry one report shows how many prompts are queued. Delivery resumes in order
-when the driver can take them. A stop cancels the timer and the report and drops
-the queue immediately, even while the AI is working. Clearing the context cancels
-the timer too. The timer survives closing a window or losing the connection. A live
-timer holds off a server swap or drain. If the server process dies, the ordinary
-durable queue survives and delivery resumes on restart without the timer or report.
+When the timer expires or you send `/heads-down off`, one report summarizes the work
+and any decisions that need your attention. The server releases the held prompts together
+in order when the driver can take them. Stop cancels the timer and clears the queue.
+Clearing the context cancels the timer too. The deadline survives a disconnect, a restart
+or a server swap. A timer alone does not keep an update waiting.
 
 The stock server message handler implements `/model`, `/effort`, `/compact` and `/clear`.
 The first two list choices or accept a value from the session's harness catalog. Switching

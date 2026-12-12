@@ -206,6 +206,8 @@ struct Config {
     // from the start, with the reset time the harness gave before the restart, so that the hold holds from the start
     // (OutOfCredits.tla Held) and the window shows the bubble. Taken only for the session's own account.
     sync::Credits outAtStart{};
+    // Restored from session info on both cold start and swap, before the first advance.
+    Millis headsDownUntilMs = 0;
 };
 
 // The model's phases: no driver; started, waiting for its hello; idle; a turn open; a stop written for the open turn,
@@ -395,7 +397,8 @@ public:
     Output exited(const std::string& how, Millis now);
     // Hold this session's queue until the server clock reaches the deadline. An existing turn
     // keeps working. Only the first arm sets a deadline, and the person's stop cancels it.
-    Output armHeadsDown(Millis now, Millis duration);
+    Output armHeadsDown(Millis now, Millis deadlineMs);
+    Output endHeadsDown(Millis now);
     bool headsDown() const { return headsDownUntil_.has_value(); }
 
     // The clock: a deadline at or before `now` passes.
@@ -855,7 +858,7 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // The live heads-down timer prevents a swap. Only an empty timer can reach Snapshot.
+    // The heads-down deadline is carried by the store instead of the swap record.
     // Every other field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_ and ending_ (what is
     // told of an end, in memory only) is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
@@ -866,7 +869,7 @@ private:
     Phase phase_ = Phase::None;
     Stage stage_ = Stage::None;
     std::optional<Millis> deadline_;
-    std::optional<Millis> headsDownUntil_;  // server lifetime only, a live timer holds swaps and drains
+    std::optional<Millis> headsDownUntil_;  // absolute wall time, committed in SessionInfo
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)

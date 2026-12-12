@@ -274,6 +274,7 @@ public:
     // A server timer on this session. As with a send, a successful preparation is committed by sent().
     virtual bool headsDown(SessionId) const { return false; }
     virtual bool armHeadsDown(SessionId, std::uint64_t) { return false; }
+    virtual std::vector<SessionChange> endHeadsDown(SessionId) { return {}; }
     // Only an explicit native goal action reaches this entry point. Ordinary input goes through send().
     virtual std::vector<SessionChange> sendGoal(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while

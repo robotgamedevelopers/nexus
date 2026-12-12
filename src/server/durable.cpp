@@ -39,6 +39,9 @@ sync::SessionInfo toInfo(const store::Info& i) {
     sync::SessionInfo out{i.ai_name, i.harness, i.account, i.model, i.effort, i.instance, i.auto_account};
     out.goal = i.goal;
     out.goalNextMs = i.goal_next_ms;
+    out.headsDownUntilMs = i.heads_down_until_ms;
+    out.headsDownStartMs = i.heads_down_start_ms;
+    out.headsDownFromEntry = i.heads_down_from_entry;
     out.name = i.name;
     out.harnessName = i.harness_name;
     out.promptName = i.prompt_name;
@@ -51,6 +54,9 @@ store::Info toStored(const sync::SessionInfo& i) {
     store::Info out{i.aiName, i.harness, i.account, i.model, i.effort, i.instance, i.autoAccount, i.goal, i.goalNextMs};
     out.name = i.name;
     out.harness_name = i.harnessName;
+    out.heads_down_until_ms = i.headsDownUntilMs;
+    out.heads_down_start_ms = i.headsDownStartMs;
+    out.heads_down_from_entry = i.headsDownFromEntry;
     out.prompt_name = i.promptName;
     out.clean = i.clean;
     return out;

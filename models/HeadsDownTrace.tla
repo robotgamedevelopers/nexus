@@ -9,6 +9,10 @@ Step == /\ i < Len(Trace)
         /\ i' = i+1
 End == i = Len(Trace) /\ UNCHANGED vars
 TraceSpec == Init /\ [][Step \/ End]_vars
-Matches == i = 0 \/ Trace[i].seen = [armed |-> s.mode = "hold", queue |-> s.queue,
-                                    released |-> s.released, reports |-> s.reports]
+
+\* The real Hub receives Send while stopped. The observer checks the FIFO,
+\* what reached the driver, the transcript and the relative release order.
+Matches == i = 0 \/ Trace[i].seen =
+    [armed |-> s.phase = "hold", stopped |-> s.stopped, queue |-> s.queue,
+     released |-> s.released, reports |-> s.reports, ordered |-> s.ordered]
 =====================================================================

@@ -1,4 +1,5 @@
 #include "server/drivers.h"
+#include "server/heads_down_report.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -998,6 +999,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     const sync::StoredSession* stored = store_.find(id);
     c.name = aiOf(id);
     if (stored != nullptr) {
+        c.headsDownUntilMs = stored->info.headsDownUntilMs;
         c.model = stored->info.model;
         c.effort = stored->info.effort;
         c.account = stored->info.account;
@@ -1091,7 +1093,8 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
     const ResolvedDriver r = resolve(id);
     const bool outInBook = options_.wall && stored != nullptr && !stored->info.account.empty() &&
         creditsBook_.until(stored->info.account, options_.wall() / 1000) != 0;
-    if (state.openTurn == 0 && !state.working && state.waiting.empty() && state.continuationPrompt.empty() &&
+    if (!stored->info.headsDownUntilMs && state.openTurn == 0 && !state.working && state.waiting.empty() &&
+        state.continuationPrompt.empty() &&
         (!outInBook || !r.problem.empty() || !listed(id)) &&
         (stored->queue.empty() || !r.problem.empty() || !listed(id))) {
         // Nothing to run, or only queued prompts and no driver to give them (they stay queued, as they are): the
@@ -1177,7 +1180,7 @@ bool Drivers::headsDown(sync::SessionId id) const {
     return sup && sup->headsDown();
 }
 
-bool Drivers::armHeadsDown(sync::SessionId id, std::uint64_t duration) {
+bool Drivers::armHeadsDown(sync::SessionId id, std::uint64_t deadlineMs) {
     const auto now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = {};
@@ -1191,8 +1194,17 @@ bool Drivers::armHeadsDown(sync::SessionId id, std::uint64_t duration) {
     }
     if (pendingSup_->headsDown() || pendingOut_.durable || !pendingOut_.commands.empty() ||
         !pendingOut_.effects.empty()) return false;
-    append(pendingOut_, pendingSup_->armHeadsDown(now, duration));
+    append(pendingOut_, pendingSup_->armHeadsDown(now, deadlineMs));
     return pendingSup_->headsDown();
+}
+
+std::vector<sync::SessionChange> Drivers::endHeadsDown(sync::SessionId id) {
+    pendingSup_.reset();
+    pendingOut_ = {};
+    if (!headsDown(id)) return {};
+    pendingSup_ = slots_.at(id).sup;
+    pendingOut_ = pendingSup_->endHeadsDown(options_.clock());
+    return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
 std::vector<sync::SessionChange> Drivers::send(sync::SessionId id, const std::string& prompt) {
@@ -1797,7 +1809,7 @@ bool Drivers::alive() const {
 
 bool Drivers::busy() const {
     return std::any_of(slots_.begin(), slots_.end(),
-        [](const auto& t) { return t.second.sup.holdsWork() || t.second.sup.headsDown(); });
+        [](const auto& t) { return t.second.sup.holdsWork(); });
 }
 
 bool Drivers::swappable(std::string* why) const {
@@ -1822,10 +1834,6 @@ bool Drivers::swappable(std::string* why) const {
         return false;
     }
     for (const auto& [id, t] : slots_) {
-        if (t.sup.headsDown()) {
-            *why = "session " + std::to_string(id) + " has a heads-down timer";
-            return false;
-        }
         if (t.sup.phase() == Phase::Starting) {
             *why = "session " + std::to_string(id) + "'s driver is starting";
             return false;
@@ -1935,7 +1943,8 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
                                            [id](const Dropped& d) { return d.id == id; });
         const bool outInBook = !isDropped && options_.wall && stored != nullptr && !stored->info.account.empty() &&
             creditsBook_.until(stored->info.account, options_.wall() / 1000) != 0;
-        if (outInBook && r.problem.empty() && listed(id) && stored->driver.openTurn == 0) {
+        if ((!isDropped && stored && stored->info.headsDownUntilMs) ||
+            (outInBook && r.problem.empty() && listed(id) && stored->driver.openTurn == 0)) {
             unresolved_.erase(id);
             Output out;
             const Millis adoptNow = options_.clock();
@@ -2112,7 +2121,13 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             continue;
         }
         if (e.answer) {
-            auto answer = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text, true});
+            const auto* stored = store_.find(session ? session : id);
+            if (!stored) continue;  // closed while an old process ended
+            auto info = stored->info;
+            info.headsDownUntilMs = info.headsDownStartMs = info.headsDownFromEntry = 0;
+            changes.push_back(sync::infoChange(std::move(info)));
+            auto answer = std::make_shared<sync::SessionEntry>(sync::SessionEntry{
+                EntryKind::Notice, headsDownReport(*stored, stored->queue.size()), true});
             answer->answer = true;
             changes.push_back(sync::SessionChange{std::move(answer), {}});
             continue;

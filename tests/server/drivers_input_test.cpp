@@ -285,6 +285,7 @@ struct OutWorld {
         o.home = "/home";
         o.timing = Timing{kFar, kFar, kFar, kFar};
         o.clock = [this] { return now; };
+        o.wall = [this] { return wall; };
         o.machine = "box";
         o.host = &host;
         o.readTable = [](std::string* text, std::string*) {
@@ -441,8 +442,9 @@ void headsDownHoldsUntilTheServerDeadlineOrStop() {
         w.prompt("later");
         CHECK(w.store.find(w.id)->queue == std::vector<std::string>{"later"});
         CHECK(w.drivers->pid(w.id) < 0);
-        CHECK(!w.drivers->swappable(&w.why) && w.drivers->busy());
+        CHECK(w.drivers->swappable(&w.why) && !w.drivers->busy());
         w.now += 59999;
+        w.wall += 59999;
         CHECK(w.drivers->serve(w.now, &w.changed));
         CHECK(w.drivers->waitMs(w.now) == 1);
         const auto before = w.entries();
@@ -454,6 +456,7 @@ void headsDownHoldsUntilTheServerDeadlineOrStop() {
             CHECK(w.hub->apply(action, &w.why, "window"));
         }
         ++w.now;
+        ++w.wall;
         CHECK(w.drivers->serve(w.now, &w.changed));
         CHECK(w.drivers->serve(w.now, &w.changed));
         CHECK(!w.drivers->headsDown(w.id) && w.store.find(w.id)->queue.empty());
@@ -464,7 +467,7 @@ void headsDownHoldsUntilTheServerDeadlineOrStop() {
             const auto& transcript = w.store.find(w.id)->transcript;
             CHECK(transcript.size() == before + 2);
             if (transcript.size() >= before + 2) {
-                CHECK(transcript[before]->answer && transcript[before]->text == "Heads-down ended. 1 prompt queued.");
+                CHECK(transcript[before]->answer && transcript[before]->text == "Heads-down ended.\nNo completed work was reported.\n1 prompt queued.");
                 CHECK(transcript[before + 1]->text == "later");
             }
         }

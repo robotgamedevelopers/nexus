@@ -430,6 +430,27 @@ void get_archived(Reader& r, Info& info) {
     }
 }
 
+// The timer travels with the session's info. A single step can therefore update the timer,
+// append its report and advance the real window's action counter in the same journal record.
+constexpr std::uint8_t kHeadsDown = 0xAF;
+void put_heads_down(Writer& w, const Info& info) {
+    if (!info.heads_down_until_ms) return;
+    w.u8(kHeadsDown);
+    w.u64(info.heads_down_until_ms);
+    w.u64(info.heads_down_start_ms);
+    w.u64(info.heads_down_from_entry);
+}
+
+void get_heads_down(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kHeadsDown) {
+        info.heads_down_until_ms = extension.u64();
+        info.heads_down_start_ms = extension.u64();
+        info.heads_down_from_entry = extension.u64();
+        r = extension;  // a truncated known tag fails the outer frame's ok() check
+    }
+}
+
 // Whether an append of an entry of this kind (the store's own numbers, sync::EntryKind) leaves a session clean: an AI's
 // entry (1), a notice (2) and a tool's (3), which the person typed none of (Glenn, 2026-12-05: "when I cmd-w on a
 // session, "Let's begin" is marking it dirty, and it shouldn't :)"; Command-N's opening prompt keeps no entry, and the
@@ -463,6 +484,7 @@ void put_change(Writer& w, const Change& c) {
         put_names(w, c.info);
         put_clean(w, c.info);
         put_archived(w, c.info);
+        put_heads_down(w, c.info);
     }
 }
 
@@ -970,6 +992,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_names(in, c.info);
                 get_clean(in, c.info);
                 get_archived(in, c.info);
+                if (!options_.test_pre_heads_down_reader) get_heads_down(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -1054,7 +1077,8 @@ Bytes Store::encode_snapshot() const {
         put_clean(frame, t.info);
         put_turn_mail(frame, t.driver);
         put_ended_work(frame, t.driver);
-        put_archived(frame, t.info);    // last: a build from before it reads the rest first
+        put_archived(frame, t.info);
+        put_heads_down(frame, t.info);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1151,6 +1175,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             if (!get_ended_work(in, t.driver))
                 return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
             get_archived(in, t.info);
+            if (!options_.test_pre_heads_down_reader) get_heads_down(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

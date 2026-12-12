@@ -2105,8 +2105,8 @@ void testTakeQueue() {
 
 void testHeadsDown() {
     Supervisor s = working();
-    s.armHeadsDown(kStart + 2, 10);
-    s.armHeadsDown(kStart + 3, 90);  // no second timer
+    s.armHeadsDown(kStart + 2, kStart + 12);
+    s.armHeadsDown(kStart + 3, kStart + 93);  // no second timer
     CHECK(s.headsDown() && s.deadline() == kStart + 12);
     CHECK(s.queued("a", kStart + 4).taken == 0);
     CHECK(s.queued("b", kStart + 5).taken == 0);
@@ -2115,16 +2115,16 @@ void testHeadsDown() {
     CHECK(s.tick(kStart + 11).effects.empty());
     CHECK((s.queue() == std::vector<std::string>{"a", "b"}));
     const auto out = s.tick(kStart + 12);
-    CHECK(!s.headsDown() && out.taken == 1 && sends(out, 2, "a"));
+    CHECK(!s.headsDown() && out.taken == 2 && sends(out, 2, "a\n\nb"));
     CHECK((whats(out) == std::vector<What>{What::Notice, What::Prompt}));
     CHECK(!out.effects.empty() && out.effects.front().answer &&
-          out.effects.front().text == "Heads-down ended. 2 prompts queued.");
+          out.effects.front().text == "Heads-down ended.");
     CHECK(s.tick(kStart + 13).effects.empty());
-    CHECK(sends(s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 14), 3, "b"));
+    CHECK(s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 14).taken == 0);
     CHECK(s.queue().empty());
 
     Supervisor stopped = working();
-    stopped.armHeadsDown(kStart + 2, 10);
+    stopped.armHeadsDown(kStart + 2, kStart + 12);
     stopped.queued("discard", kStart + 3);
     const auto stop = stopped.blankSlate(kStart + 12); // stop is processed first even at the boundary
     CHECK(written(stop) == std::vector<ServerMessage>{Stop{1}});
@@ -2133,9 +2133,8 @@ void testHeadsDown() {
 
     Supervisor idle = make();
     idle.armHeadsDown(kStart, 0);
-    idle.armHeadsDown(UINT64_MAX - 1, 2);
     CHECK(!idle.headsDown());
-    idle.armHeadsDown(kStart, 2);
+    idle.armHeadsDown(kStart, kStart + 2);
     CHECK(whats(idle.tick(kStart + 5)) == std::vector<What>{What::Notice});
     CHECK(!idle.headsDown() && !idle.deadline() && idle.tick(kStart + 6).effects.empty());
 }
