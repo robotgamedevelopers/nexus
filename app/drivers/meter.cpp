@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace nexus::app::drivers {
 
@@ -44,7 +45,7 @@ std::string fmt_tokens(std::uint64_t n) {
     std::uint64_t tenths = 0;
     char unit = 'k';
     if (n >= 999950u) {
-        tenths = (n + 50000u) / 100000u;
+        tenths = (n / 100000u) + ((n % 100000u) >= 50000u ? 1u : 0u);
         unit = 'M';
     } else {
         tenths = (n + 50u) / 100u;
@@ -59,6 +60,11 @@ std::string fmt_tokens(std::uint64_t n) {
 std::string fmt_cost(double usd) {
     if (!std::isfinite(usd) || usd < 0.0) return "$0.00";
     if (usd == 0.0) return "$0.00";
+    if (usd > 1e14) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "$%.6g", usd);
+        return buf;
+    }
     if (usd >= 0.01) {
         const auto cents = static_cast<std::uint64_t>(std::floor(usd * 100.0 + 0.5));
         char buf[32];
@@ -79,9 +85,15 @@ std::string fmt_cost(double usd) {
     return "$" + raw;
 }
 
+int clamp_used_percent(double used_percent) noexcept {
+    if (!std::isfinite(used_percent) || used_percent <= 0.0) return 0;
+    if (used_percent >= 100.0) return 100;
+    return static_cast<int>(std::floor(used_percent + 0.5));
+}
+
 std::string quota_text(unsigned minutes, std::string_view model, double used_percent) {
     const std::string span = span_label(minutes);
-    const int pct = std::max(0, std::min(100, static_cast<int>(std::floor(used_percent + 0.5))));
+    const int pct = clamp_used_percent(used_percent);
     std::string label = model.empty() ? span : (span + " " + std::string(model));
     return label + " " + std::to_string(100 - pct) + "% left";
 }
@@ -94,7 +106,14 @@ std::string meter_line(const std::optional<SessionMeter>& meter) {
     if (has_used && has_window) {
         const std::uint64_t used = *meter->context_used;
         const std::uint64_t win = *meter->context_window;
-        const std::uint64_t pct = (used * 100u + (win / 2u)) / win;
+        const std::uint64_t whole = used / win;
+        const std::uint64_t rem = used % win;
+        const std::uint64_t rem_pct = static_cast<std::uint64_t>(
+            std::floor(static_cast<long double>(rem) * 100.0L / static_cast<long double>(win) + 0.5L));
+        const std::uint64_t pct =
+            (whole > (std::numeric_limits<std::uint64_t>::max() - rem_pct) / 100u)
+                ? std::numeric_limits<std::uint64_t>::max()
+                : (whole * 100u + rem_pct);
         parts.push_back("context " + fmt_tokens(used) + "/" + fmt_tokens(win) + " (" + std::to_string(pct) + "%)");
     } else if (has_used) {
         parts.push_back("context " + fmt_tokens(*meter->context_used));
@@ -104,7 +123,12 @@ std::string meter_line(const std::optional<SessionMeter>& meter) {
 
     if (meter->tokens.has_value()) {
         const auto& t = *meter->tokens;
-        const std::uint64_t cached = t.cached_read.value_or(0) + t.cached_write.value_or(0);
+        const std::uint64_t cr = t.cached_read.value_or(0);
+        const std::uint64_t cw = t.cached_write.value_or(0);
+        const std::uint64_t cached =
+            (cr > std::numeric_limits<std::uint64_t>::max() - cw)
+                ? std::numeric_limits<std::uint64_t>::max()
+                : (cr + cw);
         if (cached > 0) {
             parts.push_back("tokens " + fmt_tokens(t.input) + " in (" + fmt_tokens(cached) + " cached), " +
                             fmt_tokens(t.output) + " out");
@@ -201,7 +225,7 @@ std::string format_usage_report(Harness harness, const std::optional<SessionMete
     });
     bool any_exhausted = false;
     for (const auto& q : rows) {
-        const int pct_used = std::max(0, std::min(100, static_cast<int>(std::floor(q.used_percent + 0.5))));
+        const int pct_used = clamp_used_percent(q.used_percent);
         if (pct_used >= 100) any_exhausted = true;
         std::string label = q.model;
         if (label.empty()) {
