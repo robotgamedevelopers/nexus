@@ -709,10 +709,10 @@ The steps:
      install cannot read the executable path, it reads `supervise/running-build`. The supervisor reports its own
      placed hash there and holds a write lock until it leaves. Install requires the job PID to hold that lock.
      A stale file after a crash, an unavailable report or an unknown build leaves the drain path in force.
-     A swap keeps the
-     process, so a server outside the job would stay outside; and a supervisor from before the swap would drain the
-     swapped server as stale and kill it with its work at the drain's deadline (says `not swapped: ...`). Such a server
-     drains instead. The handover waits for a quiet point (no turn open, no driver starting, no background agent).
+     A swap keeps the process, so a server outside the job would stay outside. A supervisor from before the swap
+     would drain the swapped server as stale and kill it with its work at the drain's deadline. Install reports
+     `not swapped: ...` for that supervisor. In either case the server drains instead. The handover waits for a
+     quiet point (no turn open, no driver starting, no background agent).
      Work that outlasts the drain's deadline is never cut: the handover defers, and install exits 6 with nothing
      changed. Install again at a quiet point.
    - `--interrupt`, the operator's override, never asks a swap. The handover runs with `--interrupt`: work that
