@@ -783,6 +783,25 @@ lets the server answer. It reads through (rule 5): an older reader skips and cou
 claims least. `sync::kSchemaBuild` moved with it; no format number moved.
 
 
+### Durable action receipts
+
+A named window that retains a separate resend list advertises `durable-ack`. When both ends advertise
+it on format 7 or later, a transport receipt can precede the journal flush. The window keeps each
+action until a published `SessionsDiff.next_action` passes its number. The server advances that
+counter only through successfully flushed actions. Zero, a stale state or a number beyond the window's
+next action cannot trim the list. After reconnect the window resends the remaining suffix under its
+original numbers. The server skips any prefix already in its store.
+
+With either capability missing, or on format 6, the server retains the flush-before-receipt ordering.
+The existing counter and Hello fields suffice, so neither the schema nor the reader floor changes.
+
+During serving one writer performs each journal write, sync and any resulting compaction. The loop
+keeps ticking eligible links with their last staged state until the writer returns. It waits to apply
+more input, release driver commands or publish a newer state. A failed flush stops the pass. A
+restart can recover an intact prefix and the window can resend even that prefix without duplicating
+its effects. Opening and replaying a store precede serving. If the OS refuses the thread at startup,
+the server reports that it is using synchronous writes and still observes the same durable boundary.
+
 ### The client UI bundle
 
 Appended to the Hello and to the sessions diff (sync/ui_bundle.h; docs/ui-configuration.md "The UI comes from the

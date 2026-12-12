@@ -410,7 +410,7 @@ if(NEXUS_SERVER_PARTS)
                 src/server/login_life.cpp)
     target_include_directories(nexus_durable PUBLIC src)
     target_compile_options(nexus_durable PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_durable PUBLIC nexus_sync nexus_store nexus_driver)
+    target_link_libraries(nexus_durable PUBLIC nexus_sync nexus_store nexus_driver Threads::Threads)
 
     # The driver protocol (docs/driver-protocol.md): the lines nexus-server and an AI's driver process exchange,
     # their encoding and decoding, and a reader that cuts a stream into them. No OS, no time, no processes.

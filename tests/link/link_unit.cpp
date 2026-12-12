@@ -197,6 +197,20 @@ void bootstrap_command_shape() {
     CHECK(c.arguments == want);
     sync::Hello stated;
     CHECK(statesHello(b, &stated) && stated == sync::kWindowHello);
+    CHECK(!sync::takesDurableAck(sync::kStateFormat, stated, sync::kHello));
+    Bootstrap named = b;
+    named.durableAck = true;
+    CHECK(statesHello(named, &stated) && !sync::takesDurableAck(sync::kStateFormat, stated, sync::kHello));
+    named.client = "window-0123456789abcdef";
+    named.uiBundle = "0123456789abcdef";
+    CHECK(statesHello(named, &stated) && sync::takesDurableAck(sync::kStateFormat, stated, sync::kHello));
+    CHECK(sync::hasCapability(stated.capabilities, sync::kCapUiBundle));
+    sync::Hello older = sync::kHello;
+    older.capabilities.clear();
+    CHECK(!sync::takesDurableAck(sync::kStateFormat, stated, older));
+    CHECK(!sync::takesDurableAck(6, stated, sync::kHello));
+    named.stateFormat = 6;
+    CHECK(statesHello(named, &stated) && !sync::hasCapability(stated.capabilities, sync::kCapDurableAck));
     b.stateFormat = 3;      // a window of format 3, from before Hello: the format alone
     CHECK(!statesHello(b, &stated));
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_STATE_FORMAT=3", "nexus-server", "new"}));

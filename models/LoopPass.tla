@@ -10,8 +10,10 @@
 (* Each pass of the loop runs in Order:                                    *)
 (*   "tick"     every link ticks at the top of the pass: the state set at  *)
 (*              the end of the previous pass leaves on the wire            *)
-(*              (sentSnap), and mosh acknowledges the client actions       *)
-(*              received before that flush (acked)                         *)
+(*              (sentSnap), acknowledging actions received before that    *)
+(*              flush (acked). LinkWriter models transport receipts while *)
+(*              writing. These stutter here: only the last staged state   *)
+(*              can leave, and no further action can be retired.          *)
 (*   "hold"     DurableStore::beginBatch and Drivers::hold: commits append *)
 (*              to the batch in memory without syncing, and commands told  *)
 (*              to a driver (writes of sends and stops) wait in heldCmds   *)
@@ -550,7 +552,7 @@ LinkStateDurable ==
     /\ SnapDurable(linkSnap, disk)
     /\ SnapDurable(sentSnap, disk)
 
-\* No client action is ever acknowledged by a link tick before its batch is durable on disk, so no
+\* No client action receives an application acknowledgement before its batch is durable on disk, so no
 \* acknowledged action is ever lost across a crash.
 AckedOnlyDurable ==
     \A c \in Clients :

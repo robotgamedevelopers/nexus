@@ -174,6 +174,21 @@ private:
     std::shared_ptr<bool> closed_;
 };
 
+// A named window keeps this resend list across transport receipts. Reconnecting starts at first()
+// and resends held() under their original numbers, even after mosh has subtracted those actions.
+class ActionOutbox {
+public:
+    explicit ActionOutbox(std::uint64_t next = 1) : first_(next ? next : 1) {}
+    void retain(const Action& numbered);
+    void observe(const Sessions& durableState);
+    std::uint64_t first() const { return first_; }
+    const std::vector<Action>& held() const { return held_; }
+
+private:
+    std::uint64_t first_;
+    std::vector<Action> held_;
+};
+
 // The server's side of one client's list: applies each action exactly once, in number order. apply() takes the actions
 // a diff carried (Actions::parse); those numbered at or below applied() were applied before and are skipped. Returns the
 // actions newly applied, in order. A list that starts past applied() + 1 would skip an action: it is refused whole,
@@ -181,12 +196,18 @@ private:
 class Applier {
 public:
     // `applied`: the number of the client's last action applied before this session (the store's counter).
-    explicit Applier(std::uint64_t applied = 0) : applied_(applied) {}
+    explicit Applier(std::uint64_t applied = 0) : applied_(applied), durable_(applied) {}
+    // Only advance on a successful flush. A restart seeds both counters from the store.
+    void commit(std::uint64_t through) {
+        if (through > durable_ && through <= applied_) durable_ = through;
+    }
+    std::uint64_t durable() const { return durable_; }
     std::uint64_t applied() const { return applied_; }
     std::vector<Action> apply(const std::vector<Action>& actions, std::string* refused = nullptr);
 
 private:
     std::uint64_t applied_ = 0;
+    std::uint64_t durable_ = 0;
 };
 
 } // namespace nexus::sync

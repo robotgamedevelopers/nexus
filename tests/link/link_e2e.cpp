@@ -933,7 +933,7 @@ std::size_t count(const std::string& text, const std::string& part) {
 // "one", the window has no state that shows it, and the action is not acknowledged. Then the batch is lost (the log
 // cut back to its last flush, the server killed). Started again, the server holds "zero" and not "one"; the window
 // sends its actions again under their numbers, "one" is applied, and the driver is sent each prompt once.
-int flush(const std::string& binary, const std::string& dir, const std::string& fake) {
+int flush(const std::string& binary, const std::string& dir, const std::string& fake, bool durable) {
     Server server(binary, dir);
     mkdir(dir.c_str(), 0700);
     const std::string sent = dir + "/sent";
@@ -949,16 +949,25 @@ int flush(const std::string& binary, const std::string& dir, const std::string& 
     ::unsetenv("NEXUS_TEST_FLUSH_GATE");
     CHECK(pid > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
+    std::uint64_t next = 1;
+    std::vector<sync::Action> replay;
     auto session = [&](Window* w) {
         link::Bootstrap b = server.bootstrap("localhost");
-        b.command.insert(b.command.end(), {"--client", "window-1", "--next", "1"});
+        b.client = "window-1";
+        b.next = next;
+        b.durableAck = durable;
         link::Connect connect;
         std::string why;
         if (!link::bootstrap(b, runCommand, &connect, &why)) {
             std::fprintf(stderr, "link_e2e: %s\n", why.c_str());
             return false;
         }
-        w->session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port, 1);
+        sync::Hello mine;
+        CHECK(link::statesHello(b, &mine));
+        const bool agreed = sync::takesDurableAck(connect.format, mine, connect.hello);
+        CHECK(agreed == durable);
+        w->session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port,
+                                                           next, connect.format, agreed);
         return true;
     };
     auto settle = [](Window& w, const std::function<bool()>& done) {
@@ -998,7 +1007,7 @@ int flush(const std::string& binary, const std::string& dir, const std::string& 
         CHECK(count(readFile(sent), "\nzero\n") == 1);
         // The next batch's flush is held.
         CHECK(writeFile(gate, "hold\n"));
-        w.session->add(act(sync::ActionKind::Send, sid("ada"), "one"));
+        const auto number = w.session->add(act(sync::ActionKind::Send, sid("ada"), "one"));
         std::vector<Window*> ws{&w};
         CHECK(waitFor([&] { step(ws, nullptr, 20); return ::access((gate + ".reached").c_str(), F_OK) == 0; },
             kStallSeconds));
@@ -1009,6 +1018,21 @@ int flush(const std::string& binary, const std::string& dir, const std::string& 
         }
         CHECK(count(readFile(sent), "\none\n") == 0);
         CHECK(adaTexts(w.session->state()) == answered);
+        if (durable) {
+            // The writer is still held. A transport ack proves that this server kept ticking
+            // the last staged state. Only the later durable counter can retire this action.
+            CHECK(waitFor([&] {
+                step(ws, nullptr, 20);
+                return w.session->transportAcknowledged();
+            }, kStallSeconds));
+            next = w.session->firstUnacknowledged();
+            CHECK(next == number);
+            CHECK(w.session->state().nextAction() == number);
+            replay = w.session->unacknowledged();
+            CHECK(replay.size() == 1 && replay.front().num == number);
+        } else {
+            CHECK(!w.session->transportAcknowledged());
+        }
         CHECK(!w.session->allAcknowledged());
         std::printf("held between the batch's write and its flush: nothing of it left the server\n");
         // The machine stops before the flush.
@@ -1029,7 +1053,11 @@ int flush(const std::string& binary, const std::string& dir, const std::string& 
     // What the server holds after the crash: the durable batches, not the lost one.
     CHECK(settle(w, [&] { return w.session->stateNum() > 0 && adaTexts(w.session->state()).size() >= 2; }));
     CHECK(adaTexts(w.session->state()) == answered);
-    all(w, true);
+    if (durable) {
+        for (const auto& held : replay) CHECK(w.session->add(held) == held.num);
+    } else {
+        all(w, true);
+    }
     const std::vector<std::string> want = {"zero", "back", "one", "back"};
     CHECK(settle(w, [&] { return w.session->allAcknowledged() && adaTexts(w.session->state()) == want; }));
     CHECK(adaTexts(w.session->state()) == want);
@@ -3823,7 +3851,9 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::strcmp(argv[3], "restart") == 0)
         return restart(argv[1], argv[2]);
     if (argc == 5 && std::strcmp(argv[3], "flush") == 0)
-        return flush(argv[1], argv[2], argv[4]);
+        return flush(argv[1], argv[2], argv[4], false);
+    if (argc == 5 && std::strcmp(argv[3], "flush-writer") == 0)
+        return flush(argv[1], argv[2], argv[4], true);
     if (argc == 5 && std::strcmp(argv[3], "secret") == 0) {
         return secret(argv[1], argv[2], argv[4]);
     }
@@ -3868,7 +3898,7 @@ int main(int argc, char** argv) {
                              std::strcmp(argv[3], "swap_refused_keeps_work") == 0);
     }
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
-                         "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
+                         "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> | flush-writer <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "ui_bundle | signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
                          "       install_swap <nexus-fake-driver> | install_swap_idle <nexus-fake-driver> |\n"

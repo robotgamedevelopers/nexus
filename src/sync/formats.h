@@ -130,6 +130,9 @@ inline constexpr char kCapStopBlank[] = "stop-blank";
 // (Hello::uiBundle), and the server's state for its link carries the server's once they differ. A window that does
 // not say it gets none.
 inline constexpr char kCapUiBundle[] = "ui-bundle";
+// Both ends opt in to transport receipt before the store flush. The client then retains its own
+// numbered suffix until the server publishes a durable Sessions::nextAction().
+inline constexpr char kCapDurableAck[] = "durable-ack";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 
@@ -159,6 +162,11 @@ constexpr const char* kHelloVariable = "NEXUS_HELLO";
 // The format a link uses: the newer of the two that both ends read, so the older of the two stated.
 inline std::uint32_t linkFormat(std::uint32_t window, std::uint32_t server) {
     return window < server ? window : server;
+}
+
+inline bool takesDurableAck(std::uint32_t format, const Hello& window, const Hello& server) {
+    return format >= 7 && format == linkFormat(window.proto, server.proto) &&
+        hasCapability(window.capabilities, kCapDurableAck) && hasCapability(server.capabilities, kCapDurableAck);
 }
 
 // Whether a window on a link of `format` (linkFormat of the two Hellos' protos) acts on the in-app sign-in: the one way

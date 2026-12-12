@@ -131,6 +131,8 @@ bool statesHello(const Bootstrap& b, sync::Hello* out) {
         return false;
     }
     *out = b.stateFormat == sync::kStateFormat ? sync::kWindowHello : sync::Hello{b.stateFormat, 1, 0};
+    if (b.durableAck && !b.client.empty() && b.stateFormat == sync::kStateFormat)
+        out->capabilities += out->capabilities.empty() ? sync::kCapDurableAck : std::string(" ") + sync::kCapDurableAck;
     if (b.uiBundle && b.stateFormat == sync::kStateFormat) {
         out->capabilities += out->capabilities.empty() ? sync::kCapUiBundle : std::string(" ") + sync::kCapUiBundle;
         out->uiBundle = *b.uiBundle;

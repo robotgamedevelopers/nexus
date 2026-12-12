@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 
 #include <exception>
+#include <optional>
 #include <stdexcept>
 
 // mosh's headers, as its own programs include them (src/frontend/mosh-server.cc). They bring `using namespace`
@@ -232,7 +233,16 @@ std::uint64_t ServerSession::applied() const {
     return impl_->applier.applied();
 }
 
+void ServerSession::commit(std::uint64_t through) {
+    impl_->applier.commit(through);
+}
+
+std::uint64_t ServerSession::durable() const {
+    return impl_->applier.durable();
+}
+
 struct ClientSession::Impl {
+    std::optional<sync::ActionOutbox> outbox;
     sync::Actions initialMine;
     sync::Sessions initialRemote;
     ClientTransport transport;
@@ -245,10 +255,11 @@ struct ClientSession::Impl {
 };
 
 ClientSession::ClientSession(const std::string& key, const std::string& ip, const std::string& port,
-                             std::uint64_t next, std::uint32_t format) {
+                             std::uint64_t next, std::uint32_t format, bool durableAck) {
     std::string why;
     if (!guarded([&] { impl_ = std::make_unique<Impl>(key, ip, port, next, format); }, &why))
         throw std::runtime_error("cannot start the session with " + ip + " port " + port + ": " + why);
+    if (durableAck) impl_->outbox.emplace(next);
 }
 
 ClientSession::~ClientSession() = default;
@@ -262,6 +273,7 @@ bool ClientSession::receive(std::string* why) {
     const std::uint64_t num = impl_->transport.get_remote_state_num();
     // mosh numbers its shutdown instruction ~0ULL (transportsender-impl.h): it ends the session, and is not a state.
     if (num != 0 && num != ~std::uint64_t(0)) {
+        if (ok && impl_->outbox) impl_->outbox->observe(state());
         impl_->lastStateNum = num;
         impl_->lastStateAt = impl_->transport.get_latest_remote_state().timestamp;
     }
@@ -269,7 +281,10 @@ bool ClientSession::receive(std::string* why) {
 }
 
 std::uint64_t ClientSession::add(sync::Action action) {
-    return impl_->transport.get_current_state().add(std::move(action));
+    auto& state = impl_->transport.get_current_state();
+    const auto num = state.add(std::move(action));
+    if (impl_->outbox) impl_->outbox->retain(state.held().back());
+    return num;
 }
 
 const sync::Sessions& ClientSession::state() const {
@@ -292,16 +307,23 @@ std::uint64_t ClientSession::heardMsAgo() const {
 }
 
 bool ClientSession::allAcknowledged() const {
+    if (impl_->outbox) return impl_->outbox->held().empty();
+    return transportAcknowledged();
+}
+
+bool ClientSession::transportAcknowledged() const {
     // mosh subtracts the acknowledged state from the current one on every tick (rationalize_states): what is left
     // is what the server has not acknowledged.
     return impl_->transport.get_current_state().held().empty();
 }
 
 std::uint64_t ClientSession::firstUnacknowledged() const {
+    if (impl_->outbox) return impl_->outbox->first();
     return impl_->transport.get_current_state().first();
 }
 
 std::vector<sync::Action> ClientSession::unacknowledged() const {
+    if (impl_->outbox) return impl_->outbox->held();
     return impl_->transport.get_current_state().held();
 }
 

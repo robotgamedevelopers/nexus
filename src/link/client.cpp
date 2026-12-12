@@ -146,6 +146,7 @@ void ClientLink::run() {
         }
         Bootstrap b = options_.bootstrap;
         b.client = client;
+        b.durableAck = true;
         b.next = session ? session->firstUnacknowledged() : 1;
         b.askRunning = !redial.mayStart();
         b.udpAddress = ip;      // the session's UDP is bound on the address this window sends to, and no other
@@ -191,7 +192,8 @@ void ClientLink::run() {
         freezeClock();
         std::unique_ptr<ClientSession> made;
         try {
-            made = std::make_unique<ClientSession>(connect.key, ip, connect.port, b.next, connect.format);
+            const bool durableAck = sync::takesDurableAck(connect.format, mine, connect.hello);
+            made = std::make_unique<ClientSession>(connect.key, ip, connect.port, b.next, connect.format, durableAck);
         } catch (const std::exception& e) {
             connect.key.assign(connect.key.size(), '\0');
             *problem = e.what();
