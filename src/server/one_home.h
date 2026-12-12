@@ -38,7 +38,8 @@ std::string readSmallFile(const std::string& path);
 // What planHome looks at on the disk: a seam for the unit tests.
 struct HomeLook {
     std::function<bool(const std::string&)> exists;         // anything there (a link not followed)
-    std::function<bool(const std::string&)> isDirectory;    // a directory, links followed
+    std::function<bool(const std::string&)> isLink;         // includes dangling links
+    std::function<bool(const std::string&)> isDirectory;    // a plain directory, links refused
     std::function<bool(const std::string&)> isEmpty;        // a directory with nothing in it
     std::function<bool(const std::string&)> isCheckout;     // a directory holding .git
     std::function<std::string(const std::string&)> resolved;  // its real path, or the path when it cannot say
