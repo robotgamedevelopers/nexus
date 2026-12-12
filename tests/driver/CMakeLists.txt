@@ -376,6 +376,12 @@ tlc_test(tlc_rpc_tool_link_trace_faulty_silent_no_tell_rejected ToolLinkTrace To
 # a promote that does not compare the account's login with the record's); and the binding, the helper's own walk
 # (drivers/rpc/enroll_walk.py, over a real directory), each fault of the code shown rejected (a deadlock: no step).
 tlc_test(tlc_enroll_journal_spec EnrollJournal EnrollJournal.cfg pass)
+# The Muse checking phase, including recovery on a later sign-in. Reversing the retry rule
+# repeats the subscription check in a single helper, even with the provider unavailable.
+tlc_test(tlc_enroll_journal_muse_grant MuseGrantTrace MuseGrantTrace.cfg pass
+         PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3)
+tlc_test(tlc_enroll_journal_muse_grant_retry MuseGrantTrace MuseGrantTrace.cfg invariant
+         PROPERTY SingleCheck PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3 FAULTY retry)
 tlc_test(tlc_enroll_journal_witness_no_sweep EnrollJournal witnesses/WEnrollNoSweep.cfg invariant
          PROPERTY NoStageLeak)
 tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnrollKeepPending.cfg invariant
