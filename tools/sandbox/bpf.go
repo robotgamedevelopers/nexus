@@ -9,7 +9,8 @@ const (
 	// An action the kernel does not know is treated as a kill, so KILL_PROCESS is safe
 	// on kernels older than 4.14 too.
 	secRetKill       = 0x80000000 // SECCOMP_RET_KILL_PROCESS
-	secRetErrnoEPERM = 0x00050000 | 1
+	secRetErrnoEPERM  = 0x00050000 | 1
+	secRetErrnoENOSYS = 0x00050000 | 38
 	secRetAllow      = 0x7fff0000
 	x32Bit           = 0x40000000
 )
@@ -45,27 +46,59 @@ const (
 	msgFastopen  = 0x20000000
 	sockStream   = 1
 	sockTypeMsk  = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
-	ipprotoTCP   = 6
+	ipprotoTCP    = 6
+	cloneNewFlags = 0x7e020000 // CLONE_NEWNS|NEWCGROUP|NEWUTS|NEWIPC|NEWUSER|NEWPID|NEWNET
 )
 
 // archNums is one architecture's AUDIT_ARCH and the syscall numbers the filter names.
 type archNums struct {
-	audit                  uint32
-	socket, socketpair     uint32
-	ptrace                 uint32
-	uringSetup, uringEnter uint32
-	uringRegister          uint32
-	sendto, sendmsg        uint32
-	sendmmsg               uint32
-	listen, accept         uint32
-	accept4                uint32
+	audit                      uint32
+	socket, socketpair         uint32
+	ptrace                     uint32
+	uringSetup, uringEnter     uint32
+	uringRegister              uint32
+	shmget, shmat, shmctl      uint32
+	msgget, msgsnd, msgrcv     uint32
+	msgctl                     uint32
+	semget, semop, semtimedop  uint32
+	semctl                     uint32
+	addKey, requestKey, keyctl uint32
+	procVMReadv, procVMWritev  uint32
+	pidfdOpen, pidfdGetfd      uint32
+	unshare, setns             uint32
+	clone, clone3              uint32
+	userfaultfd, bpf           uint32
+	sendto, sendmsg            uint32
+	sendmmsg                   uint32
+	listen, accept             uint32
+	accept4                    uint32
 }
 
 var archTable = map[string]archNums{
-	"amd64": {audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101, uringSetup: 425, uringEnter: 426, uringRegister: 427,
-		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288},
-	"arm64": {audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117, uringSetup: 425, uringEnter: 426, uringRegister: 427,
-		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242},
+	"amd64": {
+		audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101,
+		uringSetup: 425, uringEnter: 426, uringRegister: 427,
+		shmget: 29, shmat: 30, shmctl: 31,
+		msgget: 68, msgsnd: 69, msgrcv: 70, msgctl: 71,
+		semget: 64, semop: 65, semtimedop: 220, semctl: 66,
+		addKey: 248, requestKey: 249, keyctl: 250,
+		procVMReadv: 310, procVMWritev: 311, pidfdOpen: 434, pidfdGetfd: 438,
+		unshare: 272, setns: 308, userfaultfd: 323, bpf: 321,
+		clone: 56, clone3: 435,
+		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288,
+	},
+	"arm64": {
+		audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117,
+		uringSetup: 425, uringEnter: 426, uringRegister: 427,
+		shmget: 194, shmat: 196, shmctl: 195,
+		msgget: 186, msgsnd: 189, msgrcv: 188, msgctl: 187,
+		semget: 190, semop: 193, semtimedop: 192, semctl: 191,
+		addKey: 217, requestKey: 218, keyctl: 219,
+		procVMReadv: 270, procVMWritev: 271, pidfdOpen: 434, pidfdGetfd: 438,
+		unshare: 97, setns: 268, userfaultfd: 282, bpf: 280,
+		clone: 220, clone3: 435,
+		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242,
+	},
 }
 
 // netRule is what the filter does to network sockets.
@@ -157,11 +190,30 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	names := []string{"kill: another architecture's syscall (i386, x32 compat)", "kill: an x32 syscall number"}
 	p = append(p,
 		insn{code: bpfJeqK, k: arch.socket, jt: "socket"},
-		insn{code: bpfJeqK, k: arch.socketpair, jt: "pair"})
-	for _, nr := range []uint32{arch.ptrace, arch.uringSetup, arch.uringEnter, arch.uringRegister} {
+		insn{code: bpfJeqK, k: arch.socketpair, jt: "pair"},
+		insn{code: bpfJeqK, k: arch.clone, jt: "clone"},
+		insn{code: bpfJeqK, k: arch.clone3, jt: "enosys"})
+	for _, nr := range []uint32{
+		arch.ptrace, arch.uringSetup, arch.uringEnter, arch.uringRegister,
+		arch.shmget, arch.shmat, arch.shmctl,
+		arch.msgget, arch.msgsnd, arch.msgrcv, arch.msgctl,
+		arch.semget, arch.semop, arch.semtimedop, arch.semctl,
+		arch.addKey, arch.requestKey, arch.keyctl,
+		arch.procVMReadv, arch.procVMWritev, arch.pidfdOpen, arch.pidfdGetfd,
+		arch.unshare, arch.setns, arch.userfaultfd, arch.bpf,
+	} {
 		p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
 	}
-	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
+	names = append(names,
+		"eperm: ptrace",
+		"eperm: io_uring_setup, io_uring_enter, io_uring_register",
+		"eperm: SysV IPC (shmget, shmat, shmctl, msgget, msgsnd, msgrcv, msgctl, semget, semop, semtimedop, semctl)",
+		"eperm: kernel keyrings (add_key, request_key, keyctl)",
+		"eperm: cross-process memory/fd (process_vm_readv, process_vm_writev, pidfd_open, pidfd_getfd)",
+		"eperm: namespace/kernel surface (unshare, setns, userfaultfd, bpf)",
+		"enosys: clone3 (force fallback to clone)",
+		"eperm: clone with CLONE_NEW* namespace flags",
+	)
 	guarded := o.net == netTCPOnly || o.net == netTCPPorts
 	if guarded {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
@@ -234,8 +286,13 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		insn{code: bpfAndK, k: sockTypeMsk},
 		insn{code: bpfJeqK, k: sockStream, jt: "allow", jf: "eperm"})
 	names = append(names, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else")
+	p = append(p,
+		insn{label: "clone", code: bpfLdWAbs, k: offArg0},
+		insn{code: bpfAndK, k: cloneNewFlags},
+		insn{code: bpfJeqK, k: 0, jt: "allow", jf: "eperm"})
 	return assemble(append(p,
 		insn{label: "allow", code: bpfRetK, k: secRetAllow},
 		insn{label: "eperm", code: bpfRetK, k: secRetErrnoEPERM},
+		insn{label: "enosys", code: bpfRetK, k: secRetErrnoENOSYS},
 		insn{label: "kill", code: bpfRetK, k: secRetKill})), names
 }
