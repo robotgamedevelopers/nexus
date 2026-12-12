@@ -1,0 +1,82 @@
+"""Synthetic launch contracts. Neither the helper nor a vendor process runs in these tests."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from nexus_rpc import account_runtime, grok_account, muse_account
+
+
+class MuseWall(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.root / "isolated"
+        self.home.mkdir(mode=0o700)
+        self.exe = self.root / "vendor"
+        self.exe.touch()
+        self.wall = self.root / "nexus-sandbox"
+        self.write = [self.home / path for path in
+                      (".config/muse", ".local/share/muse", ".local/state/muse", ".cache/muse", "tmp")]
+        self.socket = str(self.root / "tools")
+        self.cwd = self.root / "project"
+
+    def command(self, linux, **options):
+        with patch.object(muse_account, "LINUX", linux), patch.object(muse_account, "linux_wall", return_value=self.wall), \
+                patch.object(muse_account.sys, "platform", "linux" if linux else "darwin"), \
+                patch.object(Path, "is_file", return_value=True):
+            return muse_account.chat_command(self.exe, self.home, self.cwd, **options)
+
+    def test_linux_uses_the_shared_launcher_and_only_dials_for_tools(self):
+        self.assertTrue(muse_account.NEEDS_SANDBOX)
+        self.assertTrue(muse_account.LINUX_WALL)
+        for tools in (False, True):
+            command = self.command(True, project_socket=self.socket if tools else None, dial_fd=8)
+            expected = account_runtime.wall_command(self.wall, self.exe, reads=[self.home], writes=self.write,
+                                                     net=["443"], dial_fd=8 if tools else None)
+            self.assertEqual(command[:len(expected)], expected)
+            self.assertEqual(command[len(expected)], "serve")
+            self.assertIn("--disable-shell", command)
+            self.assertIn("--disable-write", command)
+        with self.assertRaisesRegex(ValueError, "dial descriptor"):
+            self.command(True, project_socket=self.socket)
+
+    def test_mac_uses_the_same_private_profile_with_muse_state_only(self):
+        for tools in (False, True):
+            command = self.command(False, project_socket=self.socket if tools else None)
+            self.assertEqual(command[0], "/usr/bin/sandbox-exec")
+            i = command.index("-p")
+            params = dict(entry.split("=", 1) for entry in command[2:i:2])
+            expected = dict(zip(("CONFIG", "DATA", "STATE", "CACHE", "TMP"), map(str, self.write)))
+            expected.update(BINARY=str(self.exe), ACCOUNT=str(self.home), ROOM=str(self.home / "room"))
+            if tools:
+                expected["SOCKET"] = self.socket
+            self.assertEqual(params, expected)
+            profile = account_runtime.private_profile(("CONFIG", "DATA", "STATE", "CACHE", "TMP"))
+            self.assertEqual(command[i + 1], grok_account.project_profile(profile) if tools else profile)
+            self.assertEqual(command[i + 2:i + 4], [str(self.exe), "serve"])
+            self.assertIn("(deny default)", profile)
+            self.assertNotIn('(param "AGENT")', profile)
+
+    def test_both_platforms_keep_the_same_private_write_roots(self):
+        linux = self.command(True)
+        mac = self.command(False)
+        env = account_runtime.process_env("muse", self.home, conversation=True)
+        self.assertEqual(env["TMPDIR"], str(self.home / "tmp"))
+        self.assertTrue(all(directory.is_dir() for directory in self.write))
+        for roots in ([Path(linux[i+1]) for i, flag in enumerate(linux) if flag == "--write"],
+                      [Path(p.split("=", 1)[1]) for p in mac[2:mac.index("-p"):2]
+                       if p.split("=", 1)[0] in ("CONFIG", "DATA", "STATE", "CACHE", "TMP")]):
+            for target, allowed in ((self.home / ".local/share/muse/sessions/item", True),
+                                    (self.home / "tmp/item", True), (self.home / "room/item", False),
+                                    (self.home / ".local/share/muse-other/item", False),
+                                    (self.root / "other/item", False), (self.cwd / "item", False)):
+                self.assertEqual(any(target.is_relative_to(root) for root in roots), allowed, target)
+
+    def test_missing_platform_helper_never_returns_a_bare_command(self):
+        self.wall = None
+        with self.assertRaisesRegex(ValueError, "nexus-sandbox"):
+            self.command(True)
+        with patch.object(muse_account, "LINUX", False), patch.object(Path, "is_file", return_value=False), \
+                self.assertRaisesRegex(ValueError, "macOS sandbox"):
+            muse_account.chat_command(self.exe, self.home, self.cwd)

@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .account_runtime import DIRECTORY, linux_wall, process_env, wall_command, walled
+from .account_runtime import DIRECTORY, linux_wall, private_profile, process_env, project_profile, wall_command, walled
 
 
 LINUX = sys.platform.startswith("linux")
@@ -52,24 +52,7 @@ disallowedTools:
 # can read those directly, while the dialogue profile has no local tools.
 # The whole process is separately confined to this account's state. This
 # includes native plugin discovery, subprocesses, and shared OS credentials.
-_SANDBOX = """(version 1)
-(deny default)
-(import "system.sb")
-(allow signal (target self))
-(allow process-info* (target self))
-(allow process-exec file-read* file-map-executable (literal (param "BINARY")))
-(allow file-read-metadata (path-ancestors (param "ROOM")) (path-ancestors (param "BINARY")))
-(allow file-read* (literal (param "ACCOUNT")) (subpath (param "ROOM"))
-    (literal (param "AGENT")) (literal "/private/etc/hosts")
-    (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))
-(allow file-read* file-write* (subpath (param "DATA")))
-(allow file-ioctl file-read* file-write-data (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
-(allow mach-lookup (global-name "com.apple.SystemConfiguration.configd")
-    (global-name "com.apple.dnssd.service"))
-(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:443"))
-(deny mach-lookup (global-name-prefix "com.apple.securityd")
-    (global-name-prefix "com.apple.security.") (global-name-prefix "com.apple.AppSSO"))
-"""
+_SANDBOX = private_profile(("DATA",), agent=True)
 
 
 # With the driver's MCP server: Grok exposes MCP tools only through its search_tool and use_tool meta-tools, which
@@ -129,13 +112,6 @@ def _write(fd, target, content):
             os.unlink(name, dir_fd=fd)
         except FileNotFoundError:
             pass
-def project_profile(profile):
-    """The sandbox profile with the nexus project tools: Grok starts /usr/bin/nc for its nexus_project MCP server, which
-    takes a fork (without it, the server never connects and Grok has only its hosted search) and an exec of nc alone,
-    which reaches only the driver's socket."""
-    return (profile + "\n(allow process-fork)\n"
-            '(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
-            '(allow network-outbound (literal (param "SOCKET")))\n')
 
 
 def _command(binary, home, project_socket=None, dial_fd=None):

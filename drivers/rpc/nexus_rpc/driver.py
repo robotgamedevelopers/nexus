@@ -1319,7 +1319,7 @@ class Turn:
         if asker:
             asker.opened()   # RpcAskSecret.tla Open
         home = self.account_home
-        env = process_env(self.harness, home)
+        env = process_env(self.harness, home, conversation=True)
         if self.parked and not self.signed_in():
             # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
             await self.release(why=ENDED_SIGNED_OUT)
@@ -2026,7 +2026,7 @@ def check_sandbox(args, provider, supports_limit, platform=None, env=None):
     """A harness whose conversations run only inside its wall cannot run on this machine without it: said before the
     account's login is looked at, so an AI is never sent to a sign-in that cannot help it (captain, 2026-12-04: Grok's
     check said only "needs a provider sign-in", and its sign-in then ended without a word). Its wall is the macOS
-    sandbox, or on Linux (WSL2 on Windows too) for Grok and Antigravity this build's nexus-sandbox, whose own check says
+    sandbox, or on Linux (WSL2 on Windows too) for Grok, Muse and Antigravity this build's nexus-sandbox, whose own check says
     whether this kernel can hold it."""
     if not getattr(provider, "NEEDS_SANDBOX", False) or args.no_sandbox:
         return
@@ -2168,7 +2168,7 @@ def check_session(args, provider):
         started = time.time()
         tail, stderr = await reach.Tail.open()
         try:
-            env = process_env(args.harness, home)
+            env = process_env(args.harness, home, conversation=True)
             proc = await asyncio.create_subprocess_exec(
                 *walled(command, env), env=env, cwd=str(home / "room"), stdin=-1, stdout=-1,
                 stderr=stderr, start_new_session=True, umask=0o077, limit=4 * LIMIT)

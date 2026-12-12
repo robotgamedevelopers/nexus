@@ -37,13 +37,44 @@ def without_browser(command, platform=None):
     return [SANDBOX_EXEC, "-p", NO_BROWSER_PROFILE, *command]
 
 
-# On Linux Grok and Antigravity run whole inside nexus-sandbox (tools/sandbox): Landlock and seccomp, with the Linux
+# On Linux Grok, Muse and Antigravity run whole inside nexus-sandbox (tools/sandbox): Landlock and seccomp, with the Linux
 # form of their macOS profiles (--exec, --net-tcp, --dial-fd). nexus-server names the build's sandbox directory to its
 # drivers in NEXUS_SANDBOX_BIN (server/main.cpp, home.h sandboxBinOf: <bin>/sandbox), and nexus-sandbox is staged
 # beside it as <bin>/nexus-sandbox (server.cpp, the drivers' sandbox helper).
 SANDBOX_BIN = "NEXUS_SANDBOX_BIN"
 # What nexus-sandbox passes into its wall by itself: every other name goes with --env (nexus-sandbox help).
 WALL_KEEPS = frozenset(("PATH", "HOME", "LANG", "TERM"))
+
+
+def private_profile(data, *, agent=False):
+    """The Grok and Muse conversation profile. Parameters are names, never filesystem paths."""
+    files = '(literal (param "AGENT")) ' if agent else ''
+    writable = ' '.join(f'(subpath (param "{key}"))' for key in data)
+    return f"""(version 1)
+(deny default)
+(import "system.sb")
+(allow signal (target self))
+(allow process-info* (target self))
+(allow process-exec file-read* file-map-executable (literal (param "BINARY")))
+(allow file-read-metadata (path-ancestors (param "ROOM")) (path-ancestors (param "BINARY")))
+(allow file-read* (literal (param "ACCOUNT")) (subpath (param "ROOM"))
+    {files}(literal "/private/etc/hosts")
+    (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))
+(allow file-read* file-write* {writable})
+(allow file-ioctl file-read* file-write-data (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(allow mach-lookup (global-name "com.apple.SystemConfiguration.configd")
+    (global-name "com.apple.dnssd.service"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:443"))
+(deny mach-lookup (global-name-prefix "com.apple.securityd")
+    (global-name-prefix "com.apple.security.") (global-name-prefix "com.apple.AppSSO"))
+"""
+
+
+def project_profile(profile):
+    """Add only the MCP client and the private project socket to the conversation profile."""
+    return (profile + "\n(allow process-fork)\n"
+            '(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
+            '(allow network-outbound (literal (param "SOCKET")))\n')
 
 
 def linux_wall(env=None):
@@ -179,7 +210,7 @@ def grok_mcp_output_bytes(environ=os.environ):
     return 2 * result_cap.limits_from(environ.get(result_cap.ENV), say=lambda _line: None)["answer"]
 
 
-def process_env(provider, home):
+def process_env(provider, home, *, conversation=False):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider.")
     stand_ins = nova_stand_ins()
@@ -199,6 +230,8 @@ def process_env(provider, home):
         env["TMPDIR"] = str(home / "tmp")
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     if provider == "muse":
+        if conversation:
+            env["TMPDIR"] = str(home / "tmp")
         env["TBH_CREDENTIAL_BACKEND"] = "file"
     if provider == "grok":
         env["GROK_HOME"] = str(home / ".grok")

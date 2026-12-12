@@ -66,8 +66,8 @@ def codex(case):
 
 
 def muse(case):
-    # No shell and no writes at all; its served shell is project_shell.
-    command = muse_account.chat_command("/muse", Path(tempfile.mkdtemp()), "/work")
+    sandbox_profile_writes_only_the_accounts_own(muse_account._SANDBOX)(case)
+    command = muse_account._serve_command("/muse", Path(tempfile.mkdtemp()), "/work")
     case.assertIn("--disable-shell", command)
     case.assertIn("--disable-write", command)
     project_shell_writes_only_its_scratch(case)
