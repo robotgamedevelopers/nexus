@@ -18,7 +18,10 @@ trap 'rm -f "$log"' EXIT
 dir=.
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
-  if [ "${args[$i]}" = --test-dir ] && [ $((i + 1)) -lt ${#args[@]} ]; then dir=${args[$((i + 1))]}; fi
+  case "${args[$i]}" in
+    --test-dir) [ $((i + 1)) -lt ${#args[@]} ] && dir=${args[$((i + 1))]} ;;
+    --test-dir=*) dir=${args[$i]#--test-dir=} ;;
+  esac
 done
 check_programs() {
   if [ ! -f "$dir/test-targets.txt" ] || [ ! -f "$dir/target-files.txt" ]; then

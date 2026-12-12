@@ -45,6 +45,7 @@ if [ -s "$pack" ]; then
 else
   find "$cache" -maxdepth 1 -type f -mmin +1440 -delete
   zip="$cache/$id.zip.$$"
+  trap 'rm -f "${zip:-}" "${pack:-}.$$"' EXIT
   fetched=""
   for try in 1 2 3; do
     start=$(date +%s)
