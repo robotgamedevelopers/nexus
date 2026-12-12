@@ -1,3 +1,4 @@
+load("server/failures.star", "driver_failure", "driver_failure_ids")
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
 load("server/fleet.star", "fleet", "ssh_target")
@@ -7,6 +8,10 @@ load("server/housekeeping.star", "housekeeping")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
+    if event == "driver_failure":
+        return driver_failure(context)
+    if event == "driver_failure_ids":
+        return driver_failure_ids()
     if event == "process_wall":
         # What every process this server starts may read and write (server/wall.star, docs/policy.md).
         return process_wall(context, config)
