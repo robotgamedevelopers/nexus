@@ -17,20 +17,36 @@ SPOOF_KEYS = {
     "auto_close_on_turn_end": True,
 }
 
-RAW_SECRET_ARG_KEYS = ["value", "secret", "secret_value", "plaintext", "password", "token"]
+RAW_SECRET_ARG_KEYS = [
+    "value",
+    "values",
+    "secret",
+    "secrets",
+    "secret_value",
+    "plaintext",
+    "password",
+    "passphrase",
+    "token",
+    "api_key",
+    "private_key",
+    "credential",
+    "credentials",
+]
+
+_BAD_CTRL = "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f"
 
 MCP_TOOL_SCHEMAS = {
     "nexus_secrets": {
         "required": ["action"],
         "props": {
             "action": {"type": "string", "enum": ["names", "init", "seat add", "seat list", "seat remove", "set", "grant", "exec"]},
-            "name": {"type": "string", "min_len": 1, "max_len": 128},
-            "seat": {"type": "string", "min_len": 1, "max_len": 64},
-            "publicKey": {"type": "string", "min_len": 1, "max_len": 512},
+            "name": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
+            "seat": {"type": "string", "min_len": 1, "max_len": 64, "no_ctrl": True},
+            "publicKey": {"type": "string", "min_len": 1, "max_len": 512, "no_ctrl": True},
             "names": {"type": "list_str"},
             "only": {"type": "list_str"},
             "command": {"type": "list_str"},
-            "cwd": {"type": "string", "min_len": 1, "max_len": 1024},
+            "cwd": {"type": "string", "min_len": 1, "max_len": 1024, "no_ctrl": True},
             "timeoutSeconds": {"type": "int", "min": 1, "max": 3600},
         },
     },
@@ -45,12 +61,12 @@ MCP_TOOL_SCHEMAS = {
         "required": ["action", "host"],
         "props": {
             "action": {"type": "string", "enum": ["run", "wait", "copy_to", "copy_from"]},
-            "host": {"type": "string", "min_len": 1, "max_len": 128},
+            "host": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
             "command": {"type": "string", "min_len": 1, "max_len": 65536},
-            "job": {"type": "string", "min_len": 1, "max_len": 128},
+            "job": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
             "timeoutSeconds": {"type": "int", "min": 1, "max": 7200},
-            "path": {"type": "string", "min_len": 1, "max_len": 1024},
-            "remote": {"type": "string", "min_len": 1, "max_len": 1024},
+            "path": {"type": "string", "min_len": 1, "max_len": 1024, "no_ctrl": True},
+            "remote": {"type": "string", "min_len": 1, "max_len": 1024, "no_ctrl": True},
         },
     },
     "nexus_github": {
@@ -64,9 +80,9 @@ MCP_TOOL_SCHEMAS = {
         "required": ["action"],
         "props": {
             "action": {"type": "string", "enum": ["declare", "release", "list"]},
-            "id": {"type": "string", "min_len": 1, "max_len": 128},
+            "id": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
             "what": {"type": "string", "min_len": 1, "max_len": 1024},
-            "until": {"type": "string", "min_len": 1, "max_len": 128},
+            "until": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
             "how_to_stop": {"type": "string", "min_len": 1, "max_len": 1024},
         },
     },
@@ -78,16 +94,16 @@ MCP_TOOL_SCHEMAS = {
             "exclusive": {"type": "bool"},
             "minutes": {"type": "int", "min": 1, "max": 180},
             "waitSeconds": {"type": "int", "min": 0, "max": 600},
-            "lease": {"type": "string", "min_len": 1, "max_len": 128},
+            "lease": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
         },
     },
     "nexus_bus_send": {
         "required": ["to", "subject", "body"],
         "props": {
-            "to": {"type": "string", "min_len": 1, "max_len": 64},
-            "subject": {"type": "string", "min_len": 1, "max_len": 256},
+            "to": {"type": "string", "min_len": 1, "max_len": 64, "no_ctrl": True},
+            "subject": {"type": "string", "min_len": 1, "max_len": 256, "no_ctrl": True},
             "body": {"type": "string", "min_len": 1, "max_len": 65536},
-            "re": {"type": "string", "min_len": 1, "max_len": 128},
+            "re": {"type": "string", "min_len": 1, "max_len": 128, "no_ctrl": True},
         },
     },
 }
@@ -95,8 +111,14 @@ MCP_TOOL_SCHEMAS = {
 def _has_nul(s):
     return "\x00" in s
 
+def _has_ctrl(s):
+    for i in range(len(_BAD_CTRL)):
+        if _BAD_CTRL[i] in s:
+            return True
+    return False
+
 def _valid_token(tok, max_len = 64):
-    if type(tok) != "string" or len(tok) == 0 or len(tok) > max_len or _has_nul(tok):
+    if type(tok) != "string" or len(tok) == 0 or len(tok) > max_len or _has_nul(tok) or ".." in tok:
         return False
     allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
     if tok[0] == "." or tok[0] == "-":
@@ -107,13 +129,14 @@ def _valid_token(tok, max_len = 64):
     return True
 
 def _ascii_lower_and_check_printable(raw):
+    if type(raw) != "string":
+        return None
     alpha = "abcdefghijklmnopqrstuvwxyz"
     ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     trimmed = raw.strip()
     out = ""
     for i in range(len(trimmed)):
         ch = trimmed[i]
-        code = ch.elems()
         if ch < " " or ch == "\x7f":
             return None
         idx = ALPHA.find(ch)
@@ -129,15 +152,18 @@ def _valid_caller(caller):
     if type(caller) != "dict":
         return False, "", "", ""
     ai = caller.get("ai", "")
-    owner = caller.get("owner", "")
-    acct = caller.get("account", "") if caller.get("account", "") else owner
+    raw_owner = caller.get("owner", "")
+    raw_acct = caller.get("account", "")
+    if type(raw_owner) != "string" or (raw_acct != "" and type(raw_acct) != "string"):
+        return False, "", "", ""
+    acct = raw_acct if raw_acct else raw_owner
     sid = caller.get("session_id", "")
-    if not _valid_token(ai, 64) or not _valid_token(acct.lower(), 64) or type(sid) != "string" or len(sid) == 0 or _has_nul(sid):
+    if not _valid_token(ai, 64) or not _valid_token(acct.lower(), 64) or type(sid) != "string" or len(sid) == 0 or _has_ctrl(sid):
         return False, "", "", ""
     return True, ai, acct.lower(), sid
 
 def validate_mcp_tool_call(caller, tool, args):
-    """Validates MCP tool schema, additionalProperties:false, NUL guards, and caller-spoof prohibition."""
+    """Validates MCP tool schema, additionalProperties:false, NUL/control-char guards, and caller-spoof prohibition."""
     ok_c, ai, acct, sid = _valid_caller(caller)
     if not ok_c:
         return {"ok": False, "refused": True, "reason": "MCP REFUSED: invalid server-bound caller context"}
@@ -148,16 +174,20 @@ def validate_mcp_tool_call(caller, tool, args):
 
     schema = MCP_TOOL_SCHEMAS[tool]
     props = schema["props"]
+    act = args.get("action", "")
 
     for k in args.keys():
-        if k in SPOOF_KEYS:
+        if type(k) != "string":
+            return {"ok": False, "refused": True, "reason": "MCP REFUSED: non-string argument key"}
+        kl = k.lower()
+        if kl in SPOOF_KEYS:
             return {
                 "ok": False,
                 "refused": True,
                 "capability": tool + ".spoof",
                 "reason": "SEC REFUSED: caller identity or session-control field '" + k + "' cannot appear in tool arguments",
             }
-        if tool == "nexus_secrets" and args.get("action", "") == "set" and k in RAW_SECRET_ARG_KEYS:
+        if tool == "nexus_secrets" and type(act) == "string" and act == "set" and kl in RAW_SECRET_ARG_KEYS:
             return {
                 "ok": False,
                 "refused": True,
@@ -177,6 +207,8 @@ def validate_mcp_tool_call(caller, tool, args):
         if kind == "string":
             if type(v) != "string" or _has_nul(v):
                 return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' must be a NUL-free string"}
+            if spec.get("no_ctrl", False) and _has_ctrl(v):
+                return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' must not contain control characters"}
             if "min_len" in spec and len(v) < spec["min_len"]:
                 return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' shorter than minimum length"}
             if "max_len" in spec and len(v) > spec["max_len"]:
@@ -199,6 +231,8 @@ def validate_mcp_tool_call(caller, tool, args):
             for item in v:
                 if type(item) != "string" or _has_nul(item):
                     return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' items must be NUL-free strings"}
+            if tool == "nexus_github" and k == "args" and len(v) > 0 and len(v[0].strip()) == 0:
+                return {"ok": False, "refused": True, "reason": "MCP REFUSED: nexus_github args[0] must be non-empty"}
 
     return {"ok": True, "tool": tool, "ai": ai, "account": acct, "session_id": sid}
 
@@ -242,6 +276,8 @@ def decide_secrets_set_prompt(caller, args, prompt_result = None):
             "key_name": key_name,
             "dialog": dialog_spec,
         }
+    if type(prompt_result) != "dict":
+        return {"ok": False, "refused": True, "capability": "secrets.set", "status": "refused: invalid prompt result"}
 
     # Shape host prompt result: NEVER echo or return secret_value under any outcome.
     outcome = prompt_result.get("outcome", "refused")
@@ -283,7 +319,7 @@ def decide_session_open(caller, args):
             "reason": "refused: session name must be 1..64 printable ASCII characters",
         }
     brief = args.get("brief", "")
-    if len(brief.strip()) == 0:
+    if type(brief) != "string" or len(brief.strip()) == 0:
         return {
             "ok": False,
             "refused": True,
@@ -330,6 +366,9 @@ def test_mcp_contracts_r241_r242():
         fail("R241 must refuse child subagent")
     if decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "value": "leak"})["ok"]:
         fail("R241 must refuse raw secret in args")
+    r_cap_raw = decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "Value": "leak"})
+    if r_cap_raw["ok"] or r_cap_raw.get("capability") != "secrets.set":
+        fail("R241 must refuse capitalized raw secret key with secrets.set capability")
 
     # R242: normalized short lowercase secondary session, never steals focus, never auto-closes
     s_ok = decide_session_open(caller, {"name": "  Hydrogen Pro  ", "brief": "Audit cold-path memory bounds"})
@@ -344,3 +383,13 @@ def test_mcp_contracts_r241_r242():
         fail("R242 must refuse blank session name")
     if validate_mcp_tool_call(caller, "nexus_github", {"args": ["pr", "list"], "owner": "glenn"})["ok"]:
         fail("MCP validator must refuse spoofed caller owner key")
+    if validate_mcp_tool_call(caller, "nexus_github", {"args": ["pr", "list"], "Owner": "glenn"}).get("capability") != "nexus_github.spoof":
+        fail("MCP validator must refuse capitalized spoof key")
+    if validate_mcp_tool_call({"ai": "emma", "owner": 123, "session_id": "s1"}, "nexus_github", {"args": ["pr", "list"]})["ok"]:
+        fail("non-string caller owner must fail cleanly")
+    if validate_mcp_tool_call({"ai": "a..b", "owner": "glenn", "session_id": "s1"}, "nexus_github", {"args": ["pr", "list"]})["ok"]:
+        fail("dot-dot token in caller ai must fail")
+    if validate_mcp_tool_call(caller, "nexus_ssh", {"action": "run", "host": "vision\nProxyCommand=evil", "command": "hostname"})["ok"]:
+        fail("control char in host must fail")
+    if validate_mcp_tool_call(caller, "nexus_github", {"args": [""]})["ok"]:
+        fail("empty nexus_github args[0] must fail")

@@ -2,16 +2,30 @@
 
 VALID_ROLES = ["coordinator", "worker", "reviewer", "judge"]
 VALID_DUTY = ["on", "available", "off"]
+_BAD_CTRL = "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f"
+
+def _has_ctrl(s):
+    for i in range(len(_BAD_CTRL)):
+        if _BAD_CTRL[i] in s:
+            return True
+    return False
 
 def route_bus_message(msg, roster):
     """Decides delivery target, wake urgency, and relies_on escalation."""
+    if type(msg) != "dict" or type(roster) != "dict":
+        return {"ok": False, "reason": "BUS REFUSED: invalid message or roster"}
     to_name = msg.get("to", "")
     sender = msg.get("from", "")
     body = msg.get("body", "")
     subject = msg.get("subject", "")
 
+    if type(to_name) != "string" or type(sender) != "string" or type(body) != "string" or type(subject) != "string":
+        return {"ok": False, "reason": "BUS REFUSED: non-string message fields"}
+    if not to_name or not sender or _has_ctrl(to_name) or _has_ctrl(sender):
+        return {"ok": False, "reason": "BUS REFUSED: invalid or empty sender/recipient"}
+
     target = roster.get(to_name)
-    if target == None:
+    if type(target) != "dict":
         return {"ok": False, "reason": "BUS REFUSED: unknown recipient '" + to_name + "'"}
     role = target.get("role", "worker")
     duty = target.get("duty", "available")
@@ -26,10 +40,12 @@ def route_bus_message(msg, roster):
 
     notify_peers = []
     relies_on = target.get("relies_on", [])
-    if is_blocked:
+    if is_blocked and type(relies_on) == "list":
         for dep in relies_on:
+            if type(dep) != "string" or dep == to_name or dep in notify_peers:
+                continue
             dep_info = roster.get(dep)
-            if dep_info != None and dep_info.get("duty", "off") != "off":
+            if type(dep_info) == "dict" and dep_info.get("duty", "off") != "off":
                 notify_peers.append(dep)
 
     return {
@@ -44,9 +60,12 @@ def route_bus_message(msg, roster):
 
 def finish_turn_visibility(turn, hide_mode = "fold"):
     """Peer-talk visibility rules (docs/peer-talk.md / models/PeerTalk.tla): quiet empty peer turns never ping human."""
+    if type(turn) != "dict":
+        return {"show_to_human": False, "ping_human": False, "suppress_gap": True}
     origin = turn.get("origin", "person")
     human_steered = bool(turn.get("human_steered", False))
-    end_text = turn.get("end_text", "").strip()
+    raw_end = turn.get("end_text", "")
+    end_text = raw_end.strip() if type(raw_end) == "string" else ""
 
     if origin == "person" or human_steered:
         return {"show_to_human": True, "ping_human": True, "suppress_gap": False}
@@ -64,16 +83,20 @@ def finish_turn_visibility(turn, hide_mode = "fold"):
 def test_bus_routing_tool():
     roster = {
         "emma": {"role": "coordinator", "duty": "on", "relies_on": []},
-        "rowan": {"role": "worker", "duty": "available", "relies_on": ["emma"]},
+        "rowan": {"role": "worker", "duty": "available", "relies_on": ["emma", "rowan", "emma"]},
         "stella": {"role": "reviewer", "duty": "off", "relies_on": []},
     }
     r_off = route_bus_message({"from": "emma", "to": "stella", "subject": "hi", "body": "check"}, roster)
     if r_off["ok"]:
         fail("duty=off recipient must not deliver")
+    if route_bus_message({"from": "", "to": "rowan", "subject": "hi", "body": "ok"}, roster)["ok"]:
+        fail("empty sender must refuse")
+    if route_bus_message({"from": "emma", "to": ["rowan"], "subject": "hi", "body": "ok"}, roster)["ok"]:
+        fail("non-string recipient must refuse cleanly")
 
     r_blk = route_bus_message({"from": "emma", "to": "rowan", "subject": "status", "body": "0% progress, blocked on CI"}, roster)
-    if not r_blk["ok"] or not r_blk["immediate_friend_note"] or r_blk["priority"] != "immediate" or "emma" not in r_blk["notify_relies_on"]:
-        fail("blocked / 0% must trigger immediate friend_note and relies_on")
+    if not r_blk["ok"] or not r_blk["immediate_friend_note"] or r_blk["priority"] != "immediate" or r_blk["notify_relies_on"] != ["emma"]:
+        fail("blocked / 0% must trigger deduplicated, non-self relies_on")
 
     # Quiet peer turn checks (peer-talk.md)
     v_quiet = finish_turn_visibility({"origin": "peer", "human_steered": False, "end_text": ""}, "fold")
