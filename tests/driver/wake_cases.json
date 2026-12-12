@@ -14,6 +14,27 @@
     { "prefix": "Done!\u00a0More ", "unit": "x", "count": 401, "kept": 5, "suffix": " …" },
     { "prefix": "Unfinished\t", "unit": "x", "count": 401, "kept": 10, "suffix": " …" },
     { "prefix": "line one\n", "unit": "x", "count": 401, "kept": 8, "suffix": " …" },
-    { "prefix": "👋 A. More ", "unit": "x", "count": 401, "kept": 4, "suffix": " …" }
+    { "prefix": "👋 A. More ", "unit": "x", "count": 401, "kept": 4, "suffix": " …" },
+    { "prefix": "A\u001c", "unit": "x", "count": 401, "kept": 1, "suffix": " …" },
+    { "prefix": "A\u001d", "unit": "x", "count": 401, "kept": 1, "suffix": " …" },
+    { "prefix": "A\u001e", "unit": "x", "count": 401, "kept": 1, "suffix": " …" },
+    { "prefix": "A\u001f", "unit": "x", "count": 401, "kept": 1, "suffix": " …" },
+    { "prefix": "A\u2028", "unit": "x", "count": 401, "kept": 1, "suffix": " …" },
+    { "prefix": "A\u00a0", "unit": "x", "count": 401, "kept": 1, "suffix": " …" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "e\u0301x", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "o\u20ddx", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "☀\ufe0ex", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "☀\ufe0fx", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "👍🏿x", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "👍🏻x", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "👩\u200d🚀", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 397, "tail": "👩\u200d🚀x", "kept": 397, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 396, "tail": "👩🏽\u200d🚀x", "kept": 396, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "🇺🇸x", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 397, "tail": "🇺🇸🇬🇧", "kept": 399, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 396, "tail": "🇺🇸🇬🇧x", "kept": 398, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 397, "tail": "e\u0301xy", "kept": 399, "suffix": "…" },
+    { "prefix": "", "unit": "x", "count": 398, "tail": "e\u0301", "kept": 400, "suffix": "" },
+    { "prefix": "x", "unit": "\u0301", "count": 400, "kept": 0, "suffix": "…" }
   ]
 }

@@ -2830,6 +2830,28 @@ async def grok_idle(rpc, turn):
             return woke(list(done.values()))
 
 
+_EXTEND = frozenset(point for lo, hi in WAKE["extend"] for point in range(lo, hi + 1))
+
+
+def _hard_end(text, end):
+    """Step back over wake.json's shared Unicode ranges. Pair regional indicators from the start of their run."""
+    first_ri, last_ri = WAKE["regional"]
+    while end > 0:
+        point = ord(text[end])
+        if ord(text[end - 1]) == WAKE["joiner"] or point in _EXTEND:
+            end -= 1
+            continue
+        if first_ri <= point <= last_ri:
+            first = end
+            while first > 0 and first_ri <= ord(text[first - 1]) <= last_ri:
+                first -= 1
+            if (end - first) % 2:
+                end -= 1
+                continue
+        break
+    return end
+
+
 def sentence_cut(text, limit, *, summary=False):
     """Count Unicode code points. Only display summaries get an ellipsis, never the Codex result envelope."""
     if limit <= 0:
@@ -2840,7 +2862,7 @@ def sentence_cut(text, limit, *, summary=False):
     suffix = " …" if summary else ""
     word = 0
     for i in range(room, 0, -1):
-        if not text[i].isspace() or text[i - 1].isspace():
+        if text[i] not in WAKE["space"] or text[i - 1] in WAKE["space"]:
             continue
         if text[i - 1] in ".!?":
             return text[:i] + suffix
@@ -2848,7 +2870,8 @@ def sentence_cut(text, limit, *, summary=False):
             word = i
     if word:
         return text[:word] + suffix
-    return text[:limit - 1] + "…" if summary else text[:limit]
+    end = _hard_end(text, limit - 1 if summary else limit)
+    return text[:end] + ("…" if summary else "")
 
 
 def woke(results):

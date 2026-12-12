@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { cutAtSentence } from '../../src/wake.js';
 import { isApiKeyVariable, scrub } from '../../src/env.js';
 import {
-    cut, cutAtSentence, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes,
+    cut, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes,
     LineReader, oneLine, programLabel,
 } from '../../src/protocol.js';
 
