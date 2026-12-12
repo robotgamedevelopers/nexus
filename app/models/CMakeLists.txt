@@ -80,5 +80,5 @@ if(TARGET app_engine_jobs_walk)
                 ${engine_jobs_trace} SEED ${seed} STEPS 250)
     endforeach()
     app_tlc(app_tlc_engine_jobs_trace_faulty AppJobsTrace AppJobsTrace.cfg deadlock
-            ${engine_jobs_trace} SEED 1 STEPS 1 FAULTY overcapacity)
+            ${engine_jobs_trace} SEED 1 STEPS 2 FAULTY overcapacity)
 endif()
