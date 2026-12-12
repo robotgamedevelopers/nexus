@@ -26,6 +26,19 @@ namespace {
 
 constexpr std::uint64_t kLockRetryMs = 20;
 
+std::string strip_trailing_slashes(const std::string& path) {
+    std::string p = path;
+    while (p.size() > 1 && p.back() == '/') {
+        p.pop_back();
+    }
+    return p;
+}
+
+int open_dir_nofollow(const std::string& dir) {
+    const std::string clean = strip_trailing_slashes(dir);
+    return ::open(clean.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
 Status os_error(const char* what, const std::string& path) {
     const int e = errno;
     const std::string msg = std::string(what) + " " + path + ": " + std::strerror(e);
@@ -209,7 +222,7 @@ private:
 class PosixLock : public FileLock {
 public:
     PosixLock(Fd fd, std::shared_ptr<Roots> roots, std::string dir)
-        : fd_(std::move(fd)), roots_(std::move(roots)), dir_(std::move(dir)) {
+        : fd_(std::move(fd)), roots_(std::move(roots)), dir_(strip_trailing_slashes(dir)) {
         roots_->emplace(dir_, fd_.get());
     }
 
@@ -275,7 +288,8 @@ public:
     }
 
     Status make_dir(const std::string& dir) override {
-        if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        const std::string clean = strip_trailing_slashes(dir);
+        if (::mkdir(clean.c_str(), 0700) != 0 && errno != EEXIST) {
             return os_error("mkdir", dir);
         }
         return Status::ok();
@@ -285,11 +299,12 @@ public:
         names.clear();
         Fd dirfd;
         int raw = AT_FDCWD;
-        auto it = roots_->find(dir);
+        const std::string clean = strip_trailing_slashes(dir);
+        auto it = roots_->find(clean);
         if (it != roots_->end()) {
             raw = ::openat(it->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         } else {
-            raw = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            raw = open_dir_nofollow(clean);
         }
         if (raw < 0) {
             return os_error("opendir", dir);
@@ -395,11 +410,12 @@ public:
     }
 
     Status sync_dir(const std::string& dir) override {
-        auto it = roots_->find(dir);
+        const std::string clean = strip_trailing_slashes(dir);
+        auto it = roots_->find(clean);
         if (it != roots_->end()) {
             return full_sync(it->second, dir);
         }
-        Fd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        Fd dfd(open_dir_nofollow(clean));
         if (dfd.get() < 0) {
             return os_error("open", dir);
         }
@@ -442,7 +458,7 @@ public:
 
     Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) override {
         out.reset();
-        Fd fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        Fd fd(open_dir_nofollow(dir));
         if (fd.get() < 0) {
             return os_error("open", dir);
         }
@@ -531,7 +547,8 @@ public:
         if (descriptor < 0 || ::fstat(descriptor, &held) != 0 || !S_ISDIR(held.st_mode)) {
             return Status::failed("handed lock descriptor for " + dir + " is not an open directory");
         }
-        if (::stat(dir.c_str(), &named) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
+        const std::string clean = strip_trailing_slashes(dir);
+        if (::lstat(clean.c_str(), &named) != 0 || !S_ISDIR(named.st_mode) || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
             return Status::failed("handed lock descriptor does not match " + dir);
         }
         if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
@@ -551,11 +568,12 @@ public:
 
 private:
     int dir_handle(const std::string& dir, Fd& owned_temp) const {
-        auto it = roots_->find(dir);
+        const std::string clean = strip_trailing_slashes(dir);
+        auto it = roots_->find(clean);
         if (it != roots_->end()) {
             return it->second;
         }
-        owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        owned_temp.reset(open_dir_nofollow(clean));
         return owned_temp.get();
     }
 

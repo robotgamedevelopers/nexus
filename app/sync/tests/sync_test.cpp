@@ -2896,11 +2896,80 @@ void test_security_bounds_staging_blobs_ack_evicted_and_client_id() {
             CHECK(pair.window_side().send(sync_ns::kChannelState, hframe.data(), hframe.size()).is_ok());
         };
 
-        // Oversized client_id (> 256 bytes) -> ServerSync refuses with Code::Refused
+        // Oversized client_id (> 256 bytes) -> ServerSync refuses with Code::Refused on Hello & Watermark
         send_hello(std::string(300, 'c'));
         CHECK(srv.tick().code == sync_ns::Code::Refused);
+        {
+            store_ns::Writer ww;
+            ww.str(std::string(300, 'w'));
+            ww.u64(1);
+            ww.u64(0);
+            store_ns::Bytes wframe = sync_ns::wire::encode_frame(
+                sopts.version, sync_ns::wire::MsgType::CommandWatermark, ww.out());
+            CHECK(pair.window_side().send(sync_ns::kChannelState, wframe.data(), wframe.size()).is_ok());
+            CHECK(srv.tick().code == sync_ns::Code::Refused);
+        }
+
+        // Distinct tracked clients capped at kMaxClients (256); 257th client gets Code::Busy
+        for (int i = 0; i < 256; ++i) {
+            srv.set_active_connection(static_cast<std::uint64_t>(i + 1));
+            send_hello("c-" + std::to_string(i));
+            CHECK(srv.tick().is_ok());
+        }
+        srv.set_active_connection(257u);
+        send_hello("c-overflow");
+        CHECK(srv.tick().code == sync_ns::Code::Busy);
 
         srv.stop();
+    }
+
+    // 4. WindowSync: kMaxTotalStagingBytes (64 MiB) cap rejects overflow with Code::Busy without erasing partial blob
+    {
+        sync_ns::MemoryChannelPair pair;
+        sync_ns::WindowOptions wopts;
+        wopts.client_id = "win-cap";
+        sync_ns::WindowSync win(pair.window_side(), wopts);
+
+        auto send_blob_chunk = [&](const std::string& bid, std::uint64_t total, std::uint64_t off,
+                                   std::uint32_t crc, const store_ns::Bytes& data) {
+            store_ns::Writer w;
+            w.str(bid);
+            w.u64(total);
+            w.u32(crc);
+            w.u64(off);
+            w.bytes(data);
+            store_ns::Bytes frame = sync_ns::wire::encode_frame(wopts.version, sync_ns::wire::MsgType::BlobChunk, w.out());
+            CHECK(pair.server_side().send(sync_ns::kChannelBlob, frame.data(), frame.size()).is_ok());
+        };
+
+        constexpr std::size_t kHalfFrame = 16u * 1024u * 1024u;
+        const store_ns::Bytes half_zeros(kHalfFrame, 0u);
+        const std::uint32_t full_zeros_crc = store_ns::crc32c(store_ns::Bytes(2u * kHalfFrame, 0u));
+
+        auto drain_ticks = [&]() {
+            for (int t = 0; t < 6; ++t) CHECK(win.tick().is_ok());
+        };
+        // Blob A: 32 MiB - 2 bytes staged (total = 32 MiB; each 16 MiB chunk takes <= 5 ticks at 4 MiB/tick)
+        send_blob_chunk("cap-a", 2u * kHalfFrame, 0, full_zeros_crc, half_zeros);
+        drain_ticks();
+        send_blob_chunk("cap-a", 2u * kHalfFrame, kHalfFrame, full_zeros_crc, store_ns::Bytes(kHalfFrame - 2u, 0u));
+        drain_ticks();
+
+        // Blob B: 32 MiB - 1 byte staged; Blob C: 2 bytes staged -> total staged = 64 MiB - 1 byte
+        send_blob_chunk("cap-b", 2u * kHalfFrame, 0, 0u, half_zeros);
+        drain_ticks();
+        send_blob_chunk("cap-b", 2u * kHalfFrame, kHalfFrame, 0u, store_ns::Bytes(kHalfFrame - 1u, 0u));
+        drain_ticks();
+        send_blob_chunk("cap-c", 100u, 0, 0u, store_ns::Bytes{0, 0});
+        CHECK(win.tick().is_ok());
+
+        // Advancing cap-a by 2 bytes would exceed 64 MiB -> refused with Code::Busy WITHOUT erasing cap-a
+        send_blob_chunk("cap-a", 2u * kHalfFrame, 2u * kHalfFrame - 2u, full_zeros_crc, store_ns::Bytes{0, 0});
+        CHECK(win.tick().code == sync_ns::Code::Busy);
+
+        // Advancing cap-a by 1 byte fits in remaining 1 byte; succeeding (not OutOfOrder) proves cap-a stayed staged!
+        send_blob_chunk("cap-a", 2u * kHalfFrame, 2u * kHalfFrame - 2u, full_zeros_crc, store_ns::Bytes{0});
+        CHECK(win.tick().is_ok());
     }
 }
 

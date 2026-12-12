@@ -476,7 +476,6 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         cur_staging_bytes += v.bytes.size();
     }
     if (data.size() > kMaxTotalStagingBytes || cur_staging_bytes > kMaxTotalStagingBytes - data.size()) {
-        staging_blobs_.erase(blob_id);
         return Status::make(Code::Busy, "staging blob byte cap exceeded");
     }
 
