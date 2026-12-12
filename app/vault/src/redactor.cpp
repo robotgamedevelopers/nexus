@@ -66,7 +66,7 @@ std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const { std::l
 void Redactor::add_secret(std::string_view name, const SecretBytes& value) { add_secret_view(name, value.view_utf8()); }
 
 void Redactor::add_secret_view(std::string_view name, std::string_view value) {
-    if (name.empty() || value.size() < cfg_.min_secret_len) return;
+    if (name.empty() || value.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
     std::vector<Candidate> added;
     auto add_cand = [&](std::string n) {

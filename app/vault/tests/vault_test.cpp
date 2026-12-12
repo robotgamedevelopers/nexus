@@ -1293,6 +1293,8 @@ void test_seat_auth_rekey_hijack_registry_corrupt_and_redactor_hex() {
         check_corrupt("S\temma\temma\tglenn\t0\t0\t" + id1.pub.bech32 + "\n"
                       "K\temma\tID_EMMA\tevil\t" + std::string(crypto::kHybridSshKeyAlg) + "\tfp\tpub\n",
                       ErrorCode::tampered_or_corrupt);
+        check_corrupt("S\temma\temma\tevil_owner\t0\t0\t" + id1.pub.bech32 + "\n",
+                      ErrorCode::tampered_or_corrupt);
     }
 
     // 4. validate_operator_job_file: handles ']' inside quoted argv and refuses control chars in argv!
@@ -1306,6 +1308,14 @@ void test_seat_auth_rekey_hijack_registry_corrupt_and_redactor_hex() {
 
         std::string ctrl_json = std::string(R"({"argv":["/bin/echo","bad)") + '\n' + R"(arg"],"keys":["MY_SECRET"]})";
         CHECK_OK(fs::durable_replace(jfile.string(), ctrl_json.data(), ctrl_json.size()));
+        CHECK_REFUSED(VaultStore::validate_operator_job_file(jfile.string(), spec), ErrorCode::invalid_argument);
+
+        const std::string esc_ctrl_json = R"({"argv":["/bin/echo","bad\narg"],"keys":["MY_SECRET"]})";
+        CHECK_OK(fs::durable_replace(jfile.string(), esc_ctrl_json.data(), esc_ctrl_json.size()));
+        CHECK_REFUSED(VaultStore::validate_operator_job_file(jfile.string(), spec), ErrorCode::invalid_argument);
+
+        const std::string uesc_ctrl_json = R"({"argv":["/bin/echo","bad\u000aarg"],"keys":["MY_SECRET"]})";
+        CHECK_OK(fs::durable_replace(jfile.string(), uesc_ctrl_json.data(), uesc_ctrl_json.size()));
         CHECK_REFUSED(VaultStore::validate_operator_job_file(jfile.string(), spec), ErrorCode::invalid_argument);
     }
 
@@ -1336,6 +1346,10 @@ void test_seat_auth_rekey_hijack_registry_corrupt_and_redactor_hex() {
         Redactor zr(zcfg);
         zr.add_secret_view("EMPTY", "");
         CHECK(zr.scrub("hello") == "hello");
+        StreamRedactor zsr(zr);
+        const std::string z1 = zsr.feed("hello");
+        const std::string z2 = zsr.finish();
+        CHECK(z1 + z2 == "hello");
     }
 
     fs_std::remove_all(root, ec);

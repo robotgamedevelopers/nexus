@@ -116,7 +116,9 @@ Status VaultStore::load() {
                 loaded_rec = f[1];
             }
         } else if (f[0] == "S" && f.size() == 7) {
+            const Owner parsed_owner = parse_owner(f[3]);
             if (!is_valid_seat_name(f[1]) || f[2].empty() ||
+                (parsed_owner == Owner::unknown && f[3] != "unknown") ||
                 (f[4] != "0" && f[4] != "1") || (f[5] != "0" && f[5] != "1")) {
                 return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt seat entry in registry");
             }
@@ -1225,6 +1227,41 @@ bool extract_json_string_array(std::string_view doc, std::string_view key, std::
             if (doc[p] == '\\') {
                 ++p;
                 if (p >= doc.size()) return false;
+                const char esc = doc[p++];
+                switch (esc) {
+                    case '"': item.push_back('"'); break;
+                    case '\\': item.push_back('\\'); break;
+                    case '/': item.push_back('/'); break;
+                    case 'b': item.push_back('\b'); break;
+                    case 'f': item.push_back('\f'); break;
+                    case 'n': item.push_back('\n'); break;
+                    case 'r': item.push_back('\r'); break;
+                    case 't': item.push_back('\t'); break;
+                    case 'u': {
+                        if (p + 4 > doc.size()) return false;
+                        std::uint32_t cp = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            const char hx = doc[p++];
+                            cp <<= 4;
+                            if (hx >= '0' && hx <= '9') cp |= static_cast<std::uint32_t>(hx - '0');
+                            else if (hx >= 'a' && hx <= 'f') cp |= static_cast<std::uint32_t>(hx - 'a' + 10);
+                            else if (hx >= 'A' && hx <= 'F') cp |= static_cast<std::uint32_t>(hx - 'A' + 10);
+                            else return false;
+                        }
+                        if (cp < 0x80u) item.push_back(static_cast<char>(cp));
+                        else if (cp < 0x800u) {
+                            item.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                            item.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        } else {
+                            item.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                            item.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                            item.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        }
+                        break;
+                    }
+                    default: return false;
+                }
+                continue;
             }
             item.push_back(doc[p++]);
         }
