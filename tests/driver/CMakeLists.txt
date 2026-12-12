@@ -555,8 +555,22 @@ if(TARGET nexus_tools_tool)
     set_tests_properties(driver_config_package PROPERTIES LABELS functional TIMEOUT 120)
     add_test(NAME driver_vault_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/vault_package.py ${CMAKE_BINARY_DIR})
     set_tests_properties(driver_vault_package PROPERTIES LABELS functional TIMEOUT 120)
-    if(TARGET nexus_sandbox_test)
-        add_test(NAME driver_sandbox COMMAND "${CMAKE_BINARY_DIR}/nexus-sandbox-test" "${PROJECT_SOURCE_DIR}")
+    if(NOT WIN32 AND TARGET nexus_sandbox_tool)
+        set(nexus_sandbox_src ${PROJECT_SOURCE_DIR}/tools/sandbox)
+        add_executable(nexus_sandbox_test
+            sandbox_test_main.cpp
+            ${nexus_sandbox_src}/outer.cpp ${nexus_sandbox_src}/spec.cpp ${nexus_sandbox_src}/rules.cpp
+            ${nexus_sandbox_src}/bpf.cpp ${nexus_sandbox_src}/profile.cpp ${nexus_sandbox_src}/closefds.cpp
+            ${nexus_sandbox_src}/wall.cpp ${nexus_sandbox_src}/supervise.cpp ${nexus_sandbox_src}/probe.cpp
+            ${nexus_sandbox_src}/cli.cpp)
+        target_include_directories(nexus_sandbox_test PRIVATE ${nexus_sandbox_src})
+        target_compile_options(nexus_sandbox_test PRIVATE ${warnings} -Wswitch-enum)
+        target_link_libraries(nexus_sandbox_test PRIVATE Threads::Threads)
+        set_target_properties(nexus_sandbox_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME driver_sandbox COMMAND nexus_sandbox_test "${PROJECT_SOURCE_DIR}")
         set_tests_properties(driver_sandbox PROPERTIES LABELS unit TIMEOUT 120)
     endif()
     foreach(helper IN ITEMS toolkit secrets)

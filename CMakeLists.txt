@@ -941,19 +941,30 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    # nova-sandbox, folded to C++. Built via build.sh so it stays out of the root configure's executable list (one program).
-    set(sandbox_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox)
-    set(sandbox_srcs ${sandbox_src}/build.sh ${sandbox_src}/sandbox.hpp ${sandbox_src}/cli_text.inc
-        ${sandbox_src}/darwin_sb.inc ${sandbox_src}/outer.cpp ${sandbox_src}/spec.cpp ${sandbox_src}/rules.cpp
-        ${sandbox_src}/bpf.cpp ${sandbox_src}/profile.cpp ${sandbox_src}/closefds.cpp ${sandbox_src}/wall.cpp
-        ${sandbox_src}/supervise.cpp ${sandbox_src}/probe.cpp ${sandbox_src}/cli.cpp)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox-test
-        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sandbox_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox
-        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sandbox_src}/build.sh test ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox-test
-        DEPENDS ${sandbox_srcs} ${sandbox_src}/main.cpp ${sandbox_src}/sandbox_test.cpp
+    # nova-sandbox, folded to C++. Custom target like the other helpers so one_program_check.cmake
+    # sees only nexus and test executables; same output path beside nexus-server.
+    set(nexus_sandbox_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox)
+    set(nexus_sandbox_core_srcs
+        ${nexus_sandbox_src}/outer.cpp ${nexus_sandbox_src}/spec.cpp ${nexus_sandbox_src}/rules.cpp
+        ${nexus_sandbox_src}/bpf.cpp ${nexus_sandbox_src}/profile.cpp ${nexus_sandbox_src}/closefds.cpp
+        ${nexus_sandbox_src}/wall.cpp ${nexus_sandbox_src}/supervise.cpp ${nexus_sandbox_src}/probe.cpp
+        ${nexus_sandbox_src}/cli.cpp)
+    set(nexus_sandbox_headers
+        ${nexus_sandbox_src}/sandbox.hpp ${nexus_sandbox_src}/cli_text.inc ${nexus_sandbox_src}/darwin_sb.inc)
+    set(nexus_sandbox_flags -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wswitch-enum -Werror -pthread)
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND nexus_sandbox_flags -isysroot "${CMAKE_OSX_SYSROOT}")
+    endif()
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND nexus_sandbox_flags "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox
+        COMMAND ${CMAKE_CXX_COMPILER} ${nexus_sandbox_flags}
+                -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox
+                ${nexus_sandbox_src}/main.cpp ${nexus_sandbox_core_srcs}
+        DEPENDS ${nexus_sandbox_src}/main.cpp ${nexus_sandbox_core_srcs} ${nexus_sandbox_headers}
         VERBATIM)
-    add_custom_target(nexus_sandbox_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox-test)
-    add_custom_target(nexus_sandbox_test DEPENDS nexus_sandbox_tool)
+    add_custom_target(nexus_sandbox_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sandbox)
 
     foreach(helper IN ITEMS tools secrets config sprint nova)
         if(helper STREQUAL "tools")
