@@ -19,11 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// counted is a listener whose accepts are counted: the far side is the judge of
-// whether a connect got through, whatever the walled command says.
+// counted is a listener the test accepts on itself, after the walled command exits: the
+// far side is the judge of whether a connect got through, whatever the command says.
 type counted struct {
-	addr     string
-	accepted chan struct{}
+	addr string
+	l    *net.TCPListener
 }
 
 func listenCounted(t *testing.T, network, addr string) (*counted, error) {
@@ -32,22 +32,22 @@ func listenCounted(t *testing.T, network, addr string) (*counted, error) {
 		return nil, err
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	c := &counted{addr: l.Addr().String(), accepted: make(chan struct{}, 16)}
-	go acceptClose(l, c.accepted)
-	return c, nil
+	return &counted{addr: l.Addr().String(), l: l.(*net.TCPListener)}, nil
 }
 
-// arrived says whether a connection reached the listener within wait. A connect the wall
-// let through has been queued by the time the command exits, so the wait is for the
-// accept goroutine on a loaded machine, not for the network: a reached step waits long,
-// so its accept is never left behind for a later refused step to see.
+// arrived says whether a connection is waiting on the listener, and takes it. A connect the
+// wall let through completed its handshake before the command exited, so it is already in
+// the kernel's accept queue when this is asked: no goroutine has to be scheduled first, and
+// a loaded machine cannot make an escaped connect look refused. wait bounds the accept
+// when the queue is empty; it is not what an arrival depends on.
 func (c *counted) arrived(wait time.Duration) bool {
-	select {
-	case <-c.accepted:
-		return true
-	case <-time.After(wait):
+	_ = c.l.SetDeadline(time.Now().Add(wait))
+	conn, err := c.l.Accept()
+	if err != nil {
 		return false
 	}
+	_ = conn.Close()
+	return true
 }
 
 // loopbackPair listens on 127.0.0.1 and, when the host has IPv6 loopback, on ::1 at the
