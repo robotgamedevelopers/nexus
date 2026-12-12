@@ -48,9 +48,9 @@ bool is_null_known_hosts(const std::string& p) {
     std::string norm;
     norm.reserve(p.size());
     std::size_t i = 0;
-    const bool rooted = !p.empty() && p[0] == '/';
+    const bool rooted = !p.empty() && (p[0] == '/' || p[0] == '\\');
     while (i <= p.size()) {
-        std::size_t slash = p.find('/', i);
+        std::size_t slash = p.find_first_of("/\\", i);
         if (slash == std::string::npos) slash = p.size();
         const std::string seg = p.substr(i, slash - i);
         if (!seg.empty() && seg != ".") {
@@ -62,7 +62,12 @@ bool is_null_known_hosts(const std::string& p) {
         if (slash == p.size()) break;
         i = slash + 1;
     }
-    return norm == "/dev/null" || norm == "none" || norm == "nul";
+    if (norm == "/dev/null" || norm == "none" || norm == "nul" || norm == "/nul") return true;
+    if (norm.size() == 6 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':' &&
+        norm.substr(2) == "/nul") {
+        return true;
+    }
+    return false;
 }
 
 bool contains_exact(const std::vector<std::string>& list, const std::string& value) {

@@ -2355,6 +2355,14 @@ void pq_ssh_options_and_path_injection_hardening() {
     // Normalized /dev/null aliases, backslash .., and multi-file whitespace/quote injection in UserKnownHostsFile.
     pol.user_known_hosts_file = "///dev/./null";
     CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "/dev\\null";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
+#if defined(_WIN32)
+    pol.user_known_hosts_file = "C:\\NUL";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "C:\\id_key", opts), Code::invalid);
+    pol.user_known_hosts_file = "\\\\.\\NUL";
+    CHECK_REFUSED(build_pq_ssh_options(pol, "C:\\id_key", opts), Code::invalid);
+#endif
     pol.user_known_hosts_file = "/etc/ssh/known_hosts /dev/null";
     CHECK_REFUSED(build_pq_ssh_options(pol, "/tmp/id_key", opts), Code::invalid);
     pol.user_known_hosts_file = "/tmp/a\\..\\b";
