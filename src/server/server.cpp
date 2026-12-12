@@ -436,6 +436,7 @@ struct Link {
     // Taken once when the link opens. A publisher never changes an already linked window.
     std::shared_ptr<const std::string> clientTemplate{};
     bool takesCalls = false;
+    bool takesTemplate = false;
     WindowCall call{};
 };
 
@@ -1816,7 +1817,9 @@ void Server::control(int fd) {
             std::string(), uid == getuid()};
         s.ui.takes = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapUiBundle);
         s.ui.hello = client.hello.uiBundle;
-        if (s.owner && client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapClientTemplate)) {
+        s.takesTemplate = s.owner && client.hasHello &&
+                          sync::hasCapability(client.hello.capabilities, sync::kCapClientTemplate);
+        if (s.takesTemplate) {
             std::string bytes, why;
             if (!getTemplate(dirNow(""), bytes, why)) {
                 std::fprintf(stderr, "nexus-server: skipping the client template: %s\n", why.c_str());
@@ -3180,7 +3183,17 @@ PassOrder::Outcome Server::apply(std::string* why) {
             // Keep just the numbered action counter. A late answer can only match the same live link and request.
             if (a.kind == sync::ActionKind::ClientReply) {
                 if (!hub_->countAction(a, &refused, s.client)) break;
-                receiveUi(s, a, finishUi());
+                const PromotionRoute route{nextCall_, nowMs(),
+                    [this, target = s.call.target, window = s.id](const std::string& config, std::string& stamp,
+                                                                 std::string& publicationError) {
+                        // The turn may have stopped, or another window may have steered it during export.
+                        if (!drivers_->ownsPromotion(target.session, target.pid, target.turn, window)) {
+                            publicationError = "The requesting window no longer owns the current turn.";
+                            return false;
+                        }
+                        return setTemplate(dirNow(""), config, stamp, publicationError);
+                    }};
+                receiveUi(s, a, finishUi(), &route);
                 changed = true;
                 continue;
             }

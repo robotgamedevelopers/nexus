@@ -204,6 +204,23 @@ endif()
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 add_dependencies(model_checks resume_walk)
 
+add_executable(client_promotion_test client_promotion_test.cpp)
+target_link_libraries(client_promotion_test PRIVATE nexus_ui_call nexus_client_template_source)
+target_compile_options(client_promotion_test PRIVATE ${warnings})
+add_test(NAME server_unit_client_promotion COMMAND client_promotion_test)
+set_tests_properties(server_unit_client_promotion PROPERTIES LABELS unit TIMEOUT 30)
+add_dependencies(model_checks client_promotion_test)
+tlc_test(tlc_client_receipt_spec ClientReceipt ClientReceipt.cfg pass)
+foreach(receipt_fault skipFile skipDir trustVisible)
+    tlc_test(tlc_client_receipt_witness_${receipt_fault} ClientReceipt witnesses/WClientReceipt_${receipt_fault}.cfg
+             invariant PROPERTY ReceiptDurable)
+endforeach()
+tlc_test(tlc_client_promotion_trace ClientPromotion ClientPromotion.cfg pass
+         SIMPLEWALK client_promotion_test DATA ClientPromotionData SEED 1 STEPS 18)
+tlc_test(tlc_client_promotion_trace_faulty_early_rejected ClientPromotion ClientPromotion.cfg invariant
+         PROPERTY PublishedBeforeReceipt SIMPLEWALK client_promotion_test DATA ClientPromotionData SEED 1 STEPS 18
+         FAULTY early)
+
 # Bind ClientCall to both ends of the relay. The two seeds exchange window roles.
 add_executable(client_call_walk client_call_walk.cpp)
 target_link_libraries(client_call_walk PRIVATE nexus_ui_call nexus_sync)

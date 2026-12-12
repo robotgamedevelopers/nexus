@@ -18,7 +18,7 @@ export const kAskedTool = 'nexus_asked';
 export const kUiTool = 'nexus_ui';
 export const kVersionTool = 'nexus_version';
 export const kDiscordTool = 'nexus_discord';
-const kUiVerbs = ['show', 'set', 'unset', 'undo', 'history', 'check', 'apply'] as const;
+const kUiVerbs = ['show', 'set', 'unset', 'undo', 'history', 'check', 'apply', 'promote'] as const;
 const kUiKeyMax = 256;             // a setting's dotted key, bytes
 const kUiValueMax = 16384;         // a setting's value, bytes
 const kUiWhoMax = 256;             // who asked, bytes
@@ -394,11 +394,15 @@ export function uiFields(args: Record<string, unknown>): HouseFields | string {
             if (!['action', 'key', 'value', 'who'].includes(key)) throw new Refused(`Unknown field "${key}".`);
         const verb = args['action'];
         if (typeof verb !== 'string' || !(kUiVerbs as readonly string[]).includes(verb))
-            throw new Refused(`Unknown action "${shown(verb ?? '')}": use show, set, unset, undo, history, check or apply.`);
+            throw new Refused(`Unknown action "${shown(verb ?? '')}": use show, set, unset, undo, history, check, apply or promote.`);
         const fields: HouseFields = {action: 'ui', verb};
         if ('key' in args) fields.key = text(args, 'key', kUiKeyMax);
         if ('value' in args) fields.value = text(args, 'value', kUiValueMax);
         if ('who' in args) fields.who = text(args, 'who', kUiWhoMax);
+        if (verb === 'promote') {
+            if ('key' in args || 'value' in args) throw new Refused('promote takes no key or value.');
+            if (!fields.who?.trim()) throw new Refused('promote needs who asked for the change.');
+        }
         if (verb === 'check' || verb === 'apply') {
             if ('key' in args) throw new Refused(`${verb} takes no key.`);
             if (!fields.value?.trim()) throw new Refused(`${verb} needs the client config as JSON text in value.`);

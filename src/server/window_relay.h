@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -20,21 +21,52 @@ std::string beginUi(Links& links, std::uint64_t& nextCall, std::uint64_t now, st
         if (!window || link.id != window) continue;
         if (!link.takesCalls) return "The requesting window does not support preference calls.";
         std::string request;
-        if (auto why = uiRequest(ai, h, time, &request); !why.empty()) return why;
+        std::optional<ClientPromotion> promotion;
+        if (h.verb == "promote") {
+            if (!link.takesTemplate) return "The requesting window does not take client templates.";
+            auto step = promotion.emplace().start(h.who, h.key, h.value);
+            if (!step.error.empty()) return step.error;
+            request = std::move(step.request);
+        } else if (auto why = uiRequest(ai, h, time, &request); !why.empty()) return why;
         if (request.size() > sync::kMaxClientCallBytes) return "Window preference request exceeds 128 KiB.";
         if (!link.call.begin(nextCall++, now, std::move(request), {session, pid, h.turn, h.nonce}))
             return "A preference request is already pending for this window. Wait for its answer.";
+        link.call.promotion = std::move(promotion);
         return {};
     }
     return "No single connected window opened this turn. Send a fresh prompt from the window to change.";
 }
 
+// A matching export can publish and issue one fresh call on the very same link.
+// Timeouts, disconnects and oversized replies only finish the outstanding call.
+struct PromotionRoute {
+    std::uint64_t& nextCall;
+    std::uint64_t now;
+    ClientPromotion::Publish publish;
+};
+
 template<class Link, class Finish>
-bool endUi(Link& link, const std::string& answer, const std::string& error, Finish&& finish) {
+bool endUi(Link& link, const std::string& answer, const std::string& error, Finish&& finish,
+           const PromotionRoute* route = nullptr) {
     if (!link.call.id) return false;
     const auto target = link.call.target;
+    auto promotion = std::move(link.call.promotion);
     link.call = {};
     const auto where = link.client.empty() ? "the requesting client" : link.client;
+    if (promotion) {
+        auto step = route && error.empty() ? promotion->reply(answer, route->publish) : promotion->lost();
+        if (route && !step.request.empty()) {
+            if (step.request.size() <= sync::kMaxClientCallBytes &&
+                link.call.begin(route->nextCall++, route->now, std::move(step.request), target)) {
+                link.call.promotion = std::move(promotion);
+                return true;
+            }
+            step = promotion->lost();
+        }
+        if (!step.receipt.empty()) step.receipt = where + ". " + step.receipt;
+        finish(target, driver::BusResult{target.nonce, step.receipt, step.error});
+        return true;
+    }
     const auto result = error.empty() ? uiAnswer(target.nonce, where, answer)
                                       : driver::BusResult{target.nonce, {}, error};
     finish(target, result);
@@ -42,11 +74,11 @@ bool endUi(Link& link, const std::string& answer, const std::string& error, Fini
 }
 
 template<class Link, class Finish>
-bool receiveUi(Link& link, const sync::Action& a, Finish&& finish) {
+bool receiveUi(Link& link, const sync::Action& a, Finish&& finish, const PromotionRoute* route = nullptr) {
     if (a.kind != sync::ActionKind::ClientReply || !link.call.matches(a.request)) return false;
     if (a.text.size() > sync::kMaxClientCallBytes)
         return endUi(link, {}, "The window preference reply exceeds 128 KiB.", finish);
-    return endUi(link, a.text, {}, finish);
+    return endUi(link, a.text, {}, finish, route);
 }
 
 template<class Link, class Finish>

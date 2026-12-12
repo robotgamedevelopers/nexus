@@ -16,6 +16,7 @@ struct Link {
     std::uint64_t id;
     std::string client;
     bool takesCalls = true;
+    bool takesTemplate = false;
     server::WindowCall call{};
 };
 

@@ -2,6 +2,7 @@
 #include "client_template.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -18,7 +19,8 @@ std::string read(const std::string& path) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && (argc != 2 || std::string(argv[1]) != "--receipt-flush")) return 2;
     // Each invocation owns a fresh client directory, also when run beside another copy.
     std::string why;
     std::string home;
@@ -35,6 +37,32 @@ int main() {
     const auto receipt = home + "/client-template-0123456789abcdef0123456789abcdef.revision";
     const std::string prefix = R"({"version":1,"origin":"0123456789abcdef0123456789abcdef","revision":)";
     const auto first = prefix + R"(1,"settings":{"overlay_opacity":0.8},"revisions":{"overlay_opacity":1}})";
+    if (argc == 2) {
+#if defined(__linux__)
+        // Only the source writes a receipt here. All files live in the isolated test home.
+        CHECK(nexus::rememberTemplate(home, first, why));
+        const auto next = prefix + R"(2,"settings":{"overlay_opacity":0.9},"revisions":{"overlay_opacity":2}})";
+        CHECK(::setenv("NEXUS_SHIM_FSYNC_FAIL", "file", 1) == 0);
+        CHECK(!nexus::rememberTemplate(home, next, why));
+        CHECK(read(receipt) == "1");  // Failed file sync must precede rename.
+        CHECK(::setenv("NEXUS_SHIM_FSYNC_FAIL", "directory", 1) == 0);
+        CHECK(!nexus::rememberTemplate(home, next, why));
+        CHECK(read(receipt) == "2");  // The new name is visible, its durability still unknown.
+        CHECK(!nexus::rememberTemplate(home, next, why));
+        CHECK(!nexus::takeClientTemplate(home, next, why));
+        CHECK(::setenv("NEXUS_SHIM_FSYNC_FAIL", "file", 1) == 0);
+        CHECK(!nexus::rememberTemplate(home, next, why));
+        CHECK(::unsetenv("NEXUS_SHIM_FSYNC_FAIL") == 0);
+        CHECK(nexus::rememberTemplate(home, next, why));
+        CHECK(nexus::takeClientTemplate(home, next, why));
+        CHECK(nexus::rememberTemplate(home, first, why) && read(receipt) == "2");
+        CHECK(!std::filesystem::exists(layer) && !std::filesystem::exists(history));
+        std::filesystem::remove_all(home);
+        return 0;
+#else
+        return 2;
+#endif
+    }
     CHECK(nexus::takeClientTemplate(home, first, why));
     CHECK(read(receipt) == "1");
     const auto edit = nexus::clientConfigCall(home,

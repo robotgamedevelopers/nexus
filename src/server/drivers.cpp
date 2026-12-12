@@ -1715,6 +1715,12 @@ void Drivers::loaded(sync::SessionId id) {
     if (started_) showResolved(id, resolve(id));
 }
 
+bool Drivers::ownsPromotion(sync::SessionId id, pid_t pid, std::uint64_t turn, std::uint64_t window) const {
+    const auto it = slots_.find(id);
+    return window && it != slots_.end() && it->second.proc && it->second.proc->pid == pid &&
+           it->second.sup.takesBusSend(turn) && it->second.sup.turnWindow() == window;
+}
+
 void Drivers::finishUi(sync::SessionId id, pid_t pid, std::uint64_t turn, const driver::BusResult& result) {
     const auto it = slots_.find(id);
     if (it == slots_.end() || !it->second.proc || it->second.proc->pid != pid || !it->second.sup.takesBusSend(turn))

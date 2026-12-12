@@ -1,4 +1,5 @@
 #include "client_bundle.h"
+#include "sync/template_receipt.h"
 #include "client_template.h"
 
 #include <cstdio>
@@ -126,6 +127,11 @@ std::string ServerBundles::clientCall(const std::string& request) {
         wake_.wait(lock, [this] { return stop_ || !template_; });
     }
     std::lock_guard<std::mutex> work(work_);
+    std::string stamp;
+    if (sync::receiptStamp(request, stamp)) {
+        std::string why;
+        return rememberTemplate(home_, stamp, why) ? R"({"ok":true})" : R"({"ok":false})";
+    }
     return clientConfigCall(home_, request);
 }
 

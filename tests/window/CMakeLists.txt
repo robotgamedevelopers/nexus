@@ -95,6 +95,14 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME window_functional_client_template COMMAND nexus_client_template_tests
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_template)
         set_tests_properties(window_functional_client_template PROPERTIES LABELS functional TIMEOUT 30)
+        if(TARGET nexus_fs_fault_shim)
+            add_dependencies(nexus_client_template_tests nexus_fs_fault_shim)
+            add_test(NAME window_functional_client_template_receipt
+                COMMAND nexus_client_template_tests --receipt-flush
+                WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_template)
+            set_tests_properties(window_functional_client_template_receipt PROPERTIES LABELS functional TIMEOUT 30
+                ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:nexus_fs_fault_shim>")
+        endif()
 
         # The same, through the real server and the window's real link, with nothing polling the link: a hidden window
         # takes the server's UI (client_bundle_functional.cpp).

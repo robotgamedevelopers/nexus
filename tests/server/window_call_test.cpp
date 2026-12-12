@@ -20,6 +20,7 @@ static int routeFromPrompt(Steering steering) {
         std::uint64_t id;
         std::string client;
         bool takesCalls = true;
+        bool takesTemplate = false;
         WindowCall call{};
     };
     std::vector<Window> links{{51, "other"}, {77, "sender"}};
@@ -134,11 +135,45 @@ static int routeFromPrompt(Steering steering) {
     reply.request = sender.call.id;
     CHECK(endUi(sender, {}, "Window reconnected.", finish));
     CHECK(replies().size() == 3 && replies()[2].nonce == house.nonce && !replies()[2].error.empty());
+    // The export and the receipt are separate calls. The other link and a repeated export
+    // cannot claim either one. Only the final acknowledgment completes the house request.
+    house.verb = "promote";
+    house.who = "sam";
+    CHECK(ask('e'));
+    CHECK(!sender.call.id && replies().size() == 4 && !replies().back().error.empty());
+    sender.takesTemplate = true;
+    CHECK(ask('f'));
+    CHECK(sender.call.body == R"({"verb":"export"})" && !other.call.id);
+    reply.request = sender.call.id;
+    reply.text = R"({"ok":true,"config":{"version":1,"settings":{}}})";
+    int writes = 0;
+    const PromotionRoute route{next, now, [&](const std::string& config, std::string& stamp, std::string&) {
+        ++writes;
+        if (!image.drivers->ownsPromotion(a.session, pid, house.turn, sender.id) ||
+            config != R"({"version":1,"settings":{}})") return false;
+        stamp = R"({"revision":2})";
+        return true;
+    }};
+    CHECK(!receiveUi(other, reply, finish, &route));
+    CHECK(receiveUi(sender, reply, finish, &route));
+    CHECK(!receiveUi(sender, reply, finish, &route));
+    CHECK(writes == 1 && replies().size() == 4 && sender.call.id > reply.request);
+    CHECK(sender.call.body == R"({"verb":"remember_template","stamp":{"revision":2}})");
+    reply.request = sender.call.id;
+    reply.text = R"({"ok":true})";
+    CHECK(!receiveUi(other, reply, finish, &route));
+    CHECK(receiveUi(sender, reply, finish, &route));
+    CHECK(writes == 1 && !sender.call.id && replies().size() == 5);
+    CHECK(replies().back().nonce == house.nonce && !replies().back().receipt.empty());
+    CHECK(replies().back().error.empty());
+    house.verb = "show";
+    house.who.clear();
+
     // A reconnect retains the client name but takes a different link number.
     sender.id = 78;
     CHECK(!receiveUi(sender, reply, finish));
     CHECK(ask('d'));
-    CHECK(replies().size() == 4 && replies()[3].nonce == house.nonce && !replies()[3].error.empty());
+    CHECK(replies().size() == 6 && replies()[5].nonce == house.nonce && !replies()[5].error.empty());
     CHECK(!sender.call.id && !other.call.id);
     return 0;
 }

@@ -31,6 +31,7 @@
 
 #include "accounts/registry.h"
 #include "client_home.h"
+#include "client_file.h"
 
 namespace nexus {
 
@@ -1221,6 +1222,22 @@ bool syncToDisk(int fd) {
     return ::fsync(fd) == 0;
 }
 
+bool syncParent(const std::string& path, std::string* error) {
+    const std::size_t slash = path.rfind('/');
+    const std::string parent = slash == std::string::npos ? std::string(".") :
+        slash == 0 ? std::string("/") : path.substr(0, slash);
+    const int dir = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0 || !syncToDisk(dir)) {
+        *error = "its directory " + parent + " cannot be synced (" + std::strerror(errno) + ")";
+        if (dir >= 0) {
+            ::close(dir);
+        }
+        return false;
+    }
+    ::close(dir);
+    return true;
+}
+
 // `text` into `path` whole: a file beside it, 0600, written and synced, renamed over it, then its directory synced,
 // so that the new name survives a power loss as the bytes do.
 bool writeWhole(const std::string& path, const std::string& text, std::string* error) {
@@ -1256,19 +1273,7 @@ bool writeWhole(const std::string& path, const std::string& text, std::string* e
         ::unlink(temp.c_str());
         return false;
     }
-    const std::size_t slash = path.rfind('/');
-    const std::string parent = slash == std::string::npos ? std::string(".") :
-        slash == 0 ? std::string("/") : path.substr(0, slash);
-    const int dir = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0 || !syncToDisk(dir)) {
-        *error = "its directory " + parent + " cannot be synced (" + std::strerror(errno) + ")";
-        if (dir >= 0) {
-            ::close(dir);
-        }
-        return false;
-    }
-    ::close(dir);
-    return true;
+    return syncParent(path, error);
 }
 
 // The lock beside `path`: kept-drafts.lock for kept-drafts.txt.
@@ -1311,6 +1316,29 @@ bool lockedRewrite(const std::string& path, const std::string& lock, const Rewri
 } // namespace
 
 #endif
+
+bool replaceClientFile(const std::string& path, const std::string& text, std::string& why) {
+    return writeWhole(path, text, &why);
+}
+
+bool confirmClientFile(const std::string& path, std::string& why) {
+#ifdef _WIN32
+    // The Windows replacement uses FlushFileBuffers followed by a write-through move.
+    // There is no separate, fallible directory flush after that move.
+    (void)path;
+    (void)why;
+    return true;
+#else
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0 || !syncToDisk(fd)) {
+        why = std::strerror(errno);
+        if (fd >= 0) ::close(fd);
+        return false;
+    }
+    ::close(fd);
+    return syncParent(path, &why);
+#endif
+}
 
 KeptDraftsStore fileKeptDraftsStore(std::string path) {
     KeptDraftsStore store;
