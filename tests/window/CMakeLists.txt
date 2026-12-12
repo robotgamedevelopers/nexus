@@ -804,6 +804,17 @@ if(NEXUS_WINDOW)
         tlc_test(tlc_window_account_picker_trace AccountPickerTrace AccountPickerTrace.cfg pass PICKERTRACE)
         tlc_test(tlc_window_account_picker_trace_cancel_rejected AccountPickerTrace AccountPickerTrace.cfg
             invariant PROPERTY Matches PICKERTRACE FAULTY cancel)
+        add_executable(picture_device_walk picture_device_walk.cpp)
+        target_compile_options(picture_device_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(picture_device_walk PRIVATE nexus_view prax::gpu)
+        add_dependencies(model_checks picture_device_walk)
+        foreach(phase 1 2 3)
+            tlc_test(tlc_picture_device_trace_${phase} PictureDeviceTrace PictureDeviceTrace.cfg pass
+                     SIMPLEWALK picture_device_walk DATA PictureDeviceTraceData SEED ${phase} STEPS 3)
+        endforeach()
+        tlc_test(tlc_picture_device_trace_worker PictureDeviceTrace PictureDeviceTrace.cfg invariant PROPERTY TraceMatches
+                 SIMPLEWALK picture_device_walk DATA PictureDeviceTraceData SEED 1 STEPS 3 FAULTY worker)
+
         # The window's account state for a conversation (models/WindowLogin.tla): FrameHost walked over a fake server
         # and link, each trace a behaviour of the spec.
         add_executable(window_login_walk window_login_walk.cpp)
