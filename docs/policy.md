@@ -507,6 +507,20 @@ slot in the host's one ledger, counted with every other build on the machine, an
   only for the other AIs, whose own directories in it stay writable as their own entries; the temporary directories
   stay writable. A launcher reads an AI's standing instructions from the commit it checked, never the working tree.
 
+- An AI's configured directories (`ais.json` `writable_dirs` and `readable_dirs`, the driver's `--write-dir` and
+  `--read-dir`) are named by the server and opened by every layer under it as the file system resolves them, so a
+  link put in one's place would make the wall grant the link's target (`~/.ssh`, `~/Documents`, another AI's
+  directory). Each is granted only as an existing directory that is its own real path (no link in any component),
+  never the home directory or above it, never `~/.ssh`, `~/.nexus`, `~/.config/nova-bus` or a credential store (nor
+  one holding them), and never strictly inside a directory an AI writes (any AI's directory or `writable_dirs`, the
+  temporary directories), whose writer could rename it: `policy/ai_identity.py` refuses the driver's start on one,
+  `policy::configuredDirRefusal` drops it from the wall and logs why, and the Claude and RPC drivers refuse one that
+  is not its own real path. nexus-nova and nova-sandbox hold a wall root that is a link, or has one in its path,
+  to nothing, judge each grant as it resolves, and never grant the floor; on Linux nova-sandbox opens a granted
+  directory with `openat2(RESOLVE_NO_SYMLINKS)` where the kernel has it. `models/ConfiguredDirs.tla` holds that a
+  granted path is its own name and off the floor; its reversed witnesses (the name alone checked, or the real path
+  alone, which a swap between the check and the open defeats) are caught.
+
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 
