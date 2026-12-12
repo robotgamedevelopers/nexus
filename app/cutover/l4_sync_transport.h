@@ -95,7 +95,7 @@ private:
 
     core::link::Status ensure_channel_locked(const std::string& name, core::link::ChannelId& out_id) {
         if (name.empty()) {
-            return core::link::Status{core::link::Code::invalid, "empty channel name"};
+            return core::link::Status{core::link::Code::invalid, 0, "empty channel name"};
         }
         discover_channels_locked();
         auto it = by_name_.find(name);
