@@ -27,6 +27,7 @@
 
 #include "dbus_linux.h"
 #include "hotkey_portal.h"
+#include "linux_hotkey.h"
 
 extern char** environ;
 
@@ -48,7 +49,16 @@ int unit() {
     CHECK(portalRequestPath(":1.42", "nexus_7_create") ==
           "/org/freedesktop/portal/desktop/request/1_42/nexus_7_create");
     CHECK(portalRequestPath(":12.3.4", "t") == "/org/freedesktop/portal/desktop/request/12_3_4/t");
+    CHECK(hotkeyDesktop(hotkeySession(nullptr, "instance", nullptr)) == HotkeyDesktop::Hyprland);
+    CHECK(hotkeyDesktop(hotkeySession("", "", "socket")) == HotkeyDesktop::Sway);
+    CHECK(hotkeyDesktop(hotkeySession("KDE", "instance", "socket")) == HotkeyDesktop::Kde);
+    CHECK(hotkeyDesktop(hotkeySession(nullptr, nullptr, nullptr)) == HotkeyDesktop::Unset);
     CHECK(portalHotkeyWanted(nullptr));
+    CHECK(!portalHotkeyWanted("ubuntu:gnome"));
+    CHECK(!portalHotkeyWanted("kDe"));
+    CHECK(portalHotkeyWanted("Hyprland:GNOME"));
+    CHECK(portalHotkeyWanted("sway:KDE"));
+    CHECK(!portalHotkeyWanted("GNOME:Hyprland"));
     CHECK(!portalHotkeyWanted("KDE"));
     CHECK(!portalHotkeyWanted("KDE:plasma"));
     CHECK(portalHotkeyWanted("KDE-like"));
