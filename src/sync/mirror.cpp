@@ -58,6 +58,11 @@ bool Mirror::compacting(std::size_t id) const {
     return it != seen_.end() && it->second.held && it->second.compacting;
 }
 
+std::uint64_t Mirror::headsDownUntilMs(std::size_t id) const {
+    auto it = seen_.find(id);
+    return it != seen_.end() && it->second.held ? it->second.headsDownUntilMs : 0;
+}
+
 const Activity* Mirror::activity(std::size_t id) const {
     auto it = seen_.find(id);
     return it == seen_.end() || !it->second.held ? nullptr : &it->second.activity;
@@ -551,12 +556,14 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         }
         seen.tailFirst = view->first;
         if (!seen.held || seen.activity != view->activity || seen.agents != view->activeAgents ||
-                !(seen.credits == view->credits) || seen.compacting != view->compacting) {
+                !(seen.credits == view->credits) || seen.compacting != view->compacting ||
+                seen.headsDownUntilMs != view->info.headsDownUntilMs) {
             seen.held = true;
             seen.activity = view->activity;
             seen.agents = view->activeAgents;
             seen.credits = view->credits;
             seen.compacting = view->compacting;
+            seen.headsDownUntilMs = view->info.headsDownUntilMs;
             changed = true;
         }
         if (view->first > seen.next) {

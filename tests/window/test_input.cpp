@@ -6155,6 +6155,29 @@ void hideModeClassificationIsPolicy() {
     }
 }
 
+// The clock can run ahead of the server. Only clearing the deadline dismisses the hold.
+void headsDownCountdown() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    h.view.hideMode = true;
+    const std::size_t id = h.model.tab(0).id;
+    std::uint64_t deadline = 160001;
+    h.view.headsDownUntilMs = [&](std::size_t tab) { return tab == id ? deadline : 0; };
+    const auto shows = [&](std::uint64_t now, const std::string& text) {
+        h.view.calendar.valid = true;
+        h.view.calendar.unixSeconds = now;
+        h.frame();
+        h.frame();
+        return h.hasText(h.window(), text);
+    };
+    CHECK(shows(100, "Heads down · 1:01 left"));
+    CHECK(shows(101, "Heads down · 1:00 left"));
+    CHECK(shows(160, "Heads down · 0:01 left"));
+    CHECK(shows(161, "Heads down · Waiting for the server"));
+    deadline = 0;
+    CHECK(!shows(161, "Heads down · Waiting for the server"));
+}
+
 // The compaction bubble (Glenn, 2026-12-01: "Can we have compacting as a green bubble?", "bold white text", "a new
 // color -- not used yet."; docs/compaction.md): while the AI's harness compacts its context, one bubble at the foot of
 // its transcript, light blue with bold white words, "Compacting…"; when it ends, the same bubble, where it stood, reads
@@ -15062,6 +15085,7 @@ const InputCase kInputCases[] = {
     {"noModelUnderThePrompt", [] { noModelUnderThePrompt(); }},
     {"switchNoticeBubble", [] { switchNoticeBubble(); }},
     {"switchRunIsOneBubble", [] { switchRunIsOneBubble(); }},
+    {"headsDownCountdown", [] { headsDownCountdown(); }},
     {"compactionBubble", [] { compactionBubble(); }},
     {"compactionRunIsOneBubble", [] { compactionRunIsOneBubble(); }},
     {"nothingDrawsUnderTheScanner", [] { nothingDrawsUnderTheScanner(); }},

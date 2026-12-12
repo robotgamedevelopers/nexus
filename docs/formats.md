@@ -543,6 +543,12 @@ Cancellation keeps the enrollment owned and its URL empty until its process exit
 offer published, so sign-out cannot race a child that still holds or writes the account credential. An already
 received credential is still stored before a later explicit sign-out.
 
+### Heads-down display
+
+`SessionChange.heads_down_until_ms` carries the server deadline in Unix milliseconds. An older window skips
+the field. Zero or absent means no timer. The countdown is an estimate from the window clock. A window
+keeps showing the hold until the server clears the deadline. Only the server releases the queue.
+
 ### Session goals
 
 `SessionInfo.goal` and `goal_next_ms` are appended table fields. Empty text means inactive. For a [text reminder](goals.md#the-goal-on-the-server), the deadline is in server wall-clock milliseconds. A native goal has a zero deadline even while its objective is active. Old readers skip them and old writers default to no goal. The store appends optional tag

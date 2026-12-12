@@ -1947,6 +1947,7 @@ void FrameHost::wire() {
         return CreditsShown{credits.resetAt, std::move(credits.account)};
     };
     view->compacting = [this](std::size_t id) { return mirror.compacting(id); };
+    view->headsDownUntilMs = [this](std::size_t id) { return mirror.headsDownUntilMs(id); };
     view->goal = [this](std::size_t id) {
         const auto sessionId = mirror.session(id);
         if (const auto pressed = pressedGoals_.find(sessionId); pressed != pressedGoals_.end()) return pressed->second.text;

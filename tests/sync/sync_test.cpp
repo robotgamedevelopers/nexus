@@ -2779,6 +2779,25 @@ void out_of_credits_reaches_the_window() {
           "Réinitialisé le mar. 1 déc. 2026 à 12:30");
 }
 
+// Only the deadline changes. An older state has no timer, and an updated server clears it explicitly.
+void heads_down_deadline_reaches_the_window() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t id = m.tab(0).id;
+    SessionView v = tailFor("ada", {}, {}, Tail{});
+    Sessions wire;
+    CHECK(mirror.headsDownUntilMs(id) == 0);
+    for (const auto deadline : {0ull, 1800000000123ull, 1800000001123ull, 0ull}) {
+        v.info.headsDownUntilMs = deadline;
+        const Sessions state({std::make_shared<const SessionView>(v)});
+        wire.apply_string(state.diff_from(wire));
+        CHECK(wire == state);
+        CHECK(mirror.apply(m, wire));
+        CHECK(mirror.headsDownUntilMs(id) == deadline);
+        CHECK(mirror.headsDownUntilMs(m.tab(1).id) == 0);
+    }
+}
+
 // The compaction bubble (docs/compaction.md): a harness's compaction that is running is the session's `compacting`,
 // held in memory and never an entry; it crosses the link and a state file with the rest and reaches the window's
 // mirror; a compaction that ended is one entry marked `compaction`, which reaches the window's Entry; and Nexus's own
@@ -4770,6 +4789,7 @@ const Case kCases[] = {
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
+    {"heads_down_deadline_reaches_the_window", heads_down_deadline_reaches_the_window},
     {"compaction_reaches_the_window", compaction_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
     {"mid_turn_commands_render_below_growing_text", mid_turn_commands_render_below_growing_text},

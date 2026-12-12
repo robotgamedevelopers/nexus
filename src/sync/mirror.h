@@ -65,6 +65,8 @@ public:
     Credits credits(std::size_t id) const;
     // Whether that AI's harness is compacting its context now, as the last state applied that held the session says.
     bool compacting(std::size_t id) const;
+    // Unix milliseconds, zero when the session has no live hold or is no longer mirrored.
+    std::uint64_t headsDownUntilMs(std::size_t id) const;
 
     // The person chose session `id` for the AI tab at index `i` (sync/tab_sessions.h): from now on the tab shows it,
     // from its start, as a new tab does. Each session keeps its own draft: the tab's draft is kept for the session it
@@ -209,6 +211,7 @@ private:
         Activity activity = Activity::Idle;
         Credits credits{};
         bool compacting = false;
+        std::uint64_t headsDownUntilMs = 0;
         std::optional<std::vector<std::string>> busSenders;
         std::vector<BusSlot> bus;
         std::size_t visibleBus = 0;

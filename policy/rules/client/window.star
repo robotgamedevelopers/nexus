@@ -65,8 +65,8 @@ def _transcript_style(config):
 _COMMAND_HELP = [
     (["/clear"], "/clear", "Clear conversation"),
     (["/compact"], "/compact", "Compact conversation"),
+    (["/heads-down <minutes>"], "/heads-down", "Hold prompts. Use off to resume"),
     # Every session of this AI made one (Glenn, 2026-12-08: "just want to merge them all"; docs/merge.md).
-    (["/heads-down <minutes>"], "/heads-down", "Hold prompts until the timer ends"),
     (["/merge"], "/merge", "Merge sessions"),
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),

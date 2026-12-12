@@ -913,6 +913,8 @@ struct View {
     // With a server: whether the harness of a tab's AI (by Tab::id) is compacting its context now. The tab shows one
     // "Compacting…" bubble while it is, in the place the "Compacted" one then stands (docs/compaction.md). Unset: never.
     std::function<bool(std::size_t id)> compacting;
+    // Deadline for this tab's held prompts, in Unix milliseconds. Only a server update clears the hold.
+    std::function<std::uint64_t(std::size_t id)> headsDownUntilMs;
     // The goal a tab (by Tab::id) shows: the server's, or one the person just set with `/goal <text>`, from the press
     // until the server takes it or refuses it (FrameHost::pressedGoals_; Glenn, 2026-12-02: "everything driven by the
     // user from input, must have immediate change").

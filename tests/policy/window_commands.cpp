@@ -232,6 +232,10 @@ int main() {
         }
     }
     CHECK(sent(plan(host, "Enter", "/heads-down 15")));
+    for (const char* key : {"Enter", "Command+Enter", "Command+Shift+Enter"})
+        CHECK(sent(plan(host, key, "/heads-down off")));
+    CHECK(plan(server, "send", "/heads-down off", false).delivery == nexus::policy::Delivery::HeadsDown);
+    CHECK(plan(server, "queue", "/heads-down off", false).delivery == nexus::policy::Delivery::HeadsDown);
     CHECK(plan(server, "send", "/heads-down 15", false).delivery == nexus::policy::Delivery::HeadsDown);
     CHECK(plan(server, "queue", "/heads-down 5", false).delivery == nexus::policy::Delivery::HeadsDown);
     CHECK(plan(server, "send", "/heads-downstream", false).delivery == nexus::policy::Delivery::Send);
