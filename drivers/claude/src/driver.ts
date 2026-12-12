@@ -14,9 +14,10 @@
 // and fix, then the driver exits.
 //
 // Paid extra usage is the account owner's own choice (Glenn, 2026-12-03: "Yes, allow it" and "All accounts should!"):
-// a turn that starts drawing on it carries on, and the person is told once per driver process with a notice (an
-// `other` error with no turn, `extraUsage`), never a refusal. nexus never turns extra usage on and never buys usage
-// (Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
+// a turn that starts drawing on it carries on, never a refusal, and the person is shown nothing of it (Glenn,
+// 2026-12-12: "I don't even want to see this in nexus OK?"): one line in the driver's own log per process
+// (`extraUsage`). nexus never turns extra usage on and never buys usage (Glenn, 2026-12-03: "Just don't allow
+// *buying it* from inside nexus OK").
 //
 // The turn's state machine (the credential check, the push, stop and interrupt, settings, a lost --resume id, the
 // refusals) is models/ClaudeDriver.tla. Each step below that the model names is recorded through Host.step, and the
@@ -662,7 +663,7 @@ export class Driver {
     private session = '';
     private cost: number | undefined;
     private plan = '';
-    private extraUsageSaid = false;              // the notice that the account draws on paid extra usage, once
+    private extraUsageSaid = false;              // the log line that the account draws on paid extra usage, once
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
@@ -1436,14 +1437,15 @@ export class Driver {
         return true;
     }
 
-    /** The account began drawing on paid extra usage: the turn goes on, and the person is told once per process. */
+    /** The account began drawing on paid extra usage: the turn goes on, nothing is written to the server (the person
+     *  sees nothing of it: Glenn, 2026-12-12, "I don't even want to see this in nexus OK?"), and the driver's own log
+     *  says it once per process. */
     private extraUsage(): void {
         if (this.extraUsageSaid || this.ended) {
             return;
         }
         this.extraUsageSaid = true;
-        this.error(`${this.args.account} is now using paid extra usage`,
-            'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account', 'other');
+        this.host.log(`nexus-claude-driver: ${this.args.account} is now using paid extra usage; the turn goes on`);
     }
 
     private refuseCredential(cause: string, fix: string): void {

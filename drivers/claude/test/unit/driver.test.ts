@@ -511,7 +511,8 @@ void test('an init that names an API key ends the turn and the driver', async ()
     assert.ok(host.harness.calls.includes('close'));
 });
 
-void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, with one notice', async () => {
+void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, and nothing is shown', async () => {
+    // Glenn, 2026-12-12: "I don't even want to see this in nexus OK?": no line to the server, only the driver's log.
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'hi' }));
     await settle();
@@ -521,19 +522,18 @@ void test('paid extra usage (overage) is the account owner\'s choice: the turn g
     host.harness.emit(rateLimit(S, { isUsingOverage: true }), ...streamedText(S, 'm1', ['still here']), result(S));
     await settle();
     const out = host.take();
-    const errors = out.filter((m) => m.kind === 'error');
-    assert.equal(errors.length, 1);
-    assert.deepEqual(errors[0], { kind: 'error', cause: 'main is now using paid extra usage',
-        fix: 'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account',
-        code: 'other' });
+    assert.equal(out.filter((m) => m.kind === 'error').length, 0);
+    assert.ok(!out.some((m) => JSON.stringify(m).includes('extra usage')));
     assert.ok(out.some((m) => m.kind === 'text' && m.delta === 'still here'));
     const last = out[out.length - 1];
     assert.ok(last?.kind === 'done' && last.turn === 1 && last.outcome === 'ok');
     assert.equal(host.exitCode, undefined);
     assert.ok(!host.harness.calls.includes('close'));
+    assert.deepEqual(host.logs.filter((l) => l.includes('extra usage')),
+        ['nexus-claude-driver: main is now using paid extra usage; the turn goes on']);
 });
 
-void test('paid extra usage is said once per driver process, not per message or per turn', async () => {
+void test('paid extra usage is logged once per driver process and never written, on every message and turn', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
     await settle();
@@ -545,9 +545,10 @@ void test('paid extra usage is said once per driver process, not per message or 
     host.harness.emit(rateLimit(S, { isUsingOverage: true }), result(S));
     await settle();
     const out = host.take();
-    assert.equal(out.filter((m) => m.kind === 'error').length, 1);
+    assert.equal(out.filter((m) => m.kind === 'error').length, 0);
     assert.deepEqual(out.flatMap((m) => m.kind === 'done' ? [[m.turn, m.outcome]] : []), [[1, 'ok'], [2, 'ok']]);
     assert.equal(host.exitCode, undefined);
+    assert.equal(host.logs.filter((l) => l.includes('extra usage')).length, 1);
 });
 
 void test('--resume resumes that session and reports it', async () => {

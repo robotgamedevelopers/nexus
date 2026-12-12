@@ -441,8 +441,8 @@ async function event(rng: Rng, host: WalkHost, driver: Driver, last: { turn: num
         answerMail(driver, host, host.mail.splice(b.below(host.mail.length), 1));
         await settle();
     }
-    // Paid extra usage at any time, from a stream of its own as well: no refusal, the turn goes on, and the driver's one
-    // notice of it is no step of the model's (test/trace.ts).
+    // Paid extra usage at any time, from a stream of its own as well: no refusal, the turn goes on, and the driver
+    // writes nothing of it to the server (its own log says it once), so it is no step of the model's.
     if (!host.exited && host.extra.chance(5)) {
         const now = host.query;
         now.emit(rateLimit(now.session, { isUsingOverage: true }));

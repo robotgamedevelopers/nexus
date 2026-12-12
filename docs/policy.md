@@ -1138,7 +1138,9 @@ window's `prompt_command` (which keeps the account reminder's Enter and the wind
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
 nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
-allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
+allow *buying it* from inside nexus OK"). A turn that draws on them goes on silently: no notice, no bubble, nothing in
+the transcript (Glenn, 2026-12-12: "I don't even want to see this in nexus OK?"); `driver_messages` words no
+`extra_usage`, which the server keeps Quiet for a driver from before that still says it. A harness's own command that would buy usage, change a plan or turn extra
 usage on (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`; any case,
 any words after; `_PURCHASE_COMMANDS` in `server/conversation.star`) is answered by the server in every state with one
 notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings,
