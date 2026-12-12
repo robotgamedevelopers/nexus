@@ -44,7 +44,9 @@ removed by default; any of them can be switched to listing only.
   (`quiet_hours`, default 24; `clone_quiet_days`, default 7, for clones). The newest file's time counts, not the
   directory's.
 - **What a person marks.** A directory holding a `.nexus-keep` file is never removed, and nothing below it is
-  searched. Paths in `housekeeping.keep` are skipped the same way.
+  searched. Paths in `housekeeping.keep` are skipped the same way. Nor is any directory a mark or a kept path sits
+  in: a build tree with `build/sub/.nexus-keep`, or with a kept path inside it, is kept whole, and so is one with a
+  directory the run cannot read, where a mark could hide. The search for a mark follows no link.
 - **Memory, cairns, logins, the server's stores.** These live outside the roots, or are not a removable class.
   `~/.nexus` cannot be a root.
 
