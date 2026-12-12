@@ -1066,6 +1066,20 @@ void security_and_edge_hardening() {
         CHECK_OK(nexus::core::platform::read_file(victim_b, 1024, victim_b_after));
         CHECK(victim_b_after == "untouched-b");
 
+        // Case B2: pre-existing FIFO at log_file_path must be rejected non-blockingly at submit
+        const std::string fifo_log = base + "/job_fifo.log";
+        fs::remove(fifo_log);
+        CHECK(::mkfifo(fifo_log.c_str(), 0600) == 0);
+        JobSpec sp_fifo;
+        sp_fifo.principal = "worker-ai";
+        sp_fifo.name = "fifo-log";
+        sp_fifo.argv = {self, "job-noise"};
+        sp_fifo.wall.profile_id = "ai-sandbox";
+        sp_fifo.log_file_path = fifo_log;
+        JobRecord rec_fifo;
+        CHECK(!mgr.submit(sp_fifo, rec_fifo).ok());
+        fs::remove(fifo_log);
+
         // Case C: newly created log_file_path must have 0600 permissions
         const std::string mode_log = base + "/mode_job.log";
         JobSpec sp_c;
@@ -1135,6 +1149,14 @@ void security_and_edge_hardening() {
         FileAuditSink link_sink(audit_link);
         AuditRecord rec{1, 1700300000, AuditKind::job_spawn, "emma", "j1", "ok", ""};
         CHECK(!link_sink.append(rec).ok());
+
+        const std::string audit_fifo = base + "/audit_fifo.tsv";
+        fs::remove(audit_fifo);
+        CHECK(::mkfifo(audit_fifo.c_str(), 0600) == 0);
+        FileAuditSink fifo_sink(audit_fifo);
+        CHECK(fifo_sink.all().empty());
+        CHECK(!fifo_sink.append(rec).ok());
+        fs::remove(audit_fifo);
         std::string victim_after;
         CHECK_OK(nexus::core::platform::read_file(audit_victim, 1024, victim_after));
         CHECK(victim_after == "audit-untouched");

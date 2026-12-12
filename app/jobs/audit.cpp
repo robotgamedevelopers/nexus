@@ -1,5 +1,6 @@
 #include "jobs/jobs.h"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <cerrno>
@@ -80,10 +81,14 @@ bool read_regular_nofollow(const std::string& path, std::string& out) {
         const ssize_t n = ::read(fd, buf, sizeof buf);
         if (n > 0) {
             out.append(buf, static_cast<std::size_t>(n));
-        } else if (n < 0 && errno == EINTR) {
+        } else if (n == 0) {
+            break;
+        } else if (errno == EINTR) {
             continue;
         } else {
-            break;
+            ::close(fd);
+            out.clear();
+            return false;
         }
     }
     ::close(fd);

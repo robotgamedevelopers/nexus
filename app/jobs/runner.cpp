@@ -5,20 +5,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <cerrno>
-#include <signal.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#if defined(__APPLE__)
-#include <libproc.h>
-#endif
-#endif
 #include <fstream>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,9 +15,15 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 #endif
 #include <sstream>
 
