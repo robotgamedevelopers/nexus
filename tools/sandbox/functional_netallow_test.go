@@ -37,14 +37,15 @@ func listenCounted(t *testing.T, network, addr string) (*counted, error) {
 	return c, nil
 }
 
-// arrived says whether a connection reached the listener since the last ask. A
-// connect the wall let through has been accepted by the time the command exits, so a
-// short wait is the wait for the accept goroutine, not for the network.
-func (c *counted) arrived() bool {
+// arrived says whether a connection reached the listener within wait. A connect the wall
+// let through has been queued by the time the command exits, so the wait is for the
+// accept goroutine on a loaded machine, not for the network: a reached step waits long,
+// so its accept is never left behind for a later refused step to see.
+func (c *counted) arrived(wait time.Duration) bool {
 	select {
 	case <-c.accepted:
 		return true
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(wait):
 		return false
 	}
 }
@@ -99,7 +100,7 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	_, b4, b6 := loopbackPair(t)
 	linux := runtime.GOOS == "linux"
 
-	dial := func(allow []string, to *counted) (int, bool) {
+	dial := func(allow []string, to *counted, wait time.Duration) (int, bool) {
 		t.Helper()
 		args := []string{"--read", filepath.Dir(self), "--write", job, "--net-deny"}
 		for _, a := range allow {
@@ -109,17 +110,17 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 		if code == 125 {
 			t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 		}
-		return code, to.arrived()
+		return code, to.arrived(wait)
 	}
 	reached := func(what string, allow []string, to *counted) {
 		t.Helper()
-		code, got := dial(allow, to)
+		code, got := dial(allow, to, 10*time.Second)
 		assert.Equal(t, 0, code, "%s: allowed %v, dialled %s", what, allow, to.addr)
 		assert.True(t, got, "%s: the listener at %s saw the connect", what, to.addr)
 	}
 	refused := func(what string, allow []string, to *counted) {
 		t.Helper()
-		code, got := dial(allow, to)
+		code, got := dial(allow, to, 500*time.Millisecond)
 		assert.Equal(t, 1, code, "%s: allowed %v, dialled %s", what, allow, to.addr)
 		assert.False(t, got, "%s: nothing reached %s", what, to.addr)
 	}
