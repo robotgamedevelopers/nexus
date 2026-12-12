@@ -14,6 +14,7 @@
 #include <windows.h>
 #endif
 #include "check.h"
+#include "scoped_work_dir.h"
 
 using namespace nexus::core;
 using platform::Code;
@@ -234,6 +235,7 @@ int main(int argc, char** argv) {
         platform::ExitStatus ended;
         return boot::launch(argv[2], boot::system_clock(), boot::LaunchOptions{}, ended).ok() ? 0 : 1;
     }
+    check::ScopedCoreWorkDir scoped_work_dir;
     root = fs::absolute("root").string();
     builds = fs::absolute("builds").string();
     fs::remove_all(root);

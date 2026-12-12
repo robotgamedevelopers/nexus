@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "link/link.h"
 #include "platform/platform.h"
 
@@ -432,6 +433,7 @@ void test_file_store_restarts() {
 }  // namespace
 
 int main() {
+    check::ScopedCoreWorkDir scoped_work_dir;
     test_layout_and_counter_exhaustion();
     test_no_session_without_store();
     test_epochs_used_up();

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "children.h"
 #include "crypto/pq_sign.h"
 #include "supervisor/supervisor.h"
@@ -330,6 +331,7 @@ int main(int argc, char** argv) {
     const int child = app_child_main(argc, argv);
     if (child >= 0) return child;
 
+    check::ScopedCoreWorkDir scoped_work_dir;
     const std::string root = fs::absolute("sup_func_root").string();
     fs::remove_all(root);
     test_signer().install_trusted_keys(root);

@@ -17,6 +17,11 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <map>
 #include <memory>
 #include <set>
@@ -901,10 +906,15 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
     // while using REAL Supervisor state machine + real FileRecordStore/CoreRecord checks, we give each
     // running seed a tiny per-thread scratch root for static app manifests (placed once per app id), while
     // RecordStore uses FaultDiskStore (which exercises real record::encode/decode/validate on every save)!
-    const std::string thread_root = "/tmp/emma-dst-w" + std::to_string(worker_id);
+#if defined(_WIN32)
+    const auto dst_pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto dst_pid = static_cast<unsigned long>(::getpid());
+#endif
+    const std::string thread_root = "/tmp/emma-dst-p" + std::to_string(dst_pid) + "-w" + std::to_string(worker_id);
     if (real_io) {
         Rng real_rng(seed ^ 0x9e3779b97f4a7c15ULL);
-        run_real_io_check("/tmp/emma-dst-realio-w" + std::to_string(worker_id) + "-" + std::to_string(seed), real_rng);
+        run_real_io_check("/tmp/emma-dst-realio-p" + std::to_string(dst_pid) + "-w" + std::to_string(worker_id) + "-" + std::to_string(seed), real_rng);
     }
 
     const std::string v0_id = make_build_id(seed, 0);
