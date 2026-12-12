@@ -336,9 +336,19 @@ void test_live_dso_surface_and_swap_handover() {
 
 } // namespace
 
-int main() {
-    test_overlay_controller_and_rescue_guard();
-    test_handover_envelope_roundtrip();
-    test_live_dso_surface_and_swap_handover();
+int main(int argc, char** argv) {
+    const bool all = argc == 1;
+    const bool unit = argc == 2 && std::strcmp(argv[1], "--unit") == 0;
+    const bool functional = argc == 2 && std::strcmp(argv[1], "--functional") == 0;
+    if (!all && !unit && !functional) {
+        std::fprintf(stderr, "usage: application_bridge_test [--unit|--functional]\n");
+        return 2;
+    }
+    if (all || unit) test_handover_envelope_roundtrip();
+    if (all || functional) {
+        // Overlay construction can query the desktop even before the test installs its window source.
+        test_overlay_controller_and_rescue_guard();
+        test_live_dso_surface_and_swap_handover();
+    }
     return 0;
 }
