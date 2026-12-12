@@ -1658,6 +1658,37 @@ void test('nexus_ask_secret over the SDK MCP server: writes ask-secret after ser
     }
 });
 
+// The RPC driver runs every case for each of its harnesses in test_secret_tool.py.
+void test('nexus_ask_secret agrees with the shared dialog cases', async () => {
+    interface DialogCase {
+        name: string;
+        request: {account: string; what: string; why: string};
+        reply?: {outcome: 'stored'} | {outcome: 'refused'; reason: string};
+        result: string;
+    }
+    const path = new URL('../../../../../tests/driver/ask_secret_cases.json', import.meta.url);
+    const { cases } = JSON.parse(readFileSync(path, 'utf8')) as {cases: DialogCase[]};
+    assert.ok(cases.length > 0);
+    for (const c of cases) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'server', features: ['secrets'] }));
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
+        await settle();
+        const { account, what, why } = c.request;
+        const pending = host.harness.start.askSecret(account, what, why);
+        await settle();
+        if (c.reply) {
+            assert.deepEqual(host.take(), [{ kind: 'ask-secret', ask: 1, ...c.request }], c.name);
+            driver.feed(line({ kind: 'secret', ask: 1, ...c.reply }));
+        } else {
+            assert.deepEqual(host.take(), [], c.name);
+        }
+        assert.equal(await pending, c.result, c.name);
+        host.harness.emit(result(S));
+        await settle();
+    }
+});
+
 void test('nexus_ask_secret without a server line naming secrets answers refused: no-client without writing ask-secret', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
