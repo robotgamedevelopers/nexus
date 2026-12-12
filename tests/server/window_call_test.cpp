@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -9,7 +10,7 @@
 
 // Drivers and the Hub see a real prompt and a house line over in-memory pipes.
 // Only the UDP endpoints and the window's policy library are stood in for.
-static int routeFromPrompt() {
+static int routeFromPrompt(bool peerSteers) {
     using namespace nexus::server;
     namespace drv = nexus::driver;
     namespace ns = nexus::sync;
@@ -99,6 +100,22 @@ static int routeFromPrompt() {
     CHECK(!sender.call.id && replies().size() == 1);
     CHECK(replies()[0].nonce == house.nonce && replies()[0].receipt.find("the reply") != std::string::npos);
 
+    if (peerSteers) {
+        // The same call on the same live link now fails once a peer steers this turn.
+        image.hub->setBusSenders({{"ada", {"bea"}}});
+        CHECK(image.hub->receiveBus("ada", "100-0", "bea", "show settings", "show settings", &why));
+        CHECK(image.serve());
+        CHECK(std::any_of(proc->got.begin(), proc->got.end(), [&](const auto& message) {
+            const auto* steer = std::get_if<drv::Steer>(&message);
+            return steer && !steer->person && steer->turn == house.turn;
+        }));
+        CHECK(ask('b'));
+        CHECK(!sender.call.id && !other.call.id);
+        CHECK(replies().size() == 2 && replies()[1].nonce == house.nonce);
+        CHECK(replies()[1].error.find("fresh prompt") != std::string::npos);
+        return 0;
+    }
+
     CHECK(ask('b'));
     CHECK(!receiveUi(sender, reply, finish)); // stale number from the completed call
     CHECK(!expireUi(sender, now + 14999, finish));
@@ -153,7 +170,8 @@ static int routeFromPrompt() {
 }
 
 int main() {
-    CHECK(routeFromPrompt() == 0);
+    CHECK(routeFromPrompt(false) == 0);
+    CHECK(routeFromPrompt(true) == 0);
     using namespace nexus::server;
     nexus::driver::House h;
     h.verb = "check";

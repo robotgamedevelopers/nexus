@@ -35,8 +35,8 @@ pub const CLIENT_KEYS: &[&str] = &[
 ];
 
 /// What AGENTS.md's "How nexus behaves (locked: the owner's decisions)" fixes, by the setting that would change it, and
-/// the rule. Readable through show; a set, an unset or an undo that touches one is refused. Only the owner changes a
-/// locked rule, in AGENTS.md and the shipped defaults, never in a person's layer.
+/// the rule. Show can read these settings. Set, unset and apply cannot supply new overrides.
+/// Undo can restore a previous local value from history, subject to window validation.
 pub const LOCKED: &[(&str, &str)] = &[
     ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
@@ -54,13 +54,18 @@ pub const LOCKED: &[(&str, &str)] = &[
     ("ui_scroll", "scrolling is like Safari on macOS, with the owner's tuning (AGENTS.md, \"Scrolling\")"),
 ];
 
-/// The key's parts: dot-separated, each part nonempty, the first a client config key.
-pub fn key_path(key: &str) -> Result<Vec<String>> {
+fn parse_path(key: &str) -> Result<Vec<String>> {
     let parts: Vec<String> = key.split('.').map(str::to_owned).collect();
     ensure!(
         !key.is_empty() && parts.iter().all(|p| !p.is_empty()) && parts.len() <= 8,
         "\"{key}\" is not a setting's key: dot-separated names, such as transcript_style.scanner_motion"
     );
+    Ok(parts)
+}
+
+/// The key's parts: dot-separated, each part nonempty, the first a client config key.
+pub fn key_path(key: &str) -> Result<Vec<String>> {
+    let parts = parse_path(key)?;
     if !CLIENT_KEYS.contains(&parts[0].as_str()) {
         bail!(
             "\"{}\" is not a setting of the window. The window's settings are: {}",
@@ -278,7 +283,7 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
         });
     }
     let mut after = settings.clone();
-    let (key, before, new, undoes) = match verb {
+    let (key, path, new, undoes) = match verb {
         "set" | "unset" => {
             let key = field(request, "key")?;
             let path = key_path(key)?;
@@ -290,21 +295,19 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
             } else {
                 None
             };
-            (key.to_owned(), get(settings, &path).cloned(), new, None)
+            (key, path, new, None)
         }
         "undo" => {
             let Some(&last) = in_effect(history).last() else { bail!("there is nothing to undo") };
             let entry = &history[last];
             let key = entry.get("key").and_then(Value::as_str).ok_or_else(|| anyhow!("history entry {last} has no key"))?;
-            if let Some(why) = locked(key) {
-                bail!(why);
-            }
-            let path = key_path(key)?;
-            (key.to_owned(), get(settings, &path).cloned(), entry.get("before").cloned(), Some(last))
+            // A recorded key may have been locked or retired since the edit.
+            // As with apply undo, the window validates the restored settings.
+            (key, parse_path(key)?, entry.get("before").cloned(), Some(last))
         }
         other => bail!("\"{other}\" is not a verb that changes the layer: set, unset, apply or undo"),
     };
-    let path = key_path(&key)?;
+    let before = get(settings, &path).cloned();
     put(&mut after, &path, new.clone())?;
     let mut entry = json!({"n": history.len(), "time": time, "who": who, "ai": ai, "verb": verb, "key": key});
     if let Some(before) = &before {
@@ -532,6 +535,24 @@ mod tests {
         assert_eq!(s, json!({}));
         run(&mut s, &mut h, request("undo", "", None)).unwrap();
         assert_eq!(s, json!({"ui_colors": {"clock_ink": "#ffffff"}}));
+    }
+
+    #[test]
+    fn undo_can_pass_edits_to_now_locked_and_retired_keys() {
+        let mut s = json!({"ui_style": {"zoom_step": 0.2}, "retired_pref": true});
+        let mut h = vec![
+            json!({"verb": "set", "key": "ui_style.zoom_step", "before": 0.1, "after": 0.2}),
+            json!({"verb": "set", "key": "retired_pref", "after": true}),
+        ];
+        for key in ["ui_style.zoom_step", "retired_pref"] {
+            assert!(plan(&s, &h, &request("unset", key, None)).is_err());
+        }
+        run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert_eq!(s, json!({"ui_style": {"zoom_step": 0.2}}));
+        assert_eq!(h[2]["undoes"], 1);
+        run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert_eq!(s, json!({"ui_style": {"zoom_step": 0.1}}));
+        assert_eq!(h[3]["undoes"], 0);
     }
 
     #[test]

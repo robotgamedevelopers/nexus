@@ -21,7 +21,12 @@ int main() {
     CHECK(parseTemplate(stamp, doc, why));
     CHECK(doc.origin == origin && doc.revision == 1 && doc.revisions.size() == 3);
     CHECK(doc.leaves.at("ui_style.x") == R"([1,"q"])");
-    CHECK(templateConfig(doc.leaves) == first);
+    // The encoder orders object keys, so the input's zoom-before-x spelling must
+    // round-trip to the canonical x-before-zoom form with all values unchanged.
+    const auto canonical = templateConfig(doc.leaves);
+    CHECK(canonical == R"({"version":1,"settings":{"sounds":true,"ui_style":{"x":[1,"q"],"zoom":2}}})");
+    decltype(doc.leaves) decoded;
+    CHECK(templateLeaves(canonical, decoded, why) && decoded == doc.leaves);
     CHECK(templateConfig({{"x", "1"}, {"x.y", "2"}}).empty());
     const auto initial = stamp;
     base.crash(base.plan_all(false));
