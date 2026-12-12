@@ -56,7 +56,7 @@ func landlockABI() (int, bool) {
 func host() linuxHost {
 	abi, ok := landlockABI()
 	low, high := ephemeralRange("/proc/sys/net/ipv4/ip_local_port_range")
-	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverDir: resolverDirOf("/etc/resolv.conf"),
+	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverFile: resolverFileOf("/etc/resolv.conf"),
 		ephemeralLow: low, ephemeralHigh: high}
 }
 

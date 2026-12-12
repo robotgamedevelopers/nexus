@@ -40,15 +40,13 @@
 ;; mach-lookup is narrowed to the services ordinary commands need, measured by growing
 ;; the set until a shell, git, curl to an https name, node and `go mod download` ran:
 ;;   opendirectoryd.libinfo  getpwuid(3) and getaddrinfo(3)
-;;   SecurityServer          TLS trust evaluation (curl)
 ;;   system.logger           os_log(3), which libsystem calls on many paths
-;;   trustd.agent            SecTrustEvaluateWithError, which Go's crypto/x509 calls
+;;   trustd.agent            SecTrustEvaluateWithError (TLS trust evaluation)
+;; securityd (user Keychain IPC) is intentionally omitted.
 ;; An unqualified (allow mach-lookup) was measured to let pbpaste read the clipboard;
-;; under this set it fails. `launchctl print system` and `security list-keychains`
-;; (file names only, no secret) still answer under it.
+;; under this set it fails.
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo")
-  (global-name "com.apple.SecurityServer")
   (global-name "com.apple.system.logger")
   (global-name "com.apple.trustd.agent"))
 
