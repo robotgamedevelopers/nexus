@@ -147,6 +147,15 @@ Where they are put together, and under what name your harness shows them:
   (`drivers/rpc/nexus_rpc/codex_account.py`);
   Antigravity and Grok see it as `nexus_project` (Grok through its `search_tool` and `use_tool`, as
   `nexus_project__<tool>`); Muse as `mcp__nexus__<tool>`.
+- Antigravity asks before each MCP call. The account's `settings.json` (`_SETTINGS` in
+  `drivers/rpc/nexus_rpc/antigravity_account.py`) denies agy's own file, command and URL tools and makes every
+  `mcp(*)` call an ask. agy sends `session/request_permission`, and `Rpc.read` in `drivers/rpc/nexus_rpc/driver.py`
+  answers it at once with `project_tools.permission`: allowed only for a served tool on `nexus_project`, on the turn's
+  own session. agy 1.5.30 applies a deny rule before asking, so a deny of `mcp(*)` would refuse every nexus tool.
+  agy has no timeout of its own for this request: an unanswered one holds the call and the prompt open until the
+  client answers or cancels, and the call never runs on silence. Recorded against agy 1.5.30 with no Google login in
+  `drivers/rpc/fixtures/antigravity-1.5.30-mcp-{allow,deny,unanswered}.json` (`drivers/rpc/agy_permission_recorder.py`),
+  replayed by `drivers/rpc/test_antigravity_mcp_permission.py`.
 
 How a call runs and where your arguments are checked. First the harness checks them against the schema the driver
 advertised (one definition for both drivers: `drivers/rpc/nexus_rpc/tools.json`, read by `served.py` and

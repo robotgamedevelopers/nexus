@@ -1,0 +1,274 @@
+{
+  "source": "agy 1.5.30 (linux x86_64, the updater's build) acp --agent nexus-project in a throwaway room and home, against a scripted Gemini gateway (AGY_LLM_GATEWAY_URL, no Google login) and a fake nexus_project MCP server, by drivers/rpc/agy_permission_recorder.py on the vision bench, 2026-12-12: the model calls call_mcp_tool nexus_project/project_shell; settings.json asks for mcp(*) (antigravity_account._SETTINGS); the client answers session/request_permission with allow_once, and the tool runs; every message agy sent with a method, in order",
+  "settings": {
+    "useG1Credits": true,
+    "permissions": {
+      "deny": [
+        "read_file(*)",
+        "write_file(*)",
+        "command(*)",
+        "read_url(*)",
+        "execute_url(*)"
+      ],
+      "ask": [
+        "mcp(*)"
+      ]
+    }
+  },
+  "session": "3fb5cd63-0795-408a-be39-68c334069be2",
+  "messages": [
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "available_commands_update",
+          "availableCommands": [
+            {
+              "name": "plan",
+              "description": "Plan carefully before executing a task."
+            },
+            {
+              "name": "learn",
+              "description": "Reflect on recent successes or corrections to capture reusable skills or rules."
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 0,
+          "size": 1048576
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 15,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 10,
+                "outputTokens": 5,
+                "cachedReadTokens": 0,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 0,
+                "totalTokens": 15
+              }
+            }
+          }
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "517c72d7-9d02-4e4a-9107-39ff508ff630",
+          "name": "call_mcp_tool",
+          "args": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          },
+          "status": "in_progress",
+          "kind": "execute",
+          "title": "MCP Tool project_shell",
+          "rawInput": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          }
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "517c72d7-9d02-4e4a-9107-39ff508ff630",
+          "name": "call_mcp_tool",
+          "args": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          },
+          "status": "pending",
+          "kind": "execute",
+          "title": "MCP Tool project_shell",
+          "rawInput": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          }
+        }
+      }
+    ],
+    [
+      "session/request_permission",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "toolCall": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "517c72d7-9d02-4e4a-9107-39ff508ff630",
+          "name": "call_mcp_tool",
+          "args": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          },
+          "status": "pending",
+          "kind": "execute",
+          "title": "MCP Tool project_shell",
+          "rawInput": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          }
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "deny",
+            "name": "Deny",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "1"
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "517c72d7-9d02-4e4a-9107-39ff508ff630",
+          "name": "call_mcp_tool",
+          "args": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          },
+          "status": "in_progress",
+          "kind": "execute",
+          "title": "MCP Tool project_shell",
+          "rawInput": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          }
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "517c72d7-9d02-4e4a-9107-39ff508ff630",
+          "name": "call_mcp_tool",
+          "args": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          },
+          "status": "completed",
+          "kind": "execute",
+          "title": "MCP Tool project_shell",
+          "rawInput": {
+            "Arguments": {
+              "command": "hostname"
+            },
+            "ServerName": "nexus_project",
+            "ToolName": "project_shell"
+          },
+          "rawOutput": "recorder-host",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "recorder-host"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "Done."
+          },
+          "messageId": "step-3"
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "3fb5cd63-0795-408a-be39-68c334069be2",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 15,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 20,
+                "outputTokens": 10,
+                "cachedReadTokens": 0,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 0,
+                "totalTokens": 30
+              }
+            }
+          }
+        }
+      }
+    ]
+  ]
+}
