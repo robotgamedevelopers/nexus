@@ -27,7 +27,7 @@ def can_skip(path):
             or "toolchain" in name.lower()
             or name in {"go.mod", "go.sum", "package-lock.json", "Cargo.toml", "package.json"}
             or path in {"docs/setup.md", "docs/the-code-that-runs-you.md",
-                        "docs/nova-tools.md", "AGENTS.md"}):
+                        "docs/nova-tools.md", "docs/tailscale.md", "docs/ROADMAP.md", "AGENTS.md"}):
         return set()
     if (path in {"README.md", "docs/roadmap.sexp"}
             or (path.startswith("docs/") and path.endswith(".md"))):

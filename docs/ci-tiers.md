@@ -38,8 +38,9 @@ The Linux `paths` job compares the checked-out merge tree with its first parent
 after verifying both event SHAs. A move counts at both paths. Each job runs unless every changed path allows it to skip. Shared files,
 unknown paths, build inputs, pins, workflow edits, uncertain diffs, pushes and
 manual runs keep the full set. Only in-place edits to prose Markdown or docs/roadmap.sexp
-select the roadmap lint. AGENTS.md, docs/nova-tools.md, the setup guide and the code-that-runs-you page
-are test inputs, and icons are built into apps.
+select the roadmap lint. The full set runs for AGENTS.md, docs/nova-tools.md, docs/setup.md,
+docs/the-code-that-runs-you.md, docs/tailscale.md and the docs/ROADMAP.md
+page template. Icons are built into apps and also run the full set.
 
 The macOS jobs can skip Linux, Windows and Android app paths. Linux
 and Android jobs can skip macOS app paths. iOS paths run every job. The standalone Tailscale

@@ -33,6 +33,7 @@ class Selection(unittest.TestCase):
         for path in ("ios/App.swift", "src/platform_ios.mm", "src/android_x/a.cpp",
                      "linuxtools/a", "src/foo_linux.cmake", "src/window_app.cpp", "src/ios_lock.cpp", "tools/a.go", "watch/a.cpp",
                      "LICENSE", "src/tailscale/NOTICES.md", "docs/nova-tools.md", "AGENTS.md",
+                     "docs/tailscale.md", "docs/ROADMAP.md",
                      "tests/android/sample.cpp", "tests/ios/sample.cpp", "src/a_win.cpp.in", "src/a_mac.mm.in",
                      "src/foo/command.cpp", "src/model.h", "src/style.h", "src/account_menu.h",
                      "src/server/ui_call.cpp", "src/driver/a.cpp", "tests/driver/usage_card_cases.json",
