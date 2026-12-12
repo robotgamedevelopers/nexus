@@ -64,6 +64,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Compare with the merge commit's first parent (the PR base), or the previous main.
+          fetch-depth: 2
+      - name: The executable exceptions can only shrink
+        run: |
+          python3 -I .github/one_program_test.py
+          python3 -I .github/one_program.py --base HEAD^1
       - name: The check refuses a GitHub-hosted runner, as planted
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
@@ -146,6 +152,8 @@ jobs:
           dir: ${{ env.NEXUS_BUILD }}
           targets: nexus
           selection: -L ^tier_pr$ -R ${{ env.NEXUS_MAC_LINK }}
+      - name: Only the one executable in Nexus.app
+        run: python3 -I .github/one_program.py --app "$NEXUS_BUILD/Nexus.app"
       # Nexus.app and nexus-server (one program) load only the operating system's libraries: nothing from Homebrew,
       # so a brew upgrade can never stop an installed nexus starting (.github/system-libraries.sh; its planted listings
       # first).

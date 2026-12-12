@@ -49,6 +49,10 @@ No other program is built (Glenn, 2026-11-30: "The whole point is nexus is singl
 word of this program, and what an AI uses is an MCP tool the server serves, never a program it runs. `build_unit_one_program`
 holds it: every executable target of a configure is this program, a test (its sources under a `tests/` folder), or
 on the list in `tests/build/one_program_check.cmake`, which only shrinks (`docs/roadmap.sexp`, `t-one-app`).
+CI also runs `python3 -I .github/one_program.py --base HEAD^1` on the pull request merge commit. It compares
+the target exceptions, setup's staged helpers, executable scripts in drivers and src, and Go commands against
+the base. Removing a helper therefore retires its exception. The Mac build checks the actual app with
+`--app <build>/Nexus.app`, allowing the program and its loadable client module.
 
 The server mode never touches AppKit: no application is made, so a server started by launchd or over ssh has no Dock
 icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts
