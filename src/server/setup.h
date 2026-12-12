@@ -174,7 +174,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
 // The steps that make the drivers' Python environment `venv` (its interpreter `venvPython`) from the checkout `source`,
 // with uv when `uv` names it, else `python3`'s venv and pip; `haveVenv` when the interpreter is there already. What comes
 // from the network is source/policy/requirements.lock alone, each wheel by its sha256; nexus's own packages are then
-// built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply).
+// built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply). Each uv
+// step has --no-config: no uv.toml or [tool.uv] (the person's, or one where it runs) can name another index for it.
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
                                                   bool haveVenv, const std::string& source);
