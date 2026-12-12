@@ -632,7 +632,7 @@ void FrameHost::deliver(Submission submission) {
         if (afterChoice) {
             // Shown sending from the press; sent once the choice lands.
             view->outgoing.push_back({tabId, 0, action.text, false, session});
-            afterChoice_[session].push_back({tabId, std::move(action)});
+            afterChoice_[session].push_back({tabId, std::move(action), aiName});
         } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
             auto shown = action.text;
             const auto* before = accountState_.find(session);
@@ -655,6 +655,20 @@ void FrameHost::deliver(Submission submission) {
     upload_ = ready->get_future();
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     activeUpload_ = ActiveUpload{aiName, action.text, session, tabId, blipped, cancelled};
+    // Cleanup must use the original destination, even if the person switches servers meanwhile.
+    discardUpload_ = [target = host, local = localServer, throughWsl = wsl, aiName, instance,
+                      run = uploadCommand](const UploadResult& result) {
+        bool ok = true;
+        for (const auto& [path, bytes] : result.placed) {
+            const auto slash = path.rfind('/');
+            const std::string header = aiName + "\n" + instance + "\n" + path.substr(slash + 1) +
+                "\n-1\n" + path.substr(9, slash - 9) + "\n" + std::to_string(bytes->size()) + "\n";
+            auto command = receiveCommand(target, local, throughWsl);
+            auto reply = run ? run(command, 120, header + *bytes) : runCommandWithInput(command, 120, header + *bytes);
+            if (reply.end != CommandResult::End::Exited || reply.code || reply.out != "discarded\n") ok = false;
+        }
+        return ok;
+    };
     auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
             target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
             run = uploadCommand, blipped, cancelled]() mutable {
@@ -707,32 +721,77 @@ void FrameHost::deliver(Submission submission) {
 // Both plain stop and stop-all are a blank slate for this AI across its sessions.
 // The worker can already be in receiveCommand or its result can be waiting in upload_.
 // Leave the budget charged until it returns, but remove the sending bubble on the press.
-void FrameHost::cancelUploads(const std::string& ai) {
+void FrameHost::cancelUploads(const std::string& ai, sync::SessionId only) {
+    auto matches = [&](const auto& item) {
+        return item.ai == ai && (!only || item.action.session == only);
+    };
+    bool droppedSetting = false;
     std::erase_if(afterUpload_, [&](const Submission& item) {
-        if (item.ai != ai) return false;
+        if (!matches(item)) return false;
         if (item.blipped) unblip(item.action.session);
+        else droppedSetting = true;
         attachments_.uploaded(item.files);
         return true;
     });
-    if (!activeUpload_ || activeUpload_->ai != ai || activeUpload_->cancelled->exchange(true)) return;
+    auto forget = [&](size_t tab, sync::SessionId session, const std::string& text) {
+        view->forgetSending(tab, text);
+        std::erase_if(view->outgoing, [&](const auto& bubble) {
+            return bubble.tab == tab && bubble.session == session && bubble.action == 0 && bubble.text == text;
+        });
+    };
+    for (auto it = afterChoice_.begin(); it != afterChoice_.end();) {
+        std::erase_if(it->second, [&](const AfterChoice& item) {
+            if (!matches(item)) return false;
+            forget(item.tab, item.action.session, item.action.text);
+            unblip(item.action.session);
+            return true;
+        });
+        if (it->second.empty()) it = afterChoice_.erase(it);
+        else ++it;
+    }
+    if (droppedSetting) view->problem = "Queued commands for " + ai + " were cancelled.";
+    if (!activeUpload_ || activeUpload_->ai != ai || (only && activeUpload_->session != only)) return;
     const auto& upload = *activeUpload_;
+    upload.cancelled->store(true);
     if (upload.blipped) unblip(upload.session);
-    view->forgetSending(upload.tab, upload.original);
-    std::erase_if(view->outgoing, [&](const auto& bubble) {
-        return bubble.tab == upload.tab && bubble.session == upload.session &&
-               bubble.action == 0 && bubble.text == upload.original;
-    });
+    forget(upload.tab, upload.session, upload.original);
+    parked_.push_back({std::move(upload_), std::move(uploadWorker_), std::move(discardUpload_)});
+    activeUpload_.reset();
+    finishUpload(); // let other AIs proceed in submission order
 }
 
 void FrameHost::finishUpload() {
-    if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    auto result = upload_.get();
-    const bool stopped = activeUpload_->cancelled->load();
-    activeUpload_.reset();
-    if (stopped)
-        attachments_.uploaded(result.attachments);  // no late send, take-queue, or restore after stop
-    else
-        completeUpload(std::move(result));
+    auto ready = [](auto& f) { return !f.valid() || f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
+    std::erase_if(discards_, [&](auto& job) {
+        if (!ready(job.result) || !ready(job.worker)) return false;
+        attachments_.uploaded(job.attachments);
+        if (!job.result.get()) view->problem = "A cancelled attachment may still be in incoming/.";
+        return true;
+    });
+    std::erase_if(parked_, [&](ParkedUpload& old) {
+        if (!ready(old.result) || !ready(old.worker)) return false;
+        auto result = old.result.get();
+        if (result.placed.empty()) attachments_.uploaded(result.attachments);
+        else {
+            auto done = std::make_shared<std::promise<bool>>();
+            auto& pending = discards_.emplace_back();
+            pending.attachments = std::move(result.attachments);
+            pending.result = done->get_future();
+            auto job = [done, result = std::move(result), discard = std::move(old.discard), wake = uploadWake] {
+                done->set_value(discard(result));
+                if (wake) wake();
+            };
+            if (attachmentLoader) attachmentLoader(std::move(job));
+            else pending.worker = std::async(std::launch::async, std::move(job));
+        }
+        return true;
+    });
+    if (upload_.valid()) {
+        if (!ready(upload_)) return;
+        activeUpload_.reset();
+        discardUpload_ = {};
+        completeUpload(upload_.get());
+    }
     // Drain on both success and failure. A deferred goal can start the next upload.
     while (!upload_.valid() && !afterUpload_.empty()) {
         auto next = std::move(afterUpload_.front());
@@ -1203,7 +1262,9 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
         }
         const auto* session = state.find(it->first);
         const bool landed = session && !session->info.limitRequest;
-        for (auto& [tabId, action] : it->second) {
+        for (auto& item : it->second) {
+            auto& tabId = item.tab;
+            auto& action = item.action;
             auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
                 return b.tab == tabId && b.action == 0 && b.text == action.text;
             });
@@ -1234,6 +1295,7 @@ void FrameHost::newPagesAfterApply() {
         if (!session || !link) continue;
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             if (model->tab(i).kind != TabKind::AI || model->tab(i).name != session->info.aiName) continue;
+            cancelUploads(session->info.aiName, id);
             for (auto action : sync::closeActions(*model, i, mirror, true, id, serverCapabilities_))
                 link->send(std::move(action));
             break;
@@ -1897,6 +1959,7 @@ void FrameHost::wire() {
         }
         // The close cue, once, before the sends (view.h), unless the question's yes played its accept cue in its place
         // (Glenn, 2026-12-05: Enter on "Archive <session name>?" plays the generic selection sound alone).
+        cancelUploads(model->tab(model->active()).name, id);
         if (closeCue) view->chirpClosed();
         for (auto action : actions) link->send(std::move(action));
     };
@@ -2389,6 +2452,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             view->problem = "This tab shows no session the server can close.";
             return;
         }
+        cancelUploads(model->tab(model->active()).name, actions.front().session);
         for (auto action : actions) link->send(std::move(action));
     };
     // The AI tabs, and a session with each, come with the server's state (takeAIs).

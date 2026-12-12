@@ -65,6 +65,21 @@ for attempt in ("incoming made", "incoming there"):
     if attempt == "incoming made":
         check(node(working) in synced, attempt + ": the working directory was synced after incoming/ was made")
 
+def withdraw(folder, data):
+    message = f"ada\nmain\nshot.png\n-1\n{folder}\n{len(data)}\n".encode() + data
+    return receive.receive(io.BytesIO(message), work / "server")
+
+
+for folder, content in (("../wrong", body), (path.parent.name, b"!" + body[1:])):
+    try:
+        withdraw(folder, content)
+        check(False, "invalid withdrawal accepted")
+    except ValueError:
+        check(path.read_bytes() == body, "invalid withdrawal preserves placement")
+check(withdraw(path.parent.name, body) == "discarded", "withdrawal acknowledged")
+check(not path.parent.exists(), "removed only the stopped placement")
+check(len(list((working / "incoming").glob("*/shot.png"))) == 1, "previous placement retained")
+
 if failures:
     sys.exit(1)
 print("receive_test: ok")
