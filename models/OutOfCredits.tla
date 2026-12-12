@@ -597,7 +597,7 @@ NextWith(mode) == (OldNextWith(mode) /\ MailKept) \/ MailWith(mode) \/ MailTurnW
 Spec == Init /\ [][NextWith("fixed")]_vars
 
 \* Every lookup in flight ends (the server answers every account it took: Server::refreshSubscriptionUsage).
-LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed"))
+LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed") /\ MailKept)
 
 \* What was kept goes once nothing holds. Time goes on (a stated wait and a reset time each pass), a turn that runs
 \* ends, and the server sends what it kept whenever nothing holds it (Supervisor::tick for a kept wake, the bus's retry
@@ -618,10 +618,10 @@ ResetPasses ==
 
 WaitLiveSpec ==
     /\ Spec
-    /\ WF_vars(WaitPasses)
-    /\ WF_vars(ResetPasses)
-    /\ WF_vars(Error)
-    /\ SF_vars(DeliverWith("fixed") \/ Queue)
+    /\ WF_vars(WaitPasses /\ MailKept)
+    /\ WF_vars(ResetPasses /\ MailKept)
+    /\ WF_vars(Error /\ MailKept)
+    /\ SF_vars((DeliverWith("fixed") \/ Queue) /\ MailKept)
 
 \* ---- Properties ----
 
@@ -737,8 +737,9 @@ HeldDeliversAfterWait == due ~> (~due \/ held \/ pending)
 \* and no model limit, parts the wait never touches and whose own properties the full spec checks.
 WaitInstance == flying = {} /\ ~pending
 
-\* CheckEnds on the instance it had before the stated wait (OutOfCreditsLive.cfg): lookups never touch the wait.
-NoWait == ~waits /\ ~due
+\* CheckEnds on the instance it had before the stated wait and other AIs' messages (OutOfCreditsLive.cfg): lookups
+\* never touch either.
+NoWait == ~waits /\ ~due /\ mailed = 0 /\ ~checked
 
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
 \* The hold ends only when its reset time comes, a turn runs, a lookup proves the account has credits, or the account

@@ -547,7 +547,9 @@ int main(int argc, char** argv) {
                 // of an account out of credits. While out it never goes, but as the one check a reset time that came
                 // allows (Supervisor::mailMayCheck). --faulty-mail: the server before it (Emma, 2026-12-12), which
                 // took the message as the person's.
-                if (mailRng.below(3) == 0 && (free() || (open != 0 && sup->credits().out))) {
+                // (The other faulty walks keep the steps they had before it: each plants its own bug as it did.)
+                if ((!anyFaultEarly || mailFault) && mailRng.below(3) == 0 &&
+                    (free() || (open != 0 && sup->credits().out))) {
                     const bool outBefore = sup->credits().out;
                     const bool mayBefore = sup->mailMayCheck();
                     const std::string mail = "Nexus message from bo (id nx-9-0000000000000000000000000000000" +
@@ -948,7 +950,7 @@ int main(int argc, char** argv) {
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
     // time come checks too little: say so loudly.
     if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault || waitSentFault ||
-          forgetFault) &&
+          forgetFault || mailFault) &&
             steps >= 500 && (limits == 0 ||
             outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 || kept == 0 ||
             switchesOut == 0 || blocked == 0 || keptAcross == 0)) {
