@@ -207,7 +207,8 @@ inline constexpr const char* kVenvOldSuffix = ".old";
 // Puts the directory `fresh` in place of `live`: in one step where the system can swap two paths (the old one is
 // then removed), else `live` aside as `live`.old, `fresh` in, `live`.old removed, and the old one put back if
 // `fresh` cannot go in. A `live` not there is a plain rename. False with why; `fresh` is then left for the caller.
-bool replaceDir(const std::string& fresh, const std::string& live, std::string* why);
+// `exchange` false skips the one-step swap (the test of the other way).
+bool replaceDir(const std::string& fresh, const std::string& live, std::string* why, bool exchange = true);
 // The sha256 (hex) of source/policy/requirements.lock; empty when it cannot be read.
 std::string lockHash(const std::string& source);
 // True when the environment `venv` was made from the lock hashing `hash`: its marker names it. False for an empty hash.

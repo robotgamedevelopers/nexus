@@ -394,14 +394,14 @@ bool exchangePaths(const std::string& a, const std::string& b) {
 
 } // namespace
 
-bool replaceDir(const std::string& fresh, const std::string& live, std::string* why) {
+bool replaceDir(const std::string& fresh, const std::string& live, std::string* why, bool exchange) {
     std::error_code ec;
     if (!fs::exists(fs::symlink_status(live, ec))) {
         if (::rename(fresh.c_str(), live.c_str()) == 0) return true;
         *why = "cannot rename " + fresh + " to " + live + ": " + std::strerror(errno);
         return false;
     }
-    if (exchangePaths(fresh, live)) {
+    if (exchange && exchangePaths(fresh, live)) {
         fs::remove_all(fresh, ec);   // now the old one
         return true;
     }
