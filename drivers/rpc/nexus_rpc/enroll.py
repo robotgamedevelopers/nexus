@@ -39,14 +39,10 @@ from .account_runtime import (
     walled,
     without_browser,
 )
+from .signin import SIGN_IN
 
-# Only these HTTPS destinations become clickable, regardless of terminal output.
-PROVIDERS = {
-    "codex": ("Codex", {"auth.openai.com"}),
-    "antigravity": ("Antigravity", {"accounts.google.com"}),
-    "grok": ("Grok", {"accounts.x.ai"}),
-    "muse": ("Muse", {"auth.meta.com"}),
-}
+# Claude's separate driver owns its enrollment. Only RPC flows can reach this helper.
+PROVIDERS = {name: row for name, row in SIGN_IN.items() if row.flow != "external"}
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 URL = re.compile(r"https://[^\s<>\"'\x00-\x1f\x7f]+")
 DEVICE_CODE = re.compile(r"(?<![A-Za-z0-9-])[A-Z0-9]{4}-[A-Z0-9]{4}(?![A-Za-z0-9-])")
@@ -55,14 +51,14 @@ MAX_FORM = 8192
 # enrollment needs no page on the server: the window holding the flow opens the vendor's own URL wherever it runs, and
 # the code the person pastes there comes back over the server's link (src/sync/signin.h signsInByPastedCode,
 # models/SignInPaste.tla). The server writes it to this process's terminal, once, as one line.
-PASTE_CODE = {"antigravity"}
+PASTE_CODE = frozenset(name for name, row in PROVIDERS.items() if row.flow == "paste")
 MAX_CODE = 2048
 CODE_ASK = "?code"
 # These vendors run a device flow: their CLI prints the vendor's page and a code to enter there, and finishes by
 # itself once the person approves. Beside the private page (for a window on the server's machine), the runner is given
 # the vendor's page with the code as its user_code, which a window on another machine opens instead (an iPhone, an
 # Android tablet, a window over the tailnet: src/sync/signin.h devicePage, models/SignInPaste.tla Device).
-DEVICE_PAGE = {"grok", "muse"}
+DEVICE_PAGE = frozenset(name for name, row in PROVIDERS.items() if row.flow == "device")
 # Codex's one-time code in its device flow (--device): the first word on the line after "Enter this one-time code".
 # Its format is OpenAI's to choose; capital letters, digits and dashes are taken (src/sync/signin.h deviceCode).
 CODEX_CODE = re.compile(r"one-time code[^\r\n]*[\r\n]+\s*([A-Z0-9]{2,16}(?:-[A-Z0-9]{2,16}){0,3})(?![A-Za-z0-9-])")
@@ -101,9 +97,11 @@ def link_from(text, provider, device=False):
             url = urlsplit(candidate)
         except ValueError:
             continue
-        if provider == "codex" and url.path != ("/codex/device" if device else "/oauth/authorize"):
+        row = PROVIDERS[provider]
+        required = row.device_path if device else row.path
+        if required and url.path != required:
             continue
-        if url.netloc in PROVIDERS[provider][1] and url.path.startswith("/"):
+        if url.netloc == row.host and url.path.startswith("/"):
             return candidate
     return ""
 
@@ -663,7 +661,7 @@ async function refresh() {{
   find('link').hidden = !s.url;
   if (s.url) {{
    find('link').href = s.url;
-   if ('{provider}' === 'Codex' && !s.code && !{device} && !offeredLink) {{
+   if ({offer_browser} && !s.code && !offeredLink) {{
     location.replace(s.url);
     return;
    }}
@@ -756,11 +754,11 @@ class Handler(BaseHTTPRequestHandler):
             app.session = secrets.token_hex(32)
         app.login.start()
         page = PAGE.format(
-            provider=PROVIDERS[app.login.provider][0],
+            provider=PROVIDERS[app.login.provider].label,
             account=html.escape(app.login.account),
             csrf=app.csrf,
             nonce=app.csp_nonce,
-            device="true" if app.login.device else "false",
+            offer_browser=json.dumps(PROVIDERS[app.login.provider].flow == "browser" and not app.login.device),
         )
         self.reply(200, page.encode(), "text/html; charset=utf-8", claim=claim)
 
@@ -906,7 +904,7 @@ def main():
     # flow, whose page any browser reaches.
     parser.add_argument("--device", action="store_true")
     args = parser.parse_args()
-    if not args.binary.is_absolute() or (args.device and args.provider != "codex"):
+    if not args.binary.is_absolute() or (args.device and not PROVIDERS[args.provider].device_path):
         return 1
     os.umask(0o077)
     home = home_for(args.provider, args.account, create=True)

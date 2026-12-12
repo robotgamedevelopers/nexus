@@ -1,0 +1,26 @@
+{
+  "codex": {
+    "label": "Codex", "flow": "browser",
+    "host": "auth.openai.com", "path": "/oauth/authorize", "device_path": "/codex/device",
+    "catalog": "app-server", "after_login": false
+  },
+  "claude": {
+    "label": "Claude", "flow": "external",
+    "catalog": "stream-json", "after_login": false
+  },
+  "muse": {
+    "label": "Muse", "flow": "device",
+    "host": "auth.meta.com",
+    "catalog": "serve", "after_login": true
+  },
+  "grok": {
+    "label": "Grok", "flow": "device",
+    "host": "accounts.x.ai",
+    "catalog": "signed-acp", "after_login": true
+  },
+  "antigravity": {
+    "label": "Antigravity", "flow": "paste",
+    "host": "accounts.google.com",
+    "catalog": "signed-acp", "after_login": true
+  }
+}
