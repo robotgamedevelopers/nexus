@@ -385,7 +385,7 @@ Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
     out = Manifest{}; if (data == nullptr || size == 0 || size > kMaxFrameBytes) return refuse(Code::invalid, "decode_manifest: bad size");
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     const std::int64_t need = wire::ManifestLoadMeasure(bytes, static_cast<std::int64_t>(size));
-    if (need <= 0) return refuse(Code::invalid, "decode_manifest: corrupt manifest");
+    if (need <= 0 || static_cast<std::uint64_t>(need) > kMaxFrameBytes * 4u) return refuse(Code::invalid, "decode_manifest: corrupt or oversized manifest");
     std::vector<std::uint8_t> region(static_cast<std::size_t>(need));
     wire::TableReport report;
     const wire::Manifest* m = wire::ManifestLoad(region.data(), need, bytes, static_cast<std::int64_t>(size), &report);

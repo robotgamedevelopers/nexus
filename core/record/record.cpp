@@ -527,7 +527,7 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
     if (plen == 0 || plen != bytes.size() - kHdr) return refuse(Code::invalid, "decode_record: truncated or trailing payload bytes; restore backup");
     wire::TableRefuseReason why = wire::ok; const std::int64_t plen64 = static_cast<std::int64_t>(plen);
     const std::int64_t need = wire::CoreRecordLoadMeasure(p + kHdr, plen64, nullptr, &why);
-    if (need < 0) {
+    if (need <= 0 || static_cast<std::uint64_t>(need) > max_record_bytes * 4u) {
         return refuse(Code::invalid, why == wire::integrity_mismatch ? "decode_record: payload checksum mismatch; restore backup"
                                    : why == wire::unknown_form ? "decode_record: unsupported schema form; upgrade core"
                                                                : "decode_record: malformed payload; restore backup");
