@@ -184,10 +184,10 @@ ShowsOutWith(mode) ==
 ShowsOut == ShowsOutWith("fixed")
 
 \* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while a turn runs (`o`), the
-\* blue strip pulses ("pulse"); at rest while out, the grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I
-\* always want to see the grey pip, even if out of credits.", which supersedes 2026-11-30's "No cursor is fine." and
-\* its "none"; still never red for the credits alone: "red prompt is just a convenient way to signal ai is broken
-\* somehow"); otherwise as GreyCursor.tla draws it (an error is red, idle is grey). The "trying" mode keeps the rule
+\* blue strip pulses ("pulse"); at rest while out, the red pip under the red bubble (Glenn, 2026-12-10: "When an AI is
+\* out of credits, they should have a red prompt"; 2026-12-12: "back to the same red cursor, red out of credits
+\* notice", which supersede 2026-12-10's grey pip, re-5627d95c); otherwise as GreyCursor.tla draws it (an error is
+\* red, idle is grey). The "trying" mode keeps the rule
 \* before 2026-12-06 for its witness, as it was. This model has no crash: a driver that is broken while out stays red (Supervisor::shownActivity), which
 \* supervisor_unit_credits_cursor checks.
 LookOfWith(mode, c, o, e) ==
@@ -198,6 +198,7 @@ LookOfWith(mode, c, o, e) ==
          ELSE "grey"
     ELSE IF o THEN "pulse"
          ELSE IF e THEN "red"
+         ELSE IF c = "out" THEN "red"
          ELSE "grey"
 LookOf(c, o, e) == LookOfWith("fixed", c, o, e)
 LookWith(mode) == LookOfWith(mode, IF ShowsOutWith(mode) THEN "out" ELSE "have", open, errored)
@@ -270,6 +271,18 @@ ServerTurnWith(mode) ==
     /\ Opens
     /\ UNCHANGED <<credits, held, bubbles, said, reset, given, account, outOn, waits>>
     /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
+    /\ UNCHANGED modelVars
+
+\* Another AI's message goes into the turn that runs. While out, that turn is the person's check of the account, and
+\* nothing of another AI's goes into it (Supervisor::bus, Drivers::preparePrompt, creditsOut): it waits in its inbox
+\* for the credits to come back. "mailout": the server before it (Emma, 2026-12-12), which wrote 28 messages into her
+\* check turn, each answered "Your AI credits balance is too low to continue."; counted in sent, as a turn the person
+\* did not type that reached the account while it could not answer.
+MailWith(mode) ==
+    /\ open /\ ~pending /\ ~held /\ ~waits /\ (credits = "have" \/ mode = "mailout")
+    /\ sent' = IF credits = "out" THEN sent + 1 ELSE sent
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, reset, given, account, outOn, blockedOn, waits, due>>
+    /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
 \* What was kept goes: the turn the person did not ask for, once nothing holds.
@@ -545,7 +558,7 @@ LiftCreditHold ==
     /\ UNCHANGED modelVars
 
 NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
+    Prompt \/ ServerTurnWith(mode) \/ MailWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
     Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
@@ -593,7 +606,8 @@ NothingSaidWhileOut == said = 0
 HeldOnlyWhileOut == held => credits = "out"
 
 \* Before the reset time the harness gave, or the wait the provider stated with a rate limit, no turn opens on the
-\* account that the person did not type.
+\* account that the person did not type; and while out, nothing of another AI's goes into the turn that checks it
+\* (MailWith).
 NothingSentWhileHeld == sent = 0
 
 \* The reset time, once the harness gave it, stays with the bubble until the credits are back or the account changes;
@@ -609,10 +623,10 @@ AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => out
 \* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
 BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
-\* At rest while out, the grey pip under the bubble, which says why (Glenn, 2026-12-10: "I always want to see the grey
-\* pip, even if out of credits."). While a turn runs (`open`), the bubble hides and the blue working strip pulses
-\* (TryingIsBlue).
-GreyWhileOut == ShowsOut /\ ~errored => Look = "grey"
+\* At rest while out, the red pip under the red bubble (Glenn, 2026-12-12: "I expect to see nothing but a blue pip for
+\* a short moment, and the return to red pip."). While a turn runs (`open`), the bubble hides and the blue working
+\* strip pulses (TryingIsBlue): the check, and back to red when it finds the account still out.
+RedWhileOut == ShowsOut => Look = "red"
 TryingIsBlueWith(mode) == open => LookWith(mode) = "pulse" /\ ~ShowsOutWith(mode)
 TryingIsBlue == TryingIsBlueWith("fixed")
 

@@ -738,9 +738,9 @@ bool shownInTranscript(const Effect& e) {
 sync::Activity Supervisor::shownActivity() const {
     const sync::Activity a = activity();
     if (!credits_.out()) return a;
-    // Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
-    // fine." and "red prompt is just a convenient way to signal ai is broken somehow"): the window's bubble is the one
-    // status, over the grey pip (sync::withCredits, OutOfCredits.tla GreyWhileOut). So the limit's own marks,
+    // Out of credits is no break of the driver's (Glenn, 2026-11-30: "red prompt is just a convenient way to signal ai is
+    // broken somehow"): the server shows it idle, and the window draws that idle red under the red bubble
+    // (sync::withCredits, OutOfCredits.tla RedWhileOut; Glenn, 2026-12-12: "back to the same red cursor"). So the limit's own marks,
     // the turn that ended in it (turnErrored_) and the start held after it (held_, rotationExhausted), show idle here;
     // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
     // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
@@ -831,7 +831,7 @@ bool Supervisor::throttleHeld() const {
 }
 
 bool Supervisor::mailHeld() const {
-    return config_.presence && config_.presence() == sync::Duty::Off;
+    return (config_.presence && config_.presence() == sync::Duty::Off) || credits_.out();
 }
 
 bool Supervisor::pendingClear() const {
@@ -1765,7 +1765,11 @@ Output Supervisor::bus(const std::string& text, Millis now) {
     // Available or off duty (docs/coming-back.md): never into a turn the AI is in; it waits for the next.
     const bool onDuty = !config_.presence || config_.presence() == sync::Duty::On;
     // Stopped (stoppedNow): never into a turn either, the person's own queued one included; it waits for them.
-    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty && !stoppedNow()) {
+    // Out of credits: the open turn is the person's check of the account, and nothing of another AI's goes into it
+    // (Emma, 2026-12-12: 28 messages written into her check turn, each answered "Your AI credits balance is too low to
+    // continue."; creditsOut).
+    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty && !stoppedNow() &&
+        !credits_.out()) {
         return into(text, false, now, false);
     }
     return prompt(text, now, false, false, true);

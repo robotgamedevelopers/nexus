@@ -22,7 +22,7 @@
 // look are what the hub sends a window (Hub::state).
 //
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
-//                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
+//                                          --faulty-lost | --faulty-switch | --faulty-grey | --faulty-stale |
 //                                          --faulty-blind | --faulty-reset | --faulty-modelout |
 //                                          --faulty-modelkept | --faulty-waitsent | --faulty-forget]
 //
@@ -42,8 +42,8 @@
 // kept once a turn is answered; a prompt of the server's taken as the person's while held, as the server before the
 // hold took a bus message; a limit with no time writing 0 over the known reset time, as Credits::limitReported did,
 // planted by adopting the supervisor's snapshot with the time cleared; a switch keeping the old account's credits and
-// hold, as Supervisor::setAccount did, planted the same way); the cursor red while out, pulsing while a turn checks, as the window drew it before
-// Glenn's "No cursor is fine"); a lookup's result given to whatever account the session is on by then (stale); the
+// hold, as Supervisor::setAccount did, planted the same way); the grey pip at rest while out, as the window drew it from
+// 2026-12-10 until Glenn's "back to the same red cursor" (2026-12-12; RedWhileOut); a lookup's result given to whatever account the session is on by then (stale); the
 // window before the check, which drew no bubble from what was known (blind); the reset times never looked at, so an
 // "out" answer and its bubble stay past theirs (reset); a prompt of the server's taken as the person's while only
 // a provider's stated wait was ahead (waitsent). TLC rejects each.
@@ -146,7 +146,7 @@ struct Layer : sync::Responder {
 } // namespace
 
 int main(int argc, char** argv) {
-    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
+    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, grey = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
          waitSentFault = false, forgetFault = false, tryingFault = false;
     std::vector<const char*> args;
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-sent") == 0) sentFault = true;
         else if (std::strcmp(argv[i], "--faulty-lost") == 0) lost = true;
         else if (std::strcmp(argv[i], "--faulty-switch") == 0) switchFault = true;
-        else if (std::strcmp(argv[i], "--faulty-red") == 0) red = true;
+        else if (std::strcmp(argv[i], "--faulty-grey") == 0) grey = true;
         else if (std::strcmp(argv[i], "--faulty-stale") == 0) staleFault = true;
         else if (std::strcmp(argv[i], "--faulty-blind") == 0) blind = true;
         else if (std::strcmp(argv[i], "--faulty-reset") == 0) resetFault = true;
@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
+            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-grey | --faulty-stale | "
             "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept | --faulty-waitsent]\n");
         return 2;
     }
@@ -314,10 +314,8 @@ int main(int argc, char** argv) {
     const auto look = [&] {
         // --faulty-blind: the window before the check, which knew only the supervisor's own bubble.
         const sync::Credits shown = blind ? sup->credits() : sentCredits();
-        // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
-        if (red && (shown.out || (running() && sup->credits().out)))
-            return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
-                ? std::string("redpulse") : std::string("red");
+        // --faulty-grey: the window of 2026-12-10 to 2026-12-12, the grey pip at rest while out (RedWhileOut).
+        if (grey && shown.out && !running()) return std::string("grey");
         return std::string(lookName(cursorLook(cursorState())));
     };
     const auto bubbleShown = [&] {

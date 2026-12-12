@@ -49,11 +49,11 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity);
 
 // The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): while stopped (Idle) out of credits,
-// Idle, the grey pip under the bubble (Glenn, 2026-12-10: "I always want to see the grey pip, even if out of
-// credits."; re-5627d95c, which supersedes 2026-11-30's "No cursor is fine." and its None here; red is still never
-// drawn for the credits alone: Supervisor::shownActivity). While a turn tries to run (Busy or Working, on the press or
-// on the server), it stays Busy or Working so the blue strip pulses at once (the owner, 2026-12-06); Down stays Down
-// for a break besides the credits, Lost stays Lost, and with credits nothing changes. So it is the cursor itself.
+// Down, the red pip under the red bubble (Glenn, 2026-12-12: "She should STAY in the red out of credit state, try to
+// recover, realize she is still out of credits... back to the same red cursor, red out of credits notice", which
+// supersedes 2026-12-10's grey pip, re-5627d95c). While a turn tries to run (Busy or Working, on the press or on the
+// server), it stays Busy or Working so the blue strip pulses at once (the owner, 2026-12-06); Down stays Down, Lost
+// stays Lost, and with credits nothing changes.
 CursorState withCredits(CursorState state, const Credits& credits);
 
 // Whether the "Out of credits" bubble is drawn for `state` and `credits` (models/OutOfCredits.tla ShowsOut): hidden as

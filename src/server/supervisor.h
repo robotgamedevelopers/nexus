@@ -569,8 +569,14 @@ public:
     bool wakeHeld() const { return heldWake_.has_value(); }
     bool creditsHold() const { return creditsHold_; }
     bool limitWake() const { return limitWake_; }
-    // Off duty: other AIs' messages that wait are not written (Config::presence).
+    // Off duty (Config::presence), or out of credits (creditsOut): other AIs' messages that wait are not written, and
+    // open no turn by themselves.
     bool mailHeld() const;
+    // Out of credits (server/credits.h), a reset time known or not: only the person's own prompt checks the account
+    // (Glenn, 2026-12-12: "She should STAY in the red out of credit state, try to recover, realize she is still out of
+    // credits... back to the same red cursor"). Another AI's message is neither written into the turn that checks nor
+    // opens one: it waits for the credits to come back (Drivers::preparePrompt, mailHeld; OutOfCredits.tla MailWaitsOut).
+    bool creditsOut() const { return credits_.out(); }
     // The person has stopped the AI (Config::stopped): nothing opens a turn by itself (sync::opensByItself).
     bool stoppedNow() const;
     // Something waits that may be written now: a prompt that is not another AI's message held by mailHeld.

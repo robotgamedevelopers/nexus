@@ -6615,7 +6615,8 @@ void switchChecksCreditsFrameByFrame() {
     // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
     const auto shows = [&](const std::optional<CreditsShown>& now) {
         credits = now;
-        // The server shows a session at rest idle, out of credits or not: the grey pip (sync::withCredits).
+        // The server shows a session at rest idle, out of credits or not; the window's sync::withCredits makes the
+        // out-of-credits one red, which this draw of the bubble alone does not need.
         state = CursorState::Idle;
         for (int frame = 0; frame < 3; ++frame) {
             h.frame();

@@ -1194,7 +1194,7 @@ std::string Drivers::nativeGoal(sync::SessionId id, const sync::SessionInfo&) co
 
 bool Drivers::busHeld(sync::SessionId id) const {
     const auto it = slots_.find(id);
-    return it != slots_.end() && it->second.sup.creditsHeld();
+    return it != slots_.end() && (it->second.sup.creditsHeld() || it->second.sup.creditsOut());
 }
 
 std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) {
@@ -1235,7 +1235,10 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
             "`nexus-server config reload` (docs/accounts.md); this session and its queued prompts are kept."), {}}};
     }
     Supervisor& sup = pending(id, r, now);
-    if (!person && sup.creditsHeld()) {
+    // Out of credits with no reset time is held the same way (Supervisor::creditsOut): only the person's prompt checks
+    // the account, so another AI's message never opens a turn on it, nor goes into the turn that checks (Emma,
+    // 2026-12-12).
+    if (!person && (sup.creditsHeld() || sup.creditsOut())) {
         // Out of credits until the reset time the harness gave: nothing but the person's own prompt goes to the account
         // before then (Supervisor::creditsHeld; OutOfCredits.tla Held). The same holds until a provider's stated wait
         // passes (OutOfCredits.tla waits). A bus message stays in its inbox and is
@@ -1244,6 +1247,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
         pendingOut_ = Output{};
         if (busRefusal) *busRefusal = sup.outHeld()
             ? "The recipient's account is out of credits until its reset time. Delivery will retry."
+            : sup.creditsOut() ? "The recipient's account is out of credits. Delivery will retry once it has credits."
             : "The recipient's provider asked to wait after a rate limit. Delivery will retry once the wait passes.";
         return {};
     }

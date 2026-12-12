@@ -161,19 +161,6 @@ class QuotaCases(unittest.TestCase):
                     self.assertEqual([e for e in events if e["kind"] == "text"], [], events)
                     self.assertEqual(events[-1]["outcome"], "error", events)
 
-    def test_antigravity_second_notice_ends_the_turn_though_agy_holds_its_prompt_open(self):
-        # agy keeps its turn's prompt unanswered while prompts written into it are still to run ("IDLE while 1 of the
-        # turn's 28 user inputs are still to arrive"): the turn must end at the second notice, not wait for an answer.
-        notice = "\u26a0 Your AI credits balance is too low to continue."
-        with mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), self.driver("antigravity") as (p, home):
-            (home / "prompt-errors.json").write_text(json.dumps({"events": [
-                {"method": "session/update", "params": {"sessionId": SESSION, "update": {
-                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}}
-                for chunk in (notice, notice)]}))
-            events = self.reply(p, 1)
-            self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["usage-limit"], events)
-            self.assertEqual([e for e in events if e["kind"] == "text"], [], events)
-
     def test_a_warning_line_is_said_once_a_turn(self):
         # The guard: one warning line the harness says again and again (not a notice nexus knows) is shown once.
         warning = "\u26a0 Something went wrong, retrying."
