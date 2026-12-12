@@ -72,6 +72,8 @@ def format_usd_from_ten_thousandths(val):
     return str(whole) + "." + ("0" * (4 - len(s))) + s
 
 def report_rented(rows, now_ms, volumes = None):
+    if type(now_ms) != "int":
+        return err("bad_time", "now_ms must be integer epoch ms")
     if volumes == None:
         volumes = []
     active_ids = {}
@@ -139,7 +141,7 @@ def report_rented(rows, now_ms, volumes = None):
             unattached_volumes.append({
                 "volume_id": v.get("volume_id", ""),
                 "provider": v.get("provider", ""),
-                "size_gb": int(v.get("size_gb", 0)),
+                "size_gb": v.get("size_gb", 0) if (type(v.get("size_gb", 0)) == "int" and v.get("size_gb", 0) >= 0) else 0,
                 "reason": "unattached" if not att else ("orphaned from unknown instance " + att),
             })
 
@@ -198,4 +200,7 @@ def test_rented():
     _assert("corrupt-1" in rep_bad_rby["missing_return_by"], "unparseable return_by must trigger missing_return_by alert")
     _assert(parse_rfc3339_ms("\u00b2026-12-06T00:00:00Z") == None, "Unicode digit in timestamp refused without int() crash")
     _assert(parse_price_ten_thousandths("\u00b2.50") == None and parse_price_ten_thousandths("1.\u00b25") == None, "Unicode digit in price refused without int() crash")
+    rep_nan_vol = report_rented(rows, t1, [{"volume_id": "vol-nan", "provider": "aws", "size_gb": float("nan"), "attached_to": ""}])
+    _assert(rep_nan_vol["ok"] and rep_nan_vol["unattached_volumes"][0]["size_gb"] == 0, "NaN volume size_gb handled without int() crash")
+    _assert(not report_rented(rows, float("nan"))["ok"], "NaN now_ms refused cleanly")
     return True
