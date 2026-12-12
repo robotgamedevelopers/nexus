@@ -9,7 +9,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
 #include <map>
+#include <sstream>
+#include <sys/wait.h>
 #include <set>
 #include <string>
 #include <utility>
@@ -721,6 +726,121 @@ void venvRewrite() {
     fs::remove_all(root, ec);
 }
 
+// The RECORD check with a real Python on a venv made by hand: one distribution, `demo`, its RECORD naming demo.py and
+// its METADATA by sha256. A file under site-packages that no RECORD names is refused (a dropped .pth, which site would
+// run at the next import; an unlisted .py; a pyc whose source no RECORD names; an unhashed entry other than RECORD),
+// and none of them runs during the check. A pyc in __pycache__ for a listed source is what Python itself writes: it
+// passes, and is removed, so the first import compiles from the checked source. Skipped (77) with no Python 3.11+.
+std::string b64url(const std::array<std::uint8_t, 32>& d) {
+    static const char* const k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    std::size_t i = 0;
+    for (; i + 3 <= d.size(); i += 3) {
+        const std::uint32_t v = (std::uint32_t(d[i]) << 16) | (std::uint32_t(d[i + 1]) << 8) | d[i + 2];
+        for (int s = 18; s >= 0; s -= 6) out += k[(v >> s) & 63];
+    }
+    if (d.size() - i == 2) {
+        const std::uint32_t v = (std::uint32_t(d[i]) << 16) | (std::uint32_t(d[i + 1]) << 8);
+        for (int s = 18; s >= 6; s -= 6) out += k[(v >> s) & 63];
+    } else if (d.size() - i == 1) {
+        const std::uint32_t v = std::uint32_t(d[i]) << 16;
+        for (int s = 18; s >= 12; s -= 6) out += k[(v >> s) & 63];
+    }
+    return out;
+}
+
+std::string shellOut(const std::string& command) {
+    std::string out;
+    FILE* p = ::popen(command.c_str(), "r");
+    if (!p) return out;
+    char buf[4096];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, p)) > 0;) out.append(buf, n);
+    ::pclose(p);
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
+bool recordAllow() {
+    namespace fs = std::filesystem;
+    const std::string python = shellOut("command -v python3 2>/dev/null");
+    if (python.empty()) return false;
+    const std::string facts =
+        shellOut("'" + python + "' -I -S -c 'import sys; v = sys.version_info; print(\"%d.%d %d %s\" % "
+                 "(v[0], v[1], v[:2] >= (3, 11), sys.implementation.cache_tag))'");
+    std::istringstream in(facts);
+    std::string version, recent, tag;
+    in >> version >> recent >> tag;
+    if (recent != "1" || tag.empty()) return false;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_recordallow." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string venv = (root / "venv").string(), site = venv + "/lib/python" + version + "/site-packages";
+    fs::create_directories(venv + "/bin");
+    fs::create_directories(site + "/demo-1.0.dist-info");
+    fs::create_symlink(python, venv + "/bin/python");
+    const auto put = [](const std::string& path, const std::string& text) {
+        fs::create_directories(fs::path(path).parent_path());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto entry = [](const std::string& name, const std::string& text) {
+        Sha256 h;
+        h.update(text);
+        return name + ",sha256=" + b64url(h.digest()) + "," + std::to_string(text.size()) + "\n";
+    };
+    put(venv + "/pyvenv.cfg", "home = " + fs::path(python).parent_path().string() + "\n");
+    const std::string demo = "X = 1\n", metadata = "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n";
+    put(site + "/demo.py", demo);
+    put(site + "/demo-1.0.dist-info/METADATA", metadata);
+    const std::string record = entry("demo.py", demo) + entry("demo-1.0.dist-info/METADATA", metadata) +
+                               "demo-1.0.dist-info/RECORD,,\n";
+    put(site + "/demo-1.0.dist-info/RECORD", record);
+    put((root / "check.py").string(), venvRecordScript());
+    const std::string ran = (root / "ran").string();
+    const auto check = [&]() {
+        const std::string command = "'" + venv + "/bin/python' -I -S '" + (root / "check.py").string() + "'";
+        const int status = std::system(command.c_str());
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    };
+    // Green: what the install put there, and nothing else.
+    CHECK(check() == 0);
+    // A pyc for a listed source, as Python writes it: passes, and is gone after (it is never trusted).
+    const std::string cached = site + "/__pycache__/demo." + tag + ".pyc";
+    put(cached, "not a real pyc");
+    CHECK(check() == 0);
+    CHECK(!fs::exists(cached));
+    // Red: each of these, alone, is refused, and the .pth did not run.
+    const std::vector<std::pair<std::string, std::string>> dropped = {
+        {site + "/zz-evil.pth", "import os; open('" + ran + "', 'w').close()\n"},
+        {site + "/evil.py", "import os\n"},
+        {site + "/sitecustomize.py", "import os\n"},
+        {site + "/__pycache__/ghost." + tag + ".pyc", "a pyc of no listed source"},
+        {site + "/legacy.pyc", "a sourceless pyc"},
+    };
+    for (const auto& [path, text] : dropped) {
+        put(path, text);
+        CHECK(check() == 1);
+        CHECK(!fs::exists(ran));
+        fs::remove(path, ec);
+    }
+    CHECK(check() == 0);
+    // An entry with no hash other than RECORD itself (INSTALLER here) is refused.
+    put(site + "/demo-1.0.dist-info/INSTALLER", "uv\n");
+    put(site + "/demo-1.0.dist-info/RECORD", record + "demo-1.0.dist-info/INSTALLER,,\n");
+    CHECK(check() == 1);
+    put(site + "/demo-1.0.dist-info/RECORD", record + entry("demo-1.0.dist-info/INSTALLER", "uv\n"));
+    CHECK(check() == 0);
+    // A symlinked directory no install makes is refused.
+    fs::create_directory_symlink("/tmp", site + "/elsewhere", ec);
+    CHECK(check() == 1);
+    fs::remove(site + "/elsewhere", ec);
+    // A listed file changed is refused (as before).
+    put(site + "/demo.py", "X = 2\n");
+    CHECK(check() == 1);
+    fs::remove_all(root, ec);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -739,8 +859,14 @@ int main(int argc, char** argv) {
     else if (group == "venvlock") venvLock();
     else if (group == "venvswap") venvSwap();
     else if (group == "venvrewrite") venvRewrite();
+    else if (group == "recordallow") {
+        if (!recordAllow()) {
+            std::fprintf(stderr, "skipped: no python3 3.11 or newer\n");
+            return 77;
+        }
+    }
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|python|venvlock|venvswap|venvrewrite\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|python|venvlock|venvswap|venvrewrite|recordallow\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

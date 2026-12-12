@@ -1779,6 +1779,9 @@ foreach(group record drivers claude ctest tree usage name wsl1 desktop kde pytho
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+# The RECORD check run by a real python3 on a venv made by hand (skipped, 77, with no Python 3.11 or newer).
+add_test(NAME setup_unit_recordallow COMMAND setup_test recordallow)
+set_tests_properties(setup_unit_recordallow PROPERTIES LABELS unit TIMEOUT 30 SKIP_RETURN_CODE 77)
 if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
     add_executable(setup_functional setup_functional.cpp)
     target_link_libraries(setup_functional PRIVATE nexus_setup)
