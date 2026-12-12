@@ -51,6 +51,7 @@
 #include "device_facts.h"
 #include "finger_scroll.h"
 #include "scroll_glide.h"
+#include "window_pan.h"
 #include "hitch.h"
 #include "model.h"
 #include "prompt_quotes.h"
@@ -1121,7 +1122,7 @@ struct View {
     FingerScroll menuScroll;
     // A phased touch pan belongs to its starting viewport, even as the finger leaves its bounds.
     GlideScroller pagePan;
-    PrLayoutNode panPort = kPrLayoutNodeNone;
+    WindowPan panTarget;
     PrLayoutNode selectorPort = kPrLayoutNodeNone;
     bool panPage(PrUi* ui, PrLayoutNode port, const PrAppEvent& event);
     // The list drew this frame: a finger's drag over the window is the list's own (FingerScroll, by its pointer), so

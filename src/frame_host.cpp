@@ -2947,6 +2947,12 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    if (view->touchScreen && e.kind == PrAppEventKind_Scroll && e.scroll.unit == PrAppScrollUnit_Pixel) {
+        if (e.scroll.phase == PrAppScrollPhase_Begin) {
+            view->panTarget.begin(0, 0);
+            view->pagePan = {};
+        } else if (view->panTarget.discarded() && e.scroll.phase != PrAppScrollPhase_None) return true;
+    }
     // The open session menu (routeSessionMenu) takes its keys first: it is modal for keys while it shows (the arrows,
     // Command-Up/Down, Enter and Escape are its own; any other key, text, paste or composition is taken and does
     // nothing), so Escape there closes it and never hides the overlay.
@@ -3061,6 +3067,10 @@ bool FrameHost::route(const PrAppEvent& e) {
                     outsideTap_.reset();
                 }
             }
+            // The pan recognizer cancels a touch it took from a pressed row. Let Prax release
+            // that row even when the drag has already left the card.
+            if (e.kind == PrAppEventKind_PointerCancel && e.pointer.type == PrAppPointerType_Touch &&
+                    view->selectorPort != kPrLayoutNodeNone) return false;
             return e.kind == PrAppEventKind_PointerCancel || away;
         }
         if (e.kind == PrAppEventKind_Scroll)

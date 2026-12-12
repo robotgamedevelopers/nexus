@@ -2101,6 +2101,110 @@ void copyMarkdownConversation() {
     CHECK(copied == "Hello\n\nworld");
 }
 
+// UIKit sends a direct drag as phased pixel events and supplies the coast. Exercise the real
+// host and layout on both form factors, including the choice list beyond its keyboard window.
+void touchPagesFollowTheFinger() {
+    for (bool phone : {true, false}) {
+        Harness h;
+        h.view.touchScreen = true;
+        h.view.idiom = phone ? "phone" : "pad";
+        h.view.extent = h.extent = phone ? PrVec2{390, 624} : PrVec2{820, 560};
+        FrameHost host;
+        host.model = &h.model;
+        host.view = &h.view;
+        host.ui = h.ui;
+        const auto pan = [&](PrLayoutNode port, PrAppScrollPhase phase, float dy) {
+            const auto r = h.bounds(port);
+            PrAppEvent e{};
+            e.kind = PrAppEventKind_Scroll;
+            e.time = h.time;
+            e.scroll.position = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+            e.scroll.phase = phase;
+            e.scroll.unit = PrAppScrollUnit_Pixel;
+            e.scroll.delta = {0, dy};
+            CHECK(host.event(e));
+            h.frame();
+        };
+        const auto offset = [&](PrLayoutNode port) {
+            PrLayoutScrollInfo info{};
+            CHECK(prLayoutNodeScrollInfo(h.tree, port, &info));
+            return prLayoutUnitToPx(info.offset.y);
+        };
+        for (int i = 0; i < 50; ++i) h.model.append(0, Entry{EntryKind::AI, "A row of the conversation."});
+        h.frame(); h.frame();
+        const auto transcript = h.view.transcript;
+        const float bottom = offset(transcript);
+        CHECK(bottom > 100);
+        pan(transcript, PrAppScrollPhase_Begin, 0);
+        pan(transcript, PrAppScrollPhase_Change, -48);
+        CHECK(near(offset(transcript), bottom - 48));
+        pan(transcript, PrAppScrollPhase_End, 0);
+        pan(transcript, PrAppScrollPhase_Momentum, -16);
+        CHECK(near(offset(transcript), bottom - 64));
+        pan(transcript, PrAppScrollPhase_End, 0);
+        CHECK(!h.view.selection.hasAI());
+
+        CHECK(openHelp(h.view));
+        h.frame(); h.frame();
+        const auto help = h.view.help.scroller;
+        pan(help, PrAppScrollPhase_Begin, 0);
+        pan(help, PrAppScrollPhase_Change, -60);
+        CHECK(h.view.pagePan.overscroll() < 0 && h.view.pagePan.overscroll() > -60);
+        CHECK(near(offset(help), 0));
+        pan(help, PrAppScrollPhase_End, 0);
+        CHECK(h.view.pagePan.busy() && windowWantsFrame(h.view));
+        for (int i = 0; i < 120 && h.view.pagePan.busy(); ++i) h.frame();
+        CHECK(!h.view.pagePan.busy() && h.view.pagePan.overscroll() == 0);
+        pan(help, PrAppScrollPhase_Begin, 0);
+        pan(help, PrAppScrollPhase_Change, 32);
+        CHECK(near(offset(help), 32));
+        pan(help, PrAppScrollPhase_End, 0);
+        closeHelp(h.view);
+        h.frame();
+        CHECK(h.view.panTarget.discarded());
+        pan(transcript, PrAppScrollPhase_Momentum, -40);
+        CHECK(near(offset(transcript), bottom - 64));
+
+        h.view.sessionCapabilities = [](std::string& model, std::string&, std::string& catalog) {
+            model = "m0";
+            catalog = R"({"default":"m0","models":{"m0":["high"])";
+            for (int i = 1; i < 40; ++i) catalog += ",\"m" + std::to_string(i) + "\":[\"high\"]";
+            catalog += "}}";
+        };
+        h.view.choiceKind = "model";
+        h.view.choiceTab = h.active().id;
+        h.frame(); h.frame();
+        const auto picker = h.view.selectorPort;
+        CHECK(picker != kPrLayoutNodeNone && h.view.accountRows.size() == 40);
+        if (picker == kPrLayoutNodeNone || h.view.accountRows.empty()) continue;
+        const auto finger = [&](PrLayoutNode row, PrAppEventKind kind) {
+            const auto r = h.bounds(row);
+            auto e = pointerEvent(kind, {(r.left + r.right) / 2, (r.top + r.bottom) / 2});
+            e.pointer.type = PrAppPointerType_Touch;
+            e.pointer.primary = true;
+            e.pointer.id = 1;
+            e.pointer.clicks = 1;
+            if (!host.event(e)) h.push(e);
+            h.frame();
+        };
+        const auto first = h.view.accountRows.front(), last = h.view.accountRows.back();
+        finger(first, PrAppEventKind_PointerDown);
+        finger(first, PrAppEventKind_PointerCancel);
+        CHECK(h.bounds(last).top > h.bounds(picker).bottom);
+        pan(picker, PrAppScrollPhase_Begin, 0);
+        pan(picker, PrAppScrollPhase_Change, 40);
+        CHECK(near(offset(picker), 40));
+        pan(picker, PrAppScrollPhase_Change, 5000);
+        pan(picker, PrAppScrollPhase_End, 0);
+        for (int i = 0; i < 120 && h.view.pagePan.busy(); ++i) h.frame();
+        CHECK(h.bounds(last).bottom <= h.bounds(picker).bottom + 1);
+        CHECK(h.view.choiceKind == "model");
+        finger(last, PrAppEventKind_PointerDown);
+        finger(last, PrAppEventKind_PointerUp);
+        CHECK(h.view.choiceKind.empty());
+    }
+}
+
 // On every touch screen a finger's drag over the transcript scrolls and selects nothing; a double tap still quotes the
 // paragraph into the prompt, as a double-click does; a mouse's drag (an iPad's trackpad, a desktop) still selects
 // (owner, 2026-12-03: "the touch and drag in the output window is scroll", "not select.", "double tap can select
@@ -15071,6 +15175,7 @@ const InputCase kInputCases[] = {
     {"namedBusBubbles", [] { namedBusBubbles(); }},
     {"transcriptEdgesAreShared", [] { transcriptEdgesAreShared(); }},
     {"copyMarkdownConversation", [] { copyMarkdownConversation(); }},
+    {"touchPagesFollowTheFinger", [] { touchPagesFollowTheFinger(); }},
     {"aFingerDragSelectsNothing", [] { aFingerDragSelectsNothing(); }},
     {"checkMarkdownQuote", [] { Harness h; checkMarkdownQuote(h, false); }},
     {"outputParagraphSelection", [] { outputParagraphSelection(); }},

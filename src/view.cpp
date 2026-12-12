@@ -988,7 +988,7 @@ struct WindowPage final : GlidePage {
 };
 
 void drawPan(View& view, PrLayoutTree* tree, PrLayoutNode port, PrLayoutNode content) {
-    if (view.panPort != port) return;
+    if (!view.panTarget.owns(port)) return;
     WindowPage page(tree, port);
     view.pagePan.frame(page, view.time);
     const float dy = -float(view.pagePan.overscroll());
@@ -1668,8 +1668,8 @@ struct Builder {
             port.overflow = PrKitOverflow_Scroll;
             port.align = PrKitAlign_Stretch;
             port.place.minHeight = prKitPx(0);
-            port.place.maxHeight = prKitPx(lineHeight * (look.messageCard.rowHeight * shownRows +
-                look.messageCard.rowGap * (shownRows - 1) + look.messageCard.headingGap) +
+            port.place.maxHeight = prKitPx(lineHeight * (look.messageCard.rowHeight * float(shownRows) +
+                look.messageCard.rowGap * float(shownRows - 1) + look.messageCard.headingGap) +
                 kit->theme.types[PrKitTextRole_Display].lineHeight);
             view.selectorPort = prKitBox(kit, card, {.key = prHashString(sv("picker-port"), 0)}, port);
             PrKitBoxStyle rows{};
@@ -10236,23 +10236,32 @@ PrStringView cutText(PrStringView text, std::size_t room) {
 
 bool View::panPage(PrUi* ui, PrLayoutNode port, const PrAppEvent& e) {
     if (!touchScreen || !ui || port == kPrLayoutNodeNone || !prLayoutNodeIsValid(prUiTree(ui), port)) return false;
+    if (e.kind != PrAppEventKind_PointerDown && e.kind != PrAppEventKind_KeyDown &&
+            e.kind != PrAppEventKind_Scroll) return false;
+    const auto contains = [&](PrVec2 p) {
+        const auto r = prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), port, PrLayoutCoordinates_Viewport));
+        return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+    };
     WindowPage page(prUiTree(ui), port);
     if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_KeyDown) {
-        if (panPort == port) pagePan.interrupt(page, time);
+        if (panTarget.owns(port)) {
+            const bool catching = pagePan.busy() && e.kind == PrAppEventKind_PointerDown &&
+                e.pointer.type == PrAppPointerType_Touch && contains(e.pointer.position);
+            pagePan.interrupt(page, time);
+            if (catching) {
+                prUiRequestFrame(ui);
+                return true;
+            }
+        }
         return false;
     }
     if (e.kind != PrAppEventKind_Scroll || e.scroll.unit != PrAppScrollUnit_Pixel ||
             e.scroll.phase == PrAppScrollPhase_None) return false;
     if (e.scroll.phase == PrAppScrollPhase_Begin) {
-        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), port, PrLayoutCoordinates_Viewport));
-        const auto p = e.scroll.position;
-        if (port != help.scroller && (p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom)) return false;
-        if (panPort != port) {
-            pagePan = {};
-            pagePan.tuning = windowApp.surface.scroll;
-            panPort = port;
-        }
-    } else if (panPort != port) return false;
+        if (port != help.scroller && !contains(e.scroll.position)) return false;
+        pagePan.tuning = windowApp.surface.scroll;
+        panTarget.begin(port, shown);
+    } else if (!panTarget.owns(port)) return false;
     const auto phase = e.scroll.phase == PrAppScrollPhase_Begin ? PanPhase::Begin :
         e.scroll.phase == PrAppScrollPhase_End ? PanPhase::End :
         e.scroll.phase == PrAppScrollPhase_Momentum ? PanPhase::Coast : PanPhase::Drag;
@@ -11417,11 +11426,11 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
     b.roundPopups();
-    if (view.panPort != kPrLayoutNodeNone && view.panPort != (view.help.open ? view.help.scroller :
-            view.selectorPort != kPrLayoutNodeNone ? view.selectorPort : view.transcript)) {
-        view.panPort = kPrLayoutNodeNone;
-        view.pagePan = {};
-    }
+    // A transcript node can be reused by another tab. No remaining coast goes to the replacement
+    // (WindowPan.tla). A new Begin starts its own gesture, including on a Dashboard.
+    const auto port = view.help.open ? view.help.scroller :
+        view.selectorPort != kPrLayoutNodeNone ? view.selectorPort : view.transcript;
+    if (view.panTarget.leave(port, view.shown)) view.pagePan = {};
 }
 
 } // namespace nexus
