@@ -587,6 +587,8 @@ export function wallDenyRules(wall: Wall, limit?: Pick<Limit, 'ssh'>): string[] 
  * command an AI runs takes, over anything a repository's own files say: no file-system monitor command, and no look
  * inside a submodule's working tree (whose git directory a command could have planted, with a config that names a
  * program to run). A submodule whose checked-out commit moved still shows; changes inside its working tree do not.
+ * A .gitmodules entry's `ignore` beats this setting, so it is not the guard against that on its own: the git guard is
+ * (kGitGuardDir), which puts the option on the command line.
  */
 export const kGitHardening = [['core.fsmonitor', 'false'], ['diff.ignoreSubmodules', 'dirty']] as const;
 
