@@ -43,6 +43,7 @@
     "job_keep_hours": 24,
     "remove": {"build": true, "node_modules": true, "cache": true, "temp": true, "tlc": true, "spill": true, "jobs": true, "clones": false},
     "roots": [],
+    "host_roots": [],
     "keep": []
   },
   "attention": {"long_turn_seconds": 120},

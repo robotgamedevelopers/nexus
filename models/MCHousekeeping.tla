@@ -7,4 +7,8 @@ EXTENDS Housekeeping
 MCDirs == {"b", "g", "s", "o"}
 MCKind == [d \in MCDirs |-> CASE d = "b" -> "build" [] d = "g" -> "clone" [] d = "s" -> "source" [] OTHER -> "build"]
 MCManaged == [d \in MCDirs |-> d # "o"]
+\* Whether the clone g is one an AI may write: never in the stock instances (g is under a host root), always in
+\* HousekeepingAIClone.cfg.
+MCNoAIClone == [d \in MCDirs |-> FALSE]
+MCAIClone == [d \in MCDirs |-> d = "g"]
 =============================================================================

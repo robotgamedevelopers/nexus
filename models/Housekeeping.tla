@@ -47,7 +47,9 @@ EXTENDS Naturals, FiniteSets, TLC
 CONSTANTS Dirs,          \* the directories
           Kind,          \* [Dirs -> {"build", "cache", "temp", "clone", "source"}]
           Managed,       \* [Dirs -> BOOLEAN]: strictly inside a managed root, in no keep
-          ClonesRemove   \* housekeeping.remove.clones (off by default: clones are listed only)
+          ClonesRemove,  \* housekeeping.remove.clones (off by default: clones are listed only)
+          AIWritable     \* [Dirs -> BOOLEAN]: a clone an AI may write (not under a host root, or its .git not
+                         \* provably the person's alone): housekeeping runs no git in it, so it is never known clean
 
 Regenerable == {"build", "cache", "temp"}
 Reasons == {"timer", "pressure", "asked"}
@@ -97,7 +99,9 @@ Init ==
 \* The judgement, as housekeeping::judge makes it (its order of checks): there, under a root, untouched, not in use;
 \* then by class.
 Free(d) == d \notin gone /\ Managed[d] /\ quiet[d] /\ ~busy[d]
-CloneOK(d) == Kind[d] = "clone" /\ ~dirty[d]
+\* A clone an AI may write is never judged clean: git run in it as the person would run what the AI planted in its .git
+\* (2026-12-12), so none is run, and the clone is kept.
+CloneOK(d) == Kind[d] = "clone" /\ ~AIWritable[d] /\ ~dirty[d]
 Eligible(d) == Free(d) /\ (Kind[d] \in Regenerable \/ (CloneOK(d) /\ ClonesRemove))
 Listable(d) == Free(d) /\ CloneOK(d) /\ ~ClonesRemove
 
@@ -225,12 +229,17 @@ RemovesOnlySafe ==
         /\ Managed[d]
         /\ quiet[d]
         /\ ~busy[d]
-        /\ (Kind[d] \in Regenerable \/ (Kind[d] = "clone" /\ ClonesRemove /\ ~dirty[d]))]_vars
+        /\ (Kind[d] \in Regenerable \/ (Kind[d] = "clone" /\ ClonesRemove /\ ~AIWritable[d] /\ ~dirty[d]))]_vars
 
 \* Nothing outside the managed directories is ever gone, nor a source tree; nor a clone while clones are listed only.
 NothingOutside == \A d \in gone : Managed[d]
 NeverSource == \A d \in gone : Kind[d] # "source"
 ListOnlyKeepsClones == ~ClonesRemove => \A d \in gone : Kind[d] # "clone"
+
+\* A clone an AI may write is never a candidate (listed or to remove), and never gone, whatever the settings.
+KeepsAIClones ==
+    /\ \A d \in gone : ~(Kind[d] = "clone" /\ AIWritable[d])
+    /\ \A d \in pending : ~(Kind[d] = "clone" /\ AIWritable[d])
 
 \* A dry run removes nothing.
 DryRemovesNothing == [][(dry /\ phase # "idle") => gone' \subseteq gone]_vars
