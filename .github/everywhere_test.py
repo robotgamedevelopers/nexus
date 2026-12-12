@@ -339,17 +339,40 @@ class Main(unittest.TestCase):
         self.assertIn("| app-ui-kit (windows-msvc) | timed out (limit 2m) | optional |", md)
 
 
+PR_EVENTS = ("pull_request", "pull_request_target")
+PR_FILTERS = ("paths", "paths-ignore", "branches", "branches-ignore", "types")
+
+
+def pr_triggers(text):
+    """The pull request events a workflow runs on (pull_request, pull_request_target), each with the filters it names,
+    in every form `on:` takes: a scalar (on: pull_request), a list (on: [push, pull_request]), or a map whose event is
+    empty, {} or an inline map ({branches: [v2]}), or a block of filters."""
+    on = re.search(r"^on:[ \t]*(\S.*?)?[ \t]*(?:#.*)?$", text, re.M)
+    if on is None:
+        return {}
+    if on.group(1):
+        value = on.group(1).strip()
+        names = [n.strip().strip("'\"") for n in value.strip("[]").split(",")] if value.startswith("[") else [value]
+        return {n: [] for n in names if n in PR_EVENTS}
+    block = re.match(r"((?:[ #].*\n|\n)*)", text[on.end() + 1:]).group(1)
+    found = {}
+    for m in re.finditer(r"^  (pull_request(?:_target)?):[ \t]*(.*?)[ \t]*(?:#.*)?$", block, re.M):
+        inline = m.group(2)
+        if inline and inline != "{}":
+            found[m.group(1)] = re.findall(r"(?:^|[{,])\s*(" + "|".join(PR_FILTERS) + r")\s*:", inline.strip())
+            continue
+        sub = re.match(r"((?:    .*\n|\n)*)", block[m.end() + 1:]).group(1)
+        found[m.group(1)] = re.findall(r"^    (" + "|".join(PR_FILTERS) + r"):", sub, re.M)
+    return found
+
+
 def workflow_verdicts(text):
     """The verdict checks a workflow gives on a pull request, by the literal name prefix of each verdict job (the job
     that needs only an -legs job; its name is that prefix and then a ${{ }} title), and what is wrong with it: a verdict
     whose -legs job judges under another name; a pull_request trigger filtered by paths, paths-ignore, branches,
     branches-ignore or types (the verdict would be required on pull requests it never runs for, blocking them forever);
     a workflow that runs on every pull request and gives no verdict (a run with no jobs yet would read as green)."""
-    on = re.search(r"^on:\n((?:[ #].*\n|\n)*)", text, re.M)
-    pr = None
-    if on is not None:
-        m = re.search(r"^  pull_request:[ \t]*\n((?:    .*\n|\n)*)", on.group(1) + "\n", re.M)
-        pr = m.group(1) if m else None
+    triggers = pr_triggers(text)
     jobs_at = re.search(r"^jobs:\n", text, re.M)
     jobs = {}
     if jobs_at:
@@ -370,14 +393,13 @@ def workflow_verdicts(text):
             problems.append(f"verdict job {job_id} is named {prefix!r} but {needs.group(1)} judges "
                             f"{judged.group(1) if judged else 'nothing'!r}")
         verdicts.append(prefix)
-    if pr is not None:
-        filters = re.findall(r"^    (paths|paths-ignore|branches|branches-ignore|types):", pr, re.M)
+    for event, filters in triggers.items():
         if verdicts and filters:
-            problems.append(f"pull_request is filtered by {', '.join(filters)}: its verdict would block every pull "
+            problems.append(f"{event} is filtered by {', '.join(filters)}: its verdict would block every pull "
                             "request it does not run for")
-        if not filters and jobs and not verdicts:
-            problems.append("runs on every pull request but gives no -everywhere verdict")
-    if verdicts and pr is None:
+    if jobs and not verdicts and any(not f for f in triggers.values()):
+        problems.append("runs on every pull request but gives no -everywhere verdict")
+    if verdicts and not triggers:
         problems.append("has a verdict but does not run on pull requests")
     return verdicts, problems
 
@@ -432,6 +454,42 @@ class VerdictNames(unittest.TestCase):
                         "  pull_request:\n    types: [closed]\n"):
             _, problems = workflow_verdicts(PLANTED_EDGES.replace("  pull_request:\n", planted))
             self.assertTrue(any("filtered" in p for p in problems), planted)
+
+    def test_every_trigger_form_is_read(self):
+        head = PLANTED_EDGES[:PLANTED_EDGES.index("jobs:\n")]
+        forms = {
+            "on: pull_request\n": {"pull_request": []},
+            "on: [push, pull_request]\n": {"pull_request": []},
+            "on: [push, pull_request_target]  # comment\n": {"pull_request_target": []},
+            "on:\n  pull_request_target:\n  push:\n": {"pull_request_target": []},
+            "on:\n  pull_request: {}\n": {"pull_request": []},
+            "on:\n  pull_request: {branches: [v2]}\n": {"pull_request": ["branches"]},
+            "on:\n  pull_request_target:\n    paths:\n      - app/**\n": {"pull_request_target": ["paths"]},
+            "on: [push]\n": {},
+        }
+        for on, want in forms.items():
+            self.assertEqual(pr_triggers(PLANTED_EDGES.replace(head, "name: x\n" + on)), want, on)
+
+    def test_every_trigger_form_without_verdict_is_red(self):
+        cut = PLANTED_EDGES[:PLANTED_EDGES.index("  app-edges-everywhere-legs:")]
+        head = cut[:cut.index("jobs:\n")]
+        for on in ("on: pull_request\n", "on: [push, pull_request]\n", "on: [pull_request_target]\n",
+                   "on:\n  pull_request_target:\n"):
+            _, problems = workflow_verdicts(cut.replace(head, "name: x\n" + on))
+            self.assertTrue(any("no -everywhere verdict" in p for p in problems), on)
+
+    def test_every_trigger_form_with_verdict_is_read(self):
+        head = PLANTED_EDGES[:PLANTED_EDGES.index("jobs:\n")]
+        for on in ("on: pull_request\n", "on: [push, pull_request]\n", "on:\n  pull_request_target:\n"):
+            self.assertEqual(workflow_verdicts(PLANTED_EDGES.replace(head, "name: x\n" + on)),
+                             (["app-edges-everywhere"], []), on)
+
+    def test_filtered_pull_request_target_is_red(self):
+        head = PLANTED_EDGES[:PLANTED_EDGES.index("jobs:\n")]
+        for on in ("on:\n  pull_request_target:\n    branches: [v2]\n",
+                   "on:\n  pull_request: {paths: [app/**]}\n"):
+            _, problems = workflow_verdicts(PLANTED_EDGES.replace(head, "name: x\n" + on))
+            self.assertTrue(any("filtered" in p for p in problems), on)
 
     def test_pull_request_workflow_without_verdict_is_red(self):
         cut = PLANTED_EDGES[:PLANTED_EDGES.index("  app-edges-everywhere-legs:")]
