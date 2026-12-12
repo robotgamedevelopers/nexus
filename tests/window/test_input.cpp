@@ -8683,6 +8683,12 @@ void lostDrawsTheOutlineNotTheIdleSquare() {
         if (ring != kPrLayoutNodeNone) {
             const auto r = h.bounds(ring);
             CHECK(near(r.left, lost.left) && near(r.right, lost.right) && near(r.top, lost.top) && near(r.bottom, lost.bottom));
+            // Only the stroke changed. The painter must redraw even when geometry and ink are unchanged.
+            const auto before = prLayoutNodeContent(h.tree, ring).revision;
+            h.view.windowApp.surface.ui.cursor_lost_outline_width = zoom ? 1.5f : 1.f;
+            h.frame();
+            const auto after = prLayoutNodeFirstChild(h.tree, cell());
+            CHECK(after != kPrLayoutNodeNone && prLayoutNodeContent(h.tree, after).revision != before);
         }
         CHECK(!h.view.breathing);
     }
@@ -8868,8 +8874,10 @@ int alignShot(const char* dir) {
 }
 
 // The scanner's lamps, left to right, under the last text, `phase` of a cycle into a working sweep of `agents` lamps.
-std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool reduced = false) {
+std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool reduced = false,
+                               float stillPhase = UiMetrics{}.scanner_reduced_phase) {
     Harness h;
+    h.view.windowApp.surface.ui.scanner_reduced_phase = stillPhase;
     h.view.windowApp.surface.ui.scanner_decay_seconds = decay;   // as the client policy gives it (ui_style)
     h.preferences.reducedMotion = reduced;
     h.model.append(0, Entry{EntryKind::AI, "Hello."});
@@ -9107,6 +9115,16 @@ void scannerDecaySettingIsDrawn() {
     // Reduced motion holds the head still and leaves no glow, whatever the decay.
     const auto still = scannerAt(0, 4, 0.5, true), stillSlow = scannerAt(1.5f, 4, 0.5, true);
     CHECK(still.size() == stillSlow.size());
+    // The old quarter-cycle hold, and a custom hold on the first lamp. Neither advances over time.
+    const auto quarter = scannerAt(0, 4, 0.25), left = scannerAt(0, 4, 0.35, true, 0), later = scannerAt(1, 4, 0.8, true, 0);
+    CHECK(still.size() == 4 && quarter.size() == 4 && left.size() == 4 && later.size() == 4);
+    if (still.size() == 4 && quarter.size() == 4 && left.size() == 4 && later.size() == 4) {
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(same(still[i], quarter[i]));
+            CHECK(same(left[i], later[i]));
+        }
+        CHECK(left[0].b > still[0].b);
+    }
     for (size_t i = 0; i < std::min(still.size(), stillSlow.size()); ++i) CHECK(same(still[i], stillSlow[i]));
 }
 

@@ -1032,6 +1032,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
 #undef NEXUS_UI_COLORS
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
+    whereIs("ui_style.scanner_reduced_phase");
+    if (surface.ui.scanner_reduced_phase >= 1) return fail();
+    whereIs("ui_style.cursor_lost_outline_width");
+    if (surface.ui.cursor_lost_outline_width < 0.5 || surface.ui.cursor_lost_outline_width > 2) return fail();
     whereIs("the ui_style and ui_scroll values together (a zoom, size or time out of its range)");
     if (surface.scroll.coast_decay_per_ms >= 1) return fail();
     if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return fail();

@@ -25,14 +25,11 @@ enum class CursorLook : std::uint8_t {
     Grey,       // a solid cell in the prompt's grey, steady: stopped, waiting for input
     Pulse,      // the pulsing strip, one cell per active agent: working
     Red,        // a solid red cell, steady: broken
-    Outline,    // a hollow cell, a kLostOutlinePoints stroke in the prompt's grey, steady, where Grey stands: unknown
+    Outline,    // a hollow cell, a ui_style.cursor_lost_outline_width stroke in the prompt's grey, steady, where Grey stands: unknown
 };
 
 // The look of `state`.
 CursorLook cursorLook(CursorState state);
-
-// The stroke of the Lost outline, in points before zoom (Glenn, 2026-11-30: "a 1.5 pt stroke, no fill").
-constexpr float kLostOutlinePoints = 1.5f;
 
 // How many steps of lightness a breath is drawn in: the window keeps one style record per step, so the breathe needs a
 // bounded set of records. At 32 the steps are 0.008 apart in OKLCH lightness, below what the eye tells apart.

@@ -946,13 +946,13 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
 }
 
 
-// The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
+// The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a stroke
 // in the prompt's grey (the idle cell's fill), with the caret's corner radius, steady. Never filled, so it is never
 // the idle square.
 void paintLostOutline(void* context, PrVec2 size, PrDrawList* list) {
     const auto& look = *static_cast<const View*>(context)->look;
     const float scale = look.ui.scale(look.textSteps);
-    const float width = kLostOutlinePoints * scale;
+    const float width = look.ui.cursor_lost_outline_width * scale;
     const float inset = width * 0.5f;
     if (size.x <= width || size.y <= width) return;
     auto stroke = prDrawStrokeDefault();
@@ -6041,7 +6041,7 @@ struct Builder {
             const bool nudging = scanner.nudged <= view.time && nudge.holds(sinceNudge);
             const double running = std::max(0.0, until - nudge.origin(scanner.started, scanner.nudged, until));
             view.breathing |= nudging;
-            const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
+            const double cycle = reduced ? look.ui.scanner_reduced_phase : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
             // A lamp added or removed mid-cycle changes what the head crosses from the next cycle on (scanner_glow.h).
             // The afterglow reaches back at most decay * ln 510 seconds: keep the spans of those cycles.
@@ -6082,7 +6082,7 @@ struct Builder {
                 content.painter.context = &view;
                 content.painter.paint = paintLostOutline;
                 content.revision = prHashMixKeys(prHashMixKeys(look.prompt.fill, std::hash<float>{}(k())),
-                    std::hash<float>{}(look.prompt.caretRadius));
+                    prHashMixKeys(std::hash<float>{}(look.prompt.caretRadius), std::hash<float>{}(look.ui.cursor_lost_outline_width)));
                 prLayoutTreeFrameSetContent(tree, ring, &content);
             }
             // The head and the afterglow it leaves (scanner_glow.h, ui_style scanner_decay_seconds); reduced motion holds

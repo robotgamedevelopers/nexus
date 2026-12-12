@@ -296,6 +296,11 @@ canonical, and `docs/policy.md` documents the existing style groups.
 
 ## ui_style
 
+With reduced motion, `scanner_reduced_phase` holds the scanner at a fraction of its cycle
+(from 0 inclusive to 1 exclusive). The shipped quarter cycle puts the head in the middle of the strip.
+A single lamp stays lit. `cursor_lost_outline_width` sets the hollow disconnected cursor's stroke in
+points before zoom (0.5 to 2).
+
 | Field | Shipped default |
 |---|---|
 | `body_size` | `28` |
@@ -353,6 +358,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
+| `scanner_reduced_phase` | `0.25` |
+| `cursor_lost_outline_width` | `1.5` |
 | `scanner_share_percent` | `66.666667` |
 | `table_corner_radius` | `8` (a Markdown table's outer corners) |
 | `table_highlight_radius` / `table_highlight_padding` | `6` / `6` (a highlighted table cell's chip, `==...==`: its corners and its padding at each end; its fill is the busy cursor's bright end, `cursor_busy_bright_*`) |
