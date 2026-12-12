@@ -1709,6 +1709,9 @@ struct Builder {
                         view.chirp(view.windowApp.surface.stepChirp);
                     view.accountEnergyTime = view.time;
                     view.energyAccount = item.action;
+                    // Reveal a changed keyboard selection once. A press gives another row focus
+                    // before its lift. Revealing the old highlight then moves the pressed row away.
+                    if (view.touchScreen) prUiReveal(ui, row, PrUiScrollBehavior_Instant);
                 }
                 decoration.background = prColor16FromColor(highlight(look.messageCard.selectedFill, look.messageCard.selectedOpacity, view.accountEnergyTime));
                 decoration.outlineWidth = prLayoutUnitFromPx(0);
@@ -1723,7 +1726,6 @@ struct Builder {
                 prLayoutTreeFrameSetStyle(tree, email, prLayoutStyleIntern(tree, &emailStyle));
                 if (prUiFocus(ui) != row) {
                     prUiSetFocus(ui, row);
-                    if (view.touchScreen) prUiReveal(ui, row, PrUiScrollBehavior_Instant);
                     view.lastHighlightedAccount = item.action;
                 }
             }

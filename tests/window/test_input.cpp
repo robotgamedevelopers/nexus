@@ -2108,6 +2108,7 @@ void touchPagesFollowTheFinger() {
         Harness h;
         h.view.touchScreen = true;
         h.view.idiom = phone ? "phone" : "pad";
+        h.view.phoneMenu = false;   // after selecting the conversation from the phone's list
         h.view.extent = h.extent = phone ? PrVec2{390, 624} : PrVec2{820, 560};
         FrameHost host;
         host.model = &h.model;
@@ -2177,19 +2178,22 @@ void touchPagesFollowTheFinger() {
         const auto picker = h.view.selectorPort;
         CHECK(picker != kPrLayoutNodeNone && h.view.accountRows.size() == 40);
         if (picker == kPrLayoutNodeNone || h.view.accountRows.empty()) continue;
-        const auto finger = [&](PrLayoutNode row, PrAppEventKind kind) {
+        const auto centre = [&](PrLayoutNode row) {
             const auto r = h.bounds(row);
-            auto e = pointerEvent(kind, {(r.left + r.right) / 2, (r.top + r.bottom) / 2});
+            return PrVec2{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        };
+        const auto finger = [&](PrVec2 at, PrAppEventKind kind) {
+            auto e = pointerEvent(kind, at);
             e.pointer.type = PrAppPointerType_Touch;
             e.pointer.primary = true;
             e.pointer.id = 1;
-            e.pointer.clicks = 1;
+            e.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1 : 0;
             if (!host.event(e)) h.push(e);
             h.frame();
         };
         const auto first = h.view.accountRows.front(), last = h.view.accountRows.back();
-        finger(first, PrAppEventKind_PointerDown);
-        finger(first, PrAppEventKind_PointerCancel);
+        finger(centre(first), PrAppEventKind_PointerDown);
+        finger(centre(first), PrAppEventKind_PointerCancel);
         CHECK(h.bounds(last).top > h.bounds(picker).bottom);
         pan(picker, PrAppScrollPhase_Begin, 0);
         pan(picker, PrAppScrollPhase_Change, 40);
@@ -2199,8 +2203,10 @@ void touchPagesFollowTheFinger() {
         for (int i = 0; i < 120 && h.view.pagePan.busy(); ++i) h.frame();
         CHECK(h.bounds(last).bottom <= h.bounds(picker).bottom + 1);
         CHECK(h.view.choiceKind == "model");
-        finger(last, PrAppEventKind_PointerDown);
-        finger(last, PrAppEventKind_PointerUp);
+        const auto tap = centre(last);
+        finger(tap, PrAppEventKind_PointerDown);
+        CHECK(near(centre(last).y, tap.y));
+        finger(tap, PrAppEventKind_PointerUp);
         CHECK(h.view.choiceKind.empty());
     }
 }
