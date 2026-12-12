@@ -693,7 +693,7 @@
     "status": "adapted",
     "nexus": "nexus_reserve run; `slots` is the number to take (nova-reserve run takes one, or every slot with --exclusive; its --slots only checks the capacity); no slot is exit 75",
     "scope": "Every AI, no grant: the bound project in the packaged wall, network denied; bounded wait and expiring job-owned slot",
-    "evidence": "tools/reserve/functional_test.go"
+    "evidence": "tools/reserve/tests/reserve_test.cpp"
   },
   {
     "tool": "reserve",
@@ -701,7 +701,7 @@
     "status": "adapted",
     "nexus": "nexus_reserve set; explicit reserve.set grant; live leases survive a capacity decrease",
     "scope": "Explicit reserve.set grant for the calling AI",
-    "evidence": "tools/reserve/main_test.go"
+    "evidence": "tools/reserve/tests/reserve_test.cpp"
   },
   {
     "tool": "reserve",
@@ -709,7 +709,7 @@
     "status": "adapted",
     "nexus": "nexus_reserve status; capacity and caller-owned lease",
     "scope": "Calling session and host pool",
-    "evidence": "tools/reserve/main_test.go"
+    "evidence": "tools/reserve/tests/reserve_test.cpp"
   },
   {
     "tool": "roadmap",

@@ -887,13 +887,24 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
     set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
-    # Every source of the helper (run.go and proc_unix.go too, not main.go alone), so a change to any rebuilds it.
-    file(GLOB reserve_inputs CONFIGURE_DEPENDS ${reserve_src}/*.go)
+    # nexus-reserve is C++ (tools/reserve), not the Go helper it replaced. The nested build stays out of this
+    # configure's executable list (one program). Unit tests are reserve_test in that build, with no clock or network.
+    set(reserve_build ${CMAKE_CURRENT_BINARY_DIR}/reserve-fold)
+    if(CMAKE_BUILD_TYPE)
+        set(reserve_build_type ${CMAKE_BUILD_TYPE})
+    else()
+        set(reserve_build_type Release)
+    endif()
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
-        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
-        WORKING_DIRECTORY ${reserve_src}
-        DEPENDS ${reserve_src}/go.mod ${reserve_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
+        COMMAND ${CMAKE_COMMAND} -G ${CMAKE_GENERATOR} -S ${reserve_src} -B ${reserve_build}
+                -DCMAKE_BUILD_TYPE=${reserve_build_type}
+                -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+        COMMAND ${CMAKE_COMMAND} --build ${reserve_build}
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${reserve_build}/nexus-reserve
+                ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
+        DEPENDS ${reserve_src}/CMakeLists.txt ${reserve_src}/reserve.h ${reserve_src}/internal.h
+                ${reserve_src}/reserve.cpp ${reserve_src}/run.cpp ${reserve_src}/main.cpp
+                ${reserve_src}/tests/reserve_test.cpp
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
