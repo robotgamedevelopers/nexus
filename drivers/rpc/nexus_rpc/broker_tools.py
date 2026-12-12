@@ -706,6 +706,94 @@ def is_fleet_machine(host, machines):
     return False
 
 
+# The machines a non-admin AI's nexus_ssh may reach, and the one login it may land as on each: an allow-list, so a
+# machine not named here is refused, a new one included, until it is checked and added. Each login was checked on
+# 2026-12-11 to have no sudo, passwordless or not, and no sudo, wheel, admin or Administrators group (Glenn, 2026-12-11:
+# "No other AIs should be able to get root."). Not here, so refused: captain, git-mas, git-robot, mail and web (nova has
+# passwordless sudo), studio and macbook (Glenn's own machines), and every machine added to the registry later. The
+# admin AI (ais.json's "admin", the driver's --no-sandbox) is not held to it.
+NO_SUDO_LOGINS = {
+    "amd-1": "nova", "amd-2": "nova", "amd-3": "nova", "hetzner1": "nova", "hetzner2": "nova", "hulk": "nova",
+    "intel": "nova", "mini-m5": "nova", "models": "nova", "vision": "nova", "win-ns-4": "nova",
+}
+REFUSED = "nexus_ssh refused (root-capable host)"
+
+
+def _plain(host):
+    return host.lower().rstrip(".")
+
+
+def _names_exactly(host, name, address):
+    """`host` is `name`, its registry address, or (only when the registry holds no tailnet name for it)
+    `<name>.<tailnet>.ts.net`; compared without case or a trailing dot."""
+    host, name, address = _plain(host), _plain(name), _plain(address)
+    if host in (name, address):
+        return True
+    return not address.endswith(".ts.net") and bool(re.fullmatch(re.escape(name) + r"\.[^.]+\.ts\.net", host))
+
+
+def ssh_destination(host):
+    """(hostname, user) that ssh connects to and logs in as for `host`, from `ssh -G` (this login's ssh config, no
+    connection made)."""
+    try:
+        shown = subprocess.run(["/usr/bin/ssh", "-G", "--", host], capture_output=True, text=True, timeout=15,
+                               stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError(f"{REFUSED}: ssh could not read its settings for {host}.") from None
+    fields = dict(line.split(None, 1) for line in shown.splitlines() if " " in line)
+    return fields.get("hostname", "").strip(), fields.get("user", "").strip()
+
+
+def resolve_addresses(name):
+    """Every IP address `name` resolves to (an IP literal is itself), or an empty set."""
+    try:
+        return {ipaddress.ip_address(name.split("%")[0])}
+    except ValueError:
+        pass
+    try:
+        found = socket.getaddrinfo(name, 22, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return set()
+    return {ipaddress.ip_address(address[0].split("%")[0]) for _, _, _, _, address in found}
+
+
+def reach_check(host, machines, *, destination=ssh_destination, resolve=resolve_addresses):
+    """The host a non-admin AI's nexus_ssh call goes to, lower case with no trailing dot, or ValueError saying why it
+    is refused. The name must be a fleet machine's on NO_SUDO_LOGINS (every machine it could name, in any form ssh or
+    the registry gives: bare, tailnet name, address); then ssh's own settings for it must connect to that machine (its
+    name or address, else an IP address one of them resolves to) and log in as the machine's listed login."""
+    if not isinstance(host, str) or not HOST.fullmatch(host):
+        raise ValueError(f"{REFUSED}: name a fleet machine by its name alone, with no user@, port or option.")
+    plain = _plain(host)
+    named = [(name, address) for name, address in machines if is_fleet_machine(plain, [(name, address)])]
+    if not named:
+        raise ValueError(f"{REFUSED}: {host} is not a fleet machine an AI may reach: name one of "
+                         f"{', '.join(sorted(NO_SUDO_LOGINS))}.")
+    held = sorted({name.lower() for name, _ in named if _plain(name) not in NO_SUDO_LOGINS})
+    if held:
+        raise ValueError(f"{REFUSED}: {', '.join(held)} is not on the list of machines an AI may reach (its login "
+                         f"there can become root, or it has not been checked). Name one of "
+                         f"{', '.join(sorted(NO_SUDO_LOGINS))}.")
+    logins = {NO_SUDO_LOGINS[_plain(name)] for name, _ in named}
+    target, user = destination(plain)
+    if user not in logins or len(logins) != 1:
+        raise ValueError(f"{REFUSED}: ssh would log in to {host} as {user or 'nobody'}, not as "
+                         f"{' or '.join(sorted(logins))}.")
+    if not target:
+        raise ValueError(f"{REFUSED}: ssh names no machine for {host}.")
+    if any(_names_exactly(target, name, address) for name, address in named):
+        return plain
+    # ssh connects somewhere the names do not show (an alias, an IP): it must be one of the machine's own addresses.
+    reached = resolve(_plain(target))
+    own = set()
+    for name, address in named:
+        own |= resolve(_plain(address or name))
+    if not reached or not own or not reached <= own:
+        raise ValueError(f"{REFUSED}: ssh would connect to {target} for {host}, which is not "
+                         f"{', '.join(sorted(_plain(name) for name, _ in named))}.")
+    return plain
+
+
 def this_machine(host):
     """True if ssh to `host` reaches this machine: the name ssh connects to is this machine's, or resolves to a
     loopback, unspecified or link-local address, or to an address this machine holds (it can bind it)."""
@@ -1069,8 +1157,9 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
                 await proc.wait()
 
 
-async def ssh_checked(arguments, home, cwd, registry, tmp=()):
-    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
+async def ssh_checked(arguments, home, cwd, registry, tmp=(), *, admin=False):
+    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop. A non-admin
+    AI's call reaches only a machine reach_check allows, by the name it checks (lower case, no trailing dot)."""
     machines = await asyncio.to_thread(fleet_machines, registry)
     host = arguments.get("host")
     # The registered server machine can run an approved fleet process itself.
@@ -1086,6 +1175,8 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
             verb, job, seconds, command = job_call(arguments)
             script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
             return ["/bin/sh", "-c", script], None
+    if not admin:
+        arguments = {**arguments, "host": await asyncio.to_thread(reach_check, host, machines)}
     return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
@@ -1197,13 +1288,13 @@ async def sweep_ssh_jobs(ledger, ended):
     return held
 
 
-async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
+async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, admin=False):
     """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
     None when the machine was not reached. A wait of no seconds, through the same path as the AI's own."""
     meta = {}
     try:
         await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
-                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta)
+                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta, admin=admin)
     except Exception:
         return None
     state = meta.get("job_state")
@@ -1258,7 +1349,7 @@ async def _run_preemptable(runner_coro, preempt):
 
 
 async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-                ledger=None, ssh_jobs=None, meta_out=None, preempt=None):
+                ledger=None, ssh_jobs=None, meta_out=None, preempt=None, admin=False):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
     from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
@@ -1290,7 +1381,9 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
             else:
                 if not home:
                     raise ValueError("This conversation has no home for ssh copies.")
-                argv, finish = await ssh(arguments, home, cwd, registry, tmp)
+                # Only the admin's binding says admin (the driver's --no-sandbox); every other call is checked.
+                argv, finish = await (ssh(arguments, home, cwd, registry, tmp, admin=True) if admin is True else
+                                      ssh(arguments, home, cwd, registry, tmp))
                 target, command = arguments["host"], arguments["action"]
         except (ValueError, OSError) as error:
             # The log names the operation, never an argument, a body or a command's text (they stay in the transcript).
@@ -1367,9 +1460,9 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
 
 
 async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-               ledger=None, ssh_jobs=None, preempt=None):
+               ledger=None, ssh_jobs=None, preempt=None, admin=False):
     return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
-                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
+                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt, admin=admin)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input

@@ -1424,7 +1424,7 @@ class Turn:
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
-            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
+            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault, admin=admin)
             # The AI's automatic nexus_ssh declarations whose jobs have finished are released, now and after the
             # turn's done (broker_tools.JobSweeper; docs/coming-back.md "Jobs on other machines").
             self.kick_job_sweep(broker)
@@ -1739,10 +1739,13 @@ def extra_dirs_line(write_dirs, read_dirs):
     return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
 
 
-def broker_binding(harness, project, ai, cwd, vault):
+def broker_binding(harness, project, ai, cwd, vault, admin=False):
     """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
-    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault)."""
-    return {"ai": ai, "home": cwd, "registry": vault} if harness == "codex" or project else None
+    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault). Only ais.json's
+    admin (--no-sandbox) is marked admin, so its nexus_ssh skips broker_tools.reach_check; no other AI's is."""
+    if not (harness == "codex" or project):
+        return None
+    return {"ai": ai, "home": cwd, "registry": vault, **({"admin": True} if admin is True else {})}
 
 
 def project_enabled(harness, limit, cwd, project_root):
