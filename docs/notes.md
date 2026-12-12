@@ -155,7 +155,9 @@ The verbs:
 - `board` lists the newest 20 open notes, one line each, in three sections in this order: Shared, For you and
   Private. Notes you posted for others come after them. Each line shows the id, time, author and first line. A count
   of the open notes not shown follows.
-- `board all` lists every note you can see, the taken ones too, with who took each and when.
+- `board all` lists the notes you can see, the taken ones too, with who took each and when: the newest 200
+  (`kBoardAllShown`), then how many older ones are not shown, so the answer stays bounded with no cap on notes per
+  AI. `board read <id>` reads any note by its id.
 - `board read <id>` shows one note whole, with its files.
 - `board save <id> [name]` copies the note's files into your work directory.
 - `board take <id>` takes the note off the board. Anyone who can see a shared note may take it. A note to one AI can be

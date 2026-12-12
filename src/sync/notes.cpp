@@ -546,7 +546,7 @@ std::string boardText(const Notes& notes, const std::string& ai, bool all) {
     for (auto it = notes.board.rbegin(); it != notes.board.rend(); ++it) {
         const BoardNote& n = *it;
         if (!sees(n, ai) || (!all && !n.takenBy.empty())) continue;
-        if (!all && shown == kBoardShown) {
+        if (shown == (all ? kBoardAllShown : kBoardShown)) {
             ++more;
             continue;
         }
@@ -567,9 +567,12 @@ std::string boardText(const Notes& notes, const std::string& ai, bool all) {
     };
     std::string out = section("Shared", shared) + "\n\n" + section("For you", forYou) + "\n\n" + section("Private", priv);
     if (!posted.empty()) out += "\n\n" + section("Posted by you for others", posted);
-    if (more != 0)
+    if (more != 0 && !all)
         out += "\n\n" + std::to_string(more) + " more open note" + (more == 1 ? "" : "s") + " not shown; board all " +
-               "lists every note, the taken ones too.";
+               "lists the newest " + std::to_string(kBoardAllShown) + " notes, the taken ones too.";
+    else if (more != 0)
+        out += "\n\n" + std::to_string(more) + " older note" + (more == 1 ? "" : "s") + " not shown (board all lists the " +
+               "newest " + std::to_string(kBoardAllShown) + "); board read <id> reads any note by its id.";
     return out;
 }
 

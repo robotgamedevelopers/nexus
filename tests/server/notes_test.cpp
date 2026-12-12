@@ -229,7 +229,7 @@ void board() {
     CHECK(has(sync::boardText(many, "bo"), "180 more open notes not shown"));
 }
 
-// board lists the newest 20 open notes, one line each, and how many more are open; board all lists every note, the
+// board lists the newest 20 open notes, one line each, and how many more are open; board all lists the newest 200, the
 // taken ones with who took them and when (Emma, 2026-12-02).
 void boardListing() {
     sync::Notes n;
@@ -243,7 +243,19 @@ void boardListing() {
     CHECK(has(listed, "4 more open notes not shown; board all"));
     const std::string all = sync::boardText(n, "cy", true);
     CHECK(has(all, "nb-25 ") && has(all, "taken by bo at " + sync::utcTime(kT0 + 30)) && has(all, "nb-1 ") &&
-          !has(all, "more open"));
+          !has(all, "more open") && !has(all, "not shown"));
+    // board all is bounded too: the newest kBoardAllShown notes, open or taken, then how many older ones are not shown
+    // (Glenn, 2026-12-12: no cap on notes per AI, so the answer must not grow without one).
+    sync::Notes big;
+    for (int i = 1; i <= 260; ++i) sync::postNote(big, "ada", "", "big " + std::to_string(i), {}, kT0 + i, false, &why);
+    CHECK(big.board.size() == 260 && sync::takeNote(big, "bo", "nb-260", kT0 + 300, &why));
+    const std::string bigAll = sync::boardText(big, "cy", true);
+    CHECK(sync::kBoardAllShown == 200);
+    CHECK(has(bigAll, "nb-260 ") && has(bigAll, "taken by bo") && has(bigAll, "nb-61 ") && !has(bigAll, "nb-60 "));
+    CHECK(has(bigAll, "60 older notes not shown (board all lists the newest 200); board read <id> reads any note"));
+    CHECK(std::count(bigAll.begin(), bigAll.end(), '\n') < 220);
+    const std::string bigOpen = sync::boardText(big, "cy");
+    CHECK(has(bigOpen, "239 more open notes not shown; board all lists the newest 200 notes"));
 }
 
 void stored() {
