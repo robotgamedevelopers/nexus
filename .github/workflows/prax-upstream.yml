@@ -226,14 +226,17 @@ jobs:
       - name: Build every nexus target, keeping going
         shell: bash
         run: |
-          set -uo pipefail
-          mapfile -t targets < <(python3 -I .github/prax-upstream-report.py targets "$NEXUS_BUILD")
+          set -euo pipefail
+          python3 -I .github/prax-upstream-report.py targets "$NEXUS_BUILD" > "$RUNNER_TEMP/prax-targets"
+          mapfile -t targets < "$RUNNER_TEMP/prax-targets"
+          (( ${#targets[@]} > 0 )) || { echo "::error::No nexus targets"; exit 1; }
           echo "${#targets[@]} nexus targets"
           start=$(date +%s)
           # Its failure is the report's to tell (shell: bash runs with -e, so the status is taken, not left to stop the step).
           rc=0
           nice -n 10 cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target "${targets[@]}" -- -k 0 -l "$JOBS" \
             > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          echo "$rc" > "$RUNNER_TEMP/prax-build-rc"
           echo "the build exited $rc in $(( $(date +%s) - start )) s"
           grep -E '^(FAILED: |ninja: )' "$RUNNER_TEMP/build.log" | head -n 400 || true
           ccache --show-log-stats || true
@@ -242,7 +245,8 @@ jobs:
           CONFIG: ${{ matrix.config }}
         run: |
           set -o pipefail
-          python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG" | tee "$RUNNER_TEMP/report.md"
+          python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG" \
+            "$(cat "$RUNNER_TEMP/prax-build-rc")" "$RUNNER_TEMP/prax-targets" | tee "$RUNNER_TEMP/report.md"
       # The commit's status: success once every target builds; otherwise failure, saying how many build (the table's
       # heading) or which step stopped first.
       - name: The commit's status
