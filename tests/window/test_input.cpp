@@ -12031,7 +12031,10 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     session->info = {"f1", "codex", "a", "", ""};
     link.state.phase = sync::LinkPhase::Connected;
     link.state.loopback = true;
-    link.state.sessions = sync::Sessions({session});
+    auto other = std::make_shared<sync::SessionView>();
+    other->id = 18;
+    other->info = {"f2", "codex", "a", "", ""};
+    link.state.sessions = sync::Sessions({session, other});
     link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
     link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
     link.state.sessions.setNextAction(1);
@@ -12049,6 +12052,21 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     CHECK(loader.jobs.size() == 1);
     CHECK(host.stageFile("goal.txt", "b"));
     loader.run(host, 1);
+    if (stop == "other") {
+        // A stop on another AI must not clear this AI's waiting commands or worker.
+        h.type("/name kept");
+        h.enter();
+        h.commandDigit(3);
+        h.type("/stop");
+        h.enter();
+        CHECK(!link.sent.empty() && link.sent.back().kind == sync::ActionKind::Stop && link.sent.back().session == 18);
+        link.sent.clear();
+        loader.run(host);
+        host.finishUpload();
+        CHECK(link.sent.size() == 3 && link.sent[0].session == 17 && link.sent[0].text == "incoming/u1/first.txt\nfirst" &&
+              link.sent[1].kind == sync::ActionKind::TakeQueue && link.sent[2].text == "/name kept");
+        return;
+    }
     if (!stop.empty()) {
         // Stop while the worker waits or after it has returned, before the frame consumes its result.
         auto sample = [&](const char* op) {
@@ -12074,6 +12092,7 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         CHECK(link.sent.empty() && !h.view.outgoing.empty());
         if (!beforeWorker) loader.run(host);
         if (stop == "archive") h.view.archiveSession(session->id, false);
+        else if (stop == "escape") h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
         else {
             h.type(stop.c_str());
             h.enter();
@@ -12097,7 +12116,7 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         sample("return");
         CHECK(discards == (!beforeWorker && !fail ? 1 : 0));
         CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
-        CHECK(link.sent.size() == stops + 1 && loader.jobs.empty());
+        CHECK(link.sent.size() == stops + 1 && loader.jobs.empty() && h.active().held.empty());
         CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.view.problem.empty());
         return;
     }
@@ -12117,18 +12136,30 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     link.sent.clear();
     loader.run(host);
     host.finishUpload();
-    CHECK(link.sent.size() == 6);
+    // On first-upload failure the first prompt goes back to held. The queued commands
+    // still drain exactly once, and the goal has only the files it took on Enter.
+    const std::size_t offset = fail ? 0 : 2;
+    if (fail) {
+        CHECK(h.active().held == "first");
+        CHECK(h.view.problem.find("the disk is full") != std::string::npos);
+        const auto files = host.attachments().of(h.active().id);
+        CHECK(files.size() == 1 && files[0]->name == "first.txt" && files[0]->state == AttachmentState::Ready);
+        uploadFails = false;
+    }
+    CHECK(link.sent.size() == offset + 4);
     CHECK(loader.jobs.size() == 1);
-    if (link.sent.size() != 6 || loader.jobs.size() != 1) return;
-    CHECK(link.sent[0].text == "incoming/u1/first.txt\nfirst");
-    CHECK(link.sent[1].kind == sync::ActionKind::TakeQueue);
-    CHECK(link.sent[2].text == "/model opus medium");
-    CHECK(link.sent[3].text == "/effort high");
-    CHECK(link.sent[4].text == "/clear" && link.sent[5].text == "/compact");
+    if (link.sent.size() != offset + 4 || loader.jobs.size() != 1) return;
+    if (!fail) {
+        CHECK(link.sent[0].text == "incoming/u1/first.txt\nfirst");
+        CHECK(link.sent[1].kind == sync::ActionKind::TakeQueue);
+    }
+    CHECK(link.sent[offset].text == "/model opus medium");
+    CHECK(link.sent[offset + 1].text == "/effort high");
+    CHECK(link.sent[offset + 2].text == "/clear" && link.sent[offset + 3].text == "/compact");
     loader.run(host);
     host.finishUpload();
-    CHECK(link.sent.size() == 8 && link.sent[6].text == "/goal incoming/u2/goal.txt\nsecond" &&
-          link.sent[7].text == "/name changed");
+    CHECK(link.sent.size() == offset + 6 && link.sent[offset + 4].text == "/goal incoming/u2/goal.txt\nsecond" &&
+          link.sent[offset + 5].text == "/name changed");
 }
 
 void sendCarriesTheLoadingOnesOver() {
@@ -15202,8 +15233,10 @@ const InputCase kInputCases[] = {
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
     {"severalPastesInFlight", [] { severalPastesInFlight(); }},
     {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
-    {"commandsDuringUpload", [] { commandsDuringUpload(); }},
+    {"commandsDuringUpload", [] { commandsDuringUpload(); commandsDuringUpload("", true); }},
     {"stopDuringUpload", [] {
+        commandsDuringUpload("escape", false, true);
+        commandsDuringUpload("other");
         commandsDuringUpload("/stop");
         commandsDuringUpload("/stop all", true);
         commandsDuringUpload("/stop", false, true);
