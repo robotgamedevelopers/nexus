@@ -15,6 +15,62 @@ from nexus_rpc import antigravity_account as agy
 from nexus_rpc.account_runtime import process_env, without_browser
 
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def rule_matches(rule, kind, target):
+    """Whether agy's permission rule `rule` (kind(pattern), * any run of characters) covers kind(target)."""
+    import fnmatch
+    if not (rule.startswith(kind + "(") and rule.endswith(")")):
+        return False
+    return fnmatch.fnmatchcase(target, rule[len(kind) + 1:-1])
+
+
+class AntigravitySettingsRules(unittest.TestCase):
+    """The account's settings.json rules (agy 1.5.30 applies a deny rule to MCP calls before it asks the client:
+    Emma's "worker" tab, 2026-12-12, had every nexus tool refused, "Matches user-configured deny rule")."""
+
+    def setUp(self):
+        self.rules = json.loads(agy._SETTINGS)["permissions"]
+
+    def served_calls(self):
+        """(server, tool) of each MCP call Antigravity asked leave for in the recorded fixtures."""
+        calls = []
+        for path in sorted(FIXTURES.glob("antigravity-*.json")):
+            data = json.loads(path.read_text())
+            for message in data.get("messages", []):
+                if isinstance(message, list) and message and message[0] == "session/request_permission":
+                    call = message[1]["toolCall"]
+                    if call.get("name") == "call_mcp_tool":
+                        calls.append((call["args"]["ServerName"], call["args"]["ToolName"], message[1]))
+        return calls
+
+    def test_nexus_tools_are_asked_of_nexus_never_denied(self):
+        """Each recorded nexus tool call, and the renamed second server agy lists (nexus_project_<hash>), reaches
+        nexus's own answer: no deny rule covers it, an ask rule does, and nexus allows its own server only."""
+        from nexus_rpc import project_tools
+        calls = self.served_calls()
+        self.assertTrue(calls)
+        for server, tool, params in calls:
+            renamed = json.loads(json.dumps(params))
+            for where in (renamed["toolCall"]["args"], renamed["toolCall"]["rawInput"]):
+                where["ServerName"] = "nexus_project_49fd85b9"
+            for asked, answer in ((params, "allow"), (renamed, "deny")):
+                target = f"{asked['toolCall']['args']['ServerName']}/{tool}"
+                with self.subTest(target=target):
+                    self.assertFalse([r for r in self.rules.get("deny", []) if rule_matches(r, "mcp", target)])
+                    # An ask rule covers it, so agy asks nexus whatever its default for MCP tools is.
+                    self.assertTrue([r for r in self.rules.get("ask", []) if rule_matches(r, "mcp", target)])
+                    self.assertEqual(project_tools.permission(asked, params["sessionId"], {tool}),
+                                     {"outcome": "selected", "optionId": answer})
+
+    def test_agy_own_tools_denied_and_every_mcp_call_asked(self):
+        self.assertEqual(sorted(self.rules["deny"]),
+                         sorted(["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"]))
+        self.assertEqual(self.rules["ask"], ["mcp(*)"])
+        self.assertNotIn("allow", self.rules)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "Antigravity account isolation uses macOS Seatbelt")
 class AntigravityAccounts(unittest.TestCase):
     def setUp(self):
@@ -82,7 +138,9 @@ int main(int argc, char **argv) {
         settings = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
         self.assertTrue(settings["useG1Credits"] is True)
         rules = settings["permissions"]
-        self.assertTrue({"read_file(*)", "write_file(*)", "command(*)", "mcp(*)"} <= set(rules["deny"]))
+        self.assertTrue({"read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"}
+                        <= set(rules["deny"]))
+        self.assertEqual(rules["ask"], ["mcp(*)"])
         user_config = json.loads((home / ".gemini/config/config.json").read_text())
         self.assertIs(user_config["userSettings"]["useAiCredits"], True)
         self.assertEqual((home / ".gemini/config/config.json").stat().st_mode & 0o777, 0o600)
