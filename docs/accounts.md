@@ -561,10 +561,11 @@ one change, which would carry the sessions, the tab and its draft to the new nam
 
 The two files must agree: every account an AI links to is set up in accounts.json, and every default is one of its
 AI's accounts. Moving an instance (its `machine` or `dir`) is an edit like any other, and every session of it is
-told. A session's driver that is running ends once no turn is open (an open turn runs to its end first), and the next
-starts where the instance now is: in the same directory it resumes the conversation; in another it starts afresh, and
-its first prompt carries a summary of the conversation so far (the harness keeps its conversations by directory). An
-instance moved to another machine starts no driver here until a driver on another machine exists (roadmap work). A
+told. An open turn finishes first. A local directory change waits for background work to finish or the
+next send. Moving off this machine closes the driver after the turn, even if agents remain, because this
+server cannot answer their wake. See [continuity](continuity.md). The next driver resumes the conversation if the directory
+is unchanged. In another directory it starts afresh with a summary of the conversation in its first prompt.
+The harness keeps its conversations by directory. A remote instance starts no driver here. A
 session that names no instance while its AI has some belongs to the AI's default instance, and is told. A
 session whose AI has no instances (every one removed, say) works here, in the directory of its AI's line in the
 drivers file. A file that is empty or missing means none.

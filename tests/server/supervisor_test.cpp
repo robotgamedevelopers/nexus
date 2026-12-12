@@ -1126,6 +1126,26 @@ void testReloadBetweenTurns() {
     o = s.message(Hello{1, "h"}, kStart + 7);
     CHECK(sends(o, 2, "results") && o.effects.empty());   // fresh send, no person entry
 
+    // A move to another machine cannot await a wake here. The driver may stay busy until it gets
+    // a send, and this server cannot give it one. Finish an open turn, then close local input.
+    for (bool midTurn : {false, true}) {
+        Supervisor away = working("one");
+        away.message(ChildAgents{1}, kStart + 2);
+        away.message(Busy{true}, kStart + 3);
+        const Done done{1, Outcome::Ok, std::nullopt, std::nullopt};
+        if (!midTurn) away.message(done, kStart + 4);
+        o = away.setPlace("/remote", false, kStart + 5);
+        if (midTurn) {
+            CHECK(o.commands.empty() && away.state().openTurn == 1);
+            o = away.message(done, kStart + 6);
+        }
+        CHECK(ended(away, o) && !away.here());
+        CHECK(away.message(Wake{"late"}, kStart + 7).commands.empty());
+        CHECK(away.exited("ok", kStart + 8).commands.empty());
+        CHECK(away.state().waiting.empty() && !away.state().working);
+        CHECK(away.setPlace("/local", true, kStart + 9).commands.empty());
+    }
+
     // Removing authority cannot wait. A deliberate stop also ends the harness without a continuation.
     for (bool stop : {false, true}) {
         Supervisor t = working("one");

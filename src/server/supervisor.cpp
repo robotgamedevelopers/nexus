@@ -2584,7 +2584,8 @@ void Supervisor::retire(Millis now) {
         // Idle is a protocol phase. The harness can still be working between turns. Leave it alone until
         // both reports clear, unless authority was withdrawn or the next send needs its replacement.
         // In particular a wake keeps the harness busy until we answer it (RpcWake.tla Wake, DRead).
-        if (holdsWork() && !deliverable() && config_.present && !weaker()) return;
+        // After a move off this machine wakeable() refuses the wake, so waiting would strand the host.
+        if (holdsWork() && !deliverable() && config_.here && config_.present && !weaker()) return;
         // Only this driver can adopt the work behind its wake. The successor must read the queued
         // prompt as a fresh send (Muse otherwise returns without opening a turn).
         wakeNext_ = false;

@@ -439,7 +439,7 @@ public:
     Output progressed(std::uint64_t turn, Millis now);
     // The session's instance changed (sync::Hub settles it, or a reload moved it): its directory is `cwd`, and `here`
     // says whether it is on this server's machine. A driver started in another directory, or any driver once the
-    // instance is elsewhere, retires as for an account change; the next starts in `cwd`.
+    // instance is elsewhere, finishes the open turn. Only a local move waits for background work.
     // The harness keeps its sessions by directory and account. When either changes, the next driver starts afresh,
     // its first send carrying a summary of the conversation so far (Config::summarize), with a notice. While not here,
     // no queued prompt is taken, no driver is started, and the AI shows down unless a turn runs on.

@@ -59,8 +59,12 @@ none of these:
 A reload can change the next driver's account, login, directory, settings or limits. Between turns, the
 old driver can still have work. It stays until the last background task and the harness both report quiet,
 or a send requires the replacement. A harness that has issued a wake stays busy until it gets a send.
-Waiting for quiet before answering that wake would strand it. A sign-out refuses while the account has
-live work.
+Waiting for quiet before answering that wake would strand it. A local replacement receives the wake
+text as a fresh system prompt. Only the old process could adopt the harness turn behind the wake.
+
+If the instance moves to another machine, this server can no longer answer a wake. It lets an open
+turn finish and closes the local driver even if background agents remain. A late wake opens no turn
+here and is not forwarded to a remote host. A sign-out refuses while the account has live work.
 
 An explicit stop, removing an AI and withdrawing access still take effect immediately. When a tighter
 limit stops an open turn, the replacement gets the system prompt “The session was interrupted. Please
