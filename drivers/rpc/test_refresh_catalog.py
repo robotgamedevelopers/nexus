@@ -44,6 +44,43 @@ class RefreshCatalog(unittest.TestCase):
                     account_runtime.store_receipt(account, provider)
                 yield root, account, fake
 
+    def test_catalog_refresh_triggers(self):
+        # The same clock and session starts as drivers/claude/test/unit/catalog-cases.test.ts.
+        corpus = json.loads((HERE.parents[1] / "tests/driver/catalog_cases.json").read_text())
+
+        async def exercise(provider, spec, root):
+            observed = provider in ("grok", "antigravity")
+            models = catalog.model_catalog([("original", [], True)])
+            fetch = mock.AsyncMock(return_value=models)
+
+            async def start(account, captured):
+                return await catalog.session_catalog(provider, account, None if observed else fetch, directory=root,
+                                                     observed=models if observed else None, captured=captured)
+
+            with mock.patch.object(catalog.time, "time", return_value=100) as clock:
+                await start("one", "")
+                account = "two" if spec.get("otherAccount") else "one"
+                path = catalog.account_path(provider, account, root)
+                if spec.get("oldFormat"):
+                    entry = json.loads(path.read_text())
+                    entry.pop("format", None)
+                    path.write_text(json.dumps(entry))
+                clock.return_value += spec["age"]
+                marker = root / "refresh-generation"
+                if spec.get("update") == "before":
+                    marker.write_text("next")
+                captured = catalog.generation(root)
+                if spec.get("update") == "during":
+                    marker.write_text("next")
+                self.assertEqual(await start(account, captured), "original")
+                self.assertEqual(json.loads(path.read_text())["checked"], clock.return_value if spec["refresh"] else 100)
+                self.assertEqual(fetch.await_count, 0 if observed else 1 + spec["refresh"])
+
+        for provider in ("codex", "muse", "grok", "antigravity"):
+            for spec in corpus["cases"]:
+                with self.subTest(provider=provider, case=spec["name"]), tempfile.TemporaryDirectory() as tmp:
+                    asyncio.run(exercise(provider, spec, Path(tmp)))
+
     def test_model_list_is_daily_per_account_and_generation(self):
         async def exercise(provider, root):
             rows = ([{"id": "original"}] if provider == "codex" else [{"modelId": "original"}])
