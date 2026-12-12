@@ -110,6 +110,16 @@ void first_starts() {
     CHECK(has(d, "refused") && !has(d, "good") && link("fallback") == d0);
     CHECK(text(root + "/cores/" + d + "/refused").find("cut short 3 times") != std::string::npos);
 
+    // Malformed / overflowing tried counts must not trigger atoi UB or signed overflow on starts + 1.
+    const std::string bad_tried = install_new();
+    CHECK(platform::durable_replace(root + "/cores/" + bad_tried + "/tried", "tried 99999999999999999999\n", 27).ok());
+    CHECK(boot::first_starts(root, bad_tried) == 1);
+    CHECK(platform::durable_replace(root + "/cores/" + bad_tried + "/tried", "tried 2abc\n", 11).ok());
+    CHECK(boot::first_starts(root, bad_tried) == 1);
+    CHECK(platform::durable_replace(root + "/cores/" + bad_tried + "/tried", "tried 2147483647\n", 17).ok());
+    const int capped = boot::first_starts(root, bad_tried);
+    CHECK(capped >= 3 && capped < 2147483647);
+
     // A build that cannot be started at all: refused, the fallback started.
     const std::string path = builds + "/not-a-program";
     std::ofstream(path, std::ios::binary) << "not a program\n";

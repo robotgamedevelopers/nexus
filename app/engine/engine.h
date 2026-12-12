@@ -372,4 +372,7 @@ struct UnifiedCutoverConfig {
     const UnifiedCutoverConfig& cfg,
     std::string_view reason);
 
+[[nodiscard]] bool parse_strict_u64(std::string_view text, std::uint64_t& out) noexcept;
+[[nodiscard]] bool parse_strict_i64(std::string_view text, std::int64_t& out) noexcept;
+
 }  // namespace nexus::app::engine

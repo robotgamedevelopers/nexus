@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -664,8 +665,13 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
     if (err != ERROR_LOCK_VIOLATION && err != ERROR_IO_PENDING) return refuse(code_for(err), err, call + ": LockFileEx");
     held = true;
     const std::string who = read_lock_pid_str(as_handle(file.get()));
-    char* end = nullptr; long parsed = who.empty() ? 0 : std::strtol(who.c_str(), &end, 10);
-    if (end != who.c_str() && parsed > 0) pid = static_cast<std::int64_t>(parsed);
+    if (!who.empty()) {
+        errno = 0;
+        char* end = nullptr;
+        const long parsed = std::strtol(who.c_str(), &end, 10);
+        const bool tail_ok = (end != who.c_str()) && (*end == '\0' || *end == '\n' || *end == '\r' || *end == ' ');
+        if (errno == 0 && tail_ok && parsed > 0) pid = static_cast<std::int64_t>(parsed);
+    }
     return Status{};
 }
 

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <thread>
 
 #if !defined(_WIN32)
@@ -1188,11 +1189,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
             if (snap == nullptr) continue;
             std::uint64_t bus_sid = 0;
-            try {
-                std::size_t pos = 0;
-                bus_sid = std::stoull(sid_str, &pos);
-                if (pos != sid_str.size()) bus_sid = 0;
-            } catch (...) {
+            if (!parse_strict_u64(sid_str, bus_sid)) {
                 bus_sid = 0;
             }
             if (bus_sid == 0) continue;
@@ -3052,6 +3049,32 @@ core::platform::Status run_unified_rollback(
         return Status{Code::invalid, 0, st.message};
     }
     return Status{};
+}
+
+bool parse_strict_u64(std::string_view text, std::uint64_t& out) noexcept {
+    if (text.empty() || text.find_first_not_of("0123456789") != std::string_view::npos) return false;
+    const std::string buf(text);
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(buf.c_str(), &end, 10);
+    if (errno != 0 || end != buf.c_str() + buf.size()) return false;
+    out = static_cast<std::uint64_t>(v);
+    return true;
+}
+
+bool parse_strict_i64(std::string_view text, std::int64_t& out) noexcept {
+    if (text.empty()) return false;
+    const std::size_t first_digit = (text[0] == '-') ? 1u : 0u;
+    if (first_digit >= text.size() || text.find_first_not_of("0123456789", first_digit) != std::string_view::npos) {
+        return false;
+    }
+    const std::string buf(text);
+    errno = 0;
+    char* end = nullptr;
+    const long long v = std::strtoll(buf.c_str(), &end, 10);
+    if (errno != 0 || end != buf.c_str() + buf.size()) return false;
+    out = static_cast<std::int64_t>(v);
+    return true;
 }
 
 }  // namespace nexus::app::engine
