@@ -728,6 +728,19 @@ void real_git_witnesses(const std::string& git) {
         CHECK(st.code == Code::invalid && st.what.find("do not hash") != std::string::npos);
     }
 
+    // H10 hardening: run_git_capture disables repo-local core.fsmonitor, core.hooksPath, protocol.ext.allow,
+    // diff.external, core.sshCommand, and strips GIT_* env vars.
+    {
+        const std::string store = base + "/plain/.git";
+        std::string fsmon, hooks, extp;
+        CHECK_OK(run_git_capture(fx.runner, store, "cfg-fsmon", {"config", "--get", "core.fsmonitor"}, fsmon));
+        CHECK(fsmon == "false\n");
+        CHECK_OK(run_git_capture(fx.runner, store, "cfg-hooks", {"config", "--get", "core.hooksPath"}, hooks));
+        CHECK(hooks == "/dev/null\n");
+        CHECK_OK(run_git_capture(fx.runner, store, "cfg-ext", {"config", "--get", "protocol.ext.allow"}, extp));
+        CHECK(extp == "never\n");
+    }
+
     // Requests are checked before anything runs.
     {
         std::vector<CommitIdentity> ids;

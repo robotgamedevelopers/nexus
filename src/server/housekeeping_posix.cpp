@@ -150,7 +150,9 @@ int eraseEntry(const char* path, const struct stat*, int type, struct FTW*) {
 
 // Runs git with `args` in `dir`, taking no lock and asking nothing; its output, or nullopt when it did not succeed.
 std::optional<std::string> git(const std::string& dir, std::vector<std::string> args) {
-    args.insert(args.begin(), {"git", "-C", dir});
+    args.insert(args.begin(), {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                               "-c", "protocol.ext.allow=never", "-c", "core.pager=cat",
+                               "-c", "diff.external=", "-c", "core.sshCommand=/usr/bin/false", "-C", dir});
     int fds[2];
     if (::pipe(fds) != 0) return std::nullopt;
     posix_spawn_file_actions_t files;
@@ -162,6 +164,8 @@ std::optional<std::string> git(const std::string& dir, std::vector<std::string> 
     std::vector<std::string> env;
     for (char** e = environ; e && *e; ++e)
         if (std::strncmp(*e, "GIT_", 4) != 0) env.emplace_back(*e);
+    env.emplace_back("GIT_CONFIG_NOSYSTEM=1");
+    env.emplace_back("GIT_CONFIG_GLOBAL=/dev/null");
     env.emplace_back("GIT_OPTIONAL_LOCKS=0");
     env.emplace_back("GIT_TERMINAL_PROMPT=0");
     std::vector<char*> argv, envp;
@@ -177,8 +181,13 @@ std::optional<std::string> git(const std::string& dir, std::vector<std::string> 
     if (rc == 0) {
         char buf[4096];
         ssize_t n;
-        while ((n = ::read(fds[0], buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR))
-            if (n > 0) out.append(buf, static_cast<std::size_t>(n));
+        constexpr std::size_t kMaxGitOutBytes = 64u * 1024u;
+        while ((n = ::read(fds[0], buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR)) {
+            if (n > 0 && out.size() < kMaxGitOutBytes) {
+                const std::size_t keep = std::min<std::size_t>(static_cast<std::size_t>(n), kMaxGitOutBytes - out.size());
+                out.append(buf, keep);
+            }
+        }
     }
     ::close(fds[0]);
     if (rc != 0) return std::nullopt;
