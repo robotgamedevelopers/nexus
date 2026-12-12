@@ -26,6 +26,7 @@ namespace nexus::sync {
 
 inline constexpr std::size_t kMaxNoteChars = 4000;             // a note's or a wake's text, in characters (UTF-8)
 inline constexpr std::size_t kBoardShown = 20;                 // `board` lists the newest this many open notes
+inline constexpr std::size_t kBoardAllShown = 200;             // and `board all` this many notes, open or taken
 inline constexpr std::size_t kMaxPendingWakesPerAuthor = 50;   // pending wakes; open board notes have no cap (Glenn, 2026-12-12)
 inline constexpr std::uint64_t kMaxWakeAheadMs = 30ull * 24 * 60 * 60 * 1000;
 inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
@@ -128,7 +129,8 @@ bool takeNote(Notes& notes, const std::string& ai, const std::string& id, std::u
 void dropOldTaken(Notes& notes, std::uint64_t now);
 // `board`: the open notes `ai` sees, newest first, at most kBoardShown, one line each (id, time, author, recipient,
 // files, first line) under Shared, For you, Private and Posted by you for others, then how many more are open (Emma,
-// 2026-12-02). `all` (`board all`): every one, the taken ones too, with who took them and when.
+// 2026-12-02). `all` (`board all`): the taken ones too, with who took them and when, the newest kBoardAllShown, then how
+// many older ones are not shown: with no cap on notes per AI, the answer stays bounded (Glenn, 2026-12-12).
 std::string boardText(const Notes& notes, const std::string& ai, bool all = false);
 // `board read <id>`: the whole note, its files listed.
 std::string readText(const BoardNote& n);
