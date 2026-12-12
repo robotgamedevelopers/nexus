@@ -416,10 +416,10 @@ inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "accoun
     "terminal_problem", "no_tabs", "help", "modal", "archived", "limit"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
-// an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
-// where the window has a texture cache, realized there too (decoded and put on the device), since a cache with no task
-// pool, as the app's has none, realizes an image inside the ask that first draws it. The frame only reads the image's
-// header for its size (checkImage) and draws the picture once it is loaded, a box of its size until then; a frame
+// an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and
+// published without any reference to the window's device or cache. Only a frame asks the cache for the source.
+// Prax runs realization on the app's pool and fences it when moving the cache to a new device. The frame
+// reads the image's header for its size (checkImage) and draws a box of its size until the source opens; a frame
 // never decodes, scales or uploads an image (Glenn, 2026-12-02: "please these must both be in the background, and don't
 // load the same image twice pls!").
 //
@@ -447,14 +447,13 @@ public:
     // Any thread: a load ended, so a frame soon (the app's wake).
     std::function<void()> wake;
 
-    // The picture of `bytes`, its load started the first time they are wanted; `textures` is the cache the window draws
-    // from (null: none, as in a test), which the load realizes the picture in.
-    Handle want(const std::shared_ptr<const std::string>& bytes, PrTextureCache* textures);
+    // The picture of `bytes`, its load started the first time they are wanted.
+    Handle want(const std::shared_ptr<const std::string>& bytes);
     // The loads that ended taken in, on the frame thread. Never waits.
     void poll();
     // The picture of `bytes` if one is held already (a paste's, while its stamp shows), or null; starts nothing.
     Handle held(const std::shared_ptr<const std::string>& bytes) const;
-    // Waits for the loads running (the window's end: the cache they realize in is about to go).
+    // Waits for the loads running, including the last wake at window shutdown.
     void finish();
     std::uint64_t started() const { return started_; }     // loads started: one per picture
     PictureLoads();
@@ -1219,7 +1218,7 @@ inline bool disconnectedHolds(const View& view) {
 }
 // The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
 // did not open.
-const PrTextureSource* helpBannerSource(View& view, PrTextureCache* textures);
+const PrTextureSource* helpBannerSource(View& view);
 
 
 // Opens the help sheet from the client policy's help event (view.application), at its top: false, with view.problem

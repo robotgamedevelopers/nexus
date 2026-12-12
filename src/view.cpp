@@ -3257,10 +3257,10 @@ struct Builder {
 
     enum class PictureState { Loading, Ready, Failed };
 
-    // A picture of `bytes`, its load (PictureLoads: open, decode, upload, all off the frame thread) started the first
+    // A picture of `bytes`, its source open (PictureLoads, off the frame thread) started the first
     // time; Loading until it ends, then Ready or Failed (pictureError says why).
     PictureState openPicture(View::Picture& picture, const std::shared_ptr<const std::string>& bytes) {
-        if (!picture) picture = view.pictureLoads.want(bytes, prKitTextures(kit));
+        if (!picture) picture = view.pictureLoads.want(bytes);
         if (!picture) return PictureState::Failed;
         if (!picture->done) return PictureState::Loading;
         return picture->source != nullptr ? PictureState::Ready : PictureState::Failed;
@@ -9367,7 +9367,7 @@ struct Builder {
     void planHelpSheet() {
         auto& help = view.help;
         const float scale = k();
-        const bool bannerLoaded = helpBannerSource(view, prKitTextures(kit)) != nullptr;
+        const bool bannerLoaded = helpBannerSource(view) != nullptr;
         if (help.plannedGeneration == help.sheetGeneration && help.plannedExtent.x == view.extent.x &&
                 help.plannedExtent.y == view.extent.y && help.plannedK == scale && help.plannedBanner == bannerLoaded)
             return;
@@ -9449,7 +9449,7 @@ struct Builder {
             }
         }
         if (help.sheet.banner)
-            if (const PrTextureSource* banner = helpBannerSource(view, prKitTextures(kit))) {
+            if (const PrTextureSource* banner = helpBannerSource(view)) {
                 const auto extent = prTextureSourceDesc(banner)->extent;
                 measured.banner = PrVec2{float(extent.x), float(extent.y)};
             }
@@ -9592,7 +9592,7 @@ struct Builder {
     // sheet's own colour and no box shows, then the fades over its edges, the colour coming in from each side. The image
     // keeps its ratio at the plan's height and starts at the box's left: a box narrower than it crops its right.
     PrLayoutNode helpBanner(PrLayoutNode parent, const HelpBannerPlan& b, PrColor background) {
-        const PrTextureSource* source = helpBannerSource(view, prKitTextures(kit));
+        const PrTextureSource* source = helpBannerSource(view);
         const PrColor16 solid = prColor16FromColor(background);
         PrColor16 clear = solid;
         clear.a = prFloat16FromFloat(0.0f);
@@ -9636,7 +9636,7 @@ struct Builder {
     // that the texture is made and on the device before the sheet first opens; the sheet then opens whole, banner and
     // all, in its first frame.
     void helpBannerWarm(PrLayoutNode window) {
-        const PrTextureSource* source = helpBannerSource(view, prKitTextures(kit));
+        const PrTextureSource* source = helpBannerSource(view);
         if (source == nullptr) return;
         auto image = prLayoutBackgroundLayerDefault();
         image.kind = PrLayoutImageKind_Image;
@@ -9713,7 +9713,7 @@ struct Builder {
             flex.shrink = 0;
         });
         help.content = content;
-        const bool banner = plan.banner.shown && helpBannerSource(view, prKitTextures(kit)) != nullptr;
+        const bool banner = plan.banner.shown && helpBannerSource(view) != nullptr;
         const auto header = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.position = PrLayoutPosition_Relative;
             if (banner) b.margin[PrRectSide_Bottom] = px(s.bannerGap * em);
@@ -11133,11 +11133,11 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
 extern const unsigned char kHelpBanner[];
 extern const std::size_t kHelpBannerSize;
 
-const PrTextureSource* helpBannerSource(View& view, PrTextureCache* textures) {
+const PrTextureSource* helpBannerSource(View& view) {
     if (!view.help.banner) {
         static const auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char*>(kHelpBanner),
             kHelpBannerSize);
-        view.help.banner = view.pictureLoads.want(bytes, textures);
+        view.help.banner = view.pictureLoads.want(bytes);
     }
     return view.help.banner && view.help.banner->done ? view.help.banner->source : nullptr;
 }
@@ -11381,7 +11381,7 @@ void View::forgetSending(std::size_t tab, const std::string& text) {
 }
 
 View::~View() {
-    // The loads realize in the window's texture cache: none may still run once the pictures go.
+    // The last source opener may still be waking the window.
     pictureLoads.finish();
 }
 
@@ -11404,7 +11404,7 @@ PictureLoads::~PictureLoads() {
     inbox_->done.clear();
 }
 
-PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>& bytes, PrTextureCache* textures) {
+PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>& bytes) {
     if (!bytes) return nullptr;
     if (const auto it = held_.find(bytes.get()); it != held_.end()) {
         if (auto held = it->second.lock()) return held;
@@ -11416,7 +11416,7 @@ PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>
     held_[bytes.get()] = picture;
     loading_[picture->id] = picture;
     // Counted from here until the job is let go, run or not (a test's runner may drop it unrun), so that finish()
-    // waits for every load that may still touch the cache.
+    // waits for every load that may still wake the app.
     struct Ticket {
         std::shared_ptr<Inbox> inbox;
         explicit Ticket(std::shared_ptr<Inbox> in) : inbox(std::move(in)) {
@@ -11431,11 +11431,9 @@ PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>
             inbox->idle.notify_all();
         }
     };
-    // Off the frame thread: the source opened (its header read, its bytes copied) and realized in the cache, which with
-    // no task pool decodes the image and puts it on the device inside this ask, on this thread. The ask is the one a
-    // layout's image makes at any size (layout_paint.cpp imageBrush: Encoded, with levels where it minifies; full detail
-    // here, so the texture serves every size the picture is drawn at).
-    auto job = [inbox = inbox_, ticket = std::make_shared<Ticket>(inbox_), bytes, textures, id = picture->id, wake = wake] {
+    // Only open a device-independent source here. Studio may be moving the cache while this job
+    // runs, before nexus gets a frame callback. Its own pool decodes and uploads on the first draw.
+    auto job = [inbox = inbox_, ticket = std::make_shared<Ticket>(inbox_), bytes, id = picture->id, wake = wake] {
         Done done{id, nullptr, {}};
         const PrImageCodecSet* codecs = replyImageCodecs();
         const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
@@ -11446,9 +11444,6 @@ PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>
             done.error.assign(name.data, name.size);
             prTextureSourceRelease(done.source);
             done.source = nullptr;
-        } else if (textures != nullptr) {
-            PrTextureRegion region{};
-            prTextureCacheRealize(textures, done.source, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &region);
         }
         {
             std::lock_guard<std::mutex> hold(inbox->lock);

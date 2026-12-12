@@ -56,6 +56,7 @@
 #include "pr/image_select.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
+#include "picture_pool.h"
 #include "pr/studio_app.h"
 #include "pr/studio_window.h"
 #include "pr/text_font.h"
@@ -589,6 +590,7 @@ bool open(void* context, PrStudioWindow* window) {
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     stopClipWrites();     // no copy's pixels reach the window once it goes (clip_write.h)
     App& a = appOf(context);
+    a.view.pictureLoads.finish();   // no source-open callback may wake the app after shutdown
     a.homeKept.keepNow(a.host);
     systemUiWindow(nullptr);
     a.frameTrace.flush();
@@ -873,10 +875,12 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
         prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
     const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
         glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+    const auto pictures = nexus::makePicturePool();
+    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .pool = pictures.get(),
+        .compress = glyphCompress.get(),
         .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
         .event = appEvent, .context = &a};
-    const PrStatus status = prStudioAppRun(&desc);
+    const PrStatus status = pictures ? prStudioAppRun(&desc) : PrStatus_NotSupported;
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();
