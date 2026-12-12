@@ -1963,7 +1963,12 @@ void Server::healthScan(Millis now) {
             continue;
         }
         probing_[t.ai] = *s;
-        probes_->start(t, health::probeArgv(*s, t.deep), now);
+        // The probe starts as the driver would (Drivers::startEnv): the same wall environment, NEXUS_AI_WRITERS among
+        // it, and the same configured directories refused, so a check and a start agree.
+        std::vector<std::string> argv = health::probeArgv(*s, t.deep);
+        std::vector<std::string> env;
+        if (drivers_) env = drivers_->startEnv(argv);
+        probes_->start(t, argv, now, env);
     }
 }
 

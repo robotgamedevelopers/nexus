@@ -129,9 +129,13 @@ std::string accountAfterLimit(Host& host, const std::string& path, const std::st
 // The process wall (policy/rules/server/wall.star, docs/policy.md "The process wall"): the directories nexus-server
 // and everything it starts may read and write, and each harness's own state. Glenn, 2026-11-30: "by default it
 // accesses the one work directory where the AIs are under, and tmp dirs and that's it".
-// Every directory an AI's tools write, colon-joined (Drivers::wallEnv, then the launcher, policy/ai_identity.py): the one
+// Every directory an AI's tools write, a JSON array of strings (Drivers::wallEnv, then the launcher, policy/ai_identity.py): the one
 // list a configured directory must lie strictly inside none of, at every layer.
 inline constexpr const char* kAIWritersVariable = "NEXUS_AI_WRITERS";
+// The host's nova-reserve ledger (nova-reserve's default --dir), which every walled shell writes: one of the writers.
+inline constexpr const char* kNovaReserveDir = "/var/tmp/nova-reserve";
+// A JSON array of strings: NEXUS_AI_WRITERS's form, which loses no path to a separator.
+std::string jsonStrings(const std::vector<std::string>& items);
 struct WallContext {
     std::string home;                       // the home directory
     std::vector<std::string> aiDirs;        // each AI's own directory on this machine
@@ -168,19 +172,26 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 // Each configured directory (`--write-dir`, `--read-dir`) is granted only when configuredDirRefusal finds nothing,
 // checked against `home` and `writers` (every AI's directory and the temporary directories, each a place an AI's tools
 // write); each refused one goes to `refused` with why, and the server does not start a driver with one (Drivers).
+// A configured directory the wall refused: its flag (--read-dir or --write-dir), the directory as argv names it, why.
+struct RefusedDir {
+    std::string flag, dir, why;
+    std::string text() const;   // "<flag> <dir> <why>"
+};
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
-    std::vector<std::string>* refused = nullptr);
-// `argv` without each `--read-dir` or `--write-dir` pair that limitedWall refused (`refused`, "<flag> <dir> <why>"): the
-// server starts the driver without them, since a driver grants the directories its argv names itself.
-std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<std::string>& refused);
+    std::vector<RefusedDir>* refused = nullptr);
+// `argv` without each `--read-dir` or `--write-dir` pair that limitedWall refused, matched as a whole pair (flag and
+// directory): the server starts the driver without them, since a driver grants the directories its argv names itself.
+std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<RefusedDir>& refused);
 // Why an AI's configured directory (ais.json writable_dirs or readable_dirs) is not granted, or empty when it is. The
 // wall names it and every layer under it resolves the name, so it must be an existing directory that is its own real
 // path (no link in any component), the home directory or above it never, not on the floor (kWallFloorStores, policy/wall_floor.txt; wallFloor),
 // inside one of `roots` (the server's wall, by name or as it resolves), and not strictly inside one of `writers`, whose
 // writer could rename it and put a link in its place.
+// A directory written (`forWrite`) is besides never one of `writers` nor holds one, but for the AI's own (`own`: its
+// directory and its temporary ones): its writer could rename that one and put a link in its place.
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
-    const std::vector<std::string>& writers, bool forWrite);
+    const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own = {});
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
 // (`adminDirs`, ais.json "admin"): the admin runs with no sandbox, so what another AI wrote there (its standing
 // instructions, a repository's metadata) would run as the person. A write directory that is one of them or inside one

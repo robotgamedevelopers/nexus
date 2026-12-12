@@ -387,6 +387,10 @@ public:
     // file's `ai` rows and ais.json's instances here) and the temporary directories. Housekeeping's managed roots
     // start from these (docs/housekeeping.md).
     void wallDirs(std::vector<std::string>* aiDirs, std::vector<std::string>* temp) const;
+    // What a driver for `argv` starts with, and its readiness probe as well (the same environment, the same refusals):
+    // the process wall's environment (wallEnv), and `argv` without the configured directories the wall refused, each
+    // in `refused`.
+    std::vector<std::string> startEnv(std::vector<std::string>& argv, std::vector<policy::RefusedDir>* refused = nullptr) const;
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap). swappable(): whether this is a swap
     // point for the drivers: no batch held and nothing kept for one (holding), no send between send() and sent(), no
@@ -492,7 +496,7 @@ private:
     // Each configured directory the wall refused (policy::limitedWall) goes to `refused`, "<flag> <dir> <why>", and the
     // server starts the driver without it. NEXUS_AI_WRITERS names every directory an AI's tools write (each AI's own and
     // the temporary ones), for the launcher and the drivers to refuse a configured directory inside one.
-    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refused = nullptr) const;
+    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, std::vector<policy::RefusedDir>* refused = nullptr) const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;

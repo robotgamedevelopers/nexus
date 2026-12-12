@@ -651,7 +651,9 @@ public:
     std::map<pid_t, Proc> procs;
     pid_t next = 100;
     bool failSpawn = false;
-    pid_t spawn(const std::vector<std::string>&, int* out, std::string* why) override {
+    std::vector<std::vector<std::string>> envs;
+    pid_t spawn(const std::vector<std::string>&, const std::vector<std::string>& env, int* out, std::string* why) override {
+        envs.push_back(env);
         if (failSpawn) {
             *why = "no such program";
             return -1;
@@ -705,6 +707,11 @@ void probes() {
     CHECK(p.waitMs(0) == 0);
     done = p.serve(0);
     CHECK(done.size() == 1 && done[0].result.spawnError == "no such program");
+    // A probe starts with the environment a real start of its driver gets (Drivers::startEnv), NEXUS_AI_WRITERS among it.
+    host.failSpawn = false;
+    p.start(Ticket{"dee", 4}, {"/drv"}, 0, {"NEXUS_AI_WRITERS=[\"/w/dee\"]"});
+    CHECK(host.envs.back() == std::vector<std::string>{"NEXUS_AI_WRITERS=[\"/w/dee\"]"});
+    CHECK(host.envs.front().empty());
 }
 
 void wire() {

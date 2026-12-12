@@ -30,6 +30,12 @@ std::string text(const std::vector<std::string>& paths) {
     return out;
 }
 
+std::string text(const std::vector<nexus::policy::RefusedDir>& refused) {
+    std::string out;
+    for (const auto& r : refused) out += (out.empty() ? "" : " | ") + r.text();
+    return out;
+}
+
 bool covers(const std::vector<std::string>& roots, const std::string& path) {
     return std::any_of(roots.begin(), roots.end(), [&](const std::string& r) {
         return path == r || path.rfind(r + "/", 0) == 0;
@@ -41,7 +47,7 @@ bool covers(const std::vector<std::string>& roots, const std::string& path) {
 // Builds a limited driver's wall with its configured directories (its --write-dir or --read-dir) against the real file
 // system: the one place a link changes what a name grants.
 nexus::policy::ProcessWall limitedWith(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::string& home, const std::vector<std::string>& writers, std::vector<std::string>* refused) {
+    const std::string& home, const std::vector<std::string>& writers, std::vector<nexus::policy::RefusedDir>* refused) {
     return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused);
 }
 #endif
@@ -79,21 +85,38 @@ void configuredDirs() {
                  work + "/above/sub", home + "/.ssh", home + "/.config/nova-bus", home + "/.config/gh", home + "/.config",
                  home + "/.nexus/server/harness", home + "/Library/Keychains", home, other + "/sub", emma + "/x/..",
                  work + "/missing"}) {
-            std::vector<std::string> refused;
+            std::vector<nexus::policy::RefusedDir> refused;
             const auto got = limitedWith(wall, {"driver", "--cwd", emma, flag, d}, home, writers, &refused);
             const auto& list = write ? got.write : got.read;
             check(std::find(list.begin(), list.end(), d) == list.end() && refused.size() == 1,
                 "a configured directory that is a link, on the floor or inside another AI's is refused",
                 std::string(flag) + " " + d + " -> " + text(list) + " | " + text(refused));
         }
-        std::vector<std::string> refused;
-        const auto got = limitedWith(wall, {"driver", "--cwd", emma, flag, shared, flag, other}, home, writers,
-            &refused);
+        std::vector<nexus::policy::RefusedDir> refused;
+        // Another AI's directory: read, never written (a directory written is or holds no other AI's writer).
+        const std::vector<std::string> argv = write ? std::vector<std::string>{"driver", "--cwd", emma, flag, shared}
+            : std::vector<std::string>{"driver", "--cwd", emma, flag, shared, flag, other};
+        const auto got = limitedWith(wall, argv, home, writers, &refused);
         const auto& list = write ? got.write : got.read;
         check(std::find(list.begin(), list.end(), shared) != list.end() &&
-            std::find(list.begin(), list.end(), other) != list.end() && refused.empty(),
+            (write || std::find(list.begin(), list.end(), other) != list.end()) && refused.empty(),
             "a configured directory that is its own real path, inside the wall, off the floor, is granted",
             std::string(flag) + " " + text(list) + " | " + text(refused));
+    }
+    // A directory written that is another AI's writer, or holds one (the work root holding emma's directory and the
+    // other's), is refused: its writer could rename the one it holds and put a link in its place. Its own directory
+    // it may hold, and read the others'.
+    for (const std::string& d : {other, work}) {
+        std::vector<nexus::policy::RefusedDir> refused;
+        const auto got = limitedWith(wall, {"driver", "--cwd", emma + "/x", "--write-dir", d}, home, writers, &refused);
+        check(std::find(got.write.begin(), got.write.end(), d) == got.write.end() && refused.size() == 1 &&
+            refused[0].why.find("another AI writes") != std::string::npos,
+            "a directory written that is or holds another AI's writer is refused", d + " | " + text(refused));
+    }
+    {
+        std::vector<nexus::policy::RefusedDir> refused;
+        const auto got = limitedWith(wall, {"driver", "--cwd", emma, "--write-dir", emma}, home, writers, &refused);
+        check(refused.empty(), "a directory written may be the AI's own directory", text(refused));
     }
     // Every entry of the floor (kWallFloorStores, generated from policy/wall_floor.txt: policy/test_wall_floor.py holds
     // the copy to the list), named directly or a directory inside it, under a root that holds it; on macOS in another
@@ -112,7 +135,7 @@ void configuredDirs() {
 #endif
         for (const std::string& d : names)
             for (const char* flag : {"--write-dir", "--read-dir"}) {
-                std::vector<std::string> refused;
+                std::vector<nexus::policy::RefusedDir> refused;
                 const auto got = limitedWith(floorWall, {"driver", "--cwd", emma, flag, d}, home, writers, &refused);
                 const auto& list = std::string(flag) == "--write-dir" ? got.write : got.read;
                 check(std::find(list.begin(), list.end(), d) == list.end() && refused.size() == 1,
@@ -125,20 +148,30 @@ void configuredDirs() {
     {
         std::string upperOther = other;
         for (char& ch : upperOther) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-        std::vector<std::string> refused;
+        std::vector<nexus::policy::RefusedDir> refused;
         limitedWith(wall, {"driver", "--cwd", emma, "--read-dir", other + "/sub"}, home, {upperOther}, &refused);
         check(refused.size() == 1, "a directory inside a writer named in another case is refused", text(refused));
     }
 #endif
     // The server starts the driver without each refused directory (Drivers: a driver grants its argv's directories).
     {
-        std::vector<std::string> refused;
+        std::vector<nexus::policy::RefusedDir> refused;
         const std::vector<std::string> argv = {"driver", "--cwd", emma, "--read-dir", work + "/to-ssh", "--read-dir",
             shared, "--write-dir", other + "/sub", "--limit", "cwd"};
         limitedWith(wall, argv, home, writers, &refused);
         check(nexus::policy::withoutRefusedDirs(argv, refused) == std::vector<std::string>{"driver", "--cwd", emma,
             "--read-dir", shared, "--limit", "cwd"}, "a refused directory is not passed to the driver",
             text(nexus::policy::withoutRefusedDirs(argv, refused)));
+    }
+    // Matched as whole pairs: a refused "/a b" never takes "/a" with it, nor a --write-dir the same as a refused --read-dir.
+    {
+        const std::vector<nexus::policy::RefusedDir> refused = {{"--read-dir", "/a b", "why"}, {"--read-dir", "/c", "why"}};
+        const std::vector<std::string> argv = {"driver", "--read-dir", "/a", "--read-dir", "/a b", "--write-dir", "/c",
+            "--read-dir", "/c"};
+        check(nexus::policy::withoutRefusedDirs(argv, refused) == std::vector<std::string>{"driver", "--read-dir", "/a",
+            "--write-dir", "/c"}, "a refused pair is matched whole", text(nexus::policy::withoutRefusedDirs(argv, refused)));
+        check(nexus::policy::jsonStrings({"/a:b", "/q\"\\", "/n\n"}) == "[\"/a:b\",\"/q\\\"\\\\\",\"/n\\u000a\"]",
+            "the writer list is a JSON array that loses no path", nexus::policy::jsonStrings({"/a:b", "/q\"\\", "/n\n"}));
     }
     std::error_code ec;
     fs::remove_all(base, ec);

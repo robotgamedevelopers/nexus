@@ -807,11 +807,38 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
     return root + "/nexus-ai-" + (name.empty() ? "ai" : name) + "-" + hex;
 }
 
+std::string jsonStrings(const std::vector<std::string>& items) {
+    std::string out = "[";
+    for (const std::string& item : items) {
+        if (out.size() > 1) out += ',';
+        out += '"';
+        for (const char ch : item) {
+            const auto u = static_cast<unsigned char>(ch);
+            if (ch == '"' || ch == '\\') {
+                out += '\\';
+                out += ch;
+            } else if (u < 0x20) {
+                char hex[8];
+                std::snprintf(hex, sizeof hex, "\\u%04x", u);
+                out += hex;
+            } else {
+                out += ch;
+            }
+        }
+        out += '"';
+    }
+    return out + "]";
+}
+
+std::string RefusedDir::text() const {
+    return flag + " " + dir + " " + why;
+}
+
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
-    const std::vector<std::string>& writers, bool forWrite) {
+    const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own) {
     if (!plain(path) || path.find(':') != std::string::npos) return "is not a plain absolute path";
 #ifdef _WIN32
-    (void)roots, (void)home, (void)writers, (void)forWrite;
+    (void)roots, (void)home, (void)writers, (void)forWrite, (void)own;
     return "is not granted: the server's walls are POSIX ones";
 #else
     std::error_code ec;
@@ -834,12 +861,23 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
             return under(path, r) || under(path, canonicalOrPlain(r));
         }))
         return "is outside the process wall";
+    auto isOwn = [&](const std::string& form) {
+        return std::any_of(own.begin(), own.end(), [&](const std::string& o) {
+            return plain(o) && (foldCase(o) == foldCase(form) || foldCase(canonicalOrPlain(o)) == foldCase(form));
+        });
+    };
     for (const std::string& w : writers) {
         if (!plain(w)) continue;
-        for (const std::string& form : {w, canonicalOrPlain(w)})
+        for (const std::string& form : {w, canonicalOrPlain(w)}) {
             if (foldCase(form) != foldCase(path) && under(path, form))
                 return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in its "
                     "place; give a directory no AI writes the parent of";
+            // A directory written is never another AI's writer, nor holds one: its writer could rename that one and
+            // put a link in its place.
+            if (forWrite && under(form, path) && !isOwn(form))
+                return (foldCase(form) == foldCase(path) ? "is " : "holds ") + form + ", a directory another AI "
+                    "writes, which this AI could then rename and put a link in its place";
+        }
     }
     return {};
 #endif
@@ -847,7 +885,7 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
 
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
-    std::vector<std::string>* refused) {
+    std::vector<RefusedDir>* refused) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
     // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
     // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
@@ -876,10 +914,13 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     // An AI's configured directories (ais.json writable_dirs and readable_dirs) are named by the server and resolved by
     // every layer under it, so each must be its own real path, off the floor and inside no other AI's writes
     // (configuredDirRefusal): else a link put in its place would be what is granted.
+    // Its own: its directory and its temporary ones, which a directory it writes may be or hold.
+    std::vector<std::string> own = temp;
+    own.push_back(cwd);
     auto configured = [&](const std::vector<std::string>& roots, const std::string& d, bool forWrite) {
-        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite);
+        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite, own);
         if (why.empty()) return true;
-        if (refused) refused->push_back(std::string(forWrite ? "--write-dir " : "--read-dir ") + d + " " + why);
+        if (refused) refused->push_back(RefusedDir{forWrite ? "--write-dir" : "--read-dir", d, why});
         return false;
     };
     for (const auto& d : writeDirs)
@@ -896,15 +937,14 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     return out;
 }
 
-std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<std::string>& refused) {
+std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<RefusedDir>& refused) {
     std::vector<std::string> kept;
     for (std::size_t i = 0; i < argv.size(); ++i) {
-        if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir")) {
-            const std::string named = argv[i] + " " + argv[i + 1] + " ";
-            if (std::any_of(refused.begin(), refused.end(), [&](const std::string& r) { return r.rfind(named, 0) == 0; })) {
-                ++i;
-                continue;
-            }
+        if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir") &&
+            std::any_of(refused.begin(), refused.end(),
+                [&](const RefusedDir& r) { return r.flag == argv[i] && r.dir == argv[i + 1]; })) {
+            ++i;
+            continue;
         }
         kept.push_back(argv[i]);
     }
