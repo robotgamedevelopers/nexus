@@ -716,7 +716,7 @@ bool event(void* context, PrStudioWindow* window, const PrAppEvent* e) {
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
     a.view.menuShown = false;   // the phone's list says again whether it shows (View::touchPans)
-    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
+    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, tabKeyboardRoom(a.view, a.keyboardRoom)));
 }
 
 bool laidOut(void* context, PrStudioWindow*) {

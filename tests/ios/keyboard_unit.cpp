@@ -93,9 +93,11 @@ struct PraxView {
 };
 
 // One frame's end as main_ios.cpp laidOut and Prax's deliverFrame make it: the window's say, then Prax's setEditing.
-void frameEnds(TextInputStart& start, PraxView& view, bool hasTextInput) {
-    if (start.frameEnds(hasTextInput) == KeyboardStart::Present) view.resign();
+bool frameEnds(TextInputStart& start, PraxView& view, bool hasTextInput, bool page = false) {
+    const auto action = start.frameEnds(hasTextInput, page);
+    if (action == KeyboardStart::Present || action == KeyboardStart::Release) view.resign();
     view.setEditing(hasTextInput);
+    return action == KeyboardStart::Settle;
 }
 
 using Calls = std::vector<std::string>;
@@ -104,18 +106,37 @@ void theKeyboardIsPresentedWholeEachTimeItRises() {
     TextInputStart start;
     PraxView view;
     view.shown();                       // the window shows: the view is the first responder, with no keyboard
-    frameEnds(start, view, false);      // the Dashboard: no text
+    frameEnds(start, view, false);      // a tab without text
     CHECK((view.calls == Calls{"become empty"}));
     frameEnds(start, view, true);       // an AI's tab: its prompt takes the focus
     CHECK((view.calls == Calls{"become empty", "resign", "become keyboard"}));
     frameEnds(start, view, true);       // and keeps it: nothing more
     frameEnds(start, view, true);
     CHECK(view.calls.size() == 3);
-    frameEnds(start, view, false);      // back to the Dashboard: the keyboard goes
+    frameEnds(start, view, false);      // stop editing
     CHECK(view.calls.back() == "reload empty");
     frameEnds(start, view, true);       // and the prompt again: presented whole again
     CHECK((Calls(view.calls.end() - 2, view.calls.end()) == Calls{"resign", "become keyboard"}));
     for (const std::string& call : view.calls) CHECK(call != "reload keyboard");
+}
+
+void dashboardReleasesTheEmptyInputView() {
+    TextInputStart start;
+    PraxView view;
+    view.shown();
+    CHECK(!frameEnds(start, view, false, true));
+    CHECK(!view.firstResponder);
+    CHECK(!frameEnds(start, view, true));
+    CHECK(view.firstResponder && view.editing);
+    CHECK(frameEnds(start, view, false, true));
+    CHECK(!frameEnds(start, view, false, true));
+    CHECK(!view.firstResponder && !view.editing);
+    CHECK((view.calls == Calls{"become empty", "resign", "become keyboard", "reload empty", "resign"}));
+    // If a field opens before the requested frame, its keyboard wins.
+    frameEnds(start, view, true);
+    CHECK(frameEnds(start, view, false, true));
+    CHECK(!frameEnds(start, view, true));
+    CHECK(view.firstResponder && view.editing && view.calls.back() == "become keyboard");
 }
 
 void theFirstFrameEditingTextPresentsTheKeyboard() {
@@ -135,6 +156,7 @@ int main() {
     noKeyboardOrNoneOverTheContentLeavesItWhole();
     theContentBoxIsTheSafeAreaOrTheRoomAboveTheKeyboard();
     theKeyboardIsPresentedWholeEachTimeItRises();
+    dashboardReleasesTheEmptyInputView();
     theFirstFrameEditingTextPresentsTheKeyboard();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);

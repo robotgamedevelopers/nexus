@@ -1243,6 +1243,17 @@ inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "accou
     "account_selector", "modal", "archived", "limit"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
+
+// On a Dashboard the last keyboard rectangle can outlive its prompt, even through a turn of the device.
+// A dialog over the page can have its own text field and still needs the room above the keyboard.
+inline bool dashboardPage(const View& view) {
+    return view.model && view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::Dashboard &&
+           openModal(view) == nullptr;
+}
+
+inline float tabKeyboardRoom(const View& view, float room) {
+    return dashboardPage(view) ? 0 : room;
+}
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
 // a consistent sound when you esc backout of a modal popup"). On the key event itself, before anything else is done,
 // it plays `sounds.cancel` once (through View::chirp, so /quiet and the lock mute it as every cue), then closes the

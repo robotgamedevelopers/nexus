@@ -180,7 +180,7 @@ struct Window {
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
             .display = prAppDisplayDefault(), .preferences = {}};
-        struct Round { Window* w; PrVec2 box; } round{this, contentBox(extent, safe, room)};
+        struct Round { Window* w; PrVec2 box; } round{this, contentBox(extent, safe, tabKeyboardRoom(view, room))};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Round& r = *static_cast<Round*>(context);
             Window& w = *r.w;
@@ -359,6 +359,30 @@ void openOnPrompt(Window& w, const char* draft = nullptr) {
         w.type(draft);
         for (int i = 0; i < 5; ++i) w.frame(kNextFrame);
     }
+}
+
+void dashboardFillsSafeArea(const Device& d) {
+    Window w(d);
+    const Arrival bar{"lingering shortcut bar", -1, false, false, 55};
+    for (int i = 0; i < 10; ++i) w.frame(bar, true);
+    CHECK(dashboardPage(w.view));
+    const auto board = w.model.active();
+    openOnPrompt(w, "kept");
+    CHECK(w.editing);
+    w.model.select_tab(board);
+    for (int i = 0; i < 2; ++i) {
+        w.frame(bar, true);
+        CHECK(!w.editing);
+        CHECK(w.rect.top > 0 && w.rect.top < w.extent.y - w.safe.bottom);
+        CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);
+        if (i == 0) w.turn();
+    }
+    w.model.select_tab(w.tabOf("rowan"));
+    for (int i = 0; i < 5; ++i) w.frame(bar, true);
+    CHECK(w.editing && w.promptInsideSafeArea());
+    CHECK(w.view.extent.y == w.rect.top - w.safe.top);
+    CHECK(w.boundsOf(w.view.promptBox).bottom <= w.rect.top + 0.5f);
+    CHECK(w.model.tab(w.model.active()).draft == "kept");
 }
 
 // What 300 frames do after a moment: how often the focus and the keyboard changed, how many frames from the settled one on
@@ -563,6 +587,7 @@ int main() {
         firstSwitch(kIPhone, a);
     }
     for (const Device& d : {kIPad, kIPhone}) {
+        dashboardFillsSafeArea(d);
         keyboardDown(d);
         tapOutside(d);
         notATapOutside(d);

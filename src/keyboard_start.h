@@ -12,7 +12,9 @@ namespace nexus {
 
 // What the end of a frame does about the keyboard.
 enum class KeyboardStart {
-    Keep,       // nothing: the frame edits text as the last did, or edits none
+    Keep,
+    Settle,     // Prax is about to switch to its empty input view. Ask for one more frame.
+    Release,    // the Dashboard is a page with no input view, even an empty one
     Present,    // the frame starts editing text: let the view go as the first responder, so Prax presents the keyboard
 };
 
@@ -21,10 +23,13 @@ struct TextInputStart {
     bool editing = false;
 
     // The end of a frame whose output edits text if `hasTextInput`.
-    KeyboardStart frameEnds(bool hasTextInput) {
-        const bool starts = hasTextInput && !editing;
+    KeyboardStart frameEnds(bool hasTextInput, bool page) {
+        const bool wasEditing = editing;
         editing = hasTextInput;
-        return starts ? KeyboardStart::Present : KeyboardStart::Keep;
+        if (editing) return wasEditing ? KeyboardStart::Keep : KeyboardStart::Present;
+        if (!page) return KeyboardStart::Keep;
+        // setEditing runs after laidOut and would take first responder back on the change to no text.
+        return wasEditing ? KeyboardStart::Settle : KeyboardStart::Release;
     }
 };
 
