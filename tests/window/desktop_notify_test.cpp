@@ -180,7 +180,8 @@ void bodyLayout() {
         std::string("\1s\0", 3) + std::string(3, '\0') + std::string("\1\0\0\0v\0", 6);
     CHECK(d.bytes() == wantDict);
     // A reader stops at the end and stays stopped.
-    dbus::BodyReader r(std::string("\1\0\0", 3));
+    const std::string truncated("\1\0\0", 3);
+    dbus::BodyReader r(truncated);
     std::uint32_t value = 0;
     CHECK(!r.u32(value));
     std::string text;
