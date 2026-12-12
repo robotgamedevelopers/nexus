@@ -68,6 +68,12 @@ jobs:
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
         run: bash .github/hosted-runners-check.sh
+      # The run's token reaches only the steps that use it (.github/token-exposure-check.py): every checkout drops it,
+      # no job or workflow env hands it to every step, and no write token runs beside a fork's code.
+      - name: The token check refuses each exposure, as planted
+        run: python3 -I .github/token-exposure-check.py --selftest
+      - name: The token reaches only the steps that use it
+        run: python3 -I .github/token-exposure-check.py
       # The nightly has no time limit: 7200 minutes on every job, no step timeout, no `timeout` wrapper, and every
       # configure with NEXUS_TLC_UNCAPPED=ON (this refuses a change that brings one back).
       - name: The nightly has no time limit, as planted
@@ -749,26 +755,37 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Build the roadmap tool
         shell: bash
         run: |
           set -euo pipefail
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
+      # The token is this step's alone (persist-credentials: false above), given to git as one header for its fetch and
+      # push, with no global or system git config and no hooks: a runner's ~/.gitconfig or a hook left in the workspace
+      # by an earlier job never sees it. The push names refs/heads/roadmap; main and v2 take no push from this token
+      # (their ruleset lets admins alone update them).
       - name: Render the tables and publish the page on the branch roadmap
         shell: bash
+        env:
+          TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          g() { git -c core.hooksPath=/dev/null -c credential.helper= -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
           "$RUNNER_TEMP/nexus-roadmap" render --file docs/roadmap.sexp --out docs/ROADMAP.md
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+          g -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "roadmap: docs/ROADMAP.md rendered from main at $GITHUB_SHA" -- docs/ROADMAP.md
-          git fetch -q origin main
+          g fetch -q origin main
           head=$(git rev-parse FETCH_HEAD)
           if [ "$head" != "$GITHUB_SHA" ]; then
             echo "::notice::main is at $head now, past $GITHUB_SHA: that commit's run publishes the roadmap"
             exit 0
           fi
-          git push -q --force origin HEAD:refs/heads/roadmap
+          g push -q --force origin HEAD:refs/heads/roadmap
           echo "published the roadmap rendered from $GITHUB_SHA on the branch roadmap"
 
   # The fleet plays nexus packages (tools/toolkit/assets/fleet, and drivers/fleet when staged) are the pinned nova-tools
