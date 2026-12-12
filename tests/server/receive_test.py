@@ -65,6 +65,34 @@ for attempt in ("incoming made", "incoming there"):
     if attempt == "incoming made":
         check(node(working) in synced, attempt + ": the working directory was synced after incoming/ was made")
 
+# Path traversal / invalid attachment filenames are rejected before touching disk.
+for bad_name in ("", ".", "..", "a/b", "a\\b", "bad\x00name", "x" * 256):
+    stream = io.BytesIO(b"ada\nmain\n" + bad_name.encode("utf-8") + b"\n1\nx")
+    try:
+        receive.receive(stream, work / "server")
+        check(False, f"rejected bad filename {bad_name!r}")
+    except ValueError:
+        pass
+
+# An os.fsync failure after os.rename must propagate the real OSError, not ENOTEMPTY from os.rmdir.
+def fail_on_folder_fsync(fd):
+    recording_fsync(fd)
+    if len(synced) == 2:
+        raise OSError(5, "injected fsync I/O error")
+
+synced.clear()
+os.fsync = fail_on_folder_fsync
+try:
+    body = b"fail bytes"
+    stream = io.BytesIO(b"ada\nmain\nfail.png\n" + str(len(body)).encode() + b"\n" + body)
+    try:
+        receive.receive(stream, work / "server")
+        check(False, "fsync failure must raise")
+    except OSError as exc:
+        check("injected fsync I/O error" in str(exc), f"propagated original fsync error, got: {exc}")
+finally:
+    os.fsync = recording_fsync
+
 if failures:
     sys.exit(1)
 print("receive_test: ok")

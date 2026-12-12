@@ -48,12 +48,13 @@ fi
 
 stage=$build/apk
 rm -rf "$stage"
-mkdir -p "$stage/lib/arm64-v8a" "$stage/classes" "$stage/dex"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/lib/arm64-v8a" "$stage/classes" "$stage/dex" "$(dirname "$out")"
 # The activity's class, against the platform's classes alone (Java 8's language, which needs no desugaring and lets
 # android.jar stand as the boot class path), then dex'd for the manifest's minSdk, 33.
-find "$java" -name '*.java' > "$stage/sources.txt"
+find "$java" -name '*.java' | sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&"/' > "$stage/sources.txt"
 javac -source 8 -target 8 -Xlint:-options -Werror -bootclasspath "$platform" -d "$stage/classes" @"$stage/sources.txt"
-find "$stage/classes" -name '*.class' > "$stage/class-files.txt"
+find "$stage/classes" -name '*.class' | sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&"/' > "$stage/class-files.txt"
 "$tools/d8" --release --min-api 33 --lib "$platform" --output "$stage/dex" @"$stage/class-files.txt"
 # The manifest alone, against the platform's resources (the theme it names); --debug-mode makes it debuggable, so that
 # `adb shell run-as` reaches the app's files.

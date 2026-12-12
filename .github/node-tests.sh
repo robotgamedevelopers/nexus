@@ -18,6 +18,7 @@ count() { # the summary's count for $1 (0 when absent), from the log $2
 run() {
   local log rc tests pass fail skipped todo empty
   log=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/node-tests.XXXXXX")
+  trap 'rm -f "${log:-}"' RETURN
   "$@" > "$log" 2>&1
   rc=$?
   cat "$log"

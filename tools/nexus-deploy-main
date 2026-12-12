@@ -46,7 +46,7 @@ echo "deploy: $SHA $(git log -1 --format=%s)"
 nice -n 10 ninja -C build-release -j 6 > build-$SHA.log 2>&1 || { tail -30 build-$SHA.log; exit 1; }
 [ -x build-release/Nexus.app/Contents/MacOS/Nexus ] || { echo "deploy: build-release/Nexus.app/Contents/MacOS/Nexus missing; is $SHA a build of the one program (#193)?"; exit 1; }
 (cd build-release && nice -n 10 ctest -L unit -j 8 --output-on-failure > ../ctest-$SHA.log 2>&1) || { tail -30 ctest-$SHA.log; echo "deploy: unit tests failed"; exit 1; }
-PASS=$(grep -oE '[0-9]+% tests passed[^\n]*' ctest-$SHA.log | tail -1)
+PASS=$(grep -oE '[0-9]+% tests passed.*' ctest-$SHA.log | tail -1)
 S=$WORK/nexus-main-$SHA-stage
 rm -rf "$S"; mkdir -p "$S"
 CUR=$(readlink "$DIR/builds/active/current"); CUR="$DIR/builds/active/$CUR"
@@ -143,7 +143,7 @@ done
 # the window: its own copy of the same program at a stable path (docs/README.md; install does not place the client)
 python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app
 # the window's policy bundle is this commit's too (the old copy kept), applied before the window restarts
-cp -p ~/.nexus/client/policy.bundle.json "$WORK/client-policy-bak-$SHA.json"; build-release/nexus-policy apply client policy/rules; echo "deploy: client policy applied from $SHA"
+if [ -f ~/.nexus/client/policy.bundle.json ]; then cp -p ~/.nexus/client/policy.bundle.json "$WORK/client-policy-bak-$SHA.json"; fi; build-release/nexus-policy apply client policy/rules; echo "deploy: client policy applied from $SHA"
 osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; sleep 3; open -g ~/Applications/Nexus.app
 git rev-parse HEAD > "$WORK/nexus-deployed-sha"
 echo "deploy: done $SHA $H"

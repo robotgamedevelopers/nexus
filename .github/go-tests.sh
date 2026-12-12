@@ -15,6 +15,7 @@ run() {
   local go log rc passed failed skipped
   go=$(command -v go || echo "$HOME/sdk/bin/go")
   log=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-tests.XXXXXX")
+  trap 'rm -f "${log:-}"' RETURN
   (cd "$dir" && GOTOOLCHAIN=local "$go" test -json -count=1 "$@") > "$log" 2>&1
   rc=$?
   # Each test's own result lines (they carry "Test"); a package's lines do not.

@@ -52,7 +52,7 @@ if [ "$mode" = pack ]; then
   files="$dir/target-files.txt"
   if [ ! -f "$files" ]; then echo "::error::no $files: configure $dir first (cmake/tiers.cmake writes it)"; exit 1; fi
   abs=$(cd "$dir" && pwd -P)
-  paths=$(printf '%s\n' $targets | awk 'NR == FNR { file[$1] = $2; next }
+  paths=$(printf '%s\n' $targets | awk 'NR == FNR { file[$1] = substr($0, length($1) + 2); next }
     $1 == "" { next }
     !($1 in file) { print "MISSING " $1; next }
     file[$1] == "-" { print "NOFILE " $1; next }
@@ -62,14 +62,26 @@ if [ "$mode" = pack ]; then
     echo "::error::these targets make no one file to hand on, or are missing from $files: $(echo $bad)"
     exit 1
   fi
-  rel=""
-  for path in $paths; do
+  rel=()
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ ! -f "$path" ]; then echo "::error::$path was not built"; exit 1; fi
     real=$(cd "$(dirname "$path")" && pwd -P)/$(basename "$path")
     case "$real" in "$abs"/*) ;; *) echo "::error::$path is outside $dir"; exit 1 ;; esac
-    if [ ! -f "$real" ]; then echo "::error::$path was not built"; exit 1; fi
-    rel="$rel ${real#"$abs"/}"
-  done
-  # shellcheck disable=SC2086 # one word per path
+    rel+=("${real#"$abs"/}")
+  done <<< "$paths"
+  if [ "${#rel[@]}" -eq 0 ]; then
+    stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pack.XXXXXX")
+    trap 'rm -rf "${stage:-}"' EXIT
+    case "$tar" in
+      *.tar.zst) tar -C "$stage" -cf - . | zstd -q -T0 -12 --long=28 -f -o "$tar" ;;
+      *) tar -C "$stage" -cf "$tar" . ;;
+    esac
+    rm -rf "$stage"
+    stage=""
+    echo "packed 0 programs into $tar ($(du -h "$tar" | cut -f1))"
+    exit 0
+  fi
   case "$tar" in
     *.tar.zst)
       # What an artifact carries: a copy of each program with its symbol table stripped (an ELF program; the tests never
@@ -79,16 +91,18 @@ if [ "$mode" = pack ]; then
       # download of it, 11 to 17 s on average and up to 64 s with every slice fetching at once, carries half as much. A
       # reader decompresses with the same --long=28.
       stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pack.XXXXXX")
-      for path in $rel; do
+      trap 'rm -rf "${stage:-}"' EXIT
+      for path in "${rel[@]}"; do
         mkdir -p "$stage/$(dirname "$path")"
         cp -p "$abs/$path" "$stage/$path"
         if [ "$(head -c 4 "$stage/$path" | od -An -c | tr -d ' ')" = '177ELF' ]; then strip --strip-all "$stage/$path"; fi
       done
-      tar -C "$stage" -cf - $rel | zstd -q -T0 -12 --long=28 -f -o "$tar"
-      rm -rf "$stage" ;;
-    *) tar -C "$abs" -cf "$tar" $rel ;;
+      tar -C "$stage" -cf - "${rel[@]}" | zstd -q -T0 -12 --long=28 -f -o "$tar"
+      rm -rf "$stage"
+      stage="" ;;
+    *) tar -C "$abs" -cf "$tar" "${rel[@]}" ;;
   esac
-  echo "packed $(echo $rel | wc -w | tr -d ' ') programs into $tar ($(du -h "$tar" | cut -f1))"
+  echo "packed ${#rel[@]} programs into $tar ($(du -h "$tar" | cut -f1))"
   exit 0
 fi
 if [ -z "${targets// /}" ]; then

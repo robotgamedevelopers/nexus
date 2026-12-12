@@ -111,7 +111,14 @@ def receive(stream, server):
                 except FileNotFoundError:
                     pass
         except BaseException:
-            os.rmdir(folder, dir_fd=incoming)
+            try:
+                os.unlink(name, dir_fd=dest)
+            except FileNotFoundError:
+                pass
+            try:
+                os.rmdir(folder, dir_fd=incoming)
+            except OSError:
+                pass
             raise
         finally:
             os.close(dest)

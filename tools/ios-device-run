@@ -28,8 +28,8 @@ find_profile() {
         security cms -D -i "$p" > "$out/profile.plist" 2>/dev/null || continue
         id=$(plutil -extract Entitlements.application-identifier raw -o - "$out/profile.plist" 2>/dev/null || true)
         [ "$id" = "$team.$bundle" ] || continue
-        grep -q "<string>$device</string>" "$out/profile.plist" || continue
-        expires=$(plutil -extract ExpirationDate raw -o - "$out/profile.plist")
+        grep -qF "<string>$device</string>" "$out/profile.plist" || continue
+        expires=$(plutil -extract ExpirationDate raw -o - "$out/profile.plist" 2>/dev/null) || continue
         [ "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \< "$expires" ] || continue
         echo "$p"
         return 0
