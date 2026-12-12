@@ -5,5 +5,15 @@
     { "results": ["a: one", "b: two"], "prompt": "2 sub-agents finished:\n- a: one\n- b: two" },
     { "results": ["task"], "commands": 1, "prompt": "1 background command finished:\n- task" },
     { "results": ["a", "build", "test"], "commands": 2, "prompt": "1 sub-agent and 2 background commands finished:\n- a\n- build\n- test" }
+  ],
+  "cuts": [
+    { "prefix": "", "unit": "🪴", "count": 400, "kept": 400, "suffix": "" },
+    { "prefix": "", "unit": "x", "count": 401, "kept": 399, "suffix": "…" },
+    { "prefix": "", "unit": "🪴", "count": 401, "kept": 399, "suffix": "…" },
+    { "prefix": "🌟 Ready.\u0085", "unit": "x", "count": 401, "kept": 8, "suffix": " …" },
+    { "prefix": "Done!\u00a0More ", "unit": "x", "count": 401, "kept": 5, "suffix": " …" },
+    { "prefix": "Unfinished\t", "unit": "x", "count": 401, "kept": 10, "suffix": " …" },
+    { "prefix": "line one\n", "unit": "x", "count": 401, "kept": 8, "suffix": " …" },
+    { "prefix": "👋 A. More ", "unit": "x", "count": 401, "kept": 4, "suffix": " …" }
   ]
 }

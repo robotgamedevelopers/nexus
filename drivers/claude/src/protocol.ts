@@ -545,24 +545,30 @@ export function cut(s: string, max: number): string {
     return s.slice(0, end) + '…';
 }
 
-/**
- * `s` cut to at most `max` UTF-16 units, as `cut`, but ended at the last sentence end inside the limit (., ! or ?
- * before a space or the end), else at the last word boundary, else as `cut` does: never mid-sentence when a sentence
- * ends in time (rough edge 5, 2026-12-08). With an ellipsis when cut.
- */
+/** Python str.isspace includes the four ASCII information separators in addition to Unicode White_Space. */
+function wakeSpace(c: string): boolean {
+    return /\p{White_Space}/u.test(c) || (c >= '\u001c' && c <= '\u001f');
+}
+
+/** Count Unicode code points like backends.sentence_cut. Prefer a sentence, then a word, then a hard cut.
+ * Only inspect the prefix, even if the result is very long. */
 export function cutAtSentence(s: string, max: number): string {
-    if (s.length <= max) {
-        return s;
-    }
-    const room = max - 2;   // for ' …'
-    for (let i = room - 1; i >= 0; i--) {
-        if ('.!?'.includes(s[i] ?? '') && (i + 1 === s.length || /\s/u.test(s[i + 1] ?? ''))) {
-            return `${s.slice(0, i + 1)} …`;
+    if (max <= 0) return '';
+    const chars: string[] = [];
+    for (const c of s) {
+        if (chars.length === max) {
+            const room = max - 2;  // leave space for ' …' after a sentence or a word
+            let word = 0;
+            for (let i = room; i > 0; i--) {
+                if (!wakeSpace(chars[i] ?? '') || wakeSpace(chars[i - 1] ?? '')) continue;
+                if ('.!?'.includes(chars[i - 1] ?? '')) return chars.slice(0, i).join('') + ' …';
+                if (word === 0) word = i;
+            }
+            return word > 0 ? chars.slice(0, word).join('') + ' …' : chars.slice(0, max - 1).join('') + '…';
         }
+        chars.push(c);
     }
-    const space = Math.max(s.lastIndexOf(' ', room), s.lastIndexOf('\n', room));
-    const word = space > 0 ? s.slice(0, space).trimEnd() : '';
-    return word ? `${word} …` : cut(s, max);
+    return s;
 }
 
 /** The longest reason an ask-secret may carry, in UTF-8 bytes (docs/secrets.md). */
