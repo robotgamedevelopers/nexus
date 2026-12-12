@@ -2083,11 +2083,10 @@ async def acp(rpc, turn):
         # agy's ACP reports its plan's tier here and nothing of its quota: its capabilities' `_meta.antigravity` names
         # only `systemPrompt` and `tier`, its `usage_update` is the context window (`used`, `size`) and a prompt's
         # `usage` its tokens (fixtures/antigravity-1.5.16-*.json; agy 1.5.20's acp packages name no quota field
-        # either). Its per-model quota is read only by its own `/usage` and `/quota`, so /usage says Antigravity does
-        # not report it (server/conversation.star).
+        # either). The server coalesces a person's quota requests across sessions. Polling Cloud Code on
+        # session creation or after each prompt would bypass that per-account limit.
         tier = result.get("_meta", {}).get("antigravity", {}).get("tier", {})
         turn.credential(subscription("antigravity", tier.get("name"), tier.get("id")))
-        await antigravity_quota(turn)
     else:
         # Grok loads this account's subscription during session/new or session/load.
         billing = await rpc.call("_x.ai/billing", {})
@@ -2525,8 +2524,6 @@ async def _acp_prompt(rpc, turn):
             turn.current_meter().finalize_live_tokens()
     else:
         acp_usage(turn, result.get("usage"))
-        if turn.harness == "antigravity":
-            await antigravity_quota(turn)
     turn.emit_meter()
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
@@ -2562,7 +2559,7 @@ def muse_quota(turn, usage):
 # Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). Each reads what the
 # driver already reads elsewhere: Muse's usage cache (usage/read, no credential mint), Codex's rate-limit windows
 # (account/rateLimits/read, as nexus_rpc.usage does), Grok's billing (_x.ai/billing, as the turn's start does).
-# Antigravity's ACP reports no quota at all, so it has none.
+# Antigravity uses Cloud Code, as nexus_rpc.usage does. Its ACP reports no quota.
 async def muse_reset_query(rpc, turn):
     snapshot = await rpc.call("usage/read", {}, optional=True)
     muse_quota(turn, snapshot.get("usage") if isinstance(snapshot, dict) else None)
