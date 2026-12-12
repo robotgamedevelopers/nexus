@@ -211,3 +211,15 @@ func TestDarwinRootsAreTheModels(t *testing.T) {
 		assert.False(t, underAny(r, []string{"/Users", "/Volumes", "/System/Volumes/Data"}), "%s is a person's data", r)
 	}
 }
+
+// TestDarwinNoSecurityServer: com.apple.SecurityServer (securityd / user Keychain IPC) must not
+// be granted in the Darwin SBPL profile, while com.apple.trustd.agent stays for TLS trust.
+func TestDarwinNoSecurityServer(t *testing.T) {
+	t.Parallel()
+	w, bad := build(spec{argv: []string{"/bin/sh"}}, "darwin")
+	require.Empty(t, bad)
+	text, _, err := darwinProfile(w)
+	require.NoError(t, err)
+	assert.NotContains(t, text, "com.apple.SecurityServer", "SecurityServer Mach lookup must be removed")
+	assert.Contains(t, text, "com.apple.trustd.agent", "trustd.agent stays for TLS trust evaluation")
+}

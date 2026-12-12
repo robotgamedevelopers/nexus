@@ -1383,5 +1383,73 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // Security hardening (PR #1832):
+    // 1. macOS SBPL must omit com.apple.SecurityServer while keeping com.apple.trustd.agent.
+    // 2. Linux /dev/shm omits kFsExecute; resolver grants kFsReadFile on file only and is omitted under net_deny.
+    {
+        const fs::path sec_root = fs::temp_directory_path() / "nexus_wall_secserver_resolv_test";
+        fs::create_directories(sec_root / "alice" / "emma");
+        fs::create_directories(sec_root / "tmp");
+
+        WallPolicySpec sp;
+        sp.role = SeatRole::ai;
+        sp.login_home = (sec_root / "alice").string();
+        sp.ai_home = (sec_root / "alice" / "emma").string();
+        sp.tmp_dir = (sec_root / "tmp").string();
+        sp.cwd = sp.ai_home;
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh"};
+
+        HostCapabilities mac;
+        mac.os = TargetOS::macos;
+        mac.arch = CpuArch::arm64;
+        mac.sandbox_exec_available = true;
+        const WallPlan plan = build_plan(sp, mac);
+        CHECK(plan.ok());
+        CHECK(plan.darwin.profile_text.find("com.apple.SecurityServer") == std::string::npos);
+        CHECK(plan.darwin.profile_text.find("com.apple.trustd.agent") != std::string::npos);
+
+        HostCapabilities lin;
+        lin.os = TargetOS::linux_os;
+        lin.arch = CpuArch::x86_64;
+        lin.landlock_available = true;
+        lin.landlock_abi = 6;
+        lin.seccomp_available = true;
+        lin.resolver_file = "/run/resolv.conf";
+
+        sp.net_deny = false;
+        const WallPlan open_plan = build_plan(sp, lin);
+        CHECK(open_plan.ok());
+        bool found_shm = false;
+        bool found_run = false;
+        bool found_resolv = false;
+        for (const LandlockRule& r : open_plan.linux_plan.rules) {
+            if (r.path == "/dev/shm") {
+                found_shm = true;
+                CHECK((r.access & (1ull << 3)) == 0);
+                CHECK((r.access & (1ull << 0)) == 0);
+            }
+            if (r.path == "/run") found_run = true;
+            if (r.path == "/run/resolv.conf") {
+                found_resolv = true;
+                CHECK(r.access == (1ull << 2));
+            }
+        }
+        CHECK(found_shm);
+        CHECK(!found_run);
+        CHECK(found_resolv);
+
+        sp.net_deny = true;
+        const WallPlan denied_plan = build_plan(sp, lin);
+        CHECK(denied_plan.ok());
+        bool found_resolv_denied = false;
+        for (const LandlockRule& r : denied_plan.linux_plan.rules) {
+            if (r.path == "/run/resolv.conf" || r.path == "/run") found_resolv_denied = true;
+        }
+        CHECK(!found_resolv_denied);
+
+        fs::remove_all(sec_root);
+    }
+
     return wall_check::finish("app_wall_test");
 }
