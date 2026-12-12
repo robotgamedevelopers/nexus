@@ -1,5 +1,5 @@
 // A dashboard tab's logic that runs without a page: which events go to the page, and the script and style nexus adds to
-// the page (written for nova-sprint's board, and harmless on another). The page itself is board.h's, over Prax's HTML
+// the page (only when configured for that dashboard). The page itself is board.h's, over Prax's HTML
 // view; its address is the server's (frame_host.h takeDashboards).
 
 #pragma once
@@ -11,6 +11,7 @@
 
 #include "build_parts.h"
 #include "command.h"
+#include "dashboard_style.h"
 
 namespace nexus {
 
@@ -58,14 +59,14 @@ struct SpendFit {
 
 // The style sheet nexus adds to the board's page. The page keeps its own opaque background, as nova-sprint serves it
 // (the owner 2026-11-10: a see-through page is hard to read). The sheet stretches the Cost breakdown panel
-// (kSpendSelector), while it is open, down to one gap above the bottom of the first screen, so that its border and
+// (.panel.spend), while it is open, down to one gap above the bottom of the first screen, so that its border and
 // rounded corners show with the page's own gap below them, and the next block starts at or below the screen's bottom
 // (the owner 2026-11-10: not flush to the bottom, but no panel peeking in below it): a min-height of the viewport's
 // height (100vh) less the top and the gap, and a bottom margin of at least the gap. The pie keeps its own size at the
 // top of its column. Not measured yet, the sheet has no rule for the panel, which leaves it its own height.
 // board.h adds it to each document's head, as a style element with the id kSprintStyleId, before the document paints,
 // and sets it again when the measures move. The sheet starts with kSprintRepoLinkStyle, measured or not.
-std::string sprintPageStyle(const SpendFit& fit);
+std::string dashboardPageStyle(const DashboardStyle& look, const SpendFit& fit);
 
 // The footer's link to nova-sprint's repository is not shown (the owner 2026-11-10: "remove the link to nova sprint
 // github"), matched by its address, not its place; a footer that holds nothing else is not shown either, so no empty
@@ -89,7 +90,5 @@ constexpr std::string_view kSprintRepoLinkStyle =
 // link with no URL or a javascript: one, which runs in the page.
 bool linkLeavesBoard(std::string_view href, std::string_view document, std::string_view target);
 constexpr std::string_view kSprintStyleId = "nexus-sprint-style";
-// The Cost breakdown panel in nova-sprint's index.html: <section class="panel spend">.
-constexpr std::string_view kSpendSelector = ".panel.spend";
 
 } // namespace nexus
