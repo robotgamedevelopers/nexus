@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <atomic>
 #include <string>
 #include <thread>
@@ -1288,6 +1289,180 @@ void test_r2_recover_intent_read_error_keeps_staged_key() {
     fs_std::remove_all(root, ec);
 }
 
+// Crash at the last step of a rekey that replaces the local key: the seat file and the registry name the new key, which
+// is only in keys/emma.nxkey.staged. Shared by the r2 key-loss tests below.
+void crash_rekey_at_key_rename(const fs_std::path& root, PqIdentity& id, PqIdentity& new_id) {
+    CHECK_OK(generate_pq_identity(new_id));
+    VaultStore vs(root.string());
+    CHECK_OK(vs.load());
+    CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+    CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+    const std::string key_path = (root / "keys" / "emma.nxkey").string();
+    fs::set_fault_hook_for_test([key_path](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::rename_temp && path == key_path) {
+            return Status::fail(ErrorCode::io_error, "simulated crash replacing emma.nxkey during rekey");
+        }
+        return Status::success();
+    });
+    CHECK_REFUSED(vs.rekey_seat("emma", id, new_id.pub.bech32, true, &new_id), ErrorCode::io_error);
+    fs::set_fault_hook_for_test({});
+}
+
+void check_opens_with_new_key(const fs_std::path& root, const PqIdentity& new_id) {
+    VaultStore vs(root.string());
+    CHECK_OK(vs.load());
+    PqIdentity disk;
+    CHECK_OK(vs.load_local_identity("emma", disk));
+    CHECK(disk.pub.bech32 == new_id.pub.bech32);
+    SecretBytes out;
+    CHECK_OK(vs.unwrap_secret("emma", "emma", "SECRET_A", disk, out));
+    CHECK(out.view_utf8() == "alpha-value");
+}
+
+void test_r2_unlistable_intents_dir_keeps_staged_key() {
+    phase("audit r2 vault: an intents directory that cannot be listed fails the load, never deletes a staged key");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_r2_unlistable_intents";
+    fs_std::remove_all(root, ec);
+    PqIdentity id, new_id;
+    crash_rekey_at_key_rename(root, id, new_id);
+    const fs_std::path staged_key = root / "keys" / "emma.nxkey.staged";
+    CHECK(fs_std::exists(staged_key, ec));
+    CHECK(fs_std::exists(root / "intents" / "emma.intent", ec));
+
+    // The next load cannot list intents/ (EACCES, EMFILE, EIO): it must refuse and delete nothing.
+    const std::string intents = (root / "intents").string();
+    fs::set_fault_hook_for_test([intents](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::list_dir && path == intents) {
+            return Status::fail(ErrorCode::io_error, "simulated EACCES listing intents/");
+        }
+        return Status::success();
+    });
+    {
+        VaultStore vs(root.string());
+        CHECK_REFUSED(vs.load(), ErrorCode::io_error);
+    }
+    fs::set_fault_hook_for_test({});
+    CHECK(fs_std::exists(staged_key, ec));
+    CHECK(fs_std::exists(root / "seats" / "emma.nv2.staged", ec));
+    CHECK(fs_std::exists(root / "intents" / "emma.intent", ec));
+
+    // Once the directory can be listed, the load rolls the rekey forward and the seat opens with the new key.
+    check_opens_with_new_key(root, new_id);
+    fs_std::remove_all(root, ec);
+}
+
+// A fault hook failing the nth directory sync of `dir`: durable_replace has already renamed the file into place.
+fs::FaultHook fail_nth_dir_sync(const std::string& dir, int nth) {
+    auto calls = std::make_shared<int>(0);
+    return [dir, nth, calls](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::sync_dir && path == dir && ++*calls == nth) {
+            return Status::fail(ErrorCode::io_error, "simulated EIO from fsync of " + dir);
+        }
+        return Status::success();
+    };
+}
+
+void test_r2_rekey_dir_fsync_after_seat_rename_keeps_intent() {
+    phase("audit r2 vault: a failed directory fsync after the seat rename keeps the intent and the staged key");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_r2_rekey_dir_fsync";
+    fs_std::remove_all(root, ec);
+    PqIdentity id, new_id;
+    CHECK_OK(generate_pq_identity(new_id));
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+        // seats/ is synced twice: after emma.nv2.staged, then after emma.nv2 replaces the live file.
+        fs::set_fault_hook_for_test(fail_nth_dir_sync((root / "seats").string(), 2));
+        CHECK_REFUSED(vs.rekey_seat("emma", id, new_id.pub.bech32, true, &new_id), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        // The live seat file is already sealed to the new key: the intent and the staged key must stay.
+        CHECK(fs_std::exists(root / "keys" / "emma.nxkey.staged", ec));
+        CHECK(fs_std::exists(root / "intents" / "emma.intent", ec));
+
+        // A second rekey in the same process must not clean up the first one's staged key either.
+        PqIdentity other;
+        CHECK_OK(generate_pq_identity(other));
+        CHECK(!vs.rekey_seat("emma", id, other.pub.bech32, true, &other).ok());
+    }
+    check_opens_with_new_key(root, new_id);
+    fs_std::remove_all(root, ec);
+}
+
+void test_r2_mint_dir_fsync_after_seat_rename_rolls_forward() {
+    phase("audit r2 vault: a failed directory fsync after the seat rename in mint keeps the intent, rolls forward");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_r2_mint_dir_fsync";
+    fs_std::remove_all(root, ec);
+    PqIdentity id;
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+        fs::set_fault_hook_for_test(fail_nth_dir_sync((root / "seats").string(), 2));
+        CHECK_REFUSED(vs.mint_identity_keys("emma", id), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        CHECK(fs_std::exists(root / "intents" / "emma.intent", ec));
+    }
+    {
+        // The live seat file holds the minted seeds: the load finishes the mint and the registry names their keys.
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK(vs.public_keys("emma").size() == 2);
+        CHECK(!fs_std::exists(root / "intents" / "emma.intent", ec));
+        SecretBytes out;
+        CHECK_OK(vs.unwrap_secret("emma", "emma", "SECRET_A", id, out));
+        CHECK(out.view_utf8() == "alpha-value");
+    }
+    fs_std::remove_all(root, ec);
+}
+
+void test_r2_accept_after_crashed_rekey_never_seals_to_stale_recipient() {
+    phase("audit r2 vault: a write that finds another process's crashed rekey never seals to the old recipient");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_r2_accept_stale_recipient";
+    fs_std::remove_all(root, ec);
+    const fs_std::path aside = fs_std::temp_directory_path() / "nexus_vault_test_r2_accept_stale_recipient_aside";
+    fs_std::remove_all(aside, ec);
+    const std::vector<fs_std::path> pending{root / "seats" / "emma.nv2.staged", root / "keys" / "emma.nxkey.staged",
+                                            root / "intents" / "emma.intent"};
+    PqIdentity id, new_id;
+    CHECK_OK(generate_pq_identity(new_id));
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+        // Another process crashes between its durable intent and the seat rename: keep a copy of what it left.
+        const std::string seat_path = (root / "seats" / "emma.nv2").string();
+        fs_std::create_directories(aside, ec);
+        fs::set_fault_hook_for_test([seat_path, pending, aside](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path == seat_path) {
+                std::error_code cec;
+                for (const auto& p : pending) fs_std::copy_file(p, aside / p.filename(), cec);
+                return Status::fail(ErrorCode::io_error, "simulated crash before replacing emma.nv2");
+            }
+            return Status::success();
+        });
+        CHECK_REFUSED(vs.rekey_seat("emma", id, new_id.pub.bech32, true, &new_id), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        for (const auto& p : pending) {
+            fs_std::copy_file(aside / p.filename(), p, fs_std::copy_options::overwrite_existing, ec);
+            CHECK(!ec);
+        }
+        // This process still holds the old registry. Its write finishes the crashed rekey, and must then not seal
+        // the vault to the old recipient while the local key file holds the new key.
+        (void)vs.accept_secret("emma", "SECRET_B", SecretBytes("beta-value"), id, 256);
+    }
+    check_opens_with_new_key(root, new_id);
+    fs_std::remove_all(root, ec);
+    fs_std::remove_all(aside, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1301,5 +1476,9 @@ int main() {
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
     test_r2_recover_intent_read_error_keeps_staged_key();
+    test_r2_unlistable_intents_dir_keeps_staged_key();
+    test_r2_rekey_dir_fsync_after_seat_rename_keeps_intent();
+    test_r2_mint_dir_fsync_after_seat_rename_rolls_forward();
+    test_r2_accept_after_crashed_rekey_never_seals_to_stale_recipient();
     return check::finish("vault_unit_test");
 }

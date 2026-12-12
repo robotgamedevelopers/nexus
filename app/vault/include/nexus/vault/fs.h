@@ -18,6 +18,7 @@ enum class FsOp {
     rename_temp,
     sync_dir,
     mkdir_dir,
+    list_dir,
 };
 
 // Optional test hook returning non-ok status to simulate crash/disk/permission/sync faults cleanly without modifying
