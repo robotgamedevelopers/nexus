@@ -33,6 +33,9 @@ int failures = 0;
 // A made-up key of the right shape: 22 base64 characters.
 const char kKey[] = "AbCdEfGhIjKlMnOpQrSt+/";
 
+// What every bootstrap states in nexus-server new's environment: its nonce is on standard input (never the nonce).
+const std::string kNonceStdin = std::string(kNonceVariable) + "=" + kNonceOnStdin;
+
 void connect_line_roundtrip() {
     Connect c;
     CHECK(parseConnect(connectLine("60001", kKey), &c));
@@ -154,7 +157,7 @@ void new_request_names_the_udp_address() {
     b.askRunning = true;
     b.udpAddress = "100.76.29.55";
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_ASK_RUNNING=1",
-        "NEXUS_UDP_ADDRESS=100.76.29.55", "nexus-server", "new"}));
+        "NEXUS_UDP_ADDRESS=100.76.29.55", kNonceStdin, "nexus-server", "new"}));
 }
 
 void connect_line_refusals() {
@@ -193,15 +196,18 @@ void bootstrap_command_shape() {
     // before formats ignores, and one before Hello reads the format alone.
     const std::vector<std::string> want = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "studio",
         remoteLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
-                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new"})};
+                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), kNonceStdin, "nexus-server", "new"})};
     CHECK(c.arguments == want);
     sync::Hello stated;
     CHECK(statesHello(b, &stated) && stated == sync::kWindowHello);
     b.stateFormat = 3;      // a window of format 3, from before Hello: the format alone
     CHECK(!statesHello(b, &stated));
-    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_STATE_FORMAT=3", "nexus-server", "new"}));
+    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_STATE_FORMAT=3", kNonceStdin, "nexus-server",
+        "new"}));
     b.stateFormat = 0;      // states none, as a window before formats
-    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"nexus-server", "new"}));
+    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", kNonceStdin, "nexus-server", "new"}));
+    // The nonce itself is never on the line, nor in what is shown: bootstrap writes it on standard input.
+    CHECK(bootstrapCommand(b).input.empty());
 }
 
 // The relay's local bootstrap (nexus-link-relay --local, on Windows): the same line in /bin/sh on this machine, no ssh.
@@ -214,7 +220,7 @@ void bootstrap_command_local() {
     CHECK(c.program == "/bin/sh");
     const std::vector<std::string> want = {"-c",
         localLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
-                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new", "--client",
+                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), kNonceStdin, "nexus-server", "new", "--client",
                     "window-0123456789abcdef", "--next", "1"})};
     CHECK(c.arguments == want);
     CHECK(c.shown.find("ssh") == std::string::npos);
@@ -239,7 +245,7 @@ void server_command_words() {
     b.stateFormat = 0;
     CHECK(serverCommandWords("/usr/bin/env HOME=/m/home /b/nexus-server new --dir /m/server", &b.command, &why));
     b.client = "c1";
-    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"/usr/bin/env", "HOME=/m/home", "/b/nexus-server", "new",
+    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", kNonceStdin, "/usr/bin/env", "HOME=/m/home", "/b/nexus-server", "new",
         "--dir", "/m/server", "--client", "c1", "--next", "1"}));
 }
 
@@ -254,16 +260,16 @@ void bootstrap_command_reconnect() {
     const std::string format = "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat);
     const std::string hello = "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello);
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", format, hello, "NEXUS_ASK_RUNNING=1",
-        "nexus-server", "new", "--client", "window-0123456789abcdef", "--next", "7"}));
+        kNonceStdin, "nexus-server", "new", "--client", "window-0123456789abcdef", "--next", "7"}));
     b.stateFormat = 3;
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_STATE_FORMAT=3", "NEXUS_ASK_RUNNING=1",
-        "nexus-server", "new", "--client", "window-0123456789abcdef", "--next", "7"}));
+        kNonceStdin, "nexus-server", "new", "--client", "window-0123456789abcdef", "--next", "7"}));
     b.stateFormat = 0;
-    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_ASK_RUNNING=1", "nexus-server", "new",
+    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_ASK_RUNNING=1", kNonceStdin, "nexus-server", "new",
         "--client", "window-0123456789abcdef", "--next", "7"}));
     b.askRunning = false;
-    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"nexus-server", "new", "--client",
-        "window-0123456789abcdef", "--next", "7"}));
+    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", kNonceStdin, "nexus-server", "new",
+        "--client", "window-0123456789abcdef", "--next", "7"}));
 }
 
 CommandResult result(CommandResult::End end, int code, std::string out, std::string err) {
@@ -275,19 +281,49 @@ CommandResult result(CommandResult::End end, int code, std::string out, std::str
     return r;
 }
 
+// The window's nonce as the fake server read it: the command's whole input, one nonce and a newline.
+std::string nonceOf(const Command& c) {
+    if (c.input.size() != kNonceDigits + 1 || c.input.back() != '\n') return std::string();
+    return c.input.substr(0, kNonceDigits);
+}
+
+// A stand-in for nexus-server new: what a login file printed (`before`), then the server's line with the nonce it
+// read on its input, as the real one prints it.
+CommandRunner serverAnswers(const std::string& before, const std::string& line, int code = 0) {
+    return [before, line, code](const Command& c, int) {
+        return result(CommandResult::End::Exited, code, before + withNonce(line, nonceOf(c)) + "\n", "");
+    };
+}
+
 void bootstrap_reads_connect_line() {
     Bootstrap b;
     b.host = "studio";
     int calls = 0;
-    auto run = [&](const Command&, int timeout) {
+    std::string sent;
+    auto run = [&](const Command& command, int timeout) {
         ++calls;
         CHECK(timeout == 30);
-        return result(CommandResult::End::Exited, 0, "motd\r\nNEXUS CONNECT 60007 " + std::string(kKey) + "\r\n", "");
+        sent = nonceOf(command);
+        // The nonce is on standard input alone: never in the arguments, which ps shows, nor in what a message shows.
+        CHECK(nonceUsable(sent));
+        for (const std::string& a : command.arguments)
+            CHECK(a.find(sent) == std::string::npos);
+        CHECK(command.shown.find(sent) == std::string::npos);
+        return result(CommandResult::End::Exited, 0,
+            "motd\r\nNEXUS CONNECT 60007 " + std::string(kKey) + " nonce " + sent + "\r\n", "");
     };
     Connect c;
     std::string why;
     CHECK(bootstrap(b, run, &c, &why));
-    CHECK(c.port == "60007" && c.key == kKey && calls == 1);
+    CHECK(c.port == "60007" && c.key == kKey && calls == 1 && c.nonce == sent);
+    // Each bootstrap makes its own.
+    const std::string first = sent;
+    CHECK(bootstrap(b, run, &c, &why));
+    CHECK(sent != first && nonceUsable(sent));
+    // With a format and a Hello, as this build's server answers.
+    const std::string line = connectLine("60001", kKey, 4, sync::helloText(sync::kHello));
+    CHECK(bootstrap(b, serverAnswers("", line), &c, &why));
+    CHECK(c.port == "60001" && c.format == 4 && c.hello == sync::kHello);
 }
 
 void mobile_bootstrap_reports_the_step() {
@@ -325,6 +361,144 @@ void mobile_bootstrap_reports_the_step() {
     std::string why;
     CHECK(!bootstrap(b, [&](const Command&, int) { return result(End::Exited, 1, "", upgrade); }, &c, &why, true));
     CHECK(sync::refusalIn(why) == upgrade);
+}
+
+// The refusals of a CONNECT line not bound to its request give a phone the short caption, like every other step: never
+// the command, the host, either key or the nonce (audit r2, identity, rebased onto the mobile captions).
+void mobile_bootstrap_refuses_unbound_line_briefly() {
+    Bootstrap b;
+    b.host = std::string(180, 'x') + ".example";
+    const std::string forged = "NEXUS CONNECT 60500 AAAAAAAAAAAAAAAAAAAAAA";
+    const std::string real = "NEXUS CONNECT 60001 " + std::string(kKey);
+    auto caption = [&](const CommandRunner& run) {
+        Connect c;
+        std::string why;
+        CHECK(!bootstrap(b, run, &c, &why, true));
+        CHECK(c.port.empty() && c.key.empty());
+        CHECK(why.size() <= 48 && why.find_first_of("\t\r\n") == std::string::npos);
+        CHECK(why.find(kKey) == std::string::npos && why.find("AAAAAAAAAAAAAAAAAAAAAA") == std::string::npos &&
+              why.find("example") == std::string::npos);
+        return why;
+    };
+    using End = CommandResult::End;
+    CHECK(caption(serverAnswers(forged + "\n", real)) == "The server sent an invalid reply.");
+    CHECK(caption(serverAnswers(forged + "\nx", real)) == "The server sent an invalid reply.");
+    CHECK(caption([&](const Command&, int) { return result(End::Exited, 0, real + "\n", ""); }) ==
+          "Update nexus-server on the server.");
+    CHECK(caption([&](const Command&, int) {
+              return result(End::Exited, 0, withNonce(real, std::string(kNonceDigits, '0')) + "\n", "");
+          }) == "The server sent an invalid reply.");
+    // The one bound line is still taken on a phone.
+    Connect c;
+    std::string why;
+    CHECK(bootstrap(b, serverAnswers("motd\n", real), &c, &why, true));
+    CHECK(c.port == "60001" && c.key == kKey);
+}
+
+// The line is taken only when it is bound to this request (audit r2, identity): the remote runs nexus-server new
+// through the login shell, so what a login file prints comes before the server's own line. Each case is refused, the
+// key of neither line is quoted, and nothing is handed back.
+void bootstrap_takes_only_its_own_line() {
+    Bootstrap b;
+    b.host = "studio";
+    const std::string forgedKey = "AAAAAAAAAAAAAAAAAAAAAA";
+    const std::string forged = "NEXUS CONNECT 60500 " + forgedKey;
+    const std::string real = "NEXUS CONNECT 60001 " + std::string(kKey);
+    auto refused = [&](const CommandRunner& run, const char* says) {
+        Connect c;
+        c.port = "1";
+        std::string why;
+        const bool taken = bootstrap(b, run, &c, &why);
+        CHECK(!taken);
+        CHECK(c.port.empty() && c.key.empty());
+        if (why.find(says) == std::string::npos) {
+            std::fprintf(stderr, "wanted \"%s\" in: %s\n", says, why.c_str());
+            ++failures;
+        }
+        CHECK(why.find(kKey) == std::string::npos && why.find(forgedKey) == std::string::npos);
+        CHECK(why.find(std::string(kNonceDigits, 'a')) == std::string::npos &&
+              why.find(std::string(kNonceDigits, '0')) == std::string::npos);
+    };
+    // A forged line before the real one, with no nonce or with one of its own: two lines.
+    refused(serverAnswers(forged + "\n", real), "more than one CONNECT line");
+    refused(serverAnswers(forged + " nonce " + std::string(kNonceDigits, 'a') + "\n", real), "more than one CONNECT line");
+    refused(serverAnswers("motd\r\n", real + "\r\n" + forged), "more than one CONNECT line");
+    // Glue: a forged line, then text with no newline, which the server's line is glued onto, so that it no longer
+    // parses and the forged one is the only one.
+    refused(serverAnswers(forged + "\nx", real), "more after it");
+    refused(serverAnswers(forged + "\n\x1b[0m", real), "more after it");
+    // The forged line alone, from a command that failed: nexus-server missing (127), or one that crashed.
+    for (int code : {127, 126, 1}) {
+        refused([&](const Command&, int) {
+            return result(CommandResult::End::Exited, code, forged + "\n", "zsh:1: command not found: nexus-server\n");
+        }, "is not taken");
+    }
+    refused([&](const Command& c, int) {
+        return result(CommandResult::End::Signaled, 11, forged + "\n" + withNonce(real, nonceOf(c)) + "\n", "");
+    }, "is not taken");
+    // Exit 127 even with a line that carries the nonce: a command that did not succeed is never taken.
+    refused(serverAnswers("", real, 127), "is not taken");
+    // The forged line alone, from a command that exited 0 (a server stopped before it printed, or a login file that
+    // ended the shell): it has no nonce.
+    refused([&](const Command&, int) { return result(CommandResult::End::Exited, 0, forged + "\n", ""); },
+        "without this window's nonce");
+    // A server from before the nonce: a whole, lone line without one; what to do is said.
+    refused([&](const Command&, int) { return result(CommandResult::End::Exited, 0, "motd\n" + real + "\n", ""); },
+        "update it");
+    // A wrong nonce: not this request's answer.
+    refused([&](const Command&, int) {
+        return result(CommandResult::End::Exited, 0, withNonce(real, std::string(kNonceDigits, '0')) + "\n", "");
+    }, "does not carry this window's nonce");
+    refused([&](const Command& c, int) {   // the nonce of a request before, say, with one digit changed
+        std::string other = nonceOf(c);
+        other[kNonceDigits - 1] = other[kNonceDigits - 1] == 'f' ? 'e' : 'f';
+        return result(CommandResult::End::Exited, 0, withNonce(real, other) + "\n", "");
+    }, "does not carry this window's nonce");
+    // Nothing after the line, and the line whole: more output after it, or no newline at its end.
+    refused([&](const Command& c, int) {
+        return result(CommandResult::End::Exited, 0, withNonce(real, nonceOf(c)) + "\nbye\n", "");
+    }, "more after it");
+    refused([&](const Command& c, int) {
+        return result(CommandResult::End::Exited, 0, withNonce(real, nonceOf(c)), "");
+    }, "more after it");
+    // A line that only mentions it, and does not parse, is not a second one.
+    Connect c;
+    std::string why;
+    CHECK(bootstrap(b, serverAnswers("echo NEXUS CONNECT\n", real), &c, &why));
+    CHECK(c.port == "60001" && c.key == kKey);
+}
+
+// nexus-server new's end: the nonce it reads on its standard input, and its line with it.
+void server_reads_and_echoes_the_nonce() {
+    const std::string n = "0123456789abcdef0123456789abcdef";
+    CHECK(nonceUsable(n) && !nonceUsable("") && !nonceUsable(n.substr(1)) && !nonceUsable(n + "0") &&
+          !nonceUsable("0123456789ABCDEF0123456789ABCDEF") && !nonceUsable("0123456789abcdef0123456789abcdeg"));
+    const std::string made = makeNonce();
+    CHECK(nonceUsable(made) && made != makeNonce());
+    std::string nonce;
+    std::string why;
+    CHECK(nonceFromInput(n + "\n", &nonce, &why) && nonce == n);
+    CHECK(nonceFromInput(n, &nonce, &why) && nonce == n);              // the end, with no newline
+    CHECK(nonceFromInput(n + "\r\n", &nonce, &why) && nonce == n);
+    for (const std::string& bad : {std::string(), std::string("\n"), n.substr(1) + "\n", n + "0\n", " " + n + "\n",
+            std::string(100, 'a'), std::string("0123456789ABCDEF0123456789ABCDEF\n")}) {
+        CHECK(!nonceFromInput(bad, &nonce, &why) && nonce.empty() && !why.empty());
+        CHECK(why.find(n) == std::string::npos);
+    }
+    // The line with it, which reads back; a window from before the nonce sent none and gets the line as it was.
+    const std::string line = connectLine("60001", kKey, 4, sync::helloText(sync::kHello));
+    CHECK(withNonce(line, "") == line);
+    CHECK(withNonce(line, n) == line + " nonce " + n);
+    Connect c;
+    CHECK(parseConnect(withNonce(line, n), &c) && c.nonce == n && c.port == "60001" && c.key == kKey && c.format == 4 &&
+          c.hello == sync::kHello);
+    CHECK(parseConnect(withNonce(connectLine("60001", kKey), n), &c) && c.nonce == n && c.format == 1);
+    CHECK(parseConnect(line, &c) && c.nonce.empty());
+    for (const std::string& bad : {line + " nonce", line + " nonce ", line + " nonce " + n.substr(1),
+            line + " nonce " + n + " ", line + " nonce " + n + "x", line + " nonce 0123456789ABCDEF0123456789ABCDEF",
+            line + "  nonce " + n, line + " nonce " + n + " nonce " + n}) {
+        CHECK(!parseConnect(bad, &c));
+    }
 }
 
 void bootstrap_failures_say_why_without_key() {
@@ -377,7 +551,8 @@ void bootstrap_failures_never_show_the_environment() {
         CHECK(why.find("`nexus-server new`") != std::string::npos);
         CHECK(why.find("exec: : not found") != std::string::npos);
         CHECK(why.find(hello) == std::string::npos);
-        for (const char* hidden : {"NEXUS_HELLO", "NEXUS_STATE_FORMAT", "NEXUS_UDP_ADDRESS", "$SHELL", "sh -c", "env "})
+        for (const char* hidden : {"NEXUS_HELLO", "NEXUS_STATE_FORMAT", "NEXUS_UDP_ADDRESS", "NEXUS_CONNECT_NONCE",
+                "$SHELL", "sh -c", "env "})
             if (why.find(hidden) != std::string::npos) {
                 std::fprintf(stderr, "%s: \"%s\" shown in: %s\n", local ? "local" : "ssh", hidden, why.c_str());
                 ++failures;
@@ -520,6 +695,9 @@ const Case kCases[] = {
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
     {"mobile_bootstrap_reports_the_step", mobile_bootstrap_reports_the_step},
+    {"mobile_bootstrap_refuses_unbound_line_briefly", mobile_bootstrap_refuses_unbound_line_briefly},
+    {"bootstrap_takes_only_its_own_line", bootstrap_takes_only_its_own_line},
+    {"server_reads_and_echoes_the_nonce", server_reads_and_echoes_the_nonce},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
     {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
