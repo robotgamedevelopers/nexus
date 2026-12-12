@@ -175,6 +175,8 @@ int main() {
               !has(range.error, "key chord, tab_style, prompt_style"));
         const auto lockedRule = ui("set", "overlay_hotkey", R"({"code":"KeyJ","modifiers":"Command"})", "glenn");
         CHECK(has(lockedRule.error, "locked") && has(lockedRule.error, "Command-backtick"));
+        const auto script = ui("set", "dashboards.X.script", R"("globalThis.label = 'test'")", "glenn");
+        CHECK(has(script.error, "locked") && has(script.error, "client profile"));
         CHECK(has(ui("set", "ui_style.body_size", "18", "").error, "say who asked"));
         CHECK(has(ui("edit", "", "", "glenn").error, "show, set, unset, undo or history"));
         CHECK(read("ui-layer.json") == before);
