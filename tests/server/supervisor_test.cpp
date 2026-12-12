@@ -469,7 +469,8 @@ void testFailedStarts() {
     Output o = s.prompt("y", kStart + 10);
     CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && !s.held() && s.failedStarts() == 0);
 
-    // A hello timeout's end counts too; the driver's own fix is in the notice.
+    // A hello timeout's end is slow, not failed: it is no failed start, and what waits starts another driver (Glenn,
+    // 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower."; Supervisor.tla SlowEnd).
     Supervisor t = make();
     t.prompt("x", kStart);
     t.message(Hello{1, "h"}, kStart);
@@ -480,7 +481,7 @@ void testFailedStarts() {
     t.prompt("y", kStart + 2);
     t.tick(kStart + 102);
     t.exited("exited with status 0", kStart + 103);
-    CHECK(t.failedStarts() == 1 && t.phase() == Phase::Starting);   // "y" still waits: started again
+    CHECK(t.failedStarts() == 0 && !t.crashed() && t.phase() == Phase::Starting);   // "y" still waits: started again
     // A driver that says hello, reports it cannot work, and exits: the prompt it was sent is cut, and the next prompt
     // starts the next try, until the hold. (A driver that reports no credential holds at once: the credential
     // group.)

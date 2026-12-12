@@ -29,6 +29,9 @@ const std::vector<Rule>& rules() {
     {"sign_in_needed", {"no-credential"}, {}},
     {"usage_limit", {"usage-limit", "model-limit"}, {}},
     {"usage_limit", {}, {"exhausted its included usage"}},
+    // Slower than a deadline, with no failure seen (code slow, Supervisor::endSlow and the drivers' timeouts): the
+    // harness did not answer in time; never red, and tried again.
+    {"harness_unresponsive", {"slow"}, {}},
     {"rate_limited", {"rate-limit"}, {}},
     {"rate_limited", {}, {"rate limit", "overloaded"}},
     // An account drawing on paid extra usage: the person's own choice, said once, and the turn goes on (Glenn,
