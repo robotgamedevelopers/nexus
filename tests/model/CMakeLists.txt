@@ -1723,6 +1723,17 @@ if(NEXUS_SERVER_PARTS)
     # A server that ignores NEXUS_HOUSEKEEPING=off starts a timer or pressure run the spec has no step for.
     tlc_test(tlc_housekeeping_trace_faulty_unscheduled HousekeepingTrace HousekeepingTrace.cfg deadlock
              SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500 FAULTY unscheduled)
+    add_executable(terminal_modes_walk terminal_modes_walk.cpp)
+    target_link_libraries(terminal_modes_walk PRIVATE nexus_terminal_host)
+    target_compile_options(terminal_modes_walk PRIVATE ${warnings})
+    add_dependencies(model_checks terminal_modes_walk)
+    tlc_test(tlc_terminals_modes_spec TerminalMouseModes TerminalMouseModes.cfg pass)
+    tlc_test(tlc_terminals_modes_trace TerminalMouseModesTrace TerminalMouseModesTrace.cfg pass
+             SIMPLEWALK terminal_modes_walk DATA TerminalMouseModesTraceData SEED 1 STEPS 200)
+    tlc_test(tlc_terminals_modes_order TerminalMouseModesTrace TerminalMouseModesTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_modes_walk DATA TerminalMouseModesTraceData SEED 1
+             STEPS 200 FAULTY order)
+
     add_executable(terminal_pointer_walk terminal_pointer_walk.cpp)
     target_include_directories(terminal_pointer_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_compile_options(terminal_pointer_walk PRIVATE ${warnings})
