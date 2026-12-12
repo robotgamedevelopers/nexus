@@ -456,8 +456,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `image_copy_rich` | `true` (a selection across a reply's image copies HTML with the image itself as well as the text; `false`, the text alone, each image's words in its place) |
 | `performance_recording` | `true` |
 | `notifications` | `true` |
-| `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
-| `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
+| `notification_sound` | `true` (the system's notification sound with each notification on macOS, iOS, iPadOS, Windows and Linux; `false` keeps it quiet) |
+| `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in Apple's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
 | `session_menu_wrap_sessions` | `true` (Up and Down, plain or with Command, wrap round at the top and bottom rows of the open session menu; `false` stops there. Glenn, 2026-12-05: "when I go cmd-up or cmd-down, let's add wrapping around"; before, 2026-12-04: "maybe it should not wrap. yes.") |
 | `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
 | `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
@@ -846,6 +846,9 @@ turns them off; the top-level `notification_quiet_ais` (a list of AI names) turn
 in `ui_style.notification_interval_seconds`. The title is `ui_text.notification_<reason>_title` and the body the AI's
 own last line (its question, or the error's plain sentence), or `notification_<reason>_body` when it has none; reasons
 are `question`, `finished` and `failed`, and `{ai}` is the AI's name.
+
+On [iPhone and iPad](ios.md#when-an-ai-needs-you) the same controls apply. The app posts only the title to
+Notification Center and waits for permission before sending the first notice.
 
 A driver's failure is not shown in the transcript (Glenn, 2026-11-29: "if the session is broken, just make the cursor
 red. the end."): the server logs it with its cause, and the AI's state cursor is red (`cursor_down_*`) until a turn is

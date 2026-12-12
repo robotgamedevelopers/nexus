@@ -48,9 +48,14 @@ add_executable(notice_tray_test notice_tray_test.cpp)
 target_link_libraries(notice_tray_test PRIVATE nexus_model)
 target_compile_options(notice_tray_test PRIVATE ${warnings})
 
+# One executable exercises the queue alone and emits walks with the centre replaced by a recorder.
+add_executable(ios_notifications_test ios_notifications_test.cpp)
+target_link_libraries(ios_notifications_test PRIVATE nexus_model)
+target_compile_options(ios_notifications_test PRIVATE ${warnings})
+
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
 add_custom_target(model_checks DEPENDS model_test overlay_test toggle_motion_test client_lock_test attachments_test prompt_quotes_test
-    reload_attempts_test notice_tray_test)
+    reload_attempts_test notice_tray_test ios_notifications_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
 # (tlc_test below) and so no walks (NEXUS_SERVER_PARTS in CMakeLists.txt).
@@ -242,6 +247,8 @@ add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME toggle_motion_unit COMMAND toggle_motion_test)
 set_tests_properties(toggle_motion_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME ios_notifications_unit COMMAND ios_notifications_test)
+set_tests_properties(ios_notifications_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME notice_tray_unit COMMAND notice_tray_test)
 set_tests_properties(notice_tray_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
@@ -1602,6 +1609,19 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_reload_retry_trace_faulty_seen ReloadRetryTrace ReloadRetryTrace.cfg invariant PROPERTY TraceMatches
          SIMPLEWALK reload_walk DATA ReloadRetryTraceData SEED 1 STEPS 400 FAULTY seen)
+
+# The notification centre's asynchronous answer on iOS (src/ios_notifications.h).
+tlc_test(tlc_ios_notifications_spec IosNotifications IosNotifications.cfg pass)
+foreach(fault early denied)
+    tlc_test(tlc_ios_notifications_${fault} IosNotifications witnesses/WIosNotifications-${fault}.cfg invariant
+             PROPERTY OnlyAuthorized)
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_ios_notifications_trace_${seed} IosNotificationsTrace IosNotificationsTrace.cfg pass
+             SIMPLEWALK ios_notifications_test DATA IosNotificationsTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_ios_notifications_trace_denied IosNotificationsTrace IosNotificationsTrace.cfg invariant
+         PROPERTY TraceMatches SIMPLEWALK ios_notifications_test DATA IosNotificationsTraceData SEED 1 STEPS 400 FAULTY denied)
 
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and
