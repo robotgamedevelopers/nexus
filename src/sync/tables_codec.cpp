@@ -469,12 +469,12 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
         out.clientTemplate = std::make_shared<const std::string>(reinterpret_cast<const char*>(snapshot.data),
             static_cast<std::size_t>(snapshot.length));
     }
-    // The client UI bundle, when the diff carries one: its bytes as sent, and the stamp they make, which must be the
-    // one sent (mosh authenticates the bytes, so a difference is the sender's bug, refused as any malformed diff).
     out.clientCallId = d->client_call_id;
     out.clientCall = textOf(d->client_call);
     if (out.clientCall.size() > kMaxClientCallBytes || (out.clientCallId == 0) != out.clientCall.empty())
         throw BadDiff("invalid window preference request");
+    // The client UI bundle, when the diff carries one: its bytes as sent, and the stamp they make, which must be the
+    // one sent (mosh authenticates the bytes, so a difference is the sender's bug, refused as any malformed diff).
     if (const std::string stamp = textOf(d->ui_bundle_stamp); !stamp.empty()) {
         out.uiBundle = makeUiBundle(bytesOf(d->ui_bundle).bytes());
         if (out.uiBundle->stamp != stamp) {

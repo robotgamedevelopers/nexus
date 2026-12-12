@@ -191,9 +191,11 @@ public:
                                         const driver::House&)> house{};
         std::function<void(const std::string& ai, bool ok)> turnEnded{};
         // nexus_ui (server/ui_call.h): an AI's call on the person's customization layer, a `house` line with action
-        // "ui", answered with the layer's answer or why not. Empty: no driver is told "ui" and every such line is
+        // "ui", answered with the layer's answer or why not. If both ui and relayUi are empty, every such line is
         // refused.
         std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
+        // Empty error means that the live link now owns the reply.
+        std::function<std::string(sync::SessionId, pid_t, std::uint64_t, const std::string&, const driver::House&)> relayUi{};
         // nexus_version: a `house` line with action "version", answered with the server and client build versions.
         std::function<driver::BusResult(const driver::House&)> version{};
         // nexus_discord (server/discord_call.h): a `house` line with action "discord", run off the loop via
@@ -253,6 +255,9 @@ public:
     ~Drivers() override;            // ends every driver still running: input closed, SIGKILL, collected
     // Whether the session `info` runs as admin (isAdmin, server/driver_table.h, over the drivers file and the accounts
     // and AIs held now): the one answer the server gives every admin check, the hub's `who` seat among them.
+    // Set only around a real Send from a window. Other sessions, wakes and bus sends cannot borrow it.
+    void windowSend(sync::SessionId id, std::uint64_t link) { windowSession_ = id; windowLink_ = link; }
+    void finishUi(sync::SessionId id, pid_t pid, std::uint64_t turn, const driver::BusResult& result);
     bool admin(const sync::SessionInfo& info) const { return adminOf(info); }
     Drivers(const Drivers&) = delete;
     Drivers& operator=(const Drivers&) = delete;
@@ -534,6 +539,8 @@ private:
     mutable std::map<std::pair<std::string, std::string>, CatalogCache> catalogs_;
     mutable std::string oldNamesSaid_;   // the drivers file's old-name notice last logged (readDriverTable)
     const sync::SessionStore& store_;
+    sync::SessionId windowSession_ = 0;
+    std::uint64_t windowLink_ = 0;
     Options options_;
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;

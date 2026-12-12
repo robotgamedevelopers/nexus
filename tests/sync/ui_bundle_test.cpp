@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 
+#include "sync/actions.h"
 #include "sync/codec.h"
 #include "sync/formats.h"
 #include "sync/sessions.h"
@@ -208,6 +209,33 @@ void clientTemplates() {
     CHECK(client == server);
 }
 
+// The request and receipt are per-link messages. A later diff withdraws a
+// pending request while preserving the unrelated UI bundle.
+void clientCalls() {
+    const std::string request = R"({"verb":"check","config":{"version":1,"settings":{}}})";
+    Sessions window = withBundle("{}");
+    Sessions server = window;
+    server.setClientCall(8, request);
+    window.apply_string(server.diff_from(window));
+    CHECK(window == server && window.clientCallId() == 8 && window.clientCall() == request);
+    server.setViewing(12);
+    window.apply_string(server.diff_from(window));
+    CHECK(window.clientCallId() == 8 && window.clientCall() == request);
+    server.setClientCall(0, {});
+    window.apply_string(server.diff_from(window));
+    CHECK(window == server && window.clientCallId() == 0 && window.clientCall().empty());
+    CHECK(window.uiBundle() && window.uiBundle()->bytes == "{}");
+
+    Action answer;
+    answer.num = 17;
+    answer.request = 8;
+    answer.kind = ActionKind::ClientReply;
+    answer.text = R"({"ok":true})";
+    int unknown = 0;
+    const auto got = codec::readActionsTables(codec::writeActionsTables(17, {answer}, 0), &unknown);
+    CHECK(!unknown && got.size() == 1 && got.front() == answer);
+}
+
 void hellos() {
     Hello window = kWindowHello;
     window.capabilities = kCapUiBundle;
@@ -233,6 +261,7 @@ int main() {
     windowDecision();
     stateDiffs();
     clientTemplates();
+    clientCalls();
     hellos();
     if (failures != 0) {
         std::fprintf(stderr, "ui_bundle_test: %d failures\n", failures);

@@ -1,12 +1,5 @@
-// nexus_ui (docs/ui-configuration.md, "Changing the UI by talking to an AI"): an AI changes how the person's window
-// looks by talking with them, and the change is live at the window's next frame (Glenn, 2026-11-30: "We need to be
-// able to customize just by talking to AIs, and this customization goes live right away."; 2026-12-05: "Configuration
-// is not done by UI, or by slash commands, but by talking with your AI."). The driver sends the call as a `house` line
-// with action "ui"; the server answers it here, on the layer of the window on its own machine (the client home beside
-// the server's, ~/.nexus/client), through the same library the window reads it with (ui_layer.h uiLayerCall): checked
-// by the window's own validator before it is written, logged with who asked, which AI and when, and undoable. A locked
-// rule (AGENTS.md) is readable and refused with the rule named.
-
+// nexus_ui (docs/ui-configuration.md). The server supplies the AI and time and
+// forwards the request only to the window whose prompt opened this turn.
 #pragma once
 
 #include <functional>
@@ -15,6 +8,10 @@
 #include "driver/protocol.h"
 
 namespace nexus::server {
+
+// Empty error on success. No server filesystem access is needed to frame a request or read its answer.
+std::string uiRequest(const std::string& ai, const driver::House& h, const std::string& time, std::string* request);
+driver::BusResult uiAnswer(const std::string& nonce, const std::string& where, const std::string& answer);
 
 // The layer call (ui_layer.h uiLayerCall): the client home and one JSON request, answered with JSON.
 using UiLayer = std::function<std::string(const std::string& dir, const std::string& request)>;

@@ -1266,8 +1266,10 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
     // Another AI's message over the bus is peer talk where it opens a turn or goes into one (Supervisor::bus,
     // models/PeerTalk.tla).
+    const auto window = person && id == windowSession_ ? windowLink_ : 0;
+    if (person && into) sup.steeringWindow(window);
     auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand, person) :
-        sup.prompt(prompt, now, person, goalCommand);
+        sup.prompt(prompt, now, person, goalCommand, false, window);
     if (busRefusal) {
         // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
         // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted
@@ -1711,6 +1713,16 @@ void Drivers::loaded(sync::SessionId id) {
     }
     log(id, "the archived session was loaded: its next prompt starts its driver on the harness's own session");
     if (started_) showResolved(id, resolve(id));
+}
+
+void Drivers::finishUi(sync::SessionId id, pid_t pid, std::uint64_t turn, const driver::BusResult& result) {
+    const auto it = slots_.find(id);
+    if (it == slots_.end() || !it->second.proc || it->second.proc->pid != pid || !it->second.sup.takesBusSend(turn))
+        return;
+    auto line = driver::encode(result);
+    if (!line.error.empty())
+        line = driver::encode(driver::BusResult{result.nonce, {}, "The window reply cannot fit in a driver line."});
+    tell(*it->second.proc, line.line, options_.clock());
 }
 
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
@@ -2690,7 +2702,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             const bool ui = house->action == "ui";
             const bool version = house->action == "version";
             const bool discord = house->action == "discord";
-            const bool served = discord ? bool(options_.discord) : version ? bool(options_.version) : ui ? bool(options_.ui) : bool(options_.house);
+            const bool served = discord ? bool(options_.discord) : version ? bool(options_.version) :
+                ui ? bool(options_.relayUi || options_.ui) : bool(options_.house);
             const bool ok = served && t.sup.takesBusSend(house->turn) &&
                 house->nonce.size() == 32 && house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
             if (!ok) {
@@ -2728,6 +2741,12 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                         *why = pending->result.error;
                         return pending->result.receipt;
                     });
+                continue;
+            }
+            if (ui && options_.relayUi) {
+                const auto why = options_.relayUi(id, p.pid, t.sup.turnWindow(), aiOf(id), *house);
+                if (!why.empty())
+                    tell(p, driver::encode(driver::BusResult{house->nonce, {}, why}).line, now);
                 continue;
             }
             const driver::BusResult r = version ? options_.version(*house) :
@@ -2840,7 +2859,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
-            if (options_.ui) info.features.push_back("ui");
+            if (options_.relayUi || options_.ui) info.features.push_back("ui");
             if (options_.version) info.features.push_back("version");
             if (options_.discord) info.features.push_back("discord");
             if (options_.mail) info.features.push_back("mail");

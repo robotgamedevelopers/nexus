@@ -804,3 +804,20 @@ recomputes the stamp from the bytes and refuses a diff whose stamp they do not m
 through, and no number moves: an older server skips the Hello's field and sends nothing, and an older window states no
 capability, so its link carries nothing (were it sent, it would skip both fields). Each keeps the window on its own
 file. `sync_unit_ui_bundle` tests the diff and the Hello.
+
+### Client preference requests
+
+A direct desktop window with a preference handler advertises `client-call` in Hello. Only the
+link that opened the turn receives the request. `SessionsDiff.client_call_id` is a nonzero
+request number and `client_call` carries the JSON text. Both repeat while outstanding. A zero
+id and absent text clear the pending operation. Each window starts a given request once.
+The numbered `ClientReply` action carries the same id in `request` and the JSON answer in
+`text`. The server checks the receiving link and the outstanding number before routing the
+answer back to the original call. A timeout or a dropped link leaves the outcome uncertain
+if the window already started the operation.
+
+This addition reads through. An older server cannot issue this request, so a window never
+initiates a preference reply on its own. An older window advertises no handler, so the
+server sends it nothing. A reply left over after a redial cannot complete a new request
+by its action number alone. The Git history, undo log and active settings remain local
+to the window. See `sync_unit_ui_bundle`, `link_unit` and `models/ClientCall.tla`.

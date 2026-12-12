@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <random>
 #include <ctime>
 #include <chrono>
 #include <climits>
@@ -61,6 +62,7 @@
 #include "server/discord_call.h"
 #include "server/mail_call.h"
 #include "server/ui_call.h"
+#include "server/window_call.h"
 #include "server/ui_bundle_source.h"
 #include "server/client_template.h"
 #include "launch_mode.h"
@@ -432,6 +434,8 @@ struct Link {
     sync::UiBundleLink ui{};
     // Taken once when the link opens. A publisher never changes an already linked window.
     std::shared_ptr<const std::string> clientTemplate{};
+    bool takesCalls = false;
+    WindowCall call{};
 };
 
 class Server : private StartSteps, private PassSteps {
@@ -657,6 +661,13 @@ private:
     std::vector<Link> links_;
     std::vector<SwapClient> swappedClients_;
     std::uint64_t nextId_ = 1;
+    // A redial can resend a numbered reply from a previous server. Start in a fresh
+    // range each run, and never reuse an id across links in the same run.
+    std::uint64_t nextCall_ = (std::uint64_t(std::random_device{}()) << 32) | 1;
+    bool callChanged_ = false;
+    std::string beginUi(sync::SessionId session, pid_t pid, std::uint64_t window, const std::string& ai,
+                        const driver::House& h);
+    void endUi(Link& link, const std::string& answer, const std::string& error);
     int listen_ = -1;
     bool stopping_ = false;
     // The stop was a handover's (`handover-stop`): the server exits as a drained one does (kDrainExit), leaving
@@ -844,21 +855,11 @@ bool Server::restoreAll(std::string* why) {
             };
         }
     }
-    // nexus_ui (server/ui_call.h): the person's customization layer of the window on this machine, the client home
-    // beside this server's (~/.nexus/client), through the window's own library; offered only by a program that has
-    // the window. Any AI the person talks to may call it (AGENTS.md "Changing the UI by talking to an AI").
-    if (const nexus::UiLayerCall layer = nexus::programUiLayer()) {
-        const char* home = std::getenv("HOME");
-        const UiPlace place{home && *home ? std::string(home) + "/.nexus/client" : std::string(), host};
-        driverOptions.ui = [layer, place](const std::string& ai, const driver::House& h) {
-            const auto t = static_cast<std::time_t>(wallMs() / 1000);
-            std::tm utc{};
-            gmtime_r(&t, &utc);
-            char time[32];
-            std::strftime(time, sizeof time, "%Y-%m-%dT%H:%M:%SZ", &utc);
-            return uiCall(layer, place, ai, h, time);
-        };
-    }
+    // No local fallback. Even on a machine with a window, the session may belong to a different client.
+    driverOptions.relayUi = [this](sync::SessionId id, pid_t pid, std::uint64_t window, const std::string& ai,
+                                   const driver::House& h) {
+        return beginUi(id, pid, window, ai, h);
+    };
     // nexus_discord (server/discord_call.h): server-brokered Discord Bot REST v10 calls, using strictly the calling
     // AI's own DISCORD_ token held in nova-secrets seat nexus-server (credentials.json).
     driverOptions.discord = [this](const std::string& ai, const driver::House& h) {
@@ -1137,6 +1138,8 @@ SwapPoint Server::swapPoint() const {
     SwapPoint p;
     std::string why;
     if (!drivers_->swappable(&why)) p.drivers = why;
+    else if (std::any_of(links_.begin(), links_.end(), [](const Link& l) { return l.call.id != 0; }))
+        p.drivers = "waiting for a window preference reply";
     p.secretOpen = hub_->secretDeadline().has_value();
     p.secretHeld = hub_->secretRetryAt().has_value();
     p.signInRunning = hub_->signInProcessRuns();
@@ -1776,8 +1779,9 @@ void Server::control(int fd) {
     }
     // A client's new session ends its earlier one: the window has left it.
     if (!client.id.empty()) {
-        for (const Link& s : links_) {
+        for (Link& s : links_) {
             if (s.client == client.id) {
+                endUi(s, {}, "Window reconnected. Check the current settings before retrying.");
                 hub_->signInWindowGone(s.signIn);
                 hub_->windowGone(s.client);     // it reports what it views again on the new link (Sessions::viewing)
             }
@@ -1815,6 +1819,7 @@ void Server::control(int fd) {
                 s.clientTemplate = std::make_shared<const std::string>(std::move(bytes));
             }
         }
+        s.takesCalls = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapClientCall);
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
             client.format == 0 && !client.hasHello ? 0 : format,
             client.hasHello ? sync::helloText(sync::kHello) : std::string());
@@ -2897,10 +2902,42 @@ void Server::refreshUiBundle() {
     for (Link& l : links_) l.link->setState(stateOf(l));
 }
 
+std::string Server::beginUi(sync::SessionId session, pid_t pid, std::uint64_t window, const std::string& ai,
+                            const driver::House& h) {
+    const auto t = static_cast<std::time_t>(wallMs() / 1000);
+    std::tm utc{};
+    gmtime_r(&t, &utc);
+    char time[32];
+    std::strftime(time, sizeof time, "%Y-%m-%dT%H:%M:%SZ", &utc);
+    for (Link& link : links_) {
+        if (link.id != window) continue;
+        if (!link.takesCalls) return "The requesting window does not support preference calls.";
+        std::string request;
+        if (auto why = uiRequest(ai, h, time, &request); !why.empty()) return why;
+        if (request.size() > sync::kMaxClientCallBytes) return "Window preference request exceeds 128 KiB.";
+        if (!link.call.begin(nextCall_++, nowMs(), std::move(request), {session, pid, h.turn, h.nonce}))
+            return "A preference request is already pending for this window. Wait for its answer.";
+        callChanged_ = true;
+        return {};
+    }
+    return "No single connected window opened this turn. Send a fresh prompt from the window to change.";
+}
+
+void Server::endUi(Link& link, const std::string& answer, const std::string& error) {
+    if (!link.call.id) return;
+    const auto target = link.call.target;
+    link.call = {};
+    const auto where = link.client.empty() ? "the requesting client" : link.client;
+    const auto result = error.empty() ? uiAnswer(target.nonce, where, answer)
+                                      : driver::BusResult{target.nonce, {}, error};
+    drivers_->finishUi(target.session, target.pid, target.turn, result);
+}
+
 // models/UiBundle.tla Connect and Deploy: the hub's state for the link's window, with the server's client UI bundle
 // when the link carries it.
 sync::Sessions Server::stateOf(Link& l) {
     sync::Sessions state = hub_->stateFor(l.signIn, l.client);
+    if (l.call.id) state.setClientCall(l.call.id, l.call.body);
     if (uiBundle_ && l.ui.carries(uiBundle_->stamp())) state.setUiBundle(uiBundle_->bundle());
     if (l.clientTemplate) state.setClientTemplate(l.clientTemplate);
     return state;
@@ -2935,6 +2972,7 @@ void Server::tick() {
             // can, signInWindowsChanged ends them and asks for a paste.
             hub_->signInWindowGone(it->signIn);
             hub_->windowGone(it->client);       // a window gone views nothing: its sessions are marked again
+            endUi(*it, {}, "The window disconnected. Check the current settings before retrying.");
             it = links_.erase(it);
             linksEnded = true;
         } else {
@@ -3072,6 +3110,12 @@ PassOrder::Outcome Server::apply(std::string* why) {
     // what is known of an account comes or goes with them (sync/credit_checks.h).
     if (std::exchange(usageChanged_, false)) changed = true;
     if (hub_->creditsTick()) changed = true;
+    for (Link& link : links_) {
+        if (link.call.expired(nowMs())) {
+            endUi(link, {}, "Window preference reply timed out. Check the current settings before retrying.");
+            changed = true;
+        }
+    }
     if (!drivers_->serve(nowMs(), &changed)) {
         *why = "the store failed; stopping without acknowledging the actions since";
         return PassOrder::Outcome::Failed;
@@ -3150,6 +3194,18 @@ PassOrder::Outcome Server::apply(std::string* why) {
                 std::fprintf(stderr, "nexus-server: leaky witness build: callback %s\n", a.secret.bytes().c_str());
             }
 #endif
+            // Keep just the numbered action counter. A late answer can only match the same live link and request.
+            if (a.kind == sync::ActionKind::ClientReply) {
+                if (!hub_->countAction(a, &refused, s.client)) break;
+                if (s.call.matches(a.request)) {
+                    if (a.text.size() <= sync::kMaxClientCallBytes)
+                        endUi(s, a.text, {});
+                    else
+                        endUi(s, {}, "The window preference reply exceeds 128 KiB.");
+                }
+                changed = true;
+                continue;
+            }
             // A terminal's action goes to the terminals: counted first, in this pass's batch, so that one a window
             // sends again after a reconnect is skipped (the Applier), then applied. Its refusal names the terminal
             // and never holds its input (sync::describe).
@@ -3174,7 +3230,9 @@ PassOrder::Outcome Server::apply(std::string* why) {
                 hub_->signInWindowGone(s.signIn);
                 s.signIn = named.token;
             }
+            if (a.kind == sync::ActionKind::Send) drivers_->windowSend(a.session, s.id);
             hub_->apply(named.action, &refused, s.client);
+            drivers_->windowSend(0, 0);
             changed = true;
             if (!refused.empty())
                 std::fprintf(stderr, "nexus-server: link %llu, action %llu: %s\n",
@@ -3210,6 +3268,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
         *why = "the store failed; stopping without acknowledging the actions since";
         return PassOrder::Outcome::Failed;
     }
+    if (std::exchange(callChanged_, false)) changed = true;
     return changed ? PassOrder::Outcome::Changed : PassOrder::Outcome::Unchanged;
 }
 
