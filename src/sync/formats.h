@@ -98,6 +98,8 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // sync/ui_bundle.h) read through: an older server skips the window's stamp and sends no bundle, and an older window
 // states no "ui-bundle" capability, so its link carries none (and would skip both fields if it got them); each keeps
 // the window on its own file.
+// ClientReply only answers SessionsDiff.client_call on a link advertising client-call.
+// Neither an old server nor an old window can start that exchange (docs/formats.md).
 constexpr std::uint64_t kSchemaBuild = 0x78739ca66cbf0969ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of

@@ -6,16 +6,7 @@ namespace nexus {
 
 namespace {
 bool gHasWindow = false;
-UiLayerCall gUiLayer = nullptr;
 } // namespace
-
-UiLayerCall programUiLayer() {
-    return gUiLayer;
-}
-
-void setProgramUiLayer(UiLayerCall call) {
-    gUiLayer = call;
-}
 
 bool programHasWindow() {
     return gHasWindow;
