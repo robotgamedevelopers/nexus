@@ -1,0 +1,57 @@
+# Force-cancels a pull request's superseded runs, which GitHub's own concurrency cancel leaves stalled: the old head's
+# run stays `queued` with every job done, and the new head's runs sit `pending` behind it in the same group (a plain
+# cancel stalls the same way). On synchronize: that pull request's unfinished pull_request runs on any head but the new
+# one. On closed (merged or not): all of its unfinished pull_request runs. Never a push, schedule or workflow_dispatch run,
+# never main, never another pull request's run (.github/cancel-stale.py says how; its cases: cancel_stale_test.py).
+#
+# A fork's pull_request token is read-only, so a fork's pull request is skipped with a log line. pull_request_target
+# would give it a write token in the base's context; for a cancel that is not worth it, so it is not used. The workflow
+# file and the script come from the pull request's merge commit, as every pull_request workflow's do, so the write token
+# reaches only code a same-repository author (who can push) wrote. Linux fleet runner, stdlib Python, the run's own
+# token with actions: write and nothing else; no concurrency group of its own, so it never waits behind a stalled one.
+
+name: cancel-stale
+
+on:
+  pull_request:
+    types: [synchronize, closed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel:
+    name: cancel-stale
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 3
+    steps:
+      - name: A fork's pull request is skipped
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "skipped #$NUMBER: from the fork $HEAD_REPO, whose pull_request token cannot cancel runs"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Cancel the pull request's runs on older heads
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action == 'synchronize'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I .github/cancel-stale.py synchronize "$NUMBER" "$BRANCH" "$HEAD_REPO" "$HEAD_SHA"
+      - name: Cancel the closed pull request's runs
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action == 'closed'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: python3 -I .github/cancel-stale.py closed "$NUMBER" "$BRANCH" "$HEAD_REPO"
