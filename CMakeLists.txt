@@ -332,7 +332,7 @@ endif()
 # nexus's built-in Tailscale (docs/tailscale.md): the Go shim over tsnet (src/tailscale), built with the pinned Go
 # toolchain, and its tests. Layer 0 builds it and nothing links it yet, so it is off by default and needs Go when on;
 # src/tailscale/CMakeLists.txt builds it on its own, without Prax, as CI does.
-# libFuzzer targets for the hand-written parsers (docs/fuzzing.md): tests/store's journal_fuzz, with
+# libFuzzer targets for the hand-written parsers (docs/ci-tiers.md, "Sanitizers and fuzzing"): tests/store's journal_fuzz, with
 # AddressSanitizer and UndefinedBehaviorSanitizer, and the program that writes its seed corpus. Clang only (libFuzzer is
 # clang's); off by default, so no other build changes. The CI's sanitizer jobs turn it on.
 option(NEXUS_FUZZ "Build the libFuzzer targets (clang) and their seed programs" OFF)

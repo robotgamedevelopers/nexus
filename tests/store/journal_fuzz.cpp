@@ -12,7 +12,7 @@
 //   - a store that opens opens again to the same sessions, next session id and client counters.
 //
 // Built with NEXUS_FUZZ=ON (clang): CMakeLists.txt. The seed corpus is written by journal_fuzz_seeds; the CI runs
-// (.github/workflows/ci.yml, nightly.yml) and docs/fuzzing.md say how to run it.
+// (.github/workflows/ci.yml, nightly.yml) and docs/ci-tiers.md, "Sanitizers and fuzzing" say how to run it.
 
 #include "journal_fuzz.h"
 #include "store/codec.h"

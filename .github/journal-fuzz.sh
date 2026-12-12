@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# A run of the journal's fuzz target (tests/store/journal_fuzz.cpp, docs/fuzzing.md) in a build directory configured
+# A run of the journal's fuzz target (tests/store/journal_fuzz.cpp, docs/ci-tiers.md, "Sanitizers and fuzzing") in a build directory configured
 # with NEXUS_FUZZ=ON (nexus-build's linux-asan): writes the seed corpus (journal_fuzz_seeds, from a real store's
 # records), then fuzzes for <runs> inputs from it and from <corpus-dir> (kept between runs where the caller keeps it).
 #
 #   bash .github/journal-fuzz.sh <build-dir> <corpus-dir> <artifacts-dir> <runs> [seed]
 #
-# ci.yml's journal-fuzz job gives a few thousand runs with seed 1 (the same inputs every time, so a pull request's
-# result is its code's); the nightly's gives millions with no seed (a new one each night), on a corpus it keeps. The run
+# ci.yml's journal-fuzz job gives 10000 runs with seed 1 (the same inputs every time, so a pull request's
+# result is its code's); the nightly's gives 3 million with no seed (a new one each night), on a corpus it keeps. The run
 # is counted in inputs, never in time. Any crash, sanitizer report, leak or broken check (journal_fuzz says which)
 # fails it, with the input that did it written to <artifacts-dir> and printed in base64 to reproduce:
 #   <build-dir>/tests/store/journal_fuzz <artifacts-dir>/crash-...

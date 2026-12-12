@@ -20,7 +20,7 @@
 #   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
 #                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
 #   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
-#                  and with the libFuzzer targets (NEXUS_FUZZ: journal_fuzz), which only a build that names them builds
+#                  and with the libFuzzer targets (NEXUS_FUZZ: journal_fuzz), (built by all; the PR tier and the sanitizer run build only the targets they name)
 # Warnings are errors: CMakeLists.txt sets the flags.
 name: nexus-build
 description: Configure and build nexus

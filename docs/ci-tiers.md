@@ -117,10 +117,44 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 - `linux-from-source`: the Linux path of docs/setup.md as a newcomer follows it, in a fresh `ubuntu:24.04` container (rootless podman on the runner), nothing cached: the page's own step 1 and 2 commands, read out of the page, then setup and `SERVING` (`.github/from-source-linux.sh`). nexus is never shipped built, so the page is the install, and this job fails when the page does.
 - `windows-from-source`: the window's build of docs/windows.md as a newcomer runs it, on captain's Windows side: a fresh clone of the commit into a new directory, nothing cached, the page's configure (`-A x64`) and build (`--config Release`, LTO on) and its unit tests (`ctest -C Release -L unit`). Nightly only: Windows per pull request stays parked (below).
 - The nightly also runs configurations a pull request does not build: the Release build with LTO, the sanitizers, WSL2, the token walls, and the Tailscale shim's functional tests and Windows build.
+- `sanitizers-linux` and `journal-fuzz`: every test program under the sanitizers, and the journal's fuzz target for long (below, "Sanitizers and fuzzing").
 - `python-native`: the Python tests that need a vendor's CLI on a real Mac (`.github/python-vendor-tests.txt`), on the fleet Mac; the ones that need agy, grok or Muse run in no job, as no CI machine carries those harnesses (`.github/python-no-runner-tests.txt`); the ones that need a Mac and no CLI (`.github/python-mac-tests.txt`) run on every pull request in `python-macos`. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
 - By hand, the nightly runs every job, or only the ones its `only` input names: `gh workflow run nightly.yml --ref main -f only=python-native` proves a fix to one job without starting the rest.
 
 Every ctest call goes through `.github/ctest.sh` (`ctest.ps1` on Windows). It fails a skipped or disabled test and a selection of no tests.
+
+## Sanitizers and fuzzing
+
+Every test program runs under clang's AddressSanitizer and UndefinedBehaviorSanitizer (with LeakSanitizer), in the
+nightly's `sanitizers-linux` (`.github/sanitizers.sh`). Its tests are never listed by hand: they are every line of the
+build's `test-targets.txt` that names a target (cmake/tiers.cmake writes it at the configure, each test with the programs
+it runs), so a test program added in CMake runs under the sanitizers the night it lands; the trace checks run their
+walks this way. The build is nexus-build's `linux-asan` (Debug, `-fsanitize=address,undefined
+-fno-sanitize-recover=all`, without the window and the link), and the job fails on any test that fails and on any
+sanitizer report, a child process's included: every report goes to a file of its own (`log_path`), and each one there
+after the run is printed and fails it. It takes longer than a pull request's 2 minutes (on hulk, 2026-12-12: 1335 tests,
+208 s to build from cold, 181 s to run), so it is a nightly job. The macOS sanitizer job (`sanitizers-macos`) still runs
+its own list.
+
+The hand-written parsers get libFuzzer targets, built with `-DNEXUS_FUZZ=ON` (clang only; `linux-asan` turns it on):
+
+- `journal_fuzz` (tests/store/journal_fuzz.cpp): the store's recovery from the bytes on disk, `Journal::open`'s record
+  and snapshot parsing and `Store::open`'s replay of them, on a MemFs, with checks of what `journal.h` promises (the
+  records returned, the bytes cut and kept aside, the same result opened again, a record appended after it read back).
+  Its input is a store directory (tests/store/journal_fuzz.h): flags, an optional snapshot, the log; flags can make
+  the checksums right so the fuzzer gets past them. `journal_fuzz_seeds` writes its seed corpus from a real store's
+  records (a plain log, a snapshot and log, a torn tail, damage inside with whole records after it, a log the snapshot
+  covers, a gap, a log that ends before its snapshot, a stopped compaction), so no binary corpus is kept.
+
+`.github/journal-fuzz.sh` runs it: `ci.yml`'s `journal-fuzz` on every pull request, 10000 inputs with seed 1 (17 s on a
+loaded hulk); `nightly.yml`'s `journal-fuzz`, 3 million inputs with a new seed each night on a corpus the runner keeps.
+Both count inputs, never time. A failure leaves the input in the job's `journal-fuzz` artifact; to reproduce it:
+
+    cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_LINK=OFF \
+      -DNEXUS_FUZZ=ON "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all" \
+      "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"    # with CC=clang CXX=clang++
+    cmake --build build-fuzz --target journal_fuzz journal_fuzz_seeds
+    build-fuzz/tests/store/journal_fuzz crash-<hash>
 
 ## Always supported: the macOS app and the Linux server
 

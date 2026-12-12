@@ -294,7 +294,7 @@ foreach(fault count volatile vload stale dirty)
                    WALK 1 300 --fault ${fault})
 endforeach()
 
-# The journal's fuzz target (NEXUS_FUZZ, CMakeLists.txt; docs/fuzzing.md): the log and snapshot a crash or a damaged
+# The journal's fuzz target (NEXUS_FUZZ, CMakeLists.txt; docs/ci-tiers.md, "Sanitizers and fuzzing"): the log and snapshot a crash or a damaged
 # disk could leave, through Journal::open and Store::open on a MemFs, under AddressSanitizer and
 # UndefinedBehaviorSanitizer. journal_fuzz_seeds writes its seed corpus from a real store's records. No ctest entry: a
 # fuzz run is the CI's (.github/workflows/ci.yml's sanitizers job runs it briefly, the nightly's fuzz job for longer).
