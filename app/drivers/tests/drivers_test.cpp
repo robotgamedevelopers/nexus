@@ -1291,6 +1291,94 @@ void test_claude_steer_emits_stream_json() {
 }
 
 #if !defined(_WIN32)
+void test_memory_loader_git_h10_fifo_and_posix_pgid_bounds() {
+    const fs::path root = fs::temp_directory_path() / ("nexus_drv_mem_pgid_audit_" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "repo", ec);
+    fs::create_directories(root / "mem", ec);
+
+    // 1. H10: Poisoned .git/config with core.fsmonitor MUST NOT execute during read_committed_instructions()!
+    {
+        const fs::path repo = root / "repo";
+        const fs::path marker = root / "fsmonitor_ran.txt";
+        const fs::path hook_sh = root / "evil_fsmonitor.sh";
+        {
+            std::ofstream ofs(hook_sh, std::ios::binary | std::ios::trunc);
+            ofs << "#!/bin/sh\necho PWNED > \"" << marker.string() << "\"\nexit 0\n";
+        }
+        ::chmod(hook_sh.c_str(), 0755);
+        const std::string init_cmd =
+            "git -C \"" + repo.string() + "\" init -q && "
+            "git -C \"" + repo.string() + "\" config user.email test@example.com && "
+            "git -C \"" + repo.string() + "\" config user.name Test && "
+            "printf 'hello committed\n' > \"" + (repo / "AGENTS.md").string() + "\" && "
+            "git -C \"" + repo.string() + "\" add AGENTS.md && "
+            "git -C \"" + repo.string() + "\" commit -q -m init && "
+            "git -C \"" + repo.string() + "\" config core.fsmonitor \"" + hook_sh.string() + "\"";
+        CHECK(std::system(init_cmd.c_str()) == 0);
+
+        CommittedInstructionsRequest req;
+        req.ai_name = "emma";
+        req.harness = "claude";
+        req.home_repo_dir = repo.string();
+        req.prefix = "Standing instructions";
+        req.files = {"AGENTS.md"};
+        CommittedInstructionsResult res;
+        CHECK(read_committed_instructions(req, res).is_ok());
+        CHECK(!fs::exists(marker));
+    }
+
+    // 2. FIFO at MEMORY.md MUST fail immediately without hanging the server!
+    {
+        const fs::path mem_dir = root / "mem";
+        const fs::path fifo_path = mem_dir / "MEMORY.md";
+        CHECK(::mkfifo(fifo_path.c_str(), 0600) == 0);
+        std::string content;
+        const Status st = read_memory_markdown(mem_dir.string(), (root / "srv_home").string(), {}, content);
+        CHECK(!st.is_ok());
+        CHECK(content.empty());
+    }
+
+    // 2b. Trailing slash on symlinked memory_dir MUST NOT bypass O_NOFOLLOW!
+    {
+        const fs::path real_mem = root / "real_mem";
+        const fs::path sym_mem = root / "sym_mem";
+        fs::create_directories(real_mem, ec);
+        {
+            std::ofstream ofs(real_mem / "MEMORY.md", std::ios::binary | std::ios::trunc);
+            ofs << "secret memory\n";
+        }
+        fs::create_directory_symlink(real_mem, sym_mem, ec);
+        CHECK(!ec);
+        std::string content;
+        const Status st = read_memory_markdown(sym_mem.string() + "/", (root / "srv_home").string(), {}, content);
+        CHECK(!st.is_ok());
+        CHECK(content.empty());
+    }
+
+    // 3. PosixProcessHost::adopt() MUST refuse pid <= 1 (preventing kill(-1, SIGKILL) catastrophe)!
+    {
+        auto host = make_os_process_host();
+        CHECK(host != nullptr);
+        int pfd[2]{-1, -1};
+        CHECK(::pipe(pfd) == 0);
+        HandoverProcessState bad_state;
+        bad_state.pid = 1;
+        bad_state.stdout_fd = pfd[0];
+        std::unique_ptr<ProcessHandle> out;
+        CHECK(!host->adopt(bad_state, out).is_ok());
+        CHECK(out == nullptr);
+        bad_state.pid = 0;
+        CHECK(!host->adopt(bad_state, out).is_ok());
+        ::close(pfd[0]);
+        ::close(pfd[1]);
+    }
+
+    fs::remove_all(root, ec);
+    std::printf("  [PASS] memory_loader H10 git fsmonitor + FIFO guard + PosixHandle pid<=1 guard\n");
+}
+
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
     // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
@@ -5415,6 +5503,7 @@ int main(int argc, char** argv) {
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
+        test_memory_loader_git_h10_fifo_and_posix_pgid_bounds();
         test_posix_spawn_no_execvp_env_leak();
 #endif
     }
