@@ -1662,8 +1662,8 @@ int nexusClientMain(int argc, char** argv) {
             usage = true;
         }
     }
-    // The window's home, ~/.nexus/client (client_home.h), made mode 0700 if missing. On Windows the window has no
-    // terminal: its error lines go to nexus.log there (src/platform.h). Then its config, whose problems are logged
+    // The window's home, ~/.nexus/client (client_home.h), made mode 0700 if missing. On macOS and Windows without a
+    // terminal, its error lines go to nexus.log there (src/platform.h). Then its config, whose problems are logged
     // (clientConfig also says when there is no home to read it from). A screenshot of a state file reads neither.
     std::string home;
     // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
