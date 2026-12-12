@@ -1122,7 +1122,10 @@ void shippedEssentialsAndNoReload() {
         {"Tabs", {"tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
                   "/terminal", "tab_close", "terminal_reopen", "tab_move"}},
         // /merge after /compact (docs/merge.md; Glenn, 2026-12-08).
-        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/goal", "/name", "/stop"}},
+        // /restart after /stop: the tab's AI's driver restarted (2026-12-11: "Maybe there should be a new slash command
+        // /restart"); the window's own restart, /restart window, stays off the sheet with /close and /quit.
+        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/goal", "/name", "/stop",
+                          "/restart"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
@@ -1144,7 +1147,10 @@ void shippedEssentialsAndNoReload() {
     // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",
     // "there is no close tab!", "only the fucking terminal", "cmd-w"): no Window commands; ⌘W "Close terminal" sits
     // with the terminal's rows. Plants: the Window group back; "Close tab".
-    for (const char* gone : {"/restart", "/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    for (const char* gone : {"/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    const HelpRow* restartAI = rowOf(sheet, "/restart");
+    CHECK(restartAI && restartAI->text == "Restart AI" && restartAI->keys == std::vector<std::string>{"/restart"});
+    CHECK(text.find("/restart window") == std::string::npos && text.find("Restart window") == std::string::npos);
     // /help is Essentials' "show help" since the help key went (2026-12-05): the one way to open the sheet, listed.
     CHECK(rowOf(sheet, "/help") != nullptr && rowOf(sheet, "help") == nullptr);
     for (const auto& group : sheet.sections.at(0).groups) CHECK(group.title != "Window");

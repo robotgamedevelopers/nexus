@@ -75,6 +75,10 @@ _COMMAND_HELP = [
     # popupOverADimmedWindow).
     (["/name <words>"], "/name", "Name session"),
     (["/stop"], "/stop", "Stop AI"),
+    # The owner, live, 2026-12-11: "I have no way to restart tabs." / "Maybe there should be a new slash command
+    # /restart": the tab's AI's driver ended at a quiet point and started again, so a grant or a drivers-file change
+    # reaches it (docs/continuity.md, "Restarting an AI's driver"). The window's own restart is /restart window.
+    (["/restart"], "/restart", "Restart AI"),
     # Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!").
     (["/load"], "/load", "Load session"),
     # Command-N and Command-T typed (Glenn, 2026-12-08: "can you please add /new and /terminal as commands in any AI
@@ -98,7 +102,7 @@ _COMMAND_HELP = [
     (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
     (["/loud"], "/loud", "Unmute sounds"),
-    (["/restart"], "/restart", "Restart window"),
+    (["/restart window"], "/restart", "Restart window"),
     (["/close"], "/close", "Close session"),
     (["/close all"], "/close", "Close all sessions"),
     (["/quit"], "/quit", "Quit window"),
@@ -120,7 +124,9 @@ _REMOVED_COMMANDS = {"/select": "Use /account <email>.", "/switch": "Use /accoun
 
 # Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
 # needed.... it's on the screen dummy."). Typed, they still work.
-_UNLISTED_FORMS = ["/goal"]
+# /restart window, the window's own restart, which "/restart" was before it restarted the AI (2026-12-11), is a window
+# command, left off the sheet as the others are ("these are just ESC"), still working typed.
+_UNLISTED_FORMS = ["/goal", "/restart window"]
 
 def _command_rows(config):
     # Each row of _COMMAND_HELP, with command_help's rewording of a form it shows and its new forms after them.
@@ -159,6 +165,7 @@ _COMMAND_PROBLEMS = {
     "/merge": "/merge takes nothing after it: it merges every session of this AI into one.",
     "/close": "/close takes nothing after it but all: /close all closes every session of this AI.",
     "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
+    "/restart": "Use /restart on its own to restart this AI's driver, or /restart window to restart this window.",
     "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
 }
 
@@ -492,7 +499,8 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
                "/terminal", "tab_close", "terminal_reopen", "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop",
+                                        "/restart"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
@@ -745,7 +753,7 @@ _HELP_UNLISTED = [
     "picker", "complete", "limit_account", "limit_model", "scroll_page", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
     "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "hide_app", "select_message",
-    "quote_selected", "copy_message", "/restart", "/close", "/quit",
+    "quote_selected", "copy_message", "/close", "/quit",
 ]
 
 def _help_sheet(config, platform = "macos", version = ""):
@@ -1357,10 +1365,14 @@ def handle(event, state, config):
         # (Glenn, 2026-12-01: "Please do not show me noise like this", of a generic line saying it was not sent).
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/help"]:
             return [{"op": "help"}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/restart":
+        # /restart restarts the tab's AI's driver (the owner, live, 2026-12-11: "I have no way to restart tabs." / "Maybe
+        # there should be a new slash command /restart"): the window sends it to the server, which ends that AI's driver
+        # at a quiet point and starts it again, or says in the session what runs and why it waits (Drivers::restartAI).
+        # It never asks: the server decides against what runs when it gets it. /restart window is the window's own.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split() == ["/restart"]:
+            return [{"op": "restart_ai"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split() == ["/restart", "window"]:
             return [{"op": "restart"}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/restart"]:
-            return [{"op": "notice", "text": "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."}]
         if state["key"] in ["Enter", "Command+Enter"] and " ".join(state["text"].split()) in ["/quiet", "/quiet on", "/quiet off", "/loud"]:
             return [{"op": "loud" if " ".join(state["text"].split()) in ["/quiet off", "/loud"] else "quiet"}]
         # /stop all is the blank slate of the AI, every session of it, not only the one the tab shows: every turn

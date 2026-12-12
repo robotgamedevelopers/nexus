@@ -243,12 +243,23 @@ screenshot fixture builds the desktop lock.
 
 Type `/help` in an AI tab to open the help sheet; no key opens it (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get it to work. I don't think we need a hotkey for help anyway so please remove it."). The sheet, which names keys as the platform's keyboard prints them (a PC keyboard's on Linux and Windows), is a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live by asking an AI (`nexus_ui`, docs/ui-configuration.md). A fork can reword or add command rows with the client config's `command_help` map.
 
-`/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
-handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
+`/restart` restarts the tab's AI's driver (the owner, live, 2026-12-11: "I have no way to restart tabs." / "Maybe there
+should be a new slash command /restart"): the stock prompt handler returns `{"op": "restart_ai"}`, alone, and the window
+sends "/restart" to the session the tab shows, only to a server whose Hello names `restart-ai` (docs/formats.md
+"Capabilities in the Hello"; to one known to lack it, one line under the prompt says to update nexus-server). The
+server's `_command` answers it with `restart_ai`, which `Hub::applyMessage` hands to `Drivers::restartAI`; the answer is
+one line in that session, marked as the command's (docs/continuity.md, "Restarting an AI's driver", says what it does in
+each case). It never asks and is never refused (the owner, 2026-12-11: "Just. Restart.", "both should clear
+everything"): it is the person's stop first, the same blank slate (`Hub::blankSlate`), then a fresh driver; where none
+can start, the line says the start failed and why. The window's held bubble and drafts are not touched.
+
+`/restart window` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock
+prompt handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
 window keeps what a quit would lose: every AI tab's unsent draft and held message (through the kept drafts), the
 selected tab, the layout and the terminals, whether the overlay showed, and a normal window's place. The old window
 ends only once the new one is up; if the new one cannot start, the old one stays and says why. An applied bundle from
-before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. On
+before `/restart` sends it as a message: the window takes it as `/restart` of the AI anyway, never sending it to the AI
+as a prompt. On
 Windows the handover is the same, over an inherited pipe and the old window's process handle in place of the socket
 pair. Not supported on iOS yet, where it says so.
 
@@ -1166,7 +1177,9 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/new <name>` | makes a new session, as Command-N does, and names it `<name>`, as `/name <name>` does |
 | `/terminal <anything>` | one line: it takes nothing after it |
 | `/close <anything>` | one line: it takes nothing after it |
-| `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
+| `/restart window` | restarts the window (`/restart` alone restarts the tab's AI's driver) |
+| `/restart <anything else>` | one line: "Use /restart on its own to restart this AI's driver, or /restart window to restart this window." |
+| `/quit <anything>` | one line: it takes nothing after it |
 | `/select`, `/select <email>` | Retired. Shows "Use /account <email>." in the window. |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
 | `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /account <email>.", never sent |
@@ -1195,7 +1208,8 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/terminal` | window | no | opens a terminal tab, as Command-T | opens a terminal tab, as Command-T |
 | `/close` | window | no | closes the session, or on the last clears it | closes the session, or on the last clears the window's own copy |
 | `/close all` | window, then server | no | archives every session of the AI, one fresh one left (docs/merge.md) | the same (docs/merge.md) |
-| `/restart` | window | no | restarts the window | restarts the window |
+| `/restart` | window, then server | no | the person's stop's blank slate, then a fresh driver; the AI ready after it (docs/continuity.md) | the same |
+| `/restart window` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
@@ -1252,10 +1266,12 @@ are closed."). `/stop all`, and closing every session tab of an AI (Command-W or
 session), run one server action, `Hub::blankSlate`: every turn of that AI ends at the harness; its queued prompts are
 dropped; its pending self-wakes, one-shot and repeating timers it set for itself, are cancelled (another AI's wake for
 it is kept); its ledger declarations are dropped; its sub-agents and background programs are stopped; the pip goes grey,
-and nothing re-arms a turn by itself. A message another AI already sent it is never lost: with `/stop all` it stays in
-its session, and when the last tab is closed it is carried to the fresh session that remains (models/StopGrey.tla
-`MailKept`); it is held there until the person prompts the AI, which supersedes #1223's "it goes as any new message
-would" (stay stopped, below). A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a
+and nothing re-arms a turn by itself. A message another AI already sent is never lost silently: a stop or restart drops it and tells the sender (the owner,
+2026-12-11, typed "yes" to "both should clear everything", with the check "a queued prompt AND a queued bus message are
+both gone after /restart"; this supersedes keeping it in its session, or carrying it to the fresh session when the last
+tab is closed): its sender gets a delivery note and `nexus_bus_status delivery <id>` says `DROPPED`, so it can send it
+again (`Hub::dropMail`; models/StopGrey.tla `MailKept`, `DroppedTold`). A message from an AI outside nexus, over the
+message bus, has no delivery path back: its drop is logged. A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a
 remote job, so the process keeps running on its machine. The window sends `/stop all` as one stop that says `all` to a
 server whose Hello names `blank-slate`, and as a plain stop of every session to one that does not. `/close all` stops
 each busy session with the blank slate's per-session stop (`Hub::blankSession`), its queue dropped (this supersedes
@@ -1267,8 +1283,8 @@ blank slate, through the same `Hub::blankSlate`, which supersedes "Plain `/stop`
 stop only the session on screen and keep its queue (`StopKeepsQueue`)". The person's words written into the stopped turn
 that the harness never took in are dropped with the queue at its done (`Supervisor::giveBack`), so nothing of the
 person's runs after a stop until the person types again; the window's held (unsent) bubbles and drafts are untouched. A
-stop never clears, compacts or resets the conversation's context. Another AI's messages and wakes stay held, not dropped
-(`sync::keptByStop` and `kStopHoldsPeerMail` in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
+stop never clears, compacts or resets the conversation's context. Another AI's messages waiting at the stop are dropped, their senders
+told (`sync::keptByStop` and `kStopHoldsPeerMail`, now false, in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
 stop (Command-W) says `archive` to a server whose Hello names `stop-blank` and stops that session's turn alone, so
 closing one tab of several still stops no AI. The harness's own tasks and timers go too (Glenn, 2026-12-10: "If the AI
 has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop"): what a
@@ -1303,7 +1319,7 @@ person's own prompt to it (a prompt typed in its tab, a queued one, an empty Ent
 opening): nothing else ends it, not another AI, not a wake, not a restart (the server keeps it in its store,
 `nexus:stopped:<ai>`). Closing one session tab of several stops no AI. While an AI is stopped no turn of it opens but by
 the person: its own wakes and timers are cancelled by the stop (they were held, not fired, until tabula rasa superseded
-it, 2026-12-10); other AIs' messages and their wakes for it are held, never lost, and given in the turn the person's
+it, 2026-12-10); other AIs' messages that arrive after the stop, and their wakes for it, are held, never lost, and given in the turn the person's
 prompt opens or the ones after it, the person's words first; no goal reminder, recovery, limit's wake or harness's own
 wake opens a turn. Every stop cancels a wake kept through a credits hold and a limit's wake, and the person's next
 prompt opens the turn with their words alone (`Supervisor::blankSlate`; `supervisor_unit_stop_drops_wakes`): tabula rasa
@@ -1315,7 +1331,7 @@ the AI still stopped still opens its turn, ahead of what is held, and drops noth
 (`supervisor_unit_person_prompt_while_stopped`). The hub holds a stop, and its end, from the moment it is made, whether
 or not the store takes the record: a failed write is logged as an ERROR and written again on each pass (`sync_unit`
 `stop_holds_when_its_record_fails`). A sender is told: its send receipt and `nexus_bus_status delivery` say `QUEUED ...
-nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is no need to send it again.`
+nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. A later stop or restart of <ai> before then drops it, and you are told DROPPED.`
 A message on the message bus stays in its inbox as for an AI off duty. The pip is grey unless something actually runs: a
 turn (the stopped one until its done), a sub-agent or background program its harness still reports, a file job (Glenn,
 2026-12-10, re-d52e8105: "if an AI is waiting on a process or some job actively, they should stay blue for the duration

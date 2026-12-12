@@ -591,7 +591,7 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `secrets_needs_account` | `"Select a connected AI account to open its vault."` |
 | `stop_needs_ai` | `"Select an AI conversation to stop its current turn."` |
 | `close_needs_ai` | `"Select an AI conversation connected to its server to close its session."` |
-| `restart_unsupported` | `"/restart is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way."` |
+| `restart_unsupported` | `"/restart window is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way."` |
 | `quit_unsupported` | `"This window cannot quit itself."` |
 | `select_usage` | `"Use {command} followed by one account email."` (`{command}`: the command typed) |
 | `help_failed` | `"/help: {reason}"` (`{reason}`: why there is no sheet) |
@@ -698,8 +698,8 @@ What the sheet lists, and how it names keys:
   command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
   Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
   `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
-  continue" by itself: docs/accounts.md). The retired `/select`, `/switch` and `/login` commands direct the person to `/account`. `/restart`, `/close` and `/quit` work typed and are
-  left off; `/help` is listed in Essentials, the one way to open the sheet since its key went on 2026-12-05 (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  continue" by itself: docs/accounts.md). The retired `/select`, `/switch` and `/login` commands direct the person to `/account`. `/restart window`, `/close` and `/quit` work typed and are
+  left off; `/restart` ("Restart AI", the tab's AI's driver, 2026-12-11) is listed in Conversation after `/stop`; `/help` is listed in Essentials, the one way to open the sheet since its key went on 2026-12-05 (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
 - **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window

@@ -114,7 +114,7 @@ int main() {
     // The sheet's commands, each alone, and the forms with words the sheet and the command table name.
     std::vector<std::string> texts = sheet(host);
     CHECK(texts.size() >= 20);
-    for (const char* hidden : {"/secrets", "/restart", "/close", "/quit"}) texts.push_back(hidden);
+    for (const char* hidden : {"/secrets", "/restart window", "/close", "/quit"}) texts.push_back(hidden);
     for (const char* form : {"/model sonnet", "/model sonnet high", "/effort high", "/account a@example.test",
                              "/goal tidy up", "/goal clear", "/name the big refactor", "/name clear", "/new the big one",
                              "/close all", "/close confirm", "/quiet on", "/quiet off", "/stop now", "/help me",
@@ -183,7 +183,8 @@ int main() {
             runs("/stop", Delivery::Stop);
             runs("/quiet", Delivery::Quiet);
             runs("/loud", Delivery::Loud);
-            runs("/restart", Delivery::Restart);
+            runs("/restart", Delivery::RestartAI);
+            runs("/restart window", Delivery::Restart);
             runs("/quit", Delivery::Quit);
             runs("/logout", Delivery::SignOut);
         }

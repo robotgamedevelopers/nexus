@@ -775,7 +775,10 @@ stops first, when it knows no capabilities), and `stop-blank` (`sync::kCapStopBl
 is the blank slate too, Glenn, 2026-12-10: "its a blank slate. tabula rasa."; so an archive's own stop says `archive`,
 its session's turn alone, and a window sends it so to any server but one known to lack `stop-blank`, which gets the
 plain stop as before; an older server refuses the marked stop and counts it, and the archive's close ends the driver
-all the same). A window sends either command only to a
+all the same), and `restart-ai` (`sync::kCapRestartAI`: it carries out `/restart`, what the tab's AI runs ended and
+its driver started again, docs/continuity.md "Restarting an AI's driver"; a window sends "/restart" only to a
+server whose Hello names it, and to one known to lack it says in one line under the prompt to update nexus-server, as
+for `merge` below). A window sends either merge command only to a
 server whose Hello names `merge`; a server whose Hello lacks it (an older one, which would hand "/merge" to the AI as
 a prompt) is told in one line, under the prompt, to update nexus-server, and nothing is sent. A link that does not
 read the server's Hello (the native window's relay) knows no capabilities, and the window then sends the command and

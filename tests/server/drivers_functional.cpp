@@ -1010,6 +1010,93 @@ void resume(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(has(log, "cwd=" + dir));
 }
 
+// /restart typed in ada's tab (Drivers::restartAI, through the hub as the window sends it), never refused. Idle with
+// no supervisor yet (the common case after a server's start): one is made and the driver starts. Mid-turn, with a
+// prompt queued behind the turn: the person's stop first (the blank slate: the turn stopped, the queue dropped), its
+// driver ended at its done and started again on --resume of the same harness session, sent nothing; the AI ready. The drivers file edited, then a
+// restart: the new launch is the line as it is now (review of 06cebecc: the cached command was used). `nexus-server
+// restart-ai` is the same call (restartAI by name), and its wait reads UP once the driver said hello; for an AI with no
+// session here it says the start failed.
+void restartAI(Server& s, const std::string& dir, const std::string& fake) {
+    // Each driver plays the script from its top: "later" has a block of its own, whichever driver it reaches.
+    const auto script = [&](const std::string& log) {
+        return "record " + log + "\n" + kHello +
+            "prompt later\nemit {\"kind\":\"text\",\"delta\":\"Later.\"}\nemit {\"kind\":\"text-end\"}\n"
+            "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+            "send\nemit {\"kind\":\"session\",\"id\":\"s-9\"}\n"
+            "await-file " + dir + "/never\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
+    };
+    setUp(dir, fake, script(dir + "/starts.log"));
+    const auto count = [&](const std::string& file) {
+        const std::string log = readFile(file);
+        std::size_t n = 0;
+        for (std::size_t at = log.find("resume="); at != std::string::npos; at = log.find("resume=", at + 1)) ++n;
+        return n;
+    };
+    const auto starts = [&] { return count(dir + "/starts.log"); };
+    // No supervisor yet: made, and the driver started with nothing sent.
+    CHECK(s.drivers->supervisor(kAda) == nullptr);
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return s.drivers->supervisor(kAda) != nullptr && starts() == 1 && idle(s); }, 10));
+    CHECK(s.transcript().size() == 1 && has(s.transcript().back(), "N Restarting ada's driver: it starts now"));
+    CHECK(s.drivers->restartStatus("ada") == "UP");
+    // Mid-turn, a prompt queued behind it.
+    s.send("one");
+    CHECK(s.serveUntil([&] { return s.driver().openTurn != 0 && s.driver().session == "s-9"; }, 10));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "later")));
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return starts() == 2 && idle(s) && s.store.find(kAda)->queue.empty(); }, 20));
+    for (int pass = 0; pass < 10; ++pass) s.serveUntil([] { return false; }, 0.02);
+    CHECK(!has(s.transcript().back(), "F Later.") && s.driver().openTurn == 0 && !s.hub->stopped("ada"));
+    CHECK(has(readFile(dir + "/starts.log"), "resume=s-9"));
+    bool answered = false;
+    for (const std::string& line : s.transcript()) answered = answered || has(line, "N Restarting ada's driver: the work");
+    CHECK(answered);
+    CHECK(s.sup().failedStarts() == 0);
+    CHECK(has(s.sup().lastEnd().why, "the person's restart"));
+    // The drivers file edited (another script, which records elsewhere), then a restart at rest: the new launch is the
+    // line as the file holds it now; nothing sent, the turn numbers kept.
+    writeFile(dir + "/ada2.script", script(dir + "/starts2.log"));
+    writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada2.script\nai ada fake " + dir + "\n");
+    const auto next = s.driver().nextTurn;
+    const auto lines = s.transcript().size();
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == 1 && idle(s); }, 10));
+    CHECK(starts() == 2 && has(readFile(dir + "/starts2.log"), "resume=s-9"));
+    CHECK(s.driver().nextTurn == next && s.transcript().size() == lines + 1 &&
+          has(s.transcript().back(), "N Restarting ada's driver: it ends now"));
+    // The verb's path: by name, the same, and its wait reads PENDING, then UP; an AI with no session here: the start
+    // failed, and why.
+    bool restarted = false;
+    CHECK(has(s.drivers->restartAI("ada", "nexus-server restart-ai", &restarted), "Restarting ada's driver") && restarted);
+    CHECK(s.drivers->restartStatus("ada") == "PENDING");
+    CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == 2 && idle(s) &&
+                                    s.drivers->restartStatus("ada") == "UP"; }, 10));
+    CHECK(has(s.drivers->restartAI("bea", "nexus-server restart-ai", &restarted), "the start failed") && !restarted);
+    // Review of 194646b1: the answer reads the drivers file as it is now. ada's line removed: the start failed, and why;
+    // restored: it starts again.
+    writeFile(dir + "/drivers", "ai ada fake " + dir + "\n");     // no driver for her harness any more
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return has(s.transcript().back(), "N Restarting ada's driver"); }, 10));
+    CHECK(has(s.transcript().back(), "the start failed"));
+    CHECK(s.serveUntil([&] { return none(s); }, 10));
+    writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada2.script\nai ada fake " + dir + "\n");
+    const auto before = count(dir + "/starts2.log");
+    s.send("/restart");
+    CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == before + 1 && idle(s); }, 10));
+    CHECK(!has(s.transcript().back(), "failed") && has(s.transcript().back(), "N Restarting ada's driver: it starts now"));
+    // Review of d61e2697, the two-step gap: a prompt the person sends right after /restart, before any serve, is never
+    // dropped. The restart is taken in the same call as the blank slate (Drivers::restartAsk), so the prompt waits for
+    // the new driver and opens its first turn. Plant: take the restart at the next serve again and "later" is dropped
+    // by the restart's own blank step, never answered.
+    const auto restarts = count(dir + "/starts2.log");
+    s.send("/restart");
+    s.send("later");
+    CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == restarts + 1 && idle(s) &&
+                                    has(s.transcript().back(), "Later."); }, 10));
+    CHECK(s.driver().waiting.empty() && s.store.find(kAda)->queue.empty());
+}
+
 // The session's account changed: its driver is ended once the turn open has ended (never counted as a failed start),
 // and the next prompt starts one again in the same session, its id, transcript and turn numbers kept. A change of
 // model leaves the driver running.
@@ -1096,12 +1183,14 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
     const std::string actual = s.sup().driverAccount();
     CHECK(!s.drivers->retireForSignOut(actual).empty());
     CHECK(s.drivers->retireForSignOut("unrelated").empty());
-    // the turn open runs on under the account it started with
-    CHECK(s.drivers->pid(kAda) == before && s.sup().gathering());
+    // the turn open runs on under the account it started with. The switch notice went in below the reply shown so far
+    // (Hub::commitNoticeOrdered seals the streamed text first: v1.0.37's mid-turn order), so nothing is gathering now,
+    // and the turn is still open on the same driver.
+    CHECK(s.drivers->pid(kAda) == before && s.sup().phase() == Phase::Working && s.driver().openTurn == 1);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0; }, 10));
     CHECK(s.sup().failedStarts() == 0);
-    CHECK((s.transcript() == std::vector<std::string>{"P first", "N Switched to play", "F one"}));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", "F one", "N Switched to play"}));
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     CHECK(s.drivers->pid(kAda) != before && s.drivers->pid(kAda) > 0);
@@ -1183,22 +1272,20 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.driver().waiting == std::vector<std::string>{"/model literal"});
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "human queued")));
     CHECK(!receive("101-0", "later") && !s.hub->hasBusReceipt("ada", "101-0"));
-    // The person's stop drops their queue (Glenn, 2026-12-10: "stop clears queued prompts"); bea's message waiting for
-    // the next turn is held, as is one sent now, until the person prompts ada; then they follow the person's prompt.
+    // The person's stop drops their queue (Glenn, 2026-12-10: "stop clears queued prompts") and bea's message waiting
+    // for the next turn too (the owner, 2026-12-11: "both should clear everything"); the person's prompt then goes
+    // alone, and a message bea sends after it goes as any.
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.store.find(kAda)->queue.empty());
     CHECK(s.serveUntil([&] { return atRest(s); }, 10));
-    CHECK(!receive("101-0", "later"));      // bea's first still waits, held: the bounded admission turns this away
+    CHECK(s.driver().waiting.empty());
     CHECK(readFile(sends) == "send 1:\n/clear\n");
     CHECK(s.hub->apply(s.action(sync::ActionKind::Send, "human prompt")));
-    CHECK(s.serveUntil([&] { return has(readFile(sends), "/model literal\n") && idle(s); }, 10));
-    CHECK(readFile(sends) == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\n");
+    CHECK(s.serveUntil([&] { return has(readFile(sends), "human prompt\n") && idle(s); }, 10));
     CHECK(receive("101-0", "later"));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "later\n") && idle(s); }, 10));
-    // The person's prompt leads: it opens the turn, bea's held command follows in the next (#1272: "Their prompt goes
-    // first and the held messages and wakes come after it").
     const std::string observed = readFile(sends);
-    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\nsend 4:\nlater\n");
+    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\nlater\n");
     CHECK(s.store.find(2)->driver.nextTurn == 1);
     for (const auto& e : primary->transcript)
         CHECK(e->kind != EntryKind::Person || e->text == "human prompt");
@@ -1208,7 +1295,7 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     s.hub->reportSignedIn("a1", false);
     const auto afterClear = primary->transcript.size();
     CHECK(receive("100-0", "different replay body") && why.empty());
-    CHECK(primary->transcript.size() == afterClear && primary->driver.nextTurn == 5);
+    CHECK(primary->transcript.size() == afterClear && primary->driver.nextTurn == 4);
     CHECK(!s.hub->hasBusReceipt("bea", "100-0") && !s.hub->hasBusReceipt("ada:100-0", "101-0"));
 }
 
@@ -2911,7 +2998,7 @@ int main(int argc, char** argv) {
             const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed}, {"isolation", isolation},
                 {"silent", silent}, {"turn_error", turnError}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
-                {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"primary_admin", primaryAdmin}, {"orphan", orphan},
+                {"fails_first_start", failsFirstStart}, {"resume", resume}, {"restart_ai", restartAI}, {"primary_route", primaryRoute}, {"primary_admin", primaryAdmin}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
                 {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"steer_place", steerPlace}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
