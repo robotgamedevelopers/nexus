@@ -56,6 +56,18 @@ def _self(tailnet):
             return n
     return None
 
+def _is_loopback(addr):
+    a = addr.strip().lower().rstrip(".")
+    if a.startswith("[") and a.endswith("]"):
+        a = a[1:-1]
+    if a in ("localhost", "localhost.localdomain", "::1", "::", "0.0.0.0", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1"):
+        return True
+    parts = a.split(".")
+    if len(parts) == 4 and parts[0] == "127" and all([p.isdigit() for p in parts]):
+        return True
+    return False
+
+
 def ssh_target(context, config):
     machines = context["machines"]
     tailnet = context["tailnet"]
@@ -70,10 +82,18 @@ def ssh_target(context, config):
         address = _ipv4(node)
     if not address:
         address = machine["name"]
+    if _is_loopback(address):
+        return {"refused": asked + " is this machine: nexus_ssh reaches only the fleet's other machines."}
     me = _self(tailnet)
     if me != None:
         mine = [x.lower().rstrip(".") for x in [me["name"], me["host_name"], me["dns_name"]] + me["addresses"] if x]
-        addr_plain = address.lower().rstrip(".")
+        if me["dns_name"]:
+            dns_plain = _plain(me["dns_name"])
+            if dns_plain:
+                mine.append(dns_plain)
+        addr_plain = address.strip().lower().rstrip(".")
+        if addr_plain.startswith("[") and addr_plain.endswith("]"):
+            addr_plain = addr_plain[1:-1]
         if (machine["name"].lower() in mine or name in mine or
             (addr_plain and (addr_plain in mine or _plain(addr_plain) in mine))):
             return {"refused": asked + " is this machine: nexus_ssh reaches only the fleet's other machines."}
