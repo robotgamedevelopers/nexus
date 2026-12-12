@@ -14,6 +14,7 @@
 #include "socket_temp.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -222,7 +223,21 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             return f.root + "/fake/" + program;
         return std::string();
     };
-    p.run = [&f, real](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+    p.run = [&f, real](const std::vector<std::string>& given, const std::string& cwd, bool capture) {
+        // A uv step runs through `env -u UV_... uv ...` (setup.h uvEnvCleared): the fakes see the program it runs, and
+        // the test that the index and hash variables are among those cleared.
+        std::vector<std::string> argv = given;
+        if (!argv.empty() && argv[0] == kEnvProgram) {
+            std::size_t at = 1;
+            std::set<std::string> unset;
+            while (at + 1 < argv.size() && argv[at] == "-u") {
+                unset.insert(argv[at + 1]);
+                at += 2;
+            }
+            CHECK(unset.count("UV_INDEX_URL") && unset.count("UV_NO_VERIFY_HASHES") && unset.count("UV_INSECURE_HOST"));
+            argv.erase(argv.begin(), argv.begin() + static_cast<std::ptrdiff_t>(at));
+            if (argv.empty()) return Run{127, ""};
+        }
         const std::string name = fs::path(argv[0]).filename().string();
         // The desktop session check (macOS): never the real launchctl.
         if (argv == std::vector<std::string>{"/bin/launchctl", "managername"}) {
