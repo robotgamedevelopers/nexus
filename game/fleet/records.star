@@ -192,13 +192,22 @@ def _is_model_name(name):
             return False
     return True
 
+def _is_ascii_digits(s):
+    if not s:
+        return False
+    for i in range(len(s)):
+        ch = s[i]
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def _is_price(s):
     if not s:
         return True
     parts = s.split(".")
-    if len(parts) > 2 or not parts[0] or not parts[0].isdigit() or len(parts[0]) > 6:
+    if len(parts) > 2 or not _is_ascii_digits(parts[0]) or len(parts[0]) > 6:
         return False
-    if len(parts) == 2 and (not parts[1] or not parts[1].isdigit() or len(parts[1]) > 4):
+    if len(parts) == 2 and (not _is_ascii_digits(parts[1]) or len(parts[1]) > 4):
         return False
     return True
 
@@ -208,7 +217,7 @@ def _is_rfc3339_utc(s):
     if s[4] != "-" or s[7] != "-" or s[10] != "T" or s[13] != ":" or s[16] != ":" or s[19] != "Z":
         return False
     digits = s[0:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]
-    if not digits.isdigit():
+    if not _is_ascii_digits(digits):
         return False
     mo = int(s[5:7])
     dy = int(s[8:10])
@@ -546,3 +555,9 @@ def test_records():
     hist = api_history("machine", "b1", max_count = 1, after_rev = 0)
     _assert(hist["ok"] and len(hist["items"]) == 1 and hist["more"] and hist["items"][0]["actor"] == "emma", "history --max pagination works")
     return True
+
+def test_records_rejects_unicode_digits_in_price_and_rfc3339():
+    if _is_price("\u00b2.00"):
+        fail("unicode digit price must be rejected")
+    if _is_rfc3339_utc("2026-0\u00b2-01T00:00:00Z"):
+        fail("unicode digit rfc3339 must be rejected")
