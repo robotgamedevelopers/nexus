@@ -96,11 +96,7 @@ foreach(seed 1 2 3)
                  WALK app_sync_walk DATA AppSyncCursorTraceData SEED ${seed} STEPS 100 MODE --cursor)
 endforeach()
 
-app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
-             WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
-app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
-             WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
-app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY ObservedWaitingNeverGrey NODEADLOCK
+app_sync_tlc(app_sync_cursor_trace_faulty_deep AppSyncCursorTrace witnesses/WAppSyncCursorTracePendingGrey.cfg invariant PROPERTY ObservedWaitingNeverGrey NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 100 FAULTY pendinggrey MODE --cursor)
 app_sync_tlc(app_sync_cursor_trace_faulty_staleprimary AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY ObservedPrimaryIsOpen NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 2 FAULTY staleprimary MODE --cursor)
@@ -108,3 +104,10 @@ app_sync_tlc(app_sync_cursor_trace_faulty_splitclose AppSyncCursorTrace AppSyncC
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 2 FAULTY splitclose MODE --cursor)
 app_sync_tlc(app_sync_cursor_trace_faulty_latereopen AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY ObservedClosedStaysClosed NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 2 FAULTY latereopen MODE --cursor)
+
+app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
+app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
+app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
