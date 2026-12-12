@@ -593,7 +593,8 @@ void python() {
     for (const char* name : {"PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL",
                              "PIP_TRUSTED_HOST", "PIP_CONFIG_FILE", "PIP_FIND_LINKS", "PIP_ZZ_NEW"})
         CHECK(std::count(pipCleared.begin(), pipCleared.end(), name) == 1);
-    for (const char* name : {"HOME", "UV_INDEX_URL"}) CHECK(std::count(pipCleared.begin(), pipCleared.end(), name) == 0);
+    for (const char* name : {"HOME", "UV_INDEX_URL"})
+        CHECK(std::count(pipCleared.begin(), pipCleared.end(), name) == 0);
     std::vector<std::string> pipClean = {kEnvProgram};
     for (const std::string& name : pipCleared) pipClean.insert(pipClean.end(), {"-u", name});
     const auto withPip = [&pipClean](std::vector<std::string> tail) {

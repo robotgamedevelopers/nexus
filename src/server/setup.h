@@ -177,8 +177,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
 // built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply). Each uv
 // step has --no-config: no uv.toml or [tool.uv] (the person's, or one where it runs) can name another index for it; and
 // runs through `env -u` with uvEnvCleared(envNames) (the names in setup's environment), so no UV_ variable can either.
-// pip runs with --isolated, which ignores pip.conf and every PIP_ variable, through `env -u` with pipEnvCleared(envNames)
-// as well; and Python with -I, so no PYTHON* variable or user site reaches it.
+// pip runs with --isolated, which ignores pip.conf and every PIP_ variable, through `env -u` with
+// pipEnvCleared(envNames) as well; and Python with -I, so no PYTHON* variable or user site reaches it.
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
                                                   bool haveVenv, const std::string& source,
