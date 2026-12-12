@@ -155,6 +155,12 @@ fields retain just their path and revision. The version 1 document including thi
 64 KiB. A larger publication is refused. Keys must be nonempty without literal dots, at most eight
 components deep. Arrays and empty objects are each one field.
 
+Before offering a template the server flushes its parent directory, even after a process restart.
+If this fails, the link opens without the template. The server logs the failure and tries again on
+the next connection. A window can therefore never acknowledge a revision visible only in the directory
+cache. The 64 KiB publication limit does not limit local overrides. The local document retains its
+ordinary 2 MiB limit.
+
 On the first connection to a template origin, the window takes the fields present and leaves every
 other local override alone. Later connections apply only fields changed since this window's receipt,
 including removals. For example, a change to `transcript_style.scanner_motion` leaves this machine's

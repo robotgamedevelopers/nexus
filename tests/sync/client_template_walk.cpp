@@ -21,6 +21,20 @@ int unit() {
     if (withTemplate(mine, t, 0) != mine) return 1;
     changed.erase(keys[1]);
     if (withTemplate(mine, t, 2) != changed) return 1;
+
+    // An ordinary local document can exceed the wire limit. A small unrelated update
+    // must still merge without copying that local override into a publication.
+    const std::string large(server::kMaxTemplateBytes + 1, 'x');
+    const auto local = R"({"version":1,"settings":{"command_help":{"extra":")" + large + R"("}}})";
+    ClientSettings parsed;
+    std::string why;
+    if (server::templateLeaves(local, parsed, why)) return 1;
+    if (!server::localConfigLeaves(local, parsed, why)) return 1;
+    const server::ClientTemplate small{"", 1, {{"phone.voice", "true"}}, {{"phone.voice", 1}}};
+    const auto result = server::templateConfig(withTemplate(parsed, small, 0));
+    if (!server::localConfigLeaves(result, parsed, why) || parsed.size() != 2 ||
+        parsed.at("command_help.extra") != "\"" + large + "\"" || parsed.at("phone.voice") != "true") return 1;
+    if (server::localConfigLeaves(std::string(2 * 1024 * 1024 + 1, ' ') + local, parsed, why)) return 1;
     return 0;
 }
 

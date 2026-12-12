@@ -12,6 +12,8 @@ namespace nexus::server {
 namespace {
 
 constexpr auto fileName = "/client-template.json";
+// Keep a replacement out of the interval between reading a snapshot and confirming its name.
+std::mutex promotions;
 
 std::string encode(const ClientTemplate& next) {
     const auto config = templateConfig(next.leaves);
@@ -67,10 +69,20 @@ std::string publicationId() {
 
 bool getTemplate(store::Fs& fs, const std::string& dir, std::string& bytes, std::string& why) {
     ClientTemplate state;
-    return readTemplate(fs, dir, bytes, state, why);
+    if (!readTemplate(fs, dir, bytes, state, why)) return false;
+    if (bytes.empty()) return true;
+    // A publisher may have exited just after rename, or its directory sync may have failed.
+    // The OS still shows the new revision in either case. A peer must never remember it
+    // until the name is durable, or a later rollback could reuse the same revision number.
+    const auto status = fs.sync_dir(dir);
+    if (status.is_ok()) return true;
+    bytes.clear();
+    why = status.message();
+    return false;
 }
 
 bool getTemplate(const std::string& dir, std::string& bytes, std::string& why) {
+    std::lock_guard guard(promotions);
     return getTemplate(*store::make_posix_fs(), dir, bytes, why);
 }
 
@@ -129,7 +141,6 @@ bool setTemplate(store::Fs& fs, const std::string& dir, const std::string& confi
 }
 
 bool setTemplate(const std::string& dir, const std::string& configJSON, std::string& stamp, std::string& why) {
-    static std::mutex promotions;
     std::lock_guard guard(promotions);
     std::string nonce;
     try {

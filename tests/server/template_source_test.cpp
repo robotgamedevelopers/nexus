@@ -60,6 +60,32 @@ int main() {
             CHECK(getTemplate(fs, "server", bytes, why) && bytes == published);
         }
     }
+    // The rename is visible to a restarted process before it is durable. Never let a
+    // window acknowledge that revision until a successful directory flush protects it.
+    MemFs uncertain(base);
+    uncertain.fail_at(5);
+    CHECK(!setTemplate(uncertain, "server", changed, second, stamp, why));
+    CHECK(uncertain.crashed() && stamp.empty());
+    uncertain.exit();  // the OS and its directory cache survive a process exit
+    uncertain.fail_at(1);
+    bytes = "stale";
+    CHECK(!getTemplate(uncertain, "server", bytes, why) && bytes.empty() && !why.empty());
+    CHECK(uncertain.crashed());
+    uncertain.exit();
+
+    // With no successful offer, a power loss may revert revision 2. Another publication
+    // using that number is safe because nobody could acknowledge the old value.
+    MemFs lost(uncertain);
+    lost.crash(lost.plan_all(false));
+    CHECK(getTemplate(lost, "server", bytes, why) && bytes == initial);
+    CHECK(setTemplate(lost, "server", R"({"version":1,"settings":{}})", third, stamp, why));
+    CHECK(parseTemplate(stamp, doc, why) && doc.revision == 2 && stamp != published);
+
+    // With a successful offer, the next power loss must preserve that exact revision.
+    CHECK(getTemplate(uncertain, "server", bytes, why) && bytes == published);
+    uncertain.crash(uncertain.plan_all(false));
+    CHECK(getTemplate(uncertain, "server", bytes, why) && bytes == published);
+
     base.fail_sync_at(3);
     CHECK(!setTemplate(base, "server", changed, second, stamp, why) && stamp.empty());
     CHECK(getTemplate(base, "server", bytes, why) && bytes == initial);

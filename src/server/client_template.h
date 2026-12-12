@@ -21,6 +21,9 @@ struct ClientTemplate {
 bool parseTemplate(const std::string& bytes, ClientTemplate& out, std::string& why);
 bool templateLeaves(const std::string& configJSON, std::map<std::string, std::string>& leaves, std::string& why);
 // Empty on a malformed value or conflicting paths such as "font" and "font.size".
+// A window never publishes these leaves. Local preference documents use the policy
+// reader's 2 MiB limit even when the template itself must fit in a much smaller frame.
+bool localConfigLeaves(const std::string& configJSON, std::map<std::string, std::string>& leaves, std::string& why);
 std::string templateConfig(const std::map<std::string, std::string>& leaves);
 
 // The server publishes the window's validated preferences only on explicit promotion.
