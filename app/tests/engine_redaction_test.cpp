@@ -250,6 +250,31 @@ void test_concurrent_redactor_add_and_scrub() {
     reader.join();
 }
 
+// Vault audit L3: the broker's register_secret drops a value under the redactor's floor, as startup does, and says so
+// with startup's warning; the warning names the secret and holds no part of its value.
+void test_broker_register_secret_warns_on_short_value() {
+    vault::Redactor red;
+    std::vector<std::string> warnings;
+    auto broker_red = engine::make_vault_broker_redactor(red, [&](const std::string& line) { warnings.push_back(line); });
+
+    const std::string short_value = "Z9#Q%";  // 5 bytes; none of its bytes is in the warning's fixed words
+    broker_red->register_secret(short_value);
+    CHECK(warnings.size() == 1);
+    if (!warnings.empty()) {
+        CHECK(warnings[0] == engine::short_secret_warning("broker"));
+        CHECK(warnings[0] == "nexus: redactor: secret 'broker' is shorter than 6 bytes and cannot be redacted\n");
+        for (const char c : short_value) CHECK(warnings[0].find(c) == std::string::npos);
+    }
+    // Still dropped, as before: the floor stands.
+    CHECK(broker_red->redact("v=" + short_value).find(short_value) != std::string::npos);
+
+    warnings.clear();
+    broker_red->register_secret("");
+    broker_red->register_secret("long-enough-broker-value");
+    CHECK(warnings.empty());
+    CHECK(broker_red->redact("v=long-enough-broker-value").find("long-enough-broker-value") == std::string::npos);
+}
+
 }  // namespace
 
 
@@ -877,6 +902,7 @@ int main() {
     test_all_seats_and_live_observer();
     test_corrupt_seat_marks_unusable_without_bricking_open();
     test_concurrent_redactor_add_and_scrub();
+    test_broker_register_secret_warns_on_short_value();
     test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
     test_rpc_and_mcp_exit_redaction();
     test_bus_engine_exit_redaction();

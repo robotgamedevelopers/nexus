@@ -708,7 +708,8 @@ private:
 
 class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
 public:
-    explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
+    VaultBrokerRedactorAdapter(vault::Redactor& redactor, std::function<void(const std::string&)> warn)
+        : redactor_(redactor), warn_(std::move(warn)) {}
 
     void register_secret(std::string value) override {
         if (value.empty()) return;
@@ -732,7 +733,19 @@ public:
 private:
     mutable std::mutex mu_;
     vault::Redactor& redactor_;
+    std::function<void(const std::string&)> warn_;
 };
+
+std::string short_secret_warning(std::string_view name) {
+    return "nexus: redactor: secret '" + std::string(name) + "' is shorter than " +
+           std::to_string(kRedactorMinSecretLen) + " bytes and cannot be redacted\n";
+}
+
+std::unique_ptr<broker::SecretRedactor> make_vault_broker_redactor(vault::Redactor& redactor,
+                                                                   std::function<void(const std::string&)> warn) {
+    if (!warn) warn = [](const std::string& line) { std::fputs(line.c_str(), stderr); };
+    return std::make_unique<VaultBrokerRedactorAdapter>(redactor, std::move(warn));
+}
 
 UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
 
@@ -793,10 +806,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     shared_redactor_ = std::make_unique<vault::Redactor>();
     auto feed_redactor = [this](std::string_view sname, const vault::SecretBytes& sval) {
         if (!shared_redactor_ || sval.empty()) return;
-        if (sval.size() < 6) {
-            std::fprintf(stderr,
-                         "nexus: redactor: secret '%.*s' is shorter than 6 bytes and cannot be redacted\n",
-                         static_cast<int>(sname.size()), sname.data());
+        if (sval.size() < kRedactorMinSecretLen) {
+            std::fputs(short_secret_warning(sname).c_str(), stderr);
             return;
         }
         shared_redactor_->add_secret(sname, sval);
@@ -1020,7 +1031,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
-    broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
+    broker_redactor_ = make_vault_broker_redactor(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
