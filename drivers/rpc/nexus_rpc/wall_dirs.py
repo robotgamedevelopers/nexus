@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import unicodedata
 
 from .wall_floor import FLOOR
 
@@ -18,8 +19,10 @@ OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
 
 
 def fold(path):
-    """On macOS, whose file systems ignore case by default, a path in one case: a fold only ever refuses more."""
-    return str(path).lower() if sys.platform == "darwin" else str(path)
+    """A path as compared: in Unicode's NFC, and on macOS, whose file systems ignore case by default, in one case. A
+    fold only ever refuses more."""
+    path = unicodedata.normalize("NFC", str(path))
+    return path.lower() if sys.platform == "darwin" else path
 
 
 def under(path, root):
@@ -62,8 +65,24 @@ def writers(environ=None, variable=WRITERS_VARIABLE, empty_ok=False):
 
 
 def refusal(item, home=None, environ=None, for_write=False):
-    """Why the configured directory `item` is not granted, or "". A directory written (`for_write`) is besides none of
-    the directories another AI writes (OTHERS_VARIABLE), nor holds one."""
+    """Why the configured directory `item` is not granted, or "" (checked_dir)."""
+    return checked_dir(item, home, environ, for_write)[1]
+
+
+def _forms(w):
+    """A writer as given, as it resolves and in its case on disk: each compared."""
+    return {os.path.normpath(w), os.path.realpath(w), real_path(w)}
+
+
+def checked_dir(item, home=None, environ=None, for_write=False):
+    """The configured directory `item` resolved once, and why it is not granted ("" when it is): the path checked is the
+    path to grant, so no second resolution after a link was swapped in is what is granted. A directory written
+    (`for_write`) is besides none of the directories another AI writes (OTHERS_VARIABLE), nor holds one."""
+    reason = _refusal(item, home, environ, for_write)
+    return (None, reason) if reason else (Path(os.path.normpath(item)), "")
+
+
+def _refusal(item, home, environ, for_write):
     if not isinstance(item, str) or not os.path.isabs(item) or not Path(item).is_dir():
         return "is not an existing absolute directory"
     real = real_path(item)
@@ -81,7 +100,7 @@ def refusal(item, home=None, environ=None, for_write=False):
         return (f"is not granted: no list of the directories AIs write was handed on ({WRITERS_VARIABLE}), so none "
                 "can be checked")
     for w in listed:
-        for form in {os.path.normpath(w), os.path.realpath(w)}:
+        for form in _forms(w):
             if fold(form) != fold(real) and under(real, form):
                 return f"is inside {form}, a directory an AI writes, which could put a link in its place"
     if for_write:
@@ -90,7 +109,7 @@ def refusal(item, home=None, environ=None, for_write=False):
             return (f"is not granted to write: no list of the directories other AIs write was handed on "
                     f"({OTHERS_VARIABLE}), so none can be checked")
         for w in others:
-            for form in {os.path.normpath(w), os.path.realpath(w)}:
+            for form in _forms(w):
                 if under(form, real):
                     return (f"{'is' if fold(form) == fold(real) else 'holds'} {form}, a directory another AI writes, "
                             "which this AI could then rename and put a link in its place")

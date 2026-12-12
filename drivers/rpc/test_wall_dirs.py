@@ -107,6 +107,43 @@ class ConfiguredDirsAtTheDriver(unittest.TestCase):
                         if name == "NEXUS_AI_WRITERS":
                             self.both(self.root / "work" / "plain", reason)
 
+    def test_nested_directories_written_by_two_ais_are_both_refused(self):
+        # The other AI writes /x; this AI's /x/b is inside it. This AI writing /x, holding the other's /x/b, is refused.
+        x = self.root / "work" / "x"
+        (x / "b").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"NEXUS_AI_WRITERS": json.dumps([str(x)]), "NEXUS_AI_OTHER_WRITERS": json.dumps([str(x)])}):
+            self.both(x / "b", "inside " + str(x))
+        with mock.patch.dict(os.environ, {"NEXUS_AI_WRITERS": json.dumps([str(x / "b")]),
+                                          "NEXUS_AI_OTHER_WRITERS": json.dumps([str(x / "b")])}):
+            with self.assertRaisesRegex(ValueError, "holds " + str(x / "b")):
+                extra_dirs([str(x)], for_write=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
+    def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):
+        import unicodedata
+        nfc = self.root / "work" / unicodedata.normalize("NFC", "caf\u00e9")
+        (nfc / "in").mkdir(parents=True)
+        nfd = str(self.root / "work" / unicodedata.normalize("NFD", "caf\u00e9"))
+        with mock.patch.dict(os.environ, {"NEXUS_AI_WRITERS": json.dumps([nfd])}):
+            self.both(nfc / "in", "inside")
+
+    def test_the_path_checked_is_the_path_granted(self):
+        # The check saw a plain directory; a link stands there when the grant is made (a swap between the two). What is
+        # granted is the name checked, never a second resolution of it.
+        target = self.root / "work" / "elsewhere"
+        target.mkdir()
+        item = self.root / "work" / "swapped"
+        item.symlink_to(target)
+        from nexus_rpc import wall_dirs
+        was = wall_dirs.real_path
+        with mock.patch.object(wall_dirs, "real_path", lambda p: str(item) if str(p) == str(item) else was(p)):
+            self.assertEqual(extra_dirs([str(item)]), [item])
+            with mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+                command = chat_command("/codex", self.root / "acct", str(self.cwd), limited=True, read_dirs=[str(item)])
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn(json.dumps(str(item)) + '="read"', profile)
+            self.assertNotIn(json.dumps(str(target)) + '="read"', profile)
+
     def test_a_link_is_refused_and_a_plain_directory_granted(self):
         (self.root / "work" / "docs").symlink_to(self.home / "Documents" if (self.home / "Documents").is_dir()
                                                  else self.root / "work" / "plain")

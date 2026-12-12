@@ -519,7 +519,12 @@ slot in the host's one ledger, counted with every other build on the machine, an
   lost to a separator): the server names each AI's `ais.json` directory, its instances', the temporary directories
   and the nova-reserve ledger; the launcher adds the registry's homes and `writable_dirs`, checks every configured
   directory against the whole, and hands it on to the driver with `NEXUS_AI_OTHER_WRITERS`, the part that is not the
-  AI's own. A driver handed no list grants no configured directory. `policy/ai_identity.py` refuses the driver's
+  AI's own; the server's list holds as well the directories the drivers file's lines give AIs on another harness to
+  write. A driver handed no list grants no configured directory, and neither does a launcher run by hand, with no
+  list from the server: a partial list is never taken for the whole. The admin (`--no-sandbox`) is given no configured
+  directory, so none is checked for it, and nothing here keeps it from starting. Every layer reads both forms a
+  driver's parser takes (`--write-dir /x` and `--write-dir=/x`), compares paths in Unicode's NFC, and grants the very
+  path it checked, resolved once (a second resolution could find a link swapped in between). `policy/ai_identity.py` refuses the driver's
   start on a bad directory and says whether `ais.json` or the registry named it; the server starts a driver without a
   refused `ais.json` read directory (`policy::withoutRefusedDirs`, which drops whole `--read-dir` pairs) and says so
   in the session; a readiness probe starts with the same environment and refusals (`Drivers::startEnv`); the Claude
@@ -533,6 +538,10 @@ slot in the host's one ledger, counted with every other build on the machine, an
   own name, off the floor and inside the wall's roots; its reversed witnesses (the name alone checked, the real path
   alone, which a swap between the check and the open defeats, the registry's writers alone, the server's alone, or a
   directory written that holds another AI's) are caught.
+
+The configured-directory rules shipped in two pull requests, #1861 (the swap closed at every layer) and #1989 (its
+follow-ups: a directory written holds no other AI's writer, the lists fail closed, one resolution per grant). They
+ship in the same release: #1861 alone leaves the gaps #1989 closes, and #1989 is built on it.
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.

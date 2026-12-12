@@ -699,25 +699,47 @@ def cli():
             # The one list of directories an AI writes (ai_identity.write_grants): the server's (WRITERS_VARIABLE) with
             # the registry's homes and writable_dirs, computed once here. Every configured directory is checked against
             # it, and the driver is handed it, so each layer refuses a directory inside the same ones.
+            # The driver flags in both forms a driver's parser takes: `--write-dir /x` and `--write-dir=/x`.
+            def flags(arguments):
+                out, pos = [], 0
+                while pos < len(arguments):
+                    item = arguments[pos]
+                    for flag in ("--cwd", "--read-dir", "--write-dir"):
+                        if item == flag and pos + 1 < len(arguments):
+                            out.append((flag, arguments[pos + 1]))
+                            pos += 1
+                            break
+                        if item.startswith(flag + "="):
+                            out.append((flag, item[len(flag) + 1:]))
+                            break
+                    pos += 1
+                return out
+            given = flags(args.arguments)
+            cwd_given = next((value for flag, value in given if flag == "--cwd"), None)
+            # The admin (--no-sandbox) is given no configured directory, so none is checked for it: nothing here may
+            # keep the admin from starting.
+            walled_driver = args.command == "ai-driver" and "--no-sandbox" not in args.arguments
             writers = None
-            cwd_given = next((args.arguments[i + 1] for i in range(len(args.arguments) - 1)
-                              if args.arguments[i] == "--cwd"), None)
-            if args.command == "ai-driver" and "--no-sandbox" not in args.arguments:
+            if walled_driver:
                 writers = write_grants(config, name=args.ai, cwd=cwd_given)
                 # The server's own (ais.json's: an AI's old homes, read): the server refused what its list shows, and
                 # this is the whole list.
-                for pos in range(len(args.arguments) - 1):
-                    if args.arguments[pos] in ("--read-dir", "--write-dir"):
-                        refused = directory_refusal(args.arguments[pos + 1], writers,
-                                                    for_write=args.arguments[pos] == "--write-dir")
+                for flag, value in given:
+                    if flag in ("--read-dir", "--write-dir"):
+                        refused = directory_refusal(value, writers, for_write=flag == "--write-dir")
                         if refused:
-                            raise ValueError(f"{args.ai}: ais.json's {args.arguments[pos]} {args.arguments[pos + 1]} "
-                                             f"{refused}")
-                # A JSON array: no path is lost to a separator.
-                os.environ[WRITERS_VARIABLE] = json.dumps(sorted(writers))
-                # And the part that is not this AI's own, which a directory it writes is none of and holds none of.
-                os.environ[OTHERS_VARIABLE] = json.dumps(sorted(writers.others))
-            instructions, identity = resolve(config, args.ai, args.harness, writers=writers, cwd=cwd_given)
+                            raise ValueError(f"{args.ai}: ais.json's {flag} {value} {refused}")
+                # JSON arrays: no path is lost to a separator. Handed on only when whole: a launcher run by hand, with
+                # no list from the server, hands none on, and the driver grants no configured directory.
+                if writers.complete:
+                    os.environ[WRITERS_VARIABLE] = json.dumps(sorted(writers))
+                    # And the part that is not this AI's own, which a directory it writes is none of and holds none of.
+                    os.environ[OTHERS_VARIABLE] = json.dumps(sorted(writers.others))
+                else:
+                    os.environ.pop(WRITERS_VARIABLE, None)
+                    os.environ.pop(OTHERS_VARIABLE, None)
+            instructions, identity = resolve(config, args.ai, args.harness, writers=writers, cwd=cwd_given,
+                                             check_dirs=walled_driver)
             if args.command == "identity":
                 print(json.dumps(identity))
                 return 0

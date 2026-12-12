@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 MAX_CONTEXT = 256 * 1024
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}")
@@ -154,8 +155,9 @@ OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
 
 
 def _fold(path):
-    """A path as compared with the floor and the writers: on macOS, whose file systems ignore case by default, in one
-    case (~/.SSH is ~/.ssh). A fold only ever refuses more."""
+    """A path as compared with the floor and the writers: in Unicode's NFC (é one way or the other), and on macOS,
+    whose file systems ignore case by default, in one case (~/.SSH is ~/.ssh). A fold only ever refuses more."""
+    path = unicodedata.normalize("NFC", str(path))
     return path.lower() if sys.platform == "darwin" else path
 
 
@@ -189,6 +191,8 @@ class Writers(set):
     `others`: the part that is not the AI's own (another AI's home, writable_dirs or directory, the temporary
     directories but its own), which a directory it writes must not be or hold."""
     others = frozenset()
+    # False when the server named no list (a launcher run by hand): then no configured directory is granted.
+    complete = True
 
 
 def write_grants(config, environ=None, name=None, cwd=None):
@@ -202,7 +206,7 @@ def write_grants(config, environ=None, name=None, cwd=None):
     out, others = Writers(), set()
     def forms(path):
         if isinstance(path, str) and os.path.isabs(path) and path != "/":
-            return {os.path.normpath(path), os.path.realpath(path)}
+            return {os.path.normpath(path), os.path.realpath(path), real_path(path)}
         return set()
     mine = forms(cwd) | forms(environ.get("TMPDIR"))
     for item in registry_items(config, "list"):
@@ -218,12 +222,14 @@ def write_grants(config, environ=None, name=None, cwd=None):
             mine |= forms(startup.get("home"))
         else:
             others.update(row)
-    for p in server_writers(environ):
+    server = server_writers(environ)
+    for p in server or ():
         f = forms(p)
         out |= f
         others.update(f - mine)
     out.discard("/")
     out.others = frozenset(others - {"/"})
+    out.complete = server is not None
     return out
 
 
@@ -232,13 +238,13 @@ NOVA_RESERVE_DIR = "/var/tmp/nova-reserve"
 
 
 def server_writers(environ=None):
-    """The server's part of the list (WRITERS_VARIABLE, a JSON array of paths, which loses none to a separator); with
-    none (a launcher run by hand), the temporary directories and the nova-reserve ledger stand in for it. A list that is
-    not a JSON array of strings is refused, never read as empty."""
+    """The server's part of the list (WRITERS_VARIABLE, a JSON array of paths, which loses none to a separator), or
+    None when it named none (a launcher run by hand): then no configured directory is granted, rather than a partial
+    list being taken for the whole. A list that is not a JSON array of strings is refused, never read as empty."""
     environ = os.environ if environ is None else environ
     value = environ.get(WRITERS_VARIABLE)
     if value is None:
-        return [p for p in (environ.get("TMPDIR"), "/tmp", "/private/tmp", NOVA_RESERVE_DIR) if p]
+        return None
     try:
         items = json.loads(value)
     except ValueError:
@@ -258,6 +264,9 @@ def directory_refusal(path, grants, home=None, for_write=False):
     case it has on disk too). Never the home directory or above it, nor on the floor (FLOOR), as given or as it
     resolves. Never strictly inside a directory some AI writes (write_grants), whose writer could swap it for a link
     after this check."""
+    if not getattr(grants, "complete", True):
+        return (f"is not granted: the server named no list of the directories AIs write ({WRITERS_VARIABLE}), so none "
+                "can be checked; start the AI from nexus-server")
     if not os.path.isabs(path) or not os.path.isdir(path):
         return "is not an existing directory"
     real = real_path(path)
@@ -286,7 +295,7 @@ def directory_refusal(path, grants, home=None, for_write=False):
     return ""
 
 
-def resolve(config, name, harness=None, writers=None, cwd=None):
+def resolve(config, name, harness=None, writers=None, cwd=None, check_dirs=True):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("invalid AI name")
     items = registry_items(config, "show", name)
@@ -350,6 +359,10 @@ def resolve(config, name, harness=None, writers=None, cwd=None):
         if not isinstance(roots, list) or any(not isinstance(d, str) or not os.path.isabs(d) or
                 os.path.normpath(d) != d or d == "/" or any(c in d for c in "\x00\r\n*?[]") for d in roots):
             raise ValueError(f"{name}: {key} must be a list of absolute directories")
+        # Not checked for a driver that is given none (the admin's, --no-sandbox, or the identity shown): what it is not
+        # given cannot hurt, and a check that fails must never keep the admin from starting.
+        if not check_dirs:
+            return roots
         if roots and grants is None:
             grants = write_grants(config, name=name, cwd=cwd)
         for d in roots:

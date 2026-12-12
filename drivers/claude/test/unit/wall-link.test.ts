@@ -115,3 +115,29 @@ void test('a limited AI whose directory is a link is not started', () => {
     const plain = run(real);
     assert.ok(!('refusal' in plain) || !JSON.stringify(plain.refusal).includes('not its own real path'), JSON.stringify(plain));
 });
+
+// Nested directories written by two AIs: B's inside A's is refused, and A's holding B's. A writer spelled in another
+// Unicode normalization is the directory on disk (macOS). And the path checked is the path granted: the wall names the
+// configured directory as checked, never a second resolution of it.
+void test('nested directories written, a writer in NFD, and the checked path granted', () => {
+    const home = join(scratch, 'w4-home'), x = join(scratch, 'w4', 'x');
+    mkdirSync(join(x, 'b'), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const r = (d: string, writers: string[], others: string[]) => configuredDirRefusal(d, home,
+        { NEXUS_AI_WRITERS: JSON.stringify(writers), NEXUS_AI_OTHER_WRITERS: JSON.stringify(others) },
+        realpathSync.native, process.platform, true);
+    assert.match(r(join(x, 'b'), [x], [x]) ?? '', /inside /);
+    assert.match(r(x, [join(x, 'b')], [join(x, 'b')]) ?? '', /^holds /);
+    if (process.platform === 'darwin') {
+        const nfc = join(scratch, 'w4', 'café');
+        mkdirSync(join(nfc, 'in'), { recursive: true });
+        assert.match(r(join(nfc, 'in'), [join(scratch, 'w4', 'café')], []) ?? '', /inside /);
+    }
+    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
+        token: 'not-a-token' };
+    const cwd = join(scratch, 'w4', 'review');
+    mkdirSync(cwd, { recursive: true });
+    const o = wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', NEXUS_AI_WRITERS: JSON.stringify([cwd]),
+        NEXUS_AI_OTHER_WRITERS: '[]' }, { hook: true }, true, [], [`${join(scratch, 'w4', 'x', 'b')}/`], []);
+    assert.ok(o.sandbox.filesystem?.allowWrite?.includes(join(scratch, 'w4', 'x', 'b')), 'the checked path is the one granted');
+});

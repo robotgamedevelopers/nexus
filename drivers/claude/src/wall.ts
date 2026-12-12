@@ -292,7 +292,12 @@ export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; i
 export function configuredDirRefusal(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
     realpath: (p: string) => string = realpathSync.native, platform: string = process.platform,
     forWrite = false): string | undefined {
-    const fold = (p: string): string => (platform === 'darwin' ? p.toLowerCase() : p);
+    // In Unicode's NFC (é one way or the other), and on macOS, whose file systems ignore case by default, in one case.
+    const fold = (p: string): string => (platform === 'darwin' ? p.normalize('NFC').toLowerCase() : p.normalize('NFC'));
+    // A writer as given and as it resolves (realpath(3): on macOS its case and normalization on disk), each compared.
+    const forms = (w: string): string[] => {
+        try { return [w, realpath(w)]; } catch { return [w]; }
+    };
     const under = (p: string, r: string): boolean => fold(p) === fold(r) || r === '/' || fold(p).startsWith(`${fold(r)}/`);
     const named = dir.replace(/\/+$/, '') || '/';
     let real: string;
@@ -318,7 +323,7 @@ export function configuredDirRefusal(dir: string, home: string, env: Readonly<Re
     if (writers === undefined) {
         return 'is not granted: no list of the directories AIs write was handed on (NEXUS_AI_WRITERS), so none can be checked';
     }
-    for (const w of writers) {
+    for (const w of writers.flatMap(forms)) {
         if (fold(w) !== fold(real) && under(real, w)) {
             return `is inside ${w}, a directory an AI writes, which could put a link in its place`;
         }
@@ -330,7 +335,7 @@ export function configuredDirRefusal(dir: string, home: string, env: Readonly<Re
         if (others === undefined) {
             return 'is not granted to write: no list of the directories other AIs write was handed on (NEXUS_AI_OTHER_WRITERS)';
         }
-        for (const w of others) {
+        for (const w of others.flatMap(forms)) {
             if (under(w, real)) {
                 return `${fold(w) === fold(real) ? 'is' : 'holds'} ${w}, a directory another AI writes, which this AI could `
                     + 'then rename and put a link in its place';
@@ -1213,7 +1218,10 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
             throw new Error(`Configured directory ${dir} ${refused}`);
         }
     }
-    const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
+    // The path checked is the path granted: each its own real path when configuredDirRefusal looked, and never resolved
+    // a second time (a link swapped in between would be what a second resolution grants).
+    const checkedPath = (dir: string): string => dir.replace(/\/+$/, '') || '/';
+    const directories = [...new Set(writeDirs.map(checkedPath))];
     // An AI not limited keeps its file tools' reach into its own Claude state (its memory under projects/), as before
     // reads were an allow-list: a working directory for Claude's permissions only, not the sandbox's writes; the deny
     // rules and the hook still keep its settings files (wall.config).
@@ -1236,7 +1244,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     }
     // Claude's own limit on its file tools takes the memory as one of its working directories.
     const memoryRoots = limit && memoryDir !== undefined ? [memoryDir] : [];
-    for (const dir of new Set([...directories, ...readDirs.map(d => realpathSync(d))])) {
+    for (const dir of new Set([...directories, ...readDirs.map(checkedPath)])) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         if (!limit || !statSync(dir).isDirectory() || limitRefusal(dir, home) ||
             protectedPaths.some(p => within(dir, p) || within(p, dir)) || Array.from(dir).some(c => '*?[]'.includes(c))) {

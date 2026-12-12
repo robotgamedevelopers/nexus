@@ -192,27 +192,23 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             if (operator / name).is_file():
                 access[str((operator / name).resolve())] = "read"
     for item in write_dirs:
-        path = Path(item).resolve(strict=True)
-        if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
-            path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
-        ):
-            raise ValueError("Choose a writable directory separate from the protected directories.")
-        refused = wall_dirs.refusal(item, home=str(operator), for_write=item in write_dirs)
+        # Resolved once: the path checked is the path the profile grants (wall_dirs.checked_dir). A link in it would
+        # make the profile grant the link's target, not the directory the launcher checked.
+        path, refused = wall_dirs.checked_dir(str(item), home=str(operator), for_write=item in write_dirs)
         if refused:
-            # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another writable directory: {item} {refused}.")
+        if any(c in str(path) for c in "*?[]") or any(path.is_relative_to(p) or p.is_relative_to(path) for p in resolved):
+            raise ValueError("Choose a writable directory separate from the protected directories.")
         access[str(path)] = "write"
     # ais.json's readable_dirs: read, never written (a writable directory named again stays writable).
     for item in read_dirs:
-        path = Path(item).resolve(strict=True)
-        if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
-            path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
-        ):
-            raise ValueError("Choose a readable directory separate from the protected directories.")
-        refused = wall_dirs.refusal(item, home=str(operator), for_write=item in write_dirs)
+        # Resolved once: the path checked is the path the profile grants (wall_dirs.checked_dir). A link in it would
+        # make the profile grant the link's target, not the directory the launcher checked.
+        path, refused = wall_dirs.checked_dir(str(item), home=str(operator), for_write=item in write_dirs)
         if refused:
-            # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another readable directory: {item} {refused}.")
+        if any(c in str(path) for c in "*?[]") or any(path.is_relative_to(p) or p.is_relative_to(path) for p in resolved):
+            raise ValueError("Choose a readable directory separate from the protected directories.")
         access.setdefault(str(path), "read")
     if tmp_dir:
         tmp = Path(tmp_dir).resolve(strict=True)

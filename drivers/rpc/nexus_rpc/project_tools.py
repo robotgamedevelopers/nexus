@@ -329,10 +329,10 @@ def extra_dirs(dirs, keep_out=(), account=None, for_write=False):
         # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
         # it names, since the launcher checked the name and a link put in its place since would make the wall grant
         # the link's target.
-        refused = wall_dirs.refusal(item, for_write=for_write)
+        # The path checked is the path granted: resolved once (wall_dirs.checked_dir).
+        path, refused = wall_dirs.checked_dir(item, for_write=for_write)
         if refused:
             raise ValueError(f"The extra directory {item} {refused}.")
-        path = Path(item).resolve(strict=True)
         if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
             raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
                              "name a directory of its own in ais.json.")

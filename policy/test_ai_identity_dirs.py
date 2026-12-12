@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 import ai_identity
@@ -165,14 +166,50 @@ class ConfiguredDirectories(unittest.TestCase):
         self.patch_env("NEXUS_AI_WRITERS", f"{self.emma}:{self.checkout}")
         self.refused("readable_dirs", self.root / "work" / "plain", "not a JSON array")
 
-    def test_without_the_servers_list_the_temporary_directories_stand_in(self):
-        self.resolve("readable_dirs", [])
+    def test_without_the_servers_list_no_configured_directory_is_granted(self):
+        # A launcher run by hand: the server named no list, and a partial one is never taken for the whole.
         os.environ.pop("NEXUS_AI_WRITERS")
-        grants = ai_identity.write_grants(self.config)
-        self.assertIn(str(self.root / "tmp"), grants)
-        self.assertIn("/tmp", grants)
-        self.assertIn("/var/tmp/nova-reserve", grants)
-        self.assertNotIn(str(self.emma), grants)
+        self.refused("readable_dirs", self.root / "work" / "plain", "named no list")
+        self.refused("writable_dirs", self.root / "work" / "plain", "named no list")
+        self.resolve("readable_dirs", [])
+        self.assertFalse(ai_identity.write_grants(self.config).complete)
+
+    def test_nested_directories_written_by_two_ais_are_both_refused(self):
+        # The other AI writes /x (its registry writable_dirs); this AI's /x/b is inside it, and this AI's /x holding
+        # the other's /x/b is refused as well.
+        x = self.root / "work" / "x"
+        (x / "b").mkdir(parents=True)
+        self.refused("writable_dirs", x / "b", re.escape(f"inside {x}"), str(x))
+        self.refused("writable_dirs", x, re.escape(f"holds {x / 'b'}"), str(x / "b"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "a writer spelled in NFD names the NFC directory on APFS")
+    def test_a_writer_in_another_unicode_normalization_is_the_same_directory(self):
+        nfc = self.root / "work" / unicodedata.normalize("NFC", "caf\u00e9")
+        (nfc / "in").mkdir(parents=True)
+        nfd = str(self.root / "work" / unicodedata.normalize("NFD", "caf\u00e9"))
+        self.patch_env("NEXUS_AI_WRITERS", json.dumps([nfd]))
+        self.refused("readable_dirs", nfc / "in", "inside")
+
+    def test_the_admin_is_never_kept_from_starting(self):
+        # The admin's driver is given no configured directory, so none is checked: not a list from the server that is
+        # not JSON (colon-joined), and not a writable_dirs held by another AI's writer.
+        (self.root / "volume").mkdir(exist_ok=True)
+        for value in (f"{self.emma}:{self.checkout}", "not json"):
+            with self.subTest(value=value):
+                self.patch_env("NEXUS_AI_WRITERS", value)
+                self.resolve("readable_dirs", [])
+                startup_dirs = [str(self.emma / "shared")]
+                rows_dir = self.resolve_admin("writable_dirs", startup_dirs)
+                self.assertEqual(rows_dir, startup_dirs)
+
+    def resolve_admin(self, key, dirs):
+        """resolve() as the launcher calls it for the admin (--no-sandbox): its configured directories not checked."""
+        startup = {"home": str(self.checkout), "prefix": "open the home", "files": ["standing.md"], key: dirs}
+        rows = [{"kind": "friend", "fields": {"name": "review", "harness": "codex", "enabled": True, "startup": startup}}]
+        self.registry.write_text("#!" + sys.executable + "\nimport json,sys\nrows=" + repr(json.dumps(rows)) +
+                                 "\nrows=json.loads(rows)\n"
+                                 "print(json.dumps({'result':{'status':'ok'},'items':rows}))\n")
+        return ai_identity.resolve(self.config, "review", "codex", check_dirs=False)[1][key]
 
     def test_a_plain_directory_is_granted_and_a_missing_one_is_not(self):
         plain = str(self.root / "work" / "plain")
