@@ -99,7 +99,7 @@ std::vector<AIInfo> aisOf(const Sessions& state, std::vector<std::string>* dropp
     std::unordered_set<std::string_view> named;
     std::unordered_set<std::string_view> refused;
     std::size_t over = 0;
-    const auto take = [&](const std::string& name, const std::string& model) {
+    const auto take = [&](const std::string& name, const std::string& model, const std::string& title) {
         if (named.count(name) != 0 || refused.count(name) != 0) {
             return;
         }
@@ -115,7 +115,7 @@ std::vector<AIInfo> aisOf(const Sessions& state, std::vector<std::string>* dropp
             ++over;
             return;
         }
-        out.push_back(AIInfo{name, model});
+        out.push_back(AIInfo{name, model, {}, aiNameShown(title) ? title : std::string()});
     };
     const auto done = [&] {
         if (past != nullptr) {
@@ -125,13 +125,13 @@ std::vector<AIInfo> aisOf(const Sessions& state, std::vector<std::string>* dropp
     };
     if (state.aisKnown()) {
         for (const ServerAI& f : state.ais()) {
-            take(f.name, std::string());
+            take(f.name, {}, f.publicName);
         }
         return done();
     }
     for (const SessionRef& s : state.sessions()) {
         if (s->info.aiName == kPrimaryChat) continue;
-        take(s->info.aiName, s->info.model);
+        take(s->info.aiName, s->info.model, {});
     }
     return done();
 }
@@ -158,16 +158,19 @@ AIChanges applyAIs(Model& model, const std::vector<AIInfo>& ais, bool exact,
         });
     }
     // The AIs without a tab: those the saved order names, in its order, then the rest in the list's.
-    std::unordered_set<std::string_view> standing;
+    std::unordered_map<std::string_view, std::size_t> standing;
     for (std::size_t i = 0; i < model.tab_count(); ++i) {
         if (model.tab(i).kind == TabKind::AI) {
-            standing.insert(model.tab(i).name);
+            standing.emplace(model.tab(i).name, i);
         }
     }
     std::unordered_map<std::string_view, const AIInfo*> fresh;
     for (const AIInfo& f : ais) {
-        if (standing.count(f.name) == 0) {
+        const auto at = standing.find(f.name);
+        if (at == standing.end()) {
             fresh.emplace(f.name, &f);
+        } else if (exact) {
+            model.label_ai(at->second, f.title);
         }
     }
     std::vector<AIInfo> ordered;

@@ -233,6 +233,8 @@ table AI | was = "Friend"
     readiness Readiness
     ready_reason *string
     ready_fix *string
+    // Current name when different from the stable session and window key in name.
+    public_name *string
 }
 
 // A live in-app sign-in flow as one window sees it (sync/signin.h SignInOffer), from format 5: its id, its account, its

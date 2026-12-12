@@ -144,6 +144,7 @@ struct ServerAI {
     Readiness readiness = Readiness::Unknown;
     std::string readyReason{};               // with NotReady: why it cannot run, in one plain sentence
     std::string readyFix{};                  // with NotReady: the one action that fixes it
+    std::string publicName{};              // name in ais.json when the session key is an explicit id
     bool operator==(const ServerAI&) const = default;
 };
 

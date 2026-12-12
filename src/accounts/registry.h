@@ -66,7 +66,7 @@ inline constexpr unsigned kDefaultMaxSubagents = 1024;
 inline constexpr unsigned kMostMaxSubagents = 1024;
 
 struct AI {
-    std::string name;
+    std::string name;  // durable key: ais.json's id when present, its name otherwise
     std::vector<std::string> accounts;  // linked, in link order (the order a rotation goes through them)
     std::string preferred;              // the default account: one of `accounts`, or empty for none
     std::vector<Instance> instances{};  // in the file's order; the first is the AI's default instance
@@ -102,6 +102,9 @@ struct AI {
     // setting for it (docs/accounts.md, "How many sub-agents an AI runs"). Absent: the file's top-level value, else
     // kDefaultMaxSubagents.
     std::optional<unsigned> maxSubagents{};
+    // A rename changes only the public name. The key keeps every session, driver and client preference.
+    std::string publicName{};
+    const std::string& currentName() const { return publicName.empty() ? name : publicName; }
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;

@@ -100,7 +100,7 @@ struct Tab {
     std::uint64_t transcriptGeneration = 0;
     std::string held{};  // the messages staged locally until release, as one text joined by kHeldJoin
     // The primary conversation's harness and the name its AI goes by (setup --name, the drivers file's primary-name),
-    // as the server says them (sync::SessionInfo); empty for every other tab.
+    // as the server says them. A regular AI can also have a public title distinct from its stable key.
     std::string harness{};
     std::string title{};
 
@@ -114,7 +114,7 @@ struct Tab {
             const std::string_view product = accounts::productName(harness);
             return product.empty() ? std::string("Chat") : std::string(product);
         }
-        return kind == TabKind::AI ? accounts::shownAIName(name) : name;
+        return kind == TabKind::AI ? accounts::shownAIName(title.empty() ? name : title) : name;
     }
 };
 
@@ -185,6 +185,7 @@ public:
     // The primary conversation's tab takes the server's harness and title for its label (Tab::displayName): true when
     // that changed it; false, and no change, when it is labelled so already or there is no such tab.
     bool label_primary(std::string_view harness, std::string_view title);
+    void label_ai(std::size_t index, std::string_view title);
     // Window.tla's RemoveAI: i an AI's tab: removed with its transcript, draft and queue, by close_tab's rule
     // (the tabs after shift left, its id leaves selection_history(), and if it was active the tab selected before it is
     // active); true. Any other tab, or i >= tab_count(): false, no change.
