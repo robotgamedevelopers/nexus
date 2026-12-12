@@ -239,7 +239,7 @@ Init ==
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
             lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
             stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
-            sh |-> FALSE, adm |-> FALSE]
+            sh |-> FALSE, adm |-> FALSE, slow |-> FALSE, slows |-> 0, slowerr |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -294,15 +294,23 @@ PutFirst(x, r) ==
 \* and the bit alone, kept from the error to the next turn, would nearly double that instance's states for the
 \* colour (MCSupervisor.cfg: 88,224 distinct states without it, 163,268 with). The recovery instances
 \* (MCSupervisorRecoverOne, Two), the witness WSupBrokenStays and the trace check (SupervisorTrace) keep it.
-TurnErred(x) == IF MaxRecoveries > 0 THEN ClearThr(ClearLerr([x EXCEPT !.errored = TRUE])) ELSE x
+TurnErred(x) == IF MaxRecoveries > 0 THEN ClearThr(ClearLerr([x EXCEPT !.errored = TRUE, !.slowerr = FALSE])) ELSE x
 \* The open turn's rate limit or overload (the driver's code rate-limit), after the harness's own retries: shown down as
 \* an error is, and owing no recovery at Close unless OwesThrottle (the owner, 2026-11-30: "without attempting to
 \* circumvent any limits or try to put any additional load onto anthropic's services"). The last error of the turn
 \* decides, as in the code (Supervisor::receive, turnErrorRecovers_).
-ThrottleErred(x) == IF MaxRecoveries > 0 THEN ClearLerr([x EXCEPT !.errored = TRUE, !.thr = TRUE]) ELSE x
+ThrottleErred(x) == IF MaxRecoveries > 0 THEN ClearLerr([x EXCEPT !.errored = TRUE, !.thr = TRUE, !.slowerr = FALSE]) ELSE x
 \* The open turn's usage or model limit: shown down as an error is, but no broken session: it owes no recovery at Close
 \* (Supervisor::receive, turnErrorRecovers_).
-LimitErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = TRUE, !.thr = FALSE] ELSE x
+LimitErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = TRUE, !.thr = FALSE, !.slowerr = FALSE] ELSE x
+\* The open turn's error of code slow (ErrorCode::Slow: slower than a deadline, no failure seen; Glenn, 2026-12-12: "We
+\* shouldn't be red because we are overloaded. We should just be slower."): no error shown red (errored), and its done
+\* owes a recovery as a harness failure's does, so the AI shows at work and is tried again (Supervisor::message,
+\* turnSlow_). The last error of the turn decides, as for the others.
+SlowErred(x) == IF MaxRecoveries > 0 THEN ClearThr(ClearLerr([x EXCEPT !.errored = FALSE, !.slowerr = TRUE])) ELSE x
+\* The code before 2026-12-12, which showed a slow turn as a failed one (red): the witness WSupSlowErrorRed puts it in,
+\* and SlowErrorNotRed must reject it.
+SlowErrAsFailure(x) == IF MaxRecoveries > 0 THEN [TurnErred(x) EXCEPT !.slowerr = TRUE] ELSE x
 
 \* A recovery owed for work is durable work (Supervisor::markWorking): the recovery itself is in memory only, so a
 \* server that stops or crashes before its backoff runs it keeps the mark, and the next server tells the AI to go on
@@ -330,12 +338,34 @@ QuietEnd(x) == [x EXCEPT !.phase = "ending", !.stage = "closed", !.refusing = FA
 \* End the driver: abandon it and close its input.
 End(x) == QuietEnd(Abandon(x))
 
+\* A deadline passed (no hello, or no done after a stop): slow, not failed (Glenn, 2026-12-12: "We shouldn't be red
+\* because we are overloaded. We should just be slower."). The driver is ended as End ends it, its text kept, a notice
+\* of why and its open turn cut, but it is not crashed (never red), owes no recovery, and its exit is no failed start
+\* (slow; ExitedWith), so a slow start never reaches the hold: what waits starts another driver (Supervisor::endSlow).
+\* slows counts the slow starts since the last hello, for the bound below.
+SlowEnd(x) ==
+    LET y == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.slow = TRUE, !.refusing = FALSE,
+                                                !.slows = IF x.phase = "starting" THEN @ + 1 ELSE @]
+    IN QuietEnd(IF y.open # 0 THEN CutOpen(y) ELSE y)
+\* A limited start whose hello lacked "limit" and whose refusal waited (refusing) is ended for the refusal, as before:
+\* that is a refusal the driver said, not slowness.
+SlowStart(x) == IF x.refusing THEN End(x) ELSE SlowStep(x)
+\* The step a deadline takes: SlowEnd. The witness WSupSlowRed puts in SlowAsFailure, the code before 2026-12-12,
+\* which ended a slow driver as a failed one (End: crashed, red, a failed start); SlowAddsNoRed must reject it.
+SlowStep(x) == SlowEnd(x)
+SlowAsFailure(x) == [End(x) EXCEPT !.slow = TRUE]
+\* The model's bound on slowness, an assumption about the environment, not a limit in the code (which starts another
+\* driver after each slow one, for as long as it takes): after MaxSlowEnds slow starts in a row a started driver says
+\* hello in time (SlowAnswer, fair in Spec), so the liveness properties hold of a machine that is slow, not hung for
+\* ever. The trace (SupervisorTrace.cfg) puts in a bound as large as any walk's.
+MaxSlowEnds == 1
+
 \* The open turn's done. A driver that said it has no credential exits next: it is ended, never given a prompt. A turn
 \* with an error of its own owes a recovery: told to go on if it was working, not if it was stopped.
 Close(x) ==
     LET y == ClearCont([x EXCEPT !.fate[x.prompt] = "answered", !.open = 0, !.prompt = 0, !.phase = "idle",
-                                 !.finished = TRUE, !.failed = 0])
-        z == IF x.errored /\ ~x.lerr /\ (~x.thr \/ OwesThrottle) THEN Owe(y, x.phase = "working") ELSE y
+                                 !.finished = TRUE, !.failed = 0, !.slowerr = FALSE])
+        z == IF (x.errored /\ ~x.lerr /\ (~x.thr \/ OwesThrottle)) \/ x.slowerr THEN Owe(y, x.phase = "working") ELSE y
     IN IF x.nocred THEN QuietEnd(z) ELSE z
 
 \* Write the oldest waiting prompt to an idle driver as the next turn. V(x) is what the driver runs it with: what it
@@ -348,7 +378,7 @@ WriteNextWith(V(_), x) ==
          ClearThr(ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
                    !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary \/ c]), !.fate[p] = "open",
                    !.phase = "working", !.told = V(x), !.summary = FALSE, !.errored = FALSE, !.owe = FALSE,
-                   !.owework = FALSE]))
+                   !.owework = FALSE, !.slowerr = FALSE]))
     ELSE x
 Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
@@ -414,9 +444,10 @@ Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
 ExitedWith(x) ==
     LET y == IF x.phase = "ending" THEN x ELSE Abandon(x)
-        count == ~y.finished /\ ~y.blocked /\ ~y.down /\ ~y.retiring
+        count == ~y.finished /\ ~y.blocked /\ ~y.down /\ ~y.retiring /\ ~y.slow
         f == IF count THEN y.failed + 1 ELSE y.failed
         z == ClearAgents([y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
+                       !.slow = FALSE, !.slowerr = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
                        !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.stale = FALSE, !.hidden = FALSE])
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
@@ -460,7 +491,7 @@ Limited(x, m) ==
 ReceiveWith(x, m, Txt(_, _)) ==
     CASE x.phase = "ending"   -> x
       [] x.phase = "starting" -> IF ~x.refusing /\ m.kind = "hello" /\ (m.v = "1" \/ (m.v = "1n" /\ ~x.dlim))
-                                 THEN [x EXCEPT !.phase = "idle", !.crashed = FALSE]
+                                 THEN [x EXCEPT !.phase = "idle", !.crashed = FALSE, !.slows = 0]
                                  \* Limited, and its hello lacks "limit": the refusal waits for the next line,
                                  \* whose error (a launcher that could not start the driver) is the cause told;
                                  \* any line, the exit or the deadline ends it (Supervisor::limitRefusal_).
@@ -473,6 +504,7 @@ ReceiveWith(x, m, Txt(_, _)) ==
       [] m.kind = "session"    -> [x EXCEPT !.session = m.v, !.sdir = x.ddir, !.owner = x.drv]
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
                                                  ELSE IF m.t = x.open THEN (IF m.v = "rate-limit" THEN ThrottleErred(Fx(x, E("E", m.t, 0)))
+                                                                        ELSE IF m.v = "slow" THEN SlowErred(Fx(x, E("E", m.t, 0)))
                                                                         ELSE TurnErred(Fx(x, E("E", m.t, 0))))
                                                  ELSE x)
       [] m.kind = "agents"     -> [x EXCEPT !.agents = (m.v = "1")]
@@ -507,6 +539,8 @@ Messages(x) ==
     {[kind |-> "error", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"", "no-credential"}} \cup
     \* A rate limit differs from another error only where a recovery can be owed.
     {[kind |-> "error", t |-> t, v |-> "rate-limit"] : t \in IF MaxRecoveries > 0 THEN Turns(x) ELSE {}} \cup
+    \* So does a slow one (code slow): owed a recovery, never red.
+    {[kind |-> "error", t |-> t, v |-> "slow"] : t \in IF MaxRecoveries > 0 THEN Turns(x) ELSE {}} \cup
     (IF AgentReports THEN {[kind |-> k, t |-> 0, v |-> b] : k \in {"agents", "busy"}, b \in {"0", "1"}} ELSE {}) \cup
     (IF CompactionReports THEN {[kind |-> "compaction", t |-> 0, v |-> v] : v \in {"start", "ok", "failed"}} ELSE {}) \cup
     (IF LimitReports /\ x.lc < MaxLimitReports
@@ -608,7 +642,8 @@ Exit == ExitWith(ExitedWith)
 
 \* A deadline passes: no hello, no done after a stop, or a grace period while ending.
 TimeoutA(Starting(_), Stopping(_), A(_)) ==
-    /\ \/ s.phase \in {"starting", "stopping"}
+    /\ \/ s.phase = "starting" /\ (s.refusing \/ s.slows < MaxSlowEnds)
+       \/ s.phase = "stopping"
        \/ s.phase = "ending" /\ s.stage # "killed"
     /\ Keep
     /\ s' = LET x == Fresh IN
@@ -617,7 +652,7 @@ TimeoutA(Starting(_), Stopping(_), A(_)) ==
                       [] x.phase = "ending" /\ x.stage = "closed"   -> [x EXCEPT !.stage = "termed"]
                       [] OTHER                                      -> [x EXCEPT !.stage = "killed"])
 TimeoutWith(Starting(_), Stopping(_)) == TimeoutA(Starting, Stopping, Advance)
-Timeout == TimeoutWith(End, End)
+Timeout == TimeoutWith(SlowStart, SlowStep)
 
 \* The server stops: every driver is ended, and none is started again. A driver with no turn open is ended quietly.
 \* Whether the AI was working is kept (mark) for the next server, which tells it to go on.
@@ -672,7 +707,7 @@ Restarted(x) ==
               !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
               !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
-              !.reports = TRUE, !.hold = FALSE])))
+              !.reports = TRUE, !.hold = FALSE, !.slow = FALSE, !.slows = 0, !.slowerr = FALSE])))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -997,7 +1032,7 @@ NextWith(P, M(_), Ex, T, R) == NextWithAll(P, QueuePrompt, Stop, M, Ex, T, R)
 \* through this.
 NextAdvance(A(_)) ==
     NextAI(PromptWith(A), QueuePromptWith(A), Stop, LAMBDA m : MessageA(m, Gather, A), ExitA(ExitedWith, A),
-               TimeoutA(End, End, A), RestartA(Restarted, A), SetSetting,
+               TimeoutA(SlowStart, SlowStep, A), RestartA(Restarted, A), SetSetting,
                LAMBDA a : SetAccountWith(LAMBDA x, b : A(Switched(x, b)), a),
                LAMBDA d, h : SetPlaceWith(LAMBDA x, e, g : A([x EXCEPT !.dir = e, !.here = g]), d, h),
                RemoveAIA(Removed, A), AddBackA(A)) \/ (\E v \in BOOLEAN : SetLimit(v)) \/ BrokenA(A)
@@ -1016,7 +1051,10 @@ Next == NextWith(Prompt, Message, Exit, Timeout, Restart)
 \* (there is no deadline on a working turn, by design), and a recovery's backoff passes.
 ExitKilled == s.phase = "ending" /\ s.stage = "killed" /\ Exit
 StopWorking == Working(s) /\ Stop
-Spec == Init /\ [][Next]_vars /\ WF_vars(Timeout) /\ WF_vars(StopWorking) /\ WF_vars(ExitKilled) /\ WF_vars(Recover)
+\* A driver started after MaxSlowEnds slow ones in a row says hello (the bound on slowness above).
+SlowAnswer == s.phase = "starting" /\ ~s.refusing /\ s.slows >= MaxSlowEnds /\ Message([kind |-> "hello", t |-> 0, v |-> "1"])
+Spec == Init /\ [][Next]_vars /\ WF_vars(Timeout) /\ WF_vars(StopWorking) /\ WF_vars(ExitKilled) /\ WF_vars(Recover) /\
+        WF_vars(SlowAnswer)
 \* With the stale driver's retirement fair too (MCSupervisorStale.cfg): the instances that adopt no driver
 \* (MaxAdopts 0) never enable it, so Spec leaves it out and their liveness checks evaluate no more fair actions.
 SpecStale == Spec /\ WF_vars(RetireStale)
@@ -1061,6 +1099,8 @@ TypeOK ==
     /\ s.refusing => s.phase = "starting" /\ s.dlim
     /\ s.mark \in BOOLEAN
     /\ s.errored \in BOOLEAN /\ s.thr \in BOOLEAN /\ s.owe \in BOOLEAN /\ s.owework \in BOOLEAN
+    /\ s.slow \in BOOLEAN /\ s.slows \in 0 .. MaxSlowEnds /\ s.slowerr \in BOOLEAN
+    /\ s.slow => s.phase = "ending"
     /\ s.owework => s.owe
     /\ s.rec \in 0 .. MaxRecoveries /\ s.rcs \in 0 .. MaxRecovered
     /\ s.owe => ~s.down
@@ -1287,6 +1327,16 @@ NoDriverShowsDown == NoDriverShowsDownWith(ActivityOf)
 CrashShowsDownStep(A(_)) ==
     s'.procs < s.procs /\ s.phase # "ending" /\ restarts' = restarts => A(s') \in {"down", "busy"}
 CrashShowsDown == [][CrashShowsDownStep(ActivityOf)]_vars
+
+\* Slow is never red (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower."):
+\* a deadline that passes (SlowEnd), and the exit of the driver it ended, add no cause of red: nothing crashed, no
+\* turn erred, no hold on starts. The witness WSupSlowRed (SlowAsFailure, the code before) must be rejected.
+SlowStepOf == (~s.slow /\ s'.slow) \/ (s.slow /\ ~s'.slow /\ s'.procs < s.procs)
+SlowAddsNoRed == [][SlowStepOf => /\ (s'.crashed => s.crashed)
+                                  /\ (s'.errored => s.errored)
+                                  /\ (s'.blocked => s.blocked)]_vars
+\* A turn's slow error (code slow) never shows the turn erred (red); its done owes the recovery that tries it again.
+SlowErrorNotRed == [][~s.slowerr /\ s'.slowerr => ~s'.errored]_vars
 
 \* Down (red) never quietly turns into idle: it leaves only for busy (the person's prompt, a queued one, a start), when
 \* a driver says hello, when the AI's driver is configured again, when its instance is on this machine again, when
