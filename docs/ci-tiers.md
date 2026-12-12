@@ -37,12 +37,12 @@ The per-pull-request build jobs (`macos`, `macos-link`, `linux` and `android`; `
 The Linux `paths` job compares the checked-out merge tree with its first parent
 after verifying both event SHAs. A move counts at both paths. Each job runs unless every changed path allows it to skip. Shared files,
 unknown paths, build inputs, pins, workflow edits, uncertain diffs, pushes and
-manual runs keep the full set. Prose Markdown and docs/roadmap.sexp alone
-select the roadmap lint. The setup guide and the code-that-runs-you page
+manual runs keep the full set. Only in-place edits to prose Markdown or docs/roadmap.sexp
+select the roadmap lint. AGENTS.md, docs/nova-tools.md, the setup guide and the code-that-runs-you page
 are test inputs, and icons are built into apps.
 
-The macOS jobs can skip Linux, Windows, Android and iOS app paths. Linux
-and Android jobs can skip macOS and iOS app paths. The standalone Tailscale
+The macOS jobs can skip Linux, Windows and Android app paths. Linux
+and Android jobs can skip macOS app paths. iOS paths run every job. The standalone Tailscale
 build consumes none of those app paths. See `.github/ci_paths.py` for the
 exact directories and direct children of src/ that qualify. TLC stays nightly.
 

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -21,7 +22,7 @@ class Selection(unittest.TestCase):
         no_mac = sorted(ci.ALL - mac - {"tailscale"})
         for path in ("linux/setup.sh", "android/build.gradle",
                      "windows/build.ps1", "src/android_ime.cpp", "src/platform_linux.cpp",
-                     "src/lock_win.h", "ios/App.swift"):
+                     "src/lock_win.h"):
             self.assertEqual(ci.select(["docs/builds.md", path]), no_mac, path)
         for path in ("macos/app.mm", "src/platform_mac.mm"):
             self.assertEqual(ci.select([path]), sorted(mac | {"roadmap"}), path)
@@ -29,7 +30,8 @@ class Selection(unittest.TestCase):
             self.assertEqual(ci.select([path]), ["roadmap"], path)
         self.assertEqual(ci.select(["linux/a", "src/model.h"]), full)
         self.assertEqual(ci.select(["linux/a", "macos/a"]), sorted(ci.ALL - {"tailscale"}))
-        for path in ("src/window_app.cpp", "src/ios_lock.cpp", "tools/a.go", "watch/a.cpp",
+        for path in ("ios/App.swift", "src/platform_ios.mm", "src/android_x/a.cpp",
+                     "linuxtools/a", "src/foo_linux.cmake", "src/window_app.cpp", "src/ios_lock.cpp", "tools/a.go", "watch/a.cpp",
                      "LICENSE", "src/tailscale/NOTICES.md", "docs/nova-tools.md", "AGENTS.md",
                      "tests/android/sample.cpp", "tests/ios/sample.cpp", "src/a_win.cpp.in", "src/a_mac.mm.in",
                      "src/foo/command.cpp", "src/model.h", "src/style.h", "src/account_menu.h",
@@ -62,6 +64,10 @@ class Selection(unittest.TestCase):
         for case in ("deleted", "renamed", "added", "wrong base", "wrong head"):
             self.assertEqual(ci.plan(), sorted(ci.ALL), case)
         self.assertEqual(git.call_count, 10)
+        for diff in (b"M\0docs/c.md\0D\0docs/a.md\0", b"M\0docs/a.md\0M\0src/x.cpp\0",
+                     subprocess.CalledProcessError(1, "git diff")):
+            git.side_effect = [parents, diff]
+            self.assertEqual(ci.plan(), sorted(ci.ALL), diff)
         for event in ("push", "workflow_dispatch"):
             with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
                 self.assertEqual(ci.plan(), sorted(ci.ALL))

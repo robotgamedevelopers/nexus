@@ -16,7 +16,7 @@ MAC = {"macos", "macos-link", "python-macos", "go-functional-macos"}
 LINUX = {"runners", "server-policy", "server-policy-rpc", "go-functional",
          "claude-driver", "tool-schemas", "linux", "linux-window",
          "linux-window-program", "android", "fleet-pin", "schema-generated"}
-SKIP_MAC = ("linux/", "android/", "windows/", "ios/")
+SKIP_MAC = ("linux/", "android/", "windows/")
 SKIP_LINUX = ("macos/",)
 
 
