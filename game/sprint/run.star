@@ -37,14 +37,22 @@ load("game/sprint/merge_queue.star", "process_merge_queue")
 def _dependants_map(cards):
     deps = {}
     for c in cards:
-        deps[c["id"]] = 0
+        if type(c) == "dict" and type(c.get("id")) == "string":
+            deps[c["id"]] = 0
     for c in cards:
-        for n in c.get("needs", []):
+        if type(c) != "dict":
+            continue
+        needs = c.get("needs", [])
+        if type(needs) not in ("list", "tuple"):
+            continue
+        for n in needs:
             if n in deps:
                 deps[n] = deps[n] + 1
     return deps
 
 def run_tick(now_ms, policy_overrides = {}):
+    if type(now_ms) != "int" or now_ms < 0:
+        fail("run_tick now_ms must be a non-negative int")
     cfg = policy_with(policy_overrides)
     meta_rec = store_get(KEY_META)
     coord = meta_rec["value"].get("coordinator", "") if meta_rec["exists"] else ""
@@ -124,7 +132,10 @@ def run_tick(now_ms, policy_overrides = {}):
             oc = c_item["value"]
             if oc["card_id"] == c["id"] and oc["kind"] == "read" and oc["attempt"] == c["attempt"] and oc["state"] in ["dealt", "taken", "done"]:
                 open_revs.append(oc["seat"])
-        if len(open_revs) >= c["reviews_required"]:
+        req_revs = c.get("reviews_required", cfg["reviews_required"])
+        if type(req_revs) != "int" or req_revs < 0:
+            req_revs = cfg["reviews_required"]
+        if len(open_revs) >= req_revs:
             continue
         rows = [r_item["value"] for r_item in store_prefix(KEY_ROW)]
         seat = select_reader_seat(rows, c, open_revs, cfg)
@@ -154,7 +165,7 @@ def run_tick(now_ms, policy_overrides = {}):
     for s_item in store_prefix(KEY_STREAM):
         st = dict(s_item["value"])
         active = stream_active_count(st["name"])
-        if active == 0 and not st["done_emitted"]:
+        if active == 0 and not st.get("done_emitted", False):
             failed_n = stream_failed_count(st["name"])
             outcome = "STREAM DONE WITH FAILURES" if failed_n > 0 else "STREAM DONE"
             st["done_emitted"] = True
@@ -229,3 +240,4 @@ def test_run_tick_full_stream_and_lease_reclaim():
     t4 = run_tick(702000)
     assert_eq(t4["landed"], ["c1"], "c1 landed by merge queue")
     assert_eq(t4["streams_done"], [{"stream": "s1", "outcome": "STREAM DONE"}], "STREAM DONE emitted")
+    assert_eq(_dependants_map([{"id": "x", "needs": None}]), {"x": 0}, "None needs safely handled")

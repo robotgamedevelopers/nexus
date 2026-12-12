@@ -24,8 +24,32 @@ def _matches_type(val, field_type):
         return t == "SecretRef"
     return False
 
+def _clone_default(val, depth = 0):
+    if depth >= 32:
+        fail("schema default nesting exceeded")
+    t = type(val)
+    if t == "list":
+        return [_clone_default(x, depth + 1) for x in val]
+    if t == "dict":
+        out = {}
+        for k, v in val.items():
+            out[k] = _clone_default(v, depth + 1)
+        return out
+    return val
+
+def _is_valid_schema(schema):
+    if type(schema) != "dict":
+        return False
+    if type(schema.get("name")) != "string" or not schema.get("name"):
+        return False
+    if type(schema.get("version")) != "int" or schema.get("version") < 1:
+        return False
+    if type(schema.get("fields")) != "dict":
+        return False
+    return True
+
 def field_spec(field_type, required = True, default = None):
-    if field_type not in VALID_FIELD_TYPES:
+    if type(field_type) != "string" or field_type not in VALID_FIELD_TYPES:
         fail("invalid schema field type: " + repr(field_type))
     if default != None and not _matches_type(default, field_type):
         fail("field default {} does not match type {}".format(repr(default), field_type))
@@ -34,7 +58,7 @@ def field_spec(field_type, required = True, default = None):
         "required": bool(required),
     }
     if default != None:
-        spec["default"] = default
+        spec["default"] = _clone_default(default)
     return spec
 
 def define_schema(name, fields, version = 1):
@@ -44,27 +68,38 @@ def define_schema(name, fields, version = 1):
         fail("schema version must be an int >= 1")
     if type(fields) != "dict":
         fail("schema fields must be a dict")
+    copied_fields = {}
     for fname, fspec in fields.items():
         if type(fname) != "string" or not fname:
             fail("field name must be a non-empty string")
-        if type(fspec) != "dict" or fspec.get("type", "") not in VALID_FIELD_TYPES:
+        if type(fspec) != "dict":
             fail("field {} has invalid spec".format(fname))
+        ftype = fspec.get("type", "")
+        if type(ftype) != "string" or ftype not in VALID_FIELD_TYPES:
+            fail("field {} has invalid spec".format(fname))
+        if "default" in fspec and fspec["default"] != None and not _matches_type(fspec["default"], ftype):
+            fail("field {} default does not match type {}".format(fname, ftype))
+        copied_fields[fname] = _clone_default(fspec)
     return {
         "name": name,
         "version": version,
-        "fields": dict(fields),
+        "fields": copied_fields,
     }
 
 def apply_defaults(schema, record):
+    if not _is_valid_schema(schema):
+        fail("invalid schema")
     if type(record) != "dict":
         fail("record must be a dict")
     out = dict(record)
     for fname, fspec in schema["fields"].items():
         if fname not in out and "default" in fspec:
-            out[fname] = fspec["default"]
+            out[fname] = _clone_default(fspec["default"])
     return out
 
 def validate_record(schema, record, allow_extra = False):
+    if not _is_valid_schema(schema):
+        return {"ok": False, "error": "invalid schema"}
     if type(record) != "dict":
         return {"ok": False, "error": "record must be a dict"}
     fields = schema["fields"]
@@ -73,6 +108,8 @@ def validate_record(schema, record, allow_extra = False):
             if key not in fields:
                 return {"ok": False, "error": "unknown field " + repr(key)}
     for fname, fspec in fields.items():
+        if type(fspec) != "dict" or type(fspec.get("type")) != "string":
+            return {"ok": False, "error": "invalid field spec for " + repr(fname)}
         if fname not in record:
             if fspec.get("required", False) and "default" not in fspec:
                 return {"ok": False, "error": "missing required field " + repr(fname)}
@@ -88,6 +125,8 @@ def validate_record(schema, record, allow_extra = False):
     return {"ok": True, "record": apply_defaults(schema, record)}
 
 def check_additive_evolution(prev_schema, next_schema):
+    if not _is_valid_schema(prev_schema) or not _is_valid_schema(next_schema):
+        return {"ok": False, "reason": "invalid schema descriptor"}
     if prev_schema["name"] != next_schema["name"]:
         return {"ok": False, "reason": "schema name changed"}
     if next_schema["version"] < prev_schema["version"]:
@@ -98,7 +137,9 @@ def check_additive_evolution(prev_schema, next_schema):
         if fname not in next_fields:
             return {"ok": False, "reason": "removed field " + fname}
         new_f = next_fields[fname]
-        if new_f["type"] != old_f["type"]:
+        if type(old_f) != "dict" or type(new_f) != "dict":
+            return {"ok": False, "reason": "invalid field spec on " + fname}
+        if new_f.get("type") != old_f.get("type"):
             return {"ok": False, "reason": "changed field type on " + fname}
         if not old_f.get("required", False) and new_f.get("required", False) and "default" not in new_f:
             return {"ok": False, "reason": "made optional field required without default: " + fname}
@@ -107,7 +148,8 @@ def check_additive_evolution(prev_schema, next_schema):
 def assert_additive_evolution(prev_schema, next_schema):
     res = check_additive_evolution(prev_schema, next_schema)
     if not res["ok"]:
-        fail("schema {} broke additive evolution: {}".format(prev_schema["name"], res["reason"]))
+        name = prev_schema.get("name", "<invalid>") if type(prev_schema) == "dict" else "<invalid>"
+        fail("schema {} broke additive evolution: {}".format(name, res["reason"]))
 
 def test_schema_validation_and_evolution():
     v1 = define_schema("s1.test_card", {
@@ -131,6 +173,12 @@ def test_schema_validation_and_evolution():
     assert_true(check_additive_evolution(v1, v2_good)["ok"])
     assert_additive_evolution(v1, v2_good)
 
+    # Mutable default isolation: mutating one validated record must not leak into subsequent defaults.
+    r_a = validate_record(v2_good, {"id": "a"})["record"]
+    r_a["tags"].append("mutated")
+    r_b = validate_record(v2_good, {"id": "b"})["record"]
+    assert_eq(r_b["tags"], [])
+
     v2_removed = define_schema("s1.test_card", {
         "id": field_spec("str", required = True),
     }, version = 2)
@@ -142,3 +190,8 @@ def test_schema_validation_and_evolution():
         "weight": field_spec("int", required = False, default = 1),
     }, version = 2)
     assert_fails(lambda: assert_additive_evolution(v1, v2_retyped), "changed field type")
+
+    assert_fails(validate_record("not-a-schema", {}), "invalid schema")
+    assert_false(check_additive_evolution(None, v2_good)["ok"])
+    assert_fails(lambda: field_spec([], True), "invalid schema field type")
+    assert_fails(lambda: define_schema("s1.bad", {"x": {"type": "int", "default": "wrong"}}), "does not match")
