@@ -166,6 +166,7 @@ struct Window {
         time += 1.0 / 120;
         rect = keyboardRect(a, switching);
         const float room = roomAboveKeyboard(extent, safe, rect, view.device.hardwareKeyboard);
+        view.device.softwareKeyboard = room > 0;
         // The server's tabs are taken first, and the Dashboard chosen, as a tap on it before the frame would: before the
         // frame host starts the window's frame (beginWindowFrame), which reads the active tab.
         if (opensOnDashboard) {

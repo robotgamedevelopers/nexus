@@ -7144,13 +7144,13 @@ struct Builder {
         return measured(lo == 0 ? std::string("…") : cut(starts[lo - 1]));
     }
 
-    // `composing`: an input method was composing in the prompt before this round's events (read in build).
     // The five keys missing from the software keyboard. No second queue or command parser: send and force
     // join the captured chords, clear runs Command-Delete, and stop drops local work and calls /stop immediately.
     enum class PromptTap { None, Send, Force, Newline, Clear, Stop };
 
     PromptTap promptKeys(PrLayoutNode footer, bool composing) {
-        if (!view.touchScreen || view.device.hardwareKeyboard || (view.idiom != "phone" && view.idiom != "pad"))
+        if (!view.touchScreen || !view.device.softwareKeyboard || view.device.hardwareKeyboard ||
+                (view.idiom != "phone" && view.idiom != "pad"))
             return PromptTap::None;
         const auto& tab = model.tab(model.active());
         const auto& words = look.words;
@@ -7196,6 +7196,7 @@ struct Builder {
         return tapped;
     }
 
+    // `composing`: an input method was composing in the prompt before this round's events (read in build).
     void prompt(PrLayoutNode footer, bool composing) {
         const auto active = model.active();
         // The prompt's rounded box, holding the plus and the text area: the kit has no rounded text area and no slot
@@ -7433,7 +7434,8 @@ struct Builder {
             view.promptAnchorBefore = view.promptCaretBefore = at;
         }
         bool edited = false;
-        if (!inactive && prKitTextChanged(kit, edit, &changed)) {
+        const bool discarded = tap == PromptTap::Clear || tap == PromptTap::Stop;
+        if (!inactive && !discarded && prKitTextChanged(kit, edit, &changed)) {
             // What the area changed in what shows, as a change of the draft: a quote it touched goes whole
             // (prompt_quotes.h). A draft with no quote in it shows as it is, and takes the area's text as it is.
             const PromptShown before = view.promptShown;
@@ -7487,7 +7489,7 @@ struct Builder {
                 view.cutTab = ~std::size_t(0);
             }
         }
-        if (!inactive && !composing) {
+        if (!inactive && !discarded && !composing) {
             if (send)
                 submitPromptKey(active, "Enter");
             if (queue)
