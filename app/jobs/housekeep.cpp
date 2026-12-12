@@ -4,7 +4,9 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <climits>
+#include <limits>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -21,6 +23,7 @@
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -359,12 +362,25 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     Handle a, b;
     if (!core::platform::local_pair(a, b).ok()) return false;
     core::platform::SpawnOptions opts;
-    opts.argv = {git_bin, "-C", dir};
+    // H10 hardening: disable repo-local hooks, fsmonitor, external diff, ext protocol, sshCommand, and pager
+    // before running git against an AI-writable scratch/clone directory from the unwalled server process.
+    opts.argv = {
+        git_bin,
+        "-c", "core.fsmonitor=false",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "protocol.ext.allow=never",
+        "-c", "core.pager=cat",
+        "-c", "diff.external=",
+        "-c", "core.sshCommand=/usr/bin/false",
+        "-C", dir,
+    };
     opts.argv.insert(opts.argv.end(), args.begin(), args.end());
     opts.inherit_environment = false;
     for (const std::string& e : core::platform::environment_entries()) {
         if (e.rfind("GIT_", 0) != 0) opts.environment.push_back(e);
     }
+    opts.environment.emplace_back("GIT_CONFIG_NOSYSTEM=1");
+    opts.environment.emplace_back("GIT_CONFIG_GLOBAL=/dev/null");
     opts.environment.emplace_back("GIT_OPTIONAL_LOCKS=0");
     opts.environment.emplace_back("GIT_TERMINAL_PROMPT=0");
     opts.handles = {{1, b.get()}};
@@ -372,17 +388,88 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     Status s = core::platform::Process::spawn(opts, proc);
     b.reset();
     if (!s.ok()) return false;
+    constexpr std::size_t kMaxGitOutBytes = 64u * 1024u;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const int pipe_fl = ::fcntl(static_cast<int>(a.get()), F_GETFL);
+    if (pipe_fl >= 0) (void)::fcntl(static_cast<int>(a.get()), F_SETFL, pipe_fl | O_NONBLOCK);
     char buf[4096];
-    std::size_t got = 0;
-    while (core::platform::read_some(a, buf, sizeof buf, got).ok() && got > 0) stdout_out.append(buf, got);
+    bool timed_out = false;
+    bool reaped = false;
     core::platform::ExitStatus es;
-    if (!proc.wait(es).ok()) return false;
+    auto drain_nonblocking = [&]() {
+        for (;;) {
+            const ssize_t n = ::read(static_cast<int>(a.get()), buf, sizeof buf);
+            if (n > 0) {
+                if (stdout_out.size() < kMaxGitOutBytes) {
+                    const std::size_t keep = std::min<std::size_t>(
+                        static_cast<std::size_t>(n), kMaxGitOutBytes - stdout_out.size());
+                    stdout_out.append(buf, keep);
+                }
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+    };
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            timed_out = true;
+            (void)proc.kill_group();
+            break;
+        }
+        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        struct pollfd pfd{static_cast<int>(a.get()), POLLIN, 0};
+        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<long long>(rem_ms, 200)));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            bool ended = false;
+            if (proc.poll(ended, es).ok() && ended) {
+                reaped = true;
+                drain_nonblocking();
+                break;
+            }
+            continue;
+        }
+        if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+            const ssize_t n = ::read(static_cast<int>(a.get()), buf, sizeof buf);
+            if (n > 0) {
+                if (stdout_out.size() < kMaxGitOutBytes) {
+                    const std::size_t keep = std::min<std::size_t>(
+                        static_cast<std::size_t>(n), kMaxGitOutBytes - stdout_out.size());
+                    stdout_out.append(buf, keep);
+                }
+                continue;
+            }
+            if (n == 0) break;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            break;
+        }
+        break;
+    }
+    a.reset();
+    if (!reaped && !proc.wait(es).ok()) return false;
+    if (timed_out) return false;
     return !es.signaled && es.code == 0;
 }
 
+constexpr int kMaxTreeDepth = 128;
+
+void add_blocks_clamped(std::int64_t& bytes, blkcnt_t blocks) {
+    if (blocks <= 0) return;
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    const auto b = static_cast<std::int64_t>(blocks);
+    const std::int64_t add = (b > kMax / 512) ? kMax : (b * 512);
+    bytes = (bytes > kMax - add) ? kMax : (bytes + add);
+}
+
 void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid_t uid,
-                 std::int64_t& newest, std::int64_t& bytes) {
-    bytes += static_cast<std::int64_t>(root_st.st_blocks) * 512;
+                 std::int64_t& newest, std::int64_t& bytes, int depth = 0) {
+    add_blocks_clamped(bytes, root_st.st_blocks);
+    if (depth >= kMaxTreeDepth) { ::close(raw_fd); return; }
     DIR* d = ::fdopendir(raw_fd);
     if (!d) { ::close(raw_fd); return; }
     const int d_fd = ::dirfd(d);
@@ -395,24 +482,25 @@ void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid
             if (st.st_dev == expected_dev) subdirs.emplace_back(e->d_name);
         } else if (!S_ISLNK(st.st_mode)) {
             newest = std::max<std::int64_t>(newest, st.st_mtime);
-            bytes += static_cast<std::int64_t>(st.st_blocks) * 512;
+            add_blocks_clamped(bytes, st.st_blocks);
         }
     }
     for (const std::string& sub : subdirs) {
         struct stat st{};
         ScopedFd child(::openat(d_fd, sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (!child || ::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expected_dev) continue;
-        sum_tree_at(child.release(), st, expected_dev, uid, newest, bytes);
+        sum_tree_at(child.release(), st, expected_dev, uid, newest, bytes, depth + 1);
     }
     ::closedir(d);
 }
 
 bool erase_dir_at(int parent_fd, const char* name, dev_t expected_dev, uid_t uid,
-                  const std::string& display, int& err_out, std::string& failed_out) {
+                  const std::string& display, int& err_out, std::string& failed_out, int depth = 0) {
     auto fail = [&](int e, const std::string& where) {
         if (err_out == 0) { err_out = e; failed_out = where; }
         return false;
     };
+    if (depth >= kMaxTreeDepth) return fail(ELOOP, display);
     struct stat st{};
     if (::fstatat(parent_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return fail(errno, display);
     if (!S_ISDIR(st.st_mode)) return fail(ENOTDIR, display);
@@ -442,7 +530,7 @@ bool erase_dir_at(int parent_fd, const char* name, dev_t expected_dev, uid_t uid
         }
     }
     for (const std::string& f : files) if (::unlinkat(d_fd, f.c_str(), 0) != 0) fail(errno, display + "/" + f);
-    for (const std::string& s : dirs) erase_dir_at(d_fd, s.c_str(), expected_dev, uid, display + "/" + s, err_out, failed_out);
+    for (const std::string& s : dirs) erase_dir_at(d_fd, s.c_str(), expected_dev, uid, display + "/" + s, err_out, failed_out, depth + 1);
     ::closedir(d);
     if (err_out == 0 && ::unlinkat(parent_fd, name, AT_REMOVEDIR) != 0) fail(errno, display);
     return err_out == 0;
