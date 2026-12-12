@@ -78,7 +78,15 @@ bool check_retry() {
     if (!Store::open(fs, dir, {}, s).is_ok() || !fs.published || !put_first(*s)) return false;
     s.reset();
     fs.clean_reboot();
-    fs.fail_parent = true; // Opening an established log need not write to its parent.
+    // A log left by an earlier build need not imply a durable parent.
+    fs.fail_parent = true;
+    OpenOptions ro;
+    ro.read_only = true;
+    if (!Store::open(fs, dir, ro, s).is_ok() || s->seq() != 1) return false;
+    s.reset();
+    st = Store::open(fs, dir, {}, s);
+    if (st.message() != "parent flush failed" || s || fs.is_locked_exclusive(dir)) return false;
+    fs.fail_parent = false;
     return Store::open(fs, dir, {}, s).is_ok() && s->seq() == 1;
 }
 } // namespace
