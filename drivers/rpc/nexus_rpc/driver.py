@@ -960,8 +960,13 @@ class Turn:
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
         from .bus_tool import native_message, NO_REPEAT, TIMER_NEEDS_KEY
-        if isinstance(args, dict) and "every" in args and "key" not in args:
-            return result(TIMER_NEEDS_KEY, True)
+        if isinstance(args, dict):
+            if "key" in args and not any(field in args for field in ("at", "in", "every")):
+                return result("A key names a timed message; give at, in or every with it.", True)
+            if "every" in args and "key" not in args:
+                return result(TIMER_NEEDS_KEY, True)
+            if "at" in args and "in" in args:
+                return result("Give at or in, not both.", True)
         if not native_message(args):
             return result("Supply a recipient, a subject and a message body.", True)
         # A server from before timers would take every's in or at as one wake and drop the repeat: refused here.

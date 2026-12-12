@@ -2,13 +2,14 @@
 over an in-memory server stream. Replace only the harness turn, not the driver's bus protocol."""
 import asyncio
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import test_driver
-from nexus_rpc import backends, bus_tool, driver
+from nexus_rpc import backends, driver, project_tools
 
 CORPUS = json.loads((Path(__file__).resolve().parents[2] / "tests/driver/bus_cases.json").read_text())
 
@@ -16,23 +17,79 @@ CORPUS = json.loads((Path(__file__).resolve().parents[2] / "tests/driver/bus_cas
 class BusCases(unittest.IsolatedAsyncioTestCase):
     async def epoch(self, harness, case, resume):
         reader = asyncio.StreamReader()
-        args = SimpleNamespace(harness=harness, no_sandbox=False, cwd="/work", resume=resume)
-        prompts, sent, answers = [], [], []
+        args = SimpleNamespace(harness=harness, no_sandbox=False, cwd="/work", resume=resume, model=None, effort=None)
+        prompts, sent, wakes = [], [], []
+        own = case.get("ownWake") if harness in driver.IDLE else None
+        first = case["send"]
+        completed = asyncio.Event()
+        nonces = set()
 
         def feed(**line):
             reader.feed_data((json.dumps(line) + "\n").encode())
 
         def emit(kind, **fields):
-            self.assertEqual(kind, "bus-send")
-            sent.append(fields)
-            call = case["calls"][len(sent) - 1]
+            if kind == "wake":
+                wakes.append(fields["prompt"])
+                feed(kind="send", turn=first["turn"] + 1, prompt=fields["prompt"], wake=True)
+                return
+            sent.append((kind, fields))
             feed(kind="bus-result", nonce="0" * 32, receipt="wrong", error="")
-            feed(kind="bus-result", nonce=fields["nonce"], receipt=call["receipt"], error=call["error"])
+            feed(kind="bus-result", nonce=fields["nonce"], receipt=current.get("receipt", ""), error=current["error"])
+
+        current = {}
+
+        async def tools(turn, calls):
+            # Keep the production tools/list and tools/call dispatch. Substitute only the
+            # connection, so no socket opens and no harness process needs to be started.
+            async def connected(reader, writer, respond, link):
+                nonlocal current
+                listed = await respond({"id": 1, "method": "tools/list"}, None)
+                self.assertCountEqual([t["name"] for t in listed["result"]["tools"]],
+                                      ["nexus_bus_send", "nexus_bus_status"])
+                for current in calls:
+                    tool = current.get("tool", "nexus_bus_send")
+                    params = {"name": tool, "arguments": current["args"].copy()}
+                    response = await respond({"id": 2, "method": "tools/call", "params": params}, None)
+                    self.assertEqual(response["result"], {"isError": bool(current["error"]), "content": [
+                        {"type": "text", "text": current["error"] or current["receipt"]}]})
+                    if current.get("expect") == "refused":
+                        self.assertEqual(sent, [])
+                        continue
+                    self.assertEqual(len(sent), 1)
+                    kind, fields = sent.pop()
+                    self.assertEqual(kind, "bus-query" if tool == "nexus_bus_status" else "bus-send")
+                    nonce = fields.pop("nonce")
+                    self.assertRegex(nonce, r"^[a-f0-9]{32}$")
+                    self.assertNotIn(nonce, nonces)
+                    nonces.add(nonce)
+                    self.assertEqual(fields, {"turn": first["turn"], **current.get("wire", current["args"])})
+
+            async def inline(fn, *args):
+                return fn(*args)
+
+            with tempfile.TemporaryDirectory() as tmp, patch.object(project_tools, "SOCKET_ROOT", tmp), \
+                    patch.object(asyncio, "start_unix_server", return_value=MagicMock()) as listen, \
+                    patch.object(asyncio, "to_thread", inline), patch.object(project_tools, "serve_connection", connected):
+                async with project_tools.project_tools(
+                    Path(tmp), None, [], native_send=turn.send_mail if turn.native_bus else None,
+                    query_bus=turn.query_bus if turn.bus_status else None,
+                ):
+                    await listen.call_args.args[0](None, None)
+            self.assertFalse(turn.mail)
+
+        async def idle(rpc, turn):
+            # A kept harness sends from its own turn on the last session, before wake.
+            await tools(turn, [own])
+            return "Background task finished."
 
         async def run(turn):
-            self.assertTrue(turn.native_bus)
+            if turn.wake:
+                self.assertEqual(turn.prompt, wakes[0])
+                self.assertFalse(turn.peer)
+                turn.host = None
+                completed.set()
+                return False
             self.assertTrue(turn.peer)
-            self.assertFalse(turn.wake)  # wake is for a turn initiated by the harness itself
             self.assertEqual(turn.harness, harness)
             # Run the actual adapter up to its vendor boundary. Empty terminal responses
             # stand in for the provider's stream; there is no auth, process or clock.
@@ -52,36 +109,43 @@ class BusCases(unittest.IsolatedAsyncioTestCase):
                     patch.object(backends, "antigravity_quota"), patch.object(backends, "uuid7", return_value="c"), \
                     patch.object(turn, "note_acp_step_activity"):
                 await backends.PROMPTS[harness](SimpleNamespace(events=[], call=call), turn)
-            for call in case["calls"]:
-                answers.append(await turn.send_mail(bus_tool.native_args(call["args"])))
-            self.assertFalse(turn.mail)
+            if turn.number == first["turn"]:
+                await tools(turn, case["calls"])
+                self.assertEqual(prompts, [first["prompt"]])
+                if "deferred" in case:
+                    # The server releases the peer it held during this turn only at the end.
+                    feed(**case["deferred"])
+                    return False
+                if own:
+                    turn.host = (None, None)
+                    return False
+            completed.set()
             return False
 
         async def no_timer(reply, timeout):
             return await reply
 
         with patch.object(driver.Turn, "run", run), patch.object(driver, "emit", emit), \
-                patch.object(asyncio, "wait_for", no_timer):
+                patch.dict(driver.IDLE, {harness: idle} if own else {}), patch.object(driver, "IDLE_GRACE", None), \
+                patch.object(asyncio, "wait_for", no_timer), patch.object(driver.Turn, "release"):
             serving = asyncio.create_task(driver.serve(args, reader))
-            feed(kind="server", features=["native-bus"])
-            feed(**case["send"])
-            # Bound the number of event-loop handoffs, never wait for wall time.
-            for _ in range(200):
-                if serving.done() or len(answers) == len(case["calls"]):
+            feed(kind="server", features=CORPUS["features"])
+            feed(**first)
+            # Bound event-loop handoffs, never wait for wall time.
+            for _ in range(500):
+                if serving.done() or completed.is_set():
                     break
                 await asyncio.sleep(0)
             reader.feed_eof()
             self.assertEqual(await serving, 0)
-        self.assertEqual(prompts, [case["send"]["prompt"]])
-        self.assertEqual(len({s["nonce"] for s in sent}), len(case["calls"]))
-        for call, message, answer in zip(case["calls"], sent, answers, strict=True):
-            self.assertRegex(message.pop("nonce"), r"^[a-f0-9]{32}$")
-            self.assertEqual(message, {"turn": case["send"]["turn"], **call["args"]})
-            self.assertEqual(answer, {"isError": bool(call["error"]), "content": [
-                {"type": "text", "text": call["error"] or call["receipt"]}]})
+        self.assertTrue(completed.is_set())
+        self.assertEqual(prompts, [case[key]["prompt"] for key in ("send", "deferred") if key in case])
+        self.assertEqual(wakes, ["Background task finished."] if own else [])
+        self.assertFalse(sent)
 
     async def test_receive_once_and_reply_across_restart(self):
         self.assertCountEqual(CORPUS["harnesses"], ["claude", *test_driver.HARNESSES])
+        self.assertCountEqual(CORPUS["ownWakeHarnesses"], ["claude", *driver.IDLE])
         self.assertGreaterEqual(len(CORPUS["epochs"]), 2)
         for harness in test_driver.HARNESSES:
             for i, case in enumerate(CORPUS["epochs"]):
