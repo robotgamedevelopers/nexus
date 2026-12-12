@@ -1854,8 +1854,7 @@ void adminStartsAFriend() {
     CHECK(logged);
 }
 
-// `nexus_bus_status start` refuses to restart an AI whose tracked quota window is at 0% left without fallback credits
-// (e.g. Grok at 7d 0% left, Johnny, 2026-12-05), while allowing Antigravity or extra-credit accounts (`creditsAvailable_`).
+// A meter is information only. A down driver can be started even at the included limit or on extra usage.
 void adminStartZeroQuota() {
     const fs::path root = fs::current_path() / "admin-start-zero";
     fs::remove_all(root);
@@ -1899,22 +1898,18 @@ void adminStartZeroQuota() {
     breakDown("cy", "c-zero");
     breakDown("bo", "c-cred");
     g.hub->reportQuota("c-zero", 10080, 100);
-    g.hub->setVerifiedQuota("c-cred", 100, -1, 50, true);
+    g.hub->reportQuota("c-cred", 10080, 113);
 
     const pid_t before = g.host.next;
-    const std::string refused = g.query("ada", driver::BusQuery{0, {}, "start cy"});
-    CHECK(has(refused, "0% credits left (7d 0% left)") && has(refused, "was not started"));
-    g.serve();
-    CHECK(g.host.next == before && g.shown("cy") == sync::Activity::Down);
-    bool loggedZero = false;
-    for (const std::string& line : g.logged) loggedZero = loggedZero || has(line, "has 0% credits left (7d 0% left)");
-    CHECK(loggedZero);
-
-    // Extra-credit / fallback accounts (`creditsAvailable_`) are allowed to start even at 0% included quota.
-    const std::string allowed = g.query("ada", driver::BusQuery{0, {}, "start bo"});
-    CHECK(has(allowed, "its driver starts now"));
-    g.serve();
-    CHECK(g.host.next == before + 1);
+    for (const char* ai : {"cy", "bo"}) {
+        const std::string reply = g.query("ada", driver::BusQuery{0, {}, std::string("start ") + ai});
+        CHECK(has(reply, "its driver starts now"));
+        g.serve();
+        CHECK(g.shown(ai) != sync::Activity::Down && g.proc(ai) != nullptr);
+    }
+    CHECK(g.host.next == before + 2);
+    const std::string who = g.hub->busStatus(g.ids["ada"], "who bo");
+    CHECK(has(who, "7d 113% used") && !has(who, "0% credits left"));
     fs::remove_all(root);
 }
 

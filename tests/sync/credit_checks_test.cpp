@@ -266,7 +266,9 @@ void a_lookups_line_reads_as_numbers_only() {
     CHECK(readUsage("27 11 3\n") == (UsageReading{27, 11, 3, false, 0}));
     CHECK(readUsage("-1 -1 37 1") == (UsageReading{-1, -1, 37, true, 0}));
     CHECK(readUsage("40 -1 100 0 1796093600\n") == (UsageReading{40, -1, 100, false, 1796093600}));
-    CHECK(readUsage("101 200 -7 0 0") == (UsageReading{-1, -1, -1, false, 0}));     // out of range: not read
+    CHECK(readUsage("101 200 -7 0 0") == (UsageReading{101, 200, -1, false, 0}));
+    CHECK(readUsage("2147483648 -1 -1") == (UsageReading{}));
+    CHECK(!readUsage("-1 -1 -1\nbucket 300 2147483648"));
     CHECK(readUsage("40 -1 100 2 soon") == (UsageReading{40, -1, 100, false, 0}));  // not 1, not a number: defaults
     CHECK(readUsage("40 -1 100 0 -5") == (UsageReading{40, -1, 100, false, 0}));
     CHECK(readUsage("-1 -1 -1 1 1796093600\nbucket 300 40 gemini-4-carbon\nbucket 300 100 claude-opus-5-5\n") ==
@@ -340,6 +342,24 @@ struct World {
         CHECK(!c.out || c.account == on + "@example.test" || c.account == on);
     }
 };
+
+void hub_extra_usage_is_not_zero_credit() {
+    World w;
+    CHECK(w.to(1, "two"));
+    w.hub.takeUsageAsked();
+    w.hub.usageLooked("two", readUsage("112 -1 100 1 0\nbucket 300 115"));
+    CHECK(w.credits(1) == Credits{});
+    const std::string who = w.hub.busStatus(2, "who ada");
+    CHECK(who.find("7d 112% used") != std::string::npos);
+    CHECK(who.find("5h 115% used") != std::string::npos);
+    CHECK(who.find("0% credits left") == std::string::npos);
+    CHECK(!w.hub.friends()[0].leastLeft.has_value());
+    // Explicit extra usage also covers a meter exactly at its included limit.
+    w.hub.usageLooked("two", UsageReading{100, -1, 100, true, kReset});
+    CHECK(w.credits(1) == Credits{});
+    CHECK(!w.hub.friends()[0].leastLeft.has_value());
+    CHECK(w.hub.friends()[0].offline.empty());
+}
 
 // The person's switch asks for the new account's credits: ready while the lookup runs, ready when it has credits.
 void hub_switch_with_credits_is_ready() {
@@ -766,6 +786,7 @@ struct Case {
 };
 
 const Case kCases[] = {
+    {"hub_extra_usage_is_not_zero_credit", hub_extra_usage_is_not_zero_credit},
     {"hub_usage_says_why", hub_usage_says_why},
     {"wait_before_lookup", wait_before_lookup},
     {"switch_to_an_account_with_credits_is_ready", switch_to_an_account_with_credits_is_ready},

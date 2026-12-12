@@ -146,7 +146,7 @@ inline std::optional<UsageReading> readUsage(const std::string& text) {
     std::int64_t weekly = 0, fable = 0, shortWindow = 0;
     if (!number(words[0], true, &weekly) || !number(words[1], true, &fable) || !number(words[2], true, &shortWindow))
         return std::nullopt;
-    const auto percent = [](std::int64_t v) { return v >= 0 && v <= 100 ? static_cast<int>(v) : -1; };
+    const auto percent = [](std::int64_t v) { return v >= 0 && v <= INT32_MAX ? static_cast<int>(v) : -1; };
     UsageReading reading{percent(weekly), percent(fable), percent(shortWindow), false, 0};
     std::int64_t beyond = 0, resetAt = 0;
     if (words.size() > 3 && number(words[3], false, &beyond)) reading.beyond = beyond == 1;
@@ -155,7 +155,7 @@ inline std::optional<UsageReading> readUsage(const std::string& text) {
         const auto& b = lines[i];
         if (b.size() < 3 || b.size() > 4 || b[0] != "bucket") return std::nullopt;
         std::int64_t mins = 0, pct = 0;
-        if (!number(b[1], false, &mins) || !number(b[2], false, &pct) || mins < 1 || mins > 525600 || pct < 0 || pct > 100)
+        if (!number(b[1], false, &mins) || !number(b[2], false, &pct) || mins < 1 || mins > 525600 || pct < 0 || pct > INT32_MAX)
             return std::nullopt;
         reading.buckets.push_back({static_cast<unsigned>(mins), static_cast<unsigned>(pct), b.size() > 3 ? b[3] : std::string{}});
     }
