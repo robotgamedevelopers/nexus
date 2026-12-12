@@ -2017,7 +2017,9 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     await settle();
     const ask = host.harness.start.ledger;
     assert.ok(ask);
-    host.take();
+    const sweep = host.take().find(m => m.kind === 'ledger');
+    assert.ok(sweep?.kind === 'ledger' && sweep.action === 'list');
+    driver.feed(line({kind: 'bus-result', nonce: sweep.nonce, receipt: '', error: ''}));
     const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
     const sent = host.take().find(m => m.kind === 'ledger');
     assert.ok(sent?.kind === 'ledger');
@@ -2033,6 +2035,15 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     // the trace check's cap (tests/model/tlc.cmake, tlc_claude_driver_trace_unit).
     driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'Off duty: reading.', error: ''}));
     assert.equal((await duty).receipt, 'Off duty: reading.');
+    host.harness.emit(result(S));
+    await settle();
+    const after = host.take().find(m => m.kind === 'ledger');
+    assert.ok(after?.kind === 'ledger' && after.action === 'list');
+    driver.feed(line({kind: 'bus-result', nonce: after.nonce, receipt: '', error: ''}));
+    assert.deepEqual(host.trace.records.map(r => r['op']), [
+        'init', 'checked', 'server', 'send', 'bus-send', 'apply', 'push', 'take', 'bus-send', 'bus-send',
+        'result', 'bus-send',
+    ]);
 });
 
 void test('nexus_own and nexus_duty check their fields before asking', async () => {

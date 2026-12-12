@@ -1626,7 +1626,6 @@ export class Driver {
             textOpen: false, held: '', streamed: new Set(), steers: [],
         };
         this.open = t;
-        this.jobSweeper.kick();     // finished jobs' declarations go as the turn starts (docs/coming-back.md)
         this.pending = {};
         this.finished = [];
         this.commands = 0;
@@ -1635,6 +1634,8 @@ export class Driver {
             // Nothing held (none woke, or the harness started again since): a wake's prompt is the turn's prompt.
             this.syncBusy();
             this.record('send', { turn });
+            // The sweep writes its own bus-send, so record the turn before it asks the ledger.
+            this.jobSweeper.kick();
             this.enqueue(() => this.begin(t));
             return;
         }
@@ -1651,6 +1652,7 @@ export class Driver {
         t.pushed = true;
         t.taken = true;
         this.record('send', { turn, kind: own });
+        this.jobSweeper.kick();
         this.syncBusy();
         for (const m of held) {
             if (this.ended) return;
@@ -2609,7 +2611,8 @@ export class Driver {
         }
         this.write(done);
         // Stopped or not: finished jobs' declarations go now, and while any is held, every kSweepEveryMs.
-        this.jobSweeper.kick();
+        // Finish the enclosing result or stop step before the sweep writes its own bus-send.
+        queueMicrotask(() => { if (!this.ended) this.jobSweeper.kick(); });
         this.reportTitle();
     }
 }
