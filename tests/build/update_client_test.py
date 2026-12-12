@@ -46,7 +46,7 @@ def make_local_signer(base: Path, name: str):
     return cert_hash, kc, req
 
 
-def make_app(app: Path, marker_text: str, signer=None):
+def make_app(app: Path, marker_text: str, signer=None, version=None):
     macos = app / "Contents" / "MacOS"
     res = app / "Contents" / "Resources"
     macos.mkdir(parents=True)
@@ -60,7 +60,8 @@ def make_app(app: Path, marker_text: str, signer=None):
         f'<key>CFBundleIdentifier</key><string>{IDENTIFIER}</string>\n'
         '<key>CFBundleExecutable</key><string>Nexus</string>\n'
         '<key>LSUIElement</key><true/>\n'
-        '</dict></plist>\n'
+        + (f'<key>CFBundleVersion</key><string>{version}</string>\n' if version else '')
+        + '</dict></plist>\n'
     )
     (res / "client-module.txt").write_text(marker_text)
     if signer is None:
@@ -129,7 +130,35 @@ def main():
         calls2 = tcc_log.read_text().splitlines()
         assert calls2 == [f"reset {svc} {IDENTIFIER}" for svc in EXPECTED_TCC_SERVICES], calls2
 
-    print("update_client_test: all 5 macOS upgrade/TCC cases passed")
+        # 6. Versions (CFBundleVersion): an older client is refused whoever signed it, the installed one untouched;
+        #    the same or a newer one installs; --allow-downgrade installs an older one; one with no version is refused
+        #    in place of one that has a version.
+        vdst = tmp / "Versioned.app"
+        v10 = tmp / "v1.0.10.app"
+        v9 = tmp / "v1.0.9.app"
+        v10b = tmp / "v1.0.10b.app"
+        v11 = tmp / "v1.1.app"
+        none = tmp / "vnone.app"
+        make_app(v10, "1.0.10\n", signer1, version="1.0.10")
+        make_app(v9, "1.0.9\n", signer1, version="1.0.9")
+        make_app(v10b, "1.0.10b\n", signer1, version="1.0.10")
+        make_app(v11, "1.1\n", signer1, version="1.1")
+        make_app(none, "none\n", signer1)
+        run(str(updater), str(v10), str(vdst), env=env)
+        marker = vdst / "Contents/Resources/client-module.txt"
+        old = run(str(updater), str(v9), str(vdst), env=env, check=False)
+        assert old.returncode != 0 and "older than the installed 1.0.10" in old.stdout + old.stderr, old
+        assert marker.read_text() == "1.0.10\n"
+        nov = run(str(updater), str(none), str(vdst), env=env, check=False)
+        assert nov.returncode != 0 and marker.read_text() == "1.0.10\n", nov
+        run(str(updater), str(v10b), str(vdst), env=env)
+        assert marker.read_text() == "1.0.10b\n"
+        run(str(updater), str(v11), str(vdst), env=env)
+        assert marker.read_text() == "1.1\n"
+        run(str(updater), "--allow-downgrade", str(v9), str(vdst), env=env)
+        assert marker.read_text() == "1.0.9\n"
+
+    print("update_client_test: all 6 macOS upgrade/TCC/version cases passed")
 
 
 if __name__ == "__main__":
