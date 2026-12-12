@@ -12,8 +12,14 @@ on:
 permissions:
   contents: read
 
+# One group per workflow and pull request number: a newer push to a pull request cancels that PR's older run, queued
+# or running (cancel-in-progress on pull requests only). A push run is never cancelled: each commit has a group of its
+# own. The cancelled run ends at once because its verdict jobs skip in a cancelled run (if: !cancelled(), not
+# always(), which queued them after the cancel and held the group until a Linux runner came free).
 concurrency:
-  group: app-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -119,7 +125,7 @@ jobs:
   app-everywhere-legs:
     name: app-everywhere-legs
     needs: [build, apple, windows]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -150,7 +156,7 @@ jobs:
       || ((needs.app-everywhere-legs.outputs.state != 'passed' && needs.app-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-everywhere-legs]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}
