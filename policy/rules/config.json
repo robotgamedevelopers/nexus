@@ -419,6 +419,10 @@
     "tool_chevron_size": 16,
     "tool_chevron_gap": 8,
     "tool_chevron_ink": "#d8d8d8",
+    "group_tools": true,
+    "work_ellipsis": false,
+    "inline_details": false,
+    "warning_width": 0,
     "work_lines": 3
   },
   "ui_style": {

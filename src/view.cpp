@@ -219,6 +219,7 @@ enum class Part : unsigned char {
     PersonBubble,
     PendingBubble,
     CaptionBubble,
+    NoticeBubble,
     MessageCard,
     FocusedCard,
     SelectorCard,
@@ -439,12 +440,14 @@ struct BoxRecipe {
                 box.maxWidth = prLayoutLengthPercent(part == Part::Bubble ? look.ui.bubble_max_percent : look.ui.person_bubble_max_percent);
                 padding(box, look.ui.bubble_padding_y * k, look.ui.bubble_padding_x * k, look.ui.bubble_padding_y * k, look.ui.bubble_padding_x * k);
                 break;
+            case Part::NoticeBubble:
             case Part::CaptionBubble:
             case Part::CreditsBubble:
             case Part::SwitchBubble:
             case Part::CompactionBubble:
                 box.display = PrLayoutDisplay_Block;
-                box.maxWidth = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
+                box.maxWidth = prLayoutLengthPercent(part == Part::NoticeBubble && look.transcriptStyle.warningWidth > 0
+                    ? look.transcriptStyle.warningWidth : look.transcriptStyle.replyWidth);
                 padding(box, look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k,
                     look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k);
                 break;
@@ -563,6 +566,7 @@ struct DecorationRecipe {
             case Part::PendingBubble:
             case Part::PersonBubble:
             case Part::Bubble:
+            case Part::NoticeBubble:
             case Part::CaptionBubble:
             case Part::Tools:
                 d.background = prColor16FromColor(rgb(look.transcriptStyle.fill));
@@ -2107,7 +2111,7 @@ struct Builder {
     // when the detail does not start between two characters.
     void detailNotice(PrLayoutNode bubble, const Tab& tab, std::size_t index, const Entry& e) {
         const std::size_t start = e.detailStart;
-        if (start > e.text.size() || (start < e.text.size() && (static_cast<unsigned char>(e.text[start]) & 0xc0) == 0x80)) {
+        if (look.transcriptStyle.inlineDetails || start > e.text.size() || (start < e.text.size() && (static_cast<unsigned char>(e.text[start]) & 0xc0) == 0x80)) {
             message(bubble, e.text, EntryKind::Notice);
             return;
         }
@@ -2704,7 +2708,7 @@ struct Builder {
             uint32_t lines = 1;
             for (char c : e.text)
                 lines += c == '\n' ? 1 : 0;
-            const bool joins = e.kind == EntryKind::Tool && i != 0 && entries[i - 1].kind == EntryKind::Tool &&
+            const bool joins = look.transcriptStyle.groupTools && e.kind == EntryKind::Tool && i != 0 && entries[i - 1].kind == EntryKind::Tool &&
                 !items.first.empty() && items.first.back() + items.count.back() == i;
             if (joins) {
                 items.lines.back() += 1;
@@ -5281,7 +5285,8 @@ struct Builder {
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
                     e.kind == EntryKind::Person ? kPrLayoutNodeNone :
                     element(entry, compaction ? Part::CompactionBubble :
-                        switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
+                        !switched.empty() ? Part::SwitchBubble :
+                        e.kind == EntryKind::Notice ? Part::NoticeBubble : Part::CaptionBubble);
                 if (compaction) {
                     // A compaction: one line, bold white in the light blue bubble (Glenn, 2026-12-01: "Can we have compacting
                     // as a green bubble?", "bold white text"). The last one shown, while the harness compacts again
@@ -5418,7 +5423,7 @@ struct Builder {
     }
 
     // One tool line of a work group under `parent`, as the transcript shows it: its tool's prompt or compact label, in
-    // its tool's ink, and its links, cut to fit `room` at the last whole character, with no mark.
+    // its tool's ink, and its links, cut to fit `room` at the last whole character, optionally with an ellipsis.
     PrLayoutNode workLine(PrLayoutNode parent, std::string_view summary, PrKitTextStyle line, float room) {
         const auto separator = summary.find(": ");
         const auto& prompts = look.transcriptStyle.toolPrompts;
@@ -5426,7 +5431,9 @@ struct Builder {
         const bool customPrompt = separator != summary.npos && prompts.find(tool) != prompts.end();
         const bool readPath = tool == "Read" && separator != summary.npos;
         const auto full = workLabel(summary);
-        const auto preview = ellipsize(full, room, [&](std::string_view text) { return menuTextWidth(text, PrKitTextRole_Mono); }, "");
+        const auto preview = ellipsize(full, room, [&](std::string_view text) {
+            return menuTextWidth(text, PrKitTextRole_Mono);
+        }, look.transcriptStyle.workEllipsis ? "…" : "");
         const auto node = toolLine(parent, full, preview, line);
         const auto& style = look.transcriptStyle;
         const auto toolInk = style.toolInks.find(tool);
@@ -5706,13 +5713,13 @@ struct Builder {
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (!view.problem.empty()) {
             afterTranscript = true;
-            message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.problem, EntryKind::Notice);
+            message(element(element(column, Part::ReplyRow), Part::NoticeBubble), view.problem, EntryKind::Notice);
         }
         if (view.signInFeedback && view.windowApp.signInAccount.name.empty()) {
             const auto feedback = view.signInFeedback(tab.id);
             if (!feedback.empty()) {
                 afterTranscript = true;
-                message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+                message(element(element(column, Part::ReplyRow), Part::NoticeBubble), feedback, EntryKind::Notice);
             }
         }
         // How much text was cut to fit the prompt, on the tab it was cut on, there too: the transcript went to its end
@@ -10033,7 +10040,7 @@ PromptStyle askedPromptOf(const View& view) {
 }
 TranscriptStyle askedTranscriptOf(const View& view) {
     TranscriptStyle transcript = view.windowApp.transcriptStyle;
-    if (view.fullWidthMessages) transcript.replyWidth = 100;
+    if (view.fullWidthMessages) transcript.replyWidth = transcript.warningWidth = 100;
     return transcript;
 }
 UiMetrics askedUiOf(const View& view) {
@@ -10067,7 +10074,6 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     if (scaleChanged || cardChanged) view.tabWidths.clear();
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
         if (uiChanged || transcriptChanged) {
-            view.items.clear();
             view.tableWholeWords.clear();   // kept by the fonts' addresses, which a new set of fonts may reuse
             view.findStale = true;  // what the find bar searches is what the transcript shows
         }
@@ -10077,20 +10083,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         if (look.fonts != surface.fonts) { view.clockFont.reset(); view.connectingFont.reset(); }
         look.fonts = surface.fonts;
         look.flags = surface.flags;
-        if (look.transcriptStyle.showNotices != askedTranscript.showNotices ||
-            look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
-            look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
-            look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
-            look.transcriptStyle.hideModeFoldsPeerTalk != askedTranscript.hideModeFoldsPeerTalk ||
-            look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||
-            look.transcriptStyle.showTools != askedTranscript.showTools ||
-            look.transcriptStyle.codeSizeOffset != askedTranscript.codeSizeOffset ||
-            look.transcriptStyle.listItemGapLines != askedTranscript.listItemGapLines ||
-            look.transcriptStyle.headingGapLines != askedTranscript.headingGapLines ||
-            look.transcriptStyle.leadGapLines != askedTranscript.leadGapLines ||
-            look.transcriptStyle.listGap != askedTranscript.listGap ||
-            look.transcriptStyle.replyWidth != askedTranscript.replyWidth ||
-            look.prompt.width != askedPrompt.width) {
+        // Group boundaries and measured heights depend on presentation in both visibility modes.
+        if (uiChanged || transcriptChanged || look.prompt.width != askedPrompt.width) {
             view.items.clear();
             view.hiddenItems.clear();
         }
