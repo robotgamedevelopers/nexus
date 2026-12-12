@@ -3,6 +3,7 @@
 #include "core/platform/platform.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -29,6 +30,14 @@ std::string take_and_scrub_env(const char* name) {
 #if defined(_WIN32)
     _putenv_s(name, "");
 #else
+    // unsetenv only drops environ's pointer: the value's bytes stay in the process's initial environment block,
+    // which /proc/<pid>/environ (Linux) and KERN_PROCARGS2 / ps -E (macOS) show to every process of the same user
+    // for this process's whole life. Overwrite them in place first (getenv points into that block).
+    if (char* raw = std::getenv(name)) {
+        volatile char* p = raw;
+        const std::size_t n = std::strlen(raw);
+        for (std::size_t i = 0; i < n; ++i) p[i] = '\0';
+    }
     ::unsetenv(name);
 #endif
     return out;
