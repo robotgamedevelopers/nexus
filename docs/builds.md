@@ -819,7 +819,8 @@ the same. A drain stops every service as the server exits at its quiet point, an
 serves: the board is down for the moment between, and comes back on the same address.
 
 Install does not place the client (`nexus.app`), the PATH link or the policy bundle. Those stay with the deploy
-(`docs/roadmap.sexp`, `install-client`).
+(`docs/roadmap.sexp`, `install-client`). The client policy bundle the deploy applies on the server's machine reaches every linked
+window over the link (`docs/ui-configuration.md`, "The UI comes from the server").
 The deploy is `tools/nexus-deploy-main [<commit>]` (`DRY_RUN=1` builds, tests, stages and places only), run from a copy
 kept outside the checkout it deploys from (`NEXUS_DEPLOY_SRC`, `NEXUS_DEPLOY_WORK`). The claude driver's non-compiled
 files are copied by the list in `drivers/claude/package.json` (`tools/nexus-deploy-driver-files.cmake`), never by a
