@@ -1982,7 +1982,18 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     await settle();
     const ask = host.harness.start.ledger;
     assert.ok(ask);
-    host.take();
+    // The automatic sweep also asks the ledger at each turn boundary. Answer it so the driver's
+    // delivery timer cannot outlive the test, and check its bus step follows the boundary in the trace.
+    const answerSweep = (boundary: string): void => {
+        const requests = host.take().filter(m => m.kind === 'ledger');
+        assert.equal(requests.length, 1);
+        const request = requests[0];
+        assert.ok(request?.action === 'list' && request.turn === 1);
+        driver.feed(line({kind: 'bus-result', nonce: request.nonce, receipt: '', error: ''}));
+        const ops = host.trace.records.map(r => r['op']);
+        assert.ok(ops.includes(boundary) && ops.lastIndexOf('bus-send') > ops.lastIndexOf(boundary), ops.join(' '));
+    };
+    answerSweep('send');
     const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
     const sent = host.take().find(m => m.kind === 'ledger');
     assert.ok(sent?.kind === 'ledger');
@@ -1998,6 +2009,10 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     // the trace check's cap (tests/model/tlc.cmake, tlc_claude_driver_trace_unit).
     driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'Off duty: reading.', error: ''}));
     assert.equal((await duty).receipt, 'Off duty: reading.');
+    host.harness.emit(init(S));
+    host.harness.emit(result(S));
+    await settle();
+    answerSweep('result');
 });
 
 void test('nexus_own and nexus_duty check their fields before asking', async () => {
