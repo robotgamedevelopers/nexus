@@ -1561,8 +1561,9 @@
    :note "2026-11-30, origin/main fd007082: src/server/driver_messages.cpp:22-58 holds the table that classifies a harness failure in C++. Move it to server Starlark.")
   (:id "t-mn-3" :type :task :title "Quota and plan rules per harness as data" :state :todo
    :note "2026-11-30, origin/main fd007082: backends.py:36-70 and codex_account.py:14. One per-harness table of quota and plan rules in data.")
-  (:id "t-mn-4" :type :task :title "Wake prompt text from one source" :state :todo
-   :note "2026-11-30, origin/main fd007082: the wake text is in driver.ts:1155-1171 and in backends.py:1039-1045. One source, as data.")
+  (:id "t-mn-4" :type :task :title "Wake prompt text from one source" :state :done
+   :note "The RPC package ships wake.json and the Claude build copies that file. The same data sets the summary words, result count limit and line length. The harness still owns delivery of the full results."
+   :evidence ("drivers/rpc/nexus_rpc/wake.json" "tests/driver/wake_cases.json" "drivers/claude/test/unit/wake.test.ts" "drivers/rpc/test_driver.py WakeSummaries"))
   (:id "t-mn-5" :type :task :title "Resume and recovery text and limits as policy" :state :todo
    :note "2026-11-30, origin/main fd007082: supervisor.h:93 and 113-114, and the back-off in supervisor.cpp. The text and the limits move to policy; the supervisor keeps the mechanism.")
   (:id "t-mn-6" :type :task :title "The gh allowlist as data" :state :todo

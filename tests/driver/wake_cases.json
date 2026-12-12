@@ -1,0 +1,9 @@
+{
+  "cases": [
+    { "results": [], "prompt": "Sub-agents finished." },
+    { "results": ["worker: done"], "prompt": "1 sub-agent finished:\n- worker: done" },
+    { "results": ["a: one", "b: two"], "prompt": "2 sub-agents finished:\n- a: one\n- b: two" },
+    { "results": ["task"], "commands": 1, "prompt": "1 background command finished:\n- task" },
+    { "results": ["a", "build", "test"], "commands": 2, "prompt": "1 sub-agent and 2 background commands finished:\n- a\n- build\n- test" }
+  ]
+}
