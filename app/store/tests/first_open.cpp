@@ -1,0 +1,106 @@
+// Drop the new store's directory entry on power loss unless its parent was flushed.
+// MemFs already models the durability of the log name and its contents separately.
+#include "store.h"
+
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace nexus::app::store;
+
+namespace {
+constexpr const char* root = "base";
+constexpr const char* dir = "base/store";
+
+class FirstOpenFs final : public MemFs {
+public:
+    bool fail_parent = false;
+    bool skip_parent = false;
+    bool published = false;
+
+    Status sync_dir(const std::string& path) override {
+        if (path != root) return MemFs::sync_dir(path);
+        if (fail_parent) return Status::failed("parent flush failed");
+        if (skip_parent) return Status::ok();
+        Status st = MemFs::sync_dir(path);
+        published = st.is_ok();
+        return st;
+    }
+};
+
+bool put_first(Store& s) {
+    return s.transact([](Transaction& tx) { return tx.put("cards", "one", Bytes{42}); }).is_ok();
+}
+
+bool check_retry() {
+    FirstOpenFs fs;
+    std::unique_ptr<Store> s;
+    if (!fs.make_dir(root).is_ok()) return false;
+    fs.fail_parent = true;
+    Status st = Store::open(fs, dir, {}, s);
+    if (st.message() != "parent flush failed" || s || fs.is_locked_exclusive(dir)) return false;
+    // mkdir now sees an existing directory. It still needs its first parent flush.
+    fs.fail_parent = false;
+    if (!Store::open(fs, dir, {}, s).is_ok() || !fs.published || !put_first(*s)) return false;
+    s.reset();
+    fs.clean_reboot();
+    fs.fail_parent = true; // Opening an established log need not write to its parent.
+    return Store::open(fs, dir, {}, s).is_ok() && s->seq() == 1;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    // Optional CMake walk interface: SEED STEPS OUT [--faulty-parent].
+    const bool trace = argc == 4 || argc == 5;
+    FirstOpenFs fs;
+    fs.skip_parent = argc == 5 && std::string(argv[4]) == "--faulty-parent";
+    if (!fs.make_dir(root).is_ok()) return 1;
+    std::vector<FirstOpenFs> cuts;
+    std::vector<std::string> ops;
+    fs.set_step_observer([&](const char* op, const std::string& path) {
+        cuts.push_back(fs);
+        ops.emplace_back(path == root ? "parent" : op);
+    });
+    std::unique_ptr<Store> s;
+    if (!Store::open(fs, dir, {}, s).is_ok() || !put_first(*s)) return 1;
+    fs.set_step_observer({});
+    cuts.push_back(fs);
+    ops.emplace_back("ack");
+
+    std::ofstream out;
+    if (trace) {
+        out.open(argv[3]);
+        out << "---- MODULE FirstOpenData ----\nTrace == <<\n";
+    }
+    for (std::size_t i = 0; i < cuts.size(); ++i) {
+        auto& image = cuts[i];
+        image.set_step_observer({});
+        const bool published = image.published;
+        image.clean_reboot();
+        if (!published) image.mark_dir_removed(dir);
+        std::unique_ptr<Store> restored;
+        if (!Store::open(image, dir, {}, restored).is_ok()) return 1;
+        const auto row = restored->get("cards", "one");
+        const bool recovered = restored->seq() == 1 && row && row->value == Bytes{42};
+        if (trace) {
+            out << (i ? ",\n" : "") << "[op |-> \"" << ops[i] << "\", published |-> "
+                << (published ? "TRUE" : "FALSE") << ", recovered |-> " << (recovered ? "TRUE" : "FALSE") << "]";
+        } else if (ops[i] == "ack" ? !recovered : (restored->seq() != 0 || row)) {
+            std::fprintf(stderr, "wrong recovery at %s, seq %llu\n", ops[i].c_str(),
+                         static_cast<unsigned long long>(restored->seq()));
+            return 1;
+        }
+        if (!recovered && !put_first(*restored)) return 1;
+    }
+    if (trace) {
+        out << "\n>>\n====\n";
+        out.close();
+        if (!out) return 1;
+    } else if (!check_retry()) {
+        std::fprintf(stderr, "parent flush failure or retry mishandled\n");
+        return 1;
+    }
+    std::printf("first open records %zu\n", cuts.size());
+    return 0;
+}
