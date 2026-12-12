@@ -78,6 +78,11 @@ if(NEXUS_SERVER_PARTS)
         target_link_libraries(label_walk PRIVATE nexus_window_logic)
         target_compile_options(label_walk PRIVATE ${warnings})
         add_dependencies(model_checks label_walk)
+        # The foreground each title is observed with (src/terminal_watch.h waitTitle), for TabLabelForegroundTrace.tla.
+        add_executable(label_foreground_walk label_foreground_walk.cpp)
+        target_link_libraries(label_foreground_walk PRIVATE nexus_window_logic nexus_terminal_watch)
+        target_compile_options(label_foreground_walk PRIVATE ${warnings})
+        add_dependencies(model_checks label_foreground_walk)
     endif()
 
     # The board scroller's walk (src/scroll_glide.h), for GlideTrace.tla.
@@ -790,6 +795,19 @@ if(NEXUS_WINDOW_LOGIC)
     tlc_test(tlc_label_trace_three_remotes TabLabelTrace TabLabelTrace.cfg pass LABEL SEED 4 STEPS 1000 AIS 3)
     tlc_test(tlc_label_trace_faulty_before_rejected TabLabelTrace TabLabelTrace.cfg invariant PROPERTY TraceMatches
              LABEL SEED 1 STEPS 1000 AIS 2 FAULTY before)
+endif()
+# The foreground each title is observed with (src/terminal_watch.h waitTitle): TabLabelForeground.tla, the frame that
+# took a title at once rejected (the race window_terminal met on Linux, 2026-12-12), and the code's walks against it.
+tlc_test(tlc_label_foreground_spec TabLabelForeground TabLabelForeground.cfg pass WORKERS 4 CAP 300)
+tlc_test(tlc_witness_label_ungated WLabelUngated WLabelUngated.cfg invariant PROPERTY BeforeIsLocal)
+if(NEXUS_WINDOW_LOGIC)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_label_foreground_trace_seed_${seed} TabLabelForegroundTrace TabLabelForegroundTrace.cfg pass
+                 SIMPLEWALK label_foreground_walk DATA TabLabelForegroundTraceData SEED ${seed} STEPS 1000)
+    endforeach()
+    tlc_test(tlc_label_foreground_trace_faulty_ungated_rejected TabLabelForegroundTrace TabLabelForegroundTrace.cfg
+             invariant PROPERTY TraceMatches SIMPLEWALK label_foreground_walk DATA TabLabelForegroundTraceData SEED 1
+             STEPS 1000 FAULTY ungated)
 endif()
 
 # The UI voice's session (src/ui_audio_session.h): UiAudio.tla, every property; and the worker before its stall check,

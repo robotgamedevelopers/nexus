@@ -1,12 +1,15 @@
 // Unit tests of a terminal tab's label in ssh (src/remote.h): an ssh command line's destination, its match to a fleet
-// machine, the machine list's parsing and loading through a fake command runner, and the label across sessions. Pure
-// logic: no OS, no clock, no process, no network.
+// machine, the machine list's parsing and loading through a fake command runner, and the label across sessions, with
+// the title waiting for the foreground poll (src/terminal_watch.h waitTitle). Pure logic: no OS, no clock, no process,
+// no network, no threads: the 250 ms poll is a call the test makes.
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 #include "remote.h"
+#include "terminal_watch.h"
 
 namespace {
 
@@ -263,6 +266,169 @@ void aTitleSetBeforeTheSessionIsSeenIsNotTheTabs() {
     CHECK(first.l.label("nova@remote: left").empty());
 }
 
+// One terminal tab as PraxTerminals runs it (terminals.cpp observe and run), with the threads and the 250 ms poll made
+// calls the test makes and a made-up clock: the program in the foreground and its title are the test's, a poll round
+// is begun, reads the foreground and commits when the test says, and each frame does what observe does. The helpers
+// are the real ones (waitTitle, titleRoundDone, commitPollForeground, TabLabel); the observe/take/run glue around
+// them is re-implemented here, not run (window_terminal runs it).
+constexpr int kShell = 100;
+constexpr int kSshGroup = 200;
+
+struct Tab {
+    // The terminal: its foreground process group, the remote label of its arguments, and the title it set.
+    int group = kShell;
+    std::string remote;
+    std::string title;
+    // The poll thread's, under the lock.
+    ForegroundSeen shared;
+    std::uint64_t watchAsked = 0, watchDone = 0;
+    bool recheck = false;
+    // The frame thread's.
+    ForegroundSeen seen;
+    TitleWait wait;
+    std::uint64_t asked = 0, done = 0;
+    TabLabel label;
+    double time = 1000;
+
+    struct Round {
+        ForegroundSeen snap;
+        std::uint64_t covers = 0;
+        int group = -1;
+        std::string remote;
+    };
+    Round begin() {
+        recheck = false;
+        return Round{shared, watchAsked, -1, {}};
+    }
+    void read(Round& r) const {
+        r.group = group;
+        r.remote = pollNeedsArguments(r.snap, group, kShell) ? remote : r.snap.remote;
+    }
+    void commit(Round& r) {
+        const PollCommit c = commitPollForeground(shared, r.snap, r.group, r.remote);
+        recheck = recheck || c.recheck;
+        titleRoundDone(watchDone, r.covers, c.recheck);
+    }
+    void poll() {
+        Round r = begin();
+        read(r);
+        commit(r);
+    }
+    void frame() {
+        takeForegroundWatch(shared, seen);      // take(), under the lock
+        done = watchDone;
+        if (waitTitle(wait, title, done, asked)) {
+            watchAsked = asked;
+            recheck = true;
+        }
+        label.observe(seen.remote, wait.taken, time);
+        time += 1.0 / 60;
+    }
+    std::string shown() const { return label.label(title); }
+    void ssh(const std::string& to, const std::string& remoteTitle) {
+        group = kSshGroup;
+        remote = to;
+        title = remoteTitle;
+    }
+    void exitSsh(const std::string& lastTitle) {
+        title = lastTitle;
+        group = kShell;
+        remote.clear();
+    }
+};
+
+// window_terminal on Linux (2026-12-12): ssh set its title in the frames before the 250 ms poll saw ssh, and the label
+// took that title as the tab's own, so after `exit` the tab kept the remote's title. The title waits for a round.
+void aTitleBeforeThePollSeesSshIsNotTheTabs() {
+    Tab t;
+    t.title = "sh";
+    t.poll();
+    t.frame();
+    t.poll();
+    t.frame();
+    CHECK(t.shown() == "sh" && t.label.before() == "sh");
+    // ssh starts and its remote side sets the title; frames come before any poll reads the foreground.
+    t.ssh("space", "nova@remote: ~");
+    t.frame();
+    CHECK(t.recheck);                           // the poll thread is asked for a round at once
+    t.frame();
+    t.frame();
+    CHECK(t.label.before() == "sh");            // the remote's title is not the tab's own
+    // The round: ssh in the foreground, and the title is taken with it.
+    t.poll();
+    t.frame();
+    CHECK(t.shown() == "space");
+    t.title = "vim notes.txt";
+    t.frame();
+    t.poll();
+    t.frame();
+    CHECK(t.shown() == "space");
+    // exit: the remote side's last title is left set, and the tab has its own label back.
+    t.exitSsh("nova@remote: left behind");
+    t.frame();
+    t.frame();
+    t.poll();
+    t.frame();
+    CHECK(t.shown() == "sh");
+    t.time += kSessionTailSeconds;
+    t.frame();
+    t.poll();
+    t.frame();
+    CHECK(t.shown() == "sh");
+    // The shell's next title is the tab's again.
+    t.title = "make";
+    t.frame();
+    t.poll();
+    t.frame();
+    CHECK(t.shown() == "make" && t.label.before() == "make");
+}
+
+// A round that began before the title was seen does not take it: its foreground may be from before ssh started.
+void aRoundBegunBeforeTheTitleDoesNotTakeIt() {
+    Tab t;
+    t.title = "sh";
+    t.poll();
+    t.frame();
+    t.poll();
+    t.frame();
+    Tab::Round early = t.begin();
+    t.read(early);                               // reads the shell
+    t.ssh("space", "nova@remote: ~");
+    t.frame();                                   // asks for a round
+    t.commit(early);
+    t.frame();
+    CHECK(t.wait.taken == "sh" && t.label.before() == "sh");
+    t.poll();
+    t.frame();
+    CHECK(t.wait.taken == "nova@remote: ~" && t.shown() == "space" && t.label.before() == "sh");
+}
+
+// A title that changes while one waits waits for the next round: each is taken in turn, none starves.
+void aTitleThatChangesWhileOneWaitsIsTakenNext() {
+    Tab t;
+    t.title = "sh";
+    t.poll();
+    t.frame();
+    t.poll();
+    t.frame();
+    t.title = "a";
+    t.frame();
+    t.title = "b";
+    t.frame();
+    CHECK(t.wait.waiting == "a" && t.wait.taken == "sh");
+    t.poll();
+    t.frame();                                   // takes "a", then asks for "b"
+    CHECK(t.wait.taken == "a" && t.wait.waiting == "b" && t.recheck);
+    t.poll();
+    t.frame();
+    CHECK(t.wait.taken == "b" && t.wait.round == 0 && t.label.before() == "b");
+    // A poll that must run again (a recheck) does not count as done.
+    std::uint64_t done = 3;
+    CHECK(!titleRoundDone(done, 5, true) && done == 3);
+    CHECK(titleRoundDone(done, 5, false) && done == 5);
+    CHECK(!titleRoundDone(done, 4, false) && done == 5);
+}
+
 } // namespace
 
 int main() {
@@ -275,6 +441,9 @@ int main() {
     aSessionThatLeavesTheTitleAloneChangesNothing();
     aSecondSessionKeepsTheFirstLabel();
     aTitleSetBeforeTheSessionIsSeenIsNotTheTabs();
+    aTitleBeforeThePollSeesSshIsNotTheTabs();
+    aRoundBegunBeforeTheTitleDoesNotTakeIt();
+    aTitleThatChangesWhileOneWaitsIsTakenNext();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;
