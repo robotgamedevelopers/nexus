@@ -38,6 +38,7 @@ target_include_directories(take_queue_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.
 target_compile_options(take_queue_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk take_queue_walk)
 include(goal_queue.cmake)
+include(heads_down.cmake)
 # The compaction bubble's walk (models/CompactionTrace.tla), for the same shard.
 add_executable(compaction_walk compaction_walk.cpp)
 target_link_libraries(compaction_walk PRIVATE nexus_supervisor)
@@ -193,7 +194,7 @@ add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supe
 add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
+              hub_ai_removed queue heads_down take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
               blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start)

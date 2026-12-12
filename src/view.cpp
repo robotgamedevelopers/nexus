@@ -5703,6 +5703,26 @@ struct Builder {
                     look.transcriptStyle.compaction.ink);
             }
         }
+        // The host already refreshes the calendar each second. Clock skew can change the estimate, never
+        // release the prompts. Keep the indicator until the server clears the deadline.
+        const auto deadline = view.headsDownUntilMs ? view.headsDownUntilMs(tab.id) : 0;
+        if (deadline != 0) {
+            afterTranscript = true;
+            std::string line = "Heads down";
+            if (view.calendar.valid) {
+                const auto until = 1 + (deadline - 1) / 1000;
+                const auto now = view.calendar.unixSeconds;
+                if (until > now) {
+                    const auto left = until - now;
+                    line += " · " + std::to_string(left / 60) + (left % 60 < 10 ? ":0" : ":") +
+                        std::to_string(left % 60) + " left";
+                } else {
+                    line += " · Waiting for the server";
+                }
+            }
+            label(element(element(column, Part::ReplyRow), Part::CaptionBubble), line,
+                textStyle(PrKitTextRole_Body, kStatusTone));
+        }
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (!view.problem.empty()) {
             afterTranscript = true;

@@ -304,6 +304,12 @@ server's state is.
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
   The tag is `0xAE`, not the next free byte: `0xAA` is the open turn's mail, and `0xAC` and `0xAD` were left for
   other changes in flight at the same time (a session archived), so no byte ever has two meanings.
+- A heads-down timer adds `0xAF` after the other optional fields of a SetInfo frame or a session snapshot
+  frame. Three little-endian `u64` values give the deadline and start in wall-clock milliseconds and the
+  first transcript index for the report. A frame without this extension has no timer. Arming and ending
+  share the corresponding action's record, leaving its applied counter available to identify retries.
+  The report and timer clear share a single commit. A rollback to a build without this feature can read
+  the store but will ignore the hold and may release queued text early. End active holds before downgrading.
 - The swap record's optional `written-persons` id list, after a session's written messages: those positively the
   person's (`Supervisor::Written::person`; stay stopped, Glenn 2026-12-09: only the person's own words given back by a
   stopped turn open the next turn while the AI is stopped). Written only when one is: a record without it reads in a
@@ -536,6 +542,12 @@ value. Links before the sign-in format carry neither the claim token nor cancell
 Cancellation keeps the enrollment owned and its URL empty until its process exits. Only then is a new unclaimed
 offer published, so sign-out cannot race a child that still holds or writes the account credential. An already
 received credential is still stored before a later explicit sign-out.
+
+### Heads-down display
+
+`SessionChange.heads_down_until_ms` carries the server deadline in Unix milliseconds. An older window skips
+the field. Zero or absent means no timer. The countdown is an estimate from the window clock. A window
+keeps showing the hold until the server clears the deadline. Only the server releases the queue.
 
 ### Session goals
 

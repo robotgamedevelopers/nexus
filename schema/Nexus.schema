@@ -188,6 +188,9 @@ table SessionChange
     // stores one entry marked `compaction`. In memory only on the server, like the activity. Absent, as an older server
     // leaves it: not compacting; an older window skips it.
     compacting       bool
+    // The server's wall deadline for held prompts, in Unix milliseconds. Zero means no timer, including
+    // on older servers. Older windows skip the field. Only the server can end the hold.
+    heads_down_until_ms uint64
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file

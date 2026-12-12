@@ -271,6 +271,10 @@ public:
     // The changes a send of `prompt` makes to session `id` (the person's entry and anything after it, or a notice that
     // refuses it), which the hub commits in one step with the client's counter.
     virtual std::vector<SessionChange> send(SessionId id, const std::string& prompt) = 0;
+    // A server timer on this session. As with a send, a successful preparation is committed by sent().
+    virtual bool headsDown(SessionId) const { return false; }
+    virtual bool armHeadsDown(SessionId, std::uint64_t) { return false; }
+    virtual std::vector<SessionChange> endHeadsDown(SessionId) { return {}; }
     // Only an explicit native goal action reaches this entry point. Ordinary input goes through send().
     virtual std::vector<SessionChange> sendGoal(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while
@@ -572,6 +576,9 @@ public:
     // The account is signed out as an AI's hold reads it (friends(), holdReason): refused in this run, or a verified
     // login not there. An admin's start of an AI on it starts nothing and asks for no login (Drivers::adminStart).
     bool signedOutOf(const std::string& account) const;
+    bool promptBlocked(SessionId id, const std::string& account) const {
+        return sessionBlocked(id, nullptr, account);
+    }
     // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla). The server calls
     // it each pass; it reads the AIs only when a friend's state changed since (friendsChanged), at most once every
     // kFriendsEveryMs, and once every kFriendsHeartbeatMs for the changes time makes. True when it gave a note.

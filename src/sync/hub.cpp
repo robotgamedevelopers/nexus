@@ -357,6 +357,11 @@ EntryRef entry(EntryKind kind, std::string text) {
 // A notice that answers the person's own command or act (/info, /usage, a setting, a goal's status, a refusal;
 // client/window.star _COMMANDS): marked, so the window's hide mode shows it as it shows the person's own messages (Glenn,
 // 2026-11-30: "while i was stuck in out of credits, /info didn't work": its answer was hidden as a note).
+SessionInfo withoutHeadsDown(SessionInfo info) {
+    info.headsDownUntilMs = info.headsDownStartMs = info.headsDownFromEntry = 0;
+    return info;
+}
+
 EntryRef answer(std::string text) {
     SessionEntry e{EntryKind::Notice, std::move(text), true};
     e.answer = true;
@@ -558,6 +563,7 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         const StoredSession* session = store_.find(action.session);
         if (session == nullptr)
             return counted(action, "no session " + std::to_string(action.session) + ": nothing is taken", why, client);
+        if (session->info.headsDownUntilMs) return count(action, why, client);
         // The person's empty Enter is their prompt to the AI: it ends the AI's stop (stopped()).
         if (!client.empty()) setStopped(session->info.aiName, false, "the person's empty Enter");
         return takeQueueAction(action, *session, why, client);
@@ -590,7 +596,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         if (action.text == kStopAll || !mergePass(action.session)) return count(action, why, client);
     }
     std::vector<std::string> notes;
-    if ((action.kind == ActionKind::Send || action.kind == ActionKind::Queue) && !client.empty()) {
+    if ((action.kind == ActionKind::Send || action.kind == ActionKind::Queue) && !client.empty() &&
+        !session->info.headsDownUntilMs) {
         // The friend notes held for the AI ride on the turn this prompt starts, never in a turn of their own the prompt
         // would wait behind, and never into one that runs (models/FriendPush.tla Give, Open). A slash command opens no
         // turn of its own. Friends are told nothing of a person typing (Glenn, 2026-12-11, of the note that said a person
@@ -734,7 +741,10 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     // only."; AGENTS.md "The server writes nothing of its own into a conversation").
     const std::string ai = session->info.aiName;
     // An archive may be undone (Command-L: loadSession); a /close is final (models/SessionLife.tla ClosedStays).
-    if (!storeCommit(id, {archive ? archiveChange(goalClock_()) : closeChange()}, client, action.num, &failed)) {
+    std::vector<SessionChange> closing;
+    if (session->info.headsDownUntilMs) closing.push_back(infoChange(withoutHeadsDown(session->info)));
+    closing.push_back(archive ? archiveChange(goalClock_()) : closeChange());
+    if (!storeCommit(id, closing, client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
         return false;
     }
@@ -814,6 +824,7 @@ bool Hub::loadSession(const Action& action, std::string* why, const std::string&
     clean.modelLimitPending = false;
     clean.working = false;
     std::vector<SessionChange> changes{loadChange()};
+    if (kept->info.headsDownUntilMs) changes.push_back(infoChange(withoutHeadsDown(kept->info)));
     SessionChange driver;
     driver.driver = clean;
     changes.push_back(std::move(driver));
@@ -2390,6 +2401,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 (signsIn(account->name) ? "signed out" : "unconfirmed");
         }
         const auto start = text->find_first_not_of(" \t\r\n");
+        const bool headsCommand = start != std::string::npos && text->compare(start, 11, "/heads-down") == 0 &&
+            (start + 11 == text->size() || text->find_first_of(" \t\r\n", start + 11) == start + 11);
         const bool usageCommand = start != std::string::npos && text->compare(start, 6, "/usage") == 0 &&
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
@@ -2533,6 +2546,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         if ((usageCommand || updateCommand) && planned && !path.empty() && plan.delivery != policy::Delivery::UpdateHarness &&
                 (plan.delivery != policy::Delivery::None || plan.notices.empty()))
             planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
+        if (headsCommand && planned && !path.empty() && plan.delivery != policy::Delivery::HeadsDown)
+            planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
         if (!planned) {
             refused = "Message application: " + refused;
         } else {
@@ -2550,9 +2565,65 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
             if (plan.text)
                 text = &*plan.text;
-            // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
-            // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
-            // line saying the name: "i don't want to see shit like that.").
+            if (plan.delivery == policy::Delivery::HeadsDown) {
+                const auto first = action.text.find_first_not_of(" \t\r\n", start + 11);
+                const auto end = action.text.data() + action.text.find_last_not_of(" \t\r\n") + 1;
+                const bool off = first != std::string::npos &&
+                    std::string_view(action.text.data() + first, end - (action.text.data() + first)) == "off";
+                unsigned minutes = 0;
+                if (first != std::string::npos) {
+                    const auto result = std::from_chars(action.text.data() + first, end, minutes);
+                    if (result.ec != std::errc{} || result.ptr != end) minutes = 0;
+                }
+                std::string reply;
+                const auto now = goalClock_();
+                const std::uint64_t duration = minutes * 60000ull;
+                if (first == std::string::npos) {
+                    const auto until = session.info.headsDownUntilMs;
+                    if (!until) reply = "No heads-down timer is running in this session.";
+                    else if (until <= now) reply = "The heads-down timer has expired.";
+                    else {
+                        const auto seconds = 1 + (until - now - 1) / 1000;
+                        std::string left;
+                        if (seconds >= 60) left = std::to_string(seconds / 60) + "m";
+                        if (seconds % 60) left += (left.empty() ? "" : " ") + std::to_string(seconds % 60) + "s";
+                        reply = "Heads-down: " + left + " left.";
+                    }
+                } else if (off) {
+                    if (responder_ && responder_->headsDown(action.session)) {
+                        const bool held = !session.queue.empty();
+                        const auto changes = responder_->endHeadsDown(action.session);
+                        const bool ok = !changes.empty() && commit(changes);
+                        if (ok && held) setStopped(ai, false, "releasing held prompts");
+                        responder_->sent(action.session, ok);
+                        if (ok) refresh(action.session);
+                        return ok;
+                    }
+                    reply = "No heads-down timer is running in this session.";
+                } else if (minutes == 0 || minutes > 1440 || duration > UINT64_MAX - now)
+                    reply = "Use /heads-down with 1 to 1440 whole minutes, or /heads-down off.";
+                else if (mergePass(action.session) || mergeHolds(action.session))
+                    reply = "Wait for the merge before starting a timer.";
+                else if (session.info.headsDownUntilMs)
+                    reply = "Heads-down is already running in this session.";
+                else if (responder_ && responder_->armHeadsDown(action.session, now + duration)) {
+                    auto info = session.info;
+                    info.headsDownStartMs = now;
+                    info.headsDownUntilMs = now + duration;
+                    info.headsDownFromEntry = session.transcript.size();
+                    const bool ok = commit({infoChange(std::move(info))});
+                    responder_->sent(action.session, ok);
+                    if (ok) refresh(action.session);
+                    return ok;
+                } else {
+                    if (responder_) responder_->sent(action.session, false);
+                    reply = "Heads-down is unavailable in this session.";
+                }
+                notices.emplace_back(answer(reply), std::string());
+                if (!commitNoticeOrdered(action.session, session, notices, client, action.num, why)) return false;
+                refresh(action.session);
+                return true;
+            }
             if (plan.delivery == policy::Delivery::UpdateHarness) {
                 const auto info = session.info;
                 std::vector<SessionChange> upd{{answer(harnessUpdateRequest_ ? "Requesting a refresh for all harnesses."
@@ -2567,6 +2638,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             if (plan.delivery == policy::Delivery::Merge) return startMerge(action, session, why, client);
             // /close all: every session of this AI archived, and one fresh session left (docs/merge.md).
             if (plan.delivery == policy::Delivery::CloseAll) return startMerge(action, session, why, client, true);
+            // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
+            // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
+            // line saying the name: "i don't want to see shit like that.").
             if (plan.delivery == policy::Delivery::Name) {
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());
@@ -2645,6 +2719,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     auto changes = responder_ ? responder_->resetContext(action.session, now->driver, compact)
                                               : std::vector<SessionChange>{{nullptr, {}, fresh}};
                     if (!compact) {
+                        if (now->info.headsDownUntilMs) changes.push_back(infoChange(withoutHeadsDown(now->info)));
                         changes.insert(changes.end(), now->queue.size(), takeQueued());
                         SessionChange reset{};
                         reset.clearTranscript = true;
@@ -2750,6 +2825,10 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         }
         return false;
     }
+    // The same durable FIFO as a queued send. A stop always takes the blank-slate path above.
+    const bool heldTyping = session.info.headsDownUntilMs && !goalReminder && !goalAsked && !goalSet &&
+        !action.opening && (kind == ActionKind::Send || kind == ActionKind::Queue);
+    if (heldTyping) kind = ActionKind::Queue;
     // The person's prompt: an AI the health check shows not ready is checked again, as far as its provider
     // (ReadinessBook::prompted), never on a clock.
     if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) prompted_.insert(session.info.aiName);
@@ -2757,7 +2836,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     // which stops the AI; a session's own stop here (an archive's, or a merge's summary pass) stops no AI. The
     // person's own prompt, and only that, ends its stop, before it goes to the driver, so that it opens the turn. A
     // goal's reminder is no prompt of the person's.
-    if (kind != ActionKind::Stop && !goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) {
+    if (!heldTyping && kind != ActionKind::Stop && !goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) {
         setStopped(ai, false, "the person's prompt");
     }
     std::vector<SessionChange> changes;
@@ -2965,6 +3044,7 @@ bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* sourc
     }
     info.goal.clear();
     info.goalNextMs = 0;
+    info = withoutHeadsDown(std::move(info));
     // A new session has no name of its own yet: none is copied from the session it copies (sessionName).
     info.name.clear();
     info.harnessName.clear();
@@ -3215,8 +3295,17 @@ bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::s
         }
         return false;
     }
+    const auto* before = store_.find(id);
+    const bool held = before->info.headsDownUntilMs && !before->queue.empty();
     if (!storeCommit(id, changes, std::string(), 0, why)) {
         return false;
+    }
+    // The report and cleared deadline have committed. Only a real prompt, not an empty
+    // timer, ends the AI's stop. The command path makes the same transition for /heads-down off.
+    if (held) {
+        const auto* after = store_.find(id);
+        if (after && !after->info.headsDownUntilMs)
+            setStopped(after->info.aiName, false, "releasing held prompts");
     }
     // What the step said, for attention: an error told in plain words.
     for (const SessionChange& c : changes) {
@@ -5630,6 +5719,7 @@ void Hub::refresh(SessionId id) {
     auto open = open_.find(id);
     SessionView view = tailOf(id, stored->info, stored->transcript, stored->queue, limits_.tail,
         open == open_.end() ? nullptr : open->second, history.allowed);
+    view.info.headsDownFromEntry = view.info.headsDownStartMs = 0;
     if (isPrimary(id)) {
         view.info.primaryAccount = primaryChoice();
         view.info.primaryName = primaryName_;
@@ -5923,12 +6013,13 @@ std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::st
             const std::string native = responder_->nativeGoal(id, s->info);
             if (!native.empty()) clearGoal = native + " clear";
         }
-        auto info = s->info;
+        auto info = withoutHeadsDown(s->info);
         logGoal("stopped by the person's stop", id, ai, info.goal.size());
         info.goal.clear();
         info.goalNextMs = 0;
         changes.push_back(infoChange(std::move(info)));
     }
+    if (s->info.headsDownUntilMs && changes.empty()) changes.push_back(infoChange(withoutHeadsDown(s->info)));
     if (responder_ != nullptr) {
         auto more = responder_->blankSlate(id, queued, s->driver, clearGoal);
         changes.insert(changes.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));

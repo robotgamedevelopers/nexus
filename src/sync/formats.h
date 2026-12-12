@@ -97,7 +97,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // sync/ui_bundle.h) read through: an older server skips the window's stamp and sends no bundle, and an older window
 // states no "ui-bundle" capability, so its link carries none (and would skip both fields if it got them); each keeps
 // the window on its own file.
-constexpr std::uint64_t kSchemaBuild = 0x78739ca66cbf0969ull;
+// SessionChange.heads_down_until_ms is display-only. An older window skips it, and an older server
+// leaves it zero. The server alone controls prompt delivery.
+constexpr std::uint64_t kSchemaBuild = 0x6648b3d019220299ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before

@@ -1345,7 +1345,9 @@
   (:id "t-screen-observation" :type :task :title "Human-authorized screen observation for an AI" :state :todo)
   (:id "t-desktop-input" :type :task :title "Human-authorized desktop pointer and keyboard input" :state :todo)
   (:id "t-launcher-in-nexus" :type :task :title "A launcher inside nexus that replaces Quicksilver (Glenn, 2026-12-03: \"(we will eventually replace quicksilver with something in nexus)\")" :state :todo)
-  (:id "t-heads-down" :type :task :title "Heads-down: server-side timer and queue, stop always gets through, one away-report" :state :todo)
+  (:id "t-heads-down" :type :task :title "Heads-down: server-side timer and queue, stop always gets through, one away-report" :state :todo
+   :note "The deadline and held prompts survive server restart. Expiry or /heads-down off reports once before delivery. Stop clears the timer and queue. Qualification pending."
+   :evidence ("supervisor_unit_heads_down" "drivers_unit_input_bound" "policy_unit_window_commands" "models/HeadsDown.tla" "tlc_heads_down_trace"))
   (:id "t-fleet" :type :task :title "Fleet: the machines and what runs on each" :state :todo)
   (:id "t-machines-from-server" :type :task :title "The fleet's machine list from the server, as the AIs are: the server sends the machines it knows in its state (nova-config an optional source on the server's side), and the window stops reading nova-config for the terminal tabs' machine labels (src/remote.cpp, the client config's nova-config key), its last outside tool" :state :todo)
   (:id "t-sprint" :type :task :title "Sprint: see and deal cards in the window" :state :todo)

@@ -2103,6 +2103,47 @@ void testTakeQueue() {
 
 // ---- the queue: one per turn, at the turn's end, oldest first, each once ----
 
+void testHeadsDown() {
+    Supervisor s = working();
+    s.armHeadsDown(kStart + 2, kStart + 12);
+    s.armHeadsDown(kStart + 3, kStart + 93);  // no second timer
+    CHECK(s.headsDown() && s.deadline() == kStart + 12);
+    CHECK(s.queued("a", kStart + 4).taken == 0);
+    CHECK(s.queued("b", kStart + 5).taken == 0);
+    CHECK(s.takeQueue("+", kStart + 6).commands.empty() && !s.joining());
+    CHECK(s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 7).taken == 0);
+    CHECK(s.tick(kStart + 11).effects.empty());
+    CHECK((s.queue() == std::vector<std::string>{"a", "b"}));
+    const auto out = s.tick(kStart + 12);
+    CHECK(!s.headsDown() && out.taken == 2 && sends(out, 2, "a\n\nb"));
+    CHECK((whats(out) == std::vector<What>{What::Notice, What::Prompt}));
+    CHECK(!out.effects.empty() && out.effects.front().answer &&
+          out.effects.front().text == "Heads-down ended. Timer expired at 1970-01-01T00:00:01Z.");
+    Supervisor manual = working();
+    manual.armHeadsDown(kStart + 2, kStart + 12);
+    const auto early = manual.endHeadsDown(kStart + 3);
+    CHECK(!early.effects.empty() && early.effects.front().answer &&
+          early.effects.front().text == "Heads-down ended. You used /heads-down off.");
+    CHECK(s.tick(kStart + 13).effects.empty());
+    CHECK(s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 14).taken == 0);
+    CHECK(s.queue().empty());
+
+    Supervisor stopped = working();
+    stopped.armHeadsDown(kStart + 2, kStart + 12);
+    stopped.queued("discard", kStart + 3);
+    const auto stop = stopped.blankSlate(kStart + 12); // stop is processed first even at the boundary
+    CHECK(written(stop) == std::vector<ServerMessage>{Stop{1}});
+    CHECK(!stopped.headsDown() && stopped.queue().empty() && stop.taken == 1);
+    CHECK(stopped.tick(kStart + 12).effects.empty());
+
+    Supervisor idle = make();
+    idle.armHeadsDown(kStart, 0);
+    CHECK(!idle.headsDown());
+    idle.armHeadsDown(kStart, kStart + 2);
+    CHECK(whats(idle.tick(kStart + 5)) == std::vector<What>{What::Notice});
+    CHECK(!idle.headsDown() && !idle.deadline() && idle.tick(kStart + 6).effects.empty());
+}
+
 void testQueue() {
     const Done ok{1, Outcome::Ok, std::nullopt, std::nullopt};
     {
@@ -5277,6 +5318,7 @@ const Group kGroups[] = {
     {"bus_send", testBusSend},
     {"ai_removed", testAIRemoved},
     {"hub_ai_removed", testHubAIRemoved},
+    {"heads_down", testHeadsDown},
     {"queue", testQueue},
     {"take_queue", testTakeQueue},
     {"take_queue_keeps_agents", testTakeQueueKeepsAgents},

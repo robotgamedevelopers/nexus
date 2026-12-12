@@ -959,6 +959,38 @@ void settings_are_the_sessions_own() {
     CHECK(untouched() && store.find(mine)->info.account == "two");
 }
 
+void heads_down_status() {
+    struct Timer : RecordingResponder {
+        bool armHeadsDown(SessionId, std::uint64_t) override { return true; }
+    } responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder);
+    std::uint64_t now = 1000;
+    hub.goalsWith([&] { return now; });
+    withSessions(hub, {"ada"});
+    const auto query = [&](ActionKind kind, const char* expected) {
+        const auto before = store.find(1)->transcript.size();
+        CHECK(hub.apply(act(kind, 1, "/heads-down")));
+        const auto& t = store.find(1)->transcript;
+        CHECK(t.size() == before + 1 && t.back()->kind == EntryKind::Notice && t.back()->answer &&
+              t.back()->text == expected);
+    };
+    query(ActionKind::Send, "No heads-down timer is running in this session.");
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/heads-down 2")));
+    CHECK(hub.apply(act(ActionKind::Send, 1, "later")));
+    const auto deadline = now + 120000;
+    query(ActionKind::Send, "Heads-down: 2m left.");
+    now += 15000;
+    query(ActionKind::Queue, "Heads-down: 1m 45s left.");
+    now = deadline - 1;
+    query(ActionKind::Send, "Heads-down: 1s left.");
+    // A query that sees the deadline before the server's timer tick must leave release to the tick.
+    ++now;
+    query(ActionKind::Send, "The heads-down timer has expired.");
+    CHECK(store.find(1)->info.headsDownUntilMs == now);
+    CHECK(store.find(1)->queue == std::vector<std::string>{"later"});
+}
+
 void conversation_commands() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {
@@ -2777,6 +2809,25 @@ void out_of_credits_reaches_the_window() {
     french.pm = "";
     CHECK(resetsAtLine(local, "Réinitialisé le {weekday} {day} {month} {year} à {hour24}:{minute}{ampm}", french) ==
           "Réinitialisé le mar. 1 déc. 2026 à 12:30");
+}
+
+// Only the deadline changes. An older state has no timer, and an updated server clears it explicitly.
+void heads_down_deadline_reaches_the_window() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t id = m.tab(0).id;
+    SessionView v = tailFor("ada", {}, {}, Tail{});
+    Sessions wire;
+    CHECK(mirror.headsDownUntilMs(id) == 0);
+    for (const auto deadline : {0ull, 1800000000123ull, 1800000001123ull, 0ull}) {
+        v.info.headsDownUntilMs = deadline;
+        const Sessions state({std::make_shared<const SessionView>(v)});
+        wire.apply_string(state.diff_from(wire));
+        CHECK(wire == state);
+        CHECK(mirror.apply(m, wire));
+        CHECK(mirror.headsDownUntilMs(id) == deadline);
+        CHECK(mirror.headsDownUntilMs(m.tab(1).id) == 0);
+    }
 }
 
 // The compaction bubble (docs/compaction.md): a harness's compaction that is running is the session's `compacting`,
@@ -4706,6 +4757,7 @@ const Case kCases[] = {
     {"hub_ids_never_reused", hub_ids_never_reused},
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
+    {"heads_down_status", heads_down_status},
     {"conversation_commands", conversation_commands},
     {"settings_are_the_sessions_own", settings_are_the_sessions_own},
     {"usage_of_acp_harnesses", usage_of_acp_harnesses},
@@ -4770,6 +4822,7 @@ const Case kCases[] = {
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
+    {"heads_down_deadline_reaches_the_window", heads_down_deadline_reaches_the_window},
     {"compaction_reaches_the_window", compaction_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
     {"mid_turn_commands_render_below_growing_text", mid_turn_commands_render_below_growing_text},

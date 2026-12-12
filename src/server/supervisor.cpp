@@ -1,6 +1,7 @@
 #include "server/supervisor.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
+#include "sync/notes.h"
 #include "sync/stop_rule.h"
 
 #include <algorithm>
@@ -174,6 +175,7 @@ EntryKind entryKind(Effect::What what) {
 
 Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue)
     : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)), lastNow_(now) {
+    if (config_.headsDownUntilMs) headsDownUntil_ = config_.headsDownUntilMs;
     const bool interrupted = state_.working || state_.openTurn != 0;
     if (state_.openTurn != 0) {
         effect(Effect::What::Cut, "The reply was cut short: nexus-server restarted while " + config_.name +
@@ -242,6 +244,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
     Supervisor sup;
     sup.config_ = std::move(config);
+    if (sup.config_.headsDownUntilMs) sup.headsDownUntil_ = sup.config_.headsDownUntilMs;
     sup.state_ = std::move(s.state);
     sup.queue_ = std::move(s.queue);
     sup.phase_ = s.phase;
@@ -596,6 +599,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     lastNow_ = now;
     if (!compact) {
         if (phase_ == Phase::Working) stopOpen(now);
+        headsDownUntil_.reset();
         queue_.clear();
         joinNext_.reset();
         heldWake_.reset();
@@ -800,6 +804,13 @@ std::optional<Millis> Supervisor::creditDeadline() const {
 
 std::optional<Millis> Supervisor::deadline() const {
     std::optional<Millis> soonest = deadline_;
+    // The wall clock may change while the server sleeps. Recheck it at least once per second.
+    if (headsDownUntil_) {
+        const Millis wall = config_.wallMs ? config_.wallMs() : lastNow_;
+        const Millis delay = *headsDownUntil_ > wall ? *headsDownUntil_ - wall : 0;
+        const auto next = lastNow_ + std::min<Millis>({1000, delay, UINT64_MAX - lastNow_});
+        if (!soonest || next < *soonest) soonest = next;
+    }
     for (const std::optional<Millis> d : {recoveryDue(), forgetDue(), creditDeadline()}) {
         if (d && (!soonest || *d < *soonest)) {
             soonest = d;
@@ -1063,6 +1074,7 @@ Output Supervisor::stop(Millis now) {
 
 Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool markGoal) {
     lastNow_ = now;
+    headsDownUntil_.reset();
     // The person's queue, every prompt of it: a take each, so the store's queue empties in the same step.
     if (const std::size_t queued = queue_.size(); queued != 0) {
         popQueued(queued);
@@ -1141,6 +1153,7 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
 // nothing queued.
 Output Supervisor::takeQueue(const std::string& join, Millis now) {
     lastNow_ = now;
+    if (headsDown()) return finish();
     if ((phase_ == Phase::Working || phase_ == Phase::Stopping) && state_.openTurn != 0 && !queue_.empty()) {
         if (phase_ == Phase::Working && queueIntoTurn(join, now)) {
             if (!queue_.empty()) {
@@ -1559,7 +1572,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // Give a steering harness the waiting batch at once, using the same size and goal
         // boundaries as a nudge. A stop or failed turn retains its recovery semantics.
         if (done->outcome == Outcome::Ok && !turnErrored_ && phase_ == Phase::Working &&
-                driverSteers_ && queue_.size() > 1 && !joinNext_) {
+                !headsDown() && driverSteers_ && queue_.size() > 1 && !joinNext_) {
             joinNext_ = "\n\n";
         }
         close(now);
@@ -1948,8 +1961,36 @@ Output Supervisor::presenceSeen(Millis now) {
     return finish();
 }
 
+Output Supervisor::armHeadsDown(Millis now, Millis deadlineMs) {
+    lastNow_ = now;
+    if (!down_ && !headsDown() && deadlineMs) headsDownUntil_ = deadlineMs;
+    return finish();
+}
+
+Output Supervisor::endHeadsDown(Millis now, bool expired) {
+    lastNow_ = now;
+    if (headsDown()) {
+        const auto deadline = *headsDownUntil_;
+        headsDownUntil_.reset();
+        flush(true);   // seal a growing reply before the delayed answer
+        // Drivers renders this answer from the committed interval and clears the deadline
+        // in the same store record, ahead of any prompt taken by advance().
+        Effect report{Effect::What::Notice, expired
+            ? "Heads-down ended. Timer expired at " + sync::utcTime(deadline) + "."
+            : "Heads-down ended. You used /heads-down off."};
+        report.answer = true;
+        out_.effects.push_back(std::move(report));
+        out_.durable = true;
+        if (!queue_.empty()) joinNext_ = "\n\n";
+        advance(now);
+    }
+    return finish();
+}
+
 Output Supervisor::tick(Millis now) {
     lastNow_ = now;
+    if (headsDownUntil_ && (config_.wallMs ? config_.wallMs() : now) >= *headsDownUntil_)
+        return endHeadsDown(now, true);
     liftCreditsHold();
     // A wake kept through a stated wait or 5h limit hold goes once nothing holds the account (OutOfCredits.tla
     // Deliver), as it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent
@@ -2014,6 +2055,7 @@ Output Supervisor::tick(Millis now) {
 
 Output Supervisor::shutdown(Millis now) {
     lastNow_ = now;
+    headsDownUntil_.reset();
     if (down_) {
         return finish();
     }
@@ -2497,6 +2539,7 @@ bool Supervisor::batchBus() {
 // number of prompts, each within it). What does not fit is taken the same way next, so each queued prompt still goes
 // once and in order. One that cannot be written leaves with its notice, as above.
 void Supervisor::take() {
+    if (headsDown()) return;
     while (joinNext_ && !config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
            !down_ && config_.here && config_.present && !queue_.empty()) {
         std::string joined;

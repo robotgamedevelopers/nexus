@@ -274,6 +274,9 @@ public:
 
     // sync::Responder: a send, a queue (Command-Enter) and a stop (Command-Escape) of the person's, each committed by
     // the hub with the window's action before anything is written to a driver.
+    bool headsDown(sync::SessionId id) const override;
+    bool armHeadsDown(sync::SessionId id, std::uint64_t deadlineMs) override;
+    std::vector<sync::SessionChange> endHeadsDown(sync::SessionId id) override;
     std::vector<sync::SessionChange> sendGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> send(sync::SessionId id, const std::string& prompt) override;
     // A goal reminder (/goal): the server's prompt, not the person's, so it is skipped while the session's credits
