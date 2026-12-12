@@ -57,6 +57,7 @@ transcript_style.sent_outline_width	src/view.cpp	.sentOutlineWidth	tests/window/
 transcript_style.show_notices	src/window_app.h	!showNotices	tests/window/consumers/transcript_style.inc#transcriptStyleConsumers
 transcript_style.show_tools	src/view.cpp	.showTools	tests/window/consumers/transcript_style.inc#transcriptStyleConsumers
 transcript_style.status_ink	src/view.cpp	.statusInk	tests/window/test_input.cpp#conversationBubblesAndSignInCard
+transcript_style.switch_email_ink	src/view.cpp	.switchEmailInk	tests/window/test_input.cpp#switchNoticeBubble
 transcript_style.tool_chevron	src/view.cpp	.toolChevron	tests/window/consumers/transcript_style.inc#transcriptStyleConsumers
 transcript_style.tool_chevron_gap	src/view.cpp	.toolChevronGap	tests/window/consumers/transcript_style.inc#transcriptStyleConsumers
 transcript_style.tool_chevron_ink	src/view.cpp	.toolChevronInk	tests/window/consumers/transcript_style.inc#transcriptStyleConsumers

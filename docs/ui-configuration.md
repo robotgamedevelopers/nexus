@@ -309,7 +309,10 @@ shards run the new rendering cases, which can also be run together with
 and `live_policy_unit` to check edits and refusal of an invalid decay. Some tests cover a
 group together. A reference to a test does not imply an independent change to each field.
 
-Older profiles can still contain `action_width`, `dialog_width`, and the lightness, chroma
+The sign-in action row uses `action_width` as a percentage from 1 to 100. The sign-in card
+is centered in a separate layer, so this setting only sizes the space reserved for the row.
+
+Older profiles can still contain `dialog_width` and the lightness, chroma
 and hue of `cursor_busy_dim`, `cursor_idle`, `cursor_working` and `cursor_lost`. The window
 ignores them. Use the message card widths for the ask card and selector. The removed
 `ui_text` labels `cancel`, `secret_reveal`, `server_title` and `sign_in_title` are accepted for
@@ -337,6 +340,7 @@ sequence no longer references a `chick` part.
 | `tool_pitch` | `28.392` |
 | `cursor_gap` | `14` |
 | `footer_padding` | `28` |
+| `action_width` | `80` |
 | `zoom_step` | `0.1` |
 | `zoom_min` | `0.5` |
 | `zoom_max` | `2` |

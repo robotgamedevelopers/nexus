@@ -915,7 +915,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         const std::set<std::string_view> allowed = {
             // Older profiles described a dialog width and state colours that the window no
             // longer draws. Keep those bundles readable while rejecting any unknown spelling.
-            "dialog_width", "action_width",
+            "dialog_width",
             "cursor_busy_dim_lightness", "cursor_busy_dim_chroma", "cursor_busy_dim_hue",
             "cursor_working_lightness", "cursor_working_chroma", "cursor_working_hue",
             "cursor_idle_lightness", "cursor_idle_chroma", "cursor_idle_hue",
@@ -1055,6 +1055,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         metricsValue.zoom_min > 1 || metricsValue.zoom_max < 1 || metricsValue.zoom_max > 8 ||
         metricsValue.bubble_max_percent < 1 || metricsValue.bubble_max_percent > 100 ||
         metricsValue.person_bubble_max_percent < 1 || metricsValue.person_bubble_max_percent > 100 ||
+        metricsValue.action_width < 1 || metricsValue.action_width > 100 ||
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
         metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
         metricsValue.scanner_spread < 0.01 ||

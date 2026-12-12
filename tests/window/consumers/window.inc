@@ -4,7 +4,8 @@ void windowConsumers(const std::string& packaged) {
     nexus::WindowApplication window;
     std::string why;
     const auto file = bundleWith(packaged,
-        R"("ui_style":{"scanner_decay_seconds":0.75,"action_width":80,"dialog_width":420,"cursor_idle_hue":0},)"
+        R"("ui_style":{"scanner_decay_seconds":0.75,"action_width":63,"dialog_width":420,"cursor_idle_hue":0},)"
+        R"("transcript_style":{"switch_email_ink":"#1357ac"},)"
         R"("ui_palette":{"accent":"#123456"},"overlay_hotkey":{"modifiers":"Command+Shift","code":"KeyK"},)"
         R"("overlay_opacity":0.5,"quote_style":{"show_marks":true,"outline_width":2},)"
         R"("centered_account_menu":true,"sign_in_on_select":false,"tab_labels":{"sprint":"Queue"},)"
@@ -29,6 +30,8 @@ void windowConsumers(const std::string& packaged) {
     };
     draw(9, false);
     CHECK(window.surface.ui.scanner_decay_seconds == 0.75f);
+    CHECK(window.surface.ui.action_width == 63);
+    CHECK(window.transcriptStyle.switchEmailInk == 0x1357ac);
     CHECK(window.surface.clockText == "Tu/Feb2/early");
     CHECK(window.surface.tabTitles.size() == 2 && window.surface.tabTitles[1] == "Queue");
     CHECK(window.centeredAccounts && !window.signInOnSelect && window.overlayOpacity == 0.5f);

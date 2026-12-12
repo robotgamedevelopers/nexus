@@ -756,6 +756,7 @@ appearance by tab. The shipped profile uses these defaults:
     "ink": "#f3f3f3",
     "notice_ink": "#ffb4b4",
     "status_ink": "#d8d8d8",
+    "switch_email_ink": "#86c5ff",
     "radius": 25.2,
     "show_notices": true,
     "show_tools": true
@@ -766,7 +767,9 @@ appearance by tab. The shipped profile uses these defaults:
 `fill` colors the sender’s bubble and `ink` colors the reply text. The conversation panel uses the tab strip fill and the prompt width. Set `reply_width` to a percentage from 1 to 100 (default two thirds). Set `reply_measure` to the line length of an AI reply in characters, from 1 to 400 (default 160 when unset, long enough that `reply_width` binds first on a desktop up to a 6K display's full screen). Paragraphs and bullets both wrap at that measure, never wider than `reply_width`. `reply_width` still sizes code blocks, tables, images, tool lines and notice bubbles. Set `conversation_panel` or `markdown` to false to disable the panel or Markdown rendering. Set `person_ink` to give sent and queued
 messages their own text color. Omitting it uses `ink` for both speakers. `notice_ink` sets the notice color and
 `status_ink` sets the status text color.
-Older profiles may still include `switch_email_ink`. It has no effect on the account switch bubble, which uses bold white text on light blue (docs/accounts.md). Colors accept six hexadecimal digits after `#`. The corner radius
+The profile retains `switch_email_ink` for the inline address renderer (`switchLabel`).
+In the shipped window, `switchLine` routes valid account switches to a dedicated bubble first.
+That bubble uses bold white text on light blue (docs/accounts.md), regardless of this setting. Colors accept six hexadecimal digits after `#`. The corner radius
 accepts 0–64 logical points before keyboard zoom. All fields are optional. Set `show_notices` or `show_tools`
 to `false` to hide those transcript entries in the client. Their history stays available when you enable them
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32

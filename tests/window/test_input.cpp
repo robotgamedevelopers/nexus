@@ -1753,6 +1753,10 @@ void hideModeTranscript(Model& model, std::size_t tab);
 // profile's "Switched to " fragment back, or hiddenEntry without its switch exception.
 void switchNoticeBubble() {
     Harness h;
+    // Even a custom inline address color leaves the dedicated switch bubble white.
+    std::string why;
+    CHECK(h.view.application->adoptLayer("./switch-test.bundle.json",
+        R"({"version":1,"settings":{"transcript_style":{"switch_email_ink":"#1357ac"}}})", why) != 0 && why.empty());
     hideModeTranscript(h.model, 0);
     h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});   // where a notice's text starts
     const std::string prefix(kAccountSwitchPrefix);
@@ -1772,6 +1776,7 @@ void switchNoticeBubble() {
     for (const bool hide : {true, false}) {
         h.view.hideMode = hide;
         for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.look.transcriptStyle.switchEmailInk == 0x1357ac);
         CHECK(h.findText(h.window(), line) != kPrLayoutNodeNone);
         CHECK(!h.findTextStarting(h.window(), line + " ("));
         CHECK(h.findText(h.window(), prefix + "spare") != kPrLayoutNodeNone);

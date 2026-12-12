@@ -1,6 +1,7 @@
 ui_style.account_anchor_extra_height	src/view.cpp	.account_anchor_extra_height	tests/window/consumers/ui_style.inc#uiStyleAccountMenu
 ui_style.account_chevron_scale	src/view.cpp	.account_chevron_scale	tests/window/consumers/ui_style.inc#uiStyleAccountMenu
 ui_style.account_row_extra_height	src/view.cpp	.account_row_extra_height	tests/window/consumers/ui_style.inc#uiStyleAccountMenu
+ui_style.action_width	src/view.cpp	prLayoutLengthPercent(look.ui.action_width)	tests/window/consumers/window.inc#windowConsumers
 ui_style.attachment_stamp_size	src/view.cpp	.attachment_stamp_size	tests/window/test_input.cpp#trayStampsAreStillAndShowNoNames
 ui_style.attachment_stamp_stack	src/view.cpp	.attachment_stamp_stack	tests/window/test_input.cpp#trayStampsAreStillAndShowNoNames
 ui_style.body_size	src/view.cpp	.body_size	tests/window/consumers/ui_style.inc#uiStyleConsumers

@@ -390,7 +390,7 @@ struct BoxRecipe {
                 break;
             case Part::ActionRow:
                 box.display = PrLayoutDisplay_Flex;
-                box.width = prLayoutLengthPercent(80);
+                box.width = prLayoutLengthPercent(look.ui.action_width);
                 box.margin[PrRectSide_Left] = prLayoutLengthAuto();
                 box.margin[PrRectSide_Right] = prLayoutLengthAuto();
                 break;

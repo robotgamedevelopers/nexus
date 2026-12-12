@@ -351,6 +351,7 @@
     "show_notices": true,
     "show_tools": true,
     "status_ink": "#d8d8d8",
+    "switch_email_ink": "#86c5ff",
     "tool_inks": {
       "Read": "#86c5ff",
       "Edit": "#86c5ff",
@@ -435,6 +436,7 @@
     "tool_pitch": 28.392,
     "cursor_gap": 14,
     "footer_padding": 28,
+    "action_width": 80,
     "zoom_step": 0.1,
     "zoom_min": 0.5,
     "zoom_max": 2,
