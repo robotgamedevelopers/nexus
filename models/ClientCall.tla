@@ -26,7 +26,7 @@ Issue(l, target) ==
 Start(l, repeat) ==
     LET id == pending[l] IN
     /\ id # 0 /\ (repeat \/ id \notin seen)
-    /\ twice' = twice \/ id \in seen
+    /\ twice' = (twice \/ id \in seen)
     /\ seen' = seen \cup {id}
     /\ UNCHANGED <<last, owner, pending, expired, returned, wrong>>
 
@@ -41,7 +41,7 @@ Withdraw(l) ==
 Accept(l, sender, id, ignoreId, ignoreLink) ==
     /\ pending[l] # 0 /\ id \in seen
     /\ (ignoreId \/ id = pending[l]) /\ (ignoreLink \/ l = sender)
-    /\ wrong' = wrong \/ id # pending[l] \/ owner[id] # sender
+    /\ wrong' = (wrong \/ id # pending[l] \/ owner[id] # sender)
     /\ returned' = returned \cup {id}
     /\ pending' = [pending EXCEPT ![l] = 0]
     /\ UNCHANGED <<last, owner, seen, expired, twice>>
