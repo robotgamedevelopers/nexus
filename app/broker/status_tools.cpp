@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace nexus::app::broker {
 namespace {
@@ -11,7 +12,13 @@ namespace {
 std::string quota_text(int minutes, const std::string& model, double used_percent) {
     const std::string span = (minutes % 1440 == 0) ? (std::to_string(minutes / 1440) + "d")
                              : ((minutes % 60 == 0) ? (std::to_string(minutes / 60) + "h") : (std::to_string(minutes) + "m"));
-    const int pct = std::max(0, std::min(100, static_cast<int>(std::floor(used_percent + 0.5))));
+    int pct = 0;
+    if (!std::isfinite(used_percent)) {
+        pct = (!std::isnan(used_percent) && used_percent > 0.0) ? 100 : 0;
+    } else {
+        const double clamped = std::max(0.0, std::min(100.0, std::floor(used_percent + 0.5)));
+        pct = static_cast<int>(clamped);
+    }
     return (model.empty() ? span : (span + " " + model)) + " " + std::to_string(100 - pct) + "% left";
 }
 
@@ -19,7 +26,21 @@ std::string meter_line(const SessionMeterSnapshot& m) {
     std::vector<std::string> parts;
     const bool has_used = m.context_used >= 0, has_win = m.context_window > 0;
     if (has_used && has_win) {
-        const std::int64_t pct = (m.context_used * 100 + m.context_window / 2) / m.context_window;
+        const std::uint64_t u_used = static_cast<std::uint64_t>(m.context_used);
+        const std::uint64_t u_win = static_cast<std::uint64_t>(m.context_window);
+        const std::uint64_t q = u_used / u_win;
+        const std::uint64_t r = u_used % u_win;
+        std::uint64_t frac_pct = 0;
+        if (u_win <= (std::numeric_limits<std::uint64_t>::max() - u_win / 2u) / 100u) {
+            frac_pct = (r * 100u + u_win / 2u) / u_win;
+        } else {
+            const long double ld = (static_cast<long double>(r) * 100.0L + static_cast<long double>(u_win) * 0.5L) /
+                                   static_cast<long double>(u_win);
+            frac_pct = static_cast<std::uint64_t>(std::max(0.0L, std::min(100.0L, std::floor(ld))));
+        }
+        const std::uint64_t pct = (q <= (std::numeric_limits<std::uint64_t>::max() - frac_pct) / 100u)
+                                      ? (q * 100u + frac_pct)
+                                      : std::numeric_limits<std::uint64_t>::max();
         parts.push_back("context " + format_tokens(static_cast<std::uint64_t>(m.context_used)) + "/" +
                         format_tokens(static_cast<std::uint64_t>(m.context_window)) + " (" + std::to_string(pct) + "%)");
     } else if (has_used) {
@@ -28,7 +49,10 @@ std::string meter_line(const SessionMeterSnapshot& m) {
         parts.push_back("context window " + format_tokens(static_cast<std::uint64_t>(m.context_window)));
     }
     if (m.has_tokens) {
-        const std::uint64_t cached = m.cached_read + m.cached_write;
+        const std::uint64_t cached =
+            (m.cached_read > std::numeric_limits<std::uint64_t>::max() - m.cached_write)
+                ? std::numeric_limits<std::uint64_t>::max()
+                : (m.cached_read + m.cached_write);
         std::string tok = "tokens " + format_tokens(m.tokens_in) + " in";
         if (cached > 0) tok += " (" + format_tokens(cached) + " cached)";
         parts.push_back(tok + ", " + format_tokens(m.tokens_out) + " out");
@@ -63,7 +87,13 @@ std::string format_tokens(std::uint64_t n) {
 }
 
 std::string format_cost(double usd) {
+    if (!std::isfinite(usd)) return (!std::isnan(usd) && usd > 0.0) ? "$inf" : "$0.00";
     if (usd <= 0.0) return "$0.00";
+    if (usd >= 1e15) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "$%.2e", usd);
+        return buf;
+    }
     if (usd >= 0.01) {
         const long long cents = static_cast<long long>(std::floor(usd * 100.0 + 0.5));
         char buf[32];
