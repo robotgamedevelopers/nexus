@@ -1,6 +1,6 @@
 # The root rule's shared corpus (docs/policy.md, "No command acts on a root"): every port of the rule answers every
 # case, the Claude driver's hook (drivers/claude/src/roots.ts), project_shell (drivers/rpc/nexus_rpc/roots.py) and
-# nexus_sandbox (tools/nova/roots.go), and each harness refuses a case it does not answer.
+# nexus_sandbox (tools/nova/roots.cpp), and each harness refuses a case it does not answer.
 #
 # A row is `<verdict> <cwd> <command>`, the fields split on the first two tabs. verdict is refuse or allow. cwd is
 # where the command starts: AI is the AI's own directory, /home/person/NexusWorkspaces/ai, SUB a directory two

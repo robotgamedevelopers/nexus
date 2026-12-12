@@ -222,7 +222,7 @@ There are two walls, and both are best effort, not isolation (`docs/secrets.md` 
 `src/server/drivers.cpp` computes the directories you may read and write, from `policy/rules/server/wall.star`, and
 `wallFloor` in `src/policy/host.cpp` then drops anything that must never be granted (the root, your home itself or
 above it, `~/.ssh`, `~/.nexus` but for this build and the harness state). It goes to your driver as `NEXUS_WALL_READ`,
-`NEXUS_WALL_WRITE` and `NEXUS_WALL_DENY`. `nexus_sandbox` holds you to it (`tools/nova/wall.go`, then `tools/sandbox`,
+`NEXUS_WALL_WRITE` and `NEXUS_WALL_DENY`. `nexus_sandbox` holds you to it (`tools/nova/wall.cpp`, then `tools/sandbox`,
 which uses sandbox-exec on macOS and Landlock with a seccomp filter on Linux), and so does `project_shell` (the
 `shell_command` function in `drivers/rpc/nexus_rpc/project_tools.py` runs every command through that sandbox with your
 project and a scratch directory writable). `docs/policy.md`, "The process wall", has the table.
