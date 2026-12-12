@@ -35,6 +35,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -70,6 +71,9 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
+    // for test fixtures only; production leaves it empty. test_* and _private names are never callable.
+    std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
 };
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).

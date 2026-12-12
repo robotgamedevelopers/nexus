@@ -191,7 +191,13 @@ int main() {
                    "def release(seat):\n"
                    "    return jobs_reserve_release(seat)\n"
                    "def reserves():\n"
-                   "    return jobs_active_reserves()\n";
+                   "    return jobs_active_reserves()\n"
+                   "def cas(expected, writes):\n"
+                   "    return store_cas_tx(expected, writes)\n"
+                   "def test_probe():\n"
+                   "    return \"test-reached\"\n"
+                   "def _private_probe():\n"
+                   "    return \"private-reached\"\n";
         }
 
         FleetCaps fleet_caps;
@@ -201,6 +207,12 @@ int main() {
         cfg.repo_root = repo.string();
         cfg.bridge_caps = &fleet_caps;
         cfg.clock_override = &clock;
+        // The probe module is a test fixture, so it is exported for RPC here by name. Production exports only
+        // the engine's own list. test_probe and _private_probe are listed too, and must stay unreachable.
+        for (const char* fn : {"has", "commit", "send", "claim", "release", "reserves", "cas", "test_probe",
+                               "_private_probe"}) {
+            cfg.starlark_rpc_exports_extra.emplace_back("game/tools/identity_probe.star", fn);
+        }
         nexus::app::engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
         { auto st = eng.bus().add_ai("bob"); (void)st; }
@@ -300,6 +312,143 @@ int main() {
             CHECK(call("", probe, "has", R"(["rowan","admin"])").find("\"result\":true") == std::string::npos);
             CHECK(!ok(call("", probe, "commit", R"(["rowan","unbound2"])")));
             CHECK(!eng.store().get("fleet_machine", "unbound2").has_value());
+        }
+
+        // 5. The sprint verbs act for the bound caller (audit r2, identity, review of #1781): the seat a verb
+        //    acts as is the transport caller, never a request argument; coordinator verbs need a grant; and
+        //    sprint_store_cas_tx ties every write to the caller's own seat or grant.
+        {
+            const std::string verbs = "game/sprint/mcp_verbs.star";
+            const std::string machine = "game/sprint/card_machine.star";
+            auto sprint_rec = [&](const std::string& key) -> std::string {
+                const auto r = eng.store().get("sprint", key);
+                return r ? std::string(r->value.begin(), r->value.end()) : std::string();
+            };
+            // A verb that ran and succeeded; anything else (refused by the engine, or a verb-level failure).
+            auto verb_ok = [](const std::string& r) {
+                return r.rfind(R"({"ok":true,"result":{)", 0) == 0 && r.find(R"("ok":false)") == std::string::npos;
+            };
+            auto engine_refused = [](const std::string& r) { return r.rfind(R"({"ok":false)", 0) == 0; };
+            const std::string sha(40, 'a');
+
+            // 5a. rowan (admin) sets the sprint's commit identity: allowlisted verbs still work.
+            CHECK(verb_ok(call("rowan", verbs, "dispatch",
+                R"(["identity",{"name":"Rowan","email":"rowan@example.invalid","reason":"init"}])")));
+            CHECK(sprint_rec("sprint/meta").find("rowan@example.invalid") != std::string::npos);
+
+            // 5b. bob (no grants) cannot set it: with no caller argument, naming himself, naming rowan, over
+            //     the JSON-RPC path, or by calling the card machine directly.
+            CHECK(!verb_ok(call("bob", verbs, "dispatch",
+                R"(["identity",{"name":"Mallory","email":"m@example.invalid","reason":"x"}])")));
+            CHECK(!verb_ok(call("bob", verbs, "dispatch",
+                R"(["identity",{"name":"Mallory","email":"m@example.invalid","reason":"x"},"bob"])")));
+            CHECK(!verb_ok(call("bob", verbs, "dispatch",
+                R"(["identity",{"name":"Mallory","email":"m@example.invalid","reason":"x"},"rowan"])")));
+            CHECK(eng.handle_rpc("bob", R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"game/sprint/mcp_verbs.star","fn":"dispatch","args":["identity",{"name":"Mallory","email":"m@example.invalid","reason":"x"},"rowan"]}}})")
+                      .find("m@example.invalid") == std::string::npos);
+            CHECK(engine_refused(call("bob", machine, "set_identity", R"(["Mallory","m@example.invalid","x"])")));
+            CHECK(sprint_rec("sprint/meta").find("m@example.invalid") == std::string::npos);
+            CHECK(sprint_rec("sprint/meta").find("rowan@example.invalid") != std::string::npos);
+
+            // 5c. rowan hooks as coordinator (admin holds every grant).
+            CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["hook",{"role":"coordinator","session":"s-rowan"}])")));
+            const std::string rowan_row = sprint_rec("sprint/row/rowan");
+            CHECK(rowan_row.find("s-rowan") != std::string::npos);
+
+            // 5d. A forged caller argument is refused, and nothing is written for the seat it named.
+            CHECK(engine_refused(call("bob", verbs, "dispatch", R"(["hook",{"role":"worker","session":"s-forged"},"rowan"])")));
+            CHECK(engine_refused(call("bob", verbs, "dispatch", R"(["unhook",{},"rowan"])")));
+            CHECK(engine_refused(call("bob", verbs, "verb_next", R"(["rowan"])")));
+            CHECK(sprint_rec("sprint/row/rowan") == rowan_row);
+            // ... and so is calling the card machine directly with rowan's seat.
+            CHECK(engine_refused(call("bob", machine, "hook_seat", R"(["rowan","worker","s-forged"])")));
+            CHECK(engine_refused(call("bob", machine, "unhook_seat", R"(["rowan"])")));
+            CHECK(sprint_rec("sprint/row/rowan") == rowan_row);
+            // ... and a rehook of another seat.
+            CHECK(!verb_ok(call("bob", verbs, "dispatch", R"(["rehook",{"seat":"rowan","session":"s-stolen"}])")));
+            CHECK(sprint_rec("sprint/row/rowan") == rowan_row);
+
+            // 5e. With no caller argument, bob's verbs act for bob: he hooks his own seat as a worker.
+            CHECK(verb_ok(call("bob", verbs, "dispatch", R"(["hook",{"role":"worker","session":"s-bob"}])")));
+            CHECK(sprint_rec("sprint/row/bob").find("s-bob") != std::string::npos);
+            CHECK(sprint_rec("sprint/row/rowan") == rowan_row);
+            // Naming himself is accepted too.
+            {
+                const std::string n = call("bob", verbs, "dispatch", R"(["next",{},"bob"])");
+                CHECK(verb_ok(n));
+                CHECK(n.find("--as rowan") == std::string::npos);
+                const std::string n2 = call("bob", verbs, "verb_next", "[]");
+                CHECK(n2.find("\"ok\":true") != std::string::npos);
+                CHECK(n2.find("--as rowan") == std::string::npos);
+            }
+
+            // 5f. Coordinator work needs a grant: bob cannot become coordinator or add streams and cards.
+            CHECK(!verb_ok(call("carol", verbs, "dispatch", R"(["hook",{"role":"coordinator","session":"s-carol","take_over":true}])")));
+            CHECK(sprint_rec("sprint/row/carol").empty());
+            CHECK(sprint_rec("sprint/row/rowan") == rowan_row);
+            CHECK(!verb_ok(call("bob", verbs, "dispatch",
+                R"(["stream add",{"stream":"s1","repo":"o/r","base_sha":")" + sha + R"("}])")));
+            CHECK(sprint_rec("sprint/stream/s1").empty());
+            CHECK(verb_ok(call("rowan", verbs, "dispatch",
+                R"(["stream add",{"stream":"s1","repo":"o/r","base_sha":")" + sha + R"("}])")));
+            CHECK(!sprint_rec("sprint/stream/s1").empty());
+            CHECK(!verb_ok(call("bob", verbs, "dispatch",
+                R"(["add",{"stream":"s1","card":"c-bob","paths":["a/"],"done_when":["true"]}])")));
+            CHECK(sprint_rec("sprint/card/c-bob").empty());
+            CHECK(verb_ok(call("rowan", verbs, "dispatch",
+                R"(["add",{"stream":"s1","card":"c1","paths":["a/"],"done_when":["true"]}])")));
+            CHECK(!sprint_rec("sprint/card/c1").empty());
+
+            // 5g. The dealer (run_tick) is the coordinator's: bob cannot run it; rowan can.
+            CHECK(engine_refused(call("bob", "game/sprint/run.star", "run_tick", "[1000]")));
+            CHECK(call("rowan", "game/sprint/run.star", "run_tick", "[1000]").find("\"ok\":true") != std::string::npos);
+
+            // 5h. Read-only verbs still answer.
+            CHECK(call("bob", verbs, "verb_show", R"(["c1"])").find("\"ok\":true") != std::string::npos);
+            CHECK(call("bob", verbs, "verb_queue", "[]").find("\"ok\":true") != std::string::npos);
+
+            // 5i. sprint_store_cas_tx: a caller writes only its own seat's row unless it holds the grant;
+            //     the sprint's meta and streams are the coordinator's.
+            {
+                const std::string meta_before = sprint_rec("sprint/meta");
+                const std::string rowan_now = sprint_rec("sprint/row/rowan");
+                const std::string probe_meta = call("bob", probe, "cas", R"([{},{"sprint/meta":{"identity":{"name":"M","email":"m@example.invalid"}}}])");
+                CHECK(!verb_ok(probe_meta));
+                CHECK(sprint_rec("sprint/meta") == meta_before);
+                CHECK(!verb_ok(call("bob", probe, "cas", R"([{},{"sprint/row/rowan":{"name":"rowan","role":"none"}}])")));
+                CHECK(sprint_rec("sprint/row/rowan") == rowan_now);
+                CHECK(!verb_ok(call("bob", probe, "cas", R"([{},{"sprint/stream/s2":{"name":"s2"}}])")));
+                CHECK(sprint_rec("sprint/stream/s2").empty());
+                // bob's own row is his to write.
+                {
+                    const auto bob_rec = eng.store().get("sprint", "sprint/row/bob");
+                    CHECK(bob_rec.has_value());
+                    if (bob_rec) {
+                        const std::string row(bob_rec->value.begin(), bob_rec->value.end());
+                        CHECK(verb_ok(call("bob", probe, "cas",
+                            R"([{"sprint/row/bob":)" + std::to_string(bob_rec->version) +
+                                R"(},{"sprint/row/bob":)" + row + "}]")));
+                    }
+                }
+                // No bound caller: the write is refused.
+                CHECK(!eng.starlark().call(probe, "cas", R"([{},{"sprint/card/unbound":{"id":"unbound"}}])").ok);
+                CHECK(sprint_rec("sprint/card/unbound").empty());
+            }
+
+            // 5j. Only the exported list is callable over RPC: test_* and private helpers never are, even
+            //     when a module's name is listed.
+            {
+                const std::string t1 = call("rowan", verbs, "test_mcp_verbs_end_to_end", "[]");
+                CHECK(engine_refused(t1));
+                CHECK(!sprint_rec("sprint/stream/s1").empty());
+                CHECK(engine_refused(call("rowan", verbs, "_cap_lines", R"([["x"]])")));
+                CHECK(call("rowan", probe, "test_probe", "[]").find("test-reached") == std::string::npos);
+                CHECK(call("rowan", probe, "_private_probe", "[]").find("private-reached") == std::string::npos);
+                CHECK(eng.handle_rpc("rowan", R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"game/tools/identity_probe.star","fn":"test_probe","args":[]}}})")
+                          .find("test-reached") == std::string::npos);
+                CHECK(engine_refused(call("rowan", "game/fleet/records.star", "test_records", "[]")));
+                CHECK(engine_refused(call("rowan", "game/fleet/guards.star", "walk_seed_guard", R"(["p",[]])")));
+            }
         }
         eng.close();
     }
