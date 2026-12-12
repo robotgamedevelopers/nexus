@@ -47,8 +47,22 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(tools[policy + 2:policy + 4], [str(binary), "serve"])
             self.assertIn(f"TMP={home / 'tmp'}", tools[:policy])
             self.assertIn(f"SOCKET={socket}", tools[:policy])
-            self.assertIn('(literal (param "SOCKET"))', tools[policy + 1])
-            self.assertNotIn('/usr/bin/nc', plain[plain.index("-p") + 1])
+            plain_profile = plain[plain.index("-p") + 1]
+            tools_profile = tools[policy + 1]
+            resolver_and_https = (
+                '(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:443"))'
+            )
+            project_endpoint = '(allow network-outbound (literal (param "SOCKET")))'
+            for profile, expected_rules in (
+                (plain_profile, [resolver_and_https]),
+                (tools_profile, [resolver_and_https, project_endpoint]),
+            ):
+                self.assertIn("(deny default)", profile.splitlines())
+                self.assertEqual(
+                    [line for line in profile.splitlines() if "network-outbound" in line],
+                    expected_rules,
+                )
+            self.assertNotIn('/usr/bin/nc', plain_profile)
             self.assertEqual((home / "tmp").stat().st_mode & 0o777, 0o700)
             env = chat_env(home)
             self.assertEqual(env["TMPDIR"], str(home / "tmp"))
