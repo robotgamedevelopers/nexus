@@ -658,6 +658,14 @@ std::vector<std::string> ViewsHost::default_module_paths(
 CompileReport ViewsHost::load_from_sources(
     const std::vector<ModuleSource>& modules, EvalLimits limits, bool run_surface_smoke) {
     std::lock_guard<std::mutex> write_lock(write_mu_);
+    return load_from_sources_locked(modules, limits, run_surface_smoke, nullptr);
+}
+
+CompileReport ViewsHost::load_from_sources_locked(
+    const std::vector<ModuleSource>& modules,
+    EvalLimits limits,
+    bool run_surface_smoke,
+    const std::string* new_digest) {
     CompileReport report;
     auto t0 = std::chrono::steady_clock::now();
 
@@ -855,6 +863,7 @@ CompileReport ViewsHost::load_from_sources(
     next_snap->resolved_theme = resolved_theme;
     next_snap->ui_layer = ui_layer_;
     live_ = next_snap;
+    last_digest_ = new_digest ? *new_digest : std::string();
     last_error_.clear();
 
     // Retain ephemeral state for surviving keys and prune keys absent in the updated bundle.
@@ -883,6 +892,7 @@ CompileReport ViewsHost::load_from_directory(
     bool include_sprint,
     const std::vector<std::string>& extra_rel_paths,
     EvalLimits limits) {
+    std::lock_guard<std::mutex> write_lock(write_mu_);
     auto rels = default_module_paths(include_sprint, extra_rel_paths);
     std::vector<ModuleSource> mods;
     mods.reserve(rels.size());
@@ -901,12 +911,7 @@ CompileReport ViewsHost::load_from_directory(
         mods.push_back(ModuleSource{rel, std::move(bytes)});
     }
     std::string digest = compute_modules_digest(mods);
-    CompileReport rep = load_from_sources(mods, limits, true);
-    if (rep.ok) {
-        std::lock_guard<std::mutex> lock(mu_);
-        last_digest_ = digest;
-    }
-    return rep;
+    return load_from_sources_locked(mods, limits, true, &digest);
 }
 
 CompileReport ViewsHost::reload_if_changed(
@@ -915,6 +920,7 @@ CompileReport ViewsHost::reload_if_changed(
     bool* did_reload,
     const std::vector<std::string>& extra_rel_paths,
     EvalLimits limits) {
+    std::lock_guard<std::mutex> write_lock(write_mu_);
     if (did_reload) {
         *did_reload = false;
     }
@@ -951,12 +957,7 @@ CompileReport ViewsHost::reload_if_changed(
     if (did_reload) {
         *did_reload = true;
     }
-    CompileReport rep = load_from_sources(mods, limits, true);
-    if (rep.ok) {
-        std::lock_guard<std::mutex> lock(mu_);
-        last_digest_ = digest;
-    }
-    return rep;
+    return load_from_sources_locked(mods, limits, true, &digest);
 }
 
 std::shared_ptr<const LiveSnapshot> ViewsHost::snapshot() const {
