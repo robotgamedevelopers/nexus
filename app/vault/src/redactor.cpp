@@ -93,15 +93,20 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     }
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
+    // Duplicates are wiped and dropped here, before the sort: std::unique would move-assign over them, and a string
+    // assigned over frees its buffer, the needle in it, unwiped. Reserved up front so no growth frees a buffer either.
+    next->rules.reserve(table_->rules.size() + added.size());
     next->rules = table_->rules;
-    for (auto& c : added) next->rules.push_back(std::move(c));
+    for (auto& c : added) {
+        const bool dup = std::any_of(next->rules.begin(), next->rules.end(),
+                                     [&](const Candidate& have) { return have.needle == c.needle; });
+        if (dup) wipe_str(c.needle);
+        else next->rules.push_back(std::move(c));
+    }
     std::sort(next->rules.begin(), next->rules.end(), [](const Candidate& a, const Candidate& b) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
         return a.needle < b.needle;
     });
-    next->rules.erase(std::unique(next->rules.begin(), next->rules.end(),
-                                  [](const Candidate& a, const Candidate& b) { return a.needle == b.needle; }),
-                      next->rules.end());
     table_ = std::move(next);
 }
 

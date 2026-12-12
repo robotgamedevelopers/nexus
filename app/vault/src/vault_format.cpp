@@ -74,8 +74,12 @@ std::array<std::uint8_t, 32> hybrid_wrap_key(const std::uint8_t ss_kem[32], cons
 }
 
 void serialize_payload(const VaultPayload& payload, SecretBytes& out) {
+    // Reserve the exact length first: a growing vector frees its old buffer, secrets and all, unwiped.
+    std::size_t need = 8 + 4 + 4;
+    for (const auto& [name, val] : payload.secrets) need += 2 + name.size() + 4 + val.size();
+    for (const auto& [kname, seed] : payload.key_seeds) need += 2 + kname.size() + 4 + seed.size();
     std::vector<std::uint8_t> raw;
-    raw.reserve(512);
+    raw.reserve(need);
     append_u64(raw, payload.generation);
     append_u32(raw, static_cast<std::uint32_t>(payload.secrets.size()));
     for (const auto& [name, val] : payload.secrets) {
@@ -335,9 +339,14 @@ std::string encode_private_identity(const PqIdentity& id) {
     std::vector<std::uint8_t> packed(64 + ct_tag.size());
     std::memcpy(packed.data(), id.seed.data(), 64);
     std::memcpy(packed.data() + 64, ct_tag.data(), ct_tag.size());
-    std::string out = "# pq_recipient: " + id.pub.bech32 + "\n" + std::string(kKeyPrefix) +
-                      crypto::base64_encode(packed.data(), packed.size(), false) + "\n";
+    std::string b64 = crypto::base64_encode(packed.data(), packed.size(), false);
     wipe_memory(packed.data(), packed.size());
+    // One buffer of the final length, so no concatenation temporary or reallocation frees the seed's base64.
+    static constexpr std::string_view kComment = "# pq_recipient: ";
+    std::string out;
+    out.reserve(kComment.size() + id.pub.bech32.size() + 1 + kKeyPrefix.size() + b64.size() + 1);
+    out.append(kComment).append(id.pub.bech32).append("\n").append(kKeyPrefix).append(b64).append("\n");
+    wipe_memory(b64.data(), b64.size());
     return out;
 }
 
