@@ -700,6 +700,25 @@ void probes() {
     done = p.serve(1000);
     CHECK(done.size() == 1 && done[0].ticket.ai == "bo" && done[0].result.timedOut);
     CHECK(host.procs[101].killed);
+    // The timeout text belongs to the deadline set at spawn, even across a policy edit.
+    const auto accounts = registry();
+    auto w = world(accounts, kDrivers);
+    const auto subject = health::subjects(w).front();
+    FakeFiles files;
+    auto reason = [&](const health::ProbeResult& r) {
+        return health::judge(subject, r, files, "/Users/me", "").reason;
+    };
+    CHECK(has(reason(done.front().result), "within 1 s of its start"));
+    p.start(Ticket{"ada", 4}, {"/drv"}, 1000);
+    host.procs[102].out = R"({"kind":"hello","protocol":1,"harness":"grok","features":["limit","check"]})" "\n";
+    p.setDeadline(2750);
+    p.start(Ticket{"bo", 5}, {"/drv"}, 1000);
+    CHECK(p.serve(1999).empty());
+    done = p.serve(2000);
+    CHECK(done.size() == 1 && has(reason(done.front().result), "within 1 s: its harness"));
+    CHECK(p.serve(3749).empty());
+    done = p.serve(3750);
+    CHECK(done.size() == 1 && has(reason(done.front().result), "within 2750 ms of its start"));
     host.failSpawn = true;
     p.start(Ticket{"cy", 3}, {"/nope"}, 0);
     CHECK(p.waitMs(0) == 0);
