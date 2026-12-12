@@ -73,6 +73,13 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
     set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
 
+    add_executable(app_jobs_owned_restart tests/owned_restart.cpp)
+    target_link_libraries(app_jobs_owned_restart PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_owned_restart PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_owned_restart PRIVATE ${jobs_warnings})
+    add_test(NAME app_jobs_owned_restart COMMAND app_jobs_owned_restart)
+    set_tests_properties(app_jobs_owned_restart PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
@@ -144,6 +151,10 @@ if(NEXUS_APP_JOBS_MODELS)
     jobs_tlc(app_tlc_jobs_drainplan AppJobs witnesses/WAppJobsDrainPlan.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_drainfirst3 AppJobs witnesses/WAppJobsDrainFirst3.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_loseonrestart AppJobs witnesses/WAppJobsLoseOnRestart.cfg invariant PROPERTY CommittedJobSurvivesRestart NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_owned_restart OwnedRestartTrace OwnedRestartTrace.cfg pass NODEADLOCK
+             WALK app_jobs_owned_restart DATA OwnedRestartData SEED 1 STEPS 3)
+    jobs_tlc(app_tlc_jobs_owned_split OwnedRestartTrace OwnedRestartTrace.cfg invariant PROPERTY RestartMatches NODEADLOCK
+             WALK app_jobs_owned_restart DATA OwnedRestartData SEED 1 STEPS 3 FAULTY split)
     foreach(seed 1 2 3)
         jobs_tlc(app_tlc_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
                  WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)
