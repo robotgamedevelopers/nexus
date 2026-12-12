@@ -301,6 +301,11 @@ For example, an omitted tab height still gives a 45.5-point pill, while the ship
 A live profile changes the window through the usual groups such as `tab_style`. Editing `native_fallbacks` in
 a local override has no effect. The stock window test checks both paths.
 
+The desktop test `window_unit_ui_defaults` compares the native records and constants with
+`tests/window/ui_defaults_db87c4c8.txt`. That file came from compiling `ui_defaults_test.cpp` against
+the headers and CMake-generated include at `db87c4c8`. Run `nexus_ui_defaults_tests` with no argument to
+print the current records. When a default changes deliberately, review the diff against the golden file.
+
 ## ui_style
 
 | Field | Shipped default |
