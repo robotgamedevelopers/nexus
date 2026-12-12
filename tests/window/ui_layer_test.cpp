@@ -13,6 +13,7 @@
 
 #include "policy/host.h"
 #include "ui_layer.h"
+#include "client_config.h"
 #include "window_app.h"
 #ifdef NEXUS_UI_CALL
 #include "server/ui_call.h"
@@ -120,6 +121,29 @@ int main() {
     std::ifstream log("ui-layer-history.jsonl");
     for (std::string line; std::getline(log, line);) lines += !line.empty();
     CHECK(lines == 4);
+    log.close();
+
+    // Check and export use the same validator as apply. A stale template cannot
+    // replace an intervening edit. One undo restores the entire prior layer.
+    {
+        const std::string config = R"({"version":1,"settings":{"overlay_opacity":0.8,"transcript_style":{"scanner_motion":"linear"}}})";
+        const auto before = read("ui-layer.json");
+        const auto logBefore = read("ui-layer-history.jsonl");
+        CHECK(has(nexus::clientConfigCall(kDir, R"({"verb":"check","config":)" + config + "}"), R"("ok":true)"));
+        CHECK(has(call(R"({"verb":"check","config":{"version":1,"settings":{"transcript_style":{"scanner_motion":"wobbly"}}}})"), "scanner_motion must be"));
+        CHECK(has(call(change("apply", R"(,"config":{"version":1,"settings":{"ui_style":{"zoom_step":1}}})")), "locked"));
+        CHECK(has(call(change("apply", R"(,"config":{"version":2,"settings":{}})")), R"("ok":false)"));
+        CHECK(read("ui-layer.json") == before && read("ui-layer-history.jsonl") == logBefore);
+        const auto apply = change("apply", R"(,"expected":{"version":1,"settings":{}},"config":)" + config);
+        const auto answer = call(apply);
+        CHECK(has(answer, R"("ok":true)") && has(answer, "versioned") && !has(answer, "overlay_opacity"));
+        nextFrame(host, window);
+        CHECK(window.overlayOpacity == 0.8f && window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+        CHECK(has(call(R"({"verb":"export"})"), R"("scanner_motion":"linear")"));
+        CHECK(has(call(apply), "changed before apply"));
+        CHECK(has(call(change("undo", "")), R"("ok":true)"));
+        CHECK(read("ui-layer.json") == before);
+    }
 
     // A retired flag left in an older layer is ignored without error: the overlay always hides when the person switches
     // to another app (Glenn, 2026-12-02: "i would settle for just hide"). The rest of the layer still applies.
@@ -132,6 +156,29 @@ int main() {
     CHECK(!window.surface.flags.mac_mode);
     std::filesystem::remove("ui-layer.json");
     std::filesystem::remove("ui-layer-history.jsonl");
+
+    // An older client unset a field the window now rejects. Undo must consume that edit
+    // without restoring its invalid value or hiding the earlier motion change.
+    {
+        CHECK(has(call(change("set", R"(,"key":"transcript_style.scanner_motion","value":"linear")")), R"("ok":true)"));
+        const auto before = read("ui-layer.json");
+        CHECK(has(call(change("set", R"(,"key":"transcript_style.old_glow","value":true)")),
+                  "unknown transcript_style field: old_glow"));
+        std::ofstream("ui-layer-history.jsonl", std::ios::app)
+            << R"({"n":1,"verb":"unset","key":"transcript_style.old_glow","before":true})" << '\n';
+        const auto undo = call(change("undo", ""));
+        CHECK(has(undo, R"("ok":true)") && has(undo, "retired") && has(undo, "transcript_style.old_glow"));
+        CHECK(has(call(R"({"verb":"history"})"), R"("undoes":1)"));
+        CHECK(read("ui-layer.json") == before);
+        nextFrame(host, window);
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+        CHECK(has(call(change("undo", "")), R"("ok":true)"));
+        nextFrame(host, window);
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Ease);
+        CHECK(has(call(change("undo", "")), "nothing to undo"));
+        std::filesystem::remove("ui-layer.json");
+        std::filesystem::remove("ui-layer-history.jsonl");
+    }
 
 #ifdef NEXUS_UI_CALL
     // nexus_ui (server/ui_call.h): an AI's call, as the server answers a driver's `house` line with action "ui", on the
@@ -178,7 +225,7 @@ int main() {
         const auto script = ui("set", "dashboards.X.script", R"("globalThis.label = 'test'")", "glenn");
         CHECK(has(script.error, "locked") && has(script.error, "client profile"));
         CHECK(has(ui("set", "ui_style.body_size", "18", "").error, "say who asked"));
-        CHECK(has(ui("edit", "", "", "glenn").error, "show, set, unset, undo or history"));
+        CHECK(has(ui("edit", "", "", "glenn").error, "show, set, unset, undo, history, check or apply"));
         CHECK(read("ui-layer.json") == before);
         // Undo twice: the clock ink, then the motion; the next frame shows the shipped motion again.
         CHECK(has(ui("undo", "", "", "glenn").receipt, R"("ok":true)"));
@@ -188,6 +235,11 @@ int main() {
         // Every change names who asked and the AI the server named.
         const auto changes = ui("history", "", "", "");
         CHECK(has(changes.receipt, R"("who":"glenn")") && has(changes.receipt, R"("ai":"rowan")"));
+        const auto unknown = nexus::server::uiAnswer("n", "studio", R"({"ok":false,"unknown":true,"why":"Too large."})");
+        CHECK(has(unknown.error, "outcome unknown") && has(unknown.error, "Too large.") &&
+              !has(unknown.error, "keeps the last good settings"));
+        CHECK(has(nexus::server::uiAnswer("n", "studio", "").error, "outcome unknown"));
+        CHECK(has(nexus::server::uiAnswer("n", "studio", "{}").error, "outcome unknown"));
         // A program with no window: refused, saying so.
         House none;
         none.nonce = std::string(32, 'b');

@@ -57,6 +57,7 @@ const char* kindName(ActionKind kind) {
         case ActionKind::TerminalResize: return "terminal-resize";
         case ActionKind::TerminalClose: return "terminal-close";
         case ActionKind::Load: return "load";
+        case ActionKind::ClientReply: return "client-reply";
     }
     return "unknown";
 }

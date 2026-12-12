@@ -1780,6 +1780,54 @@ void testStopHammered() {
 // background agent's result, delivered with no Nexus turn open), naming the last turn. Refused: any other turn, a turn
 // of an earlier driver, while a stop is written, while the driver starts or is being ended, and with no driver.
 void testBusSend() {
+    {
+        // A real bus steer reaches the original turn. Its UI route must end
+        // there, even though the supervisor still accepts bus sends on it.
+        Supervisor s = make();
+        s.prompt("first", kStart, true, false, false, 71);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        CHECK(s.turnWindow() == 71);
+        const Output joined = s.bus("from peer", kStart + 2);
+        CHECK(joined.busWritten == std::vector<std::string>{"from peer"});
+        CHECK(s.takesBusSend(1) && s.turnWindow() == 0);
+    }
+    {
+        // A peer message queued for a different turn leaves this route alone.
+        Supervisor s = make();
+        s.prompt("first", kStart, true, false, false, 71);
+        s.message(Hello{1, "h"}, kStart + 1);
+        CHECK(s.bus("later", kStart + 2).busWritten.empty());
+        CHECK(s.turnWindow() == 71);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(s.takesBusSend(2) && s.turnWindow() == 0);
+    }
+    {
+        Supervisor s = make();
+        s.prompt("one", kStart, true, false, false, 71);
+        CHECK(s.turnWindow() == 0);
+        Supervisor recovered = make(s.state());
+        recovered.message(Hello{1, "h"}, kStart + 1);
+        CHECK(recovered.turnWindow() == 0);
+        s.message(Hello{1, "h"}, kStart + 1);
+        CHECK(s.turnWindow() == 71);
+        s.steeringWindow(71);
+        CHECK(s.turnWindow() == 71);
+        s.steeringWindow(72);
+        CHECK(s.turnWindow() == 0);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        s.prompt("two", kStart + 3, true, false, false, 72);
+        CHECK(s.turnWindow() == 72);
+        s.stop(kStart + 4);
+        CHECK(s.turnWindow() == 0);
+    }
+    {
+        Supervisor s = make();
+        s.prompt("one", kStart, true, false, false, 71);
+        s.queued("two", kStart + 1);
+        s.stop(kStart + 2);
+        s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(s.phase() == Phase::Working && s.turnWindow() == 0);
+    }
     Supervisor s = working("one");
     CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
     s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);

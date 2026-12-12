@@ -136,6 +136,10 @@ bool statesHello(const Bootstrap& b, sync::Hello* out) {
         out->capabilities += out->capabilities.empty() ? sync::kCapUiBundle : std::string(" ") + sync::kCapUiBundle;
         out->uiBundle = *b.uiBundle;
     }
+    if (b.clientCalls && b.stateFormat == sync::kStateFormat) {
+        if (!out->capabilities.empty()) out->capabilities += ' ';
+        out->capabilities += sync::kCapClientCall;
+    }
     return true;
 }
 

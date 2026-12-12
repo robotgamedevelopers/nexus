@@ -1044,13 +1044,13 @@ A driver tells the AI it runs where these files are and how to change them (`con
 `src/server/config_repo.h` holds that text, for the drivers to pass on: part 4 of the sign-in work in
 `docs/roadmap.sexp`).
 
-## Client config, later
+## Client config
 
-The window's own config, `~/.nexus/client`, will be configured the same way: documented, human-editable JSON with a
-`version`, a check that changes nothing, an apply that reports what it applied or refused, and history. It stays on
-each machine: the server never stores, caches or syncs a client's config. When your AI (talking to the server) changes
-a client's config, the server only relays the change to the client that asked, and that client applies it
-(`docs/roadmap.sexp`, the client-config rows).
+Each desktop window owns its [versioned preference document](ui-configuration.md#the-client-preference-document)
+at `~/.nexus/client/ui-layer.json`. Ask your AI from that window to check a proposed replacement, apply it,
+show its history or undo the last change. The server passes requests and answers between the AI and that window.
+Only the client validates and saves its preferences. The separate `~/.nexus/client/config` file still selects
+the server and local tools.
 
 ### Writable project directories
 

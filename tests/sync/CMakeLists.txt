@@ -308,6 +308,17 @@ tlc_test(tlc_hello_trace_faulty_floor_rejected HelloTrace HelloTrace.cfg deadloc
 tlc_test(tlc_hello_trace_faulty_side_rejected HelloTrace HelloTrace.cfg deadlock
          SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY side)
 
+# Client preferences sent to the issuing window only. Exercise late replies after a timeout or disconnect.
+tlc_test(tlc_client_call_spec ClientCall ClientCall.cfg pass)
+tlc_test(tlc_client_call_witness_route ClientCall witnesses/WClientCallMisroute.cfg invariant
+         PROPERTY OnlyOrigin)
+tlc_test(tlc_client_call_witness_repeat ClientCall witnesses/WClientCallRepeatCall.cfg invariant
+         PROPERTY Once)
+tlc_test(tlc_client_call_witness_id ClientCall witnesses/WClientCallStaleId.cfg invariant
+         PROPERTY MatchingReply)
+tlc_test(tlc_client_call_witness_link ClientCall witnesses/WClientCallOtherLink.cfg invariant
+         PROPERTY MatchingReply)
+
 # UiBundle.tla (models/UiBundle.tla): the client UI bundle from the server, on two windows and three bundles with every
 # server and window build mix (137,696 states, 7 s on two workers on the studio), its reversed witnesses (a link that
 # carries only while the stamps differ, a window that writes what it has not checked, one that writes over the person's

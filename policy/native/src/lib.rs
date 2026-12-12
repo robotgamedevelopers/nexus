@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+mod ui_git;
 pub mod ui_layer;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;
@@ -857,9 +858,25 @@ pub unsafe extern "C" fn nexus_star_call_v1(
 // "value", "who", "ai", "time"} | {"verb": "unset", "key", ...} | {"verb": "undo", ...}. A change is planned, then
 // checked by `check` with the whole candidate layer's text (the window's own validator: it answers null when the
 // window takes it, or why not, a string the caller keeps alive until its next call), and only then written: the layer
-// atomically, then one line of history. The running window adopts it at its next frame. The answer is JSON, never
+// atomically, then the staged history atomically. The running window adopts it at its next frame. The answer is JSON, never
 // null: {"ok": true, ...} or {"ok": false, "why": "..."}; a refused change writes nothing.
 pub type UiCheck = unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char) -> *const c_char;
+
+// History may have been edited by hand. Keep earlier entries byte-for-byte, including
+// whitespace, but always separate the new record from a valid, unterminated last line.
+fn stage_history(dir: &Path, previous: &[u8], entry: &Value) -> Result<tempfile::NamedTempFile> {
+    let separator = if previous.is_empty() || previous.ends_with(b"\n") { "" } else { "\n" };
+    let line = format!("{separator}{entry}\n");
+    ensure!(
+        previous.len() + line.len() <= LIMIT,
+        "the window history would exceed {LIMIT} bytes. Archive ui-layer-history.jsonl before trying again"
+    );
+    let mut log = tempfile::NamedTempFile::new_in(dir).context("staging ui-layer-history.jsonl")?;
+    log.write_all(previous).context("copying ui-layer-history.jsonl")?;
+    log.write_all(line.as_bytes()).context("writing ui-layer-history.jsonl")?;
+    log.as_file().sync_all().context("syncing ui-layer-history.jsonl")?;
+    Ok(log)
+}
 
 fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<String>) -> Result<Value> {
     let dir = Path::new(dir);
@@ -868,21 +885,51 @@ fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<Str
     };
     let layer_path = path(ui_layer::LAYER_FILE)?;
     let history_path = path(ui_layer::HISTORY_FILE)?;
-    let settings = ui_layer::read_layer(read_revision(&layer_path)?.as_deref())?;
+    let verb = request.get("verb").and_then(Value::as_str);
+    // Serialize competing local and relayed edits from the initial read through
+    // publication and history. A preview never creates even the lock file.
+    let _writer = match verb {
+        Some("set" | "unset" | "apply" | "undo") => Some(ui_git::lock(dir)?),
+        _ => None,
+    };
+    let revision = read_revision(&layer_path)?;
+    let settings = ui_layer::read_layer(revision.as_deref())?;
+    if matches!(verb, Some("check" | "export")) {
+        let config = if verb == Some("check") {
+            request["config"].clone()
+        } else {
+            match revision.as_deref() {
+                Some(raw) => serde_json::from_slice(raw)?,
+                None => json!({"version": ui_layer::LAYER_VERSION, "settings": {}}),
+            }
+        };
+        let checked = ui_layer::replacement(&config)?;
+        if let Some(why) = check(&ui_layer::layer_text(&checked)) {
+            bail!("the window refuses it: {why}. Nothing changed");
+        }
+        return Ok(if verb == Some("export") {
+            json!({"ok": true, "config": config})
+        } else {
+            json!({"ok": true, "text": "The window accepts these settings. Nothing changed."})
+        });
+    }
+    if verb == Some("apply") && let Some(expected) = request.get("expected") {
+        ensure!(ui_layer::replacement(expected)? == settings, "the client settings changed before apply");
+    }
+    // A damaged history must not hide the current effective settings.
+    if verb == Some("show") {
+        let shipped = match read_revision(&path("policy.bundle.json")?)? {
+            Some(bytes) => serde_json::from_slice::<Bundle>(&bytes).context("reading policy.bundle.json")?.config,
+            None => serde_json::from_str(SHIPPED_CONFIG)?,
+        };
+        let key = request.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
+        return Ok(json!({"ok": true, "show": ui_layer::show(&shipped, &settings, key)?}));
+    }
     let history_bytes = read_revision(&history_path)?;
     let history = ui_layer::read_history(
         history_bytes.as_deref().map(std::str::from_utf8).transpose().context("ui-layer-history.jsonl is not UTF-8")?,
     )?;
-    match request.get("verb").and_then(Value::as_str) {
-        Some("show") => {
-            // The config under the layer: the applied bundle's, else the packaged one.
-            let shipped = match read_revision(&path("policy.bundle.json")?)? {
-                Some(bytes) => serde_json::from_slice::<Bundle>(&bytes).context("reading policy.bundle.json")?.config,
-                None => serde_json::from_str(SHIPPED_CONFIG)?,
-            };
-            let key = request.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
-            Ok(json!({"ok": true, "show": ui_layer::show(&shipped, &settings, key)?}))
-        }
+    match verb {
         Some("history") => Ok(json!({"ok": true, "history": history})),
         _ => {
             let plan = ui_layer::plan(&settings, &history, request)?;
@@ -890,17 +937,21 @@ fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<Str
             if let Some(why) = check(&text) {
                 bail!("the window refuses it: {why}. Nothing changed; the last good setting stays");
             }
-            let mut file = tempfile::NamedTempFile::new_in(dir).context("writing ui-layer.json")?;
-            file.write_all(text.as_bytes()).context("writing ui-layer.json")?;
-            file.as_file().sync_all().context("writing ui-layer.json")?;
-            file.persist(&layer_path).context("writing ui-layer.json")?;
-            let mut log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&history_path)
-                .context("writing ui-layer-history.jsonl")?;
-            writeln!(log, "{}", plan.entry).context("writing ui-layer-history.jsonl")?;
-            Ok(json!({"ok": true, "text": plan.text, "entry": plan.entry}))
+            ensure!(text.len() <= LIMIT, "settings exceed {LIMIT} bytes");
+            // A short write or failed flush leaves both the old settings and the old
+            // history intact. The two renames are separate: if the last one fails,
+            // report a missing entry without ever exposing a partial JSON line.
+            let log = stage_history(dir, history_bytes.as_deref().unwrap_or_default(), &plan.entry)?;
+            let versioned = ui_git::publish(dir, &text, &plan.entry)?;
+            let mut answer = json!({"ok": true, "text": plan.text, "versioned": versioned});
+            // Snapshot undo and apply receipts must not carry the client's settings.
+            if plan.entry.get("key").is_some() {
+                answer["entry"] = plan.entry.clone();
+            }
+            if let Err(e) = log.persist(&history_path) {
+                answer["warning"] = json!(format!("settings applied but history was not saved: {e}"));
+            }
+            Ok(answer)
         }
     }
 }
@@ -924,7 +975,7 @@ pub unsafe extern "C" fn nexus_ui_v1(
     .unwrap_or_else(|_| Err(anyhow!("the customization layer panicked")));
     message(
         match result {
-            Ok(answer) => answer,
+            Ok(answer) => ui_layer::bounded_reply(answer),
             Err(e) => json!({"ok": false, "why": format!("{e:#}")}),
         }
         .to_string(),
@@ -985,6 +1036,49 @@ pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_staging_handles_unterminated_rows_and_interrupted_publication() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let path = dir.join(ui_layer::HISTORY_FILE);
+        let first = json!({"n": 0, "verb": "set"});
+        let second = json!({"n": 1, "verb": "unset"});
+        for ending in ["", "\n", "\r\n"] {
+            let previous = format!("{first}{ending}");
+            std::fs::write(&path, &previous)?;
+            // Simulate aborting before publication, including refusal by the layer writer.
+            drop(stage_history(dir, previous.as_bytes(), &second)?);
+            assert_eq!(std::fs::read_to_string(&path)?, previous);
+            let log = stage_history(dir, previous.as_bytes(), &second)?;
+            log.persist(&path)?;
+            let text = std::fs::read_to_string(&path)?;
+            assert!(text.ends_with('\n'));
+            assert_eq!(ui_layer::read_history(Some(&text))?, vec![first.clone(), second.clone()]);
+        }
+        // The missing newline counts against the file limit.
+        let mut full = first.to_string();
+        full.push_str(&" ".repeat(LIMIT - full.len() - second.to_string().len() - 1));
+        assert!(stage_history(dir, full.as_bytes(), &second).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn show_does_not_need_a_readable_history() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().to_str().unwrap();
+        let settings = json!({"overlay_opacity": 0.6});
+        std::fs::write(root.path().join(ui_layer::LAYER_FILE), ui_layer::layer_text(&settings))?;
+        let path = root.path().join(ui_layer::HISTORY_FILE);
+        for damaged in [b"{".as_slice(), b"\xff".as_slice()] {
+            std::fs::write(&path, damaged)?;
+            let answer = ui_call(dir, &json!({"verb":"show", "key":"overlay_opacity"}), |_| None)?;
+            assert_eq!(answer["show"]["yours"], 0.6);
+            assert!(ui_call(dir, &json!({"verb":"history"}), |_| None).is_err());
+            assert_eq!(std::fs::read(&path)?, damaged);
+        }
+        Ok(())
+    }
 
     #[test]
     fn dashboard_names_are_unique_before_map_conversion() {

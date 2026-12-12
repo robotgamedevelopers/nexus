@@ -11,7 +11,7 @@ namespace nexus {
 
 // One call on the layer in the client home `dir`. `request` is JSON:
 //   {"verb":"show","key":"transcript_style.scanner_motion"}  (key optional: every setting)
-//   {"verb":"history"}
+//   {"verb":"history"} or {"verb":"check","config":C} or {"verb":"apply","config":C,"who":W,"ai":A,"time":T}
 //   {"verb":"set","key":K,"value":V,"who":W,"ai":A,"time":T}, {"verb":"unset","key":K,...}, {"verb":"undo",...}
 // A change is checked by the window's own validator (windowPolicyProblem, over the bundle in `dir` with the changed
 // layer) and written only when the window takes it; a refused one writes nothing and says why. A locked setting

@@ -6,6 +6,7 @@
 #include <iterator>
 #include <utility>
 
+#include "client_config.h"
 #include "policy/host.h"
 #include "window_app.h"
 
@@ -112,6 +113,11 @@ std::string ServerBundles::connecting() {
     const std::string stamp = localBundleStamp(home_);
     decision_.connected(stamp);
     return stamp;
+}
+
+std::string ServerBundles::clientCall(const std::string& request) {
+    std::lock_guard<std::mutex> work(work_);
+    return clientConfigCall(home_, request);
 }
 
 void ServerBundles::offer(sync::UiBundleRef bundle) {

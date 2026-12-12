@@ -53,10 +53,19 @@ the bundle, and adopts it as it adopts an applied bundle ("Changing the UI live"
 Configuration is by talking with your AI (Glenn, 2026-12-05: "Configuration is not done by UI, or by slash commands,
 but by talking with your AI."): an AI makes these changes with the `nexus_ui` MCP tool, which every harness's driver
 offers once its server names "ui", and nothing else does; there is no command for it. The driver sends each call to the
-server (a `house` line with action `ui`, docs/driver-protocol.md), and the server answers it on the layer of the window
-on its own machine (`~/.nexus/client` beside its `~/.nexus/server`), through the same library the window reads the
-layer with (`src/ui_layer.h`, `src/server/ui_call.h`). A server whose program has no window (a Linux server build)
-does not offer it. The actions:
+server (a `house` line with action `ui`, docs/driver-protocol.md). The server relays it to the connected
+window whose prompt opened the turn. If another window or a peer steers that turn, the server refuses
+further calls for the rest of the turn. This attribution covers the opening prompt and steering only.
+The AI can still read peer messages through its tools during the turn.
+
+The window validates and applies the change locally, even when hidden.
+The server keeps the request in memory on that link while it waits for the receipt. It writes no copy to the
+session store and never chooses its own machine as a fallback.
+
+This requires a direct desktop link on macOS or Linux advertising `client-call`. If no single supported window
+can be identified, send a fresh prompt from that window. Only one request can be outstanding on a link.
+If a reply times out or the link drops, the window may already have applied the edit. Check the current
+settings before trying again.
 
 - `show` (`key` optional): a setting's effective value, the person's own and the shipped one, and whether it is
   locked; with no key, every setting of the window.
@@ -64,11 +73,17 @@ does not offer it. The actions:
   `value` is JSON or a bare word taken as a string, `who` the person who asked.
 - `unset` (`key`, `who`): back to the shipped default.
 - `undo` (`who`): take back the last change; repeat to go further back.
-- `history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI (the server
-  names the AI; a call cannot), what from what.
+- `check` (`value`) validates a complete document with the window's own rules and writes nothing.
+- `apply` (`value`, `who`) validates again and replaces **all** overrides in one undo step.
+- `history` shows when each change happened, who asked, the AI named by the server and the old and new values.
+  If the reply exceeds 128 KiB, the window returns the newest complete entries that fit in chronological order.
+  `omitted` counts earlier entries and `local_history` names the complete log in the client's home,
+  normally `~/.nexus/client/ui-layer-history.jsonl`. If the newest entry alone is too large, the list is empty.
+  A large change receipt still reports success, Git status and any history warning while omitting the values.
 
-Every answer names the machine whose window changed. Recovery is simple: any AI's `nexus_ui` undo, or deleting the
-person's layer file (`~/.nexus/client/ui-layer.json`), restores the shipped defaults, live at the next frame.
+Undo restores the previous value for settings the window still allows. If a key is now locked, undo removes
+its override and reports the lock. Undo discards retired fields. Removing the person's layer file restores
+shipped defaults on the next frame.
 
 Each change is checked by the window's own validator (the client rules run with the changed layer, and their
 answer for an AI's tab, a dashboard and a terminal read as the window reads it) before anything is written. A bad
@@ -82,9 +97,33 @@ not a request. `ui_layer_unit` (the server's answer to a call, with no window ru
 driver's house tests (`house.test.ts`, `test_house_tool.py`: offered on every harness, the line each call writes) test
 it.
 
-Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the relay through the server to a window on another machine
-(today a call changes the window on the server's own machine, and says which), and editing a Starlark rule in the
-layer.
+## The client preference document
+
+Both `check` and `apply` take the whole file as JSON text in `value` (maximum 16,384 UTF-8 bytes).
+For example, this document overrides the opacity and scanner motion and resets any other overrides.
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "overlay_opacity": 0.8,
+    "transcript_style": {"scanner_motion": "linear"}
+  }
+}
+```
+
+Only these two top-level fields are accepted. The `settings` object contains the window's overrides.
+An empty object restores all defaults. For a single setting use `set` to preserve everything else.
+The existing host and account files stay separate. Editing Starlark rules through the layer is still pending.
+
+A successful change records only `ui-layer.json` in the client's private Git repository
+`~/.nexus/client/.ui-layer.git`, branch `main`. A local edit made outside nexus is visible to the reader
+but is not a Git commit. If Git is unavailable the window writes the file and reports `versioned: false`.
+Other Git errors refuse publication. The Git ref moves before the atomic replacement. A crash in that interval
+may leave the approved candidate in history. The window always reads the file and never replays the Git head
+over it. The separate change log powers undo. If that final append fails the receipt warns that the change
+was applied without an undo record. The client refuses edits that would take the log past 2 MiB. Archive the
+log before continuing in that case. Archiving starts a fresh undo history.
 
 ## The UI comes from the server
 

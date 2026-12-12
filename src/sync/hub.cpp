@@ -509,6 +509,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return counted(action, describe(action) + " is of a kind this server does not know: counted, not applied", why,
             client);
     }
+    if (action.kind == ActionKind::ClientReply)
+        return counted(action, "a preference reply requires a live window link", why, client);
     if (isTerminal(action.kind)) {
         // A terminal's action goes to the server's terminals (server/terminal_host.h), which then counts it (count);
         // a hub alone runs none.

@@ -38,15 +38,6 @@ struct Launch {
 bool programHasWindow();
 void setProgramHasWindow(bool has);
 
-// The window's customization layer (ui_layer.h uiLayerCall), which the server answers nexus_ui with
-// (server/ui_call.h): a program with the window gives it in main() (src/nexus_main.cpp); null in one without, whose
-// server then refuses nexus_ui saying there is no window here. There is no command for the layer: configuration is by
-// talking with your AI (Glenn, 2026-12-05: "Configuration is not done by UI, or by slash commands, but by talking with
-// your AI.").
-using UiLayerCall = std::string (*)(const std::string& dir, const std::string& request);
-UiLayerCall programUiLayer();
-void setProgramUiLayer(UiLayerCall call);
-
 // The last part of a path (after the last `/`, and `\` on Windows).
 std::string_view programName(std::string_view argv0);
 

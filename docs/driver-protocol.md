@@ -290,6 +290,7 @@ is a bad line: the driver refuses it (`protocol`) and exits, as for any other ba
   | `nonce` | 32 lowercase hex characters, random |
   | `action` | `edge` (report), `edges` (mine), `asked` (show), `answer`, `ui`, `version` (`nexus_version`) or `discord` (`nexus_discord`) |
   | `did`, `happened`, `expected`, `often` | with `edge`: the report's words; `often` is `how_often`, left out when the AI gave none (the server reads `once`) |
+  | `verb`, `value`, `key`, `who` | with `ui` the verbs are show, set, unset, undo, history, check and apply. Check and apply take the entire versioned client preference document as JSON text in `value` (up to 16,384 UTF-8 bytes) and no key. Apply needs `who`, as do set, unset and undo. |
   | `round`, `good`, `comfortable`, `love` | with `answer`: the round and the answers given; an answer not given is left out |
 
   The server answers each `house` line with one `bus-result` carrying the same nonce: `receipt`, the text the AI is

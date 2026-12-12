@@ -17,7 +17,7 @@ HOUSE_NAMES = (EDGE, ASKED)
 UI = "nexus_ui"
 VERSION = "nexus_version"
 DISCORD = "nexus_discord"
-UI_VERBS = ("show", "set", "unset", "undo", "history")
+UI_VERBS = ("show", "set", "unset", "undo", "history", "check", "apply")
 UI_KEY_MAX = 256              # a setting's dotted key, bytes
 UI_VALUE_MAX = 16384          # a setting's value, bytes
 UI_WHO_MAX = 256              # who asked, bytes
@@ -329,18 +329,25 @@ def house_fields(name, args):
 
 def ui_fields(args):
     """The `house` line's fields for one nexus_ui call (action "ui"), or Refused: the shape checked here, the setting
-    itself by the window's own validator on the server (docs/ui-configuration.md)."""
+    itself by the window's own validator (docs/ui-configuration.md)."""
     for key in args:
         if key not in ("action", "key", "value", "who"):
             raise Refused(f'Unknown field "{key}".')
     verb = args.get("action")
     if verb not in UI_VERBS:
-        raise Refused(f'Unknown action "{verb if isinstance(verb, str) else ""}": use show, set, unset, undo or history.')
+        raise Refused(f'Unknown action "{verb if isinstance(verb, str) else ""}": use show, set, unset, undo, history, check or apply.')
     fields = {"verb": verb}
     limits = {"key": UI_KEY_MAX, "value": UI_VALUE_MAX, "who": UI_WHO_MAX}
     for key in ("key", "value", "who"):
         if key in args:
             fields[key] = _text(args, key, limits[key])
+    if verb in ("check", "apply"):
+        if "key" in args:
+            raise Refused(f"{verb} takes no key.")
+        if not fields.get("value", "").strip():
+            raise Refused(f"{verb} needs the client config as JSON text in value.")
+        if verb == "apply" and not fields.get("who", "").strip():
+            raise Refused("apply needs who asked for the change.")
     return "ui", fields
 
 

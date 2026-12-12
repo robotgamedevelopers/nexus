@@ -133,6 +133,7 @@ void ClientLink::run() {
     bool lostLogged = false;
     std::uint64_t handed = 0;   // actions moved into a session (each once: one sent again is not counted again)
     sync::UiBundleRef bundleHanded;   // the client UI bundle last handed to uiBundleArrived, as the link read it
+    ClientCalls calls;
     int lastUnknown = 0;
     std::string why;
     const CommandRunner run = linkRunner(options_.run);
@@ -151,6 +152,7 @@ void ClientLink::run() {
         b.askRunning = !redial.mayStart();
         b.udpAddress = ip;      // the session's UDP is bound on the address this window sends to, and no other
         if (options_.uiBundleStamp) b.uiBundle = options_.uiBundleStamp();   // the stamp of its bundle now
+        b.clientCalls = bool(options_.clientCall);
         Connect connect;
         if (!bootstrap(b, run, &connect, problem, !NEXUS_PROCESSES)) {
             // The server's own refusal of this window's Hello (its ERROR line, through nexus-server new) is the same
@@ -209,6 +211,7 @@ void ClientLink::run() {
             std::fprintf(stderr, "nexus: link to %s: a new session, from action %llu\n", host.c_str(),
                 static_cast<unsigned long long>(b.next));
         }
+        calls.connected();
         s.loopback = ip == "127.0.0.1" || ip == "::1";
         s.serverCapabilities = connect.hello.capabilities;
         session = std::move(made);   // the old one goes: its server ended it, or ends it for this one
@@ -300,6 +303,13 @@ void ClientLink::run() {
         const bool live = session && session->stateNum() > 0 && !redial.lost(now);
         if (live) {
             lostLogged = false;
+            // Poll even on an unchanged state. Replies share the numbered send queue with
+            // foreground actions, so those actions keep their assigned positions on redial.
+            if (options_.clientCall) {
+                const auto& state = session->state();
+                if (auto reply = calls.step(state.clientCallId(), state.clientCall(), options_.clientCall))
+                    send(std::move(*reply));
+            }
         }
         // Connected once this session's server is heard and not lost; until then the phase says the link is on its way
         // (or why the latest attempt failed), and the sessions stay the last ones the window had.

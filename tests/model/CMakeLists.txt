@@ -1777,3 +1777,10 @@ if(NEXUS_SERVER_PARTS)
                  FAULTY ${fault})
     endforeach()
 endif()
+
+# A per-window replacement and its local undo history.
+tlc_test(tlc_client_config_spec ClientConfig ClientConfig.cfg pass)
+foreach(property IN ITEMS CheckOnly Valid Fresh)
+    tlc_test(tlc_client_config_witness_${property} ClientConfig witnesses/WClientConfig${property}.cfg
+             invariant PROPERTY ${property})
+endforeach()

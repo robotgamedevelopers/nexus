@@ -333,6 +333,8 @@ table SessionsDiff
     terminals     []TerminalChange
     ui_bundle_stamp *string
     ui_bundle       *bytes
+    client_call     *string
+    client_call_id  uint64
 }
 
 // ---- The actions, window to server (src/sync/actions.h) ----
@@ -369,7 +371,8 @@ enum ActionKind
     TerminalInput,
     TerminalResize,
     TerminalClose,
-    Load
+    Load,
+    ClientReply
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,

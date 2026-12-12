@@ -88,10 +88,11 @@ enum class ActionKind : std::uint8_t {
     // window sends it only for a session a page of archived sessions named (`nexus-server archived-page`), which a
     // server from before it does not serve; one that read it anyway would read it as Unknown and count it.
     Load = 31,
+    ClientReply = 32,       // reply JSON in text, for the link-local client preference request in request
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::Load;
+constexpr ActionKind kLastActionKind = ActionKind::ClientReply;
 
 // Whether `kind` is one of the terminals' four.
 constexpr bool isTerminal(ActionKind kind) {
@@ -105,7 +106,7 @@ struct Action {
     std::string aiName; // a create's and an ensure's AI; empty for the rest
     std::string text;
     std::string account;    // the account an account action names; empty for the rest (and not on the wire for them)
-    std::uint64_t request = 0;  // a secret answer's or cancel's request id; 0 for the rest
+    std::uint64_t request = 0;  // a request id for secret answers, cancels and client preference replies
     SecretValue secret{};   // a secret answer's value, or a terminal's input; empty for the rest. Wiped when the action
                             // is freed, which is when mosh's acknowledgement subtracts it (Actions::subtract)
     bool pastesCode = false;    // a claim's: the window takes a vendor's pasted code in its tab (SignInCode); a window

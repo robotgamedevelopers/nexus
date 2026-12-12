@@ -100,6 +100,8 @@ struct SessionsChange {
     // The server's client UI bundle when this diff carries it (its stamp changed from the state diffed from); null
     // otherwise, and the reader keeps the one it holds (sync/ui_bundle.h).
     UiBundleRef uiBundle;
+    std::uint64_t clientCallId = 0;
+    std::string clientCall;
 };
 
 // The most one diff can be: mosh's link carries a diff inside one instruction, which its receiver decompresses into a

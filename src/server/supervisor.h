@@ -321,7 +321,8 @@ public:
     // credits are held (creditsHeld) it is not taken: nothing changes, and the caller tries it again later.
     // `peer`: another AI's message over the bus (Drivers::prepareBus). The turn it opens is peer talk: its text and tool
     // lines are marked (Effect::peer) until the person writes into the turn (models/PeerTalk.tla).
-    Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false, bool peer = false);
+    Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false, bool peer = false,
+                  std::uint64_t window = 0);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
     Output queued(const std::string& text, Millis now, bool goalCommand = false);
@@ -471,6 +472,12 @@ public:
     // nothing queued is taken: the waiting prompts and the queue are kept, and go on once it is back. The server refuses
     // a send first (Drivers::send). Nothing when it is already so.
     Output setPresent(bool present, Millis now);
+
+    // A call is attributable only to a running turn opened by one window.
+    std::uint64_t turnWindow() const { return phase_ == Phase::Working ? turnWindow_ : 0; }
+    void steeringWindow(std::uint64_t window) {
+        if (window != turnWindow_) turnWindow_ = 0;
+    }
 
     // Whether the driver alive's bus-send naming `turn` is from the live session (docs/driver-protocol.md, "Native
     // peer messaging"): the open turn, or, with the driver idle, the last turn it was sent, for a turn its harness began
@@ -854,6 +861,10 @@ private:
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
     Config config_;
+    // Transient link of the directly submitted front prompt and of the running turn.
+    // Recovery, swap, queue joins and preemption deliberately lose the route.
+    std::uint64_t waitingWindow_ = 0;
+    std::uint64_t turnWindow_ = 0;
     sync::DriverState state_;
     std::vector<std::string> queue_;    // the session's queue, as the store holds it once the output is committed
     Phase phase_ = Phase::None;

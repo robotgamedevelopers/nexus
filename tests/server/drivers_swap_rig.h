@@ -186,6 +186,7 @@ struct Image {
     std::function<Millis()> wallFn;
     std::function<bool(std::string*, std::string*)> tableReader;
     std::string notesDir;
+    decltype(Drivers::Options::relayUi) relayUi;
     std::function<driver::BusResult(const driver::House&)> version;
     std::function<driver::BusResult(const std::string&, const driver::House&)> discord;
     std::function<void(std::function<void()>)> runFiles;
@@ -227,6 +228,7 @@ struct Image {
         o.busSpawn = busSpawn;
         o.build = build;
         o.toolkit = toolkit;
+        o.relayUi = relayUi;
         o.version = version;
         o.discord = discord;
         o.runFiles = runFiles;

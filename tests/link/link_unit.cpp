@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "link/bootstrap.h"
+#include "link/client_call.h"
 #include "server/server.h"
 #include "sync/formats.h"
 
@@ -182,6 +183,62 @@ void remote_line_quotes_each_word() {
     CHECK(remoteLine({"nexus-server", "new"}) == "exec \"$SHELL\" -l -c ''\\''nexus-server'\\'' '\\''new'\\'''");
     // a quote inside a word: closed, escaped and reopened at each of the two levels
     CHECK(remoteLine({"it's"}) == "exec \"$SHELL\" -l -c ''\\''it'\\''\\'\\'''\\''s'\\'''");
+}
+
+void client_call_hello() {
+    Bootstrap b;
+    sync::Hello hello;
+    CHECK(statesHello(b, &hello) && !sync::hasCapability(hello.capabilities, sync::kCapClientCall));
+    b.clientCalls = true;
+    CHECK(statesHello(b, &hello) && sync::hasCapability(hello.capabilities, sync::kCapClientCall));
+    b.uiBundle = "stamp";
+    CHECK(statesHello(b, &hello) && sync::hasCapability(hello.capabilities, sync::kCapClientCall));
+    CHECK(sync::hasCapability(hello.capabilities, sync::kCapUiBundle) && hello.uiBundle == "stamp");
+    b.stateFormat = sync::kHelloFormat;
+    if (b.stateFormat != sync::kStateFormat)
+        CHECK(statesHello(b, &hello) && !sync::hasCapability(hello.capabilities, sync::kCapClientCall));
+}
+
+// Drive the real receiver with manually completed work. Neither an actual thread nor time is required.
+void client_call_receiver() {
+    ClientCalls calls;
+    std::promise<std::string> done;
+    std::vector<std::string> asked;
+    const ClientCalls::Start start = [&](const std::string& request) {
+        asked.push_back(request);
+        done = std::promise<std::string>{};
+        return done.get_future();
+    };
+    CHECK(!calls.step(0, "", start));
+    CHECK(!calls.step(1, "disabled", {}));
+    CHECK(!calls.step(1, "first", start));
+    CHECK(!calls.step(1, "first", start));
+    CHECK(asked.size() == 1);
+    done.set_value(R"({"ok":true})");
+    const auto reply = calls.step(1, "first", start);
+    CHECK(reply && reply->kind == sync::ActionKind::ClientReply && reply->request == 1 &&
+          reply->text == R"({"ok":true})");
+    CHECK(!calls.step(1, "first", start));
+    CHECK(!calls.step(2, "expired", start));
+    CHECK(!calls.step(0, "", start));
+    done.set_value("late");
+    CHECK(!calls.step(3, "superseded", start));
+    CHECK(!calls.step(4, "later", start));
+    CHECK(asked.size() == 3);
+    done.set_value("superseded");
+    CHECK(!calls.step(4, "later", start));
+    calls.connected();
+    done.set_value("before redial");
+    CHECK(!calls.step(4, "fresh", start));
+    CHECK((asked == std::vector<std::string>{"first", "expired", "superseded", "later", "fresh"}));
+    done.set_value(std::string(sync::kMaxClientCallBytes + 1, 'a'));
+    const auto large = calls.step(4, "fresh", start);
+    CHECK(large && large->request == 4 && large->text.find("reply is too large") != std::string::npos &&
+          large->text.find(R"("unknown":true)") != std::string::npos);
+    CHECK(!calls.step(2, "replay", start));
+    const auto over = calls.step(5, std::string(sync::kMaxClientCallBytes + 1, 'a'), start);
+    CHECK(over && over->request == 5 && over->text.find("request is too large") != std::string::npos);
+    CHECK(asked.size() == 5);
 }
 
 void bootstrap_command_shape() {
@@ -514,6 +571,8 @@ const Case kCases[] = {
     {"new_request_names_the_udp_address", new_request_names_the_udp_address},
     {"connect_line_refusals", connect_line_refusals},
     {"remote_line_quotes_each_word", remote_line_quotes_each_word},
+    {"client_call_hello", client_call_hello},
+    {"client_call_receiver", client_call_receiver},
     {"bootstrap_command_shape", bootstrap_command_shape},
     {"server_command_words", server_command_words},
     {"bootstrap_command_reconnect", bootstrap_command_reconnect},

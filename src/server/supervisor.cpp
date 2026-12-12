@@ -605,6 +605,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
         lastWokeResetAt_ = 0;
     }
     const auto next = state_.nextTurn;
+    waitingWindow_ = turnWindow_ = 0;
     state_ = {};
     state_.nextTurn = next;
     state_.summary = compact;
@@ -862,7 +863,8 @@ std::optional<Millis> Supervisor::forgetDue() const {
     return forgetAt_;
 }
 
-Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand, bool peer) {
+Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand, bool peer,
+                          std::uint64_t window) {
     lastNow_ = now;
     if (!person && (creditsHeld() || limitWake_)) {
         return finish();    // not taken: the caller tries it again after the reset time / limit wake (OutOfCredits.tla Held)
@@ -886,6 +888,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             // The stopped turn may still be ending: the person's prompt goes first all the same.
             for (std::size_t i = state_.openTurn == 0 ? state_.waiting.size() : 0; i-- > 0;) {
                 if (state_.waiting[i] != kInterruptedPrompt) continue;
+                waitingWindow_ = 0;
                 state_.waiting.erase(state_.waiting.begin() + static_cast<std::ptrdiff_t>(i));
                 std::erase(state_.waitingGoals, std::uint64_t(i));
                 for (auto& pos : state_.waitingGoals)
@@ -921,6 +924,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             peerWaiting_.push_back(text);
             if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
+        if (at == 0) waitingWindow_ = person ? window : 0;
         state_.waiting.insert(state_.waiting.begin() + static_cast<std::ptrdiff_t>(at), text);
         if (stillStopped && (at == 0 || (at == 1 && clearWithPerson_))) personNext_ = true;
         out_.durable = true;
@@ -1029,6 +1033,7 @@ Output Supervisor::stop(Millis now) {
         stopOpen(now);
     } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
                state_.waiting.front() == kInterruptedPrompt) {
+        waitingWindow_ = 0;
         state_.waiting.erase(state_.waiting.begin());
         out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
@@ -1089,6 +1094,7 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
         if (kept.size() != state_.waiting.size()) {
             if (kept.empty() || state_.waiting.front() != kept.front()) wakeNext_ = false;
             personNext_ = false;
+            waitingWindow_ = 0;
             state_.waiting = std::move(kept);
             state_.waitingGoals = std::move(goals);
             out_.durable = true;
@@ -1127,6 +1133,7 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
     if (!clearGoal.empty() && !pendingClear()) {
         for (auto& pos : state_.waitingGoals) ++pos;
         if (markGoal) state_.waitingGoals.insert(state_.waitingGoals.begin(), 0);
+        waitingWindow_ = 0;
         state_.waiting.insert(state_.waiting.begin(), std::string(kPendingGoalClear) + clearGoal);
         clearWithPerson_ = false;
         out_.durable = true;
@@ -1181,6 +1188,8 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     if (!line.error.empty()) {
         return false;
     }
+    // The stored queue carries no link attribution. A joined turn may now span windows.
+    turnWindow_ = 0;
     popQueued(parts);
     out_.taken += parts;
     ++nextWritten_;
@@ -1716,6 +1725,7 @@ void Supervisor::giveBack() {
     if (!back.empty()) {
         for (auto& pos : state_.waitingGoals) pos += back.size();
         state_.waitingGoals.insert(state_.waitingGoals.begin(), goals.begin(), goals.end());
+        waitingWindow_ = 0;
         state_.waiting.insert(state_.waiting.begin(), std::make_move_iterator(back.begin()),
             std::make_move_iterator(back.end()));
         // What goes first now is what the harness did not take in. The person's own words, written into the turn
@@ -1802,6 +1812,9 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         if (peer) peerWritten_.insert(id);
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
+            // Another AI's text now shares the open turn. A subsequent tool
+            // call can no longer be attributed to the original window.
+            turnWindow_ = 0;
             out_.busWritten.push_back(text);
             if (std::string id = sync::busHeaderId(text); !id.empty()) out_.busIds.push_back(std::move(id));
         }
@@ -2309,6 +2322,7 @@ void Supervisor::writeNext() {
     // message, a wake), and the clear stays first, for the person's next prompt.
     if (pendingClear() && !clearWithPerson_) {
         const std::string clear = std::move(state_.waiting.front());
+        waitingWindow_ = 0;
         state_.waiting.erase(state_.waiting.begin());
         const bool marked = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
         if (marked) state_.waitingGoals.erase(state_.waitingGoals.begin());
@@ -2325,10 +2339,12 @@ void Supervisor::writeNext() {
         const auto next = std::find_if(state_.waiting.begin(), state_.waiting.end(),
                                        [](const std::string& p) { return !sync::busPrompt(p); });
         const auto moved = std::uint64_t(next - state_.waiting.begin());
+        waitingWindow_ = 0;
         std::rotate(state_.waiting.begin(), next, next + 1);
         // Only bus prompts were ahead of it, and none is a goal: its goal mark, if any, is the first and moves with it.
         if (!state_.waitingGoals.empty() && state_.waitingGoals.front() == moved) state_.waitingGoals.front() = 0;
     }
+    turnWindow_ = state_.continuationPrompt.empty() ? waitingWindow_ : 0;
     const std::uint64_t turn = state_.nextTurn;
     bool wake = false;
     bool clearTurn = false;
@@ -2734,6 +2750,7 @@ void Supervisor::popQueued(std::size_t count) {
 
 void Supervisor::popWaiting() {
     personNext_ = false;
+    waitingWindow_ = 0;
     state_.waiting.erase(state_.waiting.begin());
     std::erase(state_.waitingGoals, std::uint64_t(0));
     for (auto& pos : state_.waitingGoals) --pos;
@@ -2745,6 +2762,7 @@ void Supervisor::popWaiting() {
 void Supervisor::putFirst(std::string prompt) {
     personNext_ = false;
     for (auto& pos : state_.waitingGoals) ++pos;
+    waitingWindow_ = 0;
     state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
     out_.durable = true;
 }

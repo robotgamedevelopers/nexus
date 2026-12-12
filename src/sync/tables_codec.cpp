@@ -277,6 +277,10 @@ std::string writeTables(const SessionsChange& change) {
             putText(b.main, y->text, text, scratch);
         }
     }
+    if (change.clientCallId) {
+        d->client_call_id = change.clientCallId;
+        putText(b.main, d->client_call, change.clientCall, scratch);
+    }
     if (change.uiBundle) {
         putText(b.main, d->ui_bundle_stamp, change.uiBundle->stamp, scratch);
         putBytes(b.main, d->ui_bundle, change.uiBundle->bytes);
@@ -458,6 +462,10 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
         }
         out.terminals.push_back(std::move(t));
     }
+    out.clientCallId = d->client_call_id;
+    out.clientCall = textOf(d->client_call);
+    if (out.clientCall.size() > kMaxClientCallBytes || (out.clientCallId == 0) != out.clientCall.empty())
+        throw BadDiff("invalid window preference request");
     // The client UI bundle, when the diff carries one: its bytes as sent, and the stamp they make, which must be the
     // one sent (mosh authenticates the bytes, so a difference is the sender's bug, refused as any malformed diff).
     if (const std::string stamp = textOf(d->ui_bundle_stamp); !stamp.empty()) {

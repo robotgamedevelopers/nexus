@@ -71,6 +71,7 @@ add_custom_command(OUTPUT "${policy_archive}" "${policy_tool}"
     ${policy_stage_archive}
     COMMAND "${CMAKE_COMMAND}" -E copy "${policy_cargo_target}/release/nexus-policy${CMAKE_EXECUTABLE_SUFFIX}" "${policy_tool}"
     DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${policy_crate}/Cargo.toml" "${policy_crate}/Cargo.lock" "${policy_crate}/build.rs"
+        "${policy_crate}/src/ui_layer.rs" "${policy_crate}/src/ui_git.rs"
         "${policy_crate}/src/lib.rs" "${policy_crate}/src/main.rs" ${policy_sources} "${PROJECT_SOURCE_DIR}/policy/rules/config.json"
     VERBATIM)
 add_custom_target(nexus_policy_tools DEPENDS "${policy_archive}" "${policy_tool}")

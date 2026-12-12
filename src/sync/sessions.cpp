@@ -459,6 +459,8 @@ std::string Sessions::diff_from(const Sessions& existing) const {
     change.nextAction = nextAction_;
     change.dashboards = dashboards_;    // whole in every diff
     change.viewing = viewing_;
+    change.clientCallId = clientCallId_;
+    change.clientCall = clientCall_;
     change.terminalsServed = terminalsServed_;
     change.terminalEpoch = terminalEpoch_;
     // The client UI bundle only where its stamp changed: the reader keeps the one it holds otherwise.
@@ -559,11 +561,13 @@ void Sessions::apply_string(const std::string& diff) {
     nextAction_ = change.nextAction;
     dashboards_ = std::move(change.dashboards);
     viewing_ = change.viewing;
+    setClientCall(change.clientCallId, std::move(change.clientCall));
     if (change.uiBundle) uiBundle_ = std::move(change.uiBundle);
     unknown_ = unknown;
 }
 
 bool Sessions::operator==(const Sessions& x) const {
+    if (clientCallId_ != x.clientCallId_ || clientCall_ != x.clientCall_) return false;
     if (nextAction_ != x.nextAction_ || dashboards_ != x.dashboards_ || viewing_ != x.viewing_) return false;
     if ((uiBundle_ ? uiBundle_->stamp : std::string()) != (x.uiBundle_ ? x.uiBundle_->stamp : std::string()))
         return false;
