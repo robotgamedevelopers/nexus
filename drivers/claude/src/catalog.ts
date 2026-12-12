@@ -126,7 +126,7 @@ export function startModel(model: string | undefined, catalog: string | undefine
 }
 
 /**
- * The model to set once the catalog is read, or nothing: only a session on Claude's default whose start did not get the
+ * The model to set in a new session once the catalog is read, or nothing: only a session on Claude's default whose start did not get the
  * catalog's first model already (no catalog was known, or its first has changed).
  */
 export function modelAfterStart(model: string | undefined, started: string | undefined, order: string[]): string | undefined {

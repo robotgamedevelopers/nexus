@@ -1146,6 +1146,34 @@ void testSettings() {
     CHECK((o.commands.size() == 1 && o.commands[0].argv ==
            std::vector<std::string>{"drv", "--model", "opus", "--effort", "max", "--cwd", "/w"}));
 
+    // A handover drains at idle and the next server reads the same session and setting. Its resumed
+    // driver must start on the selection, even over a different line default. A later Settings would
+    // look like a /model in Claude, so only a real selection after the handover should write one.
+    Config chosen = lined;
+    chosen.model = "opus";
+    chosen.effort = "high";
+    Supervisor old(chosen, {}, kStart, &first);
+    old.prompt("before", kStart + 1);
+    old.message(Hello{1, "h"}, kStart + 2);
+    old.message(Session{"saved"}, kStart + 3);
+    old.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+    o = old.shutdown(kStart + 5);
+    CHECK(ended(old, o) && o.effects.empty());
+    o = old.exited("exited with status 0", kStart + 6);
+    CHECK(o.commands.empty() && o.effects.empty());
+    Supervisor resumed(chosen, old.state(), kStart + 7, &first);
+    CHECK(first.commands.empty() && first.effects.empty());
+    o = resumed.prompt("after", kStart + 8);
+    CHECK((o.commands.size() == 1 && o.commands[0].argv ==
+           std::vector<std::string>{"drv", "--model", "opus", "--effort", "high", "--cwd", "/w", "--resume", "saved"}));
+    CHECK(whats(o) == std::vector<What>{What::Prompt} && o.effects[0].text == "after");
+    o = resumed.message(Hello{1, "h"}, kStart + 9);
+    CHECK(o.effects.empty() && sends(o, 2, "after"));
+    resumed.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 10);
+    resumed.setOptions("sonnet", "high", kStart + 11);
+    CHECK((written(resumed.prompt("changed", kStart + 12)) ==
+           std::vector<ServerMessage>{Settings{"sonnet", ""}, Send{3, "changed"}}));
+
     // A prompt that waits while the driver starts goes with the setting as it is when it is written, not when it was
     // sent.
     Supervisor t = make();

@@ -99,6 +99,7 @@ export interface HarnessStart {
     cwd: string;
     sessionId?: string;
     resume?: string;
+    replacement?: boolean;   // a lost --resume can start a replacement without an id
     model?: string;
     effort?: EffortLevel;
     startupContext?: string;
@@ -1221,6 +1222,7 @@ export class Driver {
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
             askSecret: (account, what, why) => this.askSecret(generation, account, what, why),
             askVaultSecret: (name) => this.askVaultSecret(generation, name) };
+        if (generation > 1) start.replacement = true;
         start.queryBus = query => this.sendMail(generation, query);
         start.health = () => this.health(generation);
         start.ledger = ledger => this.sendMail(generation, {ledger});

@@ -170,7 +170,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     const mcpStart: HarnessStart = tmps && baseBroker
         ? { ...start, broker: () => { const c = baseBroker(); return c ? { ...c, tmp: tmps } : undefined; } }
         : start;
-    return startWithCatalog(directory, account.name, start.model, harnessModel => query({
+    return startWithCatalog(directory, account.name, start, harnessModel => query({
         prompt: start.prompts,
         options: {
             cwd: start.cwd,
