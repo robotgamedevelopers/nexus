@@ -74,23 +74,56 @@ void ownRevisionAndOneAtATime() {
 
 void onlyTheVerifiedCopy() {
     const ModuleFile verified{1, 2, 4096, 100, 7, 101, 3};
-    CHECK(canLoadModule(true, true, false, verified, verified));
-    CHECK(!canLoadModule(true, false, false, verified, verified));
-    CHECK(!canLoadModule(true, true, true, verified, verified));
-    CHECK(canLoadModule(false, false, false, verified, verified));
-    auto replacement = verified;
-    replacement.inode++;
-    CHECK(!canLoadModule(true, true, false, verified, replacement));
-    CHECK(!canLoadModule(false, false, false, verified, replacement));
+    auto other = verified;
+    other.inode++;
     auto edited = verified;
     edited.changedNs++;
-    CHECK(!canLoadModule(true, true, false, verified, edited));
+    const ModuleHash expected{1}, different{2};
+    int opened = 0, activated = 0;
+    const auto attempt = [&](bool team, bool validation, ModuleFile current, std::optional<ModuleHash> before,
+                             std::optional<ModuleHash> mapped) {
+        bool loaded = false;
+        return attemptModule(team, before,
+            [&] { return (!team || validation) && (!loaded || current == verified); },
+            [&] { ++opened; loaded = true; return true; },
+            [&] { CHECK(loaded); return mapped; },
+            [&] { ++activated; return ReloadOutcome::Loaded; });
+    };
+    CHECK(attempt(true, false, verified, expected, expected) == ReloadOutcome::Failed);
+    CHECK(attempt(true, true, verified, {}, expected) == ReloadOutcome::Failed);
+    CHECK(opened == 0);
+    CHECK(attempt(true, true, other, expected, expected) == ReloadOutcome::Failed);
+    CHECK(attempt(true, true, edited, expected, expected) == ReloadOutcome::Failed);
+    CHECK(attempt(true, true, verified, expected, different) == ReloadOutcome::Failed);
+    CHECK(attempt(true, true, verified, expected, {}) == ReloadOutcome::Failed);
+    CHECK(opened == 4 && activated == 0);
+    CHECK(attempt(true, true, verified, expected, expected) == ReloadOutcome::Loaded);
+    CHECK(attempt(false, false, verified, {}, {}) == ReloadOutcome::Loaded);
+    CHECK(activated == 2);
+}
+
+void boundedSignature() {
+    std::array<std::uint8_t, 64> bytes{
+        0xfa, 0xde, 0x0c, 0xc0, 0, 0, 0, 64, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 20,
+        0xfa, 0xde, 0x0c, 0x02, 0, 0, 0, 44};
+    bytes[56] = 32;
+    bytes[57] = 2;
+    CHECK(moduleDirectory(bytes).size() == 44);
+    CHECK(moduleDirectory(bytes).data() == bytes.data() + 20);
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        CHECK(moduleDirectory(std::span(bytes).first(i)).empty());
+    bytes[27] = 45;
+    CHECK(moduleDirectory(bytes).empty());
+    bytes[27] = 44;
+    bytes[19] = 65;
+    CHECK(moduleDirectory(bytes).empty());
 }
 
 }  // namespace
 
 int main() {
     onlyTheVerifiedCopy();
+    boundedSignature();
     aFailureIsTriedAgain();
     settledIsNotTriedAgain();
     ownRevisionAndOneAtATime();

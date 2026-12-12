@@ -8,6 +8,12 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <atomic>
+#include <CommonCrypto/CommonDigest.h>
+#include <cstring>
+#include <mach/mach_vm.h>
+#include <mach-o/getsect.h>
+#include <mach-o/loader.h>
+#include <vector>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <cstdio>
@@ -18,6 +24,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <time.h>
+
+// macOS exports csops but omits its declaration from the public SDK.
+extern "C" int csops(pid_t, unsigned, void*, size_t) __attribute__((weak_import));
 
 namespace nexus {
 namespace {
@@ -94,17 +103,81 @@ struct PinnedModule {
         return fd >= 0 && fstat(fd, &pinned) == 0 && S_ISREG(pinned.st_mode);
     }
 
-    bool matches(const Path& file, NSDictionary* host) const {
+    bool matches(const Path& file) const {
         struct stat current{};
-        if (lstat(file.c_str(), &current) != 0 || !S_ISREG(current.st_mode)) return false;
-        const bool team = [host[(__bridge NSString*)kSecCodeInfoTeamIdentifier] length] != 0;
-        const auto flags = [host[(__bridge NSString*)kSecCodeInfoFlags] unsignedIntValue];
-        NSDictionary* entitlements = host[(__bridge NSString*)kSecCodeInfoEntitlementsDict];
-        return canLoadModule(team, (flags & kSecCodeSignatureRuntime) != 0,
-                             [entitlements[@"com.apple.security.cs.disable-library-validation"] boolValue],
-                             versionOf(pinned), versionOf(current));
+        return lstat(file.c_str(), &current) == 0 && S_ISREG(current.st_mode) &&
+               versionOf(pinned) == versionOf(current);
     }
 };
+
+bool libraryValidation() {
+    constexpr unsigned status = 0; // CS_OPS_STATUS
+    constexpr unsigned required = 0x1 | kSecCodeSignatureRuntime | kSecCodeSignatureLibraryValidation;
+    unsigned flags = 0;
+    return csops && csops(getpid(), status, &flags, sizeof flags) == 0 && (flags & required) == required;
+}
+
+std::optional<ModuleHash> verifiedHash(const Path& file, NSString* team) {
+    NSURL* url = [NSURL fileURLWithFileSystemRepresentation:file.c_str() isDirectory:NO relativeToURL:nil];
+    SecStaticCodeRef code = nullptr;
+    if (SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &code) != errSecSuccess)
+        return {};
+    NSDictionary* info = SecStaticCodeCheckValidity(code, kSecCSStrictValidate, nullptr) == errSecSuccess
+        ? signingInfo(code) : nil;
+    CFRelease(code);
+    NSData* hash = info[(__bridge NSString*)kSecCodeInfoUnique];
+    ModuleHash expected{};
+    if (![team isEqual:info[(__bridge NSString*)kSecCodeInfoTeamIdentifier]] || hash.length != expected.size())
+        return {};
+    [hash getBytes:expected.data() length:expected.size()];
+    return expected;
+}
+
+// Resolve the entry address only to identify its image. Never reopen the path
+// reported by dladdr: that would hash a file rather than the loaded slice.
+std::optional<ModuleHash> mappedHash(void* entry) {
+    Dl_info info{};
+    if (!entry || !dladdr(entry, &info) || !info.dli_fbase) return {};
+    const auto* header = static_cast<const mach_header_64*>(info.dli_fbase);
+    if (header->magic != MH_MAGIC_64 || header->filetype != MH_BUNDLE) return {};
+    const auto* cursor = reinterpret_cast<const std::uint8_t*>(header + 1);
+    auto remaining = header->sizeofcmds;
+    const segment_command_64* link = nullptr;
+    const linkedit_data_command* signature = nullptr;
+    for (std::uint32_t i = 0; i < header->ncmds; ++i) {
+        if (remaining < sizeof(load_command)) return {};
+        const auto* cmd = reinterpret_cast<const load_command*>(cursor);
+        if (cmd->cmdsize < sizeof(load_command) || cmd->cmdsize > remaining || cmd->cmdsize % 8) return {};
+        if (cmd->cmd == LC_CODE_SIGNATURE && cmd->cmdsize >= sizeof(linkedit_data_command))
+            signature = reinterpret_cast<const linkedit_data_command*>(cmd);
+        if (cmd->cmd == LC_SEGMENT_64 && cmd->cmdsize >= sizeof(segment_command_64)) {
+            const auto* segment = reinterpret_cast<const segment_command_64*>(cmd);
+            if (!std::strncmp(segment->segname, SEG_LINKEDIT, sizeof segment->segname)) link = segment;
+        }
+        remaining -= cmd->cmdsize;
+        cursor += cmd->cmdsize;
+    }
+    if (!link || !signature || signature->dataoff < link->fileoff || !signature->datasize ||
+        signature->datasize > 16 * 1024 * 1024) return {};
+    unsigned long size = 0;
+    const auto* mapped = getsegmentdata(header, SEG_LINKEDIT, &size);
+    const auto offset = signature->dataoff - link->fileoff;
+    if (!mapped || offset > size || signature->datasize > size - offset) return {};
+    // Some images do not map the signature pages. Fail rather than fault or
+    // silently fall back to the path in that case.
+    std::vector<std::uint8_t> bytes(signature->datasize);
+    mach_vm_size_t copied = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), reinterpret_cast<mach_vm_address_t>(mapped + offset),
+                               bytes.size(), reinterpret_cast<mach_vm_address_t>(bytes.data()), &copied)
+            != KERN_SUCCESS || copied != bytes.size()) return {};
+    const auto directory = moduleDirectory(bytes);
+    if (directory.empty()) return {};
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(directory.data(), static_cast<CC_LONG>(directory.size()), digest);
+    ModuleHash hash{};
+    std::memcpy(hash.data(), digest, hash.size());
+    return hash;
+}
 
 // Keep the module in a private copy while the installer replaces the application.
 struct PackageSnapshot {
@@ -193,33 +266,40 @@ struct ClientReload::State {
             wake();
             return ReloadOutcome::Loaded;
         }
-        if (!pinned.matches(file, identity.host)) {
-            std::fprintf(stderr, "nexus: cannot confirm module identity or host library validation\n");
-            return ReloadOutcome::Failed;
-        }
-        void* library = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
-        if (!library) {
-            std::fprintf(stderr, "nexus: could not load the native client module: %s\n", dlerror());
-            return ReloadOutcome::Failed;
-        }
-        if (!pinned.matches(file, identity.host)) {
-            dlclose(library);
-            std::fprintf(stderr, "nexus: native module changed during load\n");
-            return ReloadOutcome::Failed;
-        }
-        const auto load = reinterpret_cast<GetClientModule>(dlsym(library, "nexusClientModule"));
-        const auto* api = load ? load() : nullptr;
-        if (!api || !api->compatibility || abi != api->compatibility || !api->revision || revision != api->revision || !api->begin || !api->event || !api->build || !api->wantsFrame) {
-            dlclose(library);
-            std::fprintf(stderr, "nexus: native module has an incompatible entry point\n");
-            return ReloadOutcome::Incompatible;
-        }
-        // Previous revisions stay mapped: existing Prax nodes can retain callbacks into them.
-        revisions.emplace(revision, api);
-        ready.store(api);
-        std::fprintf(stderr, "nexus: native client module %.12s ready\n", revision.c_str());
-        wake();
-        return ReloadOutcome::Loaded;
+        NSString* team = identity.host[(__bridge NSString*)kSecCodeInfoTeamIdentifier];
+        const auto expected = team.length ? verifiedHash(file, team) : std::optional<ModuleHash>{};
+        void* library = nullptr;
+        void* entry = nullptr;
+        const auto check = [&] { return pinned.matches(file) && (!team.length || libraryValidation()); };
+        const auto open = [&] {
+            library = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+            if (!library) {
+                std::fprintf(stderr, "nexus: could not load the native client module: %s\n", dlerror());
+                return false;
+            }
+            entry = dlsym(library, "nexusClientModule");
+            return true;
+        };
+        const auto activate = [&] {
+            const auto load = reinterpret_cast<GetClientModule>(entry);
+            const auto* api = load ? load() : nullptr;
+            if (!api || !api->compatibility || abi != api->compatibility || !api->revision || revision != api->revision || !api->begin || !api->event || !api->build || !api->wantsFrame) {
+                std::fprintf(stderr, "nexus: native module has an incompatible entry point\n");
+                return ReloadOutcome::Incompatible;
+            }
+            // Previous revisions stay mapped: existing Prax nodes can retain callbacks into them.
+            revisions.emplace(revision, api);
+            ready.store(api);
+            std::fprintf(stderr, "nexus: native client module %.12s ready\n", revision.c_str());
+            wake();
+            return ReloadOutcome::Loaded;
+        };
+        const auto result = attemptModule(team.length != 0, expected, check, open,
+                                          [&] { return mappedHash(entry); }, activate);
+        if (result != ReloadOutcome::Loaded && library) dlclose(library);
+        if (result == ReloadOutcome::Failed)
+            std::fprintf(stderr, "nexus: cannot verify loaded client module or host library validation\n");
+        return result;
     }
 };
 
