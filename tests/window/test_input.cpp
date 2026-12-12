@@ -313,6 +313,11 @@ struct Harness {
         return true;
     }
 
+    void conversationOn(const char* idiom) {
+        view.idiom = idiom;
+        view.phoneMenu = false;    // a phone opens on its list of AIs until a conversation is selected
+    }
+
     void frame() {
         beginWindowFrame(view, kit, fonts);
         time += 1.0 / 60;
@@ -4312,7 +4317,7 @@ void personBubblesWrapFromTheRight() {
     for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.idiom = mobile ? "pad" : "desktop";
+        h.conversationOn(mobile ? "pad" : "desktop");
         const float share = mobile ? 1.f : 0.5f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
@@ -5077,7 +5082,7 @@ void workLinesClipAtReplyWidth() {
     for (const auto [idiom, viewport] : {Case{"desktop", 650.f}, Case{"desktop", 1000.f}, Case{"desktop", 1600.f},
                                         Case{"phone", 402.f}, Case{"pad", 1024.f}}) {
         Harness h;
-        h.view.idiom = idiom;
+        h.conversationOn(idiom);
         h.extent = h.view.extent = {viewport, 1400};
         std::string command;
         for (int i = 0; i < 100; ++i) command += "café 世界 ";
@@ -5120,7 +5125,7 @@ void workLinesClipAtReplyWidth() {
 void mobileWidthFollowsLivePolicy() {
     for (const char* idiom : {"phone", "pad"}) {
         Harness h;
-        h.view.idiom = idiom;
+        h.conversationOn(idiom);
         h.view.windowApp.transcriptStyle.replyWidth = 60;
         h.view.windowApp.surface.ui.person_bubble_max_percent = 45;
         const auto begin = [&] { return beginWindowFrame(h.view, h.kit, h.fonts); };
@@ -5148,7 +5153,7 @@ void warningsUseReplyWidthFromTheLeft() {
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
     for (const char* idiom : {"desktop", "phone", "pad"}) {
-        h.view.idiom = idiom;
+        h.conversationOn(idiom);
         const bool mobile = h.view.idiom != "desktop";
         h.frame(); h.frame();
         const auto entry = h.entries().front();
@@ -10669,7 +10674,7 @@ void scrolledUpKeepsItsPlaceAsHeightsAreMeasured() {
 // prompt if there is one, else the newest entry.
 void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued, const char* idiom = "desktop") {
     Harness h;
-    h.view.idiom = idiom;
+    h.conversationOn(idiom);
     if (h.view.idiom == "phone") h.extent = h.view.extent = {402, 874};
     if (h.view.idiom == "pad") h.extent = h.view.extent = {1024, 900};
     // Enough entries that only those in sight and a screen either side are declared, with a spacer above them.
@@ -14015,7 +14020,7 @@ void desktopRepliesWrapAtTwoThirds() {
              Case{true, 402.f}, Case{true, 1024.f}, Case{true, 1366.f}}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.idiom = mobile ? (viewport < 600 ? "phone" : "pad") : "desktop";
+        h.conversationOn(mobile ? (viewport < 600 ? "phone" : "pad") : "desktop");
         std::string reply;
         for (int i = 0; i < 12; ++i) reply += "The nightly went red in the link walk when the window reconnected early. ";
         h.model.append(0, {EntryKind::AI, reply});
@@ -14094,7 +14099,7 @@ void compactWidthRepliesTakeTheWholeColumn() {
     float text = 0, column = 0;
     widths(&text, &column);
     CHECK(column > 100 && text < column * 0.7f);
-    h.view.idiom = "phone";
+    h.conversationOn("phone");
     h.frame();
     h.frame();
     float fullText = 0, fullColumn = 0;

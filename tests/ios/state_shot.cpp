@@ -246,6 +246,7 @@ int main(int argc, char** argv) {
     // A frame as wide as an iPad's is a tablet's: its prompt and column stand ui_style.tablet_edge from the sides, and
     // its first tab starts there too (View::idiom "pad", promptWidthFor).
     view.idiom = width >= kRegularFromPoints ? "pad" : "phone";
+    view.phoneMenu = false;     // the selected tab, not the phone's list of AIs
     view.touchScreen = true;    // an iPad's or an iPhone's: the double-tap account menu under the tab
     FirstLaunch asked;
     if (askServer != nullptr) {
