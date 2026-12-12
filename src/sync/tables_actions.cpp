@@ -43,6 +43,7 @@ wire::ActionKind actionOut(ActionKind k) {
         case ActionKind::TerminalResize: return wire::ActionKind::TerminalResize;
         case ActionKind::TerminalClose: return wire::ActionKind::TerminalClose;
         case ActionKind::Load: return wire::ActionKind::Load;
+        case ActionKind::ClientReply: return wire::ActionKind::ClientReply;
     }
     return wire::ActionKind::None;
 }
@@ -81,6 +82,7 @@ ActionKind actionIn(wire::ActionKind k) {
         case wire::ActionKind::TerminalResize: return ActionKind::TerminalResize;
         case wire::ActionKind::TerminalClose: return ActionKind::TerminalClose;
         case wire::ActionKind::Load: return ActionKind::Load;
+        case wire::ActionKind::ClientReply: return ActionKind::ClientReply;
         default: return ActionKind::Unknown;
     }
 }

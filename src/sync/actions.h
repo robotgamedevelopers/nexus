@@ -88,10 +88,11 @@ enum class ActionKind : std::uint8_t {
     // window sends it only for a session a page of archived sessions named (`nexus-server archived-page`), which a
     // server from before it does not serve; one that read it anyway would read it as Unknown and count it.
     Load = 31,
+    ClientReply = 32,       // reply JSON in text, for the link-local client preference request in request
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::Load;
+constexpr ActionKind kLastActionKind = ActionKind::ClientReply;
 
 // Whether `kind` is one of the terminals' four.
 constexpr bool isTerminal(ActionKind kind) {

@@ -43,6 +43,8 @@
 
 namespace nexus::sync {
 
+inline constexpr std::size_t kMaxClientCallBytes = 128 * 1024;
+
 // A session's id: minted by the server from 1, never reused, the one name a session has on the wire and in the store.
 using SessionId = std::uint64_t;
 
@@ -314,6 +316,11 @@ public:
     // that takes it, once its stamp differs from the one the window's Hello said (server/server.cpp stateOf), and in
     // a diff only where its stamp changed from the state diffed from. Null: none (a server from before it, a window
     // that does not take it, or a window already in step). Shared, never copied.
+    // Per-link only. The request disappears in the first diff after a reply or cancellation.
+    std::uint64_t clientCallId() const { return clientCallId_; }
+    const std::string& clientCall() const { return clientCall_; }
+    void setClientCall(std::uint64_t id, std::string body) { clientCallId_ = id; clientCall_ = std::move(body); }
+
     const UiBundleRef& uiBundle() const { return uiBundle_; }
     void setUiBundle(UiBundleRef bundle) { uiBundle_ = std::move(bundle); }
     // In id order, no two with one id and none with id 0; throws std::logic_error otherwise.
@@ -363,6 +370,8 @@ private:
     std::vector<Dashboard> dashboards_;
     SessionId viewing_ = 0;
     UiBundleRef uiBundle_;
+    std::uint64_t clientCallId_ = 0;
+    std::string clientCall_;
 };
 
 // A state kept in a file, for `nexus --state` (a screenshot of what a server's state draws) and tests' fixtures: the

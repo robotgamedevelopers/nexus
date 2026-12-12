@@ -130,6 +130,8 @@ inline constexpr char kCapStopBlank[] = "stop-blank";
 // (Hello::uiBundle), and the server's state for its link carries the server's once they differ. A window that does
 // not say it gets none.
 inline constexpr char kCapUiBundle[] = "ui-bundle";
+// The window answers preference requests on its own machine.
+inline constexpr char kCapClientCall[] = "client-call";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 
