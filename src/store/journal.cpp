@@ -12,9 +12,8 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x4E53584E;  // "NXSN"
 constexpr std::uint32_t kFormat = 1;
-// The highest record number: a u64's. Numbers never wrap: the journal takes record kMaxSeq, then refuses every later
-// append; it never writes a snapshot standing for kMaxSeq (compact refuses), and open refuses one (Journal.tla MaxSeq).
-constexpr std::uint64_t kMaxSeq = std::numeric_limits<std::uint64_t>::max();
+// The highest number a u64 holds: the run of records read at open ends there, as nothing can follow it.
+constexpr std::uint64_t kU64Max = std::numeric_limits<std::uint64_t>::max();
 
 Bytes record_bytes(std::uint64_t seq, std::span<const std::uint8_t> payload) {
     Bytes out(Journal::kRecordHeader + payload.size());
@@ -165,14 +164,6 @@ Status Journal::open(Recovery& out) {
                 "journal " + dir_ + ": the snapshot is damaged (it is synced before it is named, so this is a disk "
                 "fault, not a crash); restore the store directory from a backup"));
         snap_seq = get_u64(b.data() + 8);
-        // A snapshot standing for the highest record number leaves no number for the next record: no journal writes
-        // one (compact refuses), so it is refused here, before anything is read or cut, not opened to wrap later
-        // (Journal.tla Recover, S = MaxSeq).
-        if (snap_seq == kMaxSeq)
-            return fail(Status::failed(
-                "journal " + dir_ + ": the snapshot stands for records to " + std::to_string(snap_seq) + ", the "
-                "highest record number, so no record could follow it (no journal writes such a snapshot: this is a "
-                "disk fault or a bad restore); restore the store directory from a backup"));
         out.snapshot.assign(b.begin() + kSnapshotHeader, b.end());
     }
     out.snapshot_seq = snap_seq;
@@ -205,8 +196,8 @@ Status Journal::open(Recovery& out) {
         if (crc != get_u32(p + 4) && fault_ != Fault::AcceptTorn)
             break;
         std::uint64_t seq = get_u64(p + 8);
-        // One after another: nothing follows kMaxSeq (prev + 1 would wrap to 0).
-        if (count > 0 && (prev == kMaxSeq || seq != prev + 1))
+        // One after another: nothing follows the highest u64 (prev + 1 would wrap to 0).
+        if (count > 0 && (prev == kU64Max || seq != prev + 1))
             break;
         spans.emplace_back(at, seq);
         prev = seq;
@@ -324,8 +315,8 @@ Status Journal::append(std::span<const std::uint8_t> payload) {
         return Status::refused("journal " + dir_ + ": a record of " + std::to_string(payload.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds");
     // Record numbers never wrap: past the highest, the record is refused before anything changes, and the journal goes
-    // on (Journal.tla AppendRec's seq < MaxSeq, RefuseAtMax).
-    if (last_ == kMaxSeq)
+    // on, its records readable (Journal.tla AppendRec's seq < MaxSeq, RefuseAtMax).
+    if (last_ >= max_seq_)
         return Status::refused("journal " + dir_ + ": record " + std::to_string(last_) + " is the highest record "
                                "number, so no record can follow it; the journal holds what it has and takes no more");
     // The record waits in memory for the batch's one write (sync).
@@ -382,12 +373,12 @@ Status Journal::compact(std::span<const std::uint8_t> snapshot) {
         return Status::refused("journal " + dir_ + ": a snapshot of " + std::to_string(snapshot.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds, so the "
                                "log is not compacted; the snapshot and the log stay as they are, and the log grows");
-    // A snapshot standing for the highest record number is one open refuses (no record could follow it): never written
-    // (Journal.tla CreateSnapTmp's seq < MaxSeq).
-    if (last_ == kMaxSeq)
+    // At the highest record number the journal takes no more records, so a compaction gains nothing: refused, nothing
+    // changed (Journal.tla CreateSnapTmp's seq < MaxSeq, RefuseAtMax).
+    if (last_ >= max_seq_)
         return Status::refused("journal " + dir_ + ": record " + std::to_string(last_) + " is the highest record "
-                               "number, and a snapshot standing for it could not be opened, so the log is not "
-                               "compacted; the snapshot and the log stay as they are");
+                               "number, and the journal takes no more records, so the log is not compacted; the "
+                               "snapshot and the log stay as they are, readable");
     Status s = sync();
     if (!s.is_ok())
         return s;

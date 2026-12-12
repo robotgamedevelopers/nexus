@@ -320,8 +320,9 @@ Ack(a) ==
 (* Compaction: snapshot.tmp written, synced, renamed to snapshot, directory synced; then log.new created and renamed
    over log, directory synced. It starts only with the log synced (BROKEN compactnosync: without). *)
 
-\* A snapshot standing for the highest number is one open refuses (no record could follow it), so compaction is refused
-\* there before anything is written (BROKEN compactatmax: it is written).
+\* At the highest number the journal takes no more records, so compaction is refused there before anything is written
+\* (RefuseAtMax; BROKEN compactatmax: it is written). A journal at the highest number still opens, readable: Recover
+\* refuses no number.
 CreateSnapTmp ==
     /\ pc = "up" /\ compacts < MaxCompacts /\ writes < MaxWrites
     /\ seq < MaxSeq \/ Bug = "compactatmax"
@@ -454,9 +455,7 @@ Recover ==
            cut == IF cov THEN 0 ELSE cut0
            \* BROKEN (noskip): the records the snapshot stands for are replayed again, and nothing is checked
            after == IF Bug = "noskip" THEN recs ELSE SelectSeq(recs, LAMBDA r : r.s > S)
-           \* a snapshot standing for the highest number leaves none for the next record: refused, never opened
            bad == \/ ~snapOK \/ ~hasLog
-                  \/ hasSnap /\ snapOK /\ S = MaxSeq
                   \/ Bug # "noskip" /\ recs # <<>> /\ Last(recs).s < S
                   \/ Bug # "noskip" /\ after # <<>> /\ after[1].s # S + 1
            k == IF after = <<>> THEN S ELSE Last(after).s
@@ -566,7 +565,7 @@ CoveredDisk ==
 RefusesOnlyWithCause == pc = "dead" => ~CoveredDisk
 
 \* Record numbers never wrap: the code's number is within 0 .. MaxSeq, every record in any file is numbered 1 ..
-\* MaxSeq, and no snapshot stands for MaxSeq.
+\* MaxSeq, and no snapshot the code writes stands for MaxSeq (compaction is refused there).
 NoWrap ==
     /\ seq \in 0..MaxSeq
     /\ \A i \in Inos : \A j \in 1..Len(data[i]) :
