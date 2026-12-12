@@ -5353,6 +5353,26 @@ const Group kGroups[] = {
         CHECK(out.effects.size() == 1 && out.effects[0].what == Effect::What::Reply &&
               out.effects[0].continues);
     }},
+    {"turn_cost", [] {
+        sync::DriverState known;
+        known.session = "prior";
+        known.sessionAccount = "";
+        Supervisor s = make(known);
+        (void)s.prompt("resume", kStart);
+        (void)s.message(Hello{1, "h"}, kStart + 1);
+        auto finish = [&](std::uint64_t turn, std::optional<double> total, Outcome outcome = Outcome::Ok) {
+            if (turn > 1) (void)s.prompt("next", kStart + 2 * turn);
+            return s.message(Done{turn, outcome, total, std::nullopt}, kStart + 2 * turn + 1).notes;
+        };
+        CHECK(finish(1, 2.0).empty());
+        CHECK(finish(2, 2.25) == std::vector<std::string>{"turn 2 estimated cost $0.25"});
+        CHECK(finish(3, std::nullopt).empty());
+        CHECK(finish(4, 4.0).empty());
+        CHECK(finish(5, 1.0).empty());
+        CHECK(finish(6, 1.0) == std::vector<std::string>{"turn 6 estimated cost $0"});
+        CHECK(finish(7, 1.0, Outcome::Error).empty());
+        CHECK(finish(8, 1.5).empty());
+    }},
     {"session_usage", [] {
         Supervisor s = working("hi");
         driver::SessionUsage su;
@@ -5375,7 +5395,8 @@ const Group kGroups[] = {
         d1.turn = 1;
         d1.usage = driver::Usage{999, 999, 0, 0};
         d1.sessionCostUsd = 0.05;
-        (void)s.message(d1, kStart + 30);
+        // The mid-turn sample is not the starting balance, and the running total is not each turn's cost.
+        CHECK(s.message(d1, kStart + 30).notes == std::vector<std::string>{"turn 1 estimated cost $0.05"});
         CHECK(s.sessionUsage().inputTokens == 1200);
         CHECK(s.sessionUsage().costUsd && *s.sessionUsage().costUsd == 0.05);
         // On a subsequent turn without SessionUsage, Done::usage accumulates cleanly.
@@ -5383,7 +5404,8 @@ const Group kGroups[] = {
         driver::Done d2;
         d2.turn = 2;
         d2.usage = driver::Usage{100, 25, 10, 0};
-        (void)s.message(d2, kStart + 50);
+        d2.sessionCostUsd = 0.125;
+        CHECK(s.message(d2, kStart + 50).notes == std::vector<std::string>{"turn 2 estimated cost $0.075"});
         CHECK(s.sessionUsage().inputTokens == 1300 && s.sessionUsage().outputTokens == 325 &&
               s.sessionUsage().cacheReadTokens == 510);
         // Non-compact reset clears sessionUsage; compact preserves it.

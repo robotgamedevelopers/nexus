@@ -45,7 +45,7 @@ void test('each Claude refusal is one usage limit with its reset time and no tex
 
 void test('live percentages match the other drivers, including half points and overages', async () => {
     const cases = JSON.parse(readFileSync(new URL('../../../../../tests/driver/quota_reporting_cases.json', import.meta.url),
-        'utf8')) as Array<{ percent: number; reported: number | null }>;
+        'utf8')) as { percent: number; reported: number | null }[];
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
     await settle();

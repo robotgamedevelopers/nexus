@@ -58,6 +58,14 @@ def quota_of(case):
 
 
 class UsageCardCases(unittest.TestCase):
+    def test_muse_does_not_bill_a_partial_final_total(self):
+        turn = driver.Turn(SimpleNamespace(harness="muse", model=None, effort=None, cwd=".", reset_asked=False),
+                           "prompt", 1)
+        backends.muse_usage(turn, {"cumulative": {"cost": {"usd": 0.25, "partial": False}}})
+        self.assertEqual(turn.session_cost, 0.25)
+        backends.muse_usage(turn, {"cumulative": {"cost": {"usd": 0.75, "partial": True}}})
+        self.assertIsNone(turn.session_cost)
+
     def test_wire_quota_matches_claude_for_every_rpc_driver(self):
         cases = json.loads((ROOT / "tests/driver/quota_reporting_cases.json").read_text())
         for harness in HARNESSES - {"claude"}:

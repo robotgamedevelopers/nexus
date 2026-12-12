@@ -90,6 +90,11 @@ target_compile_definitions(usage_card_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_S
 add_test(NAME server_unit_usage_card_locked COMMAND usage_card_test)
 set_tests_properties(server_unit_usage_card_locked PROPERTIES LABELS unit TIMEOUT 30)
 
+add_executable(turn_cost_walk turn_cost_walk.cpp)
+target_link_libraries(turn_cost_walk PRIVATE nexus_supervisor)
+target_compile_options(turn_cost_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk turn_cost_walk)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -192,7 +197,7 @@ endif()
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 add_dependencies(model_checks resume_walk)
 
-foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
+foreach(group start turns session_usage turn_cost waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
@@ -445,6 +450,10 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 # reversed witness: a start that passes a hold for a sign-in, and so would bring a sign-in card nobody but the person
 # may bring.
 tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
+tlc_test(tlc_supervisor_turn_cost TurnCost TurnCost.cfg pass
+         SIMPLEWALK turn_cost_walk DATA TurnCostData SEED 1 STEPS 100)
+tlc_test(tlc_supervisor_turn_cost_resume_rejected TurnCost TurnCost.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK turn_cost_walk DATA TurnCostData SEED 1 STEPS 100 FAULTY resume)
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:

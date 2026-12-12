@@ -2601,6 +2601,8 @@ def muse_usage(turn, params):
         turn.current_meter().set_context(used=total)
     cumulative = params.get("cumulative")
     cost = cumulative.get("cost") if isinstance(cumulative, dict) else None
+    # A later unpriced call invalidates the earlier subtotal as a final reading for this turn.
+    turn.session_cost = None
     if isinstance(cost, dict) and cost.get("partial") is False:
         turn.cost(cost.get("usd"))
 

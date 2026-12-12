@@ -909,6 +909,7 @@ export class Driver {
         this.meterProcessTokens = undefined;
         this.meterTurnMessages.clear();
         this.meterPriorCost = 0;
+        this.cost = undefined;
         this.meterProcessCost = undefined;
         this.meterContextUsed = undefined;
         this.meterContextWindow = undefined;
@@ -2379,7 +2380,7 @@ export class Driver {
             return;
         }
         if (Number.isFinite(r.total_cost_usd) && r.total_cost_usd > 0) {
-            this.cost = r.total_cost_usd;
+            this.cost = this.meterPriorCost + r.total_cost_usd;
         }
         this.recordResultMeter(r);
         if (t.own === 'first' && !t.stopping) {
@@ -2581,7 +2582,7 @@ export class Driver {
         // waiting for input in between.
         this.syncBusy();
         const done: DriverMessage = { kind: 'done', turn: t.turn, outcome };
-        if (this.cost !== undefined) {
+        if (this.cost !== undefined && r !== undefined) {
             done.session_cost_usd = this.cost;
         }
         if (r !== undefined) {
