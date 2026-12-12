@@ -2,6 +2,7 @@
 // network, no files. Crashes are injected at every mutating filesystem call of each scenario, and each crash is taken
 // through several plans (MemFs::plan), so that every write and sync point is a crash point.
 //
+//   store_test --growth   opt-in store measurements for docs/store-growth.md
 //   store_test            runs every group
 //   store_test <group>    runs one: codec memfs journal journal_crash store ids store_crash driver migrate dequeue
 //                         formats instance lock start_order
@@ -2532,6 +2533,91 @@ void test_start_order() {
     CHECK(nexus::server::take_step(order, script, &why) == Step::Serve && script.calls.size() == 7);
 }
 
+// Opt-in measurement for docs/store-growth.md. Every workload writes 32 KiB of text per batch.
+// Count actual journal file lengths, including headers. Only the new snapshot and log survive a rotation.
+enum class Workload { Transcript, Archive, Drain, DistinctClients };
+
+struct GrowthFs : MemFs {
+    std::uint64_t rotations = 0, snapshots = 0, logs = 0, latest = 0;
+
+    Status rename(const std::string& from, const std::string& to) override {
+        if (to == "store/snapshot") {
+            std::uint64_t covered = 0;
+            CHECK_OK(size("store/log", covered));
+            CHECK_OK(size(from, latest));
+            logs += covered;
+            snapshots += latest;
+            ++rotations;
+        }
+        return MemFs::rename(from, to);
+    }
+};
+
+void measure_growth(Workload work, const char* name) {
+    GrowthFs fs;
+    Opened o = open_store(fs);
+    CHECK_OK(o.st);
+    if (!o.s) return;
+    const bool drain = work == Workload::Drain || work == Workload::DistinctClients;
+    const bool archive = work == Workload::Archive;
+    const bool distinct = work == Workload::DistinctClients;
+    for (std::uint64_t batch = 1; batch <= 1024; ++batch) {
+        o.s->begin_batch();
+        const auto id = archive ? batch : 1;
+        for (std::uint64_t i = 0; i < 32; ++i) {
+            const auto step = (batch - 1) * 32 + i + 1;
+            std::vector<Change> changes;
+            if (i == 0 && (archive || batch == 1)) changes.push_back(info("probe"));
+            std::string text = std::to_string(step);
+            text.resize(1024, '.');
+            if (drain) {
+                changes.push_back(enqueue(text));
+                Change pop;
+                pop.kind = Change::Kind::Dequeue;
+                changes.push_back(pop);
+            } else {
+                changes.push_back(append(text, 1));
+                changes.back().entry.at_ms = step;
+            }
+            if (archive && i == 31) {
+                changes.push_back(info("probe"));
+                changes.back().info.closed = true;
+                changes.back().info.archived = true;
+                changes.back().info.archived_ms = step;
+            }
+            const std::string client = distinct ? std::to_string(100000 + step) : "100000";
+            CHECK_OK(o.s->commit(id, changes, client, distinct ? 1 : step));
+        }
+        CHECK_OK(o.s->flush());
+        CHECK(!o.s->failed() && o.s->take_note().empty());
+        const auto tail = o.s->journal().log_bytes();
+        if (batch == 256 || batch == 512 || batch == 1024) {
+            std::printf("%s %llu %llu %llu %llu %llu %llu\n", name,
+                        static_cast<unsigned long long>(batch), static_cast<unsigned long long>(fs.rotations),
+                        static_cast<unsigned long long>(fs.logs + tail), static_cast<unsigned long long>(fs.snapshots),
+                        static_cast<unsigned long long>(fs.latest), static_cast<unsigned long long>(tail));
+        }
+    }
+    CHECK(fs.rotations > 0);
+    o.s.reset();
+    Opened restored = open_store(fs);
+    CHECK_OK(restored.st);
+    if (!restored.s) return;
+    CHECK(restored.s->next_session() == (archive ? 1025 : 2));
+    CHECK(restored.s->applied_from("").size() == (distinct ? 32768 : 1));
+    CHECK(restored.s->applied(distinct ? "132768" : "100000") == (distinct ? 1 : 32768));
+    std::uint64_t entries = 0;
+    for (const auto& [id, session] : restored.s->sessions()) {
+        CHECK(session.queue.empty() && session.info.archived == archive && session.info.closed == archive);
+        if (archive) CHECK(session.info.archived_ms == id * 32 && session.transcript.size() == 32);
+        for (const auto& entry : session.transcript) {
+            ++entries;
+            CHECK(entry.at_ms == entries && entry.text.size() == 1024 && entry.text.starts_with(std::to_string(entries) + "."));
+        }
+    }
+    CHECK(entries == (drain ? 0 : 32768));
+}
+
 struct Group {
     const char* name;
     void (*run)();
@@ -2564,6 +2650,14 @@ const Group kGroups[] = {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--growth") == 0) {
+        std::puts("workload batches rotations log_written snapshot_written snapshot log");
+        measure_growth(Workload::Transcript, "transcript");
+        measure_growth(Workload::Archive, "archive");
+        measure_growth(Workload::Drain, "drain");
+        measure_growth(Workload::DistinctClients, "clients");
+        return failures != 0;
+    }
     bool ran = false;
     for (const Group& g : kGroups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0)
