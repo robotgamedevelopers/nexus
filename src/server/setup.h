@@ -184,6 +184,16 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
 // source/policy/requirements.lock, written once every python step has passed. Setup makes the environment again when
 // the checkout's lock hashes otherwise (a version or hash bumped), so a changed lock is never left uninstalled.
 inline constexpr const char* kVenvLockMarker = "nexus-lock.sha256";
+// Setup never installs into a venv already there (pip and uv keep an installed package of the pinned version without
+// checking its hash): it removes the old one's marker, makes a fresh one at <venv>.new, marks it once every step has
+// passed, and puts it in place with replaceDir. Nothing nexus runs uses the venv's console scripts (their #! lines
+// name <venv>.new): only `<venv>/bin/python -I -m ...`, which works from the moved directory.
+inline constexpr const char* kVenvFreshSuffix = ".new";
+inline constexpr const char* kVenvOldSuffix = ".old";
+// Puts the directory `fresh` in place of `live`: in one step where the system can swap two paths (the old one is
+// then removed), else `live` aside as `live`.old, `fresh` in, `live`.old removed, and the old one put back if
+// `fresh` cannot go in. A `live` not there is a plain rename. False with why; `fresh` is then left for the caller.
+bool replaceDir(const std::string& fresh, const std::string& live, std::string* why);
 // The sha256 (hex) of source/policy/requirements.lock; empty when it cannot be read.
 std::string lockHash(const std::string& source);
 // True when the environment `venv` was made from the lock hashing `hash`: its marker names it. False for an empty hash.
