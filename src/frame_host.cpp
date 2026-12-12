@@ -1191,16 +1191,16 @@ void FrameHost::sendAfterCreate() {
 bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
     // submit's own refusals, in its order, each local and instant: none waits on the server.
     if (i >= model->tab_count() || text == "/logout") return true;
-    if (model->tab(i).kind == TabKind::AI && mirror.pending(model->tab(i).id)) return upload_.valid();
+    const bool command = i == model->active() && view->windowApp.surface.promptCommand;
+    if (model->tab(i).kind == TabKind::AI && mirror.pending(model->tab(i).id)) return !command && upload_.valid();
     const sync::SessionId session = sync::sessionOf(*model, i, mirror);
     const auto* current = accountState_.find(session);
-    const bool command = i == model->active() && view->windowApp.surface.promptCommand;
     // At a model limit nothing is sent, unless this window's choice is on its way: then it goes once the choice lands
     // (submit, afterChoice_), but for attachments, which wait for the next send.
     if (!command && current && current->info.limitRequest &&
             (!limitSelections_.contains(current->id) || attachments_.readyIn(model->tab(i).id))) return true;
     if (!command && i == model->active() && signInTakesEnter()) return true;
-    if (upload_.valid()) return true;
+    if (!command && upload_.valid()) return true;
     if (model->tab(i).kind != TabKind::AI || session == 0) return true;
     // takePrompt: a prompt over the limit is refused; a blank one goes only with ready attachments.
     if (sync::blankText(text)) return !attachments_.readyIn(model->tab(i).id);
@@ -2066,7 +2066,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             limitSelections_.contains(current->id) && !attachments_.readyIn(model->tab(i).id);
         if (!command && current && current->info.limitRequest && !afterChoice) return;
         if (!command && i == model->active() && activateSignIn()) return;
-        if (upload_.valid()) {
+        if (!command && upload_.valid()) {
             view->problem = "An attachment is uploading. Send this bubble when it finishes.";
             return;
         }
@@ -2118,7 +2118,9 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
             const auto tabId = model->tab(i).id;
-            auto taken = attachments_.take(tabId);
+            // A command is a stutter in PromptAttachments.tla. Its verb must reach the server first:
+            // an incoming/ path before it turns it into a prompt. Keep the files for the next message.
+            auto taken = command ? std::vector<Attachment>{} : attachments_.take(tabId);
             struct StagedFile {
                 std::string marker, name;
                 std::shared_ptr<const std::string> bytes;

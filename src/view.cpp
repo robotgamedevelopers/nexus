@@ -6442,7 +6442,7 @@ struct Builder {
             // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
                     ((!sent.empty() && (!view.windowApp.surface.promptCommand || !View::goalSetText(sent).empty())) ||
-                     (view.attachments && view.attachments->readyIn(tab.id))) &&
+                     (!view.windowApp.surface.promptCommand && view.attachments && view.attachments->readyIn(tab.id))) &&
                     !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)

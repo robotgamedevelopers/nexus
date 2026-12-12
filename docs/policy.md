@@ -1198,10 +1198,15 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
+Nexus commands leave ready files in the attachment strip for the next prompt. Even during an upload, a command
+goes directly to the server without a file path ahead of its verb. A slash line Nexus does not recognize still
+travels as a prompt with its attachments.
+
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
 the harness's list), a full id, and an optional effort as a second word. One that takes, a change or a no-op, prints
 nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stuff printing"); the server logs it
-("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
+("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. The session selectors
+and `/info` confirm the resolved choice immediately after the server applies it. Input it does not know is refused
 in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
