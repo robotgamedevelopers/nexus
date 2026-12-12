@@ -56,6 +56,7 @@ void fix_records(Bytes& log, bool renumber) {
 }
 
 constexpr std::uint32_t kMagic = 0x4E53584E;  // "NXSN"
+constexpr std::uint64_t kMaxSeq = ~std::uint64_t(0);  // the highest record number: numbers never wrap
 
 void fix_snapshot(Bytes& snap) {
     if (snap.size() < Journal::kSnapshotHeader)
@@ -169,6 +170,12 @@ Expect reference(const Input& in) {
             return e;
         }
         e.snapshot_seq = get_u64(s.data() + 8);
+        // A snapshot standing for the highest record number leaves none for the next record: no journal writes one,
+        // and open refuses it (journal.cpp kMaxSeq, Journal.tla MaxSeq).
+        if (e.snapshot_seq == kMaxSeq) {
+            e.why = "a snapshot standing for the highest record number";
+            return e;
+        }
         e.snapshot.assign(s.begin() + Journal::kSnapshotHeader, s.end());
     }
     if (!in.has_log) {
@@ -297,9 +304,16 @@ std::string check_journal(const MemFs& disk, const Input& in, Journal::Fault fau
                 !std::equal(aside.begin(), aside.end(), in.log.end() - std::ptrdiff_t(first.cut_bytes)))
                 return "the side file does not hold the cut bytes exactly";
         }
-        if (!j.append(appended).is_ok() || !j.sync().is_ok())
+        if (last == kMaxSeq) {
+            // At the highest number the next record is refused before anything changes, and the journal goes on.
+            const Status a = j.append(appended);
+            if (a.code() != Status::Code::Refused || j.failed() || j.last_seq() != last || !j.sync().is_ok())
+                return "a record after the highest number was not refused cleanly";
+        } else if (!j.append(appended).is_ok() || !j.sync().is_ok()) {
             return "a record could not be appended after open";
+        }
     }
+    const bool took = last != kMaxSeq;
     Journal::Recovery again;
     Journal j(fs, kDir);
     const Status s = j.open(again);
@@ -309,11 +323,12 @@ std::string check_journal(const MemFs& disk, const Input& in, Journal::Fault fau
         return "opened again, the journal found more to cut or keep aside";
     if (again.snapshot_seq != first.snapshot_seq || again.snapshot != first.snapshot)
         return "opened again, the journal found another snapshot";
-    if (again.records.size() != first.records.size() + 1 || j.last_seq() != last + 1)
-        return "opened again, the journal does not end with the record appended after the first open";
+    if (again.records.size() != first.records.size() + (took ? 1 : 0) || j.last_seq() != last + (took ? 1 : 0))
+        return took ? "opened again, the journal does not end with the record appended after the first open"
+                    : "opened again, the journal holds a record past the highest number";
     if (!std::equal(first.records.begin(), first.records.end(), again.records.begin()))
         return "opened again, the journal found other records";
-    if (again.records.back() != appended)
+    if (took && again.records.back() != appended)
         return "opened again, the record appended reads back otherwise";
     return "";
 }

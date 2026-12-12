@@ -1,8 +1,9 @@
 // The journal fuzz target's own test (ctest store_unit_fuzz_checks): its checks (journal_fuzz_check.h) pass on every
 // seed with the journal as it is, and catch each fault Journal::open can be built with that changes what it reads
 // from the bytes: with each, at least one seed must break a check, or the checks would let that bug through. The seeds
-// that stand for a damaged snapshot, a gap after the snapshot, a log that ends before it and a snapshot with no log
-// must be refused.
+// that stand for a damaged snapshot, a gap after the snapshot, a log that ends before it, a snapshot with no log and a
+// snapshot standing for the highest record number must be refused; the store whose last record is the highest number
+// opens, and refuses the next record cleanly (journal_fuzz_check.cpp).
 //
 // The journal's durability faults (NoSync, NoOpenSync, NoFailCut) change what reaches the disk across a crash or a
 // failed write, which one open of bytes in memory cannot see: the journal's trace walk under TLC rejects them
@@ -29,7 +30,8 @@ int main() {
             ++failed;
         }
     }
-    const std::set<std::string> refused = {"damaged-snapshot", "gap", "log-before-snapshot", "snapshot-no-log"};
+    const std::set<std::string> refused = {"damaged-snapshot", "gap", "log-before-snapshot", "snapshot-no-log",
+                                           "max-snapshot"};
     std::set<std::string> seen;
     for (const auto& [name, input] : seeds) {
         if (refused.count(name) == 0)
@@ -69,6 +71,6 @@ int main() {
         std::printf("journal_fuzz_selftest: %d failed\n", failed);
         return 1;
     }
-    std::printf("journal_fuzz_selftest: %zu seeds pass, 4 refused, 5 faults caught\n", seeds.size());
+    std::printf("journal_fuzz_selftest: %zu seeds pass, %zu refused, 5 faults caught\n", seeds.size(), refused.size());
     return 0;
 }
