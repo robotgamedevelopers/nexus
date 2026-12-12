@@ -20,7 +20,8 @@
 //              and the formats file, in <dir>/setup-stage, as docs/builds.md "Staging a build of the one program"
 //   place      `builds place` with the evidence, the record <dir>/setup written, `builds current`
 //   python     the driver launcher's Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_policy
-//              and nexus_rpc, never outside the server directory
+//              and nexus_rpc, never outside the server directory; made again when policy/requirements.lock has changed
+//              since (its hash in the environment, kVenvLockMarker)
 //   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
 //              workspace (default ~/NexusWorkspaces/<harness>; the Claude driver with `--claude` the person's own
 //              claude), and the server config's `claude` program, the same path; a file already there is left as it
@@ -178,6 +179,15 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
                                                   bool haveVenv, const std::string& source);
+
+// The file in the drivers' Python environment that names the lock it was made from: the sha256 of
+// source/policy/requirements.lock, written once every python step has passed. Setup makes the environment again when
+// the checkout's lock hashes otherwise (a version or hash bumped), so a changed lock is never left uninstalled.
+inline constexpr const char* kVenvLockMarker = "nexus-lock.sha256";
+// The sha256 (hex) of source/policy/requirements.lock; empty when it cannot be read.
+std::string lockHash(const std::string& source);
+// True when the environment `venv` was made from the lock hashing `hash`: its marker names it. False for an empty hash.
+bool venvMatchesLock(const std::string& venv, const std::string& hash);
 
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").

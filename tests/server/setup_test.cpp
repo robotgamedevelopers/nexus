@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -16,6 +17,7 @@
 #include "accounts/registry.h"
 #include "server/driver_table.h"
 #include "server/setup.h"
+#include "server/sha256.h"
 #include "wsl_version.h"
 
 using namespace nexus::server;
@@ -581,6 +583,45 @@ void python() {
     CHECK(hashes >= pinned.size());
 }
 
+// The drivers' Python is made again when the lock changes: its marker names the hash of the lock it was made from, and
+// a venv whose marker is missing or names another hash is not ready. A fake checkout and a fake venv, files only.
+void venvLock() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_venvlock." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string source = (root / "src").string(), venv = (root / "venv").string();
+    fs::create_directories(source + "/policy");
+    fs::create_directories(venv + "/bin");
+    const auto put = [](const std::string& path, const std::string& text) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    // No lock: no hash, and nothing matches it, not even an empty marker.
+    CHECK(lockHash(source).empty());
+    put(venv + "/" + kVenvLockMarker, "\n");
+    CHECK(!venvMatchesLock(venv, lockHash(source)));
+    fs::remove(venv + "/" + kVenvLockMarker);
+
+    put(source + "/policy/requirements.lock", "starlark==0.6.0 \\\n    --hash=sha256:" + std::string(64, 'a') + "\n");
+    const std::string first = lockHash(source);
+    CHECK(first.size() == 64);
+    CHECK(first == sha256Hex("starlark==0.6.0 \\\n    --hash=sha256:" + std::string(64, 'a') + "\n"));
+    // A venv from before the marker (setup older than this): not ready, so made again.
+    CHECK(!venvMatchesLock(venv, first));
+    // Made from this lock: ready (the line's newline is no part of the hash).
+    put(venv + "/" + kVenvLockMarker, first + "\n");
+    CHECK(venvMatchesLock(venv, first));
+    // The lock bumped (a version and its hash): the venv made from the old one is not ready.
+    put(source + "/policy/requirements.lock", "starlark==0.6.1 \\\n    --hash=sha256:" + std::string(64, 'b') + "\n");
+    const std::string second = lockHash(source);
+    CHECK(second.size() == 64 && second != first);
+    CHECK(!venvMatchesLock(venv, second));
+    put(venv + "/" + kVenvLockMarker, second + "\n");
+    CHECK(venvMatchesLock(venv, second) && !venvMatchesLock(venv, first));
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -596,8 +637,9 @@ int main(int argc, char** argv) {
     else if (group == "desktop") desktop();
     else if (group == "kde") kde();
     else if (group == "python") python();
+    else if (group == "venvlock") venvLock();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|python\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|python|venvlock\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
