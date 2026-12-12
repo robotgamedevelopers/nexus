@@ -4610,7 +4610,7 @@ void test_posix_host_oversized_stdout_line_recovery() {
     std::vector<std::string> all_lines;
     std::size_t total_dropped = 0;
     bool eof = false;
-    for (int i = 0; i < 200 && !eof; ++i) {
+    while (!eof) {
         std::vector<std::string> chunk;
         const Status rs = proc->read_lines(100, chunk, eof);
         CHECK(rs.is_ok());
