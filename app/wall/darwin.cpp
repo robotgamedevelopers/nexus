@@ -48,7 +48,11 @@ std::vector<std::string> detect_xcode_opt_roots() {
     if (resolved.size() > suffix.size() && resolved.compare(resolved.size() - suffix.size(), suffix.size(), suffix) == 0) {
         resolved.erase(resolved.size() - suffix.size());
     }
-    if (resolved == "/" || resolved.find('"') != std::string::npos || resolved.find('\\') != std::string::npos) return {};
+    if (resolved == "/") return {};
+    for (char ch : resolved) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7fu || ch == '"' || ch == '\\' || ch == '(' || ch == ')') return {};
+    }
     for (const std::string& r : darwin_system_roots()) {
         if (resolved == r || (resolved.size() > r.size() && resolved.compare(0, r.size(), r) == 0 && resolved[r.size()] == '/')) {
             return {};

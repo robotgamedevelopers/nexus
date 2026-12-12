@@ -157,6 +157,11 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
         write_err(err_fd, "wall plan requires seccomp but carries no program\n");
         return false;
     }
+    constexpr std::size_t kMaxSeccompInsns = 4096u;
+    if (lp.seccomp_program.size() > kMaxSeccompInsns) {
+        write_err(err_fd, "seccomp program exceeds BPF_MAXINSNS (4096)\n");
+        return false;
+    }
     const int abi = lp.abi;
     const std::size_t attr_size = (abi >= 6) ? 24 : ((abi >= 4) ? 16 : 8);
     RulesetAttr attr{lp.handled_fs, lp.handled_net, lp.scoped};

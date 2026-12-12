@@ -421,10 +421,20 @@ std::string sudoers_text(const std::string& owner_user, const std::string& runti
         detail::has_bad_path_bytes(runtime) || detail::has_dotdot_segment(runtime) || users.empty()) {
         return {};
     }
+    // Reject spaces and sudoers metacharacters (commas, wildcards, backslashes, comments, etc.)
+    // so runtime can never split arguments, glob-expand, or inject extra NOPASSWD commands.
+    for (char ch : runtime) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '_' || c == '-';
+        if (!ok) return {};
+    }
+    const std::string clean_runtime = detail::trim_slashes(runtime);
+    if (clean_runtime.empty() || clean_runtime == "/") return {};
     for (const std::string& u : users) {
         if (!is_valid_unix_slug(u, {owner_user})) return {};
     }
-    const std::string program = detail::trim_slashes(runtime) + "/bin/nexus";
+    const std::string program = clean_runtime + "/bin/nexus";
     std::string out =
         "# nexus: the nexus server, running as " + owner_user + ", starts each AI's harness as its own Unix user.\n"
         "# One command per user, fixed argv: env_reset, closefrom_override (fds 3 & 4), no PTY.\n"
