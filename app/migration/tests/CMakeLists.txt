@@ -86,3 +86,11 @@ add_test(NAME app_migration_switch_enum_planted
 set_tests_properties(app_migration_switch_enum_planted PROPERTIES LABELS check TIMEOUT 30)
 
 set_tests_properties(app_migration_nodiscard_planted app_migration_switch_enum_planted PROPERTIES RESOURCE_LOCK app_migration_planted_build)
+
+add_executable(app_migration_state_tree state_tree.cpp)
+target_link_libraries(app_migration_state_tree PRIVATE nexus_core_platform)
+target_compile_options(app_migration_state_tree PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_state_tree)
+add_test(NAME app_migration_state_tree COMMAND app_migration_state_tree
+         WORKING_DIRECTORY ${run_dir}/app_migration_state_tree)
+set_tests_properties(app_migration_state_tree PROPERTIES LABELS functional TIMEOUT 30)

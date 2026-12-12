@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/common/durable_tree.h"
 #include "app/engine/wall_enforcer.h"
 
 #include "app/starlark/json_lite.h"
@@ -757,11 +758,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
-    std::error_code ec;
-    std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/work/emma", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
+    if (auto st = common::durable_state_tree(cfg_.state_dir); !st.ok()) return st;
+    for (const char* sub : {"/vault", "/work", "/work/emma", "/tmp"}) {
+        auto st = core::platform::durable_make_directory(cfg_.state_dir + sub);
+        if (!st.ok()) return st;
+    }
 
     // A2: Durable Transactional Store
     fs_ = store::make_os_fs();

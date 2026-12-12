@@ -54,3 +54,8 @@ app_migration_tlc(app_migration_tlc_trace_faulty_unhealthy V1ToV2HandoverTrace V
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY unhealthy)
 app_migration_tlc(app_migration_tlc_trace_faulty_early_swap V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg invariant PROPERTY Matches
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY early_swap)
+
+app_migration_tlc(app_migration_tlc_tree StateTree StateTree.cfg pass
+                  WALK app_migration_state_tree DATA StateTreeData SEED 1 STEPS 1)
+app_migration_tlc(app_migration_tlc_tree_skip_existing StateTree StateTree.cfg invariant
+                  PROPERTY AllComponentsPublished WALK app_migration_state_tree DATA StateTreeData SEED 1 STEPS 1 FAULTY existing)
