@@ -1,0 +1,38 @@
+{
+  "about": "The native conversation in durable_test.cpp test_native_bus, at the driver boundary. Each epoch starts with an idle driver. A server restart reopens the same session; a retried send is deduplicated by the store, so only the next distinct prompt crosses the wire. A peer turn is a send with peer, not the driver's own background wake.",
+  "harnesses": ["claude", "codex", "antigravity", "grok", "muse"],
+  "epochs": [
+    {
+      "name": "idle recipient answers in the original conversation",
+      "send": {"kind":"send","turn":1,"peer":true,"prompt":"Nexus message from ada (id nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\nSent: 2026-12-01T10:00:00Z\nSubject: Review\n\nPlease check."},
+      "calls": [
+        {
+          "args": {"to":"ada","subject":"Re","body":"Finished.","reply_to":"nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+          "receipt": "nx-3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "error": ""
+        }
+      ]
+    },
+    {
+      "name": "after restart only the new message wakes the resumed session",
+      "send": {"kind":"send","turn":7,"peer":true,"prompt":"Nexus message from ada (id nx-2-cccccccccccccccccccccccccccccccc)\nSent: 2026-12-01T10:01:00Z\nSubject: Follow up\n\nOne more?"},
+      "calls": [
+        {
+          "args": {"to":"ada","subject":"Re","body":"Checking.\nOne moment.","reply_to":"nx-2-cccccccccccccccccccccccccccccccc"},
+          "receipt": "nx-3-dddddddddddddddddddddddddddddddd",
+          "error": ""
+        },
+        {
+          "args": {"to":"ada","subject":"Re","body":"Wrong conversation","reply_to":"nx-8-ffffffffffffffffffffffffffffffff"},
+          "receipt": "",
+          "error": "Reply with the message ID received in this conversation."
+        },
+        {
+          "args": {"to":"ada","subject":"New thread","body":"Ready?"},
+          "receipt": "nx-3-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "error": ""
+        }
+      ]
+    }
+  ]
+}
