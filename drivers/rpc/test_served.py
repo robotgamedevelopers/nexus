@@ -62,7 +62,8 @@ class OneDefinition(unittest.TestCase):
 
     def test_no_driver_hard_codes_a_tool_timeout(self):
         # Roadmap t-mn-11: a tool's timeout is tools.json's timeoutSeconds, read by served.timeout / servedTimeout.
-        limits = {str(n) for spec in TOOLS.values() for n in spec.get("timeoutSeconds", {}).values() if n > 60}
+        limits = {str(n) for spec in served._TOOLS.values() for n in spec.get("timeoutSeconds", {}).values() if n > 60}
+        limits.add(str(served.lever("nexus_fleet")[0]))
         for path in sources():
             text = path.read_text(encoding="utf-8")
             for number in limits | {"10815000", "11 * 60"}:
@@ -73,6 +74,20 @@ class OneDefinition(unittest.TestCase):
         self.assertEqual(served.timeout("nexus_secrets", "names"), 15)
         self.assertEqual(served.timeout("nexus_reserve", "status"), 15)
         self.assertEqual(served.timeout("nexus_sprint", "stream add"), 615)
+
+    def test_nova_tools_share_one_timeout_policy(self):
+        default, margin = served.lever("nexus_fleet")
+        for name in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"):
+            with self.subTest(name=name):
+                if name != "nexus_fleet":
+                    self.assertEqual(TOOLS[name].get("timeoutFrom"), "nexus_fleet")
+                    self.assertNotIn("timeoutArg", TOOLS[name])
+                self.assertNotIn("timeoutSeconds", TOOLS[name])
+                self.assertEqual(served.lever(name), (default, margin))
+                self.assertEqual(served.wait(name, {}), default + margin)
+                self.assertEqual(served.wait(name, {"timeoutSeconds": default + 1}), default + margin + 1)
+                advertised = served.tool(name)
+                self.assertIn(f"default {default}", advertised["inputSchema"]["properties"]["timeoutSeconds"]["description"])
 
     def test_the_planted_copy_is_refused(self):
         # The checks above refuse what they are for: a literal schema in Python and an inline zod shape.
