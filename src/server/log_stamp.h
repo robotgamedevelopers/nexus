@@ -82,6 +82,9 @@ bool appendLines(std::string_view ready, Append append) {
 // Called only after a swap. Keep ordinary terminal output and already installed file streams as they are.
 void useInheritedRelay();
 
+// A successful exec skips atexit. Drain partial lines from both installed streams before replacing this image.
+void flushBeforeExec();
+
 // What stampThisProcess did, for the process to log (a line, never a failed start).
 struct Installed {
     bool stamped = false;   // this process's own lines are stamped

@@ -105,9 +105,11 @@ void whole() {
     {
         // What is held when the writing ends is given whole by rest.
         WholeLines w;
-        CHECK(w.take("no end").empty());
+        CHECK(w.take("done\nno end") == "done\n");
         CHECK(w.rest() == "no end");
         CHECK(w.rest().empty());
+        // A failed exec leaves the stream in service, with the drained tail already written.
+        CHECK(w.take(" again\n") == " again\n");
     }
     {
         // A line past kMaxHeld goes out as it is, not held without bound.
@@ -133,6 +135,11 @@ int inherited() {
     if (std::fwrite(retired.data(), 1, cut, stderr) != cut || std::fflush(stderr) != 0) return 1;
     if (::write(STDERR_FILENO, driver.data(), driver.size()) != static_cast<ssize_t>(driver.size())) return 1;
     if (std::fputs(retired.c_str() + cut, stderr) < 0 || std::fflush(stderr) != 0) return 1;
+    // A second swap skips atexit. A retry after a failed exec must not duplicate the tail.
+    const std::string tail = "last partial line";
+    if (std::fputs(tail.c_str(), stderr) < 0) return 1;
+    flushBeforeExec();
+    flushBeforeExec();
     ::close(STDERR_FILENO);
     std::string observed;
     char bytes[512];
@@ -144,8 +151,8 @@ int inherited() {
         observed.append(bytes, static_cast<std::size_t>(n));
     }
     ::close(ends[0]);
-    if (observed == driver + retired) return 0;
-    std::printf("expected two intact lines, got:\n%s", observed.c_str());
+    if (observed == driver + retired + tail) return 0;
+    std::printf("expected two intact lines and one partial tail, got:\n%s", observed.c_str());
     return 1;
 }
 

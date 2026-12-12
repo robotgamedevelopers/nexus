@@ -147,6 +147,12 @@ pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::
 
 } // namespace
 
+void flushBeforeExec() {
+    std::fflush(stderr);
+    // The installed streams are unbuffered, but WholeLines holds fragments outside stdio.
+    writeHeld();
+}
+
 void useInheritedRelay() {
     // exec replaces the stdio streams but keeps the pipe shared with adopted drivers. An unbuffered
     // fprintf can split even a short retirement notice. Gather it here, before a driver can write
