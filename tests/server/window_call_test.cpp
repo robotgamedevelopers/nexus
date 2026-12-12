@@ -8,9 +8,11 @@
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
+enum class Steering { None, Peer, OtherWindow };
+
 // Drivers and the Hub see a real prompt and a house line over in-memory pipes.
 // Only the UDP endpoints and the window's policy library are stood in for.
-static int routeFromPrompt(bool peerSteers) {
+static int routeFromPrompt(Steering steering) {
     using namespace nexus::server;
     namespace drv = nexus::driver;
     namespace ns = nexus::sync;
@@ -52,7 +54,7 @@ static int routeFromPrompt(bool peerSteers) {
     const auto pid = image.drivers->pid(a.session);
     auto* proc = host.find(pid);
     CHECK(proc != nullptr);
-    proc->out += drv::encode(drv::Hello{1, image.harness, {"limit", "steer"}}).line;
+    proc->out += drv::encode(drv::Hello{1, image.harness, {"limit", "steer", "settled"}}).line;
     proc->out += drv::encode(drv::Credential{drv::Billing::Subscription, "max"}).line;
     CHECK(image.serve());
     const auto* supervisor = image.drivers->supervisor(a.session);
@@ -99,14 +101,21 @@ static int routeFromPrompt(bool peerSteers) {
     CHECK(!sender.call.id && replies().size() == 1);
     CHECK(replies()[0].nonce == house.nonce && replies()[0].receipt.find("the reply") != std::string::npos);
 
-    if (peerSteers) {
-        // The same call on the same live link now fails once a peer steers this turn.
-        image.hub->setBusSenders({{"ada", {"bea"}}});
-        CHECK(image.hub->receiveBus("ada", "100-0", "bea", "show settings", "show settings", &why));
+    if (steering != Steering::None) {
+        // Neither live window can take the next call once another source steers this turn.
+        const bool person = steering == Steering::OtherWindow;
+        if (person) {
+            a.num = 1; // first action from this client
+            a.text = "show settings here";
+            CHECK(applyFromWindow(other, a, *image.hub, *image.drivers, &why));
+        } else {
+            image.hub->setBusSenders({{"ada", {"bea"}}});
+            CHECK(image.hub->receiveBus("ada", "100-0", "bea", "show settings", "show settings", &why));
+        }
         CHECK(image.serve());
         CHECK(std::any_of(proc->got.begin(), proc->got.end(), [&](const auto& message) {
             const auto* steer = std::get_if<drv::Steer>(&message);
-            return steer && !steer->person && steer->turn == house.turn;
+            return steer && steer->person == person && steer->turn == house.turn;
         }));
         CHECK(ask('b'));
         CHECK(!sender.call.id && !other.call.id);
@@ -135,8 +144,9 @@ static int routeFromPrompt(bool peerSteers) {
 }
 
 int main() {
-    CHECK(routeFromPrompt(false) == 0);
-    CHECK(routeFromPrompt(true) == 0);
+    CHECK(routeFromPrompt(Steering::None) == 0);
+    CHECK(routeFromPrompt(Steering::Peer) == 0);
+    CHECK(routeFromPrompt(Steering::OtherWindow) == 0);
     using namespace nexus::server;
     nexus::driver::House h;
     h.verb = "check";
