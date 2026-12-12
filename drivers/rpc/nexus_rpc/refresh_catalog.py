@@ -12,7 +12,8 @@ import time
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, walled
-from .catalog import acp_models, catalog_root, discover, generation, listed_catalog, save, session_catalog
+from .catalog import (CatalogSuperseded, acp_models, catalog_root, generation, listed_catalog, publish, save,
+                      same_generation, session_catalog)
 from .driver import Rpc
 
 
@@ -68,6 +69,7 @@ def after_login(provider, binary, home):
 
 
 async def refresh(provider, binary, *, directory=None):
+    captured = generation(directory)
     with tempfile.TemporaryDirectory(prefix="nexus-discovery-") as home:
         env = {"HOME": home, "PATH": os.defpath, "LANG": "en_US.UTF-8", "CODEX_HOME": home,
                "CLAUDE_CONFIG_DIR": home, "XDG_CONFIG_HOME": home}
@@ -91,13 +93,16 @@ async def refresh(provider, binary, *, directory=None):
                             rows = response.get("response", {}).get("models", [])
                             if not rows:
                                 raise ValueError("Claude did not advertise its models")
+                            same_generation(captured, generation(directory), force=True)
                             return save(provider, [(r["value"], r.get("supportedEffortLevels"), r["value"] == "default") for r in rows], directory=directory)
                     raise ValueError("Claude closed the discovery stream")
                 rpc = Rpc(proc)
                 await rpc.call("initialize", {"clientInfo": {"name": "nexus", "version": "1"},
                                               "capabilities": {"experimentalApi": True}})
                 await rpc.notify("initialized", {})
-                return await discover(rpc, provider, directory=directory)
+                models = await listed_catalog(rpc, provider)
+                same_generation(captured, generation(directory), force=True)
+                return publish(provider, models, directory)
         finally:
             if proc.returncode is None:
                 proc.kill()
@@ -117,6 +122,13 @@ def _read_bytes_or_none(path):
 
 
 def main(argv=None):
+    try:
+        return run(argv)
+    except CatalogSuperseded as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def run(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("codex", "claude", "muse", *SIGNED_IN))
     parser.add_argument("binary", type=Path)
