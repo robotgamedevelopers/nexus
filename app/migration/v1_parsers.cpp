@@ -16,6 +16,8 @@
 #include <set>
 
 #if !defined(_WIN32)
+#include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -93,6 +95,24 @@ std::uint64_t get_u64_le(const std::uint8_t* p) noexcept {
 
 std::uint32_t v1_crc(const std::uint8_t* data, std::size_t len, std::uint32_t seed = 0) noexcept {
     return nexus::app::store::crc32c(nexus::app::store::ByteSpan(data, len), seed);
+}
+
+bool no_nul_valid_utf8(std::string_view s) noexcept {
+    return s.find('\0') == std::string_view::npos && is_valid_utf8(s);
+}
+
+bool no_ctrl_valid_utf8(std::string_view s) noexcept {
+    for (unsigned char c : s) {
+        if (c < 0x20u || c == 0x7fu) return false;
+    }
+    return is_valid_utf8(s);
+}
+
+bool valid_session_info_strings(const V1SessionInfo& info) noexcept {
+    return no_ctrl_valid_utf8(info.ai_name) && no_ctrl_valid_utf8(info.harness) &&
+           no_ctrl_valid_utf8(info.account) && no_ctrl_valid_utf8(info.model) &&
+           no_ctrl_valid_utf8(info.effort) && no_ctrl_valid_utf8(info.instance) &&
+           no_nul_valid_utf8(info.name) && no_nul_valid_utf8(info.goal);
 }
 
 class V1BinWriter {
@@ -820,6 +840,10 @@ bool replay_v1_snapshot_payload(const std::vector<std::uint8_t>& snap, V1StoreSt
                 why = "legacy snapshot tab empty";
                 return false;
             }
+            if (!no_ctrl_valid_utf8(tab) || out.next_session == std::numeric_limits<std::uint64_t>::max()) {
+                why = "legacy snapshot tab invalid or next_session overflow";
+                return false;
+            }
             sess.id = out.next_session++;
             sess.info.ai_name = tab;
             sess.info.harness = "claude";
@@ -832,7 +856,8 @@ bool replay_v1_snapshot_payload(const std::vector<std::uint8_t>& snap, V1StoreSt
         }
         for (std::uint32_t k = 0; k < entries; ++k) {
             V1Entry e;
-            if (!get_v1_entry(in, framed, e)) {
+            if (!get_v1_entry(in, framed, e) || !no_nul_valid_utf8(e.text) ||
+                !no_nul_valid_utf8(e.bus_prompt)) {
                 why = "snapshot transcript entry corrupt";
                 return false;
             }
@@ -845,7 +870,12 @@ bool replay_v1_snapshot_payload(const std::vector<std::uint8_t>& snap, V1StoreSt
             return false;
         }
         for (std::uint32_t k = 0; k < prompts && in.ok(); ++k) {
-            sess.queue.push_back(in.str());
+            std::string qp = in.str();
+            if (!no_nul_valid_utf8(qp)) {
+                why = "snapshot queued prompt invalid UTF-8 or NUL";
+                return false;
+            }
+            sess.queue.push_back(std::move(qp));
         }
 
         if (fmt != 1u && !get_v1_driver_base(in, sess.driver)) {
@@ -871,8 +901,8 @@ bool replay_v1_snapshot_payload(const std::vector<std::uint8_t>& snap, V1StoreSt
             if (!get_v1_ended_work(in, sess.driver)) { why = "corrupt 0xAE"; return false; }
             get_v1_archived(in, sess.info);
         }
-        if (!in.ok()) {
-            why = "snapshot session frame truncated at tail";
+        if (!in.ok() || !valid_session_info_strings(sess.info)) {
+            why = "snapshot session frame truncated or invalid UTF-8/NUL";
             return false;
         }
         out.sessions.emplace(sess.id, std::move(sess));
@@ -886,7 +916,7 @@ bool replay_v1_snapshot_payload(const std::vector<std::uint8_t>& snap, V1StoreSt
     for (std::uint32_t i = 0; i < clients; ++i) {
         std::string c = r.str();
         const std::uint64_t num = r.u64();
-        if (!r.ok() || c.empty()) {
+        if (!r.ok() || c.empty() || !no_ctrl_valid_utf8(c)) {
             why = "snapshot applied counter corrupt";
             return false;
         }
@@ -942,10 +972,15 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
         V1Change c;
         if (kind == 1u) {
             c.kind = V1Change::Kind::Append;
-            if (!get_v1_entry(in, framed, c.entry)) { why = "record entry corrupt"; return false; }
+            if (!get_v1_entry(in, framed, c.entry) || !no_nul_valid_utf8(c.entry.text) ||
+                !no_nul_valid_utf8(c.entry.bus_prompt)) {
+                why = "record entry corrupt";
+                return false;
+            }
         } else if (kind == 2u) {
             c.kind = V1Change::Kind::Enqueue;
             c.prompt = in.str();
+            if (!no_nul_valid_utf8(c.prompt)) { why = "record prompt invalid UTF-8 or NUL"; return false; }
         } else if (kind == 4u) {
             c.kind = V1Change::Kind::Dequeue;
         } else if (kind == 3u) {
@@ -979,23 +1014,30 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
             why = "unknown unframed change kind";
             return false;
         }
-        if (!in.ok()) { why = "record change truncated"; return false; }
+        if (!in.ok() || (c.kind == V1Change::Kind::SetInfo && !valid_session_info_strings(c.info))) {
+            why = "record change truncated or invalid UTF-8/NUL";
+            return false;
+        }
         changes.push_back(std::move(c));
     }
 
     const std::string client = r.str();
     const std::uint64_t num = r.u64();
-    if (!r.ok() || (!framed && !r.done())) {
+    if (!r.ok() || (!framed && !r.done()) || (!client.empty() && !no_ctrl_valid_utf8(client))) {
         why = "record footer corrupt";
         return false;
     }
 
     if (fmt == 1u && !changes.empty()) {
-        if (legacy_tab.empty()) { why = "empty legacy tab"; return false; }
+        if (legacy_tab.empty() || !no_ctrl_valid_utf8(legacy_tab)) { why = "invalid legacy tab"; return false; }
         for (const auto& [id, s] : out.sessions) {
             if (s.info.ai_name == legacy_tab) { session_id = id; break; }
         }
         if (session_id == 0) {
+            if (out.next_session == 0 || out.next_session == std::numeric_limits<std::uint64_t>::max()) {
+                why = "record next_session overflow";
+                return false;
+            }
             session_id = out.next_session++;
             out.sessions[session_id].id = session_id;
             out.sessions[session_id].info.ai_name = legacy_tab;
@@ -1016,8 +1058,9 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
         if (session_id == 0) { why = "changes target session 0"; return false; }
         const bool made = (out.sessions.find(session_id) == out.sessions.end());
         if (made) {
-            if (session_id != out.next_session || changes.front().kind != V1Change::Kind::SetInfo) {
-                why = "new session must equal next_session and start with SetInfo";
+            if (session_id != out.next_session || changes.front().kind != V1Change::Kind::SetInfo ||
+                session_id == std::numeric_limits<std::uint64_t>::max()) {
+                why = "new session must equal next_session (below overflow) and start with SetInfo";
                 return false;
             }
             out.next_session = session_id + 1;
@@ -1207,7 +1250,8 @@ void notes_field_u(std::string& out, std::uint64_t v) {
 
 bool plain_note_name(std::string_view n) noexcept {
     return !n.empty() && n != "." && n != ".." && n.size() <= 255 &&
-           n.find('/') == std::string_view::npos && n.find('\0') == std::string_view::npos;
+           n.find('/') == std::string_view::npos && n.find('\\') == std::string_view::npos &&
+           no_ctrl_valid_utf8(n);
 }
 } // namespace
 
@@ -1308,6 +1352,7 @@ Status parse_v1_notes_text(std::string_view text, V1NotesState& out) {
             out.next_id = read_u64();
         } else if (kind == "epoch") {
             out.epoch = read_str();
+            if (!ok || !no_ctrl_valid_utf8(out.epoch)) return Status::Corrupt("notes/notes: invalid epoch");
         } else if (kind == "wake") {
             V1Wake w;
             w.id = read_str();
@@ -1318,7 +1363,11 @@ Status parse_v1_notes_text(std::string_view text, V1NotesState& out) {
             w.subject = read_str();
             w.body = read_str();
             w.key = read_str();
-            if (!ok || !plain_note_name(w.id)) return Status::Corrupt("notes/notes: corrupt wake record");
+            if (!ok || !plain_note_name(w.id) ||
+                !no_ctrl_valid_utf8(w.author) || !no_ctrl_valid_utf8(w.to) || !no_ctrl_valid_utf8(w.key) ||
+                !no_nul_valid_utf8(w.subject) || !no_nul_valid_utf8(w.body)) {
+                return Status::Corrupt("notes/notes: corrupt wake record");
+            }
             out.wakes.push_back(std::move(w));
         } else if (kind == "wake-session") {
             const std::string id = read_str();
@@ -1348,6 +1397,10 @@ Status parse_v1_notes_text(std::string_view text, V1NotesState& out) {
             b.posted_ms = read_u64();
             b.text = read_str();
             b.taken_by = read_str();
+            if (!ok || !no_ctrl_valid_utf8(b.author) || !no_ctrl_valid_utf8(b.to) ||
+                !no_ctrl_valid_utf8(b.taken_by) || !no_nul_valid_utf8(b.text)) {
+                return Status::Corrupt("notes/notes: corrupt board note UTF-8 or control chars");
+            }
             const std::string taken_at = read_str();
             if (!taken_at.empty()) {
                 const auto tv = parse_u64_strict(taken_at);
@@ -1425,7 +1478,12 @@ Status parse_v1_server_config(std::string_view text, V1ServerSettings& out) {
                 while (wpos < val.size()) {
                     const auto wsp = val.find_first_of(" \t", wpos);
                     const auto w = (wsp == std::string_view::npos) ? val.substr(wpos) : val.substr(wpos, wsp - wpos);
-                    if (!w.empty()) hs.emplace_back(w);
+                    if (!w.empty()) {
+                        if (!no_ctrl_valid_utf8(w)) {
+                            return Status::Corrupt("server/config: invalid UTF-8 or control char in retire-at-idle");
+                        }
+                        hs.emplace_back(w);
+                    }
                     if (wsp == std::string_view::npos) break;
                     wpos = val.find_first_not_of(" \t", wsp);
                     if (wpos == std::string_view::npos) break;
@@ -1445,7 +1503,9 @@ Status parse_v1_server_config(std::string_view text, V1ServerSettings& out) {
             if (dsp == std::string_view::npos) return Status::Corrupt("server/config: dashboard needs <url> <name>");
             const std::string_view url = val.substr(0, dsp);
             const std::string_view name = trim_ws(val.substr(dsp + 1));
-            if (url.empty() || name.empty()) return Status::Corrupt("server/config: invalid dashboard entry");
+            if (url.empty() || name.empty() || !no_ctrl_valid_utf8(url) || !no_ctrl_valid_utf8(name)) {
+                return Status::Corrupt("server/config: invalid dashboard entry");
+            }
             out.dashboards.push_back({std::string(url), std::string(name)});
         } else {
             return Status::Corrupt("server/config: unknown key \"" + std::string(key) + "\"");
@@ -1490,9 +1550,15 @@ Status parse_v1_drivers(std::string_view text, V1DriverTable& out) {
             e.kind != "primary" && e.kind != "primary-driver" && e.kind != "primary-resume") {
             return Status::Corrupt("server/drivers: unknown directive \"" + words[0] + "\"");
         }
+        if (!no_ctrl_valid_utf8(words[1])) {
+            return Status::Corrupt("server/drivers: invalid UTF-8 or control char in key");
+        }
         e.key = words[1];
         for (std::size_t i = 2; i < words.size(); ++i) {
             std::string arg = words[i];
+            if (!no_ctrl_valid_utf8(arg)) {
+                return Status::Corrupt("server/drivers: invalid UTF-8 or control char in arg");
+            }
             const auto fp = arg.find("{friend}");
             if (fp != std::string::npos) {
                 arg.replace(fp, 8, "{ai}");
@@ -1553,7 +1619,12 @@ Status parse_v1_house(std::string_view text, std::vector<V1HouseRecord>& out) {
                 : line.substr(fpos, tab - fpos);
             const auto eq = kv.find('=');
             if (eq != std::string_view::npos && eq > 0) {
-                rec.fields[std::string(kv.substr(0, eq))] = std::string(kv.substr(eq + 1));
+                const std::string_view fk = kv.substr(0, eq);
+                const std::string_view fv = kv.substr(eq + 1);
+                if (!no_ctrl_valid_utf8(fk) || !no_ctrl_valid_utf8(fv)) {
+                    return Status::Corrupt("server/house: invalid UTF-8 or control char");
+                }
+                rec.fields[std::string(fk)] = std::string(fv);
             }
             if (tab == std::string_view::npos) break;
             fpos = tab + 1;
@@ -1571,7 +1642,7 @@ bool valid_kept_server(std::string_view s) noexcept {
     for (unsigned char c : s) {
         if (c <= 0x20u || c == 0x7fu) return false;
     }
-    return true;
+    return is_valid_utf8(s);
 }
 } // namespace
 
@@ -1625,6 +1696,7 @@ Status parse_v1_client_config(std::string_view text, V1ClientConfig& out) {
             if (!is_v1_abs_dir(val)) return Status::Corrupt("client/config: invalid nova-config path");
             out.nova_config = std::string(val);
         } else if (key == "server-command") {
+            if (!no_ctrl_valid_utf8(val)) return Status::Corrupt("client/config: invalid server-command");
             out.server_command = std::string(val);
         } else {
             return Status::Corrupt("client/config: unknown key \"" + std::string(key) + "\"");
@@ -1665,10 +1737,14 @@ Status parse_v1_kept_drafts(std::string_view text, std::vector<V1KeptDraft>& out
         if (from > text.size() || len >= text.size() - from || text[from + len] != '\n') {
             return Status::Corrupt("kept-drafts.txt: draft payload cut short");
         }
+        const std::string_view body = text.substr(from, len);
+        if (!no_nul_valid_utf8(body)) {
+            return Status::Corrupt("kept-drafts.txt: draft payload contains NUL or invalid UTF-8");
+        }
         if (!seen.emplace(std::string(srv), std::string(ai)).second) {
             return Status::Corrupt("kept-drafts.txt: duplicate server/AI entry");
         }
-        out.push_back({std::string(srv), std::string(ai), std::string(text.substr(from, len))});
+        out.push_back({std::string(srv), std::string(ai), std::string(body)});
         at = from + len + 1;
     }
     return Status::Ok();
@@ -1716,6 +1792,9 @@ Status parse_v1_composers(std::string_view text, std::vector<V1ComposerEntry>& o
             return Status::Corrupt("composers.txt: draft cut short");
         }
         std::string draft(text.substr(from, dlen));
+        if (!no_nul_valid_utf8(held) || !no_nul_valid_utf8(draft)) {
+            return Status::Corrupt("composers.txt: payload contains NUL or invalid UTF-8");
+        }
         if (!seen.emplace(std::string(words[0]), std::string(words[1])).second) {
             return Status::Corrupt("composers.txt: duplicate server/AI entry");
         }
@@ -1754,7 +1833,9 @@ Status parse_v1_selected_tab(std::string_view text, std::string& out) {
     std::string_view body = text.substr(nl + 1);
     while (!body.empty() && (body.back() == '\n' || body.back() == '\r' || body.back() == ' ' || body.back() == '\t')) body.remove_suffix(1);
     body = trim_ws(body);
-    if (body.empty()) return Status::Corrupt("selected-tab.txt: empty selection");
+    if (body.empty() || !no_ctrl_valid_utf8(body)) {
+        return Status::Corrupt("selected-tab.txt: invalid selection");
+    }
     out = std::string(body);
     return Status::Ok();
 }
@@ -1767,7 +1848,9 @@ Status parse_v1_text_scale(std::string_view text, std::string& out) {
     std::string_view body = text.substr(nl + 1);
     while (!body.empty() && (body.back() == '\n' || body.back() == '\r' || body.back() == ' ' || body.back() == '\t')) body.remove_suffix(1);
     body = trim_ws(body);
-    if (body.empty()) return Status::Corrupt("text-scale.txt: empty scale");
+    if (body.empty() || !no_ctrl_valid_utf8(body)) {
+        return Status::Corrupt("text-scale.txt: invalid scale");
+    }
     out = std::string(body);
     return Status::Ok();
 }
@@ -1801,7 +1884,11 @@ Status parse_v1_terminals(std::string_view text, std::vector<std::string>& out) 
         if (line == "terminal") {
             out.emplace_back("");
         } else if (line.rfind("terminal ", 0) == 0) {
-            out.emplace_back(line.substr(9));
+            const std::string_view dir = line.substr(9);
+            if (!is_v1_abs_dir(dir)) {
+                return Status::Corrupt("terminals.txt: invalid directory path");
+            }
+            out.emplace_back(dir);
         } else {
             return Status::Corrupt("terminals.txt: expected terminal line");
         }
@@ -1820,6 +1907,22 @@ Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint
     exists = false;
     mtime_ns = 0;
     ino = 0;
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        return Status::Refused("invalid file path");
+    }
+    [[maybe_unused]] auto safe_timespec_ns = [](std::int64_t sec, std::int64_t nsec) noexcept -> std::int64_t {
+        constexpr std::int64_t kNsPerSec = 1'000'000'000LL;
+        constexpr std::int64_t kMaxSec = std::numeric_limits<std::int64_t>::max() / kNsPerSec;
+        constexpr std::int64_t kMinSec = std::numeric_limits<std::int64_t>::min() / kNsPerSec;
+        if (sec >= kMaxSec) return std::numeric_limits<std::int64_t>::max();
+        if (sec <= kMinSec) return std::numeric_limits<std::int64_t>::min();
+        const std::int64_t base = sec * kNsPerSec;
+        const std::int64_t clamped_nsec = std::clamp<std::int64_t>(nsec, 0, kNsPerSec - 1);
+        if (base > std::numeric_limits<std::int64_t>::max() - clamped_nsec) {
+            return std::numeric_limits<std::int64_t>::max();
+        }
+        return base + clamped_nsec;
+    };
 #if !defined(_WIN32)
     int flags = O_RDONLY | O_CLOEXEC;
 #ifdef O_NOFOLLOW
@@ -1845,7 +1948,7 @@ Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint
         ::close(fd);
         return Status::Refused("not a regular file: " + path);
     }
-    if (static_cast<std::uint64_t>(st.st_size) > max_bytes) {
+    if (st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) > max_bytes) {
         ::close(fd);
         return Status::Refused("file exceeds safety size cap: " + path);
     }
@@ -1860,7 +1963,7 @@ Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint
             return Status::IoError("read failed for " + path);
         }
         if (got == 0) break;
-        if (out.size() + static_cast<std::size_t>(got) > max_bytes) {
+        if (static_cast<std::size_t>(got) > max_bytes - out.size()) {
             ::close(fd);
             return Status::Refused("file grew beyond safety size cap: " + path);
         }
@@ -1871,11 +1974,11 @@ Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint
         return Status::IoError("post-read fstat failed for " + path);
     }
 #if defined(__APPLE__)
-    mtime_ns = static_cast<std::int64_t>(st.st_mtimespec.tv_sec) * 1'000'000'000LL +
-               static_cast<std::int64_t>(st.st_mtimespec.tv_nsec);
+    mtime_ns = safe_timespec_ns(static_cast<std::int64_t>(st.st_mtimespec.tv_sec),
+                                static_cast<std::int64_t>(st.st_mtimespec.tv_nsec));
 #else
-    mtime_ns = static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1'000'000'000LL +
-               static_cast<std::int64_t>(st.st_mtim.tv_nsec);
+    mtime_ns = safe_timespec_ns(static_cast<std::int64_t>(st.st_mtim.tv_sec),
+                                static_cast<std::int64_t>(st.st_mtim.tv_nsec));
 #endif
     ino = static_cast<std::uint64_t>(st.st_ino);
     ::close(fd);
@@ -1918,7 +2021,7 @@ Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint
             return Status::IoError("ReadFile failed for " + path);
         }
         if (got == 0) break;
-        if (out.size() + got > max_bytes) {
+        if (static_cast<std::size_t>(got) > max_bytes - out.size()) {
             ::CloseHandle(h);
             return Status::Refused("file exceeds safety size cap: " + path);
         }
@@ -1947,6 +2050,9 @@ Status read_text_nofollow(const std::string& path, std::string& out, bool& exist
 }
 
 Status check_flock_not_busy(const std::string& lock_target) {
+    if (lock_target.empty() || lock_target.find('\0') != std::string::npos) {
+        return Status::Refused("invalid lock target path");
+    }
 #if !defined(_WIN32)
     std::error_code ec;
     const auto st = fs::symlink_status(lock_target, ec);
@@ -1960,7 +2066,12 @@ Status check_flock_not_busy(const std::string& lock_target) {
 #endif
     const int fd = ::open(lock_target.c_str(), flags);
     if (fd < 0) {
-        if (errno == ENOENT) return Status::Ok();
+        if (errno == ENOENT || errno == ENOTDIR) return Status::Ok();
+#ifdef ELOOP
+        if (errno == ELOOP) {
+            return Status::Refused("refusing symlink lock target: " + lock_target);
+        }
+#endif
         return Status::IoError("could not open lock target " + lock_target);
     }
     if (::flock(fd, LOCK_SH | LOCK_NB) != 0) {
@@ -1980,8 +2091,163 @@ Status check_flock_not_busy(const std::string& lock_target) {
     return Status::Ok();
 }
 
+Status verify_dir_nofollow(const std::string& dir, bool* exists_out = nullptr) {
+    if (exists_out) *exists_out = false;
+    if (dir.empty() || dir.find('\0') != std::string::npos) {
+        return Status::Refused("invalid directory path");
+    }
+    std::error_code ec;
+    const auto st = fs::symlink_status(dir, ec);
+    if (ec || !fs::exists(st)) return Status::Ok();
+    if (fs::is_symlink(st)) {
+        return Status::Refused("refusing symlink directory at " + dir);
+    }
+    if (!fs::is_directory(st)) {
+        return Status::Refused("expected directory at " + dir);
+    }
+#if !defined(_WIN32)
+    int dflags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+    dflags |= O_DIRECTORY;
+#endif
+#ifdef O_NOFOLLOW
+    dflags |= O_NOFOLLOW;
+#endif
+    const int dfd = ::open(dir.c_str(), dflags);
+    if (dfd < 0) {
+        if (errno == ENOENT) return Status::Ok();
+#ifdef ELOOP
+        if (errno == ELOOP) return Status::Refused("refusing symlink directory at " + dir);
+#endif
+        if (errno == ENOTDIR) return Status::Refused("expected directory at " + dir);
+        return Status::IoError("directory open failed at " + dir);
+    }
+    struct stat fst{};
+    const bool ok_dir = (::fstat(dfd, &fst) == 0 && S_ISDIR(fst.st_mode));
+    ::close(dfd);
+    if (!ok_dir) return Status::Refused("expected directory at " + dir);
+#endif
+    if (exists_out) *exists_out = true;
+    return Status::Ok();
+}
+
+Status verify_dir_chain_nofollow(const std::string& base, std::initializer_list<std::string_view> rel_parts) {
+    Status st = verify_dir_nofollow(base);
+    if (!st.ok()) return st;
+    std::string cur = base;
+    for (std::string_view part : rel_parts) {
+        if (part.empty() || part == "." || part == ".." ||
+            part.find('/') != std::string_view::npos || part.find('\\') != std::string_view::npos ||
+            part.find('\0') != std::string_view::npos) {
+            return Status::Refused("invalid path component");
+        }
+        cur.push_back('/');
+        cur.append(part);
+        st = verify_dir_nofollow(cur);
+        if (!st.ok()) return st;
+    }
+    return Status::Ok();
+}
+
 Status walk_dir_digests(const std::string& root, const std::string& scope,
-                        const std::string& rel_prefix, std::vector<V1FileDigest>& out) {
+                        const std::string& rel_prefix, std::vector<V1FileDigest>& out,
+                        std::size_t depth = 0) {
+    constexpr std::size_t kMaxWalkDepth = 64u;
+    if (depth > kMaxWalkDepth) {
+        return Status::Refused("directory nesting exceeds safety limit: " + root);
+    }
+    if (root.empty() || root.find('\0') != std::string::npos) {
+        return Status::Refused("invalid directory path");
+    }
+#if !defined(_WIN32)
+    int dflags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+    dflags |= O_DIRECTORY;
+#endif
+#ifdef O_NOFOLLOW
+    dflags |= O_NOFOLLOW;
+#endif
+    const int dfd = ::open(root.c_str(), dflags);
+    if (dfd < 0) {
+        if (errno == ENOENT) return Status::Ok();
+#ifdef ELOOP
+        if (errno == ELOOP) {
+            return Status::Refused("refusing symlink directory at " + root);
+        }
+#endif
+        if (errno == ENOTDIR) {
+            return Status::Refused("expected directory at " + root);
+        }
+        return Status::IoError("directory open failed at " + root);
+    }
+    struct stat root_st{};
+    if (::fstat(dfd, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
+        ::close(dfd);
+        return Status::Refused("expected directory at " + root);
+    }
+    DIR* dir = ::fdopendir(dfd);
+    if (!dir) {
+        ::close(dfd);
+        return Status::IoError("fdopendir failed at " + root);
+    }
+    struct WalkEntry {
+        std::string name;
+        bool is_dir = false;
+        bool is_reg = false;
+    };
+    std::vector<WalkEntry> entries;
+    for (;;) {
+        errno = 0;
+        const struct dirent* de = ::readdir(dir);
+        if (!de) break;
+        const std::string name(de->d_name);
+        if (name == "." || name == ".." || name == ".git") continue;
+        struct stat est{};
+        if (::fstatat(dfd, name.c_str(), &est, AT_SYMLINK_NOFOLLOW) != 0) {
+            ::closedir(dir);
+            return Status::IoError("stat failed at " + root + "/" + name);
+        }
+        if (S_ISLNK(est.st_mode)) {
+            ::closedir(dir);
+            return Status::Refused("refusing symlink inside persistent tree: " + root + "/" + name);
+        }
+        entries.push_back(WalkEntry{name, S_ISDIR(est.st_mode), S_ISREG(est.st_mode)});
+    }
+    if (errno != 0) {
+        ::closedir(dir);
+        return Status::IoError("directory listing failed at " + root);
+    }
+    ::closedir(dir);
+    std::sort(entries.begin(), entries.end(), [](const WalkEntry& a, const WalkEntry& b) {
+        return a.name < b.name;
+    });
+    for (const WalkEntry& e : entries) {
+        const std::string full = root + "/" + e.name;
+        const std::string rel = rel_prefix.empty() ? e.name : (rel_prefix + "/" + e.name);
+        if (scope == "server" && rel == ".cutover.lock") continue;
+        if (e.is_dir) {
+            Status dst = walk_dir_digests(full, scope, rel, out, depth + 1);
+            if (!dst.ok()) return dst;
+        } else if (e.is_reg) {
+            std::vector<std::uint8_t> bytes;
+            bool exists = false;
+            std::int64_t mtime_ns = 0;
+            std::uint64_t ino = 0;
+            Status rst = read_regular_nofollow_stat(full, bytes, exists, mtime_ns, ino);
+            if (!rst.ok()) return rst;
+            if (exists) {
+                if (scope == "client" && (rel == "kept-drafts.lock" || rel == "composers.lock") && bytes.empty()) {
+                    continue;
+                }
+                out.push_back(V1FileDigest{
+                    scope, rel, static_cast<std::uint64_t>(bytes.size()), mtime_ns, ino,
+                    sha256_hex_of(bytes.data(), bytes.size())
+                });
+            }
+        }
+    }
+    return Status::Ok();
+#else
     std::error_code ec;
     const auto root_st = fs::symlink_status(root, ec);
     if (ec || !fs::exists(root_st)) return Status::Ok();
@@ -2010,7 +2276,7 @@ Status walk_dir_digests(const std::string& root, const std::string& scope,
         const std::string rel = rel_prefix.empty() ? name : (rel_prefix + "/" + name);
         if (scope == "server" && rel == ".cutover.lock") continue;
         if (fs::is_directory(pst)) {
-            Status dst = walk_dir_digests(p.string(), scope, rel, out);
+            Status dst = walk_dir_digests(p.string(), scope, rel, out, depth + 1);
             if (!dst.ok()) return dst;
         } else if (fs::is_regular_file(pst)) {
             std::vector<std::uint8_t> bytes;
@@ -2031,6 +2297,7 @@ Status walk_dir_digests(const std::string& root, const std::string& scope,
         }
     }
     return Status::Ok();
+#endif
 }
 
 std::string resolve_ai_home_root(const V1LoadPaths& paths, const V1Registry& reg) {
@@ -2091,10 +2358,13 @@ Status capture_v1_manifest(const V1LoadPaths& paths,
         bool has_acc = false, has_ais = false;
         if (read_text_nofollow(paths.v1_server_dir + "/nexus-config/accounts.json", acc_txt, has_acc).ok() && has_acc &&
             read_text_nofollow(paths.v1_server_dir + "/nexus-config/ais.json", ais_txt, has_ais).ok() && has_ais) {
-            if (parse_v1_accounts_json(acc_txt, local_reg).ok() &&
-                parse_v1_ais_json(ais_txt, local_reg).ok()) {
-                reg = &local_reg;
-            }
+            Status ast = parse_v1_accounts_json(acc_txt, local_reg);
+            if (!ast.ok()) return ast;
+            Status ist = parse_v1_ais_json(ais_txt, local_reg);
+            if (!ist.ok()) return ist;
+            Status vst = validate_v1_registry(local_reg, paths.home_dir);
+            if (!vst.ok()) return vst;
+            reg = &local_reg;
         }
     }
 
@@ -2189,9 +2459,19 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
     out.v1_client_dir = paths.v1_client_dir;
     out.now_ms = paths.now_ms;
 
-    // 1. Check quiescence locks before reading persistent stores.
+    // 1. Verify root directories are not symlinks and check quiescence locks.
     Status st;
     if (!paths.v1_server_dir.empty()) {
+        st = verify_dir_nofollow(paths.v1_server_dir);
+        if (!st.ok()) return st;
+        st = verify_dir_chain_nofollow(paths.v1_server_dir, {"nexus-config"});
+        if (!st.ok()) return st;
+        st = verify_dir_chain_nofollow(paths.v1_server_dir, {"store"});
+        if (!st.ok()) return st;
+        st = verify_dir_chain_nofollow(paths.v1_server_dir, {"notes", "files"});
+        if (!st.ok()) return st;
+        st = verify_dir_chain_nofollow(paths.v1_server_dir, {"sprint"});
+        if (!st.ok()) return st;
         st = check_flock_not_busy(paths.v1_server_dir + "/store");
         if (!st.ok()) return st;
         st = check_flock_not_busy(paths.v1_server_dir + "/supervise");
@@ -2201,11 +2481,15 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
             if (!st.ok()) return st;
         }
     }
-    if (!paths.v1_client_dir.empty() && !quiesce_locks_held) {
-        st = check_flock_not_busy(paths.v1_client_dir + "/kept-drafts.lock");
+    if (!paths.v1_client_dir.empty()) {
+        st = verify_dir_nofollow(paths.v1_client_dir);
         if (!st.ok()) return st;
-        st = check_flock_not_busy(paths.v1_client_dir + "/composers.lock");
-        if (!st.ok()) return st;
+        if (!quiesce_locks_held) {
+            st = check_flock_not_busy(paths.v1_client_dir + "/kept-drafts.lock");
+            if (!st.ok()) return st;
+            st = check_flock_not_busy(paths.v1_client_dir + "/composers.lock");
+            if (!st.ok()) return st;
+        }
     }
 
     // 2. Server configuration & roster (~/.nexus/server)
@@ -2279,6 +2563,10 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
             st = parse_v1_notes_text(txt, out.notes);
             if (!st.ok()) return st;
             for (V1BoardNote& b : out.notes.board) {
+                if (!b.files.empty()) {
+                    st = verify_dir_chain_nofollow(paths.v1_server_dir, {"notes", "files", b.id});
+                    if (!st.ok()) return st;
+                }
                 for (V1NoteFile& nf : b.files) {
                     const std::string fpath = paths.v1_server_dir + "/notes/files/" + b.id + "/" + nf.name;
                     bool fexists = false;
@@ -2295,33 +2583,69 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
 
         // Legacy 0600 account secrets (accounts/<acct>/<what>)
         const std::string acc_root = paths.v1_server_dir + "/accounts";
-        std::error_code ec;
-        const auto acc_st = fs::symlink_status(acc_root, ec);
-        if (!ec && fs::exists(acc_st)) {
-            if (fs::is_symlink(acc_st)) return Status::Refused("refusing symlink accounts/ dir");
+        bool acc_exists = false;
+        st = verify_dir_nofollow(acc_root, &acc_exists);
+        if (!st.ok()) return st;
+        if (acc_exists) {
+            std::error_code ec;
             std::vector<fs::path> acct_dirs;
             for (fs::directory_iterator it(acc_root, ec), end; !ec && it != end; it.increment(ec)) {
                 acct_dirs.push_back(it->path());
             }
+            if (ec) return Status::IoError("failed listing accounts/ dir");
             std::sort(acct_dirs.begin(), acct_dirs.end());
             for (const fs::path& adir : acct_dirs) {
                 const auto ast = fs::symlink_status(adir, ec);
                 if (ec || fs::is_symlink(ast)) return Status::Refused("refusing symlink account dir: " + adir.string());
                 if (!fs::is_directory(ast)) continue;
 #if !defined(_WIN32)
+                int dflags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+                dflags |= O_DIRECTORY;
+#endif
+#ifdef O_NOFOLLOW
+                dflags |= O_NOFOLLOW;
+#endif
+                const int afd = ::open(adir.c_str(), dflags);
+                if (afd < 0) {
+#ifdef ELOOP
+                    if (errno == ELOOP) return Status::Refused("refusing symlink account dir: " + adir.string());
+#endif
+                    return Status::IoError("failed opening account dir: " + adir.string());
+                }
                 struct stat dst{};
-                if (::lstat(adir.c_str(), &dst) == 0 && (dst.st_mode & 0077) != 0) {
+                if (::fstat(afd, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+                    ::close(afd);
+                    return Status::Refused("account directory is not a directory: " + adir.string());
+                }
+                const bool bad_mode = (dst.st_mode & 0077) != 0;
+                ::close(afd);
+                if (bad_mode) {
                     return Status::Refused("account directory " + adir.string() + " is not mode 0700");
                 }
 #endif
                 const std::string acct_name = adir.filename().string();
+                if (!no_ctrl_valid_utf8(acct_name)) {
+                    return Status::Refused("account directory name has invalid UTF-8 or control chars");
+                }
                 std::vector<fs::path> sfiles;
                 for (fs::directory_iterator sit(adir, ec), send; !ec && sit != send; sit.increment(ec)) {
                     sfiles.push_back(sit->path());
                 }
+                if (ec) return Status::IoError("failed listing account dir: " + adir.string());
                 std::sort(sfiles.begin(), sfiles.end());
                 for (const fs::path& sf : sfiles) {
+                    const auto sf_st = fs::symlink_status(sf, ec);
+                    if (ec || fs::is_symlink(sf_st)) {
+                        return Status::Refused("refusing symlink legacy secret file: " + sf.string());
+                    }
+                    if (!fs::is_regular_file(sf_st)) {
+                        return Status::Refused("refusing non-regular file in accounts/: " + sf.string());
+                    }
                     const std::string sname = sf.filename().string();
+                    if (!no_ctrl_valid_utf8(sname)) {
+                        return Status::Refused("legacy secret filename has invalid UTF-8 or control chars");
+                    }
                     if (sname.size() >= 4 && sname.substr(sname.size() - 4) == ".new") continue;
                     if (sname.size() >= 5 && sname.substr(sname.size() - 5) == ".lock") continue;
                     std::map<std::string, nexus::app::vault::SecretBytes> parsed_sec;
@@ -2356,6 +2680,8 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
             std::string done_txt;
             bool has_done = false;
             if (!art.home_dir.empty()) {
+                st = verify_dir_nofollow(art.home_dir);
+                if (!st.ok()) return st;
                 st = read_text_nofollow(art.home_dir + "/.old-homes-done", done_txt, has_done);
                 if (!st.ok()) return st;
             }

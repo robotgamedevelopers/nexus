@@ -102,7 +102,19 @@ bool is_v1_machine(std::string_view machine) noexcept {
 bool is_v1_abs_dir(std::string_view dir) noexcept {
     if (dir.empty() || dir.size() > 4096 || dir.front() != '/') return false;
     for (unsigned char c : dir) {
-        if (c < 0x20 || c == 0x7f) return false;
+        if (c < 0x20 || c == 0x7f || c == '\\') return false;
+    }
+    std::size_t pos = 0;
+    while (pos < dir.size()) {
+        while (pos < dir.size() && dir[pos] == '/') ++pos;
+        if (pos >= dir.size()) break;
+        const std::size_t slash = dir.find('/', pos);
+        const std::string_view seg = (slash == std::string_view::npos)
+            ? dir.substr(pos)
+            : dir.substr(pos, slash - pos);
+        if (seg == "." || seg == "..") return false;
+        if (slash == std::string_view::npos) break;
+        pos = slash + 1;
     }
     return is_valid_utf8(dir);
 }
@@ -504,13 +516,55 @@ bool valid_s7_card_state(std::string_view st) noexcept {
     return false;
 }
 
+bool next_path_seg(std::string_view p, std::size_t& pos, std::string_view& seg) noexcept {
+    while (pos < p.size() && p[pos] == '/') ++pos;
+    if (pos >= p.size()) return false;
+    const std::size_t slash = p.find('/', pos);
+    if (slash == std::string_view::npos) {
+        seg = p.substr(pos);
+        pos = p.size();
+    } else {
+        seg = p.substr(pos, slash - pos);
+        pos = slash + 1;
+    }
+    return true;
+}
+
+bool same_abs_dir(std::string_view a, std::string_view b) noexcept {
+    if (a.empty() || b.empty()) return false;
+    std::size_t pa = 0, pb = 0;
+    for (;;) {
+        std::string_view sa, sb;
+        const bool ha = next_path_seg(a, pa, sa);
+        const bool hb = next_path_seg(b, pb, sb);
+        if (!ha || !hb) return ha == hb;
+        if (sa != sb) return false;
+    }
+}
+
 bool under_or_equal_dir(std::string_view p, std::string_view root) noexcept {
-    if (root.empty()) return false;
-    if (p == root) return true;
-    if (p.size() > root.size() && p.substr(0, root.size()) == root && p[root.size()] == '/') {
-        return true;
+    if (root.empty() || p.empty()) return false;
+    std::size_t pp = 0, pr = 0;
+    for (;;) {
+        std::string_view sr;
+        if (!next_path_seg(root, pr, sr)) return true;
+        std::string_view sp;
+        if (!next_path_seg(p, pp, sp) || sp != sr) return false;
+    }
+}
+
+bool has_ctrl_chars(std::string_view s) noexcept {
+    for (unsigned char c : s) {
+        if (c < 0x20u || c == 0x7fu) return true;
     }
     return false;
+}
+
+bool valid_sprint_record_id(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 256 || s == "." || s == "..") return false;
+    if (has_ctrl_chars(s)) return false;
+    if (s.find('/') != std::string_view::npos || s.find('\\') != std::string_view::npos) return false;
+    return true;
 }
 
 } // namespace
@@ -727,7 +781,7 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
         }
         if (!home_dir.empty()) {
             const std::string dot_nexus = std::string(home_dir) + "/.nexus";
-            if (reg.home_root == home_dir || under_or_equal_dir(reg.home_root, dot_nexus)) {
+            if (same_abs_dir(reg.home_root, home_dir) || under_or_equal_dir(reg.home_root, dot_nexus)) {
                 return Status::Refused("ais.json: home_root cannot be HOME or inside ~/.nexus");
             }
         }
@@ -861,7 +915,9 @@ Status parse_v1_tab_layout_json(std::string_view text, V1ClientHomeState& out) {
     out.layout_selected.clear();
     out.layout_tabs.clear();
     if (const JsonValue* sel = doc.find("selected")) {
-        if (!sel->is_string()) return Status::Corrupt("tab-layout.json: \"selected\" must be string");
+        if (!sel->is_string() || has_ctrl_chars(sel->s)) {
+            return Status::Corrupt("tab-layout.json: \"selected\" must be single-line UTF-8 string");
+        }
         out.layout_selected = sel->s;
     }
     if (const JsonValue* tabs = doc.find("tabs")) {
@@ -869,17 +925,21 @@ Status parse_v1_tab_layout_json(std::string_view text, V1ClientHomeState& out) {
         for (const JsonValue& t : tabs->arr) {
             if (!t.is_object()) return Status::Corrupt("tab-layout.json: tab entry must be object");
             const JsonValue* k = t.find("key");
-            if (!k || !k->is_string() || k->s.empty()) {
-                return Status::Corrupt("tab-layout.json: tab missing string \"key\"");
+            if (!k || !k->is_string() || k->s.empty() || has_ctrl_chars(k->s)) {
+                return Status::Corrupt("tab-layout.json: tab missing valid string \"key\"");
             }
             V1LayoutTab lt;
             lt.key = k->s;
             if (const JsonValue* g = t.find("group")) {
-                if (!g->is_string()) return Status::Corrupt("tab-layout.json: \"group\" must be string");
+                if (!g->is_string() || has_ctrl_chars(g->s)) {
+                    return Status::Corrupt("tab-layout.json: \"group\" must be single-line UTF-8 string");
+                }
                 lt.group = g->s;
             }
             if (const JsonValue* d = t.find("detail")) {
-                if (!d->is_string()) return Status::Corrupt("tab-layout.json: \"detail\" must be string");
+                if (!d->is_string() || has_ctrl_chars(d->s)) {
+                    return Status::Corrupt("tab-layout.json: \"detail\" must be single-line UTF-8 string");
+                }
                 lt.detail = d->s;
             }
             out.layout_tabs.push_back(std::move(lt));
@@ -913,8 +973,10 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
             const JsonValue* base = s.find("base_branch");
             const JsonValue* status = s.find("status");
             if (!id || !id->is_string() || !is_v1_name(id->s) ||
-                !repo || !repo->is_string() || repo->s.empty()) {
-                return Status::Corrupt("sprint/state.json: stream requires valid id and repo");
+                !repo || !repo->is_string() || repo->s.empty() || has_ctrl_chars(repo->s) ||
+                (base && base->is_string() && has_ctrl_chars(base->s)) ||
+                (status && status->is_string() && has_ctrl_chars(status->s))) {
+                return Status::Corrupt("sprint/state.json: stream requires valid id, repo, and control-free fields");
             }
             V1SprintStream ss;
             ss.id = id->s;
@@ -942,7 +1004,13 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
             sc.id = id->s;
             sc.stream_id = stream->s;
             sc.state = state->s;
-            if (const JsonValue* ai = c.find("assigned_ai"); ai && ai->is_string()) sc.assigned_ai = ai->s;
+            if (const JsonValue* ai = c.find("assigned_ai"); ai && ai->is_string()) {
+                if (has_ctrl_chars(ai->s) || ai->s.find('/') != std::string::npos ||
+                    ai->s.find('\\') != std::string::npos) {
+                    return Status::Corrupt("sprint/state.json: card " + sc.id + " has invalid assigned_ai");
+                }
+                sc.assigned_ai = ai->s;
+            }
             if (const JsonValue* bsha = c.find("base_sha"); bsha && bsha->is_string() && !bsha->s.empty()) {
                 if (!is_hex40(bsha->s)) {
                     return Status::Corrupt("sprint/state.json: card " + sc.id + " base_sha is not 40-hex");
@@ -970,8 +1038,8 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
         for (const JsonValue& r : arr->arr) {
             if (!r.is_object()) return Status::Corrupt(std::string("sprint/state.json: ") + field + " item must be object");
             const JsonValue* id = r.find("id");
-            if (!id || !id->is_string() || id->s.empty()) {
-                return Status::Corrupt(std::string("sprint/state.json: ") + field + " item missing string id");
+            if (!id || !id->is_string() || !valid_sprint_record_id(id->s)) {
+                return Status::Corrupt(std::string("sprint/state.json: ") + field + " item has invalid id");
             }
             dst.push_back({id->s, encode_json_canonical(r)});
         }
