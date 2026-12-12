@@ -111,12 +111,16 @@ Spawn(s) ==
     /\ Commit(s, TRUE, TRUE, rec[s])
     /\ UNCHANGED <<up, restored, pending, owed, told, stops>> /\ UNCHANGED new
 
-\* The turn ends (its done); background agents may run on. A driver under another limit than its AI's now is ended
-\* (Supervisor::retire), its agents with it, and the next starts under the AI's. A driver kept, with the server's prompt
-\* waiting, is written it at once: the next turn opens in the same step (Supervisor::writeNext).
+\* Supervisor::blankSlate sets endAfterStop_. Even when limits match, Supervisor::retire ends that driver
+\* at the first idle point. WResumeKeepsAgents restores the old limit-only rule.
+PersonRetires == TRUE
+
+\* EndTurn includes collecting a retired driver in the walk's serve rounds (Supervisor::exited clears its
+\* children). Reports of children can still arrive while the turn is stopping. A kept driver takes a waiting
+\* server prompt immediately (Supervisor::writeNext).
 EndTurn(s) ==
     /\ up /\ turn[s]
-    /\ LET kept == dlim[s] = lim[s]
+    /\ LET kept == dlim[s] = lim[s] /\ ~(PersonRetires /\ stopping[s] = "person")
            next == kept /\ pending[s]
        IN /\ Commit(s, next, kept /\ agents[s], rec[s] /\ ~next)
           /\ pending' = [pending EXCEPT ![s] = pending[s] /\ ~next]
@@ -217,7 +221,7 @@ ReloadLimit(s, v) ==
     /\ UNCHANGED <<up, restored, owed, told, stops>>
 
 \* The person's stop of the open turn (Esc, /stop): it is never told to go on. One that finds the server's stop under
-\* way takes back the prompt that stop put first (Supervisor::stop).
+\* way takes back the prompt that stop put first (Supervisor::blankSlate).
 PersonStop(s) ==
     /\ up /\ turn[s] /\ stopping[s] # "person"
     /\ stopping' = [stopping EXCEPT ![s] = "person"]
@@ -270,6 +274,10 @@ ResumeLeaves ==
 
 \* ... and is paid: the AI is told, with nobody's nudge (LiveSpec).
 Resumed == \A s \in S : resume[s] ~> ~resume[s]
+
+\* The stopped turn closes with no surviving background work from its driver.
+PersonStopEndsAgents ==
+    [][\A s \in S : stopping[s] = "person" /\ ~turn'[s] => ~agents'[s]]_vars
 
 \* A turn the person stopped is never told to go on.
 PersonStopNotResumed == \A s \in S : stopping[s] = "person" => ~pending[s]

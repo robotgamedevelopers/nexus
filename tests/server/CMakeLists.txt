@@ -641,6 +641,8 @@ tlc_test(tlc_resume_interrupted_witness_server_stop_untold WResumeServerStopUnto
          PROPERTY ServerStopResumed)
 tlc_test(tlc_resume_interrupted_witness_person_stop_told WResumePersonStopTold WResumePersonStopTold.cfg invariant
          PROPERTY PersonStopNotResumed)
+tlc_test(tlc_resume_interrupted_witness_keeps_agents WResumeKeepsAgents WResumeKeepsAgents.cfg action
+         PROPERTY PersonStopEndsAgents)
 tlc_test(tlc_resume_interrupted_witness_reload_stops_turn WReloadStopsTurn WReloadStopsTurn.cfg action
          PROPERTY ReloadStopsOnlyWeaker)
 # Bound to the code: the server's walks (resume_walk: Drivers' restore, the supervisors' mark and recovery, the hub and

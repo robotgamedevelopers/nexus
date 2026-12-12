@@ -3847,6 +3847,22 @@ void testBlankSlateEndsTheHarness() {
         o = s.message(Hello{1, "h"}, kStart + 7);
         CHECK(sends(o, 2, "two"));
     }
+    // A child count can still arrive while stopping. Even with unchanged limits and a successful done,
+    // collecting the retired driver clears both the count and the mark used for restart.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        session(s);
+        stopped = true;
+        s.blankSlate(kStart + 3);
+        s.message(ChildAgents{1}, kStart + 4);
+        CHECK(s.phase() == Phase::Stopping && s.activeAgents() == 2 && s.state().working);
+        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(ended(s, o) && s.retiring());
+        s.exited("exited with status 0", kStart + 6);
+        CHECK(s.activeAgents() == 0 && !s.state().working && s.state().waiting.empty());
+        stopped = false;
+    }
     // Working: the stopped turn's done ends it; the person's prompt typed meanwhile waits for the fresh driver.
     {
         Output o;
