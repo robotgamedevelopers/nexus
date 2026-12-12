@@ -641,21 +641,24 @@ void venvSwap() {
         return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     };
     std::string why;
-    // None there yet.
-    put(fresh + "/lib/starlark.py", "first\n");
-    CHECK(replaceDir(fresh, live, &why));
-    CHECK(get(live + "/lib/starlark.py") == "first\n" && !fs::exists(fresh));
-    // One there, changed at the same version and with a stray file: replaced whole.
-    put(live + "/lib/starlark.py", "tampered\n");
-    put(live + "/stray", "x\n");
-    put(fresh + "/lib/starlark.py", "second\n");
-    CHECK(replaceDir(fresh, live, &why));
-    CHECK(get(live + "/lib/starlark.py") == "second\n");
-    CHECK(!fs::exists(live + "/stray") && !fs::exists(fresh) && !fs::exists(live + kVenvOldSuffix));
-    // A fresh one that is not there: refused with why, the old one untouched.
-    why.clear();
-    CHECK(!replaceDir(fresh, live, &why) && !why.empty());
-    CHECK(get(live + "/lib/starlark.py") == "second\n");
+    for (const bool exchange : {true, false}) {
+        fs::remove_all(live, ec);
+        // None there yet.
+        put(fresh + "/lib/starlark.py", "first\n");
+        CHECK(replaceDir(fresh, live, &why, exchange));
+        CHECK(get(live + "/lib/starlark.py") == "first\n" && !fs::exists(fresh));
+        // One there, changed at the same version and with a stray file: replaced whole.
+        put(live + "/lib/starlark.py", "tampered\n");
+        put(live + "/stray", "x\n");
+        put(fresh + "/lib/starlark.py", "second\n");
+        CHECK(replaceDir(fresh, live, &why, exchange));
+        CHECK(get(live + "/lib/starlark.py") == "second\n");
+        CHECK(!fs::exists(live + "/stray") && !fs::exists(fresh) && !fs::exists(live + kVenvOldSuffix));
+        // A fresh one that is not there: refused with why, the old one untouched.
+        why.clear();
+        CHECK(!replaceDir(fresh, live, &why, exchange) && !why.empty());
+        CHECK(get(live + "/lib/starlark.py") == "second\n");
+    }
     fs::remove_all(root, ec);
 }
 
