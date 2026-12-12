@@ -35,9 +35,13 @@ namespace held = nexus::core::held;
 
 struct CutStore final : MemoryJobStore {
     bool fail = false;
+    bool cut_after_lost = false;
     Status upsert(const JobRecord& row) override {
         if (fail) return Status{Code::os, 0, "interrupted terminal save"};
-        return MemoryJobStore::upsert(row);
+        Status s = MemoryJobStore::upsert(row);
+        if (s.ok() && cut_after_lost && row.state == JobState::lost)
+            return Status{Code::os, 0, "interrupted after lost commit"};
+        return s;
     }
     JobRecord read() {
         std::uint64_t next = 0;
@@ -235,6 +239,74 @@ void reporting_failure(bool refuse_retire, bool restart, std::ofstream* trace = 
     }
 }
 
+bool lost_on_adopt_after_commit(bool drop) {
+    bool recovered = true;
+    ManualClock clock;
+    MemoryAuditSink sink;
+    MemoryEndedWorkStore lines;
+    CutStore store;
+    JobRecord row;
+    row.id = 1;
+    row.held_id = 17;
+    row.held_token = "gone";
+    row.session_id = "lost-on-adopt";
+    row.name = "missing job";
+    CHECK_OK(store.upsert(row));
+
+    // Each restart keeps only durable state. Cut first before reporting, then
+    // after the notice receipt but before the job can acknowledge delivery.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        held::Manager core;
+        CHECK_OK(core.open());
+        held::Epoch epoch = 0;
+        CHECK_OK(core.begin_app(epoch));
+        AuditLog audit(clock, &sink);
+        EndedWorkTracker ended(clock, audit, &lines);
+        CHECK_OK(ended.load());
+        JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
+        store.cut_after_lost = attempt == 0;
+        store.fail = attempt == 1;
+        if (attempt == 0) {
+            CHECK_REFUSED(jobs.adopt_swap(), Code::os);
+        } else if (attempt == 1) {
+            const Status s = jobs.adopt_swap();
+            recovered &= s.code == Code::os;
+        } else {
+            CHECK_OK(jobs.adopt_swap());
+            CHECK_OK(jobs.adopt_swap());
+            CHECK_OK(jobs.poll_all());
+        }
+        const auto saved = store.read();
+        CHECK(saved.state == JobState::lost && !saved.has_exit_status);
+        recovered &= saved.report_pending == (attempt < 2);
+        EndedSessionState session;
+        if (attempt == 0) {
+            CHECK(audit.entries().empty());
+            CHECK(!ended.inspect(row.session_id, session));
+            if (drop) {
+                auto interrupted = saved;
+                interrupted.report_pending = false;
+                store.cut_after_lost = false;
+                CHECK_OK(store.upsert(interrupted));
+            }
+            continue;
+        }
+        recovered &= ended.inspect(row.session_id, session);
+        recovered &= session.pending_lines.size() == 1 && session.pending_lines[0].label == row.name &&
+                     session.pending_lines[0].outcome == EndedOutcome::driver_unknown;
+        if (attempt == 1) recovered &= session.job_receipts.size() == 1 && session.job_receipts[0] == "1";
+        int exits = 0;
+        for (const auto& r : audit.entries()) {
+            if (r.kind == AuditKind::job_exit && r.subject == "job-1") {
+                recovered &= r.outcome == "lost";
+                ++exits;
+            }
+        }
+        recovered &= exits == 1;
+    }
+    return recovered;
+}
+
 void swap_after_commit(bool same_job) {
     ManualClock clock;
     AuditLog audit(clock);
@@ -279,7 +351,8 @@ int main(int argc, char** argv) {
         const bool reverse = argc == 5 && std::string(argv[4]) == "--faulty-early";
         const bool duplicate = argc == 5 && std::string(argv[4]) == "--faulty-duplicate";
         const bool drop = argc == 5 && std::string(argv[4]) == "--faulty-drop";
-        if (argc != 4 && !reverse && !duplicate && !drop) return 2;
+        const bool lost = argc == 5 && std::string(argv[4]) == "--faulty-lost";
+        if (argc != 4 && !reverse && !duplicate && !drop && !lost) return 2;
         std::ofstream trace(argv[3]);
         trace << "---- MODULE JobRetirementData ----\nObserved == <<\n";
         exercise(false, false, &trace, reverse, duplicate);
@@ -288,7 +361,7 @@ int main(int argc, char** argv) {
         for (bool fail_retire : {false, true}) {
             for (bool reopen : {false, true}) reporting_failure(fail_retire, reopen, &trace, drop);
         }
-        trace << ">>\n====\n";
+        trace << ">>\nLostRecovered == " << (lost_on_adopt_after_commit(lost) ? "TRUE" : "FALSE") << "\n====\n";
         trace.close();
         CHECK(trace.good());
         std::printf("records 4\n");
@@ -297,6 +370,7 @@ int main(int argc, char** argv) {
     for (bool fail_retire : {false, true}) {
         for (bool reopen : {false, true}) reporting_failure(fail_retire, reopen);
     }
+    CHECK(lost_on_adopt_after_commit(false));
     swap_after_commit(true);
     swap_after_commit(false);
     exercise(false, false);
