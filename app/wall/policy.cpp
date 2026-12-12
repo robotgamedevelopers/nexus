@@ -787,6 +787,7 @@ std::uint64_t handled_fs_for_abi(int abi) {
 // Classic BPF constants for seccomp.
 constexpr std::uint32_t kSecRetKill = 0x80000000u;
 constexpr std::uint32_t kSecRetErrnoEperm = 0x00050001u;
+constexpr std::uint32_t kSecRetErrnoEnosys = 0x00050000u | 38u;  // ENOSYS on x86_64 & arm64
 constexpr std::uint32_t kSecRetAllow = 0x7fff0000u;
 constexpr std::uint32_t kX32Bit = 0x40000000u;
 
@@ -816,6 +817,9 @@ constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
 constexpr std::uint32_t kIpprotoMptcp = 262;
+// CLONE_NEWNS(0x20000) | CLONE_NEWCGROUP(0x2000000) | CLONE_NEWUTS(0x4000000) | CLONE_NEWIPC(0x8000000) |
+// CLONE_NEWUSER(0x10000000) | CLONE_NEWPID(0x20000000) | CLONE_NEWNET(0x40000000)
+constexpr std::uint32_t kCloneNewNsMask = 0x7e020000u;
 
 struct ArchNums {
     std::uint32_t audit;
@@ -825,17 +829,30 @@ struct ArchNums {
     std::uint32_t process_vm_readv, process_vm_writev;
     std::uint32_t pidfd_open, pidfd_getfd;
     std::uint32_t add_key, request_key, keyctl;
-    std::uint32_t shmget, shmat;
-    std::uint32_t unshare, userfaultfd;
+    std::uint32_t shmget, shmat, shmctl;
+    std::uint32_t msgget, msgsnd, msgrcv, msgctl;
+    std::uint32_t semget, semop, semtimedop, semctl;
+    std::uint32_t unshare, setns, bpf, userfaultfd;
+    std::uint32_t clone, clone3;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
         return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242,
-                270, 271, 434, 438, 217, 218, 219, 194, 196, 97, 282};
+                270, 271, 434, 438, 217, 218, 219,
+                194, 196, 195,
+                186, 189, 188, 187,
+                190, 193, 192, 191,
+                97, 268, 280, 282,
+                220, 435};
     }
     return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288,
-            310, 311, 434, 438, 248, 249, 250, 29, 30, 272, 323};
+            310, 311, 434, 438, 248, 249, 250,
+            29, 30, 31,
+            68, 69, 70, 71,
+            64, 65, 220, 66,
+            272, 308, 321, 323,
+            56, 435};
 }
 
 struct SymInsn {
@@ -889,13 +906,19 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
+    p.push_back({"", kBpfJeqK, a.clone3, "enosys", ""});
+    p.push_back({"", kBpfJeqK, a.clone, "clone", ""});
     for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register,
                              a.process_vm_readv, a.process_vm_writev, a.pidfd_open, a.pidfd_getfd,
-                             a.add_key, a.request_key, a.keyctl, a.shmget, a.shmat, a.unshare, a.userfaultfd}) {
+                             a.add_key, a.request_key, a.keyctl,
+                             a.shmget, a.shmat, a.shmctl,
+                             a.msgget, a.msgsnd, a.msgrcv, a.msgctl,
+                             a.semget, a.semop, a.semtimedop, a.semctl,
+                             a.unshare, a.setns, a.bpf, a.userfaultfd}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back(
-        "eperm: ptrace, io_uring, process_vm_rw, pidfd_open/getfd, keyring, sysv shm, unshare, userfaultfd");
+        "enosys: clone3; eperm: clone(CLONE_NEW*), ptrace, io_uring, process_vm_rw, pidfd_open/getfd, keyring, sysv ipc, unshare, setns, bpf, userfaultfd");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -975,8 +998,13 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     p.push_back({"", kBpfAndK, kSockTypeMask, "", ""});
     p.push_back({"", kBpfJeqK, kSockStream, "allow", "eperm"});
 
+    p.push_back({"clone", kBpfLdWAbs, kOffArg0, "", ""});
+    p.push_back({"", kBpfAndK, kCloneNewNsMask, "", ""});
+    p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
+
     p.push_back({"allow", kBpfRetK, kSecRetAllow, "", ""});
     p.push_back({"eperm", kBpfRetK, kSecRetErrnoEperm, "", ""});
+    p.push_back({"enosys", kBpfRetK, kSecRetErrnoEnosys, "", ""});
     p.push_back({"kill", kBpfRetK, kSecRetKill, "", ""});
 
     assemble_bpf(p, dst.seccomp_program);
@@ -1880,6 +1908,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                   "(literal \"/opt/homebrew/bin/sftp\") (literal \"/opt/homebrew/bin/slogin\") "
                   "(literal \"/opt/homebrew/bin/ssh-add\") (literal \"/opt/homebrew/bin/ssh-agent\") "
                   "(literal \"/opt/homebrew/bin/ssh-keygen\") (literal \"/opt/homebrew/bin/ssh-keyscan\"))\n"
+               << "(deny process-exec (regex #\"/(ssh|scp|sftp|slogin|ssh-add|ssh-agent|ssh-keygen|ssh-keyscan)$\"))\n"
                << "(deny file-read-data (regex #\"/[iI][dD]_[^/.]*$\"))\n";
         }
         if (spec.allow_gpu) {

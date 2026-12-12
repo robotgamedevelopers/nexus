@@ -1446,19 +1446,30 @@ int main(int argc, char** argv) {
         const WallPlan p6 = build_plan(s, lin6);
         CHECK(p6.ok());
 
-        // 2) Seccomp BPF must return EPERM (0x00050001) for all newly blocked syscalls on x86_64 & arm64.
+        // 2) Seccomp BPF must return EPERM (0x00050001) for all newly blocked syscalls on x86_64 & arm64,
+        //    ENOSYS (0x00050026) for clone3, EPERM for clone(CLONE_NEW*), and ALLOW for normal clone.
         constexpr std::uint32_t kEperm = 0x00050001u;
+        constexpr std::uint32_t kEnosys = 0x00050026u;
         constexpr std::uint32_t kAllow = 0x7fff0000u;
+        constexpr std::uint64_t kCloneNewUser = 0x10000000ull;
+        constexpr std::uint64_t kCloneNewNs = 0x00020000ull;
+        constexpr std::uint64_t kCloneThreadNormal = 0x003d0f00ull;  // pthread_create flags (no CLONE_NEW*)
         const std::vector<std::uint32_t> x64_blocked = {
             310, 311,       // process_vm_readv, process_vm_writev
             434, 438,       // pidfd_open, pidfd_getfd
             248, 249, 250,  // add_key, request_key, keyctl
-            29, 30,         // shmget, shmat
-            272, 323,       // unshare, userfaultfd
+            29, 30, 31,     // shmget, shmat, shmctl
+            68, 69, 70, 71, // msgget, msgsnd, msgrcv, msgctl
+            64, 65, 220, 66,// semget, semop, semtimedop, semctl
+            272, 308, 321, 323, // unshare, setns, bpf, userfaultfd
         };
         for (std::uint32_t nr : x64_blocked) {
             CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, nr) == kEperm);
         }
+        CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, 435) == kEnosys);  // clone3
+        CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, 56, kCloneNewUser) == kEperm);
+        CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, 56, kCloneNewNs) == kEperm);
+        CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, 56, kCloneThreadNormal) == kAllow);
         CHECK(eval_seccomp_bpf(p6.linux_plan.seccomp_program, 0xc000003eu, 39) == kAllow);  // getpid
 
         HostCapabilities arm6 = lin6;
@@ -1466,18 +1477,24 @@ int main(int argc, char** argv) {
         const WallPlan pa6 = build_plan(s, arm6);
         CHECK(pa6.ok());
         const std::vector<std::uint32_t> arm64_blocked = {
-            270, 271,       // process_vm_readv, process_vm_writev
-            434, 438,       // pidfd_open, pidfd_getfd
-            217, 218, 219,  // add_key, request_key, keyctl
-            194, 196,       // shmget, shmat
-            97, 282,        // unshare, userfaultfd
+            270, 271,           // process_vm_readv, process_vm_writev
+            434, 438,           // pidfd_open, pidfd_getfd
+            217, 218, 219,      // add_key, request_key, keyctl
+            194, 196, 195,      // shmget, shmat, shmctl
+            186, 189, 188, 187, // msgget, msgsnd, msgrcv, msgctl
+            190, 193, 192, 191, // semget, semop, semtimedop, semctl
+            97, 268, 280, 282,  // unshare, setns, bpf, userfaultfd
         };
         for (std::uint32_t nr : arm64_blocked) {
             CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, nr) == kEperm);
         }
+        CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, 435) == kEnosys);  // clone3
+        CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, 220, kCloneNewUser) == kEperm);
+        CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, 220, kCloneNewNs) == kEperm);
+        CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, 220, kCloneThreadNormal) == kAllow);
         CHECK(eval_seccomp_bpf(pa6.linux_plan.seccomp_program, 0xc00000b7u, 172) == kAllow);  // getpid
 
-        // 3) macOS no_ssh SBPL must deny lowercase id_* keys and /opt/homebrew/bin/ssh.
+        // 3) macOS no_ssh SBPL must deny lowercase id_* keys, /opt/homebrew/bin/ssh literals, and process-exec regex.
         HostCapabilities mac;
         mac.os = TargetOS::macos;
         mac.arch = CpuArch::arm64;
@@ -1486,6 +1503,7 @@ int main(int argc, char** argv) {
         CHECK(pmac.ok());
         CHECK(pmac.darwin.profile_text.find("(deny file-read-data (regex #\"/[iI][dD]_[^/.]*$\"))") != std::string::npos);
         CHECK(pmac.darwin.profile_text.find("(literal \"/opt/homebrew/bin/ssh\")") != std::string::npos);
+        CHECK(pmac.darwin.profile_text.find("(deny process-exec (regex #\"/(ssh|scp|sftp|slogin|ssh-add|ssh-agent|ssh-keygen|ssh-keyscan)$\"))") != std::string::npos);
         fs::remove_all(r2_root);
     }
 

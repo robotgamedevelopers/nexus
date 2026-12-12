@@ -79,7 +79,7 @@ void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) 
     for (const char* dpath : fd_dirs) {
         bool opened = false;
         int batch[256];
-        for (int pass = 0; pass < 64; ++pass) {
+        for (;;) {
             DIR* dp = ::opendir(dpath);
             if (dp == nullptr) break;
             opened = true;
@@ -108,10 +108,12 @@ void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) 
                 }
             }
             ::closedir(dp);
+            if (count == 0) return;
+            std::size_t closed = 0;
             for (std::size_t i = 0; i < count; ++i) {
-                (void)::close(batch[i]);
+                if (::close(batch[i]) == 0) ++closed;
             }
-            if (!more) return;
+            if (!more || closed == 0) return;
         }
         if (opened) return;
     }
