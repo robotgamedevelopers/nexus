@@ -73,13 +73,14 @@ jobs:
       - name: Build app/jobs and app/edges (macos universal)
         run: |
           set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-edges-macos")
+          v2env=$(bash .github/v2-build-env.sh "app-edges-macos-paired")
           eval "$v2env"
-          jobs=$JOBS
-          cmake -S app/jobs -B "$V2_BUILD/jobs"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
-          cmake --build "$V2_BUILD/jobs" --parallel "$jobs"
-          cmake -S app/edges -B "$V2_BUILD/edges"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
-          cmake --build "$V2_BUILD/edges" --parallel "$jobs"
+          cmake -S .github/paired-app -B "$V2_BUILD" -G Ninja \
+            -DNEXUS_PAIR=edges -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF \
+            -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
+          cmake --build "$V2_BUILD" --parallel "$JOBS"
       - name: Run app_jobs_test and app_edges_test
         run: |
           set -euo pipefail
