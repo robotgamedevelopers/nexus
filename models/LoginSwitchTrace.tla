@@ -32,6 +32,10 @@ Q == INSTANCE LoginSwitch WITH Accounts <- TraceAccounts, Sessions <- TraceSessi
 
 ASSUME Len(Trace) >= 1
 
+\* Turn boundaries change only the trace's active flags. Name the local variables
+\* here so TLC can assign their next values through UNCHANGED.
+SameLoginState == UNCHANGED <<on, by, signedIn, flow, pending, driver, login>>
+
 \* A browser enrollment with an unknown address learns it once. A collision is
 \* refused, unlike "as" where the helper already filed under the right account.
 \* The registry retains addresses across logout. The walk checks their values.
@@ -44,8 +48,8 @@ Action(r) ==
       [] r.op = "as"     -> Q!SignInAs(r.a, r.c)
       [] r.op = "start"  -> Q!Start(r.s)
       [] r.op = "retire" -> ~active[r.s] /\ Q!Retire(r.s)
-      [] r.op = "turn"   -> ~active[r.s] /\ driver[r.s] # "none" /\ UNCHANGED Q!vars
-      [] r.op = "done"   -> active[r.s] /\ UNCHANGED Q!vars
+      [] r.op = "turn"   -> ~active[r.s] /\ driver[r.s] # "none" /\ SameLoginState
+      [] r.op = "done"   -> active[r.s] /\ SameLoginState
       [] r.op = "logout" -> Q!Logout(r.s, r.a)
       [] OTHER           -> FALSE
 
