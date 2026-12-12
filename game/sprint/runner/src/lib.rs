@@ -872,7 +872,9 @@ pub unsafe extern "C" fn nexus_sprint_bundle_load(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_sprint_bundle_free(bundle: *mut NexusSprintBundle) {
     if !bundle.is_null() {
-        unsafe { drop(Box::from_raw(bundle)) };
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            drop(Box::from_raw(bundle));
+        }));
     }
 }
 
@@ -883,11 +885,14 @@ pub unsafe extern "C" fn nexus_sprint_bundle_frozen_heap_bytes(
     if bundle.is_null() {
         return 0;
     }
-    let b = unsafe { &*bundle };
-    b.modules
-        .values()
-        .map(|m| m.frozen_heap().allocated_bytes())
-        .sum()
+    catch_unwind(AssertUnwindSafe(|| {
+        let b = unsafe { &*bundle };
+        b.modules
+            .values()
+            .map(|m| m.frozen_heap().allocated_bytes())
+            .sum()
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]

@@ -906,9 +906,13 @@ pub unsafe extern "C" fn nexus_views_resp_set(
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let buf = unsafe { &mut *resp };
-        buf.ok = ok != 0;
         buf.data.clear();
-        if !ptr.is_null() && len > 0 && len <= isize::MAX as usize {
+        if (ptr.is_null() && len > 0) || len > isize::MAX as usize {
+            buf.ok = false;
+            return;
+        }
+        buf.ok = ok != 0;
+        if !ptr.is_null() && len > 0 {
             let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
             buf.data.extend_from_slice(bytes);
         }
@@ -927,9 +931,9 @@ pub unsafe extern "C" fn nexus_views_string_free(ptr: *mut c_char) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_views_bundle_free(bundle: *mut NexusViewsBundle) {
     if !bundle.is_null() {
-        unsafe {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
             drop(Box::from_raw(bundle));
-        }
+        }));
     }
 }
 
@@ -1084,7 +1088,15 @@ mod ffi_hardening_tests {
                 ok: false,
                 data: Vec::new(),
             };
+            // Oversized len or null ptr with non-zero len MUST fail closed (ok = false, data empty).
             nexus_views_resp_set(&mut resp, mod_name.as_ptr(), usize::MAX, 1);
+            assert!(!resp.ok);
+            assert!(resp.data.is_empty());
+            nexus_views_resp_set(&mut resp, std::ptr::null(), 1, 1);
+            assert!(!resp.ok);
+            assert!(resp.data.is_empty());
+            // Valid zero-length ok response stays ok.
+            nexus_views_resp_set(&mut resp, std::ptr::null(), 0, 1);
             assert!(resp.ok);
             assert!(resp.data.is_empty());
         }
