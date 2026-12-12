@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <limits>
 #include <thread>
 
 namespace nexus::core::held {
@@ -123,10 +124,16 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     Status s = table_->load(snap); if (!s.ok()) return s;
     core_epoch_ = snap.last_core_epoch + 1;
     HeldId max_id = 0;
-    for (const HeldRecord& r : snap.records) {
+    for (std::size_t i = 0; i < snap.records.size(); ++i) {
+        const HeldRecord& r = snap.records[i];
         if (r.id == 0) return refuse(Code::invalid, "held open: persisted record id 0 is invalid");
+        if (r.id == std::numeric_limits<HeldId>::max()) return refuse(Code::too_long, "held open: persisted record id overflows id space");
+        for (std::size_t j = 0; j < i; ++j) {
+            if (snap.records[j].id == r.id) return refuse(Code::invalid, "held open: duplicate persisted record id");
+        }
         if (r.id > max_id) max_id = r.id;
     }
+    if (snap.next_id == std::numeric_limits<HeldId>::max()) return refuse(Code::too_long, "held open: next_id overflows id space");
     next_id_ = snap.next_id > max_id ? snap.next_id : max_id + 1;
     if (next_id_ == 0) next_id_ = 1;
     if (!(s = table_->save_meta(next_id_, core_epoch_)).ok()) return s;
@@ -240,6 +247,7 @@ Status Manager::spawn(SpawnRequest& request, HeldInfo& out) {
         for (int fd : spec.target_fds) opts.handles.push_back({fd, ch_raw});
     }
     const HeldId id = next_id_;
+    if (id == std::numeric_limits<HeldId>::max()) return refuse(Code::too_long, "spawn held: held id space exhausted");
     if (table_ != nullptr && !(s = table_->save_meta(id + 1, core_epoch_)).ok()) return s;
 
     platform::Process process;

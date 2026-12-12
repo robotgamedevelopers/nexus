@@ -33,7 +33,7 @@ int make_shm_fd(std::size_t size) noexcept {
 #if defined(SYS_memfd_create)
     fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-surface", 1u));
 #endif
-    if (fd < 0) { char tmpl[] = "/tmp/nexus-shm-XXXXXX"; fd = ::mkstemp(tmpl); if (fd >= 0) ::unlink(tmpl); }
+    if (fd < 0) { char tmpl[] = "/tmp/nexus-shm-XXXXXX"; fd = ::mkostemp(tmpl, O_CLOEXEC); if (fd >= 0) ::unlink(tmpl); }
     if (fd >= 0 && ::ftruncate(fd, static_cast<off_t>(size)) != 0) { ::close(fd); return -1; }
     return fd;
 }
@@ -100,7 +100,8 @@ void on_global(void* data, wl_proxy* reg, std::uint32_t name, const char* iface,
 void on_global_remove(void*, wl_proxy*, std::uint32_t) {}
 
 class LinuxHost final : public BackendHost {
-public: BackendKind kind() const noexcept override { return wl_display_ ? BackendKind::linux_wayland : BackendKind::linux_shm; }
+public: ~LinuxHost() override { close(); }
+    BackendKind kind() const noexcept override { return wl_display_ ? BackendKind::linux_wayland : BackendKind::linux_shm; }
     bool has_native_display() const noexcept override { return wl_display_ != nullptr && wl_surface_ != nullptr; }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override {
@@ -170,7 +171,8 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
             else swizzle_rgba_bgra(src_px, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
         }
         if (ext_map) ::munmap(ext_map, ext_bytes);
-        b->external_handle = std::move(native_handle);
+        if (rgba_pixels) b->external_handle.reset();
+        else if (native_handle.valid()) b->external_handle = std::move(native_handle);
         return Status{};
     }
 

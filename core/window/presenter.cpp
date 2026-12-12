@@ -141,7 +141,7 @@ Presenter::OwnerStream* Presenter::alloc_stream(OwnerId owner) {
     for (std::size_t i = 0; i < 2; ++i) if (streams_[i].owner == 0) { streams_[i].owner = owner; streams_[i].alive = true; return &streams_[i]; }
     for (int pass = 0; pass < 2; ++pass) {
         for (std::size_t i = 0; i < 2; ++i) {
-            if (streams_[i].owner != presented_owner_ && streams_[i].owner != active_owner_ && streams_[i].owner != pre_rescue_owner_ && (pass == 1 || !streams_[i].alive)) {
+            if (streams_[i].owner != presented_owner_ && streams_[i].owner != active_owner_ && streams_[i].owner != pre_rescue_owner_ && streams_[i].owner != pending_owner_ && (pass == 1 || !streams_[i].alive)) {
                 release_stream(streams_[i]);
                 streams_[i].owner = owner; streams_[i].alive = true;
                 return &streams_[i];
@@ -318,6 +318,7 @@ Status Presenter::request_swap(OwnerId candidate) {
 
 Status Presenter::rollback_to(OwnerId fallback_owner) {
     if (!open_) return Status{Code::closed, 0, "rollback_to: window not open"};
+    if (fallback_owner == kRescueOwner) return Status{Code::invalid, 0, "rollback_to: fallback owner must be non-zero"};
     OwnerStream* fb = find_stream(fallback_owner);
     if (!fb || !fb->has_ready_surface) return Status{Code::not_found, 0, "rollback_to: fallback has no surface"};
     Status st = switch_presented_stream(*fb, fallback_owner);
@@ -330,6 +331,7 @@ Status Presenter::rollback_to(OwnerId fallback_owner) {
 
 Status Presenter::notify_owner_fault(OwnerId owner, bool enter_rescue_if_unbacked) {
     if (!open_) return Status{Code::closed, 0, "notify_owner_fault: window not open"};
+    if (owner == kRescueOwner) return Status{Code::invalid, 0, "notify_owner_fault: owner must be non-zero"};
     if (OwnerStream* st = find_stream(owner)) st->alive = false;
     if (pending_owner_ == owner) { swap_pending_ = false; pending_owner_ = 0; }
     if (fault_crash_drop_ && owner == presented_owner_) {

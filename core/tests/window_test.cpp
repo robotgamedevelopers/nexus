@@ -17,6 +17,11 @@
 #include <malloc.h>
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include "check.h"
 #include "window/internal.h"
 #include "window/window.h"
@@ -818,6 +823,75 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
     }
 }
 
+
+void test_presenter_rescue_owner_and_pending_stream_invariants() {
+    phase("test_presenter_rescue_owner_and_pending_stream_invariants");
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = true;
+    opts.initial = {16, 16, 1.0f, {}, true};
+    CHECK_OK(p.open(opts));
+    CHECK_OK(p.activate_initial(1));
+    const auto px1 = solid_rgba(16, 16, 0x11u, 0x22u, 0x33u, 0xFFu);
+    const auto px2 = solid_rgba(16, 16, 0x44u, 0x55u, 0x66u, 0xFFu);
+    const auto px3 = solid_rgba(16, 16, 0x77u, 0x88u, 0x99u, 0xFFu);
+    CHECK_OK(p.submit_surface(1, {1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px1.data()));
+    iface::FrameTick tick{};
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().presented_owner == 1);
+
+    // Owner 2 becomes swap candidate with a ready surface.
+    CHECK_OK(p.request_swap(2));
+    CHECK_OK(p.submit_surface(2, {1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px2.data()));
+    // Submitting for a third owner must NOT evict pending_owner_ (2).
+    CHECK_REFUSED(p.submit_surface(3, {1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px3.data()),
+                  platform::Code::busy);
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().presented_owner == 2);
+
+    // Rescue owner (0) must never be accepted by notify_owner_fault or rollback_to.
+    CHECK_REFUSED(p.notify_owner_fault(win::kRescueOwner, false), platform::Code::invalid);
+    CHECK_OK(p.enter_rescue());
+    CHECK(p.snapshot().rescue_active);
+    CHECK_REFUSED(p.rollback_to(win::kRescueOwner), platform::Code::invalid);
+    CHECK(p.snapshot().rescue_active);
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(SYS_memfd_create)
+    {
+        auto host = win::make_backend_host();
+        win::WindowGeometry geom = opts.initial;
+        CHECK_OK(host->open(opts, geom));
+        const int mfd = static_cast<int>(::syscall(SYS_memfd_create, "win-ext-reupload", 1u));
+        CHECK(mfd >= 0);
+        const std::size_t bytes = 16u * 16u * 4u;
+        CHECK(::ftruncate(mfd, static_cast<off_t>(bytes)) == 0);
+        const auto ext1 = solid_rgba(16, 16, 0xAAu, 0x10u, 0x20u, 0xFFu);
+        CHECK(::pwrite(mfd, ext1.data(), ext1.size(), 0) == static_cast<ssize_t>(ext1.size()));
+        const int dup_for_host = ::fcntl(mfd, F_DUPFD_CLOEXEC, 3);
+        CHECK(dup_for_host >= 0);
+        platform::Handle h(static_cast<platform::native_handle>(dup_for_host));
+        std::unique_ptr<win::SurfaceBacking> backing;
+        const win::SurfaceDesc d{1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8};
+        CHECK_OK(host->upload_surface(backing, d, nullptr, std::move(h)));
+        CHECK_OK(host->present_surface(backing.get(), d, geom, false));
+
+        // Re-upload from stored backing handle (empty native_handle), then update memfd and re-upload again:
+        // the stored external_handle must NOT be closed on upload #2.
+        const auto ext2 = solid_rgba(16, 16, 0xBBu, 0x30u, 0x40u, 0xFFu);
+        CHECK(::pwrite(mfd, ext2.data(), ext2.size(), 0) == static_cast<ssize_t>(ext2.size()));
+        CHECK_OK(host->upload_surface(backing, d, nullptr, {}));
+        const auto ext3 = solid_rgba(16, 16, 0xCCu, 0x50u, 0x60u, 0xFFu);
+        CHECK(::pwrite(mfd, ext3.data(), ext3.size(), 0) == static_cast<ssize_t>(ext3.size()));
+        CHECK_OK(host->upload_surface(backing, d, nullptr, {}));
+        std::uint32_t rw = 0, rh = 0;
+        std::vector<std::uint8_t> rb;
+        CHECK_OK(host->readback(backing.get(), d, rw, rh, rb));
+        CHECK(rw == 16 && rh == 16 && rb == ext3);
+        ::close(mfd);
+    }
+#endif
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -829,5 +903,6 @@ int main() {
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
+    test_presenter_rescue_owner_and_pending_stream_invariants();
     return check::finish("window");
 }
