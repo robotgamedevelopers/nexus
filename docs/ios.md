@@ -77,8 +77,10 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
 - **What it runs there.** `nexus-server new`, unless the client config's `server-command <words>` (or
   `--server-command <words>` at launch) names another command, as on the desktop: words split at spaces and tabs, with no
   quoting (`src/link/bootstrap.h` serverCommandWords), such as the mock's `/usr/bin/env HOME=<home> <nexus-server> new
-  --dir <dir>`. A key behind `nexus-ios-gate` runs only `nexus-server new` and `history-page`, so the gate refuses any
-  other command: a server command reaches only a server whose key is not behind the gate.
+  --dir <dir>`. The gate accepts `nexus-server new` with an optional `--client window-<16 hex digits> --next <number>`
+  pair and `nexus-server history-page <session> <epoch> <offset>`. It checks the link’s ordered state format, Hello,
+  running-server flag and numeric UDP address when supplied. Custom commands need a separate setup. Replace the
+  installed copy of `tools/nexus-ios-gate` when updating an existing installation.
 
 Until the server has sent a tab, the window shows the link's line: connecting, or why it failed.
 
