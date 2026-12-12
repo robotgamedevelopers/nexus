@@ -18,7 +18,7 @@ int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
     y -= m <= 2;
     const int64_t era = (y >= 0 ? y : y - 399) / 400;
     const unsigned yoe = static_cast<unsigned>(y - era * 400);
-    const unsigned doy = (153 * (m + (m > 2 ? static_cast<unsigned>(-3) : 9)) + 2) / 5 + d - 1;
+    const unsigned doy = (153 * (m > 2 ? (m - 3) : (m + 9)) + 2) / 5 + d - 1;
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + static_cast<int64_t>(doe) - 719468;
 }
@@ -32,7 +32,7 @@ void civil_from_days(int64_t z, int& y, unsigned& m, unsigned& d) {
     const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     const unsigned mp = (5 * doy + 2) / 153;
     d = doy - (153 * mp + 2) / 5 + 1;
-    m = mp + (mp < 10 ? 3 : static_cast<unsigned>(-9));
+    m = mp < 10 ? (mp + 3) : (mp - 9);
     y = static_cast<int>(yr + (m <= 2));
 }
 
@@ -173,7 +173,8 @@ bool utf8_valid(std::string_view s) {
 
 std::size_t utf8_chars(std::string_view s) {
     std::size_t n = 0;
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if ((c & 0xc0) != 0x80) ++n;
     }
     return n;
@@ -335,16 +336,23 @@ std::optional<std::uint64_t> until_of(std::string_view text, std::uint64_t now_m
         if (r.ec != std::errc{} || r.ptr != sv.data() + sv.size() || n == 0) return std::nullopt;
         const std::uint64_t mult = (unit == 'm') ? 60'000ull : 3'600'000ull;
         if (n > (7ull * 24 * 3'600'000ull) / mult) return std::nullopt;
-        return now_ms + n * mult;
+        const std::uint64_t delta = n * mult;
+        if (now_ms > std::numeric_limits<std::uint64_t>::max() - delta) return std::nullopt;
+        return now_ms + delta;
     }
     const auto p = parse_utc(text);
-    if (!p || *p <= now_ms || *p > now_ms + kMaxWakeAheadMs) return std::nullopt;
+    if (!p || *p <= now_ms || (*p - now_ms) > kMaxWakeAheadMs) return std::nullopt;
     return p;
 }
 
 std::uint64_t next_due(std::uint64_t start_ms, std::uint64_t every_ms, std::uint64_t now_ms) {
     if (every_ms == 0 || now_ms < start_ms) return start_ms;
-    return start_ms + ((now_ms - start_ms) / every_ms + 1) * every_ms;
+    constexpr auto kMax = std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t steps = (now_ms - start_ms) / every_ms;
+    if (steps >= kMax / every_ms) return kMax;
+    const std::uint64_t offset = (steps + 1) * every_ms;
+    if (start_ms > kMax - offset) return kMax;
+    return start_ms + offset;
 }
 
 bool wake_key_valid(std::string_view key) {

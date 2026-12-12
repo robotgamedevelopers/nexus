@@ -937,7 +937,39 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+void test_time_and_schedule_integer_bounds() {
+    // Month round-trips covering Jan/Feb (mp >= 10) and Mar..Dec (m > 2) without unsigned wraparound.
+    for (unsigned m = 1; m <= 12; ++m) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "2026-%02u-15T08:30:00Z", m);
+        const auto ms = parse_utc(buf);
+        check(ms.has_value(), "time-bounds: parse_utc all months");
+        if (ms) {
+            check(utc_time(*ms) == buf, "time-bounds: utc_time round-trip");
+            check(!utc_minute(*ms).empty(), "time-bounds: utc_minute non-empty");
+        }
+    }
+    // Near-UINT64_MAX timestamps must reject overflow instead of wrapping around to 1970.
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    check(!until_of("+1m", kMax - 1000).has_value(), "time-bounds: until_of +1m near max refuses");
+    check(!until_of("+1h", kMax).has_value(), "time-bounds: until_of +1h at max refuses");
+    check(!until_of("2026-12-11T12:00:00Z", kMax - 1000).has_value(), "time-bounds: until_of utc near max refuses");
+    check(until_of("+1m", 1'796'000'000'000ull) == 1'796'000'060'000ull, "time-bounds: until_of normal +1m");
+
+    // next_due near UINT64_MAX must saturate to kMax instead of wrapping below start_ms/now_ms.
+    check(next_due(1000, kMax / 2, kMax) == kMax, "time-bounds: next_due saturates product overflow");
+    check(next_due(0, 1, kMax) == kMax, "time-bounds: next_due saturates steps+1 overflow");
+    check(next_due(kMax - 5, 10, kMax) == kMax, "time-bounds: next_due saturates start+offset overflow");
+    check(next_due(1000, 60'000ull, 1061'000ull) == 1081'000ull, "time-bounds: next_due normal");
+
+    // Multi-byte UTF-8 (>= 0x80) and UINT64_MAX formatting must work cleanly under -Wsign-conversion & UBSan.
+    check(utf8_chars("a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x9A\x80") == 4, "time-bounds: utf8_chars multi-byte");
+    check(!utc_time(kMax).empty(), "time-bounds: utc_time near UINT64_MAX");
+    check(!utc_minute(kMax).empty(), "time-bounds: utc_minute near UINT64_MAX");
+}
+
 int main() {
+    test_time_and_schedule_integer_bounds();
     test_addressing_and_sessions();
     test_secret_scanner_gate();
     test_dynamic_redactor_hook_refuses_send_wake_board();
