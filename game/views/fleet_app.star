@@ -12,6 +12,8 @@ def _read_kind(kind):
     out = []
     for pfx in ["fleet/" + kind + "/", kind + "/"]:
         for item in store_prefix(pfx):
+            if type(item.get("value")) != "dict":
+                continue
             rec = dict(item["value"])
             if "name" not in rec:
                 rec["name"] = item["key"][len(pfx):]
@@ -22,8 +24,12 @@ def _parse_hourly_cost(price_str):
     s = str(price_str).strip()
     if not s:
         return 0.0
+    if s.startswith("-"):
+        return 0.0
     if s.startswith("$"):
         s = s[1:]
+    if s.startswith("-"):
+        return 0.0
     for sep in ["/", " "]:
         if sep in s:
             s = s.split(sep, 1)[0]
@@ -32,13 +38,15 @@ def _parse_hourly_cost(price_str):
     for i in range(len(s)):
         ch = s[i]
         if ch >= "0" and ch <= "9":
-            digits += ch
+            if len(digits) < 12:
+                digits += ch
         elif ch == "." and not dot_seen:
             digits += ch
             dot_seen = True
     if not digits or digits == ".":
         return 0.0
-    return float(digits)
+    v = float(digits)
+    return v if (str(v) not in ["nan", "-nan", "inf", "-inf"] and v >= 0.0 and v < 1e9) else 0.0
 
 def build_fleet_surface(filter_query = "", kind_filter = "all", now_iso = "2026-12-06T19:00:00Z", selected_name = ""):
     machines = _read_kind("machine")
@@ -159,3 +167,16 @@ def test_fleet_app_surface_builds_and_flags_overdue():
     pip = surf["root"]["children"][2]["children"][0]["children"][0]
     if pip["props"]["look"] != "pulse_blue":
         fail("working friend must show pulse_blue")
+
+def test_fleet_app_handles_negative_huge_prices_and_non_dict_records():
+    store_reset()
+    store_cas_tx({}, {
+        "fleet/machine/bad": "not-a-dict",
+        "fleet/rented/neg": {"name": "neg", "price": "-$9.99/hr", "return_by": "2099-01-01T00:00:00Z"},
+        "fleet/rented/huge": {"name": "huge", "price": "$" + ("9" * 400) + "/hr", "return_by": "2099-01-01T00:00:00Z"},
+    })
+    if _parse_hourly_cost("-$9.99/hr") != 0.0:
+        fail("negative price must parse as 0.0")
+    surf = build_fleet_surface("", "all", "2026-12-06T19:00:00Z")
+    if surf["id"] != "fleet.app":
+        fail("fleet surface should survive malformed records and huge prices")
