@@ -41,6 +41,89 @@ bool matches(const ReserveReply& a, const ReserveReply& b) {
                              a.your_lease.expires_unix == b.your_lease.expires_unix));
 }
 
+// Emma's multi-slot recovery cases (#1386, #1504) use the same pool across
+// failed operations. A failed renew must also leave the original lease releasable.
+void multi_slot_recovery() {
+    ManualClock clock(1700000000);
+    AuditLog audit(clock);
+    Caps caps;
+    FailOnce store;
+    ReservePool pool(clock, audit, &store, &caps);
+    CHECK_OK(pool.load());
+    ReserveReply reply;
+    ReserveRequest set;
+    set.action = "set";
+    set.principal = "operator";
+    set.has_slots = true;
+    set.slots = 4;
+    store.fail = true;
+    CHECK(pool.execute(set, reply).code == Code::os);
+    CHECK(pool.capacity() == 1);
+    CHECK_OK(pool.execute(set, reply));
+    CHECK(pool.capacity() == 4);
+    set.slots = 2;
+    store.fail = true;
+    CHECK(pool.execute(set, reply).code == Code::os);
+    CHECK(pool.capacity() == 4);
+
+    ReserveRequest acquire;
+    acquire.action = "acquire";
+    acquire.owner = "worker";
+    acquire.has_slots = true;
+    acquire.slots = 2;
+    store.fail = true;
+    CHECK(pool.execute(acquire, reply).code == Code::os);
+    CHECK(pool.active_leases().empty());
+    CHECK_OK(pool.execute(acquire, reply));
+    CHECK(pool.active_leases().size() == 1 && reply.available == 2);
+    const auto original = reply.your_lease;
+    clock.advance(120);
+    ReserveRequest change;
+    change.action = "renew";
+    change.owner = acquire.owner;
+    change.lease = original.token;
+    change.has_minutes = true;
+    for (const int minutes : {20, 60}) {
+        change.minutes = minutes;
+        store.fail = true;
+        CHECK(pool.execute(change, reply).code == Code::os);
+        const auto leases = pool.active_leases();
+        CHECK(leases.size() == 1 && leases.front().expires_unix == original.expires_unix);
+    }
+    change.action = "release";
+    change.has_minutes = false;
+    store.fail = true;
+    CHECK(pool.execute(change, reply).code == Code::os);
+    CHECK(pool.active_leases().size() == 1);
+    CHECK_OK(pool.execute(change, reply));
+    CHECK(pool.active_leases().empty());
+
+    ReserveRequest exclusive;
+    exclusive.action = "acquire";
+    exclusive.owner = acquire.owner;
+    exclusive.has_exclusive = true;
+    exclusive.exclusive = true;
+    CHECK_OK(pool.execute(exclusive, reply));
+    const auto token = reply.your_lease.token;
+    // Omitting both fields is an idempotent retry. Explicit slots request
+    // shared mode, even when their count equals the entire capacity.
+    ReserveRequest retry;
+    retry.action = "acquire";
+    retry.owner = acquire.owner;
+    CHECK_OK(pool.execute(retry, reply));
+    CHECK(reply.your_lease.exclusive && reply.your_lease.token == token);
+    for (const int slots : {1, 4}) {
+        acquire.slots = slots;
+        CHECK(pool.execute(acquire, reply).code == Code::invalid);
+    }
+    ReservePool reopened(clock, audit, &store, &caps);
+    CHECK_OK(reopened.load());
+    for (auto* current : {&pool, &reopened}) {
+        const auto held = status(*current);
+        CHECK(held.has_lease && held.your_lease.exclusive && held.your_lease.token == token);
+    }
+}
+
 void run(const std::string& action, std::ostream* trace, bool publish_rejected) {
     ManualClock clock;
     AuditLog audit(clock);
@@ -109,6 +192,7 @@ int main(int argc, char** argv) {
     const bool trace = argc == 4 || argc == 5;
     const bool faulty = argc == 5 && std::string(argv[4]) == "--faulty-publish";
     if (argc != 1 && (!trace || (argc == 5 && !faulty))) return 2;
+    if (!trace) multi_slot_recovery();
     std::ofstream data;
     if (trace) {
         data.open(argv[3]);
