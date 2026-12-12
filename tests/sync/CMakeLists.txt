@@ -518,7 +518,7 @@ tlc_test(tlc_stop_grey_witness_killed_running WStopGreyKilledRunning witnesses/W
 # (BlankSlateEmpty), rejected when it keeps any one of them. Every stop of the person's is the blank slate (Glenn,
 # 2026-12-10: "stop clears queued prompts" / "its a blank slate. tabula rasa."): the plain stop as it was before, the
 # session on screen only and its queue kept, is rejected (NoTurnWhileStopped: the queue opened a turn while stopped).
-foreach(row "queue;Queue" "wake;Wake" "own;Own" "agents;Agents" "steer;Steer")
+foreach(row "queue;Queue" "wake;Wake" "own;Own" "agents;Agents" "steer;Steer" "await;Await")
     list(GET row 0 slug)
     list(GET row 1 part)
     tlc_test(tlc_stop_grey_witness_blank_keeps_${slug} WStopGreyBlankKeeps${part}
@@ -538,13 +538,17 @@ tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesse
 # timer the AI set in its harness's own process outlives the stop and fires (Glenn, 2026-12-10); who reads a stopped AI
 # as stopped (WhoSaysStopped), rejected when it reads it as idle or working (2026-12-10, t-v1-stopped-state); and mail
 # held while stopped is given once the person prompts (HeldMailGiven, on one session).
+# A wait on another AI's reply is pending work and shows blue (AwaitShowsBlue; Glenn, 2026-12-12: "When you are waiting
+# for her reply, you should not have a grey pip, but a blue one."), rejected when it shows grey; the blank slate drops it
+# (BlankSlateEmpty, the await row above).
 tlc_test(tlc_stop_grey_mail_live StopGrey StopGreyMailLive.cfg pass)
 foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_opens;PeerOpens;action;NoTurnWhileStopped"
         "decl_holds_blue;DeclHoldsBlue;invariant;StoppedGreyIffNotLive"
         "out_shows_working;OutShowsWorking;invariant;StoppedGreyIffNotLive"
         "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped"
         "harness_timer_fires;HarnessTimerFires;action;NoTurnWhileStopped"
-        "who_idle;WhoIdle;invariant;WhoSaysStopped")
+        "who_idle;WhoIdle;invariant;WhoSaysStopped"
+        "await_grey;AwaitGrey;invariant;AwaitShowsBlue")
     list(GET row 0 slug)
     list(GET row 1 part)
     list(GET row 2 kind)

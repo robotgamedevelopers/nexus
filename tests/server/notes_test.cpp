@@ -2519,6 +2519,97 @@ void blankSlateBy(std::string_view text, const char* dir) {
     fs::remove_all(root);
 }
 
+// Waiting on a reply (Glenn, 2026-12-12: "When you are waiting for her reply, you should not have a grey pip, but a blue
+// one." / "This is a nexus bug."; models/StopGrey.tla Await): an AI that sent another AI a message and has had none back
+// from it waits on work, not on the person, so its pip is blue with nothing declared, until the peer's message comes,
+// the peer takes it and finishes with none, the peer is stopped, an hour passes (Hub::kAwaitReplyMs), or the person's
+// stop makes the blank slate. Time is the hub's clock, set here.
+void waitingOnAReplyIsBlue() {
+    const fs::path root = fs::current_path() / "await-reply";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::uint64_t wall = kT0;
+    Rig g(shared, root, num);
+    g.hub->goalsWith([&wall] { return wall; });
+    const auto ask = [&](const std::string& to) {
+        wall += kMin;
+        g.prompt("ada", "ask " + to);
+        CHECK(has(g.sendTimed("ada", to, "", "", "Question", "what broke?"), "nx-"));
+        g.done("ada");
+        g.serve();
+        CHECK(g.turnOf("ada") == 0);
+    };
+
+    // 1. bo at work on its own; ada asks it and ends its turn: blue, waiting on bo, not on the person.
+    g.prompt("bo", "long work of its own");
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    g.prompt("cy", "who is at work");
+    CHECK(has(g.query("cy", driver::BusQuery{0, {}, "who"}), "ada\\tworking"));
+    g.done("cy");
+
+    // 2. bo's reply ends the wait: it opens ada's turn, and once that is done ada is grey, bo still at work.
+    wall += kMin;
+    CHECK(has(g.sendTimed("bo", "ada", "", "", "Answer", "the store was full"), "nx-"));
+    g.opened("ada");
+    CHECK(g.turnOf("ada") != 0);
+    g.done("ada");
+    g.serve();
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(g.shown("bo") != sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    g.done("bo");
+    g.serve();
+
+    // 3. bo, idle, takes ada's next message and finishes with no reply: nothing will come, so grey.
+    ask("bo");
+    g.opened("bo");
+    CHECK(g.turnOf("bo") != 0);
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += kMin;
+    g.done("bo");
+    g.serve();
+    CHECK(g.shown("bo") == sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 4. The bound: bo at work on its own for over an hour, no reply; past an hour of waiting ada is grey.
+    g.prompt("bo", "another long job");
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += sync::Hub::kAwaitReplyMs - kMin;
+    g.serve();
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    wall += kMin;
+    g.serve();
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 5. The peer stopped by the person: nothing will come, so grey.
+    ask("bo");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    std::string why;
+    const std::uint64_t boTurn = g.turnOf("bo");
+    CHECK(blank::stopIn(g, g.ids["bo"], "", num, &why));
+    blank::stoppedDone(g, "bo", boTurn);
+    g.serve();
+    CHECK(g.hub->stopped("bo"));
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+
+    // 6. ada's own stop is the blank slate: its wait is dropped, and its next turn does not bring it back.
+    g.prompt("cy", "cy at work");
+    ask("cy");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    wall += kMin;
+    g.prompt("ada", "something else");
+    g.done("ada");
+    g.serve();
+    CHECK(g.shown("cy") != sync::Activity::Idle);
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    fs::remove_all(root);
+}
+
 void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-slate"); }
 
 // Plain /stop and Command-Escape: the same blank slate (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts" /
@@ -3352,6 +3443,7 @@ int main(int argc, char** argv) {
     stopKeepsLiveWorkBlue();
     closingOneTabOfSeveralStopsNoAI();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
+    waitingOnAReplyIsBlue();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

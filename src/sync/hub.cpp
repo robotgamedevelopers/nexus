@@ -5958,9 +5958,9 @@ bool Hub::replyMayCome(const std::string& peer, std::uint64_t sentAt) const {
             settled = std::max(settled, it->second.second);
     }
     // No session yet: the message makes one, and starts it. Every session down: nothing will come. Idle since before
-    // the message: it is still to take it. Idle since after: it took it and finished with no reply.
+    // the message: it is still to take it. Idle since it (or after): it took it and finished with no reply.
     if (!any) return true;
-    return idle && settled <= sentAt;
+    return idle && settled < sentAt;
 }
 
 bool Hub::awaitsReply(SessionId id, std::uint64_t now) const {
