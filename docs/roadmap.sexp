@@ -1448,6 +1448,12 @@
      ("mh-memory-off-antigravity" "29. Antigravity's own memory off when an AI's memory is off (docs/accounts.md, \"Memory off\")")
      ("mh-harness-updates" "Harnesses kept up to date: the server checks each harness an AI uses for a newer version at most once a day (and once a version when a start is refused as too old), installs it only when no AI on it works, holds new starts to the version before while it runs, checks every AI after and goes back if one stopped; on by default, a policy interval and per-harness pins")
      ("mh-own-claude" "The Claude driver runs the person's own claude; no bundled copy: setup names it (--claude, the same path as the config's), installs the driver without the Agent SDK's optional per-platform Claude (318 of the 379 MiB), and the driver refuses a start without it or on one older than the version its walls were measured on; a drivers file without --claude runs the claude found on the PATH or in its standard places")
+     ("mh-steer" "Deliver a message during an active turn on every harness, starting with Gemini")
+     ("mh-steer-fallback" "Show waiting messages on the next nexus tool result when native steering is unavailable")
+     ("mh-steer-interrupt" "Let the person or admin interrupt a turn without stopping its children")
+     ("mh-steer-test" "Prove exactly-once mid-turn delivery on every driver")
+     ("mh-steer-receipt" "Tell the sender when the recipient cannot take a native steer")
+     ("mh-steer-check-in" "Cut line — check in during unusually long turns")
      )
    :columns (("done" "done"))
    :cells (
@@ -1482,7 +1488,25 @@
      ("mh-memory-off-antigravity" "done" "ai-memory-off-antigravity")
      ("mh-harness-updates" "done" "t-mh-harness-updates")
      ("mh-own-claude" "done" "t-mh-own-claude")
+     ("mh-steer" "done" "t-mh-steer")
+     ("mh-steer-fallback" "done" "t-mh-steer-fallback")
+     ("mh-steer-interrupt" "done" "t-mh-steer-interrupt")
+     ("mh-steer-test" "done" "t-mh-steer-test")
+     ("mh-steer-receipt" "done" "t-mh-steer-receipt")
+     ("mh-steer-check-in" "done" "t-mh-steer-check-in")
      ))
+  (:id "t-mh-steer" :type :task :title "Deliver a message during an active turn on every harness, starting with Gemini" :state :todo
+   :note "2026-12-11. The owner asked, \"You should be able to interrupt Emma when she is working with messages in nova. If this is not the case, then you should consider adding a new feature to v1 roadmap for nexus to do this (and for all other harnesses too!)\" Use the driver's advertised steer support and retain the message ID until the driver acknowledges delivery.")
+  (:id "t-mh-steer-fallback" :type :task :title "Show waiting messages on the next nexus tool result when native steering is unavailable" :state :todo
+   :note "2026-12-11. Attach the waiting messages or a notice with a way to retrieve them. A notice leaves the messages queued. If no tool returns, deliver the backlog at the next turn.")
+  (:id "t-mh-steer-interrupt" :type :task :title "Let the person or admin interrupt a turn without stopping its children" :state :todo
+   :note "2026-12-11. Bound the wait for a safe interruption. Report a timeout and keep undelivered messages queued. Preserve every child and end the successful handoff with “please continue”.")
+  (:id "t-mh-steer-test" :type :task :title "Prove exactly-once mid-turn delivery on every driver" :state :todo
+   :note "2026-12-11. Extend the driver conformance suite with an active turn and a known message ID. Exercise native steering or the tool-result fallback, repeat the notification and finish the turn. Assert one delivery before the turn ends and no second delivery on the next turn.")
+  (:id "t-mh-steer-receipt" :type :task :title "Tell the sender when the recipient cannot take a native steer" :state :todo
+   :note "2026-12-11. Name the delivery path in the receipt. Distinguish a queued message, a waiting notice and an acknowledged delivery. Retain the ID so the sender can check progress.")
+  (:id "t-mh-steer-check-in" :type :task :title "Cut line — check in during unusually long turns" :state :todo
+   :note "2026-12-11. Use a configurable interval to check for waiting messages and show the age of the oldest. Keep the turn and its children running. Decide separately whether a hard cap is needed.")
   (:id "t-mh-harness-updates" :type :task :title "Each harness kept up to date by the server, safely" :state :done
    :note "The owner, 2026-12-01: \"OK I think i would like nexus to do the claude update (and equivalent updates for command line harnesses automatically).\" The Studio's claude sat at 2.1.289 while PR #596 needs 2.1.322. Rowan, 2026-12-01: Claude (claude install <version>, checked against the release server's latest) and Codex (codex update, checked against its latest GitHub release) are checked without installing, Grok (grok update) and Antigravity (agy update) can only install their newest, so the updater runs at a safe moment and a refused version holds them, Muse has no known updater and reports its version. Going back flips the links the update changed, or puts back the copy kept in harness-keep. Needs PR #588 (the canary), Claude's starts are held to the version before only once its drivers line names its program (PR #596), and until then its update waits. Not verified: no vendor's updater or check was run; the release server's latest as the channel claude update follows, whether codex update keeps earlier releases, agy update's own background updater."
    :evidence ("docs/harness-updates.md" "src/server/harness_update.h" "models/HarnessUpdate.tla: ctest -L model tlc_harness_update_spec_* tlc_harness_update_witness_*" "tests/server/harness_update_walk.cpp, models/HarnessUpdateTrace.tla: ctest -L model tlc_harness_update_trace_*" "tests/server/harness_update_test.cpp: ctest -L unit harness_update_unit_*" "tests/server/harness_update_functional.cpp: ctest harness_update_functional" "tests/policy/harness_updates.cpp: ctest policy_unit_harness_updates"))
