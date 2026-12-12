@@ -568,7 +568,8 @@ int main(int argc, char** argv) {
                     break;
                 }
                 // A turn the person did not type: the harness's wake to an idle driver, or a prompt of the server's
-                // (a bus message, a goal reminder: Drivers passes person false), or the server's pass sending a wake
+                // that is no AI's message (a goal reminder: Drivers passes person false; another AI's message is
+                // Supervisor::bus, walked above, and OutOfCredits.tla's MailTurnWith), or the server's pass sending a wake
                 // kept through a stated wait (Supervisor::tick). --faulty-sent: the server before the hold, which took
                 // the server's prompt as the person's. --faulty-waitsent: the server before the stated wait was held,
                 // which took the server's prompt as the person's while only that wait was ahead.

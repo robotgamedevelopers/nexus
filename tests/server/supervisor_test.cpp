@@ -3316,27 +3316,80 @@ void testCreditsMailCheckAtReset() {
     CHECK(shown(end) == 0 && sends(end) == 0);
     s.rotationExhausted();
     CHECK(s.state().openTurn == 0 && s.credits() == was && s.mailWaitsOut());
+    // The message that was the check is not dropped as given: it is back first in the queue, still held.
+    CHECK(s.state().waiting == std::vector<std::string>{mail});
     o = s.bus(mail, kStart + 14);
     CHECK(o.effects.empty() && sends(o) == 0 && s.state().openTurn == 0);
     s.tick(kStart + 15);
-    CHECK(s.state().openTurn == 0);
-    // A new reset time ahead (the person's check reports it), then come: one more check.
-    s.prompt("again", kStart + 20);
+    CHECK(s.state().openTurn == 0 && s.state().waiting.size() == 1);
+    // A swap keeps the check used: the adopting image grants no other for the same reset time.
+    {
+        Supervisor adopted = Supervisor::adopt(c, s.snapshot());
+        CHECK(adopted.mailChecked() && !adopted.mailMayCheck());
+    }
+    // A new reset time ahead (the person's check reports it), then come: one more check, which the held message (or
+    // the limit's wake) makes, a turn of its own.
+    o = s.prompt("again", kStart + 20);
+    CHECK(sends(o) == 1 && s.state().openTurn == 4);
     s.message(Error{"limit", "wait", 4, ErrorCode::UsageLimit, 1796094000}, kStart + 21);
     s.message(Settled{4, false}, kStart + 21);
     s.message(Done{4, Outcome::Error, std::nullopt, std::nullopt}, kStart + 21);
     s.rotationExhausted();
-    CHECK(s.creditsHeld() && !s.mailChecked());
+    CHECK(s.creditsHeld() && !s.mailChecked() && s.state().waiting.size() == 1);
     wall = 1796094000ull * 1000;
-    o = s.tick(kStart + 30);                     // the limit wake again, first
+    o = s.tick(kStart + 30);
     CHECK(sends(o) == 1 && s.state().openTurn == 5);
-    s.message(Error{"limit", "wait", 5, ErrorCode::UsageLimit}, kStart + 31);
-    s.message(Settled{5, false}, kStart + 31);
-    s.message(Done{5, Outcome::Error, std::nullopt, std::nullopt}, kStart + 31);
-    s.rotationExhausted();
-    CHECK(s.state().openTurn == 0 && s.mailMayCheck());
-    o = s.bus(mail, kStart + 32);
-    CHECK(sends(o) == 1 && s.state().openTurn == 6);
+    // Answered: the credits are back, and whatever waited goes after it.
+    s.progressed(5, kStart + 31);
+    CHECK(!s.credits().out);
+    s.message(Settled{5, false}, kStart + 32);
+    o = s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 32);
+    CHECK(s.state().waiting.empty() || sends(o) == 1);
+}
+
+// The person's /stop or /clear (resetContext) clears what the out-of-credits mail rule keeps: the check a reset time
+// allowed is new again, and a limit seen in the turn it stopped holds no message.
+void testCreditsResetContextClearsMailMarks() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    std::uint64_t wall = 1796090000ull * 1000;
+    c.wallMs = [&wall] { return wall; };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    const std::string mail = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    // A limit seen in the open turn: the mail waits until the turn ends.
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+    s.message(Error{"limit", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 2);
+    CHECK(s.mailWaitsOut() && !s.credits().out);
+    s.resetContext(false, kStart + 3);
+    CHECK(!s.mailWaitsOut());
+    // Out, the reset time come, its check used: /stop makes it new again.
+    Supervisor t(c, {}, kStart, &o);
+    t.prompt("go", kStart);
+    t.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+    t.message(Error{"limit", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 2);
+    t.message(Settled{1, false}, kStart + 2);
+    t.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    t.rotationExhausted();
+    wall = 1796090400ull * 1000;
+    t.tick(kStart + 3);                     // the limit's wake, first
+    const std::uint64_t woke = t.state().openTurn;
+    t.message(Error{"limit", "wait", woke, ErrorCode::UsageLimit}, kStart + 4);
+    t.message(Settled{woke, false}, kStart + 4);
+    t.message(Done{woke, Outcome::Error, std::nullopt, std::nullopt}, kStart + 4);
+    t.rotationExhausted();
+    t.bus(mail, kStart + 5);                // the check
+    const std::uint64_t checked = t.state().openTurn;
+    CHECK(checked != 0 && t.mailChecked());
+    t.message(Error{"limit", "wait", checked, ErrorCode::UsageLimit}, kStart + 6);
+    t.message(Settled{checked, false}, kStart + 6);
+    t.message(Done{checked, Outcome::Error, std::nullopt, std::nullopt}, kStart + 6);
+    t.rotationExhausted();
+    CHECK(t.mailChecked() && !t.mailMayCheck());
+    t.resetContext(false, kStart + 7);
+    CHECK(!t.mailChecked() && t.mailMayCheck());
 }
 
 // Another AI's message queued before the limit (its driver took no steers, so it waited for the next turn) stays
@@ -5511,6 +5564,7 @@ const Group kGroups[] = {
     {"credits_check_is_stable", testCreditsCheckIsStable},
     {"credits_mail_check_at_reset", testCreditsMailCheckAtReset},
     {"credits_queued_mail_waits", testCreditsQueuedMailWaits},
+    {"credits_reset_context_clears_mail_marks", testCreditsResetContextClearsMailMarks},
     {"credits_at_start", testCreditsAtStart},
     {"credits_reset_wake", testCreditsResetAutoWake},
     {"unreachable", testUnreachable},
