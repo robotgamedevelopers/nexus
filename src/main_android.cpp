@@ -57,6 +57,7 @@
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
 #include "picture_pool.h"
+#include "studio_startup.h"
 #include "pr/studio_app.h"
 #include "pr/studio_window.h"
 #include "pr/text_font.h"
@@ -445,6 +446,7 @@ bool ownDirectory(const std::string& dir, std::string* why) {
 }
 
 struct App {
+    GpuStartup gpuStartup;
     Model* model = nullptr;
     View view;
     UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
@@ -608,7 +610,8 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
 
 // When the window stops drawing (no device, no swap chain), with why, and when it draws again: said in the log, as
 // nothing else would say it.
-void drawStatus(void*, PrStudioWindow*, PrStatus status) {
+void drawStatus(void* context, PrStudioWindow* window, PrStatus status) {
+    if (stopOnGpuStartupError(appOf(context).gpuStartup, window, status)) return;
     if (status == PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window draws\n");
     else
@@ -624,6 +627,7 @@ void take(App& a, PrStudioWindow* window, const PrAppEvent& e);
 
 void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
+    a.gpuStartup.ready = true;
     if (!a.framed) {
         a.framed = true;
         std::fprintf(stderr, "nexus: the first frame, %.0fx%.0f, safe area %.0f %.0f %.0f %.0f (top left bottom right)\n",
@@ -880,7 +884,7 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
         .compress = glyphCompress.get(),
         .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
         .event = appEvent, .context = &a};
-    const PrStatus status = pictures ? prStudioAppRun(&desc) : PrStatus_NotSupported;
+    const PrStatus status = nexus::runStudio(a.gpuStartup, desc, window.hidden);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();

@@ -101,6 +101,7 @@
 #include "pr/kit_theme.h"
 #include "pr/layout_scene.h"
 #include "picture_pool.h"
+#include "studio_startup.h"
 #include "pr/studio_app.h"
 #include "pr/studio_window.h"
 #include "pr/text.h"
@@ -185,6 +186,7 @@ struct FrameStats {
 };
 
 struct App {
+    GpuStartup gpuStartup;
     Model* model = nullptr;
     View view;
     UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
@@ -933,6 +935,10 @@ bool open(void* context, PrStudioWindow* window) {
     return true;
 }
 
+void drawStatus(void* context, PrStudioWindow* window, PrStatus status) {
+    stopOnGpuStartupError(appOf(context).gpuStartup, window, status);
+}
+
 // The terminals and the board end with the window, while its kit still exists. An overlay window that Prax closes
 // before it opened could not draw (its swap chain): the run stops with it, as its last window, and fails.
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
@@ -982,6 +988,7 @@ void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPa
 
 void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
+    a.gpuStartup.ready = true;
     updateLocalCalendar(a.view.calendar);
 #ifdef __APPLE__
     PrSurface prioritySurface{};
@@ -2332,6 +2339,7 @@ int nexusClientMain(int argc, char** argv) {
             .event = event,
             .build = build,
             .laidOut = laidOut,
+            .drawStatus = drawStatus,
             .close = closeWindow,
             .trace = trace,
             .context = &a,
@@ -2355,7 +2363,7 @@ int nexusClientMain(int argc, char** argv) {
             .images = glyphImages.get(), .window = a.overlay ? nullptr : &window,
             .lastWindow = PrStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
             .context = &a};
-        PrStatus status = pictures ? prStudioAppRun(&desc) : PrStatus_NotSupported;
+        PrStatus status = nexus::runStudio(a.gpuStartup, desc, window.hidden);
         if (!pictures)
             std::fprintf(stderr, "nexus: could not start the picture task pool\n");
         else if (status == PrStatus_NotSupported)

@@ -8,6 +8,13 @@ target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
 set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
 
+add_executable(nexus_gpu_startup_tests test_gpu_startup.cpp)
+target_include_directories(nexus_gpu_startup_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(nexus_gpu_startup_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_gpu_startup_tests PRIVATE prax::core)
+add_test(NAME window_unit_gpu_startup COMMAND nexus_gpu_startup_tests)
+set_tests_properties(window_unit_gpu_startup PROPERTIES LABELS unit)
+
 # No test shows a window, takes the keyboard focus or plays a sound on the machine it runs on, which may be a person's
 # screen (display_guard.h): every test that reaches the window server refuses without NEXUS_TEST_DISPLAY=1, which only
 # the nightly's Mac jobs set. The scan finds each such test by its calls; the planted copies (a test with its guard
