@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -314,6 +315,51 @@ void reasons_that_prompt() {
     CHECK(!promptsWhenActive(LockReason::None));
 }
 
+
+void non_finite_idle_and_timestamps_cannot_disable_lock() {
+    const double d_nan = std::numeric_limits<double>::quiet_NaN();
+    const double d_inf = std::numeric_limits<double>::infinity();
+
+    // NaN / +Inf idleSeconds in ClientLock constructor must clamp safely so idle auto-lock still fires.
+    {
+        ClientLock nan_lock(d_nan);
+        const std::uint64_t a = nan_lock.prompt();
+        CHECK(nan_lock.answer(a, LockAnswer::Granted, 10.0));
+        CHECK(nan_lock.drawsContent());
+        nan_lock.tick(12.0);
+        CHECK(!nan_lock.drawsContent());
+        CHECK(nan_lock.reason() == LockReason::Idle);
+    }
+    {
+        ClientLock inf_lock(d_inf);
+        const std::uint64_t a = inf_lock.prompt();
+        CHECK(inf_lock.answer(a, LockAnswer::Granted, 10.0));
+        CHECK(inf_lock.drawsContent());
+        inf_lock.tick(100000.0);
+        CHECK(!inf_lock.drawsContent());
+        CHECK(inf_lock.reason() == LockReason::Idle);
+    }
+
+    // Non-finite timestamps in input() / tick() / answer() must never poison lastInput_ or IosLock::lastTick_.
+    {
+        ClientLock lock(kIdle);
+        System sys;
+        IosLock glue(lock, sys.make());
+        unlockedAt(glue, 100.0);
+        CHECK(lock.drawsContent());
+
+        CHECK(!glue.input(d_nan, true));
+        glue.tick(d_nan);
+        CHECK(!lock.input(d_nan));
+        lock.tick(d_nan);
+        CHECK(lock.drawsContent());
+
+        glue.tick(100.0 + kIdle + 1.0);
+        CHECK(!lock.drawsContent());
+        CHECK(lock.reason() == LockReason::Idle);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -330,6 +376,7 @@ int main() {
     active_uncovers();
     links_open_only_unlocked();
     reasons_that_prompt();
+    non_finite_idle_and_timestamps_cannot_disable_lock();
     if (failures != 0) {
         std::fprintf(stderr, "ios_lock_unit: %d check(s) failed\n", failures);
         return 1;

@@ -1,5 +1,6 @@
 #include "ios_lock.h"
 
+#include <cmath>
 #include <utility>
 
 namespace nexus {
@@ -92,13 +93,14 @@ void IosLock::notices(std::deque<LockNotice> notices, double now) {
 
 void IosLock::tick(double now) {
     // Time only moves forward: a second call at the same moment (an input in the frame that ticked) is no step.
-    if (now <= lastTick_) return;
+    if (!std::isfinite(now) || now <= lastTick_) return;
     lastTick_ = now;
     lock_.tick(now);
     step({IosLockStep::Op::Tick, 0, LockAnswer::Failed, LockReason::None, now, false});
 }
 
 bool IosLock::input(double now, bool deliberate) {
+    if (!std::isfinite(now)) return false;
     // Time first, as its own step: an input after the idle timeout finds the window locked, and is dropped.
     tick(now);
     if (!deliberate) return lock_.drawsContent();
