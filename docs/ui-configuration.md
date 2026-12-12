@@ -70,6 +70,10 @@ does not offer it. The actions:
 Every answer names the machine whose window changed. Recovery is simple: any AI's `nexus_ui` undo, or deleting the
 person's layer file (`~/.nexus/client/ui-layer.json`), restores the shipped defaults, live at the next frame.
 
+Use `nexus_ui show` with `tab_groups` to see the [shipped group order](plugins.md#group-order-and-closing-tabs).
+The client profile puts dashboards first, then AIs, then terminals. Command-1 selects the first tab, the
+sprint board when present. Only terminals are closable. The customization layer cannot change these groups.
+
 Each change is checked by the window's own validator (the client rules run with the changed layer, and their
 answer for an AI's tab, a dashboard and a terminal read as the window reads it) before anything is written. A bad
 value is refused with the reason, nothing changes, and the last good setting stays. A server setting

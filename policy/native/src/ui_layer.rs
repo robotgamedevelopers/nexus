@@ -348,6 +348,30 @@ mod tests {
     }
 
     #[test]
+    fn shipped_tab_groups_are_visible_and_locked() {
+        let shipped: Value = serde_json::from_str(crate::SHIPPED_CONFIG).unwrap();
+        let shown = show(&shipped, &json!({}), Some("tab_groups")).unwrap();
+        assert!(shown["locked"].as_str().unwrap().contains("locked"));
+        assert_eq!(shown["effective"], json!([
+            {"id": "dashboards", "types": ["dashboard"], "closable": false},
+            {"id": "ais", "types": ["ai"], "closable": false},
+            {"id": "terminals", "types": ["terminal"], "closable": true}
+        ]));
+        let program = crate::compile_inputs(&None, "client", None, None).unwrap();
+        let state = json!({"tab": "dashboard", "active_tab": 0, "tab_count": 3, "prompt_open": false,
+                           "has_status": false, "ui": {}});
+        let result = program.call("handle", "window", state).unwrap();
+        let app: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(app["tab_groups"].as_array().unwrap().len(), 3);
+        for i in 0..3 {
+            for key in ["id", "types", "closable"] {
+                assert_eq!(app["tab_groups"][i][key], shown["effective"][i][key]);
+            }
+        }
+        assert!(app["shortcuts"].as_array().unwrap().contains(&json!(["Command+1", "select_tab", 0])));
+    }
+
+    #[test]
     fn locked_and_unknown_keys_are_refused() {
         let s = json!({});
         for key in ["overlay_hotkey", "ui_scroll.spring_omega", "ui_keys.submit", "tab_groups"] {

@@ -95,6 +95,14 @@ int main() {
     CHECK(has(shown, R"("ok":true)") && has(shown, "Backquote") && has(shown, "Command-backtick"));
     CHECK(read("ui-layer.json") == good);
 
+    // A layer cannot put terminals ahead of the sprint board or enable closing AI tabs.
+    const auto groups = call(R"({"verb":"show","key":"tab_groups"})");
+    CHECK(has(groups, "dashboards") && has(groups, "locked"));
+    const auto reorder = call(change("set", R"(,"key":"tab_groups","value":[{"id":"shells","types":["terminal"]},)"
+                                            R"({"id":"ais","types":["ai"],"closable":true}])"));
+    CHECK(has(reorder, R"("ok":false)") && has(reorder, "locked"));
+    CHECK(read("ui-layer.json") == good);
+
     // Show gives the effective value, the person's and the shipped one.
     const auto opacity = call(change("set", R"(,"key":"overlay_opacity","value":0.8)"));
     CHECK(has(opacity, R"("ok":true)"));
