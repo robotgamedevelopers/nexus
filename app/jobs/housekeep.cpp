@@ -390,9 +390,27 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     if (!s.ok()) return false;
     constexpr std::size_t kMaxGitOutBytes = 64u * 1024u;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    (void)::fcntl(static_cast<int>(a.get()), F_SETFL, ::fcntl(static_cast<int>(a.get()), F_GETFL) | O_NONBLOCK);
+    const int pipe_fl = ::fcntl(static_cast<int>(a.get()), F_GETFL);
+    if (pipe_fl >= 0) (void)::fcntl(static_cast<int>(a.get()), F_SETFL, pipe_fl | O_NONBLOCK);
     char buf[4096];
     bool timed_out = false;
+    bool reaped = false;
+    core::platform::ExitStatus es;
+    auto drain_nonblocking = [&]() {
+        for (;;) {
+            const ssize_t n = ::read(static_cast<int>(a.get()), buf, sizeof buf);
+            if (n > 0) {
+                if (stdout_out.size() < kMaxGitOutBytes) {
+                    const std::size_t keep = std::min<std::size_t>(
+                        static_cast<std::size_t>(n), kMaxGitOutBytes - stdout_out.size());
+                    stdout_out.append(buf, keep);
+                }
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+    };
     for (;;) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) {
@@ -409,15 +427,19 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
         }
         if (pr == 0) {
             bool ended = false;
-            core::platform::ExitStatus tmp_es;
-            if (proc.poll(ended, tmp_es).ok() && ended) break;
+            if (proc.poll(ended, es).ok() && ended) {
+                reaped = true;
+                drain_nonblocking();
+                break;
+            }
             continue;
         }
         if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
             const ssize_t n = ::read(static_cast<int>(a.get()), buf, sizeof buf);
             if (n > 0) {
                 if (stdout_out.size() < kMaxGitOutBytes) {
-                    const std::size_t keep = std::min<std::size_t>(static_cast<std::size_t>(n), kMaxGitOutBytes - stdout_out.size());
+                    const std::size_t keep = std::min<std::size_t>(
+                        static_cast<std::size_t>(n), kMaxGitOutBytes - stdout_out.size());
                     stdout_out.append(buf, keep);
                 }
                 continue;
@@ -426,10 +448,10 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             break;
         }
+        break;
     }
     a.reset();
-    core::platform::ExitStatus es;
-    if (!proc.wait(es).ok()) return false;
+    if (!reaped && !proc.wait(es).ok()) return false;
     if (timed_out) return false;
     return !es.signaled && es.code == 0;
 }
