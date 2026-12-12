@@ -231,6 +231,28 @@ void board() {
 
 // board lists the newest 20 open notes, one line each, and how many more are open; board all lists every note, the
 // taken ones with who took them and when (Emma, 2026-12-02).
+void boardDiskFloor() {
+    // With no cap on open notes, a post is refused under 5% free on the server's volume, saying how much is free and
+    // what to do; the sizes are arguments, so no disk is looked at (Glenn, 2026-12-12).
+    CHECK(sync::kBoardFreeFloorPercent == 5);
+    CHECK(sync::boardDiskRefusal(5, 100).empty());
+    const std::string tiny = sync::boardDiskRefusal(4, 100);
+    CHECK(has(tiny, "4 bytes free of 100 bytes") && has(tiny, "5%") && has(tiny, "board take") &&
+          has(tiny, "free space"));
+    const std::uint64_t gib = 1ull << 30;
+    CHECK(sync::boardDiskRefusal(5 * gib, 100 * gib).empty());
+    const std::string low = sync::boardDiskRefusal(5 * gib - 1, 100 * gib);
+    CHECK(has(low, "4.9 GB free of 100.0 GB"));
+    CHECK(sync::boardDiskRefusal(60 * gib, 100 * gib).empty());
+    // A floor that is not a whole byte rounds up: 5% of 101 bytes is 5.05, so 5 is under it and 6 is not.
+    CHECK(!sync::boardDiskRefusal(5, 101).empty() && sync::boardDiskRefusal(6, 101).empty());
+    // An unknown size refuses nothing; the largest sizes do not overflow.
+    CHECK(sync::boardDiskRefusal(0, 0).empty());
+    const std::uint64_t most = ~std::uint64_t{0};
+    CHECK(sync::boardDiskRefusal(most / 10, most).empty() && !sync::boardDiskRefusal(most / 100, most).empty());
+    CHECK(!sync::boardDiskRefusal(0, 1).empty());
+}
+
 void boardListing() {
     sync::Notes n;
     std::string why;
@@ -3275,6 +3297,7 @@ int main() {
     overdueParts();
     storedTimers();
     board();
+    boardDiskFloor();
     boardListing();
     stored();
     refusals();
