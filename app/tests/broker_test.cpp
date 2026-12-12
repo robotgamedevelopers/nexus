@@ -1287,6 +1287,34 @@ void test_secrets_admin_verbs_answer_fixed_messages() {
         CHECK(out.find("vault operation failed") != std::string::npos);
     }
     CHECK(runner.specs.size() == ran);
+
+    // The exact argv each verb hands nova-secrets, as its help gives them: grant is
+    // `grant NAME[,NAME] --to <seat> --pub <age1>` (several names, comma-joined, in one call).
+    const std::string bin = "/opt/nova/bin/nova-secrets";
+    const std::vector<std::pair<std::string, std::vector<std::string>>> argv_cases = {
+        {R"({"action":"init"})", {bin, "init"}},
+        {R"({"action":"seat add","seat":"ada","publicKey":")" + pub + R"("})", {bin, "seat", "add", "ada", pub}},
+        {R"({"action":"seat remove","seat":"ada"})", {bin, "seat", "remove", "ada"}},
+        {R"({"action":"grant","seat":"ada","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
+         {bin, "grant", "API_KEY_DEMO", "--to", "ada", "--pub", pub}},
+        {R"({"action":"grant","seat":"ada","publicKey":")" + pub + R"(","names":["API_KEY_DEMO","BSKY_EMMA"]})",
+         {bin, "grant", "API_KEY_DEMO,BSKY_EMMA", "--to", "ada", "--pub", pub}},
+    };
+    for (const auto& [call, want] : argv_cases) {
+        runner.specs.clear();
+        const std::string out = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets", call), is_err);
+        CHECK(!is_err && out == "Done.");
+        CHECK(runner.specs.size() == 1);
+        if (runner.specs.size() == 1) CHECK(runner.specs[0].argv == want);
+    }
+    // grant names no seat: refused before running, with v1's fixed error.
+    runner.specs.clear();
+    const std::string no_seat = extract_text(
+        call_tool_json(srv, admin, id++, "nexus_secrets",
+                       R"({"action":"grant","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})"),
+        is_err);
+    CHECK(is_err && no_seat.find("vault operation failed") != std::string::npos);
+    CHECK(runner.specs.empty());
 }
 
 void test_h7_ssh_copy_local_path_confinement() {
