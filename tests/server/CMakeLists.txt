@@ -373,7 +373,7 @@ if(NEXUS_LINK)
         add_executable(bus_chat_probe bus_chat_probe.cpp)
         target_compile_options(bus_chat_probe PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(bus_chat_probe PRIVATE nexus_link)
-        add_test(NAME bus_chat_functional COMMAND ${Python3_EXECUTABLE}
+        add_test(NAME bus_chat_functional COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server-seams>
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
@@ -383,14 +383,14 @@ if(NEXUS_LINK)
         target_compile_options(merge_probe PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(merge_probe PRIVATE nexus_link)
         foreach(case merge closeall restart failure clear archived)
-            add_test(NAME merge_functional_${case} COMMAND ${Python3_EXECUTABLE}
+            add_test(NAME merge_functional_${case} COMMAND ${Python3_EXECUTABLE} -I
                 ${CMAKE_CURRENT_SOURCE_DIR}/merge_functional.py $<TARGET_FILE:nexus-server-seams>
                 $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP} ${case})
             set_tests_properties(merge_functional_${case} PROPERTIES LABELS functional TIMEOUT 90
                 NEXUS_NEEDS nexus-server)
         endforeach()
         # Each tab's model and effort as another AI reads them (show sessions, who <name>), on the same server and window.
-        add_test(NAME session_settings_functional COMMAND ${Python3_EXECUTABLE}
+        add_test(NAME session_settings_functional COMMAND ${Python3_EXECUTABLE} -I
             ${CMAKE_CURRENT_SOURCE_DIR}/session_settings_functional.py $<TARGET_FILE:nexus-server-seams>
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(session_settings_functional PROPERTIES LABELS functional TIMEOUT 90

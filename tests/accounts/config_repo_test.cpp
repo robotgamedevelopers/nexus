@@ -288,6 +288,18 @@ int main(int argc, char** argv) {
     CHECK(server::remoteShown("HTTPS://tok@github.com/x.git?a@b") == "HTTPS://github.com/x.git?a@b");
     CHECK(server::remoteShown("git@github.com:owner/x.git") == "git@github.com:owner/x.git");
 
+    // Reject ambiguous userinfo before reporting it. No destination is contacted.
+    for (const auto* malformed : {"https://fixture?rest@example.invalid/repo", "ssh://fixture#rest@example.invalid/repo",
+                                  "https://fixture@/repo", "https://fixture@:443/repo", "https:///repo",
+                                  "https://fixture@", "https://fixture:part", "https://fixture@[]/repo",
+                                  "fixture#part@example.invalid:repo"}) {
+        CHECK(server::remoteCredential(malformed));
+        CHECK(server::remoteShown(malformed) == "[redacted remote]");
+        CHECK(!repo.setRemote(malformed, &why) && why.find("fixture") == std::string::npos);
+    }
+    CHECK(server::remoteShown("https://fixture@[::1]:443/repo") == "https://[::1]:443/repo");
+    CHECK(server::remoteShown("file:///fixture/repo") == "file:///fixture/repo");
+
     // A credential forced into the history: nothing is pushed, and no remote is set, even once it is out of the index;
     // the refusal never suggests a push.
     CHECK(runGit(dir, {"add", "-f", "accounts/work/credential"}).status == 0);

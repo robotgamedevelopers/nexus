@@ -51,6 +51,15 @@ def check(binary, root):
     assert status() == (f"{empty}\npush: {empty}\npush: https://example.invalid/config\n"
                         "3 commits waiting (no local origin/main yet)\n")
 
+    # Neither display path may cut the string at a delimiter inside userinfo.
+    for malformed in ("https://fixture?rest@example.invalid/repo", "https://fixture#rest@example.invalid/repo",
+                      "https://fixture@/repo", "https://fixture@:443/repo", "https:///repo"):
+        git("config", "--replace-all", "remote.origin.pushurl", malformed)
+        assert status() == f"{empty}\npush: [redacted remote]\n3 commits waiting (no local origin/main yet)\n"
+        git("config", "remote.origin.url", malformed)
+        assert status() == "[redacted remote]\n3 commits waiting (no local origin/main yet)\n"
+        git("config", "remote.origin.url", empty)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as scratch:

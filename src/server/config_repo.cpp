@@ -754,7 +754,10 @@ bool localTarget(const std::string& url) {
 
 std::string shownTarget(const std::string& url) {
     // A hand-written push URL may include a private query or fragment as well as userinfo.
-    return remoteShown(url.substr(0, url.find_first_of("?#")));
+    // Inspect the full spelling first. Cutting at '?' or '#' in malformed userinfo
+    // would discard the '@' and present the private prefix as a host.
+    const std::string shown = remoteShown(url);
+    return shown.substr(0, shown.find_first_of("?#"));
 }
 
 } // namespace
@@ -897,6 +900,37 @@ bool ConfigRepo::history(std::vector<std::string>* lines, std::string* why) {
 
 namespace {
 
+// A malformed authority cannot be safely shortened to a public host. In particular a
+// hand-written delimiter before the @ is ambiguous even on SSH, where a plain login
+// name would normally be shown. File URLs can legitimately have an empty authority.
+bool ambiguousAuthority(const std::string& url) {
+    if (url.find_first_of("\r\n") != std::string::npos) return true;
+    const auto scheme = url.find("://");
+    const auto from = scheme == std::string::npos ? 0 : scheme + 3;
+    const auto slash = url.find('/', from);
+    const auto delimiter = url.find_first_of("?#", from);
+    if (delimiter < slash && url.find('@', delimiter) != std::string::npos) return true;
+    const auto authority = url.substr(from, std::min(slash, delimiter) - from);
+    const auto at = authority.rfind('@');
+    if (at == std::string::npos && scheme == std::string::npos) return false;
+    if (authority.empty() && url.starts_with("file:///")) return false;
+    const auto host = at == std::string::npos ? 0 : at + 1;
+    if (host == authority.size() || authority[host] == ':' ||
+        authority.find_first_of(" \t", host) != std::string::npos) return true;
+    if (scheme == std::string::npos) return false;  // scp syntax uses the colon for a path.
+    // Without a usable host a name and password can look like a host and a malformed port.
+    auto port = authority.find(':', host);
+    if (authority[host] == '[') {
+        const auto close = authority.find(']', host + 1);
+        if (close == std::string::npos || close == host + 1) return true;
+        if (close + 1 == authority.size()) return false;
+        port = close + 1;
+        if (authority[port] != ':') return true;
+    }
+    return port != std::string::npos && (port + 1 == authority.size() ||
+        authority.find_first_not_of("0123456789", port + 1) != std::string::npos);
+}
+
 // A url's user part: [*begin, *end), its '@' included. False when it has none. With a scheme, the user part is before
 // the host, in the part up to the first '/', '?' or '#' after "://"; without one (scp-like, `user@host:path`, or a
 // path), in the part up to the first '/'.
@@ -931,6 +965,7 @@ bool userPart(const std::string& url, std::size_t* begin, std::size_t* end, bool
 } // namespace
 
 bool remoteCredential(const std::string& url) {
+    if (ambiguousAuthority(url)) return true;
     std::size_t begin = 0;
     std::size_t end = 0;
     bool ssh = false;
@@ -941,6 +976,7 @@ bool remoteCredential(const std::string& url) {
 }
 
 std::string remoteShown(const std::string& url) {
+    if (ambiguousAuthority(url)) return "[redacted remote]";
     std::size_t begin = 0;
     std::size_t end = 0;
     bool ssh = false;
