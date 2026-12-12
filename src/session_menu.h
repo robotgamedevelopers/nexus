@@ -134,15 +134,15 @@ public:
         }
         if (phase_ != Phase::Held) return s;
         const float dx = std::fabs(x - ox_), dy = std::fabs(y - oy_);
-        if (!decided_ && dx > threshold_ && dx > dy * bias_) {
+        const auto intent = tabDragIntent(dx, dy, threshold_, bias_);
+        if (!decided_ && intent == TabDragIntent::Move) {
             phase_ = Phase::TabMove;
             hovered_.reset();
             s.closed = true;
             s.startTabMove = true;
             return s;
         }
-        // The first movement outside the dead zone settles the intent. Ties belong to the menu.
-        if (dx > threshold_ || dy > threshold_) decided_ = true;
+        if (intent == TabDragIntent::Menu) decided_ = true;
         hovered_ = layout.rowAt(x, y);
         s.consumed = true;
         return s;

@@ -482,7 +482,7 @@ private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
     // tab as a pending message, and the problem line says what happened. Never silent.
     void showCut(const std::vector<std::uint64_t>& cut);
-    // A press, followed until it is a tap (released within kTapSlop of where it went down) or not (View::tapEndsEditing).
+    // A press, followed until it is a tap (released within ui_scroll.touch_slop of where it went down) or not (View::tapEndsEditing).
     void watchTap(const PrAppEvent& e);
     bool tapping_ = false;
     PrVec2 tapDown_{};

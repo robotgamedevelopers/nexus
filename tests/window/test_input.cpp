@@ -3322,6 +3322,19 @@ void markdownListsAndLinks() {
     CHECK(pointer(PrAppEventKind_PointerMove, {at.x - 12, at.y}));
     CHECK(pointer(PrAppEventKind_PointerUp, at));
     CHECK(opened.size() == 1);
+    // A touch that strays five pixels opens the link only with the wider tolerance.
+    for (double slop : {3.0, 5.0}) {
+        h.view.windowApp.surface.scroll.link_slop = slop;
+        auto touch = [&](PrAppEventKind kind, PrVec2 where) {
+            auto e = pointerEvent(kind, where);
+            e.pointer.type = PrAppPointerType_Touch;
+            return host.event(e);
+        };
+        CHECK(touch(PrAppEventKind_PointerDown, at));
+        CHECK(touch(PrAppEventKind_PointerMove, {at.x - 5, at.y}));
+        CHECK(touch(PrAppEventKind_PointerUp, at));
+        CHECK(opened.size() == (slop == 5 ? 2u : 1u));
+    }
     checkTextPaint(h, "web link", h.look.tabs.selectedFill, *h.look.transcriptStyle.panelFill);
 }
 

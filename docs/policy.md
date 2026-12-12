@@ -153,7 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `join_radius` | 10 | points: the concave fillet where the tab's edge meets the menu's edge; it shrinks, with the corner beside it, when the step between the edges is narrower than both |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
 | `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
-| `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
+| `tab_move_threshold` | 12 | distance in points on either axis before choosing between menu selection and tab movement (4–128) |
+| `tab_move_bias` | 1 | multiplier on vertical distance when deciding whether horizontal movement wins (0.25–4) |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |

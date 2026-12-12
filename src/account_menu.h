@@ -201,6 +201,13 @@ inline std::string ellipsize(const std::string& text, float room, const std::fun
     return out;
 }
 
+// Both tab menus choose once, on the first movement outside the dead zone. Ties belong to the menu.
+enum class TabDragIntent { Pending, Menu, Move };
+inline TabDragIntent tabDragIntent(float dx, float dy, float threshold, float bias) {
+    if (dx <= threshold && dy <= threshold) return TabDragIntent::Pending;
+    return dx > threshold && dx > dy * bias ? TabDragIntent::Move : TabDragIntent::Menu;
+}
+
 // The one gesture of the menu: closed; open while the finger that opened it is down (the menu shows, the row under the
 // finger lit); or the finger's movement became the tab's move. Each input says what the host does with the event.
 class AccountMenuGesture {
@@ -254,15 +261,15 @@ public:
         Step s;
         if (phase_ != Phase::Open) return s;
         const float dx = std::fabs(x - ox_), dy = std::fabs(y - oy_);
-        if (!decided_ && dx > threshold_ && dx > dy * bias_) {
+        const auto intent = tabDragIntent(dx, dy, threshold_, bias_);
+        if (!decided_ && intent == TabDragIntent::Move) {
             phase_ = Phase::TabMove;
             hovered_.reset();
             s.closed = true;
             s.startTabMove = true;
             return s;
         }
-        // The first movement outside the dead zone settles the intent. Ties belong to the menu.
-        if (dx > threshold_ || dy > threshold_) decided_ = true;
+        if (intent == TabDragIntent::Menu) decided_ = true;
         hovered_ = layout.rowAt(x, y);
         s.consumed = true;
         return s;

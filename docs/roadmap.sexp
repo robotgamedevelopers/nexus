@@ -1142,7 +1142,8 @@
   (:id "t-ui-setting-consumers" :type :task :title "Give every exposed UI setting an identified consumer and behavioral qualification; fix scanner decay and prevent inert settings" :state :todo)
   (:id "t-ui-defaults-source" :type :task :title "Move remaining presentation defaults from native structs into the shipped profile and generate compatible fallback records from one source" :state :todo)
   (:id "t-transcript-presentation-policy" :type :task :title "Make public transcript grouping, compact work previews, details, warning widths and labels configurable while retaining mandatory native privacy redaction" :state :todo)
-  (:id "t-input-policy-tuning" :type :task :title "Move application gesture thresholds and intent precedence into documented policy; test customized profiles through real client input" :state :todo)
+  (:id "t-input-policy-tuning" :type :task :title "Move application gesture thresholds and intent precedence into documented policy; test customized profiles through real client input" :state :done
+   :evidence ("docs/ui-configuration.md documents ui_scroll touch, link and fling settings and account_menu tab intent. tests/window/test_session_menu.cpp drives diagonal drags through the client with three profiles. tests/window/test_input.cpp checks link taps. FingerScroll and Android TouchPan replay synthetic flicks."))
   (:id "t-point-release-025" :type :task :title "Finish and publish nexus v0.2.5" :state :done
    :evidence ("GitHub release v0.2.5, published 2026-11-27 (#152); v0.2.6 (#234) and v0.2.7 (#236) published since")
    :note "Release PR #149 merged after all platform checks passed, and the matching client and policy are installed. v0.2.4 was published independently before that merge; this batch ships as v0.2.5. The version bump, tag and publication remain to be completed. The source-only roadmap changes do not implement the deferred UI behavior.")
