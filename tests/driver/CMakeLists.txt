@@ -537,8 +537,8 @@ if(TARGET nexus_cairn_tool)
 endif()
 
 if(TARGET nexus_reserve_tool)
-    add_test(NAME driver_reserve COMMAND ${CMAKE_BINARY_DIR}/reserve-fold/reserve_test)
-    set_tests_properties(driver_reserve PROPERTIES LABELS unit TIMEOUT 60)
+    add_test(NAME driver_reserve COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR}/reserve-fold -L unit --output-on-failure)
+    set_tests_properties(driver_reserve PROPERTIES LABELS unit TIMEOUT 60 NEXUS_NEEDS nexus_reserve_tool)
 endif()
 
 if(TARGET nexus_sprint_tool)
