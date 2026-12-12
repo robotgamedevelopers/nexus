@@ -1117,3 +1117,13 @@ strictly per AI — unlike `github` and `ssh`, there is no `default.bsky`, `defa
 Every secret name and service identity (entry, address and secret) must be unique across AIs, and any attempt by an AI
 to target another AI's credential (`from`, `handle`, `mailbox`, `account`, `agent`, etc.) is refused before secret lookup.
 (On `v2`, non-admin `secrets.exec` is dropped completely under `v2-secrets-exec-scope`.)
+
+**Release note (v2, `v2-secrets-exec-scope`): `nexus_secrets exec` runs only in the admin AI's own session.** On v2 the
+helper refuses exec from a sub-agent of the admin AI (`SECRETS EXEC REFUSED reason=child`; a named job too). The caller
+is not read from the request. Claude stamps each call itself: the Claude driver's hook reads that stamp and tells the
+helper `caller=main` or `caller=child` (`drivers/claude/src/callers.ts`). The helper runs free-form exec only on
+`caller=main` and refuses a call no driver vouched for (`reason=caller`). **Admins on the RPC drivers (Codex, Muse,
+Antigravity, Grok) lose free-form `nexus_secrets exec`** until those drivers can attest the caller. Those drivers cannot
+yet tell a sub-agent's call from the session's, so they give no caller word. Named jobs are unchanged for them. Tested:
+`tools/secrets/mcp_exec_test.go`, `drivers/claude/test/unit/callers.test.ts`, and
+`drivers/claude/test/functional/callers.test.ts` (the real Claude the SDK ships, a session's and a sub-agent's call).
