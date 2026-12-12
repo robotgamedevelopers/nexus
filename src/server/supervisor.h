@@ -412,9 +412,9 @@ public:
     // The person set the session's model and effort: the next send is written after a settings line that gives them
     // to the driver, so they apply from the next turn; a turn already open keeps the ones it began with, and nothing
     // is written now. A field put back to the harness's default, which a settings line cannot say, ends the driver
-    // quietly once no turn is open (never a failed start); the next starts on the defaults.
+    // at the next quiet point or before the next send. The replacement starts on the defaults.
     Output setOptions(std::string model, std::string effort, Millis now);
-    // The person set the session's account. A driver started under another is ended quietly once no turn is open (an
+    // The person set the session's account. A driver started under another retires when quiet or before the next send (an
     // open turn runs to its end first), never counted as a failed start; the next starts under this account.
     Output setAccount(std::string account, Millis now, bool automatic = false,
                       const std::vector<std::string>* command = nullptr);
@@ -439,7 +439,7 @@ public:
     Output progressed(std::uint64_t turn, Millis now);
     // The session's instance changed (sync::Hub settles it, or a reload moved it): its directory is `cwd`, and `here`
     // says whether it is on this server's machine. A driver started in another directory, or any driver once the
-    // instance is elsewhere, is ended quietly once no turn is open, like an account change; the next starts in `cwd`.
+    // instance is elsewhere, retires as for an account change; the next starts in `cwd`.
     // The harness keeps its sessions by directory and account. When either changes, the next driver starts afresh,
     // its first send carrying a summary of the conversation so far (Config::summarize), with a notice. While not here,
     // no queued prompt is taken, no driver is started, and the AI shows down unless a turn runs on.

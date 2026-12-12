@@ -755,6 +755,26 @@ void testStaleKeptClaude() {
                               "driver does not report");
 }
 
+// Refuse the sign-out before retiring any driver if the login is still in use between turns.
+void testLogoutWaitsForWork() {
+    Run r;
+    r.begin();
+    const auto account = r.image.drivers->supervisor(r.id)->driverAccount();
+    r.proc().out += driver::encode(driver::ChildAgents{1}).line;
+    r.proc().out += driver::encode(driver::Busy{true}).line;
+    r.proc().out += driver::encode(driver::Done{r.turn, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Idle);
+    CHECK(!r.image.drivers->retireForSignOut(account).empty() && r.proc().inOpen);
+    r.proc().out += driver::encode(driver::ChildAgents{0}).line;
+    CHECK(r.image.serve());
+    CHECK(!r.image.drivers->retireForSignOut(account).empty() && r.proc().inOpen);
+    r.proc().out += driver::encode(driver::Busy{false}).line;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->retireForSignOut(account).empty());
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Ending);
+}
+
 // A driver of a harness retired at idle whose AI says retire_at_idle false in ais.json is kept while it says so; a
 // reload that lifts the hold retires it at the next pass.
 void testStaleHeld() {
@@ -1353,6 +1373,7 @@ int main(int argc, char** argv) {
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
+                            {"logout_waits_for_work", testLogoutWaitsForWork},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
                             {"pinned_claude", testPinnedClaude}, {"archived", testArchived},
                             {"loaded_held", testLoadedHeld},

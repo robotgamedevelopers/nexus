@@ -641,6 +641,8 @@ tlc_test(tlc_resume_interrupted_witness_server_stop_untold WResumeServerStopUnto
          PROPERTY ServerStopResumed)
 tlc_test(tlc_resume_interrupted_witness_person_stop_told WResumePersonStopTold WResumePersonStopTold.cfg invariant
          PROPERTY PersonStopNotResumed)
+tlc_test(tlc_resume_interrupted_witness_reload_cuts_agents WReloadCutsAgents WReloadCutsAgents.cfg action
+         PROPERTY ReloadKeepsAgents)
 tlc_test(tlc_resume_interrupted_witness_reload_stops_turn WReloadStopsTurn WReloadStopsTurn.cfg action
          PROPERTY ReloadStopsOnlyWeaker)
 # Bound to the code: the server's walks (resume_walk: Drivers' restore, the supervisors' mark and recovery, the hub and
@@ -1656,7 +1658,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
+foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal logout_waits_for_work stale_kept_claude stale_held
         pinned_claude archived loaded_held version discord availability)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)

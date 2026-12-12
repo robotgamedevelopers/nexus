@@ -381,8 +381,14 @@ Cleared(x) == (x.told.m # "" /\ x.setting.m = "") \/ (x.told.e # "" /\ x.setting
 Moved(x) == x.ddir # x.dir \/ ~x.here
 \* A driver started under another limit than the session's (Supervisor::retire's driverLimited_ check).
 OtherLimit(x) == x.dlim # x.lim
+\* Idle says no turn is open. A harness or its agents may still work. A reload alone waits for both,
+\* except on removal or a tighter limit. A send that needs the new driver cannot wait for busy to clear
+\* (RpcWake.tla: a host that wrote its wake stays busy until a send).
+WaitForQuiet(x) ==
+    /\ (x.agents \/ x.busy) /\ ~x.absent /\ ~(x.lim /\ ~x.dlim)
+    /\ x.waiting = <<>> /\ x.cont = 0
 RetireAll(C(_), L(_), x) ==
-    IF x.phase = "idle" /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent)
+    IF x.phase = "idle" /\ ~WaitForQuiet(x) /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent)
     THEN [QuietEnd(x) EXCEPT !.retiring = TRUE] ELSE x
 RetireWith(C(_), x) == RetireAll(C, OtherLimit, x)
 Retire(x) == RetireWith(Cleared, x)
