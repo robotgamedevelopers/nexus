@@ -509,6 +509,10 @@ void touchPromptKeys(const char* idiom, PrVec2 size) {
         const auto before = w.link.sent.size();
         w.press(at);
         CHECK(w.link.sent.size() == before);
+        if (key == Newline) {
+            const auto selection = prUiTextEditSelection(w.ui, w.view.prompt);
+            CHECK(selection.anchor == 1 && selection.caret == 3);
+        }
         w.lift(at);
         const auto& sent = w.link.sent;
         CHECK(!w.view.promptDismissed);

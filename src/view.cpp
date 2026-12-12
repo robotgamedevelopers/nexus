@@ -10428,6 +10428,11 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     const auto panel = prLayoutRectToPx(prLayoutNodeBounds(tree, view.promptBox, coords));
     const auto p = event.pointer.position;
     if (down) {
+        // Keep the selection until the touch key fires on lift. Newline replaces the selected range.
+        if (view.promptKeys && prLayoutNodeIsValid(tree, view.promptKeys)) {
+            const auto keys = prLayoutRectToPx(prLayoutNodeBounds(tree, view.promptKeys, coords));
+            if (p.x >= keys.left && p.x < keys.right && p.y >= keys.top && p.y < keys.bottom) return false;
+        }
         const auto selected = prUiTextEditSelection(ui, edit);
         if (selected.anchor != selected.caret && !(event.modifiers & PrAppModifierFlag_Shift))
             prUiTextEditSetSelection(ui, edit, {selected.caret, selected.caret});
