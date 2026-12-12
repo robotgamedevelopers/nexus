@@ -971,6 +971,46 @@ mod tests {
         }
     }
 
+    // Exercise the stock rules before the native renderer checks for duplicate type ids.
+    #[test]
+    fn tab_kinds_keep_reserved_names_even_with_conflicting_registrations() {
+        for kind in ["ai", "dashboard"] {
+            let mut bundle = defaults("client").unwrap();
+            bundle.config["tab_types"] =
+                json!([{"id":kind, "title":"Duplicate", "group":"Extra"}]);
+            bundle.config["tab_kinds"][kind] = json!(false);
+            let program = Program::new(bundle, "client").unwrap();
+            let error = program.decide("app.window", json!({
+                "tab":"terminal", "has_status":false, "prompt_open":false,
+                "active_tab":0, "tab_count":2, "ui":{"tabs":[
+                    {"kind":"terminal", "label":"Shell", "group":"terminals"},
+                    {"kind":kind, "label":"Required", "group":"required"}
+                ]}
+            })).unwrap_err();
+            assert!(format!("{error:#}").contains("ai and dashboard must stay on"));
+        }
+    }
+
+    #[test]
+    fn stale_tab_kinds_leave_the_layer_and_orphaned_draft_accessible() {
+        let layer = json!({"version":1, "settings":{"tab_kinds":{
+            "notes":false, "older":"obsolete", "terminal":false
+        }}}).to_string();
+        let program = compile_inputs(&None, "client", None, Some(layer.as_bytes())).unwrap();
+        let result = program.decide("app.window", json!({
+            "tab":"ai", "has_status":false, "prompt_open":false,
+            "active_tab":0, "tab_count":3, "ui":{"idiom":"phone", "tabs":[
+                {"kind":"ai", "label":"Ada", "group":"ais"},
+                {"kind":"terminal", "label":"Shell", "group":"terminals"},
+                {"kind":"extension", "type":"notes", "label":"Draft", "group":"Writing"}
+            ]}
+        })).unwrap();
+        let window: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(window["hidden_tab_groups"], json!(["terminals"]));
+        assert_eq!(window["menu_tabs"], json!([0, 2]));
+        assert_eq!(window["show_terminals"], false);
+    }
+
     fn input(bundle: &str) -> Input {
         (Some(bundle.as_bytes().to_vec()), None, None)
     }

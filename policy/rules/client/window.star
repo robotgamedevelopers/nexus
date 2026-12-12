@@ -891,19 +891,27 @@ def _window_command(action):
 # Visibility is a projection of the live tabs. Never split a drag strip, close
 # a tab, or hide the only way back to a running shell on an empty roster.
 def _hidden_groups(kinds, types, tabs):
-    optional = {"terminal": True}
-    for plugin in types:
-        optional[plugin["id"]] = True
-    for kind, enabled in kinds.items():
-        if type(enabled) != "bool" or (not optional.get(kind) and not (kind in ["ai", "dashboard"] and enabled)):
-            fail("tab_kinds: expected a boolean for terminal or a registered type; ai and dashboard must stay on: " + kind)
-    if False not in kinds.values():
+    # Resolve owner rules before consulting registrations. Even a conflicting
+    # plug-in id cannot make a built-in AI or dashboard optional.
+    for kind in ["ai", "dashboard"]:
+        if type(kinds.get(kind, True)) != "bool" or not kinds.get(kind, True):
+            fail("tab_kinds: ai and dashboard must stay on")
+    disabled = {}
+    # A machine can keep a preference after a plug-in leaves the profile.
+    # Only active registrations participate, including for tabs left open.
+    for kind in ["terminal"] + [plugin["id"] for plugin in types]:
+        enabled = kinds.get(kind, True)
+        if type(enabled) != "bool":
+            fail("tab_kinds: expected a boolean for " + kind)
+        if not enabled:
+            disabled[kind] = True
+    if not disabled:
         return {}
     hidden = {}
     for tab in tabs:
         kind = tab["type"] if tab["kind"] == "extension" else tab["kind"]
         group = tab.get("group", "")
-        hidden[group] = hidden.get(group, True) and bool(group) and not kinds.get(kind, True)
+        hidden[group] = hidden.get(group, True) and bool(group) and kind in disabled
     return {g: True for g, off in hidden.items() if off} if False in hidden.values() else {}
 
 def _shortcuts(config, visible, terminals):

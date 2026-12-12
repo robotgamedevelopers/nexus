@@ -9,7 +9,9 @@ change the profile and keep the change in git. The client renders the validated 
 Ask your AI to set `tab_kinds.terminal` to `false` with `nexus_ui` to hide terminal tabs here.
 To set a default for every client, put `"tab_kinds": {"terminal": false}` in the server's client profile
 (`policy/rules/config.json`). A machine can override individual entries. Registered plug-ins use their
-`tab_types` id in place of `terminal`. Each optional kind defaults to enabled.
+`tab_types` id in place of `terminal`. Each optional kind defaults to enabled. Preferences for
+unregistered kinds stay in the layer but have no effect until the plug-in is registered again.
+A tab still open after its plug-in leaves remains accessible.
 
 This hides whole strips from the header, phone menu and tab keys and disables opening new tabs of
 that kind. A mixed strip stays visible while it contains any enabled kind. If every open tab would
