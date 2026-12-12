@@ -110,6 +110,9 @@ func ownListener(t *testing.T, port int) (*counted, string) {
 func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
+	if relayNotRun(t, job, "TestNetAllowReachesOnlyTheNamedPair") {
+		return
+	}
 	self := bin(t)
 	port, a4, a6 := loopbackPair(t)
 	_, b4, b6 := loopbackPair(t)
@@ -122,7 +125,6 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 			args = append(args, "--net-allow", a)
 		}
 		code, _, stderr := sandbox(t, job, append(args, "--", self, clientVerb, "dial", to.addr)...)
-		skipIfNoRelay(t, code, stderr)
 		if code == 125 {
 			t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 		}

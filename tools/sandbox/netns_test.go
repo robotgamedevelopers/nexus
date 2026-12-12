@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"syscall"
 	"testing"
@@ -180,33 +181,36 @@ func fakeRecv(msgs ...any) func() ([]byte, int, error) {
 	}
 }
 
+// okCheck passes every descriptor: readRelay's own rules are under test here.
+func okCheck(relayAddr, int) error { return nil }
+
 func TestReadRelay(t *testing.T) {
 	t.Parallel()
 	want := []relayAddr{{false, 80}, {true, 80}}
 	// Descriptors far above any open one: readRelay closes a refused one, and must close nothing real here.
 	a, b := relayListener{relayAddr{false, 80}, 1 << 20}, relayListener{relayAddr{true, 80}, 1<<20 + 1}
 
-	got, err := readRelay(fakeRecv(a, b, relayEnd), want)
+	got, err := readRelay(fakeRecv(a, b, relayEnd), want, okCheck)
 	require.NoError(t, err)
 	assert.Equal(t, []relayListener{a, b}, got)
 
-	got, err = readRelay(fakeRecv(a), want)
+	got, err = readRelay(fakeRecv(a), want, okCheck)
 	assert.ErrorContains(t, err, "ended before")
 	assert.Equal(t, []relayListener{a}, got, "what was taken is returned, for the caller to close")
 
-	_, err = readRelay(fakeRecv(relayListener{relayAddr{false, 81}, 1<<20 + 2}), want)
+	_, err = readRelay(fakeRecv(relayListener{relayAddr{false, 81}, 1<<20 + 2}), want, okCheck)
 	assert.ErrorContains(t, err, "no pair --net-allow named", "the parent relays only what it named itself")
 
-	_, err = readRelay(fakeRecv(a, a), want)
+	_, err = readRelay(fakeRecv(a, a), want, okCheck)
 	assert.ErrorContains(t, err, "sent twice")
 
-	_, err = readRelay(fakeRecv(encodeRelayAddr(relayAddr{false, 80})), want)
+	_, err = readRelay(fakeRecv(encodeRelayAddr(relayAddr{false, 80})), want, okCheck)
 	assert.ErrorContains(t, err, "no listener")
 
-	_, err = readRelay(fakeRecv([]byte{9, 9}), want)
+	_, err = readRelay(fakeRecv([]byte{9, 9}), want, okCheck)
 	assert.Error(t, err)
 
-	_, err = readRelay(fakeRecv(errors.New("recvmsg: boom")), want)
+	_, err = readRelay(fakeRecv(errors.New("recvmsg: boom")), want, okCheck)
 	assert.ErrorContains(t, err, "boom")
 }
 
@@ -222,4 +226,54 @@ func TestUsernsRefusal(t *testing.T) {
 	assert.Contains(t, r.text, "refused it a usable user and network namespace")
 	assert.Contains(t, r.text, syscall.ENOSPC.Error())
 	assert.NotContains(t, r.text, "AppArmor")
+}
+
+// A descriptor that is not the listener its header names is refused, and the taking ends.
+func TestReadRelayChecksTheDescriptor(t *testing.T) {
+	t.Parallel()
+	want := []relayAddr{{false, 80}}
+	bad := func(relayAddr, int) error { return errors.New("is not listening") }
+	got, err := readRelay(fakeRecv(relayListener{relayAddr{false, 80}, 1 << 20}), want, bad)
+	assert.ErrorContains(t, err, "the descriptor sent for 127.0.0.1:80 is not listening")
+	assert.Empty(t, got)
+}
+
+func TestListenerMatches(t *testing.T) {
+	t.Parallel()
+	v4, v6 := relayAddr{false, 80}, relayAddr{true, 80}
+	lo4, lo6 := net.IPv4(127, 0, 0, 1), net.IPv6loopback
+	tcp, stream := syscall.IPPROTO_TCP, syscall.SOCK_STREAM
+	assert.NoError(t, listenerMatches(v4, syscall.AF_INET, stream, tcp, true, lo4, 80))
+	assert.NoError(t, listenerMatches(v6, syscall.AF_INET6, stream, tcp, true, lo6, 80))
+	for name, err := range map[string]error{
+		"family":       listenerMatches(v4, syscall.AF_INET6, stream, tcp, true, lo6, 80),
+		"unix":         listenerMatches(v4, syscall.AF_UNIX, stream, 0, true, nil, -1),
+		"datagram":     listenerMatches(v4, syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP, false, lo4, 80),
+		"not tcp":      listenerMatches(v4, syscall.AF_INET, stream, 132, true, lo4, 80),
+		"connected":    listenerMatches(v4, syscall.AF_INET, stream, tcp, false, lo4, 80),
+		"other port":   listenerMatches(v4, syscall.AF_INET, stream, tcp, true, lo4, 81),
+		"other addr":   listenerMatches(v4, syscall.AF_INET, stream, tcp, true, net.IPv4(127, 0, 0, 2), 80),
+		"any address":  listenerMatches(v4, syscall.AF_INET, stream, tcp, true, net.IPv4zero, 80),
+		"v6 any":       listenerMatches(v6, syscall.AF_INET6, stream, tcp, true, net.IPv6unspecified, 80),
+		"not a socket": listenerMatches(v4, -1, -1, -1, false, nil, -1),
+	} {
+		assert.Error(t, err, name)
+	}
+}
+
+// Only the kernel refusing the namespace is the --net-allow refusal; any other failure to
+// start is named as itself.
+func TestStartRefusal(t *testing.T) {
+	t.Parallel()
+	for _, e := range []error{syscall.EPERM, syscall.EACCES, syscall.ENOSPC, fmt.Errorf("fork/exec: %w", syscall.EPERM)} {
+		r := startRefusal(e, "1", "/opt/nova/bin/nova-sandbox")
+		assert.Equal(t, "net_unenforceable", r.reason, "%v", e)
+	}
+	for e, name := range map[error]string{syscall.ENOENT: "ENOENT", syscall.EAGAIN: "EAGAIN", syscall.ENOMEM: "ENOMEM",
+		fmt.Errorf("fork/exec: %w", syscall.EMFILE): "EMFILE", errors.New("no errno at all"): "no errno", syscall.Errno(200): "errno 200"} {
+		r := startRefusal(e, "1", "/x")
+		assert.Equal(t, "sandbox_failed", r.reason, "%v", e)
+		assert.Contains(t, r.text, name)
+		assert.NotContains(t, r.text, "AppArmor", "%v is not a namespace refusal", e)
+	}
 }

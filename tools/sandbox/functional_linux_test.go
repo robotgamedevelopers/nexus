@@ -179,7 +179,6 @@ for name, f, t, p in kinds:
 `
 	run := func(extra ...string) string {
 		code, out, stderr := sandbox(t, job, append(append([]string{"--write", job}, extra...), "--", "python3", "-c", script)...)
-		skipIfNoRelay(t, code, stderr)
 		require.Equal(t, 0, code, stderr)
 		return out
 	}
@@ -188,6 +187,9 @@ for name, f, t, p in kinds:
 		assert.Contains(t, closed, k+" eperm\n", "--net-deny: "+closed)
 	}
 	assert.NotContains(t, closed, "netlink eperm", "netlink stays open: "+closed)
+	if relayNotRun(t, job, "TestNetDenyClosesEverySocketKind, the socket kinds under --net-allow") {
+		return
+	}
 	allow := run("--net-deny", "--net-allow", "127.0.0.1:1")
 	assert.Contains(t, allow, "tcp ok\n")
 	assert.Contains(t, allow, "tcp6 ok\n")
@@ -243,8 +245,10 @@ print("sent")`, port)
 	case <-time.After(3 * time.Second):
 		t.Fatal("the control's connection never arrived")
 	}
+	if relayNotRun(t, job, "TestNetAllowClosesFastOpenAndListen, Fast Open and listen under --net-allow") {
+		return
+	}
 	code, out, stderr = sandbox(t, job, append(allow, "--", "python3", "-c", tfo)...)
-	skipIfNoRelay(t, code, stderr)
 	assert.NotEqual(t, 0, code, out)
 	assert.Contains(t, stderr, "PermissionError", "sendto with MSG_FASTOPEN is refused")
 	select {

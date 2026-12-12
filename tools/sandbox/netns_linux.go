@@ -46,14 +46,24 @@ func refuseUserns(err error) refusal {
 	return usernsRefusal(err, string(b), self)
 }
 
-// relayHook is the parent's side: the socket it receives the listeners on, and every
-// listener and connection it holds, closed when the child is done.
+// relayMaxConns caps the connections the relay holds at once (a guess: far above what a
+// harness talking to its key proxy opens, far below what would cost the parent): past it,
+// the relay accepts no more until one ends, and a walled loop of connects waits in the
+// kernel's backlog instead of growing the parent.
+const relayMaxConns = 64
+
+// relayHook is the parent's side: the socket it receives the listeners on, every listener
+// and live connection it holds (a connection leaves the set when it ends), and the slots
+// that cap them.
 type relayHook struct {
 	want          []relayAddr
 	parent, child *os.File
 	mu            sync.Mutex
-	closers       []io.Closer
+	listeners     []net.Listener
+	conns         map[net.Conn]struct{}
 	closed        bool
+	slots         chan struct{}
+	stop          chan struct{}
 	stderr        io.Writer
 }
 
@@ -68,7 +78,8 @@ func relayHookFor(w *wall) (childHook, *refusal) {
 		return nil, &r
 	}
 	want, _ := relayAddrs(w.netAllow)
-	return &relayHook{want: want, parent: os.NewFile(uintptr(fds[0]), "relay"), child: os.NewFile(uintptr(fds[1]), "relay-child")}, nil
+	return &relayHook{want: want, parent: os.NewFile(uintptr(fds[0]), "relay"), child: os.NewFile(uintptr(fds[1]), "relay-child"),
+		conns: map[net.Conn]struct{}{}, slots: make(chan struct{}, relayMaxConns), stop: make(chan struct{})}, nil
 }
 
 func (h *relayHook) prepare(cmd *exec.Cmd) {
@@ -80,21 +91,56 @@ func (h *relayHook) prepare(cmd *exec.Cmd) {
 	cmd.Env = append(cmd.Env, relayFdEnv+"="+strconv.Itoa(2+len(cmd.ExtraFiles)))
 }
 
-func (h *relayHook) startFailed(err error) refusal { return refuseUserns(err) }
+func (h *relayHook) startFailed(err error) refusal {
+	b, _ := os.ReadFile(restrictSysctl)
+	self, _ := os.Executable()
+	return startRefusal(err, string(b), self)
+}
 
 func (h *relayHook) started(stderr io.Writer) {
 	h.stderr = stderr
 	_ = h.child.Close()
 	go func() {
-		ls, err := readRelay(h.recv, h.want)
+		ls, err := readRelay(h.recv, h.want, checkListener)
+		if err != nil {
+			// Nothing is served from a hand-over that went wrong: every listener taken is closed.
+			for _, l := range ls {
+				_ = unix.Close(l.fd)
+			}
+			// An early end is the child refusing, and it says why itself; anything else is this relay's to say.
+			if !strings.Contains(err.Error(), "ended before") {
+				fmt.Fprintf(stderr, "nova-sandbox: --net-allow relay: %v; nothing is relayed\n", err)
+			}
+			return
+		}
 		for _, l := range ls {
 			h.serve(l)
 		}
-		// An early end is the child refusing, and it says why itself; anything else is this relay's to say.
-		if err != nil && !strings.Contains(err.Error(), "ended before") {
-			fmt.Fprintf(stderr, "nova-sandbox: --net-allow relay: %v\n", err)
-		}
 	}()
+}
+
+// checkListener asks the kernel what descriptor fd is, for listenerMatches to judge.
+func checkListener(a relayAddr, fd int) error {
+	get := func(opt int) int {
+		v, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, opt)
+		if err != nil {
+			return -1
+		}
+		return v
+	}
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		return fmt.Errorf("is not a socket: %v", err)
+	}
+	var ip net.IP
+	port := -1
+	switch v := sa.(type) {
+	case *unix.SockaddrInet4:
+		ip, port = net.IP(v.Addr[:]), v.Port
+	case *unix.SockaddrInet6:
+		ip, port = net.IP(v.Addr[:]), v.Port
+	}
+	return listenerMatches(a, get(unix.SO_DOMAIN), get(unix.SO_TYPE), get(unix.SO_PROTOCOL), get(unix.SO_ACCEPTCONN) == 1, ip, port)
 }
 
 // recv is one message from the child, and the descriptor it carries (-1 for none).
@@ -130,19 +176,28 @@ func (h *relayHook) recv() ([]byte, int, error) {
 	return buf[:n], fd, nil
 }
 
-func (h *relayHook) hold(c io.Closer) bool {
+// track adds a live connection, or closes it when the command is gone already.
+func (h *relayHook) track(c net.Conn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		_ = c.Close() // the command is gone already
+		_ = c.Close()
 		return false
 	}
-	h.closers = append(h.closers, c)
+	h.conns[c] = struct{}{}
 	return true
 }
 
-// serve accepts on one listener inside the namespace and connects each connection to the
-// same address and port outside, until the listener is closed.
+// untrack closes a connection that ended and takes it out of the set.
+func (h *relayHook) untrack(c net.Conn) {
+	_ = c.Close()
+	h.mu.Lock()
+	delete(h.conns, c)
+	h.mu.Unlock()
+}
+
+// serve accepts on one listener inside the namespace, one slot per connection, and connects
+// each to the same address and port outside, until the listener is closed.
 func (h *relayHook) serve(rl relayListener) {
 	l, err := net.FileListener(os.NewFile(uintptr(rl.fd), "relay-"+rl.addr.String()))
 	_ = unix.Close(rl.fd) // FileListener holds its own duplicate
@@ -150,36 +205,50 @@ func (h *relayHook) serve(rl relayListener) {
 		fmt.Fprintf(h.stderr, "nova-sandbox: --net-allow relay: %s: %v\n", rl.addr, err)
 		return
 	}
-	if !h.hold(l) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = l.Close()
 		return
 	}
+	h.listeners = append(h.listeners, l)
+	h.mu.Unlock()
 	target := rl.addr.String()
 	go func() {
 		for {
+			select {
+			case h.slots <- struct{}{}:
+			case <-h.stop:
+				return
+			}
 			in, err := l.Accept()
 			if err != nil {
+				<-h.slots
 				return
 			}
-			if !h.hold(in) {
-				return
-			}
-			go h.pipe(in, target)
+			go func() {
+				defer func() { <-h.slots }()
+				h.pipe(in, target)
+			}()
 		}
 	}()
 }
 
-// pipe connects one accepted connection to target outside; a target that does not
-// answer closes it, so the command sees the connection end.
+// pipe connects one accepted connection to target outside, and copies both ways until
+// both sides end; a target that does not answer ends it at once.
 func (h *relayHook) pipe(in net.Conn, target string) {
+	if !h.track(in) {
+		return
+	}
+	defer h.untrack(in)
 	out, err := net.DialTimeout("tcp", target, relayDialTimeout)
 	if err != nil {
-		_ = in.Close()
 		return
 	}
-	if !h.hold(out) {
-		_ = in.Close()
+	if !h.track(out) {
 		return
 	}
+	defer h.untrack(out)
 	half := func(dst, src net.Conn) {
 		_, _ = io.Copy(dst, src)
 		if t, ok := dst.(*net.TCPConn); ok {
@@ -191,18 +260,26 @@ func (h *relayHook) pipe(in net.Conn, target string) {
 	go func() { defer both.Done(); half(out, in) }()
 	go func() { defer both.Done(); half(in, out) }()
 	both.Wait()
-	_, _ = in.Close(), out.Close()
 }
 
 // done closes every listener and connection the relay holds: the command is gone.
 func (h *relayHook) done() {
 	h.mu.Lock()
-	cs := h.closers
-	h.closers, h.closed = nil, true
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.closed = true
+	ls, cs := h.listeners, h.conns
+	h.listeners, h.conns = nil, map[net.Conn]struct{}{}
 	h.mu.Unlock()
+	close(h.stop)
 	_ = h.child.Close()
 	_ = h.parent.Close() // ends a readRelay still waiting
-	for _, c := range cs {
+	for _, l := range ls {
+		_ = l.Close()
+	}
+	for c := range cs {
 		_ = c.Close()
 	}
 }

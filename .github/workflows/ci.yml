@@ -312,6 +312,28 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/reserve -tags functional .
 
+  # The sandbox's --net-allow relay (tools/sandbox/netns.go) needs a user namespace the fleet's Ubuntu runners refuse
+  # (kernel.apparmor_restrict_unprivileged_userns=1, and a CI build's binary is in no root-owned path a profile could
+  # name): there go-functional proves the refusal and reports each relay test NOT RUN. Here, on captain's WSL2 runners
+  # (no AppArmor), the relay and its probes run. The first step refuses to run anywhere but WSL2.
+  go-functional-wsl2:
+    runs-on: [self-hosted, Linux, X64, wsl2]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Inside WSL2
+        shell: bash
+        run: |
+          kernel=$(cat /proc/sys/kernel/osrelease)
+          case "$kernel" in
+            *microsoft*WSL2*|*WSL2*) echo "WSL2 kernel $kernel" ;;
+            *) echo "::error::$(hostname -s) is not inside WSL2 (kernel $kernel): the wsl2 label belongs only to runners in captain's WSL2 distro"; exit 1 ;;
+          esac
+      - name: The sandbox's --net-allow relay and its probes
+        run: bash .github/go-tests.sh tools/sandbox -tags functional -run 'NetAllow|NetDeny|CheckAndProbe' ./...
+
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run
   # against it as a process (ctest -L claude_driver) in the nightly, on Linux and macOS, as do its token walls. Node

@@ -23,6 +23,10 @@ run() {
   skipped=$(grep -c '"Action":"skip".*"Test":' "$log")
   grep -E '"Action":"(pass|fail|skip)"' "$log" | grep -v '"Test":' | sed -E 's/.*"Action":"([a-z]+)".*"Package":"([^"]*)".*/\2: \1/'
   grep '"Action":"skip".*"Test":' "$log" | sed -E 's/.*"Test":"([^"]*)".*/skipped: \1/'
+  # A test that could not run a part here says so with a NOT RUN line (it is never a skip): each is reported.
+  grep -o '"Output":"[^"]*NOT RUN: [^"]*' "$log" | sed -E 's/.*NOT RUN: //; s/\\n$//' | sort -u | while IFS= read -r line; do
+    echo "::warning title=Not run here::$dir: $line"
+  done
   echo "$dir: $passed passed, $failed failed, $skipped skipped"
   if [ "$rc" -ne 0 ] || [ "$failed" -ne 0 ]; then
     grep -v '^{' "$log" | head -50

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -147,7 +149,11 @@ type relayListener struct {
 // address it named itself (want), each at most once. recv gives one message and its
 // descriptor (-1 for none), and io.EOF when the child closed the socket. On any error
 // the listeners taken so far are returned with it, for the caller to close.
-func readRelay(recv func() ([]byte, int, error), want []relayAddr) ([]relayListener, error) {
+//
+// check proves a received descriptor is what its header says: a listening TCP socket on
+// that very loopback address and port (netns_linux.go asks the kernel; listenerMatches
+// judges). A descriptor that is anything else is closed and ends the taking.
+func readRelay(recv func() ([]byte, int, error), want []relayAddr, check func(relayAddr, int) error) ([]relayListener, error) {
 	var got []relayListener
 	for {
 		hdr, fd, err := recv()
@@ -169,6 +175,11 @@ func readRelay(recv func() ([]byte, int, error), want []relayAddr) ([]relayListe
 		if err == nil && slices.ContainsFunc(got, func(l relayListener) bool { return l.addr == a }) {
 			err = fmt.Errorf("%s was sent twice", a)
 		}
+		if err == nil {
+			if cerr := check(a, fd); cerr != nil {
+				err = fmt.Errorf("the descriptor sent for %s %v", a, cerr)
+			}
+		}
 		if err != nil {
 			if fd >= 0 {
 				_ = syscall.Close(fd)
@@ -187,9 +198,56 @@ func usernsRefusal(err error, restrict, self string) refusal {
 	if strings.TrimSpace(restrict) == "1" {
 		why = fmt.Sprintf("this kernel gives a program no capability in a user namespace it makes unless an AppArmor "+
 			"profile allows it userns (kernel.apparmor_restrict_unprivileged_userns=1), and none allows %s (%v); a profile "+
-			"attached to that path that allows userns, as the fleet's nexus-bwrap-apparmor writes for bubblewrap, lets it", self, err)
+			"attached to that path, root's and writable by no one else, that allows userns (the fleet's sandbox-apparmor play) lets it", self, err)
 	}
 	return refuse("net_unenforceable", "--net-allow on Linux runs the command in a network namespace of its own, "+
 		"where only the named loopback pairs are relayed out, and %s; the wall refuses rather than open the port on "+
 		"every address, which is all Landlock can name", why)
+}
+
+// listenerMatches says why a descriptor's kernel facts are not a listener on a, or nil:
+// its family, a stream socket of TCP, listening, bound to a's loopback address and port.
+func listenerMatches(a relayAddr, family, sockType, protocol int, listening bool, ip net.IP, port int) error {
+	wantFamily, wantIP := syscall.AF_INET, net.IPv4(127, 0, 0, 1)
+	if a.v6 {
+		wantFamily, wantIP = syscall.AF_INET6, net.IPv6loopback
+	}
+	switch {
+	case family != wantFamily:
+		return fmt.Errorf("is of address family %d, not %d", family, wantFamily)
+	case sockType != syscall.SOCK_STREAM || protocol != syscall.IPPROTO_TCP:
+		return fmt.Errorf("is not a TCP stream socket (type %d, protocol %d)", sockType, protocol)
+	case !listening:
+		return errors.New("is not listening")
+	case !ip.Equal(wantIP) || port != int(a.port):
+		return fmt.Errorf("is bound to %s, not %s", net.JoinHostPort(ip.String(), strconv.Itoa(port)), a)
+	}
+	return nil
+}
+
+// startRefusal is why the child could not be started in its namespace. Only the kernel
+// refusing the namespace itself (EPERM, EACCES; ENOSPC, user.max_user_namespaces
+// spent) is the --net-allow refusal; anything else is named as the failure it is.
+func startRefusal(err error, restrict, self string) refusal {
+	switch {
+	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EACCES), errors.Is(err, syscall.ENOSPC):
+		return usernsRefusal(err, restrict, self)
+	}
+	var errno syscall.Errno
+	name := "no errno"
+	if errors.As(err, &errno) {
+		name = errnoName(errno)
+	}
+	return refuse("sandbox_failed", "--net-allow: the wall's child could not be started in its namespace: %v (%s)", err, name)
+}
+
+// errnoName is an errno's symbol, for a refusal a reader can search for.
+func errnoName(e syscall.Errno) string {
+	names := map[syscall.Errno]string{syscall.ENOENT: "ENOENT", syscall.EAGAIN: "EAGAIN", syscall.ENOMEM: "ENOMEM",
+		syscall.EINVAL: "EINVAL", syscall.ENOEXEC: "ENOEXEC", syscall.EMFILE: "EMFILE", syscall.ENFILE: "ENFILE",
+		syscall.E2BIG: "E2BIG", syscall.ENOSYS: "ENOSYS", syscall.EBADF: "EBADF", syscall.EFAULT: "EFAULT"}
+	if n, ok := names[e]; ok {
+		return n
+	}
+	return "errno " + strconv.Itoa(int(e))
 }

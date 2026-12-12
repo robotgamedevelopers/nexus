@@ -1553,10 +1553,11 @@ tlc_test(tlc_process_wall_witness_home MCProcessWall witnesses/WProcessWallHome.
 tlc_test(tlc_process_wall_witness_whole_system MCProcessWall witnesses/WProcessWallWholeSystem.cfg invariant PROPERTY NoPrivateReached)
 tlc_test(tlc_process_wall_witness_above MCProcessWall witnesses/WProcessWallAbove.cfg invariant PROPERTY NoWalkAbove)
 # nova-sandbox's --net-allow relay (tools/sandbox/netns.go): listeners handed over and closed before the exec, no
-# capability at the exec, everything closed once the child is gone.
+# capability at the exec, nothing relayed but the named pairs on a hostile channel, everything closed once the child is gone.
 tlc_test(tlc_sandbox_relay SandboxRelay SandboxRelay.cfg pass)
 tlc_test(tlc_sandbox_relay_witness_keeps_listener SandboxRelay witnesses/WSandboxRelayKeepsListener.cfg invariant PROPERTY CommandHoldsNoListener)
 tlc_test(tlc_sandbox_relay_witness_caps_at_exec SandboxRelay witnesses/WSandboxRelayCapsAtExec.cfg invariant PROPERTY CommandHasNoCapability)
+tlc_test(tlc_sandbox_relay_witness_no_filter SandboxRelay witnesses/WSandboxRelayNoFilter.cfg invariant PROPERTY RelayOnlyNamed)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)
