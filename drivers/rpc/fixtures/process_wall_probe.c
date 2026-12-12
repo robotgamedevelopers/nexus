@@ -32,7 +32,13 @@ int main(int argc, char **argv)
     }
 
     int failed = check_directory("room", getenv("NEXUS_TEST_ROOM"), 0);
-    failed |= check_directory("root", "/", 1);
+    /* macOS needs literal / at launch. Check the boundaries below it. */
+    failed |= check_directory("users", "/Users", 1);
+    failed |= check_directory("volumes", "/Volumes", 1);
+    failed |= check_directory("library", "/Library", 1);
+    failed |= check_directory("data-users", "/System/Volumes/Data/Users", 1);
+    if (argc == 2 && strcmp(argv[1], "--project") == 0)
+        failed |= check_directory("system", "/System", 1);
     failed |= check_directory("home", getenv("NEXUS_TEST_OPERATOR_HOME"), 1);
     failed |= check_directory("peer", getenv("NEXUS_TEST_PEER_HOME"), 1);
     return failed;
