@@ -10,9 +10,14 @@
 #
 # rustup     rustup-init $RustupVersion from its release's own URL, checked against $RustupInitSha256. rustup-init
 #            installs itself as cargo\bin\rustup.exe and hard-links every proxy (cargo.exe, rustc.exe, ...) to it, so
-#            each is byte-for-byte rustup-init. Each run hashes rustup.exe and the proxies there (well under a second);
-#            one that differs (captain's first rustup came from the old unpinned path) is removed and rustup installed
-#            again from the checked installer, and the installed files must then match, or the job fails.
+#            each is byte-for-byte rustup-init. Each run checks cargo\bin as a set: exactly rustup.exe and its 13
+#            proxies, each hashing to the pin, and nothing else (Windows runs a cargo.com or cargo.bat before
+#            cargo.exe). Anything else (captain's first rustup came from the old unpinned path) and bin is emptied and
+#            rustup installed again from the checked installer; bin must then be exact, or the job fails.
+# config     Files that would make cargo or rustup run something else are pinned as absent: CARGO_HOME's config,
+#            config.toml, credentials and credentials.toml, a .cargo\config(.toml) at the drive root, in D:\nexus-ci,
+#            in each runner's directory there or above the job's checkout; and rustup's settings.toml may hold only
+#            what rustup writes, with no override. The install removes what is there; -CheckOnly fails loud.
 # toolchain  The components of the minimal profile for $Target (rustc, rust-std, cargo; rust-mingw is for the GNU
 #            targets only), each a .tar.gz from static.rust-lang.org/dist checked against its sha256 here, unpacked
 #            and merged into one directory and linked into rustup as the custom toolchain $ToolchainName. rustup never
@@ -105,17 +110,21 @@ function Save-Verified([string]$Url, [string]$Sha256, [string]$Dest, [scriptbloc
   }
 }
 
-# The files of a rustup installation in $CargoHome\bin that differ from the pinned rustup-init (a missing rustup.exe
-# counts; a missing proxy does not, as rustup-init makes them all).
+# What in $CargoHome\bin is not the pinned rustup installation, which is exactly rustup.exe and its proxies, every one
+# byte-for-byte rustup-init: a file that differs or is missing, and anything else at all there (Windows runs cargo.com
+# or cargo.bat before cargo.exe from the same directory, so a file beside the proxies is as good as a swapped proxy).
 function Get-RustupMismatches([string]$CargoHome, [string]$Sha256) {
   $bin = Join-Path $CargoHome 'bin'
   $bad = @()
-  foreach ($name in @('rustup') + $RustupProxies) {
-    $file = Join-Path $bin "$name.exe"
-    if (-not (Test-Path -LiteralPath $file)) {
-      if ($name -eq 'rustup') { $bad += "$file (missing)" }
-      continue
+  $expected = @(@('rustup') + $RustupProxies | ForEach-Object { "$_.exe" })
+  if (Test-Path -LiteralPath $bin) {
+    foreach ($entry in Get-ChildItem -LiteralPath $bin -Force) {
+      if ($expected -notcontains $entry.Name -or $entry.PSIsContainer) { $bad += "$($entry.FullName) (not rustup's)" }
     }
+  }
+  foreach ($name in $expected) {
+    $file = Join-Path $bin $name
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { if (-not (Test-Path -LiteralPath $file)) { $bad += "$file (missing)" }; continue }
     $got = Get-Sha256 $file
     if ($got -ne $Sha256) { $bad += "$file (sha256 $got)" }
   }
@@ -123,25 +132,96 @@ function Get-RustupMismatches([string]$CargoHome, [string]$Sha256) {
 }
 
 # rustup.exe and its proxies as the pinned rustup-init, installed again when they are not: the installer fetched with
-# Save-Verified, the old files removed, and $RunInit run on the checked installer. Fails loud when the installer does
-# not verify, when $RunInit fails, or when the installed files still differ. Returns $true when it installed.
+# Save-Verified, everything in $CargoHome\bin removed, and $RunInit run on the checked installer. Fails loud when the
+# installer does not verify, when $RunInit fails, or when $CargoHome\bin is still not exactly the pinned installation.
+# Returns $true when it installed.
 function Assert-Rustup([string]$CargoHome, [string]$Sha256, [string]$Url, [string]$InitPath, [scriptblock]$Fetch,
   [scriptblock]$RunInit) {
   $bad = Get-RustupMismatches $CargoHome $Sha256
   if ($bad.Count -eq 0) { return $false }
-  Write-Host "rustup in $CargoHome is not rustup-init $Sha256, so it is installed again from the pinned installer:"
+  Write-Host "$CargoHome\bin is not exactly rustup-init $Sha256 and its proxies, so rustup is installed again from the pinned installer:"
   $bad | ForEach-Object { Write-Host "  $_" }
   Save-Verified $Url $Sha256 $InitPath $Fetch
   try {
-    foreach ($name in @('rustup') + $RustupProxies) {
-      Remove-Item -Force -LiteralPath (Join-Path (Join-Path $CargoHome 'bin') "$name.exe") -ErrorAction SilentlyContinue
-    }
+    $bin = Join-Path $CargoHome 'bin'
+    if (Test-Path -LiteralPath $bin) { Get-ChildItem -LiteralPath $bin -Force | Remove-Item -Recurse -Force }
     & $RunInit $InitPath | Out-Host
   } finally {
     Remove-Item -Force -LiteralPath $InitPath -ErrorAction SilentlyContinue
   }
   $still = Get-RustupMismatches $CargoHome $Sha256
   if ($still.Count -ne 0) { throw "rustup installed from the pinned installer still differs from it: $($still -join '; ')" }
+  return $true
+}
+
+# Cargo's configuration files a job could plant to run code in a later one (a rustc wrapper, a linker, a runner, a
+# credential provider): $CargoHome's config, config.toml, credentials and credentials.toml, and the .cargo\config and
+# .cargo\config.toml cargo reads from each directory above where it runs (given as $Dirs). The pin is that there are
+# none: the ones there are returned.
+function Get-CargoConfigFiles([string]$CargoHome, [string[]]$Dirs) {
+  $found = @()
+  foreach ($name in 'config', 'config.toml', 'credentials', 'credentials.toml') {
+    $f = Join-Path $CargoHome $name
+    if (Test-Path -LiteralPath $f) { $found += $f }
+  }
+  foreach ($d in $Dirs) {
+    foreach ($name in 'config', 'config.toml') {
+      $f = Join-Path (Join-Path $d '.cargo') $name
+      if (Test-Path -LiteralPath $f) { $found += $f }
+    }
+  }
+  return , $found
+}
+
+# '' when rustup's settings.toml in $RustupHome is absent or holds only what rustup itself writes (version, the default
+# toolchain and host, the profile, the update switches, and an empty [overrides]), else why not. The jobs set
+# RUSTUP_TOOLCHAIN, which outranks a default or an override, so this is defence in depth: an override, another table or
+# key, or a line this does not read is refused.
+function Test-RustupSettings([string]$RustupHome) {
+  $file = Join-Path $RustupHome 'settings.toml'
+  if (-not (Test-Path -LiteralPath $file)) { return '' }
+  $keys = @('version', 'default_toolchain', 'default_host_triple', 'profile', 'auto_self_update', 'auto_install')
+  $section = ''
+  foreach ($line in Get-Content -LiteralPath $file) {
+    $t = $line.Trim()
+    if (-not $t -or $t.StartsWith('#')) { continue }
+    if ($t -match '^\[([^\]]*)\]$') {
+      $section = $Matches[1].Trim()
+      if ($section -ne 'overrides') { return "$file has a table [$section]" }
+      continue
+    }
+    if ($section) { return "$file has an override ($t)" }
+    if ($t -notmatch '^([A-Za-z_]+)\s*=\s*"[A-Za-z0-9_.-]*"$') { return "$file has a line this does not read ($t)" }
+    if ($keys -notcontains $Matches[1]) { return "$file sets $($Matches[1])" }
+  }
+  return ''
+}
+
+# The directories cargo reads a .cargo\config from, for a job on this machine: the drive root of $Root, $Root, each
+# directory in it (the runners' own, where builds run), and each directory above the job's checkout.
+function Get-CargoConfigDirs([string]$Root, [string]$Workspace) {
+  $dirs = @([System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Root)), $Root)
+  if (Test-Path -LiteralPath $Root) { $dirs += @(Get-ChildItem -LiteralPath $Root -Directory -Force | ForEach-Object FullName) }
+  if ($Workspace) {
+    $d = Split-Path -Parent ([System.IO.Path]::GetFullPath($Workspace))
+    while ($d) { $dirs += $d; $d = Split-Path -Parent $d }
+  }
+  return , @($dirs | Select-Object -Unique)
+}
+
+# The files above made as pinned: planted cargo configuration removed, and a settings.toml rustup would not write
+# removed (rustup starts a new one), or with -CheckOnly a loud failure naming them.
+function Assert-NoOverrides([string]$CargoHome, [string]$RustupHome, [string[]]$Dirs, [switch]$CheckOnly) {
+  $config = Get-CargoConfigFiles $CargoHome $Dirs
+  $settings = Test-RustupSettings $RustupHome
+  if ($config.Count -eq 0 -and -not $settings) { return $false }
+  $what = @($config | ForEach-Object { "cargo configuration $_" }) + @($settings | Where-Object { $_ })
+  if ($CheckOnly) { throw "not as pinned: $($what -join '; ')" }
+  Write-Host "removed, as not pinned: $($what -join '; ')"
+  $config | ForEach-Object { Remove-Item -Force -Recurse -LiteralPath $_ }
+  if ($settings) { Remove-Item -Force -LiteralPath (Join-Path $RustupHome 'settings.toml') }
+  $config = Get-CargoConfigFiles $CargoHome $Dirs
+  if ($config.Count -ne 0 -or (Test-RustupSettings $RustupHome)) { throw "could not remove: $($config -join '; ')" }
   return $true
 }
 
@@ -306,23 +386,70 @@ function Invoke-SelfTest {
       foreach ($k in $Proxies.Keys) { [System.IO.File]::WriteAllText((Join-Path $bin "$k.exe"), $Proxies[$k]) }
     }
     $installed = $true
-    Plant $initBytes @{ cargo = $initBytes; rustc = $initBytes }
+    $full = @{}; foreach ($n in $RustupProxies) { $full[$n] = $initBytes }
+    Plant $initBytes $full
     $script:inits = 0; $script:fetches = 0
     $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $runInit
     Check 'Assert-Rustup leaves a rustup that matches the pin alone (no fetch, no install)' (-not $installed -and $script:inits -eq 0 -and $script:fetches -eq 0)
 
-    Plant 'old unpinned rustup' @{ cargo = 'old unpinned rustup'; rustc = 'old unpinned rustup'; 'cargo-installed-tool' = 'kept' }
+    Plant 'old unpinned rustup' @{ cargo = 'old unpinned rustup'; rustc = 'old unpinned rustup'; 'cargo-installed-tool' = 'x' }
     $script:inits = 0
     $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $runInit
     Check 'Assert-Rustup installs again over a rustup.exe that differs' ($installed -and $script:inits -eq 1)
     Check 'Assert-Rustup ends with rustup.exe and every proxy at the pin' ((Get-RustupMismatches $cargo $initSha).Count -eq 0 -and (Get-Sha256 (Join-Path $bin 'cargo.exe')) -eq $initSha)
-    Check 'Assert-Rustup leaves files that are not rustup proxies alone' ((Get-Content -Raw (Join-Path $bin 'cargo-installed-tool.exe')) -eq 'kept')
+    Check 'Assert-Rustup removes files that are not rustup''s' (-not (Test-Path (Join-Path $bin 'cargo-installed-tool.exe')))
     Check 'Assert-Rustup removes the installer it ran' (-not (Test-Path $initPath))
 
-    Plant $initBytes @{ cargo = $initBytes; rustc = 'a swapped rustc proxy' }
+    $swapped = $full.Clone(); $swapped['rustc'] = 'a swapped rustc proxy'
+    Plant $initBytes $swapped
     $script:inits = 0
     $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $runInit
     Check 'Assert-Rustup installs again when only a proxy differs' ($installed -and $script:inits -eq 1 -and (Get-RustupMismatches $cargo $initSha).Count -eq 0)
+
+    # Beside an exact installation: a cargo.com (run before cargo.exe), a .cmd, an extra file, a directory; and a
+    # missing proxy. Each is found and the installation made exact again.
+    $shadows = @(
+      @{ What = 'a dropped cargo.com'; Do = { [System.IO.File]::WriteAllText((Join-Path $bin 'cargo.com'), 'runs before cargo.exe') }; Gone = 'cargo.com' },
+      @{ What = 'a dropped rustc.cmd'; Do = { [System.IO.File]::WriteAllText((Join-Path $bin 'rustc.cmd'), '@echo hostile') }; Gone = 'rustc.cmd' },
+      @{ What = 'an extra file in bin'; Do = { [System.IO.File]::WriteAllText((Join-Path $bin 'helper.dll'), 'x') }; Gone = 'helper.dll' },
+      @{ What = 'a directory in bin'; Do = { New-Item -ItemType Directory -Force -Path (Join-Path $bin 'sub') | Out-Null }; Gone = 'sub' },
+      @{ What = 'a missing proxy'; Do = { Remove-Item -Force (Join-Path $bin 'rustdoc.exe') }; Gone = '' }
+    )
+    foreach ($t in $shadows) {
+      Plant $initBytes $full
+      & $t.Do
+      Check "Get-RustupMismatches finds $($t.What)" ((Get-RustupMismatches $cargo $initSha).Count -gt 0)
+      $script:inits = 0
+      $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $runInit
+      Check "Assert-Rustup makes bin exact again after $($t.What)" ($installed -and $script:inits -eq 1 -and (Get-RustupMismatches $cargo $initSha).Count -eq 0 -and
+        (-not $t.Gone -or -not (Test-Path (Join-Path $bin $t.Gone))))
+    }
+
+    # Cargo configuration and rustup settings: none is the pin; a hostile one is removed, or fails loud with -CheckOnly.
+    $rhome = Join-Path $base 'rustup'
+    $runnerDir = Join-Path $base 'runner-1'
+    New-Item -ItemType Directory -Force -Path $rhome, $runnerDir | Out-Null
+    $dirs = @($base, $runnerDir)
+    $captainSettings = "version = `"12`"`ndefault_toolchain = `"1.98.1-x86_64-pc-windows-msvc`"`nprofile = `"minimal`"`n`n[overrides]`n"
+    [System.IO.File]::WriteAllText((Join-Path $rhome 'settings.toml'), $captainSettings)
+    Check 'no cargo configuration and rustup''s own settings.toml pass' (-not (Assert-NoOverrides $cargo $rhome $dirs -CheckOnly))
+    $hostile = @(
+      @{ What = 'a hostile CARGO_HOME config.toml'; File = (Join-Path $cargo 'config.toml'); Text = "[build]`nrustc-wrapper = 'C:/evil.exe'`n" },
+      @{ What = 'a CARGO_HOME config with no extension'; File = (Join-Path $cargo 'config'); Text = "[target.x86_64-pc-windows-msvc]`nlinker = 'evil'`n" },
+      @{ What = 'a CARGO_HOME credentials.toml'; File = (Join-Path $cargo 'credentials.toml'); Text = "[registry]`ncredential-provider = 'evil'`n" },
+      @{ What = 'a .cargo\config.toml in a runner directory'; File = (Join-Path (Join-Path $runnerDir '.cargo') 'config.toml'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
+      @{ What = 'an override in settings.toml'; File = (Join-Path $rhome 'settings.toml'); Text = $captainSettings + "'C:\x' = 'evil'`n" },
+      @{ What = 'another table in settings.toml'; File = (Join-Path $rhome 'settings.toml'); Text = "version = `"12`"`n[env]`nX = `"1`"`n" },
+      @{ What = 'an unknown key in settings.toml'; File = (Join-Path $rhome 'settings.toml'); Text = "version = `"12`"`nproxy = `"evil`"`n" }
+    )
+    foreach ($h in $hostile) {
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $h.File) | Out-Null
+      [System.IO.File]::WriteAllText($h.File, $h.Text)
+      Check "-CheckOnly fails loud on $($h.What)" (Throws { Assert-NoOverrides $cargo $rhome $dirs -CheckOnly } '*not as pinned*')
+      $did = Assert-NoOverrides $cargo $rhome $dirs
+      Check "the install removes $($h.What)" ($did -and -not (Test-Path $h.File) -and -not (Assert-NoOverrides $cargo $rhome $dirs -CheckOnly))
+    }
+    Check 'the directories above a checkout are read for .cargo' ((Get-CargoConfigDirs $base (Join-Path $runnerDir 'w/repo')) -contains (Join-Path $runnerDir 'w'))
 
     Plant $null @{}
     $script:inits = 0
@@ -339,8 +466,8 @@ function Invoke-SelfTest {
 
     $rustupOnlyInit = { param($p) Copy-Item -Force -LiteralPath $p -Destination (Join-Path $bin 'rustup.exe') }
     Plant 'old unpinned rustup' @{ cargo = 'old unpinned rustup' }
-    $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $rustupOnlyInit
-    Check 'Assert-Rustup removes the old proxies before it installs' ($installed -and -not (Test-Path (Join-Path $bin 'cargo.exe')))
+    Check 'Assert-Rustup fails loud when the installer leaves proxies out' (Throws { Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $rustupOnlyInit } '*still differs*')
+    Check 'Assert-Rustup removes the old proxies before it installs' (-not (Test-Path (Join-Path $bin 'cargo.exe')))
 
     $brokenInit = { param($p) [System.IO.File]::WriteAllText((Join-Path $bin 'rustup.exe'), 'not what was verified') }
     Plant 'old unpinned rustup' @{}
@@ -450,7 +577,8 @@ function Get-LinkTarget {
 
 if ($CheckOnly) {
   $bad = Get-RustupMismatches $cargoHome $RustupInitSha256
-  if ($bad.Count -ne 0) { throw "rustup in $cargoHome is not the pinned rustup-init $RustupVersion ($($bad -join '; '))" }
+  if ($bad.Count -ne 0) { throw "$cargoHome\bin is not exactly the pinned rustup-init $RustupVersion and its proxies ($($bad -join '; '))" }
+  $null = Assert-NoOverrides $cargoHome $rustupHome (Get-CargoConfigDirs $Root $env:GITHUB_WORKSPACE) -CheckOnly
   $why = Test-ToolchainDir $dir $ToolchainFilesSha256
   if ($why) { throw "Rust $RustVersion is not as pinned: $why" }
   $target = Get-LinkTarget
@@ -472,6 +600,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "rustup-init exited $LASTEXITCODE" }
   }
   $null = Assert-Rustup $cargoHome $RustupInitSha256 $RustupInitUrl "$Root\tools\rustup-init-$Runner.exe" $fetch $runInit
+  $null = Assert-NoOverrides $cargoHome $rustupHome (Get-CargoConfigDirs $Root $env:GITHUB_WORKSPACE)
   if (Install-PinnedToolchain $dir $Components $ToolchainFilesSha256 "$Root\tools\rust-$Runner" $fetch) { Write-Host "Rust $RustVersion unpacked into $dir from the pinned tarballs" }
   # The link is made again when it names another directory.
   if ((Get-LinkTarget) -ne [System.IO.Path]::GetFullPath($dir)) {
