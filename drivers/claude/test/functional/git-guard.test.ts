@@ -95,6 +95,8 @@ void test('plain git status runs the submodule\'s filter; status and diff throug
         { args: ['diff-index', 'HEAD'] },
         { args: ['diff-files'] },
         { args: ['-C', repo, '-c', 'diff.ignoreSubmodules=none', 'diff', '--quiet'] },
+        { args: ['status', '--ignore-=none'] },
+        { args: ['-c', 'submodule.sub.ignore=none', 'status', '--porcelain'] },
     ];
     for (const c of commands) {
         const r = run(guard, c.args, repo, c.env ?? env);
@@ -105,6 +107,39 @@ void test('plain git status runs the submodule\'s filter; status and diff throug
     const r = run(realGit ?? 'git', ['status', '--porcelain'], repo);
     assert.equal(r.status, 0, r.err);
     assert.ok(existsSync(marker), 'plain git status ran the submodule\'s filter (the canary is armed)');
+});
+
+// The commands that look inside a submodule whatever the command line says: each, plain, runs the filter (red), and
+// through the guard does not: the per-name submodule.<name>.ignore=all and diff.ignoreSubmodules=all it gives, and
+// for git add the submodule's path left out of the pathspec.
+void test('stash, describe --dirty, commit -a and add through the guard never run the submodule\'s filter', { skip: kNoGit }, () => {
+    const env = guardedGitEnv(baseEnv, realGit);
+    const who = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
+    const commands: string[][] = [
+        ['stash'], ['describe', '--dirty', '--always'], [...who, 'commit', '-qam', 'c'], [...who, 'commit', '--dry-run', '-a'],
+        ['add', '-A'], ['add', '-u'], ['add', '.'], ['add', 'sub'], ['add', '--', 'sub'], ['add', '-A', 'a'],
+        ['checkout', '-q', '-b', 'other'], ['reset', '-q'],
+    ];
+    for (const args of commands) {
+        const label = args.filter((a) => !who.includes(a)).join(' ');
+        const plain = canary(`red-${label.replace(/[^a-z]/g, '-')}`);
+        run(realGit ?? 'git', args, plain.repo);
+        assert.ok(existsSync(plain.marker), `plain git ${label} ran the submodule's filter (red)`);
+        const guarded = canary(`green-${label.replace(/[^a-z]/g, '-')}`);
+        const r = run(guard, args, guarded.repo, env);
+        assert.ok(!existsSync(guarded.marker), `the guard's git ${label} ran the submodule's filter: ${r.err}`);
+    }
+    // git add still adds everything else, from the top of the tree and from a folder in it.
+    const { repo, marker } = canary('add-works');
+    mkdirSync(join(repo, 'd'));
+    writeFileSync(join(repo, 'd/q'), 'q\n');
+    writeFileSync(join(repo, 'a'), 'changed\n');
+    const r = run(guard, ['add', '-A'], join(repo, 'd'), env);
+    assert.equal(r.status, 0, r.err);
+    assert.match(r.err, /leaves out the submodule path\(s\) sub/);
+    const staged = run(realGit ?? 'git', ['diff', '--cached', '--name-only', '--ignore-submodules=all'], repo);
+    assert.deepEqual(staged.out.trim().split('\n'), ['a', 'd/q']);
+    assert.ok(!existsSync(marker));
 });
 
 void test('plain git diff runs the filter too (the red control for diff)', { skip: kNoGit }, () => {
@@ -131,7 +166,8 @@ void test('a submodule moved to another commit: the guard runs nothing there, an
 
 /** A stand-in for git that prints each argument on its own line. */
 const fake = join(root, 'fake-git');
-writeFileSync(fake, '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n');
+// It answers no repository (rev-parse fails), so the guard finds no submodules to name.
+writeFileSync(fake, '#!/bin/sh\ncase " $* " in *" rev-parse "*) exit 1 ;; esac\nfor a in "$@"; do printf "%s\\n" "$a"; done\n');
 chmodSync(fake, 0o755);
 const fakeEnv = guardedGitEnv(baseEnv, fake);
 
@@ -141,22 +177,27 @@ function through(args: readonly string[], env: Record<string, string> = fakeEnv)
 }
 
 void test('the guard puts --ignore-submodules=all on status and diff, in place of any other, and runs the pinned git', () => {
+    const d = ['-c', 'diff.ignoreSubmodules=all'];
+    const ign = '--ignore-submodules=all';
     const cases: [string[], string[]][] = [
-        [['status', '--short'], ['status', '--ignore-submodules=all', '--short']],
+        [['status', '--short'], [...d, 'status', '--short', ign]],
         [['-C', '/x', '-c', 'a=b', 'status', '--ignore-submodules=dirty', '--', '--ignore-submodules=none'],
-            ['-C', '/x', '-c', 'a=b', 'status', '--ignore-submodules=all', '--', '--ignore-submodules=none']],
-        [['diff', '--ignore-sub=none', 'HEAD'], ['diff', '--ignore-submodules=all', 'HEAD']],
-        [['diff', '--no-ignore-submodules', '--ignore-submodules'], ['diff', '--ignore-submodules=all']],
-        [['diff', '--no-index', '--ignore-space-change', 'a', 'b'], ['diff', '--ignore-submodules=all', '--no-index', '--ignore-space-change', 'a', 'b']],
-        [['diff-index', 'HEAD'], ['diff-index', '--ignore-submodules=all', 'HEAD']],
-        [['diff-files'], ['diff-files', '--ignore-submodules=all']],
-        [['--no-optional-locks', 'status'], ['--no-optional-locks', 'status', '--ignore-submodules=all']],
-        [['log', '--oneline', '--ignore-submodules=none'], ['log', '--oneline', '--ignore-submodules=none']],
-        [['commit', '-m', '--recurse-submodules is a phrase'], ['commit', '-m', '--recurse-submodules is a phrase']],
-        [['fetch', '--no-recurse-submodules'], ['fetch', '--no-recurse-submodules']],
-        [['fetch', '--recurse-submodules=no'], ['fetch', '--recurse-submodules=no']],
-        [['-c', 'submodule.recurse=false', 'status'], ['-c', 'submodule.recurse=false', 'status', '--ignore-submodules=all']],
-        [['grep', '--recursive', 'x'], ['grep', '--recursive', 'x']],
+            ['-C', '/x', '-c', 'a=b', ...d, 'status', ign, '--', '--ignore-submodules=none']],
+        [['diff', '--ignore-sub=none', 'HEAD'], [...d, 'diff', 'HEAD', ign]],
+        [['status', '--ignore-=none'], [...d, 'status', ign]],
+        [['status', '--ig=none', '--ignore=none', '--no-ig'], [...d, 'status', ign]],
+        [['status', '--ignored', '--end-of-options', 'x'], [...d, 'status', '--ignored', ign, '--end-of-options', 'x']],
+        [['diff', '--no-ignore-submodules', '--ignore-submodules'], [...d, 'diff', ign]],
+        [['diff', '--no-index', '--ignore-space-change', 'a', 'b'], [...d, 'diff', '--no-index', '--ignore-space-change', 'a', 'b', ign]],
+        [['diff-index', 'HEAD'], [...d, 'diff-index', 'HEAD', ign]],
+        [['diff-files'], [...d, 'diff-files', ign]],
+        [['--no-optional-locks', 'status'], ['--no-optional-locks', ...d, 'status', ign]],
+        [['log', '--oneline', '--ignore-submodules=none'], [...d, 'log', '--oneline', '--ignore-submodules=none']],
+        [['commit', '-m', '--recurse-submodules is a phrase'], [...d, 'commit', '-m', '--recurse-submodules is a phrase']],
+        [['fetch', '--no-recurse-submodules'], [...d, 'fetch', '--no-recurse-submodules']],
+        [['fetch', '--recurse-submodules=no'], [...d, 'fetch', '--recurse-submodules=no']],
+        [['-c', 'submodule.recurse=false', 'status'], ['-c', 'submodule.recurse=false', ...d, 'status', ign]],
+        [['grep', '--recursive', 'x'], [...d, 'grep', '--recursive', 'x']],
         [['--version'], ['--version']],
     ];
     for (const [given, want] of cases) {
