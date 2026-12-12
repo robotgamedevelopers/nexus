@@ -501,12 +501,14 @@ void test_seccomp_policy(const std::string& base) {
         const char* name;
         std::uint32_t audit;
         std::uint32_t clone, unshare, setns, mount, userfaultfd, bpf, perf_event_open, keyctl, add_key;
-        std::uint32_t ioctl, read, execve, socket;
+        std::uint32_t ioctl, read, execve, socket, socketpair, ptrace, sendmsg, sendto, sendmmsg;
     };
     // Linux x86-64 and AArch64 syscall tables. These expectations are independent of the planner.
     constexpr Abi abis[] = {
-        {CpuArch::x86_64, "x86_64", 0xc000003eu, 56, 272, 308, 165, 323, 321, 298, 250, 248, 16, 0, 59, 41},
-        {CpuArch::arm64, "arm64", 0xc00000b7u, 220, 97, 268, 40, 282, 280, 241, 219, 217, 29, 63, 221, 198},
+        {CpuArch::x86_64, "x86_64", 0xc000003eu, 56, 272, 308, 165, 323, 321, 298, 250, 248,
+         16, 0, 59, 41, 53, 101, 46, 44, 307},
+        {CpuArch::arm64, "arm64", 0xc00000b7u, 220, 97, 268, 40, 282, 280, 241, 219, 217,
+         29, 63, 221, 198, 199, 117, 211, 206, 269},
     };
     struct Mode {
         const char* name;
@@ -522,12 +524,20 @@ void test_seccomp_policy(const std::string& base) {
     constexpr std::uint32_t allow = 0x7fff0000u;
     constexpr std::uint32_t eperm = 0x00050001u;  // Linux EPERM = 1.
     constexpr std::uint32_t enosys = 0x00050026u;  // Linux ENOSYS = 38.
+    constexpr std::uint32_t kill = 0x80000000u;
     constexpr std::uint32_t clone3 = 435;
+    constexpr std::uint32_t x32_syscall_bit = 0x40000000u;
+    constexpr std::uint64_t fast_open = 0x20000000u;  // MSG_FASTOPEN
+    constexpr std::uint64_t high_word = 1ull << 32;
     constexpr std::uint64_t new_user = 0x10000000u;  // CLONE_NEWUSER
     constexpr std::uint64_t sigchld = 17;
     constexpr std::uint64_t tiocsti = 0x5412;
     constexpr std::uint64_t tioclinux = 0x541c;
     constexpr std::uint64_t tiocgwinsz = 0x5413;
+    constexpr std::uint64_t af_unix = 1;
+    constexpr std::uint64_t sock_stream = 1;
+    constexpr std::uint64_t sock_seqpacket = 5;
+    constexpr std::uint64_t sock_cloexec = 0x80000;
 
     WallPolicySpec spec;
     spec.login_home = base;
@@ -570,6 +580,11 @@ void test_seccomp_policy(const std::string& base) {
             };
 
             expect("clone3 fallback", clone3, enosys);
+            expect("x32 syscall range", abi.execve | x32_syscall_bit, kill);
+            expect("x32 clone", abi.clone | x32_syscall_bit, kill);
+            expect("x32 unshare", abi.unshare | x32_syscall_bit, kill);
+            expect("clone with upper word set", abi.clone, eperm, {high_word | new_user | sigchld});
+            expect("unshare with upper word set", abi.unshare, eperm, {high_word | new_user});
             expect("clone with CLONE_NEWUSER", abi.clone, eperm, {new_user | sigchld});
             expect("ordinary clone", abi.clone, allow, {sigchld});
             expect("unshare with CLONE_NEWUSER", abi.unshare, eperm, {new_user});
@@ -581,7 +596,12 @@ void test_seccomp_policy(const std::string& base) {
             expect("perf_event_open", abi.perf_event_open, eperm);
             expect("keyctl", abi.keyctl, eperm);
             expect("add_key", abi.add_key, eperm);
+            expect("ptrace", abi.ptrace, eperm);
+            expect("io_uring_setup", 425, eperm);
+            expect("io_uring_enter", 426, eperm);
+            expect("io_uring_register", 427, eperm);
             expect("TIOCSTI", abi.ioctl, eperm, {1, tiocsti});
+            expect("TIOCSTI with upper word set", abi.ioctl, eperm, {1, high_word | tiocsti});
             expect("TIOCLINUX", abi.ioctl, eperm, {1, tioclinux});
             expect("TIOCGWINSZ", abi.ioctl, allow, {1, tiocgwinsz});
             expect("read", abi.read, allow);
@@ -589,6 +609,17 @@ void test_seccomp_policy(const std::string& base) {
             expect("INET TCP socket", abi.socket, mode.tcp ? allow : eperm, {2, 1, 6});
             expect("INET UDP socket", abi.socket, mode.udp ? allow : eperm, {2, 2, 17});
             expect("INET MPTCP socket", abi.socket, mode.no_ssh ? eperm : allow, {2, 1, 262});
+            expect("UNIX seqpacket socket", abi.socket, eperm, {af_unix, sock_seqpacket, 0});
+            expect("UNIX seqpacket socketpair", abi.socketpair, eperm, {af_unix, sock_seqpacket, 0});
+            expect("UNIX seqpacket socketpair with CLOEXEC", abi.socketpair, eperm,
+                   {af_unix, sock_seqpacket | sock_cloexec, 0});
+            expect("UNIX stream socketpair with CLOEXEC", abi.socketpair, allow,
+                   {af_unix, sock_stream | sock_cloexec, 0});
+            const bool block_fast_open = mode.loopback || mode.egress || (!mode.net_deny && mode.no_ssh);
+            const auto fast_open_verdict = block_fast_open ? eperm : allow;
+            expect("sendmsg with MSG_FASTOPEN", abi.sendmsg, fast_open_verdict, {1, 0, high_word | fast_open});
+            expect("sendto with MSG_FASTOPEN", abi.sendto, fast_open_verdict, {1, 0, 0, fast_open});
+            expect("sendmmsg with MSG_FASTOPEN", abi.sendmmsg, fast_open_verdict, {1, 0, 0, fast_open});
         }
     }
 }

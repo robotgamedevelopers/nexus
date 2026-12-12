@@ -8,14 +8,14 @@ import (
 )
 
 // data is the seccomp_data the interpreter evaluates against.
-type data struct{ arch, nr, arg0, arg1, arg2, arg3 uint32 }
+type data struct{ arch, nr, arg0, arg1, arg2, arg3, arg0High uint32 }
 
 // verdict interprets the classic-BPF program the way the kernel does, for the opcodes
 // the program uses, and returns its return value. A jump out of range or an unknown
 // opcode fails the test: the kernel would reject that program.
 func verdict(t *testing.T, p []sockFilter, d data) uint32 {
 	t.Helper()
-	field := map[uint32]uint32{offArch: d.arch, offNr: d.nr, offArg0: d.arg0, offArg1: d.arg1, offArg2: d.arg2, offArg3: d.arg3}
+	field := map[uint32]uint32{offArch: d.arch, offNr: d.nr, offArg0: d.arg0, offArg0 + 4: d.arg0High, offArg1: d.arg1, offArg2: d.arg2, offArg3: d.arg3}
 	var a uint32
 	for pc := 0; pc < len(p); {
 		in := p[pc]
@@ -101,6 +101,11 @@ func TestSeccompFilter(t *testing.T) {
 		}{
 			{"wrong arch", data{arch: arch.audit ^ 1, nr: sysGetpid}, [3]uint32{K, K, K}},
 			{"x32 nr", data{arch: arch.audit, nr: x32Bit | arch.socket, arg0: afInet}, [3]uint32{K, K, K}},
+			{"x32 clone", data{arch: arch.audit, nr: x32Bit | arch.clone}, [3]uint32{K, K, K}},
+			{"x32 unshare", data{arch: arch.audit, nr: x32Bit | arch.unshare}, [3]uint32{K, K, K}},
+			{"clone user namespace with upper bits", data{arch: arch.audit, nr: arch.clone, arg0: cloneNewUser | 17, arg0High: ^uint32(0)}, [3]uint32{E, E, E}},
+			{"unshare user namespace with upper bits", data{arch: arch.audit, nr: arch.unshare, arg0: cloneNewUser, arg0High: ^uint32(0)}, [3]uint32{E, E, E}},
+			{"x32 unix seqpacket pair", data{arch: arch.audit, nr: x32Bit | arch.socketpair, arg0: afUnix, arg1: sockSeqpacket}, [3]uint32{K, K, K}},
 			{"getpid", data{arch: arch.audit, nr: sysGetpid}, [3]uint32{A, A, A}},
 			{"ptrace", data{arch: arch.audit, nr: arch.ptrace}, [3]uint32{E, E, E}},
 			{"io_uring_setup", data{arch: arch.audit, nr: arch.uringSetup}, [3]uint32{E, E, E}},
@@ -157,6 +162,7 @@ func TestSeccompFilter(t *testing.T) {
 
 			{"pair unix stream", pair(afUnix, sockStream|sockCloexec), [3]uint32{A, A, A}},
 			{"pair unix seqpacket", pair(afUnix, sockSeqpacket|sockNonblock), [3]uint32{E, E, E}},
+			{"pair unix seqpacket with high type bit", pair(afUnix, sockSeqpacket|0x80000000), [3]uint32{E, E, E}},
 			{"pair unix dgram", pair(afUnix, sockDgram), [3]uint32{E, E, E}},
 			{"pair inet", pair(afInet, sockStream), [3]uint32{A, E, E}},
 		} {
