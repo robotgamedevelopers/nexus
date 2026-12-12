@@ -9,7 +9,7 @@
 # shared between runners): after the run it is merged down (-merge=1) to the inputs that add coverage, so it grows by
 # what is new and no more.
 #
-# ci.yml's journal-fuzz job gives 10000 runs with seed 1 (the same inputs every time, so a pull request's
+# ci.yml's journal-fuzz job gives 5000 runs with seed 1 (the same inputs every time, so a pull request's
 # result is its code's); the nightly's gives 3 million with no seed (a new one each night), on a corpus it keeps. The run
 # is counted in inputs, never in time. Any crash, sanitizer report, leak or broken check (journal_fuzz says which)
 # fails it, with the input that did it written to <artifacts-dir> and printed in base64 to reproduce:

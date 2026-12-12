@@ -157,7 +157,7 @@ The hand-written parsers get libFuzzer targets, built with `-DNEXUS_FUZZ=ON` (cl
   (NoSync, NoOpenSync, NoFailCut) need a crash or a failed write to show, and the journal's TLC trace checks reject
   them.
 
-`.github/journal-fuzz.sh` runs it: `ci.yml`'s `journal-fuzz` on every pull request, 10000 inputs with seed 1;
+`.github/journal-fuzz.sh` runs it: `ci.yml`'s `journal-fuzz` on every pull request, 5000 inputs with seed 1;
 `nightly.yml`'s `journal-fuzz`, 3 million inputs with a new seed each night, on a corpus each runner keeps for itself
 (not shared between runners) and merges down after each run. Both count inputs, never time, and libFuzzer's own
 per-input and memory limits are off; a timeout or out of memory, should one still come, is said by name and is not a

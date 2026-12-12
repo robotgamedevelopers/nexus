@@ -1644,7 +1644,7 @@ jobs:
   # minutes at hulk's 1300 a second under the sanitizers), a new seed each night, on a corpus this runner keeps under
   # its nexus-ci cache and merges down after each night's run (--keep): one corpus per runner, never shared between
   # them. libFuzzer's own per-input and memory limits are off (.github/journal-fuzz.sh). Counted in inputs, never in time. ci.yml's journal-fuzz runs
-  # 10000 with seed 1 on every pull request.
+  # 5000 with seed 1 on every pull request.
   journal-fuzz:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' journal-fuzz '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64]
