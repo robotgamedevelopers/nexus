@@ -57,12 +57,13 @@ int main(int argc, char** argv) {
     const auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
 
     AttentionDesk desk;
-    std::vector<Window> windows(kWindows + 1);  // 1-based, as the model's windows
+    std::vector<Window> windows(static_cast<std::size_t>(kWindows + 1));  // 1-based, as the model's windows
     std::vector<std::string> records;
     bool viewedMarked = false;                  // --faulty-postviewed: a viewed session's event recorded as marked
 
+    const auto winAt = [&](int w) -> Window& { return windows[static_cast<std::size_t>(w)]; };
     const auto ask = [&](int w) {
-        Window& win = windows[w];
+        Window& win = winAt(w);
         const auto send = win.reporter.step(win.want, desk.viewing(clientOf(w)), win.applied + 1, win.linked);
         if (send) {
             win.inbox.push_back({*send, win.next});
@@ -81,21 +82,21 @@ int main(int argc, char** argv) {
         o << ">>, viewer |-> <<";
         for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << desk.viewing(clientOf(w));
         o << ">>, want |-> <<";
-        for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << windows[w].want;
+        for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << winAt(w).want;
         o << ">>, asked |-> <<";
-        for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << windows[w].reporter.lastSent().value_or(0);
+        for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << winAt(w).reporter.lastSent().value_or(0);
         o << ">>, inbox |-> <<";
         for (int w = 1; w <= kWindows; ++w) {
             o << (w > 1 ? ", " : "") << "<<";
             bool first = true;
-            for (const auto& [s, num] : windows[w].inbox) {
+            for (const auto& [s, num] : winAt(w).inbox) {
                 o << (first ? "" : ", ") << s;
                 first = false;
             }
             o << ">>";
         }
         o << ">>, linked |-> <<";
-        for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << (windows[w].linked ? "TRUE" : "FALSE");
+        for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << (winAt(w).linked ? "TRUE" : "FALSE");
         o << ">>]";
         records.push_back(o.str());
     };
@@ -103,7 +104,7 @@ int main(int argc, char** argv) {
     record("op |-> \"init\"");
     for (int i = 0; i < steps; ++i) {
         const int w = 1 + pick(kWindows);
-        Window& win = windows[w];
+        Window& win = winAt(w);
         switch (pick(12)) {
             case 0: case 1: case 2: {     // the person selects a tab, or shows or hides the window
                 SessionId v = static_cast<SessionId>(pick(kSessions + 1));
@@ -149,7 +150,7 @@ int main(int argc, char** argv) {
                 if (pick(4) != 0) break;
                 desk = AttentionDesk{};
                 for (int x = 1; x <= kWindows; ++x) {
-                    windows[x].linked = false;
+                    winAt(x).linked = false;
                     ask(x);
                 }
                 record("op |-> \"restart\"");
