@@ -258,7 +258,8 @@ struct TranscriptStyle {
     bool groupTools = true;
     bool workEllipsis = false;
     bool inlineDetails = false;
-    float warningWidth = 0;             // zero inherits the reply width
+    static constexpr float minWarningWidth = 30; // keep mandatory notices readable even with narrow replies
+    float warningWidth = 0;             // zero inherits the reply width, subject to the minimum
     float workLines = 3;                // a work group shows its latest this many lines (work_lines)
     unsigned sentOutlineInk = 0xffffff;
     bool showNotices = true;

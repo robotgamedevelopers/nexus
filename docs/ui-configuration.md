@@ -171,7 +171,8 @@ display. With grouping off, it quotes just the clicked tool. Hide mode (Command-
 These settings apply to public transcript entries after native privacy filtering.
 
 `transcript_style.warning_width` sets the maximum width of notices, connection problems and feedback as a percentage
-of the column (1 to 100). Zero, the default, follows `reply_width`. Full-width mobile layout takes precedence.
+of the column (30 to 100). Zero, the default, follows `reply_width` with a floor of 30% so mandatory notices
+remain readable even with narrow replies. Full-width mobile layout takes precedence.
 The setting leaves tool groups, model switches and compaction bubbles at reply width.
 
 The active goal shows as its text alone, bold, centred at the top of the output area and drawn over it, inside an

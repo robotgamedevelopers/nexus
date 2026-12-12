@@ -5118,8 +5118,11 @@ void warningsUseReplyWidthFromTheLeft() {
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
     h.frame(); h.frame(); // Let the stock policy resolve the new context before overriding it.
-    for (float width : {0.f, 45.f}) {
-        h.view.windowApp.transcriptStyle.warningWidth = width;
+    struct WidthCase { float reply, warning, expected; };
+    for (const auto& sample : {WidthCase{100.f / 1.5f, 0, 2.f / 3.f}, WidthCase{1, 0, .30f},
+                               WidthCase{75, 30, .30f}, WidthCase{75, 45, .45f}}) {
+        h.view.windowApp.transcriptStyle.replyWidth = sample.reply;
+        h.view.windowApp.transcriptStyle.warningWidth = sample.warning;
         for (bool mobile : {false, true}) {
             h.view.fullWidthMessages = mobile;
             h.frame(); h.frame();
@@ -5128,7 +5131,7 @@ void warningsUseReplyWidthFromTheLeft() {
             const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
             CHECK(near(row.left, bubble.left));
             const float fraction = (bubble.right - bubble.left) / (row.right - row.left);
-            CHECK(std::abs(fraction - (mobile ? 1.f : width ? width / 100.f : 2.f / 3.f)) < .01f);
+            CHECK(std::abs(fraction - (mobile ? 1.f : sample.expected)) < .01f);
         }
     }
 }

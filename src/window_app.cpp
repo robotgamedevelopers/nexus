@@ -499,8 +499,8 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         return false;
     }
     if (!readPoints(d, obj, {"warning_width", 13}, style.warningWidth, 0, 100) ||
-            (style.warningWidth > 0 && style.warningWidth < 1)) {
-        why = "transcript_style.warning_width must be 0 (inherit) or 1 to 100 percent";
+            (style.warningWidth > 0 && style.warningWidth < TranscriptStyle::minWarningWidth)) {
+        why = "transcript_style.warning_width must be 0 (inherit) or 30 to 100 percent";
         return false;
     }
     // goal_label, goal_gap, goal_max_height_percent and goal_min_height are read and no longer used: the goal shows its

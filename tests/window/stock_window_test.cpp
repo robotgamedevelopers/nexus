@@ -73,7 +73,10 @@ int main() {
     CHECK(nexus::readTranscriptStyleJson(
         R"({"group_tools":false,"work_ellipsis":true,"inline_details":true,"warning_width":45})", style, why));
     CHECK(!style.groupTools && style.workEllipsis && style.inlineDetails && style.warningWidth == 45);
-    for (const auto bad : {R"({"group_tools":0})", R"({"work_ellipsis":"false"})", R"({"inline_details":[]})",
+    CHECK(nexus::readTranscriptStyleJson(R"({"warning_width":30})", style, why) && style.warningWidth == 30);
+    CHECK(nexus::readTranscriptStyleJson(R"({"warning_width":100})", style, why) && style.warningWidth == 100);
+    CHECK(nexus::readTranscriptStyleJson(R"({"warning_width":0})", style, why) && style.warningWidth == 0);
+    for (const auto bad : {R"({"warning_width":1})", R"({"warning_width":29.99})", R"({"group_tools":0})", R"({"work_ellipsis":"false"})", R"({"inline_details":[]})",
                           R"({"warning_width":101})", R"({"warning_width":0.5})", R"({"warning_width":-1})"}) {
         CHECK(!nexus::readTranscriptStyleJson(bad, style, why));
         CHECK(!why.empty());

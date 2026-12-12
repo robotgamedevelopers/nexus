@@ -446,8 +446,10 @@ struct BoxRecipe {
             case Part::SwitchBubble:
             case Part::CompactionBubble:
                 box.display = PrLayoutDisplay_Block;
-                box.maxWidth = prLayoutLengthPercent(part == Part::NoticeBubble && look.transcriptStyle.warningWidth > 0
-                    ? look.transcriptStyle.warningWidth : look.transcriptStyle.replyWidth);
+                box.maxWidth = prLayoutLengthPercent(part == Part::NoticeBubble
+                    ? std::max(TranscriptStyle::minWarningWidth, look.transcriptStyle.warningWidth > 0
+                        ? look.transcriptStyle.warningWidth : look.transcriptStyle.replyWidth)
+                    : look.transcriptStyle.replyWidth);
                 padding(box, look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k,
                     look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k);
                 break;
