@@ -294,6 +294,28 @@ These are implementation invariants, not presentation defaults. CMake generates 
 shipped JSON; do not edit the generated file. The following tables inventory the new profile fields; the JSON is
 canonical, and `docs/policy.md` documents the existing style groups.
 
+## Checking a setting
+
+The [consumer inventory](../tests/window/consumers/) lists each shipped UI control. A fixed record
+has a row per field. A configurable map such as `find_keys` has one row for the whole map.
+Each tab-separated row gives the profile path, the production file, the literal expression
+that reads the setting and the test file with its function name. Add a behavioral check
+using a non-default value and update the row when you change a control.
+
+Run `python3 tests/window/consumers/check.py` to find missing or stale rows. This is a source
+check. Only a behavioral test can tell whether a change reaches the person. The window input
+shards run the new rendering cases, which can also be run together with
+`nexus_input_tests --ui-consumers`. Use `--scanner` to compare lamp colors at the same time
+and `live_policy_unit` to check edits and refusal of an invalid decay. Some tests cover a
+group together. A reference to a test does not imply an independent change to each field.
+
+Older profiles can still contain `action_width`, `dialog_width`, and the lightness, chroma
+and hue of `cursor_busy_dim`, `cursor_idle`, `cursor_working` and `cursor_lost`. The window
+ignores them. Use the message card widths for the ask card and selector. The removed
+`ui_text` labels `cancel`, `secret_reveal`, `server_title` and `sign_in_title` are accepted for
+the same reason. The standard switch bubble has fixed white text, and the shipped sound
+sequence no longer references a `chick` part.
+
 ## ui_style
 
 | Field | Shipped default |
@@ -315,7 +337,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `tool_pitch` | `28.392` |
 | `cursor_gap` | `14` |
 | `footer_padding` | `28` |
-| `action_width` | `80` |
 | `zoom_step` | `0.1` |
 | `zoom_min` | `0.5` |
 | `zoom_max` | `2` |
@@ -366,7 +387,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `account_anchor_extra_height` | `4` |
 | `dialog_margin` | `24` |
 | `scroll_page_fraction` | `0.9` |
-| `dialog_width` | `420` |
 | `dialog_inset` | `120` |
 | `account_row_extra_height` | `8` |
 | `highlight_sdr_pulse` | `0.1` |
@@ -385,24 +405,12 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notch_min_lane_width` | `280` |
 | `clock_offset_y` | `0` |
 | `bold_weight` | `700` |
-| `cursor_busy_dim_lightness` | `0.66` |
-| `cursor_busy_dim_chroma` | `0.1` |
-| `cursor_busy_dim_hue` | `235` |
 | `cursor_busy_bright_lightness` | `0.86` |
 | `cursor_busy_bright_chroma` | `0.1` |
 | `cursor_busy_bright_hue` | `235` |
-| `cursor_working_lightness` | `0.76` |
-| `cursor_working_chroma` | `0.16` |
-| `cursor_working_hue` | `62` |
-| `cursor_idle_lightness` | `0.5` |
-| `cursor_idle_chroma` | `0.15` |
-| `cursor_idle_hue` | `262` |
 | `cursor_down_lightness` | `0.62` |
 | `cursor_down_chroma` | `0.21` |
 | `cursor_down_hue` | `27` |
-| `cursor_lost_lightness` | `0.42` |
-| `cursor_lost_chroma` | `0` |
-| `cursor_lost_hue` | `0` |
 | `notification_interval_seconds` | `60` |
 | `credits_outline_width` | `1` (the out-of-credits and account-switch bubbles' outline, in points; at most 16) |
 | `dashboard_retry_seconds` | `10` (how long after a failed load the dashboard tries again; at least 1) |
@@ -552,21 +560,18 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
 | `account_title` | `"Account"` |
-| `sign_in_title` | `"Sign in"` |
-| `sign_out_title` | `"Sign out"` |
-| `cancel` | `"Cancel"` |
+| `sign_out_title` | `"Log out"` |
 | `logout_failed` | `"Could not log out. Your account is unchanged."` |
 | `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it goes to the AI only, never shown in the window, and names no session; `""` sends nothing) |
 | `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
-| `sign_in_another` | `"Sign in to another account…"` |
+| `sign_in_another` | `"Log in to a new account…"` |
 | `hide_mode_item` | `"Hide mode"`: the account menu's row that toggles hide mode, as Command-H does, checked while it is on |
 | `model_item` | `"Model: {model}"`: the account menu's row that opens the model picker, as Command-M does |
 | `model_item_unknown` | `"Model"`: that row while the session's model is not known |
 | `effort_item` | `"Effort: {effort}"`: the account menu's row that opens the effort picker, as Command-E does |
 | `effort_item_unknown` | `"Effort"`: that row while the session's effort is not known |
-| `server_title` | `"Server"` |
 | `server_description` | `"Your login and the server's name, as user@host."` |
 | `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |

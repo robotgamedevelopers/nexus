@@ -57,6 +57,7 @@
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
 #include "terminal_undo.h"
+#include "toggle_motion.h"
 #include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
@@ -65,6 +66,15 @@
 namespace nexus {
 namespace sync {
 class Sessions;
+}
+
+// The initial native window and the hotkey animation both read the active profile.
+inline PrUVec2 initialWindowExtent(const UiMetrics& ui) {
+    return {uint32_t(ui.window_width), uint32_t(ui.window_height)};
+}
+
+inline ToggleTiming overlayTiming(const UiMetrics& ui) {
+    return {ui.overlay_show_seconds, ui.overlay_hide_seconds, ui.overlay_scale_from};
 }
 
 // How the window's own records are drawn. Its address owns the window's records (pr/ui_records.h).

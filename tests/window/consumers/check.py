@@ -35,6 +35,12 @@ def code(path):
 
 
 def errors(profile, rows, read=code):
+    @functools.lru_cache(None)
+    def definitions(path):
+        # A call, a forward declaration or a stale case label cannot stand in
+        # for the body of the C++ test.
+        return set(re.findall(r"\b(?:void|int|bool|auto)\s+(\w+)\s*\([^;{}]*\)\s*\{", read(path)))
+
     expected, seen = set(settings(profile)), set()
     for where, line in rows:
         fields = line.split("\t")
@@ -56,7 +62,7 @@ def errors(profile, rows, read=code):
         try:
             if not re.search(re.escape(expression) + r"(?!\w)", read(path)):
                 yield f"{label}: missing read {expression!r} in {path}"
-            if not symbol.isidentifier() or not re.search(r"\b" + re.escape(symbol) + r"\s*\(", read(test_path)):
+            if symbol not in definitions(test_path):
                 yield f"{label}: missing test {test}"
         except OSError as error:
             yield f"{label}: {error}"
@@ -72,7 +78,7 @@ def self_test():
     for rows in ([], [row, row]):
         assert list(errors(profile, rows, files.get))
     assert list(errors({}, [row], files.get))
-    for file, replacement in (("src/a.cpp", "return m.width_extra;"), ("tests/a.cpp", "void redraw() {}")):
+    for file, replacement in (("src/a.cpp", "return m.width_extra;"), ("tests/a.cpp", "void draw(); void redraw() { draw(); }")):
         assert list(errors(profile, [row], {**files, file: replacement}.get))
 
 

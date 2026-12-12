@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "pr/color_space.h"
 #include "pr/compress_select.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
@@ -43,6 +44,7 @@
 #include "offscreen.h"
 #include "frame_host.h"
 #include "view.h"
+#include "platform_settings.h"
 #include "bus_line.h"
 #include "peer_talk.h"
 #include "credits_bubble.h"
@@ -200,6 +202,8 @@ struct FakeTerminals final : Terminals {
 
 // The sprint tab's page with no page: it records what the view asks of it, and shows a page or gives `problem`.
 struct FakeBoard final : Board {
+    double retrySeconds = 0;
+    void setRetrySeconds(double seconds) override { retrySeconds = seconds; }
     bool page = true;                           // show() declares a page; otherwise it gives `problem`
     std::string problem = "the board is down; run `nova-sprint up`";
     int shows = 0;                              // rounds the sprint tab showed
@@ -221,6 +225,8 @@ struct FakeBoard final : Board {
         return page;
     }
     void hidden() override { ++hiddens; }
+    bool backgroundUpdates = false;
+    void setBackgroundUpdates(bool enabled) override { backgroundUpdates = enabled; }
     void setTextScale(float k) override { scale = k; }
     void home() override { ++homes; }
     void reload() override { ++reloads; }
@@ -9090,18 +9096,20 @@ void scannerTwoThirdsAndGreyOverflowPill() {
 }
 
 void scannerDecaySettingIsDrawn() {
-    const auto none = scannerAt(0, 4, 0.5), shipped = scannerAt(0.7f, 4, 0.5), slower = scannerAt(1.5f, 4, 0.5);
-    CHECK(none.size() == 4 && shipped.size() == 4 && slower.size() == 4);
-    if (none.size() != 4 || shipped.size() != 4 || slower.size() != 4) return;
-    std::printf("scanner lamp 0 blue at decay 0, 0.7 (shipped), 1.5: %.3f %.3f %.3f; head %.3f\n", double(none[0].b),
+    const auto none = scannerAt(0, 4, 0.5), shipped = scannerAt(nexus::UiMetrics{}.scanner_decay_seconds, 4, 0.5);
+    const auto longer = scannerAt(0.7f, 4, 0.5), slower = scannerAt(1.5f, 4, 0.5);
+    CHECK(none.size() == 4 && shipped.size() == 4 && longer.size() == 4 && slower.size() == 4);
+    if (none.size() != 4 || shipped.size() != 4 || longer.size() != 4 || slower.size() != 4) return;
+    std::printf("scanner lamp 0 blue at decay 0, shipped, 1.5: %.3f %.3f %.3f; head %.3f\n", double(none[0].b),
         double(shipped[0].b), double(slower[0].b), double(shipped[3].b));
     // A lamp's brightness falls with the square of its light (view.cpp scannerLamp: it cools as a bulb does), so the
     // glow 0.73 s on is a smaller step of blue than its light.
-    CHECK(shipped[0].b > none[0].b + 0.12f && slower[0].b > shipped[0].b);
+    CHECK(shipped[0].b > none[0].b && longer[0].b > shipped[0].b);
+    CHECK(longer[0].b > none[0].b + 0.12f && slower[0].b > longer[0].b);
     const auto same = [](PrColor a, PrColor b) {
         return std::abs(a.r - b.r) < 0.001f && std::abs(a.g - b.g) < 0.001f && std::abs(a.b - b.b) < 0.001f;
     };
-    CHECK(same(none[3], shipped[3]) && same(shipped[3], slower[3]));
+    CHECK(same(none[3], shipped[3]) && same(shipped[3], longer[3]) && same(longer[3], slower[3]));
     // A trail: the lamps behind the head fall off toward the oldest.
     CHECK(shipped[2].b > shipped[1].b && shipped[1].b > shipped[0].b && shipped[3].b > shipped[2].b);
     // Reduced motion holds the head still and leaves no glow, whatever the decay.
@@ -14542,7 +14550,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     CHECK(near(fillOf(h, h.window()).a, 0.9f));
     CHECK(near(h.kit->theme.types[PrKitTextRole_Body].size, 30));
     CHECK(h.look.ui.bubble_padding_x == 12 && h.look.ui.entry_gap == 22);
-    CHECK(h.look.words.server_title == "Choose a host" && h.look.transcriptStyle.goalInk == 0x123456 &&
+    CHECK(h.look.words.server_description == "Choose a host" && h.look.transcriptStyle.goalInk == 0x123456 &&
         h.look.transcriptStyle.goalMaxWidthFraction == 0.5f);   // and the retired goal_label is still read, not refused
     CHECK(h.look.transcriptStyle.goalOutlineWidth == 6 && !h.look.transcriptStyle.toolChevron);
     CHECK(h.look.transcriptStyle.toolInks.at("Edit") == 0x9876ab);
@@ -14965,6 +14973,12 @@ void longEntriesLayOutAsWhole() {
     }
 }
 
+#include "consumers/ui_style.inc"
+#include "consumers/ui_options.inc"
+#include "consumers/ui_text.inc"
+#include "consumers/transcript_style.inc"
+#include "consumers/presentation.inc"
+
 // The default run: every case below, in order. The pull request runs the fast ones as shards side by side, each well
 // inside its 2 minutes: `--shard K/N` runs the fast cases whose place among them modulo N is K (ctest
 // window_input_shard_K, tests/window/CMakeLists.txt; tier_pr in tests/tiers.txt). `--slow` runs the cases marked slow,
@@ -15154,6 +15168,11 @@ const InputCase kInputCases[] = {
     {"stateCursorUnderTheLastText", [] { stateCursorUnderTheLastText(); }},
     {"lostDrawsTheOutlineNotTheIdleSquare", [] { lostDrawsTheOutlineNotTheIdleSquare(); }},
     {"stateCursorChangesNeverFlicker", [] { stateCursorChangesNeverFlicker(); }},
+    {"uiStyleConsumers", uiStyleConsumers},
+    {"uiOptionConsumers", uiOptionConsumers},
+    {"uiTextConsumers", uiTextConsumers},
+    {"transcriptStyleConsumers", transcriptStyleConsumers},
+    {"presentationConsumers", presentationConsumers},
     {"scannerDecaySettingIsDrawn", [] { scannerDecaySettingIsDrawn(); }},
     {"scannerPipsComeAndGoWhole", [] { scannerPipsComeAndGoWhole(); }, true},
     {"scannerCountThatComesAndGoesDrawsNothing", [] { scannerCountThatComesAndGoesDrawsNothing(); }, true},
@@ -15372,6 +15391,14 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--usage-card") {
         usageCardDrawsTheLockedLines();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--ui-consumers") {
+        uiStyleConsumers();
+        uiOptionConsumers();
+        uiTextConsumers();
+        transcriptStyleConsumers();
+        presentationConsumers();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--profile-knobs") {

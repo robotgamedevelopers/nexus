@@ -1,0 +1,26 @@
+account_picker_shortcuts	policy/rules/client/window.star	config.get("account_picker_shortcuts"	tests/window/consumers/window.inc#windowConsumers
+account_switch_keys	policy/rules/client/window.star	config.get("account_switch_keys"	tests/window/consumers/window.inc#windowConsumers
+centered_account_menu	src/frame_host.cpp	view->windowApp.centeredAccounts	tests/window/consumers/window.inc#windowConsumers
+clock.am	policy/rules/client/window.star	settings.get("am"	tests/window/consumers/window.inc#windowConsumers
+clock.format	policy/rules/client/window.star	settings.get("format"	tests/window/consumers/window.inc#windowConsumers
+clock.months	policy/rules/client/window.star	settings.get("months"	tests/window/consumers/window.inc#windowConsumers
+clock.pm	policy/rules/client/window.star	settings.get("pm"	tests/window/consumers/window.inc#windowConsumers
+clock.visible	policy/rules/client/window.star	settings.get("visible"	tests/window/consumers/window.inc#windowConsumers
+clock.weekdays	policy/rules/client/window.star	settings.get("weekdays"	tests/window/consumers/window.inc#windowConsumers
+close_session.confirm	policy/rules/client/window.star	close["confirm"]	tests/policy/close_command.cpp#main
+copy_message_keys	policy/rules/client/window.star	config.get("copy_message_keys"	tests/window/consumers/window.inc#windowConsumers
+find_bar_keys	policy/rules/client/window.star	config.get("find_bar_keys"	tests/window/consumers/window.inc#windowConsumers
+find_keys	policy/rules/client/window.star	config.get("find_keys"	tests/window/consumers/window.inc#windowConsumers
+hide_when_apps_open	src/main.cpp	surface.hideWhenAppsOpen	tests/window/consumers/window.inc#windowConsumers
+hold_on_enter	policy/rules/client/window.star	config.get("hold_on_enter", False) and not _nexus_command	tests/policy/take_queue.cpp#main
+model_effort_keys	policy/rules/client/window.star	config.get("model_effort_keys"	tests/window/consumers/window.inc#windowConsumers
+notification_quiet_ais	src/frame_host.cpp	surface.quietAIs.begin()	tests/window/consumers/window.inc#windowConsumers
+output_selection_keys	policy/rules/client/window.star	config.get("output_selection_keys"	tests/window/consumers/window.inc#windowConsumers
+overlay_hotkey.code	src/window_app.cpp	code == std::string_view(name.data, name.size)	tests/window/consumers/window.inc#windowConsumers
+overlay_hotkey.modifiers	src/window_app.cpp	chord(std::string(mods)	tests/window/consumers/window.inc#windowConsumers
+overlay_opacity	src/view.cpp	faded(rgb(look.colors.background), look.overlayOpacity)	tests/window/consumers/window.inc#windowConsumers
+quote_style.outline_width	src/view.cpp	"app.quote_width"	tests/window/consumers/window.inc#windowConsumers
+quote_style.show_marks	src/view.cpp	"app.quote_marks"	tests/window/consumers/window.inc#windowConsumers
+sign_in_on_select	src/frame_host.cpp	view->windowApp.signInOnSelect	tests/window/consumers/window.inc#windowConsumers
+tab_labels	policy/rules/client/window.star	config.get("tab_labels"	tests/window/consumers/window.inc#windowConsumers
+ui_palette	src/view.cpp	colors.palette.find(key)	tests/window/consumers/ui_options.inc#themeOptionConsumers

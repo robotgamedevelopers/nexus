@@ -9,7 +9,7 @@
 // renderCue, the voice's own synthesis, so a person can hear them without the window: nothing is played. Each argument
 // after DIR, NAME=FROM_HZ,TO_HZ,DURATION_MS,GAIN[,NOTES[,SYNTH[,KEEP]]][+...], writes one more sound to audition,
 // DIR/NAME.wav: its parts one after another, each cut to its first KEEP notes when KEEP is set; or NAME={...}, a sounds
-// entry as the config takes it (shapes, parts, the shipped "chick" by name).
+// entry as the config takes it (shapes, parts, the audition preset "chick" by name).
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -471,12 +471,9 @@ bool writeWavs(const std::string& dir, int extra, char** specs) {
         const std::string spec = specs[i];
         const auto eq = spec.find('=');
         if (eq != std::string::npos && eq + 1 < spec.size() && spec[eq + 1] == '{') {
-            // NAME={...}: a sounds entry as the config takes it (parts, shapes and all), beside the shipped `chick`.
+            // NAME={...}: a sounds entry as the config takes it (parts, shapes and all), beside the audition preset `chick`.
             AccountSurface one;
-            const std::string config = read("policy/rules/config.json");
-            const auto at = config.find("\"chick\": {");
-            const std::string chick = at == std::string::npos ? "{}" :
-                config.substr(at + 9, config.find('}', at) + 1 - at - 9);
+            const std::string chick = R"({"noise":true,"duration_ms":8,"attack_ms":0.2,"decay_ms":5,"gain":0.09})";
             if (!readSurfaceFrom("{\"sounds\": {\"chick\": " + chick + ", \"session_close\": " + spec.substr(eq + 1) + "}}",
                                  one) || one.sessionCloseChirp.gain <= 0) {
                 std::fprintf(stderr, "ui_audio_cue_unit: %s is not a sounds entry the config takes\n", spec.c_str());
@@ -512,6 +509,39 @@ bool writeWavs(const std::string& dir, int extra, char** specs) {
     return true;
 }
 
+// Change each name independently. A swapped field or a dropped override must change the samples.
+void configuredCuesReachTheVoice() {
+    const std::pair<const char*, Chirp AccountSurface::*> cues[] = {
+        {"cancel", &AccountSurface::cancelChirp},
+        {"close", &AccountSurface::closeChirp},
+        {"modal_open", &AccountSurface::modalOpenChirp},
+        {"session_menu_open", &AccountSurface::sessionMenuOpenChirp},
+        {"session_close", &AccountSurface::sessionCloseChirp},
+        {"confirm", &AccountSurface::confirmChirp},
+        {"dialog", &AccountSurface::dialogChirp},
+        {"discard", &AccountSurface::discardChirp},
+        {"hold", &AccountSurface::holdChirp},
+        {"nudge", &AccountSurface::nudgeChirp},
+        {"open", &AccountSurface::openChirp},
+        {"ready", &AccountSurface::readyChirp},
+        {"send", &AccountSurface::sendChirp},
+        {"session_new", &AccountSurface::sessionNewChirp},
+        {"startup", &AccountSurface::startupChirp},
+        {"step", &AccountSurface::stepChirp},
+        {"select", &AccountSurface::selectChirp},
+        {"tab", &AccountSurface::tabChirp},
+    };
+    const auto expected = renderCue(Chirp{390, 730, 172, 0.13f}, kRate);
+    CHECK(!expected.empty());
+    for (const auto& [name, member] : cues) {
+        AccountSurface surface;
+        const auto config = std::string(R"({"sounds":{")") + name +
+            R"(":{"from_hz":390,"to_hz":730,"duration_ms":172,"gain":0.13}}})";
+        CHECK(readSurfaceFrom(config, surface));
+        check(renderCue(surface.*member, kRate) == expected, name, __LINE__);
+    }
+}
+
 // The config refuses a notes count that is not a whole number from 1 to 4.
 void notesAreAWholeNumberFromOneToFour() {
     for (const char* bad : {"0", "5", "1.5", "true"}) {
@@ -530,6 +560,7 @@ int main(int argc, char** argv) {
     shippedNudgeDarkIsTheNudgeSound();
     oneNoteRendersAsBefore();
     notesStepCleanly();
+    configuredCuesReachTheVoice();
     notesAreAWholeNumberFromOneToFour();
     closeCueIsDistinct();
     cancelLetsGo();

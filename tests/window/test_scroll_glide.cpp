@@ -466,6 +466,43 @@ void profileTuningKeepsTheSameLandingRules() {
     CHECK(tap.page.y == tap.page.range && tap.s.overscroll() == 0 && !tap.s.busy());
 }
 
+void profileCurvesAndStopConditions() {
+    UiScroll tuning;
+    tuning.coast_decay_per_ms = 0.96;
+    tuning.hold_tap_seconds = 0.5;
+    tuning.spring_omega = 2;
+    tuning.rubber_band_coefficient = 1;
+    CHECK(near(coastRate(tuning), -1000 * std::log(0.96), 1e-9));
+    CHECK(holdGoal(30, 400, 0.75, tuning) == 130);
+    CHECK(near(springOffset(10, 0, 0.5, tuning), 20 * std::exp(-1.), 1e-9));
+    CHECK(near(rubberBand(100, 100, tuning), 50, 1e-9));
+
+    // A coast must satisfy both tolerances unless the deadline wins first.
+    Rig distance, speed, both, deadline;
+    distance.s.tuning.settle_pixels = both.s.tuning.settle_pixels = 100;
+    speed.s.tuning.settle_speed = both.s.tuning.settle_speed = 1000;
+    deadline.s.tuning.coast_max_seconds = 0.01;
+    for (Rig* r : {&distance, &speed, &both, &deadline}) {
+        r->notch(1);
+        r->frame();
+        r->frame(0.05);
+    }
+    CHECK(distance.s.busy() && speed.s.busy());
+    CHECK(!both.s.busy() && both.page.y == kLine);
+    CHECK(!deadline.s.busy() && deadline.page.y == kLine);
+
+    Rig normal, bigger, shortSpring;
+    bigger.s.tuning.bump_pixels = normal.s.tuning.bump_pixels * 2;
+    shortSpring.s.tuning.spring_max_seconds = 0.01;
+    for (Rig* r : {&normal, &bigger, &shortSpring}) {
+        r->page.y = r->page.range;
+        r->notch(1);
+        r->frames(0.08);
+    }
+    CHECK(normal.s.overscroll() > 0 && bigger.s.overscroll() > normal.s.overscroll());
+    CHECK(!shortSpring.s.busy() && shortSpring.s.overscroll() == 0);
+}
+
 void aPageThatScrollsItselfKeepsItsPlace() {
     Rig r;
     r.down(1);
@@ -496,6 +533,7 @@ void leavingTheScreenEndsWhereItWasGoing() {
 int main() {
     theCurves();
     profileTuningKeepsTheSameLandingRules();
+    profileCurvesAndStopConditions();
     aTapMovesExactlyOneLine();
     aHoldScrollsWhileHeldAndCoastsToRest();
     focusLossOtherKeysAndPressesEndAHold();

@@ -95,6 +95,7 @@
 #include "url_opener.h"
 #include "remote_terminals.h"
 #include "view.h"
+#include "platform_settings.h"
 #include "window_app.h"
 #include "voice/speech.h"
 #include "voice_window.h"
@@ -436,9 +437,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     // iPad and an iPhone alike the AI's replies and the person's messages take the column's whole width, where a desktop
     // holds them to two thirds (View::fullWidthMessages; ui_flags.mobile_full_width_replies). Glenn, 2026-12-02: "Both
     // limits collapse when we are on smaller platforms like ipad and phone."
-    a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
-    a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
-    a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
+    applyMobileSettings(a.view);
     // The cover comes off once the frame before this one, drawn since the app came back, has been presented.
     a.iosLock->frameBegins();
     // The authenticator's answers, then the time: the frame draws the lock screen unless the lock is unlocked now.
@@ -501,9 +500,10 @@ bool laidOut(void* context, PrStudioWindow* window) {
 
 void trace(void* context, const PrStudioWindowFrameTimes* t) {
     App& a = appOf(context);
-    if (a.view.windowApp.surface.flags.performance_recording)
+    recordIfEnabled(a.view.windowApp.surface.flags, [&] {
         a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
             {t->total, t->wait, t->build, t->scene, t->play, t->render, t->gap, t->inputWait, t->extent.x, t->extent.y});
+    });
     HitchDetector& hitch = a.hitch;
     if (hitch.inFrame()) {
         hitch.add(Phase::Layout, t->build);

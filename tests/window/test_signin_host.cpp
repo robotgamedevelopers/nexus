@@ -279,6 +279,33 @@ void refusalSaysThePolicysSentence() {
     f.signIn.received(offering("tokWindowA1", lookalike, "studio"));
     f.signIn.step();
     CHECK(f.opened.empty() && f.signIn.problem == "That sign-in address is not one nexus opens (fixture).");
+    Fixture g("studio.local", "studio");
+    g.signIn.words = &words;
+    words.sign_in_locked = "Locked here";
+    words.sign_in_other_tab = "Other tab";
+    words.sign_in_other_window = "Other window";
+    words.sign_in_opening = "In progress";
+    words.sign_in_callback_gone = "Page closed";
+    sync::SignInOffer offer;
+    offer.id = 3;
+    offer.account = "claude-main";
+    offer.provider = "claude";
+    offer.opener = "tokWindowA1";
+    CHECK(g.signIn.reopen(offer) == "In progress");
+    offer.opener = "other";
+    CHECK(g.signIn.reopen(offer) == "Other window");
+    g.signIn.claimSessions[offer.account] = 9;
+    CHECK(g.signIn.reopen(offer) == "Other tab");
+    g.signIn.lock();
+    CHECK(g.signIn.reopen(offer) == "Locked here");
+    Fixture remote("studio.local", "laptop");
+    remote.signIn.words = &words;
+    remote.signIn.received(offering("tokWindowA1", kUrl, "laptop"));
+    remote.signIn.step();
+    offer.opener = "tokWindowA1";
+    offer.host = "studio";
+    offer.url = sync::SecretValue(kUrl);
+    CHECK(remote.signIn.reopen(offer) == "Page closed");
 }
 
 void deliberateSwitchOnly() {
@@ -316,7 +343,11 @@ void pastedCodeAnywhere() {
     std::pair<sync::SessionId, std::string> tab{9, "antigravity-main"};
     f.signIn.forwardPage = [](auto&&...) -> std::unique_ptr<SignInForward> { CHECK(false); return {}; };
     f.signIn.activeTab = [&] { return tab; };
+    UiText words;
+    words.sign_in_code_name = "Confirmation";
+    words.sign_in_code_hint = "Enter the code";
     LinkSecrets secrets;
+    secrets.words = &words;
     secrets.port = &f.port;
     secrets.signIn = &f.signIn;
     f.signIn.opener.showAccount("antigravity-main");
@@ -338,8 +369,8 @@ void pastedCodeAnywhere() {
     CHECK(secrets.showing() == nullptr);
     tab = {9, "antigravity-main"};
     const SecretAsk* ask = secrets.showing();
-    CHECK(ask != nullptr && (ask->id & LinkSecrets::kCodeAsk) != 0 && ask->what == "sign-in code" &&
-          ask->account == "antigravity-main");
+    CHECK(ask != nullptr && (ask->id & LinkSecrets::kCodeAsk) != 0 && ask->what == "Confirmation" &&
+          ask->why == "Enter the code" && ask->account == "antigravity-main");
     if (ask == nullptr) return;
     // Escape puts it away; Sign in in the tab asks again; what was typed is wiped.
     secrets.type("partial");

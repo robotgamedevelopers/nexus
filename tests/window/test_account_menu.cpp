@@ -381,6 +381,52 @@ void pressOnAnotherTabNeverOpens() {
     CHECK(w.model.tab(w.model.active()).name == "stella");
 }
 
+// Change the palette and the mark independently of the selected tab's colours.
+void customAccountMenuPaint() {
+    Window w;
+    auto& style = w.view.windowApp.surface.accountMenu;
+    style.join = false;
+    style.fill = 0x00ff00;
+    style.ink = 0xff0000;
+    style.mark = "*";
+    style.markInk = 0x0000ff;
+    style.radius = 7;
+    style.hoverFill = 0xffffff;
+    style.hoverOpacity = 0.25f;
+    const auto at = w.centre(w.tabNode("rowan"));
+    w.doublePress(at);
+    const auto& menu = w.view.accounts;
+    CHECK(menu.rowNodes.size() == kMenuRows);
+    if (menu.rowNodes.size() != kMenuRows) return;
+    const auto record = [&](PrLayoutNode n) {
+        return prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, n));
+    };
+    const auto decoration = [&](PrLayoutNode n) {
+        return prLayoutDecorationStyleRecord(w.tree, record(n).groups[PrLayoutGroup_Decoration]);
+    };
+    const auto color = [&](PrLayoutNode n) {
+        return prColorFromColor16(prLayoutColorStyleRecord(w.tree, record(n).groups[PrLayoutGroup_Color]).color);
+    };
+    const auto panel = decoration(menu.node);
+    const PrColor background = panel.background;
+    CHECK(background.g == 1 && background.r == 0 && background.b == 0 && background.a == 1);
+    CHECK(panel.radii[0].bits == prLayoutLengthPx(7).bits);
+    const auto label = prLayoutNodeFirstChild(w.tree, menu.rowNodes.front());
+    const auto mark = prLayoutNodeNextSibling(w.tree, label);
+    CHECK(mark != kPrLayoutNodeNone);
+    if (mark != kPrLayoutNodeNone) {
+        CHECK(w.looks(mark).text == "*");
+        CHECK(color(label).r == 1 && color(label).b == 0);
+        CHECK(color(mark).r == 0 && color(mark).b == 1);
+    }
+    w.slide(w.below(at, 1));
+    CHECK(menu.rowNodes.size() == kMenuRows);
+    if (menu.rowNodes.size() != kMenuRows) return;
+    const PrColor hover = decoration(menu.rowNodes[1]).background;
+    CHECK(hover.r == 1 && hover.g == 1 && hover.b == 1 && hover.a == 0.25f);
+    w.lift(at);
+}
+
 // The current account is marked, and only it. Plant: mark every row.
 void theCurrentAccountIsMarked() {
     Window w;
@@ -421,6 +467,26 @@ void theCurrentAccountIsMarked() {
 // Command-E does, with the draft kept. One window takes the key, another the row; both end the same. Plants: a row
 // mapped to another key's command (touch_keys.h kTouchMenuKeys), or the chosen row's action dropped (routeAccountMenu).
 void keyRowsDoWhatTheirKeysDo() {
+    for (const bool known : {false, true}) {
+        Window w;
+        auto& words = w.view.windowApp.surface.words;
+        words.hide_mode_item = "Quiet";
+        words.model_item = "Using {model}";
+        words.model_item_unknown = "No model";
+        words.effort_item = "Trying {effort}";
+        words.effort_item_unknown = "No effort";
+        w.view.sessionCapabilities = [known](std::string& model, std::string& effort, std::string&) {
+            if (known) { model = "example"; effort = "medium"; }
+        };
+        w.frame();
+        w.doublePress(w.centre(w.tabNode("rowan")));
+        const auto& rows = w.view.accounts.rows;
+        CHECK(rows.size() == kMenuRows);
+        if (rows.size() != kMenuRows) continue;
+        CHECK(rows[3].text == "Quiet");
+        CHECK(rows[4].text == (known ? "Using example" : "No model"));
+        CHECK(rows[5].text == (known ? "Trying medium" : "No effort"));
+    }
     struct Case { std::size_t row; PrAppKey key; PrAppKeyCode code; };
     const Case cases[] = {{3, PrAppKey('H'), PrAppKeyCode_KeyH}, {4, PrAppKey('M'), PrAppKeyCode_KeyM},
                           {5, PrAppKey('E'), PrAppKeyCode_KeyE}};
@@ -1363,6 +1429,7 @@ int main() {
     downThenAcrossStaysTheMenu();
     pressThenSidewaysDragMovesTheTab();
     pressOnAnotherTabNeverOpens();
+    customAccountMenuPaint();
     theCurrentAccountIsMarked();
     keyRowsDoWhatTheirKeysDo();
     theMenuSitsUnderTheHighlight(PrVec2{1376, 1032}, "iPad 13-inch");
