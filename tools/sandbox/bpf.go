@@ -87,7 +87,7 @@ type filterOpts struct {
 func filterOptsOf(w *wall) filterOpts {
 	var o filterOpts
 	switch {
-	case w.netDeny && len(w.netPorts) > 0:
+	case w.netDeny && len(w.netAllow) > 0:
 		o.net = netTCPOnly
 	case w.netDeny:
 		o.net = netClosed

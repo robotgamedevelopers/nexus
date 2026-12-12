@@ -126,7 +126,7 @@ func TestRulesetByABI(t *testing.T) {
 func TestRulesetNetAllowPorts(t *testing.T) {
 	t.Parallel()
 	w := testWall()
-	w.netDeny, w.netPorts = true, []uint16{11434}
+	w.netDeny, w.netAllow = true, []loopbackPort{{loopBoth, 11434}}
 	assert.Equal(t, []uint16{11434}, buildRuleset(w, 6, "").connectPorts)
 	assert.Empty(t, buildRuleset(w, 3, "").connectPorts)
 }

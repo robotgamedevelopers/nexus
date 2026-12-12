@@ -111,3 +111,26 @@ func TestLinuxNetAllowPorts(t *testing.T) {
 	assert.EqualValues(t, netBindTCP|netConnectTCP, rs.net)
 	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(w), "UDP, listen, accept and Fast Open stay closed")
 }
+
+// TestParseNetAllow: what each accepted spelling names, family and port.
+func TestParseNetAllow(t *testing.T) {
+	t.Parallel()
+	for entry, want := range map[string]loopbackPort{
+		"localhost:1":            {loopBoth, 1},
+		"LOCALHOST:65535":        {loopBoth, 65535},
+		"127.0.0.1:5432":         {loopV4, 5432},
+		"[::1]:5432":             {loopV6, 5432},
+		"[0:0:0:0:0:0:0:1]:8080": {loopV6, 8080},
+	} {
+		got, err := parseNetAllow(entry)
+		require.NoError(t, err, entry)
+		assert.Equal(t, want, got, entry)
+	}
+	var list []loopbackPort
+	for _, e := range []loopbackPort{{loopV4, 80}, {loopV4, 80}, {loopV6, 443}, {loopV6, 80}} {
+		list = addLoopback(list, e)
+	}
+	assert.Equal(t, []loopbackPort{{loopBoth, 80}, {loopV6, 443}}, list, "a port named twice is one pair, its families joined")
+	assert.Equal(t, []uint16{80, 443}, linuxConnectPorts(list))
+	assert.Empty(t, linuxConnectPorts(nil), "no --net-allow, no connect port")
+}
