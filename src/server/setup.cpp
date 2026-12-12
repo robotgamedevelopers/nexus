@@ -1,6 +1,7 @@
 // Setup: the first install from a build tree (server/setup.h, docs/setup.md).
 
 #include "server/setup.h"
+#include "linux_hotkey.h"
 
 #include "accounts/product_names.h"
 #include "accounts/registry.h"
@@ -391,33 +392,24 @@ const char* const kGnomeKeyPath = "/org/gnome/settings-daemon/plugins/media-keys
 const char* const kGnomeWmSchema = "org.gnome.desktop.wm.keybindings";
 const char* const kGnomeBinding = "<Alt>grave";
 
-// `text` in lower case (ASCII), as a desktop's name is compared.
-std::string lowered(std::string text) {
-    for (char& c : text)
-        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    return text;
-}
-
-// The person's step for the hotkey on a desktop setup does not bind itself (every one but GNOME), by its
-// XDG_CURRENT_DESKTOP, lowered: the one line or the one place to add Alt-` running `toggle`. Pure.
-std::string hotkeyStep(const std::string& desktop, const std::string& toggle) {
-    const auto is = [&](const char* name) { return desktop.find(name) != std::string::npos; };
+// The manual binding step on desktops where setup could not bind the key.
+std::string hotkeyStep(HotkeyDesktop desktop, const std::string& toggle) {
     // sway reads ~/.config/sway/config in place of its own /etc/sway/config, not as well: with no such file, the one
     // line made into one would be all of sway's config (no keys, no bar), so the step copies sway's own first.
-    if (is("sway"))
+    if (desktop == HotkeyDesktop::Sway)
         return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload` (with no "
                "such file yet, first `mkdir -p ~/.config/sway && cp /etc/sway/config ~/.config/sway/config`: sway reads "
                "yours in place of its own)";
-    if (is("hyprland"))
+    if (desktop == HotkeyDesktop::Hyprland)
         return "add `bind = ALT, grave, exec, " + toggle + "` to ~/.config/hypr/hyprland.conf (Hyprland reloads it)";
-    if (is("kde"))
+    if (desktop == HotkeyDesktop::Kde)
         return "KWin's shortcut service did not answer, so nothing was bound: run setup again from a terminal in the "
                "Plasma session (it binds Alt-` there), or in System Settings, Keyboard, Shortcuts, take Alt-` from "
                "KWin's \"Walk Through Windows of Current Application\", then Add New, Command or Script: `" + toggle +
                "`, and give it Alt-` (the key left of 1)";
-    if (is("river"))
+    if (desktop == HotkeyDesktop::River)
         return "add `riverctl map normal Alt grave spawn '" + toggle + "'` to ~/.config/river/init";
-    if (is("labwc"))
+    if (desktop == HotkeyDesktop::Labwc)
         return "add `<keybind key=\"A-grave\"><action name=\"Execute\" command=\"" + toggle +
                "\"/></keybind>` to the <keyboard> of ~/.config/labwc/rc.xml, then `labwc --reconfigure`";
     return "bind Alt-` (the key left of 1) in your desktop's keyboard shortcuts to the command `" + toggle +
@@ -1379,11 +1371,11 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             // hotkey: no Wayland client takes a key itself, so the desktop's shortcut runs `nexus --toggle`.
             const std::string toggle = program + " --toggle";
             const std::string gsettings = ports.which("gsettings");
-            const std::string desktop = lowered(ctx.desktop);
-            const bool named = !desktop.empty();
-            const bool gnome = (!named || desktop.find("gnome") != std::string::npos) && !gsettings.empty() &&
+            const auto desktop = hotkeyDesktop(ctx.desktop);
+            const bool named = desktop != HotkeyDesktop::Unset;
+            const bool gnome = (!named || desktop == HotkeyDesktop::Gnome) && !gsettings.empty() &&
                 ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true).code == 0;
-            const bool kde = desktop.find("kde") != std::string::npos;
+            const bool kde = desktop == HotkeyDesktop::Kde;
             if (kde && o.dryRun) {
                 s.did("bind Alt-` in KDE to `" + toggle + "` (kglobalaccel), and take Alt-` and Alt-~ from KWin's \"" +
                       kKdeWalk + "\" and its reverse");
