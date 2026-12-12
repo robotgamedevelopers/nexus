@@ -115,7 +115,12 @@ def closed_pick(run, number, head_repo, branch_shared, closed_at):
 def closed(number, branch, head_repo):
     """Cancel the closed pull request's runs. Its state is read again first and before each pass of cancels: one open
     again keeps every run. A fork's pull request runs this with a read-only token, whose cancel answers 403: that is
-    said, and the run is not red."""
+    said, and the run is not red. So is a fork deleted before its PR closed: the event gives no head repository
+    (HEAD_REPO empty), so there is nothing to match its runs by, and its runs ran on a read-only token anyway."""
+    if not head_repo:
+        print(f"#{number}'s head repository was deleted (a deleted fork): its runs cannot be matched and are left to "
+              "run out; nothing cancelled")
+        return
     state = {}
 
     def still_closed():

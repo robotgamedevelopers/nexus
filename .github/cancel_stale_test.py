@@ -46,6 +46,8 @@ class FakeGitHub:
             self.pr_reads += 1
             return {"number": 2014, "state": state, "closed_at": self.closed_at if state == "closed" else None}
         if method == "GET" and path == "pulls":
+            if query["head"].startswith(":"):  # GitHub refuses a head with no owner
+                raise urllib.error.HTTPError(path, 422, "Unprocessable Entity", {}, None)
             return []
         if method == "GET" and path == "actions/runs":
             if query.get("page", 1) > 1 or query["status"] != "queued":
@@ -127,6 +129,14 @@ class Closed(unittest.TestCase):
         self.assertEqual(fake.cancelled, [])
         self.assertIn("403", out)
         self.assertIn("fork", out)
+
+    def test_deleted_fork_is_logged_and_not_red(self):
+        # A fork deleted before its pull request closed: the event's head.repo is null, so HEAD_REPO is empty.
+        fake = FakeGitHub([run(rid=1, repo="someone/nexus")], cancel_status=403)
+        out = closed(fake, head_repo="")
+        self.assertEqual(fake.cancelled, [])
+        self.assertIn("deleted", out)
+        self.assertEqual(fake.pr_reads, 0)
 
     def test_403_on_our_own_branch_is_red(self):
         fake = FakeGitHub([run(rid=1)], cancel_status=403)
