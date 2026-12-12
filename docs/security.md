@@ -29,7 +29,10 @@ there, so text a login file prints comes before the server's line; the window th
 bound to its request: the command exited 0, the line is the last of its output and the only CONNECT line in it, and it
 ends with the nonce the window made for this bootstrap (16 random bytes) and wrote on the command's standard input,
 never in its arguments or environment (`NEXUS_CONNECT_NONCE=stdin` says only where it is). A nexus-server from before
-the nonce is refused with a line saying to update it (`src/link/bootstrap.h`). The server authenticates the machine and account that can connect over SSH. It does not depend on a
+the nonce is refused with a line saying to update it (`src/link/bootstrap.h`). The boundary is text, not code: a login
+file that can run code already owns the account (it can read the key the server prints, or run a server of its own
+that reads the nonce from the same standard input), so the nonce defeats text a login file prints, a stray or forged
+CONNECT line, and does not defend against code it runs. The server authenticates the machine and account that can connect over SSH. It does not depend on a
 client-side unlock claim. Provider credentials and SSH authentication are unchanged by the client access decision.
 
 ## Links the window opens

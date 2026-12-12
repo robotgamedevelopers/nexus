@@ -363,6 +363,38 @@ void mobile_bootstrap_reports_the_step() {
     CHECK(sync::refusalIn(why) == upgrade);
 }
 
+// The refusals of a CONNECT line not bound to its request give a phone the short caption, like every other step: never
+// the command, the host, either key or the nonce (audit r2, identity, rebased onto the mobile captions).
+void mobile_bootstrap_refuses_unbound_line_briefly() {
+    Bootstrap b;
+    b.host = std::string(180, 'x') + ".example";
+    const std::string forged = "NEXUS CONNECT 60500 AAAAAAAAAAAAAAAAAAAAAA";
+    const std::string real = "NEXUS CONNECT 60001 " + std::string(kKey);
+    auto caption = [&](const CommandRunner& run) {
+        Connect c;
+        std::string why;
+        CHECK(!bootstrap(b, run, &c, &why, true));
+        CHECK(c.port.empty() && c.key.empty());
+        CHECK(why.size() <= 48 && why.find_first_of("\t\r\n") == std::string::npos);
+        CHECK(why.find(kKey) == std::string::npos && why.find("AAAAAAAAAAAAAAAAAAAAAA") == std::string::npos &&
+              why.find("example") == std::string::npos);
+        return why;
+    };
+    using End = CommandResult::End;
+    CHECK(caption(serverAnswers(forged + "\n", real)) == "The server sent an invalid reply.");
+    CHECK(caption(serverAnswers(forged + "\nx", real)) == "The server sent an invalid reply.");
+    CHECK(caption([&](const Command&, int) { return result(End::Exited, 0, real + "\n", ""); }) ==
+          "Update nexus-server on the server.");
+    CHECK(caption([&](const Command&, int) {
+              return result(End::Exited, 0, withNonce(real, std::string(kNonceDigits, '0')) + "\n", "");
+          }) == "The server sent an invalid reply.");
+    // The one bound line is still taken on a phone.
+    Connect c;
+    std::string why;
+    CHECK(bootstrap(b, serverAnswers("motd\n", real), &c, &why, true));
+    CHECK(c.port == "60001" && c.key == kKey);
+}
+
 // The line is taken only when it is bound to this request (audit r2, identity): the remote runs nexus-server new
 // through the login shell, so what a login file prints comes before the server's own line. Each case is refused, the
 // key of neither line is quoted, and nothing is handed back.
@@ -663,6 +695,7 @@ const Case kCases[] = {
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
     {"mobile_bootstrap_reports_the_step", mobile_bootstrap_reports_the_step},
+    {"mobile_bootstrap_refuses_unbound_line_briefly", mobile_bootstrap_refuses_unbound_line_briefly},
     {"bootstrap_takes_only_its_own_line", bootstrap_takes_only_its_own_line},
     {"server_reads_and_echoes_the_nonce", server_reads_and_echoes_the_nonce},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
