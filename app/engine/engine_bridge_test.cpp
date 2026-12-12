@@ -149,6 +149,55 @@ int main() {
             (void)::kill(gc_pid, SIGKILL);
         }
         CHECK(gc_dead);
+
+        // 4. host_has_grant must consult bridge_caps (never fail open for untrusted-ai or empty actor/grant).
+        {
+            std::string out_json;
+            bool handled = false;
+            CHECK(eng.dispatch_starlark_capability("host_has_grant", R"({"actor":"untrusted-ai","grant":"fleet.run"})", out_json, handled));
+            CHECK(handled && out_json == "false");
+            CHECK(eng.dispatch_starlark_capability("host_has_grant", R"({"actor":"","grant":"admin"})", out_json, handled));
+            CHECK(handled && out_json == "false");
+            CHECK(eng.dispatch_starlark_capability("host_has_grant", R"({"actor":"admin-ai","grant":"nova.cli.bridge"})", out_json, handled));
+            CHECK(handled && out_json == "true");
+        }
+
+        // 5. host_store_commit refuses forging fleet_history (kind="history") and empty kind/name.
+        {
+            std::string out_json;
+            bool handled = false;
+            CHECK(!eng.dispatch_starlark_capability(
+                "host_store_commit",
+                R"({"actor":"emma","reason":"forge","ops":[{"op":"put","kind":"history","name":"0001","after":{"fake":true}}]})",
+                out_json, handled));
+            CHECK(handled);
+            CHECK(!eng.dispatch_starlark_capability(
+                "host_store_commit",
+                R"({"actor":"emma","reason":"empty","ops":[{"op":"put","kind":"","name":"x","after":{}}]})",
+                out_json, handled));
+            CHECK(handled);
+        }
+
+        // 6. host_store_history with max_count <= 0 must not return unbounded records.
+        {
+            std::string out_json;
+            bool handled = false;
+            CHECK(eng.dispatch_starlark_capability(
+                "host_store_commit",
+                R"({"actor":"emma","reason":"seed","ops":[{"op":"put","kind":"machine","name":"m1","after":{"host":"m1"}}]})",
+                out_json, handled));
+            CHECK(eng.dispatch_starlark_capability(
+                "host_store_history",
+                R"({"max_count":0})",
+                out_json, handled));
+            CHECK(out_json.find("\"items\":[]") != std::string::npos);
+            CHECK(eng.dispatch_starlark_capability(
+                "host_store_history",
+                R"({"max_count":-5})",
+                out_json, handled));
+            CHECK(out_json.find("\"items\":[]") != std::string::npos);
+        }
+
         eng.close();
     }
 
