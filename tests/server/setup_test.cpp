@@ -548,6 +548,7 @@ void kde() {
 // put there (no build isolation, which fetched an unpinned setuptools>=68 and ran it) and add no dependency of their own.
 void python() {
     const std::string lock = "/src/policy/requirements.lock";
+    const std::vector<std::string> recordStep = {"/s/venv/bin/python", "-I", "-S", "-c", venvRecordScript()};
     const std::vector<std::string> check = {"/s/venv/bin/python", "-I", "-c", venvCheckScript()};
     const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((uvSteps == std::vector<std::vector<std::string>>{
@@ -556,6 +557,7 @@ void python() {
          "--require-hashes", "--only-binary", ":all:", "-r", lock},
         {"/bin/uv", "pip", "install", "--link-mode", "copy", "--no-cache", "--python", "/s/venv/bin/python",
          "--no-build-isolation", "--no-deps", "/src/policy", "/src/drivers/rpc"},
+        recordStep,
         check}));
     // Every uv step copies and keeps no cache past itself: with uv's Linux default (hard links into its cache) a
     // write to the live venv is a write to the cache, and the next venv built from it would carry it.
@@ -565,8 +567,8 @@ void python() {
         CHECK(mode != step.end() && mode + 1 != step.end() && *(mode + 1) == "copy");
         CHECK(std::find(step.begin(), step.end(), "--no-cache") != step.end());
     }
-    // A venv already there is not made again (the two installs and the check).
-    CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 3);
+    // A venv already there is not made again (the two installs and the two checks).
+    CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 4);
     const auto pipSteps = pythonSteps("", "/usr/bin/python3", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((pipSteps == std::vector<std::vector<std::string>>{
         {"/usr/bin/python3", "-m", "venv", "--prompt", "venv", "/s/venv"},
@@ -574,11 +576,14 @@ void python() {
          lock},
         {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--no-build-isolation", "--no-deps", "/src/policy",
          "/src/drivers/rpc"},
+        recordStep,
         check}));
-    // The check names every module nexus runs, requires each inside the venv, and holds files to their RECORD.
+    // The checks: files against their RECORD first, importing nothing; then every module nexus runs, inside the venv.
     const std::string script = venvCheckScript();
     for (const char* m : kVenvModules) CHECK(has(script, std::string("'") + m + "'"));
-    CHECK(has(script, "startswith(prefix)") && has(script, "does not match its RECORD") && has(script, "sys.exit(1"));
+    CHECK(has(script, "startswith(prefix)") && has(script, "sys.exit(1"));
+    const std::string records = venvRecordScript();
+    CHECK(has(records, "does not match its RECORD") && has(records, "sys.exit(1") && !has(records, "import_module"));
     // The lock itself: every requirement pinned with == and held by at least one sha256, and it names what the two
     // packages need: starlark (policy/pyproject.toml's dependency) and setuptools (their build backend).
     std::ifstream in(NEXUS_SOURCE_DIR "/policy/requirements.lock");

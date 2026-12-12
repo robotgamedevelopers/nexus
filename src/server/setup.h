@@ -176,8 +176,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
 // with uv when `uv` names it, else `python3`'s venv and pip; `haveVenv` when the interpreter is there already. What comes
 // from the network is source/policy/requirements.lock alone, each wheel by its sha256; nexus's own packages are then
 // built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply). uv
-// steps copy (--link-mode copy) and use no cache that outlives the step (--no-cache). The last step is the check
-// (venvCheckScript).
+// steps copy (--link-mode copy) and use no cache that outlives the step (--no-cache). The last two steps are the
+// checks (venvRecordScript, venvCheckScript).
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
                                                   bool haveVenv, const std::string& source);
@@ -186,10 +186,12 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
 inline constexpr const char* kVenvModules[] = {
     "nexus_policy", "ai_identity", "nova_steer", "starlark", "nexus_rpc", "nexus_rpc.driver", "nexus_rpc.enroll",
     "nexus_rpc.usage", "nexus_rpc.harness_fetch", "nexus_rpc.refresh_catalog", "nexus_rpc.broker_tools"};
-// The last python step, run with the new venv's Python (-I -c): every module in kVenvModules imports and lives inside
-// the venv (so an install sent elsewhere, by a pip.conf `target=` or anything else, is caught), and every installed
-// file with a hash in its distribution's RECORD matches it (so a file changed in a cache it was linked from is
-// caught). It runs before the marker is written and before rewriteVenvPaths edits the scripts' #! lines.
+// The last two python steps, run with the new venv's Python before the marker is written and before rewriteVenvPaths
+// edits the scripts' #! lines. First venvRecordScript with -I -S (no site, so not even a .pth of the venv runs): every
+// installed file in the venv's site-packages with a hash in its distribution's RECORD matches it (a file changed in a
+// cache it was linked from is caught). Only then venvCheckScript with -I: every module in kVenvModules imports and
+// lives inside the venv (an install sent elsewhere, by a pip.conf `target=` or anything else, is caught).
+std::string venvRecordScript();
 std::string venvCheckScript();
 
 // The file in the drivers' Python environment that names the lock it was made from: the sha256 of

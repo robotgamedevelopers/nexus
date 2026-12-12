@@ -344,27 +344,22 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::string> own = install;
     own.insert(own.end(), {"--no-build-isolation", "--no-deps", source + "/policy", source + "/drivers/rpc"});
     steps.push_back(own);
+    // Its files against their RECORD with nothing of the venv run (-S: no site, so no .pth), then what nexus imports.
+    steps.push_back({venvPython, "-I", "-S", "-c", venvRecordScript()});
     steps.push_back({venvPython, "-I", "-c", venvCheckScript()});
     return steps;
 }
 
-std::string venvCheckScript() {
-    std::string modules;
-    for (const char* m : kVenvModules) modules += std::string(modules.empty() ? "" : ", ") + "'" + m + "'";
-    return "import base64, hashlib, importlib, importlib.metadata as md, os, sys\n"
+std::string venvRecordScript() {
+    return "import base64, hashlib, importlib.metadata as md, os, sys, sysconfig\n"
            "prefix = os.path.realpath(sys.prefix) + os.sep\n"
+           "where = sorted({sysconfig.get_path('purelib'), sysconfig.get_path('platlib')})\n"
            "bad = []\n"
-           "for name in (" + modules + "):\n"
-           "    try:\n"
-           "        where = os.path.realpath(importlib.import_module(name).__file__)\n"
-           "    except Exception as e:\n"
-           "        bad.append('cannot import %s: %s' % (name, e))\n"
-           "        continue\n"
-           "    if not where.startswith(prefix):\n"
-           "        bad.append('%s is outside the venv: %s' % (name, where))\n"
-           "for d in md.distributions():\n"
-           "    if not os.path.realpath(str(d.locate_file(''))).startswith(prefix):\n"
-           "        continue\n"
+           "if not all(os.path.realpath(w).startswith(prefix) for w in where):\n"
+           "    bad.append('site-packages is outside the venv: %s' % where)\n"
+           "seen = 0\n"
+           "for d in md.distributions(path=where):\n"
+           "    seen += 1\n"
            "    for f in d.files or ():\n"
            "        if not f.hash:\n"
            "            continue\n"
@@ -377,6 +372,27 @@ std::string venvCheckScript() {
            "        got = base64.urlsafe_b64encode(hashlib.new(f.hash.mode, data).digest()).rstrip(b'=').decode()\n"
            "        if got != f.hash.value:\n"
            "            bad.append('%s does not match its RECORD' % p)\n"
+           "if not seen:\n"
+           "    bad.append('no installed distribution in %s' % where)\n"
+           "for line in bad:\n"
+           "    print('venv check: ' + line, file=sys.stderr)\n"
+           "sys.exit(1 if bad else 0)\n";
+}
+
+std::string venvCheckScript() {
+    std::string modules;
+    for (const char* m : kVenvModules) modules += std::string(modules.empty() ? "" : ", ") + "'" + m + "'";
+    return "import importlib, os, sys\n"
+           "prefix = os.path.realpath(sys.prefix) + os.sep\n"
+           "bad = []\n"
+           "for name in (" + modules + "):\n"
+           "    try:\n"
+           "        where = os.path.realpath(importlib.import_module(name).__file__)\n"
+           "    except Exception as e:\n"
+           "        bad.append('cannot import %s: %s' % (name, e))\n"
+           "        continue\n"
+           "    if not where.startswith(prefix):\n"
+           "        bad.append('%s is outside the venv: %s' % (name, where))\n"
            "for line in bad:\n"
            "    print('venv check: ' + line, file=sys.stderr)\n"
            "sys.exit(1 if bad else 0)\n";
@@ -1232,7 +1248,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 const Run p = ports.run(step, source, false);
                 if (p.code != 0) {
                     fs::remove_all(fresh, ec);
-                    if (&step == &steps.back())
+                    if (&step >= &steps[steps.size() - 2])
                         return s.fail(kExitFailed, "the check of the new " + venv + " (every module nexus runs, inside "
                                                    "it; every installed file against its RECORD) failed, so it is not "
                                                    "used (its output is above)");
