@@ -189,6 +189,7 @@ inline constexpr const char* kVenvLockMarker = "nexus-lock.sha256";
 // passed, mends the paths it names (rewriteVenvPaths), and puts it in place with replaceDir.
 inline constexpr const char* kVenvFreshSuffix = ".new";
 inline constexpr const char* kVenvOldSuffix = ".old";
+// Each venv step passes --prompt venv, so its activate scripts' prompt is "venv", never "venv.new".
 // A venv names its own path where it was made: the #! line of each console script (pip, starlark-python), the
 // activate scripts, and pyvenv.cfg's `command`. Before the swap these are rewritten from `fresh` to `live` (text files
 // in fresh/bin, not symlinks or binaries, and pyvenv.cfg), so the venv in place names no venv.new. The .pyc files

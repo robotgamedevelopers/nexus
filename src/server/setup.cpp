@@ -328,10 +328,10 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::vector<std::string>> steps;
     std::vector<std::string> install;
     if (!uv.empty()) {
-        if (!haveVenv) steps.push_back({uv, "venv", "--python", "3.12", venv});
+        if (!haveVenv) steps.push_back({uv, "venv", "--prompt", kVenvName, "--python", "3.12", venv});
         install = {uv, "pip", "install", "--python", venvPython};
     } else {
-        if (!haveVenv) steps.push_back({python3, "-m", "venv", venv});
+        if (!haveVenv) steps.push_back({python3, "-m", "venv", "--prompt", kVenvName, venv});
         install = {venvPython, "-m", "pip", "install", "--quiet"};
     }
     std::vector<std::string> pinned = install;
