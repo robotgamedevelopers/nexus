@@ -7,6 +7,7 @@
 #include "server/build_manifest.h"
 #include "server/builds.h"
 #include "server/home.h"
+#include "server/sha256.h"
 #include "server/install.h"
 #include "server/supervision.h"
 #include "wsl_version.h"
@@ -14,6 +15,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -324,10 +328,14 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::vector<std::string>> steps;
     std::vector<std::string> install;
     if (!uv.empty()) {
-        if (!haveVenv) steps.push_back({uv, "venv", "--python", "3.12", venv});
-        install = {uv, "pip", "install", "--python", venvPython};
+        // Copies, and no cache that outlives the step: with uv's Linux default (hard links into its cache) a write to
+        // the live venv is a write to the cache entry, and a later venv built from that cache comes out the same.
+        if (!haveVenv)
+            steps.push_back({uv, "venv", "--link-mode", "copy", "--no-cache", "--prompt", kVenvName, "--python", "3.12",
+                             venv});
+        install = {uv, "pip", "install", "--link-mode", "copy", "--no-cache", "--python", venvPython};
     } else {
-        if (!haveVenv) steps.push_back({python3, "-m", "venv", venv});
+        if (!haveVenv) steps.push_back({python3, "-m", "venv", "--prompt", kVenvName, venv});
         install = {venvPython, "-m", "pip", "install", "--quiet"};
     }
     std::vector<std::string> pinned = install;
@@ -336,7 +344,151 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     std::vector<std::string> own = install;
     own.insert(own.end(), {"--no-build-isolation", "--no-deps", source + "/policy", source + "/drivers/rpc"});
     steps.push_back(own);
+    // Its files against their RECORD with nothing of the venv run (-S: no site, so no .pth), then what nexus imports.
+    steps.push_back({venvPython, "-I", "-S", "-c", venvRecordScript()});
+    steps.push_back({venvPython, "-I", "-c", venvCheckScript()});
     return steps;
+}
+
+std::string venvRecordScript() {
+    // With -S, site never runs, and it is site that makes sys.prefix the venv: so the venv is found from the
+    // interpreter as invoked (<venv>/bin/python) and its pyvenv.cfg, and its site-packages from the venv scheme.
+    return "import base64, hashlib, importlib.metadata as md, os, sys, sysconfig\n"
+           "venv = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))\n"
+           "prefix = os.path.realpath(venv) + os.sep\n"
+           "bad = []\n"
+           "if not os.path.isfile(os.path.join(venv, 'pyvenv.cfg')):\n"
+           "    bad.append('not a venv: %s' % venv)\n"
+           "paths = sysconfig.get_paths(scheme='venv', vars={'base': venv, 'platbase': venv})\n"
+           "where = sorted({paths['purelib'], paths['platlib']})\n"
+           "if not all(os.path.realpath(w).startswith(prefix) for w in where):\n"
+           "    bad.append('site-packages is outside the venv: %s' % where)\n"
+           "seen = 0\n"
+           "for d in md.distributions(path=where):\n"
+           "    seen += 1\n"
+           "    for f in d.files or ():\n"
+           "        if not f.hash:\n"
+           "            continue\n"
+           "        p = d.locate_file(f)\n"
+           "        try:\n"
+           "            data = open(p, 'rb').read()\n"
+           "        except OSError as e:\n"
+           "            bad.append('%s: %s' % (p, e))\n"
+           "            continue\n"
+           "        got = base64.urlsafe_b64encode(hashlib.new(f.hash.mode, data).digest()).rstrip(b'=').decode()\n"
+           "        if got != f.hash.value:\n"
+           "            bad.append('%s does not match its RECORD' % p)\n"
+           "if not seen:\n"
+           "    bad.append('no installed distribution in %s' % where)\n"
+           "for line in bad:\n"
+           "    print('venv check: ' + line, file=sys.stderr)\n"
+           "sys.exit(1 if bad else 0)\n";
+}
+
+std::string venvCheckScript() {
+    std::string modules;
+    for (const char* m : kVenvModules) modules += std::string(modules.empty() ? "" : ", ") + "'" + m + "'";
+    return "import importlib, os, sys\n"
+           "prefix = os.path.realpath(sys.prefix) + os.sep\n"
+           "bad = []\n"
+           "for name in (" + modules + "):\n"
+           "    try:\n"
+           "        where = os.path.realpath(importlib.import_module(name).__file__)\n"
+           "    except Exception as e:\n"
+           "        bad.append('cannot import %s: %s' % (name, e))\n"
+           "        continue\n"
+           "    if not where.startswith(prefix):\n"
+           "        bad.append('%s is outside the venv: %s' % (name, where))\n"
+           "for line in bad:\n"
+           "    print('venv check: ' + line, file=sys.stderr)\n"
+           "sys.exit(1 if bad else 0)\n";
+}
+
+std::string lockHash(const std::string& source) {
+    std::string text;
+    if (!readFile(source + "/policy/requirements.lock", &text)) return "";
+    return sha256Hex(text);
+}
+
+bool venvMatchesLock(const std::string& venv, const std::string& hash) {
+    std::string had;
+    if (hash.empty() || !readFile(venv + "/" + kVenvLockMarker, &had)) return false;
+    while (!had.empty() && (had.back() == '\n' || had.back() == '\r' || had.back() == ' ')) had.pop_back();
+    return had == hash;
+}
+
+namespace {
+
+// Swaps the two paths in one step, where the system can: Linux renameat2 RENAME_EXCHANGE, macOS renamex_np RENAME_SWAP.
+bool exchangePaths(const std::string& a, const std::string& b) {
+#if defined(__linux__) && defined(SYS_renameat2)
+    constexpr unsigned kExchange = 1u << 1;   // RENAME_EXCHANGE (linux/fs.h)
+    return ::syscall(SYS_renameat2, AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), kExchange) == 0;
+#elif defined(__APPLE__)
+    return ::renamex_np(a.c_str(), b.c_str(), RENAME_SWAP) == 0;
+#else
+    (void)a;
+    (void)b;
+    errno = ENOSYS;
+    return false;
+#endif
+}
+
+} // namespace
+
+bool rewriteVenvPaths(const std::string& fresh, const std::string& live, std::string* why) {
+    std::vector<std::string> files = {fresh + "/pyvenv.cfg"};
+    std::error_code ec;
+    for (fs::directory_iterator it(fresh + "/bin", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code sec;
+        if (it->is_symlink(sec) || !it->is_regular_file(sec)) continue;
+        files.push_back(it->path().string());
+    }
+    for (const std::string& file : files) {
+        std::string text;
+        if (!readFile(file, &text) || text.find(fresh) == std::string::npos) continue;
+        if (text.find('\0') != std::string::npos) continue;   // a binary: no path of ours in a text line to mend
+        std::string mended;
+        std::size_t from = 0;
+        for (std::size_t at = text.find(fresh); at != std::string::npos; at = text.find(fresh, from)) {
+            mended.append(text, from, at - from);
+            mended += live;
+            from = at + fresh.size();
+        }
+        mended.append(text, from, std::string::npos);
+        struct stat st {};
+        const mode_t mode = ::stat(file.c_str(), &st) == 0 ? (st.st_mode & 07777) : 0644;
+        if (!writeFile(file, mended, mode, why)) return false;
+    }
+    return true;
+}
+
+bool replaceDir(const std::string& fresh, const std::string& live, std::string* why, bool exchange) {
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(live, ec))) {
+        if (::rename(fresh.c_str(), live.c_str()) == 0) return true;
+        *why = "cannot rename " + fresh + " to " + live + ": " + std::strerror(errno);
+        return false;
+    }
+    if (exchange && exchangePaths(fresh, live)) {
+        fs::remove_all(fresh, ec);   // now the old one
+        return true;
+    }
+    // No exchange here (a file system without it): the old one aside as .old, the fresh one in, the old one gone;
+    // put back if the fresh one cannot go in.
+    const std::string old = live + kVenvOldSuffix;
+    fs::remove_all(old, ec);
+    if (::rename(live.c_str(), old.c_str()) != 0) {
+        *why = "cannot rename " + live + " to " + old + ": " + std::strerror(errno);
+        return false;
+    }
+    if (::rename(fresh.c_str(), live.c_str()) != 0) {
+        *why = "cannot rename " + fresh + " to " + live + ": " + std::strerror(errno);
+        (void)::rename(old.c_str(), live.c_str());
+        return false;
+    }
+    fs::remove_all(old, ec);
+    return true;
 }
 
 std::string tabLine(const Options& o) {
@@ -880,7 +1032,10 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                              std::string(ctx.macos ? "`brew install cmake`" : "your cmake") + ")");
     }
     const std::string venvPython = dir + "/" + kVenvName + "/bin/python";
-    const bool venvReady = executable(venvPython) &&
+    // Ready only when it was made from the lock the checkout holds now: a lock changed since (a version or hash
+    // bumped) makes it again, as its marker (kVenvLockMarker) names another hash or none.
+    const std::string venvLock = lockHash(source);
+    const bool venvReady = executable(venvPython) && venvMatchesLock(dir + "/" + kVenvName, venvLock) &&
         ports.run({venvPython, "-I", "-c", "import nexus_policy, starlark, nexus_rpc"}, "/", true).code == 0;
     if (!venvReady) {
         uv = ports.which("uv");
@@ -1075,18 +1230,42 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         }
     }
 
-    // python: the drivers' launcher, inside the server directory.
+    // python: the drivers' launcher, inside the server directory. A venv.old left by a swap cut short (no exchange,
+    // the process gone between its two renames) is unused and unmarked: it goes first.
+    if (!o.dryRun) {
+        std::error_code ec;
+        fs::remove_all(dir + "/" + kVenvName + kVenvOldSuffix, ec);
+    }
     if (!venvReady) {
         const std::string venv = dir + "/" + kVenvName;
         if (o.dryRun) {
             s.did("make the drivers' Python environment " + venv + " with nexus_policy and nexus_rpc");
         } else {
-            const auto steps = pythonSteps(uv, python3, venv, venvPython, executable(venvPython), source);
+            // Never into the venv there: pip and uv keep a package already installed at the pinned version without
+            // checking its hash, so a changed file in it would outlive the lock. The old one stops being ready first
+            // (its marker goes), a fresh one is made beside it from the lock, marked once every step has passed, and
+            // only then put in its place; the running server's drivers use the old one until that moment.
+            std::error_code ec;
+            fs::remove(venv + "/" + kVenvLockMarker, ec);
+            const std::string fresh = venv + kVenvFreshSuffix;
+            fs::remove_all(fresh, ec);
+            const auto steps = pythonSteps(uv, python3, fresh, fresh + "/bin/python", false, source);
             for (const auto& step : steps) {
                 const Run p = ports.run(step, source, false);
-                if (p.code != 0)
+                if (p.code != 0) {
+                    fs::remove_all(fresh, ec);
+                    if (&step >= &steps[steps.size() - 2])
+                        return s.fail(kExitFailed, "the check of the new " + venv + " (every module nexus runs, inside "
+                                                   "it; every installed file against its RECORD) failed, so it is not "
+                                                   "used (its output is above)");
                     return s.fail(kExitFailed, "`" + step[0] + " " + step[1] + "` for " + venv + " exited " +
                                                std::to_string(p.code) + " (its output is above)");
+                }
+            }
+            if (!writeFile(fresh + "/" + kVenvLockMarker, venvLock + "\n", 0644, &why) ||
+                !rewriteVenvPaths(fresh, venv, &why) || !replaceDir(fresh, venv, &why)) {
+                fs::remove_all(fresh, ec);
+                return s.fail(kExitFailed, why);
             }
             s.did("made the drivers' Python environment " + venv);
         }
