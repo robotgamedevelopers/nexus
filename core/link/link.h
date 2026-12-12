@@ -91,6 +91,10 @@ private: std::intptr_t fd_ = -1;
 };
 
 bool udp_address_usable(const std::string& address);
+// True for an IPv4 or IPv6 literal that names no one host: INADDR_ANY, the IPv6 unspecified address (in6addr_any) or
+// its v4-mapped form (::ffff:0.0.0.0), however it is spelt ("::0", "0:0:0:0:0:0:0:0", ...). Bound, each listens on
+// every network.
+bool udp_address_unspecified(const std::string& address);
 Status resolve_host_address(const std::string& host, std::string& out_ip);
 
 struct ConnectInfo {
