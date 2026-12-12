@@ -4,6 +4,7 @@
 #include "store/status.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,14 +20,17 @@ namespace nexus::store {
 //   log            records, back to back. A record: u32 n (payload bytes, at least 1), u32 crc, u64 seq, then the
 //                  payload; crc is CRC-32C of n, seq and the payload. Numbers are little-endian. Records are numbered
 //                  1, 2, 3, ... with no gaps across the snapshot and the log.
+//                  When the caller writes framed payloads that allow trailing fields, the last record of a
+//                  batch includes a 20-byte trailer in its payload. A reader unaware of it sees one ordinary
+//                  record. Recovery returns the complete payload, trailer included.
 //   snapshot       u32 magic "NXSN", u32 format (1), u64 seq, u32 n, u32 crc, then n payload bytes; crc is CRC-32C of
 //                  the header's first 20 bytes and the payload. It stands for records 1..seq. Missing: seq 0.
 //   snapshot.tmp, log.new   a compaction in progress; removed by open.
 //
 // Open recovers: it removes the temporaries, checks the snapshot (written whole and synced before it got its name,
 // so a damaged one is a disk fault: Failed), then reads the log from the start and keeps the longest run of whole,
-// checksummed records numbered one after another. Whatever follows that run is a torn tail (bytes written and never
-// synced, cut short or damaged by the crash): open truncates the log there. It then syncs the log, cut or not, so that
+// checksummed records numbered one after another. A short tail may be a torn write. A damaged record
+// whose batch end is identifiable is kept aside before open truncates the log. It then syncs the log, cut or not, so that
 // the next record starts at a clean end and nothing it read is trusted before it is durable (a process that ended
 // between a write and its flush leaves bytes readable that no sync has made durable). Records the snapshot covers are
 // skipped; the first record after the snapshot must be seq + 1 (a gap is a disk fault: Failed).
@@ -62,6 +66,8 @@ namespace nexus::store {
 class Journal {
 public:
     static constexpr std::uint32_t kRecordHeader = 16;
+    static constexpr std::uint32_t kTrailer = 20;
+    static bool has_trailer(std::span<const std::uint8_t> payload, std::uint64_t seq);
     static constexpr std::uint32_t kSnapshotHeader = 24;
     static constexpr std::uint64_t kMaxPayload = 0xFFFFFFFFu;
 
@@ -78,8 +84,10 @@ public:
     //   NoKeepAside open cuts whole records past a damaged one without keeping them aside (as it did before)
     //   RefuseCovered open refuses a log damaged inside records its snapshot holds, as one that ends before the
     //               snapshot (as it did before), though nothing is lost
+    //   IgnoreBatchEnd open cuts a damaged end as an ordinary torn tail, like a reader before trailers
     enum class Fault {
-        None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside, RefuseCovered
+        None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside, RefuseCovered,
+        IgnoreBatchEnd
     };
 
     // Told what open() found, before it truncates: the last record number (k), the snapshot's (s) and the bytes of
@@ -94,10 +102,11 @@ public:
         std::uint64_t snapshot_seq = 0;
         Bytes snapshot;                 // empty when there is none
         std::vector<Bytes> records;     // the records after the snapshot, seq snapshot_seq + 1 onward
-        std::uint64_t cut_bytes = 0;    // the torn tail removed from the log
+        bool damaged_end = false;       // the cut held a batch end, even though no later record survived
+        std::uint64_t cut_bytes = 0;    // bytes removed from the log
         // Whole records past the cut (damage inside the log, not only a torn tail): the side file in the journal's
         // directory the cut bytes were kept in before the cut, how many whole records it holds, and the highest
-        // number. Empty and 0 when the cut held none.
+        // number. The counts are 0 when only a batch end was found.
         std::string aside;
         std::uint64_t aside_records = 0;
         std::uint64_t aside_last = 0;
@@ -109,7 +118,8 @@ public:
     Journal(Fs& fs, std::string dir, Fault fault = Fault::None, Observer* observer = nullptr);
 
     Status open(Recovery& out);
-    Status append(std::span<const std::uint8_t> payload);
+    enum class Payload { Opaque, Framed };
+    Status append(std::span<const std::uint8_t> payload, Payload kind = Payload::Opaque);
     Status sync();
     Status compact(std::span<const std::uint8_t> snapshot);
 
@@ -132,6 +142,7 @@ private:
     Fault fault_;
     Observer* observer_;
     std::unique_ptr<AppendFile> log_;   // the log, open while the journal is
+    std::optional<std::size_t> framed_end_;  // offset of the last pending header if its payload allows a trailer
     Bytes unwritten_;                   // the records appended since the last sync, back to back
     std::uint64_t last_ = 0;
     std::uint64_t durable_ = 0;

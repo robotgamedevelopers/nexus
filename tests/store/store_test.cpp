@@ -243,6 +243,8 @@ void test_journal() {
         CHECK(o.j->compact(span_of("12345")).code() == Status::Code::Refused);
         CHECK(fs.calls() == at && !fs.has("j/snapshot") && !fs.has("j/snapshot.tmp") && !o.j->failed());
         CHECK(o.j->last_seq() == 3 && o.j->durable_seq() == 3);
+        o.j->test_max_payload(Journal::kTrailer + 1);
+        CHECK(o.j->append(Bytes{1, 2}, Journal::Payload::Framed).code() == Status::Code::Refused);
         o.j->test_max_payload(Journal::kMaxPayload);
     }
     fs.crash(fs.plan_all(false));
@@ -1442,6 +1444,85 @@ Bytes later_record(std::uint8_t reader) {
 // go on in this format; an unframed record holding a kind its format does not have is refused, saying so; a record or
 // snapshot of a later format is read, past what it adds, unless it declares a reader this build is not.
 void test_formats() {
+    // The last record of a complete batch is not a short write. Keep it before cutting, even if no
+    // whole record follows it. A strict prefix, including a missing final byte, is still a torn tail.
+    {
+        MemFs base;
+        {
+            Opened o = open_store(base);
+            CHECK_OK(o.st);
+            o.s->begin_batch();
+            CHECK_OK(o.s->commit(1, made("ada")));
+            CHECK_OK(o.s->commit(1, std::vector<Change>{append("last")}));
+            CHECK(base.data("store/log").empty());
+            const auto calls = base.calls();
+            CHECK_OK(o.s->flush());
+            CHECK(base.calls() == calls + 2);
+        }
+        const Bytes log = base.data("store/log");
+        const auto begin = Journal::kRecordHeader + get_u32(log.data());
+        CHECK(begin + Journal::kRecordHeader + get_u32(log.data() + begin) == log.size());
+        CHECK(!Journal::has_trailer(std::span(log).subspan(Journal::kRecordHeader,
+              begin - Journal::kRecordHeader), 1));
+        CHECK(Journal::has_trailer(std::span(log).subspan(begin + Journal::kRecordHeader), 2));
+        // A later batch end with a matching length is not evidence about the record at the cut.
+        // Give it a valid independent CRC but the wrong sequence in both copies. Also exercise the
+        // header-only fallback by damaging one trailer byte and the scan by damaging the length.
+        for (const std::size_t fault : {std::size_t(0), std::size_t(4), std::size_t(8)}) {
+            MemFs other = base;
+            Bytes wrong = log;
+            auto* end = wrong.data() + wrong.size() - Journal::kTrailer;
+            put_u64(wrong.data() + begin + 8, 9);
+            put_u64(end + 8, 9);
+            put_u32(end + 16, crc32c(std::span(end, 16)));
+            if (fault == 8)
+                end[0] ^= 1;
+            else
+                wrong[begin + fault] ^= 1;
+            CHECK_OK(other.truncate("store/log", 0));
+            CHECK_OK(other.append("store/log", wrong));
+            Opened o = open_store(other);
+            CHECK_OK(o.st);
+            CHECK(o.report.records == 1 && !o.report.damaged_end && o.report.aside.empty());
+        }
+        StoreReaders readers;
+        CHECK_OK(Store::inspect_readers(base, "store", readers));
+        CHECK(readers.record_reader == 3 && readers.record_seq == 1);
+        {
+            MemFs failed = base;
+            failed.corrupt("store/log", begin);
+            const auto before = failed.data("store/log");
+            failed.fail_at(1);  // cannot create the side file
+            CHECK(!open_store(failed).st.is_ok());
+            CHECK(failed.data("store/log") == before);
+        }
+        {
+            MemFs extra = base;
+            extra.corrupt("store/log", begin);
+            CHECK_OK(extra.append("store/log", span_of("partial")));
+            Opened o = open_store(extra);
+            CHECK_OK(o.st);
+            CHECK(o.report.damaged_end && o.report.cut_bytes == log.size() - begin + 7);
+        }
+        for (std::size_t i = begin; i < log.size(); ++i) {
+            MemFs damaged = base;
+            damaged.corrupt("store/log", i);
+            const Bytes before = damaged.data("store/log");
+            Opened o = open_store(damaged);
+            CHECK_OK(o.st);
+            CHECK(o.report.records == 1 && o.report.aside_records == 0);
+            CHECK(o.report.damaged_end && !o.report.aside.empty());
+            if (!o.report.aside.empty())
+                CHECK(damaged.durable("store/" + o.report.aside) == Bytes(before.begin() + begin, before.end()));
+
+            MemFs torn = base;
+            CHECK_OK(torn.truncate("store/log", i));
+            Opened t = open_store(torn);
+            CHECK_OK(t.st);
+            CHECK(t.report.records == 1 && t.report.aside.empty() && t.report.cut_bytes == i - begin);
+        }
+    }
+
     // main's two records, then a step of this build's, then reopened
     {
         MemFs fs = journaled({fixture(kMainRecord2First), fixture(kMainRecord2Second)});
@@ -1800,7 +1881,9 @@ void test_instance() {
         Journal j(fs, "store");
         Journal::Recovery r;
         CHECK_OK(j.open(r));
-        CHECK(!r.records.empty() && r.records.back() == want.out());
+        CHECK(!r.records.empty() && Journal::has_trailer(r.records.back(), j.last_seq()));
+        CHECK(!r.records.empty() && r.records.back().size() == want.out().size() + Journal::kTrailer &&
+              std::equal(want.out().begin(), want.out().end(), r.records.back().begin()));
     }
     fs.crash(fs.plan_all(false));
     {
@@ -1892,7 +1975,9 @@ void test_ended_work() {
         Journal j(fs, "store");
         Journal::Recovery r;
         CHECK_OK(j.open(r));
-        CHECK(!r.records.empty() && r.records.back() == want.out());
+        CHECK(!r.records.empty() && Journal::has_trailer(r.records.back(), j.last_seq()));
+        CHECK(!r.records.empty() && r.records.back().size() == want.out().size() + Journal::kTrailer &&
+              std::equal(want.out().begin(), want.out().end(), r.records.back().begin()));
     }
     fs.crash(fs.plan_all(false));
     const std::vector<std::string> lines{"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
@@ -2003,7 +2088,9 @@ void test_closed() {
         Journal j(fs, "store");
         Journal::Recovery r;
         CHECK_OK(j.open(r));
-        CHECK(!r.records.empty() && r.records.back() == want.out());
+        CHECK(!r.records.empty() && Journal::has_trailer(r.records.back(), j.last_seq()));
+        CHECK(!r.records.empty() && r.records.back().size() == want.out().size() + Journal::kTrailer &&
+              std::equal(want.out().begin(), want.out().end(), r.records.back().begin()));
     }
     fs.crash(fs.plan_all(false));
     StoreOptions small;

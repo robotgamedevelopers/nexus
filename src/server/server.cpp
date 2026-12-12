@@ -705,7 +705,7 @@ StartOrder::Outcome Server::openStore(std::string* why) {
         return store_.busy() ? StartOrder::Outcome::Held : StartOrder::Outcome::Failed;
     }
     const store::OpenReport& r = store_.report();
-    std::fprintf(stderr, "nexus-server: store %s: %s, %zu session%s, %llu record%s replayed, %llu bytes of torn tail "
+    std::fprintf(stderr, "nexus-server: store %s: %s, %zu session%s, %llu record%s replayed, %llu bytes of log tail "
         "cut; its lock (on the directory) held\n", paths_.store.c_str(), r.fresh ? "new" : "opened", store_.size(),
         store_.size() == 1 ? "" : "s", static_cast<unsigned long long>(r.records), r.records == 1 ? "" : "s",
         static_cast<unsigned long long>(r.cut_bytes));
@@ -715,6 +715,10 @@ StartOrder::Outcome Server::openStore(std::string* why) {
             "the snapshot (to record %llu), and the old log is kept in %s/%s (check the disk)\n",
             paths_.store.c_str(), static_cast<unsigned long long>(r.aside_last), paths_.store.c_str(),
             r.aside.c_str());
+    } else if (r.damaged_end) {
+        std::fprintf(stderr, "nexus-server: store %s: DAMAGED: the last record failed validation despite its batch "
+            "trailer. The cut bytes are kept in %s/%s. Check the disk and restore from backup if needed.\n",
+            paths_.store.c_str(), paths_.store.c_str(), r.aside.c_str());
     } else if (r.aside_records > 0) {
         std::fprintf(stderr, "nexus-server: store %s: DAMAGED: the log held %llu whole record%s (to record %llu) "
             "past a damaged one, which could not be replayed; the cut bytes are kept in %s/%s, and the store goes on "
@@ -4057,6 +4061,9 @@ int storeCommand(const Paths& p, const std::vector<std::string>& args) {
                      "already holds; nothing is lost: a server's open would keep the old log in a side file and "
                      "open from the snapshot (to record %llu)\n", p.store.c_str(),
                      static_cast<unsigned long long>(r.aside_last));
+    } else if (r.damaged_end) {
+        std::fprintf(stderr, "nexus-server: store %s: DAMAGED: the last record failed validation despite its batch "
+                     "trailer. Opening the store would keep the cut bytes aside. Check the disk.\n", p.store.c_str());
     } else if (r.aside_records > 0) {
         std::fprintf(stderr, "nexus-server: store %s: DAMAGED: the log holds %llu whole record%s (to record "
                      "%llu) past a damaged one; a server's open would keep the cut bytes in a side file and go on "
@@ -4064,7 +4071,7 @@ int storeCommand(const Paths& p, const std::vector<std::string>& args) {
                      static_cast<unsigned long long>(r.aside_records),
                      r.aside_records == 1 ? "" : "s", static_cast<unsigned long long>(r.aside_last));
     }
-    std::printf("OK store %s: %s, %zu session%s, next session %llu, %llu record%s after the snapshot, %llu bytes of torn "
+    std::printf("OK store %s: %s, %zu session%s, next session %llu, %llu record%s after the snapshot, %llu bytes of log "
                 "tail a server's open would cut%s; nothing was changed\n",
                 p.store.c_str(), r.fresh ? "empty" : "read",
                 s->sessions().size(), s->sessions().size() == 1 ? "" : "s",

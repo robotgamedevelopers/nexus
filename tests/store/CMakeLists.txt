@@ -130,6 +130,14 @@ endfunction()
 # The spec, every invariant, no error: four writes (310k states), and records of two lengths. Eight TLC workers on the
 # spec (16 s on a loaded tlc runner host), four on the lengths (ctest counts each worker as one of its slots), eight on
 # the nightly instance.
+store_tlc_test(tlc_journal_batch_3 Journal JournalBatch3.cfg pass NIGHTLY)
+store_tlc_test(tlc_journal_batch_4 Journal JournalBatch4.cfg pass NIGHTLY)
+store_tlc_test(tlc_journal_lost_end Journal witnesses/JLostBatchEnd.cfg invariant PROPERTY BatchEndSaved)
+store_tlc_test(tlc_journal_legacy_ambiguity JournalLayout witnesses/JLegacyAmbiguous.cfg invariant
+               PROPERTY LegacyDistinguishable WALK --layout)
+store_tlc_test(tlc_journal_faulty_end JournalLayout JournalLayout.cfg invariant
+               PROPERTY TraceMatches WALK --layout --fault ignore-batch-end)
+store_tlc_test(tlc_journal_layout JournalLayout JournalLayout.cfg pass WALK --layout)
 store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
@@ -159,6 +167,11 @@ store_tlc_test(tlc_journal_witness_refuse_covered Journal witnesses/JRefuseCover
                PROPERTY RefusesOnlyWithCause)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
+foreach(seed 1 2 3)
+    store_tlc_test(tlc_journal_trace_framed_${seed} JournalTrace JournalTrace.cfg pass WALK ${seed} 1000 --framed)
+    store_tlc_test(tlc_journal_trace_framed_rot_${seed} JournalTrace JournalTraceRot.cfg pass
+                   WALK ${seed} 1000 --framed --rot)
+endforeach()
 foreach(seed 1 2 3 4 5)
     store_tlc_test(tlc_journal_trace_seed_${seed} JournalTrace JournalTrace.cfg pass WALK ${seed} 1000)
 endforeach()

@@ -557,6 +557,7 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
         report->fresh = s->journal_.last_seq() == 0;
         report->records = rec.records.size();
         report->cut_bytes = rec.cut_bytes;
+        report->damaged_end = rec.damaged_end;
         report->aside = rec.aside;
         report->aside_records = rec.aside_records;
         report->aside_last = rec.aside_last;
@@ -819,7 +820,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
                                std::to_string(applied(client)) + ", so its next action is " +
                                std::to_string(applied(client) + 1) + ", not " + std::to_string(num));
     }
-    Status s = journal_.append(encode_record(session, changes, client, num));
+    Status s = journal_.append(encode_record(session, changes, client, num), Journal::Payload::Framed);
     if (s.is_ok() && !batching_) {
         s = held_alive();
     }
@@ -993,7 +994,13 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
         return unreadable(dir_, what);
     }
     if (framed && !r.done()) {
-        ++skipped_;
+        // Only bytes *after* the counter can be a trailer. Remove it before parsing any future
+        // record extensions, even if they occur between the counter and the batch end.
+        auto extensions = rec.last(r.remaining());
+        if (extensions.size() >= Journal::kTrailer && Journal::has_trailer(rec, seq))
+            extensions = extensions.first(extensions.size() - Journal::kTrailer);
+        if (!extensions.empty())
+            ++skipped_;
     }
     if (format == 1) {
         // An AI tab's record: its tab is a session, made (as the next) if no snapshot or record named it before.

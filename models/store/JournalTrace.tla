@@ -123,6 +123,7 @@ RecoveredWritten == J!RecoveredWritten
 NoAckedLost == J!NoAckedLost
 CutExact == J!CutExact
 NoWholeRecordDestroyed == J!NoWholeRecordDestroyed
+BatchEndSaved == J!BatchEndSaved
 RefusesOnlyWithCause == J!RefusesOnlyWithCause
 
 =============================================================================
