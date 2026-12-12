@@ -6,7 +6,10 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+
+from test_driver import HARNESSES
 
 from nexus_rpc import backends, driver, project_tools, secret_tool
 from nexus_rpc.codex_account import APPROVED_TOOLS
@@ -40,7 +43,7 @@ class Listing(unittest.TestCase):
 
     def test_every_harness_serves_it(self):
         # The approval checks of Grok, Antigravity and Muse take the served list (backends.served_methods).
-        for harness in ("codex", "grok", "muse", "antigravity"):
+        for harness in HARNESSES:
             turn = SimpleNamespace(harness=harness, asker=secret_tool.Asker(Lines()))
             # Only on a server that takes asks: a driver with no such server runs as it did.
             self.assertNotIn("nexus_ask_secret", backends.served_methods(turn))
@@ -58,6 +61,30 @@ class Asking(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.lines = Lines()
         self.asker = secret_tool.Asker(self.lines)
+
+    async def test_shared_dialog_cases(self):
+        # The Claude driver runs these same requests and simulated replies in driver.test.ts.
+        path = Path(__file__).resolve().parents[2] / "tests" / "driver" / "ask_secret_cases.json"
+        cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+        self.assertTrue(cases)
+        for harness in HARNESSES:
+            for case in cases:
+                with self.subTest(harness=harness, case=case["name"]):
+                    lines = Lines()
+                    asker = secret_tool.Asker(lines)
+                    asker.features(["secrets"])
+                    asker.opened()
+                    turn = SimpleNamespace(harness=harness, asker=asker)
+                    self.assertIn("nexus_ask_secret", backends.served_methods(turn))
+                    pending = asyncio.create_task(secret_tool.served(turn).ask(case["request"]))
+                    await asyncio.sleep(0)
+                    if "reply" in case:
+                        self.assertEqual(lines.lines, [{"kind": "ask-secret", "ask": 1, **case["request"]}])
+                        asker.answer({"kind": "secret", "ask": 1, **case["reply"]})
+                    else:
+                        self.assertEqual(lines.lines, [])
+                    self.assertEqual(await pending, {"content": [{"type": "text", "text": case["result"]}],
+                                                     "isError": False})
 
     async def test_malformed_is_refused_locally(self):
         self.asker.features(["secrets"])
