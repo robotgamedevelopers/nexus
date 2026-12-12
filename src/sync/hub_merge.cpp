@@ -2,6 +2,7 @@
 // holds. The pure part (the interleave, the trim, the choice of model and effort, the words, the state machine) is
 // sync/merge.h; models/Merge.tla is the specification.
 
+#include "sync/setting_id.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -306,8 +307,9 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
                       "'s sessions finish their work, and nexus keeps at most " + std::to_string(limits_.sessions) +
                       " sessions open. Archive another session, then " + command + " again.");
     // Never an empty model or effort over the AI's own: empty means every session ran the harness's default.
-    if (!choice.model.empty()) info.model = choice.model;
-    if (!choice.effort.empty()) info.effort = choice.effort;
+    // Only an identifier (settingIdentifier): a merged session's model is a word of its driver's argv too.
+    if (!choice.model.empty() && settingIdentifier(choice.model)) info.model = choice.model;
+    if (!choice.effort.empty() && settingIdentifier(choice.effort)) info.effort = choice.effort;
     // /close all's session has the name a new session has (none: "new session"); a merged one is "merged".
     info.name = closeAll ? std::string() : std::string(merge::kMergedName);
     info.clean = true;

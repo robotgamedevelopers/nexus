@@ -165,6 +165,11 @@ inline const std::set<std::string> kProviderCheckHarnesses = {"muse"};
 
 // The arguments the subject's driver is started with for its check: as a session's start, then --check, and
 // --check-provider for a deep check of a harness whose check can reach its provider.
+// The environment a probe of `s` starts with: the server's admin mark (policy::kDriverAdminVariable), "1" only for an
+// AI configured admin and not limited, as its real start carries it.
+std::vector<std::string> probeEnv(const Subject& s);
+// Whether a probe of `s` carries the admin mark: an AI configured admin and not limited, as its start's Command::admin.
+bool probeAdmin(const Subject& s);
 std::vector<std::string> probeArgv(const Subject& subject, bool deep = false);
 
 // What a probe's process did.
@@ -216,7 +221,8 @@ public:
     };
     // Starts one; a spawn that fails is done at once, with why.
     // `env` (NAME=VALUE) over the server's environment: a server gives a probe what a real start of that driver gets
-    // (Drivers::startEnv), so a check and a start agree; check-ais, with no server, gives none.
+    // (Drivers::startEnv, the admin mark among it), so a check and a start agree; check-ais, with no server, gives the
+    // admin mark alone (probeEnv).
     void start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now,
         const std::vector<std::string>& env = {});
     std::size_t running() const { return running_.size(); }

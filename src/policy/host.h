@@ -192,8 +192,11 @@ struct RefusedDir {
     std::string flag, dir, why;
     std::string text() const;   // "<flag> <dir> <why>"
 };
+// `admin`: the server's own mark that this driver's AI is configured admin (Command::admin, set where the server
+// places --no-sandbox), a required argument: never read from a "--no-sandbox" word in `argv`, which a model or a line
+// could put there.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
+    const std::vector<std::string>& temp, bool admin, const std::string& home, const std::vector<std::string>& writers,
     std::vector<RefusedDir>* refused = nullptr, const std::vector<std::string>& ownWrites = {},
     const std::vector<std::string>* ownDirs = nullptr);
 // The driver flags the wall reads from `argv` (--cwd, --write-dir, --read-dir, --keep-out), in either form a driver's
@@ -224,11 +227,15 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
 // staying writable as their own entries. Not a temporary directory, the driver's own `--cwd`, or a directory that is
 // `home` or above it (no admin directory is taken as that wide). Readable as before.
 ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home);
+    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home,
+    bool admin);
 // Why a driver that is not the admin's (no `--no-sandbox` in `argv`) may not start, or empty when it may: its `--cwd`
 // is `home` or a folder that holds it (compared as the file system resolves them). Its wall would then hold the
 // rest of the home directory beside its own files, so every AI but the admin works in a directory of its own.
-std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home, bool admin);
+// The variable that carries the server's admin mark to the launcher and the driver: "1" for a driver the server
+// started as an AI configured admin, "0" for any other. A "--no-sandbox" in the argv without it is refused.
+inline constexpr const char* kDriverAdminVariable = "NEXUS_DRIVER_ADMIN";// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
 inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";

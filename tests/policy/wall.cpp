@@ -48,21 +48,21 @@ bool covers(const std::vector<std::string>& roots, const std::string& path) {
 // system: the one place a link changes what a name grants.
 nexus::policy::ProcessWall limitedWith(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
     const std::string& home, const std::vector<std::string>& writers, std::vector<nexus::policy::RefusedDir>* refused) {
-    return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused);
+    return nexus::policy::limitedWall(wall, argv, {}, false, home, writers, refused);
 }
 
 // The same, with its own directories (`ownDirs`) as the server names them: only those no other AI names.
 nexus::policy::ProcessWall limitedWithOwnDirs(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
     const std::string& home, const std::vector<std::string>& writers, const std::vector<std::string>& ownDirs,
     std::vector<nexus::policy::RefusedDir>* refused) {
-    return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused, {}, &ownDirs);
+    return nexus::policy::limitedWall(wall, argv, {}, false, home, writers, refused, {}, &ownDirs);
 }
 
 // The same, the driver's own line giving it `ownWrites` to write.
 nexus::policy::ProcessWall limitedWithOwn(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
     const std::string& home, const std::vector<std::string>& writers, const std::vector<std::string>& ownWrites,
     std::vector<nexus::policy::RefusedDir>* refused) {
-    return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused, ownWrites);
+    return nexus::policy::limitedWall(wall, argv, {}, false, home, writers, refused, ownWrites);
 }
 #endif
 
@@ -349,7 +349,7 @@ int main() {
     const ProcessWall limited = limitedWall(wall, {"driver", "--account", "a", "--cwd", emma, "--limit", "cwd",
         "--keep-out", home + "/NexusWorkspaces/emma/k", "--write-dir", home + "/NexusWorkspaces/shared",
         "--write-dir", home + "/Music", "--read-dir", "/opt/homebrew/share", "--read-dir", home + "/Documents"},
-        context.temp, home, context.aiDirs);
+        context.temp, false, home, context.aiDirs);
     check(limited.write == std::vector<std::string>{emma, "/var/folders/ab/cd/T",
         "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd", "/tmp", "/private/tmp"},
         "a limited driver writes its directory and the temporary ones, and no configured directory that is not there",
@@ -365,7 +365,7 @@ int main() {
     check(limited.harness == wall.harness, "the harness state is the harness's own, limited or not");
     check(limited.deny == std::vector<std::string>{home + "/NexusWorkspaces/emma/k"},
         "a limited driver's keep-outs are denied, even inside its own directory", text(limited.deny));
-    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp, home, context.aiDirs).deny.empty(),
+    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp, false, home, context.aiDirs).deny.empty(),
         "a driver with no keep-out has nothing denied");
     // Every driver but one whose AI is configured admin, limited or not (owner, 2026-11-30: writes are "the AI's own
     // work dir plus tmp, for every AI"): its own directory and the temporary ones, never another AI's or the work root.
@@ -375,12 +375,22 @@ int main() {
     const std::vector<std::string> ais = {home + "/NexusWorkspaces/rowan", emma, "/Volumes/nova/ai/stella",
         "/Volumes/nova/ai/johnny", "/Volumes/nova/ai/aurora"};
     for (const std::string& self : ais) {
-        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp, home, context.aiDirs);
+        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp, true, home, context.aiDirs);
         check(admin.write == wall.write && admin.read == wall.read, "an AI configured admin keeps the whole wall", self);
+        // A "--no-sandbox" word in the argv is no admin: only the server's mark (Command::admin) is. A non-admin
+        // whose model is "--no-sandbox", or whose line gives one, stays walled.
+        for (const std::vector<std::string>& words : {std::vector<std::string>{"driver", "--cwd", self, "--no-sandbox"},
+                 {"driver", "--cwd", self, "--model", "--no-sandbox"}}) {
+            const ProcessWall walled = limitedWall(wall, words, context.temp, false, home, context.aiDirs);
+            check(walled.write != wall.write && !covers(walled.write, home + "/NexusWorkspaces/x"),
+                "a --no-sandbox word without the server's mark leaves the wall in place", self);
+            check(!workDirRefusal({"driver", "--cwd", home, "--model", "--no-sandbox"}, home, false).empty(),
+                "a --no-sandbox word does not let a non-admin work in the home directory", self);
+        }
         for (const std::vector<std::string>& extra : {std::vector<std::string>{}, {"--limit", "cwd"}}) {
             std::vector<std::string> argv = {"driver", "--cwd", self};
             argv.insert(argv.end(), extra.begin(), extra.end());
-            const ProcessWall own = limitedWall(wall, argv, context.temp, home, context.aiDirs);
+            const ProcessWall own = limitedWall(wall, argv, context.temp, false, home, context.aiDirs);
             std::vector<std::string> want;
             if (covers(wall.write, self)) want.push_back(self);
             want.insert(want.end(), temps.begin(), temps.end());
@@ -406,7 +416,7 @@ int main() {
         check(aiTemp(tmpRoot + "/", self) == own, "the same AI gets the same temporary directory", own);
         for (const std::string& seen : owns) check(seen != own, "two AIs never share a temporary directory", own);
         owns.push_back(own);
-        const ProcessWall walled = limitedWall(wall, {"driver", "--cwd", self}, {own}, home, context.aiDirs);
+        const ProcessWall walled = limitedWall(wall, {"driver", "--cwd", self}, {own}, false, home, context.aiDirs);
         std::vector<std::string> want;
         if (covers(wall.write, self)) want.push_back(self);
         want.push_back(own);
@@ -425,7 +435,7 @@ int main() {
     check(aiTemp("relative", ais[0]).empty() && aiTemp(tmpRoot, "relative").empty() && aiTemp("", ais[0]).empty(),
         "no temporary directory from a path that is not absolute");
 
-    check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp, home, context.aiDirs).write ==
+    check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp, false, home, context.aiDirs).write ==
         std::vector<std::string>{"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd",
         "/tmp", "/private/tmp"}, "a limited directory outside the wall is not made writable");
 
@@ -433,7 +443,7 @@ int main() {
     // volume, and one under the work root, which then becomes read only while each other AI's directory stays
     // writable as its own entry.
     const std::vector<std::string> admin = {"/Volumes/nova/ai/johnny", home + "/NexusWorkspaces/rowan"};
-    const ProcessWall other = adminKeptOut(wall, {"driver", "--cwd", emma}, admin, context.temp, home);
+    const ProcessWall other = adminKeptOut(wall, {"driver", "--cwd", emma}, admin, context.temp, home, false);
     check(other.write == std::vector<std::string>{emma, "/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T",
         "/private/var/folders/ab/cd", "/tmp", "/private/tmp"},
         "another AI writes its own directory and the temporary ones, never the admin's or the root above it",
@@ -444,23 +454,25 @@ int main() {
         check(covers(other.read, kept), "another AI still reads", kept);
     }
     check(adminKeptOut(wall, {"driver", "--cwd", "/Volumes/nova/ai/johnny", "--no-sandbox"}, admin, context.temp,
-        home).write == wall.write, "the admin's own driver keeps the whole wall");
-    check(adminKeptOut(limited, {"driver", "--cwd", emma, "--limit", "cwd"}, admin, context.temp, home).write ==
+        home, true).write == wall.write, "the admin's own driver keeps the whole wall");
+    check(adminKeptOut(wall, {"driver", "--cwd", emma, "--model", "--no-sandbox"}, admin, context.temp, home, false).write ==
+        other.write, "a --no-sandbox word without the server's mark keeps the admin's directories out");
+    check(adminKeptOut(limited, {"driver", "--cwd", emma, "--limit", "cwd"}, admin, context.temp, home, false).write ==
         limited.write, "a limited driver's wall holds no admin directory to drop");
-    check(adminKeptOut(wall, {"driver", "--cwd", emma}, {home, "/", "/tmp/admin"}, context.temp, home).write ==
+    check(adminKeptOut(wall, {"driver", "--cwd", emma}, {home, "/", "/tmp/admin"}, context.temp, home, false).write ==
         wall.write, "no admin directory is taken as the home directory or above it, and the temporary ones stay");
 
     // Every AI but the admin works in a directory of its own: one whose directory is the home directory, or a folder
     // that holds it, is not started, however the path is written; the admin is.
     for (const std::string& dir : {home, home + "/", std::string("/Users"), std::string("/"), home + "/x/..",
              home + "/./"}) {
-        const std::string refused = workDirRefusal({"driver", "--cwd", dir}, home);
+        const std::string refused = workDirRefusal({"driver", "--cwd", dir}, home, false);
         check(refused.find("directory of its own") != std::string::npos, "an AI working in the home directory or above it is refused", dir);
-        check(!workDirRefusal({"driver", "--cwd", dir, "--limit", "cwd"}, home).empty(), "limited or not", dir);
-        check(workDirRefusal({"driver", "--cwd", dir, "--no-sandbox"}, home).empty(), "the admin is not refused", dir);
+        check(!workDirRefusal({"driver", "--cwd", dir, "--limit", "cwd"}, home, false).empty(), "limited or not", dir);
+        check(workDirRefusal({"driver", "--cwd", dir, "--no-sandbox"}, home, true).empty(), "the admin is not refused", dir);
     }
     for (const std::string& dir : {emma, home + "/Music", std::string("/Users/uu"), std::string("/Volumes/nova/ai/johnny")})
-        check(workDirRefusal({"driver", "--cwd", dir}, home).empty(), "an AI in a directory of its own starts", dir);
+        check(workDirRefusal({"driver", "--cwd", dir}, home, false).empty(), "an AI in a directory of its own starts", dir);
 
     // The floor, whatever a policy answers.
     std::vector<std::string> dropped;

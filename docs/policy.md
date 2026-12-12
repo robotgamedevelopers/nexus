@@ -501,6 +501,12 @@ slot in the host's one ledger, counted with every other build on the machine, an
   only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
   (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
+- The server honours `--no-sandbox` only as its own mark: the start command it makes for an AI configured admin
+  carries it out of band (`Command::admin`), the server's wall reads that and never a word of the argv, and the
+  launcher is told by `NEXUS_DRIVER_ADMIN=1` and refuses a `--no-sandbox` without it. A session's model and effort are
+  identifiers (`sync::settingIdentifier`: letters, digits and `. _ : / @ + - [ ]`, never starting with `-`), checked
+  where they are set (`/model`, `/effort`, a policy's model, a new session) and again where the driver is started, so
+  no model puts a flag in the argv (a model `--no-sandbox` once could).
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
   run as the person. A write directory that holds one (the work root, when the admin works under it) becomes read

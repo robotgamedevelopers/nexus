@@ -592,7 +592,7 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
                         "Give " + s.name + " an instance in ais.json with \"dir\": \"" + defaultHome(home, s.name) +
                         "\" and run `nexus-server config reload`.");
     }
-    if (const std::string refused = policy::workDirRefusal(probeArgv(s), home); !refused.empty()) {
+    if (const std::string refused = policy::workDirRefusal(probeArgv(s), home, probeAdmin(s)); !refused.empty()) {
         return notReady("cwd", s.name + " cannot start: " + refused + ".",
                         "Give " + s.name + " a directory of its own: an instance in ais.json with \"dir\": \"" +
                         defaultHome(home, s.name) + "\" (nexus-server makes it), then `nexus-server config reload`.");
@@ -642,8 +642,19 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
     return std::nullopt;
 }
 
+bool probeAdmin(const Subject& s) {
+    return s.admin && !s.limited;
+}
+
+std::vector<std::string> probeEnv(const Subject& s) {
+    return {std::string(policy::kDriverAdminVariable) + "=" + (probeAdmin(s) ? "1" : "0")};
+}
+
 std::vector<std::string> probeArgv(const Subject& s, bool deep) {
     std::vector<std::string> argv = s.command;
+    // A --no-sandbox the drivers file's line gives is taken off, as a start takes it off (Supervisor): the admin's is
+    // added below from its configuration alone.
+    if (!argv.empty()) argv.erase(std::remove(argv.begin() + 1, argv.end(), std::string("--no-sandbox")), argv.end());
     argv.insert(argv.end(), {"--cwd", s.cwd});
     if (s.limited) {
         argv.insert(argv.end(), {"--limit", "cwd"});

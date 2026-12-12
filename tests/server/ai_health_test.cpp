@@ -8,6 +8,7 @@
 // red cursor (never a transcript item), and the table.
 // No real time, no sockets, no processes, no files.
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -199,6 +200,15 @@ void providerChecks() {
     CHECK(health::probeArgv(m, false).back() == "--check");
     m.harness = "grok";
     CHECK(health::probeArgv(m, true).back() == "--check");
+    // A drivers line's --no-sandbox is taken off, as a start takes it off: a probe of an AI not configured admin is
+    // walled, and the admin's comes from its configuration alone.
+    m.command = {"/drv", "--no-sandbox", "--account", "muse-main"};
+    const auto walled = health::probeArgv(m, false);
+    CHECK(std::find(walled.begin(), walled.end(), "--no-sandbox") == walled.end());
+    m.limited = false;
+    m.admin = true;
+    const auto admin = health::probeArgv(m, false);
+    CHECK(std::count(admin.begin(), admin.end(), "--no-sandbox") == 1);
 }
 
 class FakeFiles : public health::FileLook {
@@ -724,6 +734,19 @@ void probes() {
     p.start(Ticket{"dee", 4}, {"/drv"}, 0, {"NEXUS_AI_WRITERS=[\"/w/dee\"]"});
     CHECK(host.envs.back() == std::vector<std::string>{"NEXUS_AI_WRITERS=[\"/w/dee\"]"});
     CHECK(host.envs.front().empty());
+    // A probe carries the server's admin mark as a real start does: "1" only for an AI configured admin and not
+    // limited, so the launcher honours a probe's --no-sandbox as it would the start's, and no other.
+    health::Subject admin;
+    admin.admin = true;
+    admin.limited = false;
+    health::Subject walled = admin;
+    walled.limited = true;
+    health::Subject plain;
+    CHECK(health::probeEnv(admin) == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=1"});
+    CHECK(health::probeEnv(walled) == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=0"});
+    CHECK(health::probeEnv(plain) == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=0"});
+    p.start(Ticket{"eve", 5}, {"/drv"}, 0, health::probeEnv(admin));
+    CHECK(host.envs.back() == std::vector<std::string>{"NEXUS_DRIVER_ADMIN=1"});
 }
 
 void wire() {

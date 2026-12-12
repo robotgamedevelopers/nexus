@@ -34,6 +34,12 @@ class PersonalPolicy(unittest.TestCase):
         os.environ["NEXUS_AI_WRITERS"] = json.dumps([str(self.tmp)])
         self.addCleanup(lambda: os.environ.pop("NEXUS_AI_WRITERS", None) if writers is None
                         else os.environ.update(NEXUS_AI_WRITERS=writers))
+        # The server's admin mark, as it gives a driver it starts for an AI configured admin: a --no-sandbox is honoured
+        # only with it (nexus_policy.server_admin). A walled start here gives no --no-sandbox, so the mark changes nothing.
+        admin_mark = os.environ.get("NEXUS_DRIVER_ADMIN")
+        os.environ["NEXUS_DRIVER_ADMIN"] = "1"
+        self.addCleanup(lambda: os.environ.pop("NEXUS_DRIVER_ADMIN", None) if admin_mark is None
+                        else os.environ.update(NEXUS_DRIVER_ADMIN=admin_mark))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -572,6 +578,17 @@ class PersonalPolicy(unittest.TestCase):
         (root / "docs-link").symlink_to(shared / "docs")
         for form in (["--read-dir", str(root / "docs-link")], ["--read-dir=" + str(root / "docs-link")]):
             self.assertNotEqual(subprocess.run([*claude, *form], capture_output=True, text=True).returncode, 0, form)
+        # A --no-sandbox without the server's admin mark is refused, never honoured: a non-admin whose model is
+        # "--no-sandbox" (a word in its argv) stays walled, and so does a launcher run by hand.
+        for mark in ("0", None):
+            env = {k: v for k, v in os.environ.items() if k != "NEXUS_DRIVER_ADMIN"}
+            if mark is not None:
+                env["NEXUS_DRIVER_ADMIN"] = mark
+            for extra in (["--no-sandbox"], ["--model", "--no-sandbox"]):
+                with self.subTest(mark=mark, extra=extra):
+                    run = subprocess.run([*claude, *extra], capture_output=True, text=True, env=env)
+                    self.assertNotEqual(run.returncode, 0, run.stdout)
+                    self.assertIn("admin mark", run.stdout + run.stderr)
         startup.pop("no_sandbox")
         startup.pop("writable_dirs")
         startup.pop("bus_owner")

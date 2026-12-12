@@ -1245,11 +1245,18 @@ private:
     bool crashed_ = false;
     std::set<std::string> mergeFailing_;  // the AIs whose merge is being failed now (a close it makes is not a new end)
     bool loadSession(const Action& action, std::string* why, const std::string& client);
+    // A model or effort the session it copies (or a policy) gives that is not an identifier (settingIdentifier) is
+    // dropped, the harness's default in its place, and `dropped` (when given) says which: never a refusal.
     bool prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
-                            SessionInfo& info, std::string* why);
+                            SessionInfo& info, std::string* why, std::string* dropped = nullptr);
+    // A stored session whose model or effort is not an identifier (one kept from before they were checked): the
+    // setting is dropped in the store, so every window shows what the driver runs, and the session says which.
+    void dropInvalidSettings();
     bool enqueueSecretAsk(const SecretAsker& asker, const std::string& account, const std::string& what,
                           const std::string& why, bool vault, std::string* refused);
-    bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
+    // `notice`: a Notice entry the new session starts with (empty: none).
+    bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client,
+              const std::string& notice = {});
     // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
     // it is committed.
     // The store's commit, with every entry of the step stamped with when it was stored (SessionChange::atMs, the hub's

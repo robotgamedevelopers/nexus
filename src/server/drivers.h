@@ -396,7 +396,8 @@ public:
         std::string ai;
         LineOf line;
     };
-    std::vector<std::string> startEnv(std::vector<std::string>& argv, const StartOf& start,
+    // `admin`: the start's admin mark (Command::admin; a probe's health::probeAdmin), a required argument.
+    std::vector<std::string> startEnv(std::vector<std::string>& argv, bool admin, const StartOf& start,
         std::vector<policy::RefusedDir>* refused = nullptr) const;
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap). swappable(): whether this is a swap
@@ -502,9 +503,10 @@ private:
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
     // Each configured directory the wall refused (policy::limitedWall) goes to `refused`, "<flag> <dir> <why>", and the
     // server starts the driver without it. NEXUS_AI_WRITERS names every directory an AI's tools write (each AI's own and
-    // the temporary ones), for the launcher and the drivers to refuse a configured directory inside one.
-    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, std::vector<policy::RefusedDir>* refused,
-        const StartOf& start) const;
+    // the temporary ones), for the launcher and the drivers to refuse a configured directory inside one. `admin`: the
+    // start command's admin mark (Command::admin), a required argument, never a word of `argv`.
+    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, bool admin,
+        std::vector<policy::RefusedDir>* refused, const StartOf& start) const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;

@@ -803,8 +803,8 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
     return out;
 }
 
-std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, std::vector<policy::RefusedDir>* refusedOut,
-    const StartOf& start) const {
+std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, bool admin,
+    std::vector<policy::RefusedDir>* refusedOut, const StartOf& start) const {
     policy::WallContext context;
     context.home = options_.home;
     std::string problem;
@@ -819,15 +819,15 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
         adminDirs.push_back(table.primary->cwd);
     if (registry != nullptr)
         for (const auto& ai : registry->ais) {
-            const bool admin = isAdmin(table, registry, sync::SessionInfo{ai.name, {}, {}, {}, {}});
-            if (admin) {
+            const bool aiAdmin = isAdmin(table, registry, sync::SessionInfo{ai.name, {}, {}, {}, {}});
+            if (aiAdmin) {
                 const auto row = table.ais.find(ai.name);
                 if (row != table.ais.end() && !row->second.cwd.empty()) adminDirs.push_back(row->second.cwd);
             }
             for (const auto& in : ai.instances)
                 if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName)) {
                     context.aiDirs.push_back(in.dir);
-                    if (admin) adminDirs.push_back(in.dir);
+                    if (aiAdmin) adminDirs.push_back(in.dir);
                 }
         }
     context.temp = wallTemp(std::getenv("TMPDIR"));
@@ -845,7 +845,8 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     std::string cwd;
     for (const auto& [flag, value] : policy::argvFlags(argv))
         if (flag == "--cwd") cwd = value;
-    if (std::find(argv.begin(), argv.end(), "--no-sandbox") == argv.end()) {
+    // The admin's own mark (Command::admin), never a "--no-sandbox" word of the argv.
+    if (!admin) {
         temp.clear();
         const std::string own = ownTemp(cwd);
         if (!own.empty()) {
@@ -911,11 +912,11 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     for (const std::string& w : ownLine)
         if (!namedIn(lineNamed, w)) ownWrites.push_back(w);
     std::vector<policy::RefusedDir> refused;
-    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused, ownWrites, &ownDirs);
+    wall = policy::limitedWall(wall, argv, temp, admin, context.home, writers, &refused, ownWrites, &ownDirs);
     for (const policy::RefusedDir& r : refused)
         std::fprintf(stderr, "nexus-server: the wall does not grant %s\n", r.text().c_str());
     if (refusedOut != nullptr) *refusedOut = refused;
-    wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
+    wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home, admin);
     std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
@@ -941,6 +942,8 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::jsonStrings(normalList(all)));
     env.push_back(std::string(policy::kAIOwnWritersVariable) + "=" + policy::jsonStrings(normalList(ownWrites)));
     env.push_back(std::string(policy::kAIOwnDirsVariable) + "=" + policy::jsonStrings(normalList(ownDirs)));
+    // The admin mark, out of band, for the launcher (policy/nexus_policy.py) to read in place of any argv word.
+    env.push_back(std::string(policy::kDriverAdminVariable) + "=" + (admin ? "1" : "0"));
     env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
@@ -950,10 +953,10 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     return env;
 }
 
-std::vector<std::string> Drivers::startEnv(std::vector<std::string>& argv, const StartOf& start,
+std::vector<std::string> Drivers::startEnv(std::vector<std::string>& argv, bool admin, const StartOf& start,
     std::vector<policy::RefusedDir>* refused) const {
     std::vector<policy::RefusedDir> dropped;
-    std::vector<std::string> env = wallEnv(argv, &dropped, start);
+    std::vector<std::string> env = wallEnv(argv, admin, &dropped, start);
     argv = policy::withoutRefusedDirs(argv, dropped);
     if (refused != nullptr) *refused = std::move(dropped);
     return env;
@@ -2476,7 +2479,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 log(id, "a driver start while one runs was ignored: a bug in the supervisor");
                 return;
             }
-            if (const std::string refused = policy::workDirRefusal(c.argv, options_.home); !refused.empty()) {
+            if (const std::string refused = policy::workDirRefusal(c.argv, options_.home, c.admin); !refused.empty()) {
                 log(id, "the driver was not started: " + refused);
                 more.push_back(t.sup.exited("could not be started: " + refused, now));
                 return;
@@ -2499,7 +2502,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             std::vector<std::string> argv = c.argv;
             std::vector<policy::RefusedDir> refused;
             const ResolvedDriver line = resolve(id);
-            const std::vector<std::string> env = startEnv(argv, StartOf{aiOf(id), LineOf{line.harness, line.primary}},
+            const std::vector<std::string> env = startEnv(argv, c.admin, StartOf{aiOf(id), LineOf{line.harness, line.primary}},
                 &refused);
             if (!refused.empty()) {
                 std::string text = "The wall did not grant " + std::string(refused.size() == 1 ? "a directory" :
