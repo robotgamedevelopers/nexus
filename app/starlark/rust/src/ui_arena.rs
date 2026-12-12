@@ -10,7 +10,7 @@ use starlark::values::none::NoneType;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{Value, ValueLike};
 
-use crate::value::{starlark_to_plain_json, SecretRef};
+use crate::value::{starlark_to_plain_json_budgeted, SecretRef, SerializeBudget};
 
 pub const NXUI_MAGIC: u32 = 0x4955_584E; // "NXUI" LE
 pub const NXUI_VERSION: u32 = 1;
@@ -273,9 +273,20 @@ fn reject_forbidden_value<'v>(value: Value<'v>, where_ctx: &str) -> anyhow::Resu
 }
 
 fn validate_plain_json<'v>(value: Value<'v>, depth: usize, where_ctx: &str) -> anyhow::Result<JsonValue> {
+    let mut budget = SerializeBudget::default();
+    validate_plain_json_budgeted(value, depth, where_ctx, &mut budget)
+}
+
+fn validate_plain_json_budgeted<'v>(
+    value: Value<'v>,
+    depth: usize,
+    where_ctx: &str,
+    budget: &mut SerializeBudget,
+) -> anyhow::Result<JsonValue> {
     if depth > MAX_UI_DEPTH {
         anyhow::bail!("UI value nesting depth exceeds {} ({})", MAX_UI_DEPTH, where_ctx);
     }
+    budget.charge_node(where_ctx)?;
     reject_forbidden_value(value, where_ctx)?;
     if value.is_none() || value.downcast_ref::<NoneType>().is_some() {
         return Ok(JsonValue::Null);
@@ -295,19 +306,20 @@ fn validate_plain_json<'v>(value: Value<'v>, depth: usize, where_ctx: &str) -> a
         return Ok(JsonValue::Number(num));
     }
     if let Some(s) = value.unpack_str() {
+        budget.charge_bytes(s.len(), where_ctx)?;
         return Ok(JsonValue::String(s.to_owned()));
     }
     if let Some(list) = ListRef::from_value(value) {
-        let mut out = Vec::with_capacity(list.len());
+        let mut out = Vec::with_capacity(list.len().min(budget.nodes_left));
         for item in list.iter() {
-            out.push(validate_plain_json(item, depth + 1, where_ctx)?);
+            out.push(validate_plain_json_budgeted(item, depth + 1, where_ctx, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
     if let Some(tuple) = TupleRef::from_value(value) {
-        let mut out = Vec::with_capacity(tuple.len());
+        let mut out = Vec::with_capacity(tuple.len().min(budget.nodes_left));
         for item in tuple.iter() {
-            out.push(validate_plain_json(item, depth + 1, where_ctx)?);
+            out.push(validate_plain_json_budgeted(item, depth + 1, where_ctx, budget)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -318,12 +330,13 @@ fn validate_plain_json<'v>(value: Value<'v>, depth: usize, where_ctx: &str) -> a
             let ks = k
                 .unpack_str()
                 .ok_or_else(|| anyhow::anyhow!("dict keys must be strings ({})", where_ctx))?;
-            map.insert(ks.to_owned(), validate_plain_json(v, depth + 1, where_ctx)?);
+            budget.charge_bytes(ks.len(), where_ctx)?;
+            map.insert(ks.to_owned(), validate_plain_json_budgeted(v, depth + 1, where_ctx, budget)?);
         }
         return Ok(JsonValue::Object(map));
     }
-    // Handles big Starlark integers safely; rejects arbitrary opaque objects cleanly.
-    starlark_to_plain_json(value, depth).with_context(|| format!("in {}", where_ctx))
+    // Handles big Starlark integers, structs, and records safely; rejects arbitrary opaque objects cleanly.
+    starlark_to_plain_json_budgeted(value, depth, budget).with_context(|| format!("in {}", where_ctx))
 }
 
 use std::cell::RefCell;
