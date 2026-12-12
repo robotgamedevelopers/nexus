@@ -1,5 +1,7 @@
 #include "jobs/jobs.h"
 
+#include "jobs/audit_gate.h"
+
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -122,6 +124,12 @@ Status OwnedLedger::load() { return store_->load(next_id_, entries_); }
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                             const std::string& how_to_stop, OwnedEntry& out) {
+    return declare_entry(owner, what, until_spec, how_to_stop, "", "", out);
+}
+
+Status OwnedLedger::declare_entry(const std::string& owner, const std::string& what, const std::string& until_spec,
+                                  const std::string& how_to_stop, const std::string& host, const std::string& job_id,
+                                  OwnedEntry& out) {
     if (owner.empty() || what.empty() || what.size() > kMaxOwnedWhatBytes || !single_line(what)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid what (1 line, 1..200 bytes)"};
     }
@@ -140,8 +148,11 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     Status ps = parse_until_spec(until_spec, now, until_unix);
     if (!ps.ok()) return ps;
 
-    const std::string id = "own-" + std::to_string(next_id_++);
-    Status ss = store_->save_meta(next_id_);
+    // Reserve the next ID before the row write. If the row is rejected, a
+    // live retry can reuse this ID. A restart observes the durable reservation
+    // and may skip one ID, but cannot reuse an already committed row's ID.
+    const std::string id = "own-" + std::to_string(next_id_);
+    Status ss = store_->save_meta(next_id_ + 1);
     if (!ss.ok()) return ss;
 
     OwnedEntry entry;
@@ -151,11 +162,20 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.declared_unix = now;
     entry.until_unix = until_unix;
     entry.how_to_stop = how_to_stop;
+    entry.ssh_host = host;
+    entry.ssh_job = job_id;
     entry.past_until = (until_unix > 0 && now >= until_unix);
     if (!(ss = store_->upsert(entry)).ok()) return ss;
+    ++next_id_;
+    if (Status as = audit_.record(AuditKind::own_declare, owner, id, "ok", what); !as.ok()) {
+        const auto undo = store_->remove(owner, id);
+        // If the undo was refused, keep the persisted job visible for release.
+        if (!undo.ok()) entries_.push_back(entry);
+        return audit_gate::undone("nexus_own declare", as, undo);
+    }
     entries_.push_back(entry);
     out = entry;
-    return audit_.record(AuditKind::own_declare, owner, id, "ok", what);
+    return Status{};
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
@@ -163,8 +183,11 @@ Status OwnedLedger::release(const std::string& owner, const std::string& id) {
         if (it->owner == owner && it->id == id) {
             Status ss = store_->remove(owner, id);
             if (!ss.ok()) return ss;
+            // The SSH completion hook passes the row's own ID by reference.
+            const std::string released_id = it->id;
             entries_.erase(it);
-            return audit_.record(AuditKind::own_release, owner, id, "ok");
+            Status as = audit_.record(AuditKind::own_release, owner, released_id, "ok");
+            return as.ok() ? as : audit_gate::done_unrecorded("nexus_own release", as);
         }
     }
     return Status{Code::not_found, 0, "nexus_own release: unknown declaration " + id};
@@ -201,19 +224,8 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     if (what.size() > kMaxOwnedWhatBytes) what.resize(kMaxOwnedWhatBytes);
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
-    Status s = declare(owner, what, "", stop, out);
-    if (!s.ok()) return s;
-    for (OwnedEntry& e : entries_) {
-        if (e.owner == owner && e.id == out.id) {
-            e.ssh_host = host;
-            e.ssh_job = job_id;
-            out = e;
-            Status us = store_->upsert(e);
-            if (!us.ok()) return us;
-            break;
-        }
-    }
-    return Status{};
+    // A restart immediately after the first row write must still let a retry find this job.
+    return declare_entry(owner, what, "", stop, host, job_id, out);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {
