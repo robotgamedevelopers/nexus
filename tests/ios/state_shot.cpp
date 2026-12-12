@@ -266,12 +266,17 @@ int main(int argc, char** argv) {
     view.dialogsAtTop = true;   // as the app places a typed dialog (main_ios.cpp, View::dialogsAtTop)
     view.idiom = idiom;
     if (view.idiom == "phone") view.phoneMenu = false;   // show the selected conversation
-    if (view.idiom == "desktop") {
-        // Legacy compact shots use the tab strip at phone width. Keep their original full-width text
-        // without changing the desktop policy. The phone-conversation shot uses the actual phone policy.
-        look.transcriptStyle.replyWidth = 100;
-        look.ui.person_bubble_max_percent = 100;
-    }
+    // The legacy compact shots use a tab strip with full-width text. Seed the offscreen theme
+    // and reapply the fixture widths before beginWindowFrame reads each refreshed policy.
+    const auto compactWidths = [&](auto& transcript, auto& ui) {
+        if (view.idiom != "desktop" || width >= kRegularFromPoints) return;
+        transcript.replyWidth = 100;
+        ui.person_bubble_max_percent = 100;
+    };
+    compactWidths(look.transcriptStyle, look.ui);
+    const auto beforeFrame = [&](double, const PrAppDisplay&) {
+        compactWidths(view.windowApp.transcriptStyle, view.windowApp.surface.ui);
+    };
     view.touchScreen = true;    // an iPad's or an iPhone's: the double-tap account menu under the tab
     FirstLaunch asked;
     if (askServer != nullptr) {
@@ -289,7 +294,7 @@ int main(int argc, char** argv) {
         nexus::OffscreenFrame off(view, fonts, PrVec2{width, height}, ratio, false);
         // Enough frames for every query to read a layout, as the desktop's screenshot draws.
         for (int i = 0; i < 4; ++i)
-            off.frame();
+            off.frame(beforeFrame);
         if (accounts != nullptr && std::strcmp(accounts, "dialog") == 0) {
             if (!nexus::openAccountDialog(view, nexus::AccountMenuView::Dialog::Account))
                 std::fprintf(stderr, "nexus_ios_shot: the signed-in accounts dialog did not open\n");
@@ -303,7 +308,7 @@ int main(int argc, char** argv) {
             const PrVec2 press{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
             // The menu opens on a double tap and hold on the tab (routeAccountMenu: clicks == 2; docs/accounts.md).
             nexus::routeAccountMenu(view, off.ui(), pointer(PrAppEventKind_PointerDown, press, 2));
-            off.frame();
+            off.frame(beforeFrame);
             const auto& rows = view.accounts.layout.rows;
             if (rows.size() < 2) {
                 std::fprintf(stderr, "nexus_ios_shot: the account menu did not open\n");
@@ -313,7 +318,7 @@ int main(int argc, char** argv) {
                                     pointer(PrAppEventKind_PointerMove, PrVec2{press.x, (rows[1].top + rows[1].bottom) / 2}));
         }
         for (int i = 0; accounts != nullptr && i < 4; ++i)
-            off.frame();
+            off.frame(beforeFrame);
         code = off.write(out, false) ? 0 : 1;
     }
     prFontSetDestroy(fonts);
