@@ -682,13 +682,54 @@ void fetch() {
 // put there (no build isolation, which fetched an unpinned setuptools>=68 and ran it) and add no dependency of their own.
 void python() {
     const std::string lock = "/src/policy/requirements.lock";
-    const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src");
+    // The UV_ variables cleared: the fixed list, then every other UV_ name in the environment, sorted, bar the kept.
+    const std::vector<std::string> env = {"HOME", "UV_INDEX_URL", "UV_ZZ_NEW", "UV_CACHE_DIR", "UV_INDEX_CORP_USERNAME",
+                                          "PIP_INDEX_URL", "UV_NATIVE_TLS", "UV_ZZ_NEW"};
+    const auto cleared = uvEnvCleared(env);
+    for (const char* name : {"UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX", "UV_FIND_LINKS",
+                             "UV_NO_VERIFY_HASHES", "UV_REQUIRE_HASHES", "UV_INSECURE_HOST", "UV_KEYRING_PROVIDER",
+                             "UV_CONFIG_FILE", "UV_PYTHON_INSTALL_MIRROR", "UV_INDEX_CORP_USERNAME", "UV_ZZ_NEW"})
+        CHECK(std::count(cleared.begin(), cleared.end(), name) == 1);
+    for (const char* name : {"UV_CACHE_DIR", "UV_NATIVE_TLS", "HOME", "PIP_INDEX_URL"})
+        CHECK(std::count(cleared.begin(), cleared.end(), name) == 0);
+    CHECK(cleared == uvEnvCleared(std::vector<std::string>{"UV_ZZ_NEW", "UV_INDEX_CORP_USERNAME"}));
+    std::vector<std::string> clean = {kEnvProgram};
+    for (const std::string& name : cleared) clean.insert(clean.end(), {"-u", name});
+    const auto with = [&clean](std::vector<std::string> tail) {
+        std::vector<std::string> step = clean;
+        step.insert(step.end(), tail.begin(), tail.end());
+        return step;
+    };
+    const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src", env);
     CHECK((uvSteps == std::vector<std::vector<std::string>>{
-        {"/bin/uv", "venv", "--no-config", "--python", "3.12", "/s/venv"},
-        {"/bin/uv", "pip", "install", "--no-config", "--python", "/s/venv/bin/python", "--require-hashes",
-         "--only-binary", ":all:", "-r", lock},
-        {"/bin/uv", "pip", "install", "--no-config", "--python", "/s/venv/bin/python", "--no-build-isolation",
-         "--no-deps", "/src/policy", "/src/drivers/rpc"}}));
+        with({"/bin/uv", "venv", "--no-config", "--python", "3.12", "/s/venv"}),
+        with({"/bin/uv", "pip", "install", "--no-config", "--python", "/s/venv/bin/python", "--require-hashes",
+              "--only-binary", ":all:", "-r", lock}),
+        with({"/bin/uv", "pip", "install", "--no-config", "--python", "/s/venv/bin/python", "--no-build-isolation",
+              "--no-deps", "/src/policy", "/src/drivers/rpc"})}));
+    // Every uv step reads no uv.toml or [tool.uv] (the person's, or one in the checkout it runs in), and runs without
+    // the UV_ variables that could name another index or turn a check off: only what is on its command line. Its
+    // failure line still names uv and its verb.
+    for (const auto& step : pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src")) {
+        CHECK(step.size() > 2 && step[0] == kEnvProgram &&
+              std::find(step.begin(), step.end(), "--no-config") != step.end());
+        for (const char* name : {"UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_NO_VERIFY_HASHES", "UV_INSECURE_HOST"}) {
+            const auto it = std::find(step.begin(), step.end(), name);
+            CHECK(it != step.end() && it != step.begin() && *(it - 1) == "-u");
+        }
+    }
+    CHECK(stepLabel(uvSteps[0]) == "/bin/uv venv" && stepLabel(uvSteps[1]) == "/bin/uv pip");
+    CHECK(stepLabel({"/usr/bin/python3", "-m", "venv", "/s/venv"}) == "/usr/bin/python3 -m");
+    // A venv already there is not made again.
+    CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 2);
+    // pip with --isolated: no pip.conf and no PIP_ variable (PIP_INDEX_URL, PIP_TRUSTED_HOST) counts.
+    const auto pipSteps = pythonSteps("", "/usr/bin/python3", "/s/venv", "/s/venv/bin/python", false, "/src", env);
+    CHECK((pipSteps == std::vector<std::vector<std::string>>{
+        {"/usr/bin/python3", "-m", "venv", "/s/venv"},
+        {"/s/venv/bin/python", "-m", "pip", "install", "--isolated", "--quiet", "--require-hashes", "--only-binary",
+         ":all:", "-r", lock},
+        {"/s/venv/bin/python", "-m", "pip", "install", "--isolated", "--quiet", "--no-build-isolation", "--no-deps",
+         "/src/policy", "/src/drivers/rpc"}}));
     // Every uv step reads no uv.toml or [tool.uv] (the person's, or one in the checkout it runs in), which could
     // name another index or turn a check off: only what is on its command line.
     for (const auto& step : pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src"))
