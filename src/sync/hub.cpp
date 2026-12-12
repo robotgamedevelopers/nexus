@@ -4215,6 +4215,7 @@ void Hub::needSignIn(const std::string& account) {
         return;
     }
     signInEffects(signIns_.need(id, account, a->provider));
+    if (takers_ && !takers_()) noteAccount(account, kSignInWaiting);
 }
 
 bool Hub::requestSignIn(const std::string& account, std::string* said) {
@@ -4245,7 +4246,9 @@ bool Hub::requestSignIn(const std::string& account, std::string* said) {
     }
     const bool before = desk_.busy(account);
     needSignIn(account);
+    const auto flow = signIns_.flowOf(account);
     *said = before ? "needs sign-in: its login is being stored, or asked for by a paste" :
+        flow && flow->second == SignInState::Needed ? kSignInWaiting :
         signIns_.live(account) ? "needs sign-in: the person signs it in in the browser from nexus's window" :
         desk_.busy(account) ? "needs sign-in: the person pastes its login in nexus's window, which is too old to "
                               "sign in in the browser" :
