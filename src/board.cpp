@@ -223,13 +223,13 @@ void PraxBoard::frame(double seconds, const PrAppDisplay& display) {
     }
 }
 
-void PraxBoard::offer(const std::string& url, const std::string& name, const DashboardStyle& look) {
+void PraxBoard::offer(const std::string& url, const std::string& id, const DashboardStyle& look) {
     bool taken;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (url.empty() || (offeredUrl_ == url && offeredName_ == name && offeredLook_ == look)) return;
+        if (url.empty() || (offeredUrl_ == url && offeredId_ == id && offeredLook_ == look)) return;
         offeredLook_ = look;
-        offeredName_ = name;
+        offeredId_ = id;
         offeredUrl_ = url;
         taken = urlTaken_;
     }

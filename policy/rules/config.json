@@ -90,7 +90,7 @@
   "notification_quiet_ais": [],
   "hide_when_apps_open": ["com.blacktree.Quicksilver"],
   "dashboards": {
-    "Sprint": {
+    "sprint": {
       "style": "@sprint",
       "script": "@sprint",
       "fit_selector": ".panel.spend"

@@ -155,9 +155,9 @@ struct AccountSurface {
     UiFonts fonts;
     UiScroll scroll;
     std::map<std::string, DashboardStyle> dashboards;
-    const DashboardStyle& dashboardStyle(const std::string& name) const {
+    const DashboardStyle& dashboardStyle(const std::string& id) const {
         static const DashboardStyle plain;
-        const auto it = dashboards.find(name);
+        const auto it = dashboards.find(id);
         return it == dashboards.end() ? plain : it->second;
     }
     std::string clockText;

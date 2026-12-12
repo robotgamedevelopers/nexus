@@ -149,8 +149,8 @@ public:
     std::uint64_t handedOver();
 
     // The active dashboard's address, as the server's latest state gives it (frame_host.h takeDashboards): the page's
-    // address when it has none yet. A different name, address or profile loads a new document. Empty URL: ignored.
-    void offer(const std::string& url, const std::string& name = {}, const DashboardStyle& look = {});
+    // address when it has none yet. A different ID, address or profile loads a new document. Empty URL: ignored.
+    void offer(const std::string& url, const std::string& id = {}, const DashboardStyle& look = {});
 
     // For tests: waits until the page's thread has taken up everything handed to it so far and said what came of it.
     void wait();
@@ -252,7 +252,7 @@ private:
     bool onScreen_ = false;
     std::string lookupError_;               // protected by mutex_
     std::string offeredUrl_;                // the last address offered, protected by mutex_
-    std::string offeredName_;
+    std::string offeredId_;
     DashboardStyle offeredLook_;
     bool urlTaken_ = false;                 // the page's thread holds its address (pageUrl_), protected by mutex_
     PrVec2 extent_{};                       // the pane's, px

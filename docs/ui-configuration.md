@@ -134,16 +134,27 @@ each runs on its own rules as before.
 
 ## Dashboard pages
 
-The server supplies each tab’s address and name through `dashboard <url> <name>`. Edit `dashboards` in the client
-profile (`policy/rules/config.json`). The server sends this profile to linked windows in its client policy bundle.
-The `nexus_ui` tool and the local customization layer cannot change dashboard profiles. Each entry matches a unique
-tab name exactly, including case.
-The shipped entry is `Sprint`. Here a second entry changes the build board too.
+Each server line is `dashboard [id=<id>] <url> <name>`. The optional ID selects the matching key in
+`dashboards` in `policy/rules/config.json`. The server sends this client profile to linked windows.
+The `nexus_ui` tool and the local customization layer cannot change dashboard profiles.
+
+**Upgrading a Sprint board.** Upgrade the server and windows first. In `~/.nexus/server/config`, insert
+`id=sprint` before the current URL, keeping the original address and tab name, then restart the server.
+Here `https://sprint.example/` stands for your existing URL.
+
+```text
+dashboard id=sprint https://sprint.example/ Dashboard
+```
+
+The tab reads `Dashboard`. Change the final name to `Work queue` and it keeps the Sprint profile.
+Old URL-first lines still work. Without an ID, the complete name (spaces and case included) selects the
+profile. A tab called `Dashboard` alone therefore receives no Sprint code. Other tabs can opt into their
+own entries, as `Build farm` does here.
 
 ```json
 {
   "dashboards": {
-    "Sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
+    "sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
     "Build farm": {
       "origin": "https://build.example",
       "style": "body { font-size: 18px }",
@@ -154,13 +165,13 @@ The shipped entry is `Sprint`. Here a second entry changes the build board too.
 }
 ```
 
-An unlisted dashboard keeps the page as served. By default the script follows the tab name if the server changes
+An unlisted dashboard keeps the page as served. By default the script follows its ID if the server changes
 the URL, even across hosts. To restrict the whole entry to one site, set `origin` to the browser’s exact serialized
 origin (scheme, lowercase host, and port if non-default, without a trailing slash). On a mismatch the window shows
 the unmodified page. The other three fields are optional strings and an empty string does nothing.
 `@sprint` selects the bundled Sprint sheet and labels in `style`, or the Sprint refresh and formatting prelude in
-`script`. Move that entry to the server's actual tab name if the board has another label. Use a CSS selector for a
-single panel in `fit_selector` to make the panel reach one gap above the bottom of the first screen.
+`script`. Use a CSS selector for a single panel in `fit_selector` to make the panel reach one gap above the bottom
+of the first screen.
 
 A profile change reloads the selected dashboard. The script runs before the page's own scripts in the top document's
 QuickJS context. It has the page's web capabilities and can read its contents. Put only trusted code here. The window

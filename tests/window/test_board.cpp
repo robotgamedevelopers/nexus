@@ -540,7 +540,7 @@ void theServersAddressLoads() {
     h.board->offer({});
     h.frames(20);
     CHECK(h.board->problem().find("waiting for nexus-server") != std::string::npos && h.server.pages == 0);
-    h.board->offer(kUrl, "Sprint", {"@sprint", "@sprint", ".panel.spend"});
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
     CHECK(h.board->settled() && h.server.pages == 1);
     CHECK(h.board->problem().empty() && has(h.text(), "first"));
@@ -553,7 +553,9 @@ void namedProfiles() {
     WindowApplication window;
     window.update(host, "dashboard", "", false, false, 0, 1);
     const DashboardStyle sprint{"@sprint", "@sprint", ".panel.spend"};
-    CHECK(window.surface.dashboardStyle("Sprint") == sprint);
+    CHECK(window.surface.dashboardStyle("sprint") == sprint);
+    CHECK(window.surface.dashboardStyle("Dashboard") == DashboardStyle{});
+    CHECK(window.surface.dashboardStyle("Sprint") == DashboardStyle{});
     CHECK(window.surface.dashboardStyle("Other") == DashboardStyle{});
     AccountSurface surface;
     CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"script":42}}})", surface));
@@ -592,17 +594,17 @@ void namedProfiles() {
 void aNewAddressNavigates() {
     Harness h(true, {}, true);
     h.model.select_tab(0);
-    h.board->offer(kUrl, "Sprint", {"@sprint", "@sprint", ".panel.spend"});
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
     CHECK(h.board->settled() && h.server.pages == 1 && has(h.text(), "first"));
-    h.board->offer(kUrl, "Sprint", {"@sprint", "@sprint", ".panel.spend"});
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     h.frames(5);
     CHECK(h.server.pages == 1);
     h.board->offer(kOtherUrl);
     for (int i = 0; i < 200 && !has(h.text(), "the second dashboard"); ++i) h.frame();
     CHECK(h.server.others == 1 && has(h.text(), "the second dashboard") && h.board->problem().empty());
     CHECK(!h.hasStyle());
-    h.board->offer(kUrl, "Sprint", {"@sprint", "@sprint", ".panel.spend"});
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     for (int i = 0; i < 200 && !has(h.text(), "first"); ++i) h.frame();
     CHECK(h.server.pages == 2 && has(h.text(), "first"));
 }

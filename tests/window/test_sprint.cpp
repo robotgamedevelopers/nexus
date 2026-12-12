@@ -164,6 +164,8 @@ void theBoardStartsAtAShownDashboard() {
     std::string name;
     CHECK(sync::boardAddress({{"Skipped", ""}, {"Build", "https://ci.test/"}}, &name) == "https://ci.test/");
     CHECK(name == "Build");
+    CHECK(sync::boardAddress({{"Dashboard", "https://ci.test/", "sprint"}}, &name) == "https://ci.test/");
+    CHECK(name == "sprint");
     CHECK(sync::boardAddress({}, &name).empty() && name.empty());
     CHECK(sync::boardAddress({Dashboard{"Sprint", "http://100.64.0.10:8080/"}}) == "http://100.64.0.10:8080/");
     CHECK(sync::boardAddress({Dashboard{"Odd", "file:///tmp/board.html"}, Dashboard{"Sprint", "https://board.test/"}}) ==

@@ -1,4 +1,4 @@
-// The client profile chooses page presentation by exact tab name. An absent entry is a plain web page.
+// The client profile chooses page presentation by stable dashboard ID (the tab name on old links). An absent entry is a plain web page.
 #pragma once
 
 #include <string>

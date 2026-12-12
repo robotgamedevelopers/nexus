@@ -129,29 +129,37 @@ void FrameHost::restoreLayout() {
 }
 
 std::string FrameHost::dashboardUrl(const std::string& name) const {
-    const auto url = dashboardUrls_.find(name);
-    return url == dashboardUrls_.end() ? std::string() : url->second;
+    const auto it = dashboards_.find(name);
+    return it == dashboards_.end() ? std::string() : it->second.url;
+}
+
+std::string FrameHost::dashboardId(const std::string& name) const {
+    const auto it = dashboards_.find(name);
+    return it == dashboards_.end() ? std::string() : it->second.profileId();
 }
 
 void FrameHost::takeDashboards(const sync::Sessions& state) {
     const std::vector<sync::Dashboard>& list = state.dashboards();
     if (dashboardsTaken_ && list == *dashboardsTaken_) return;
     dashboardsTaken_ = list;
-    dashboardUrls_.clear();
+    dashboards_.clear();
+    std::set<std::string> ids;
     std::vector<std::string> names;
     for (const sync::Dashboard& d : list) {
         const std::string problem = sync::dashboardProblem(d);
         if (!problem.empty()) {
             std::fprintf(stderr, "nexus: %s sent a dashboard this window cannot show (%s): it has no tab\n",
                 host.c_str(), loggable(problem).c_str());
-        } else if (dashboardUrls_.count(d.name) != 0) {
+        } else if (dashboards_.count(d.name) != 0) {
             std::fprintf(stderr, "nexus: %s sent the dashboard \"%s\" twice: the first has its tab\n", host.c_str(),
                 loggable(d.name).c_str());
         } else if (names.size() == sync::kDashboardsMax) {
             std::fprintf(stderr, "nexus: %s sent more than the %zu dashboards a window shows: \"%s\" has no tab\n",
                 host.c_str(), sync::kDashboardsMax, loggable(d.name).c_str());
+        } else if (!ids.insert(d.profileId()).second) {
+            std::fprintf(stderr, "nexus: duplicate dashboard id %s ignored\n", loggable(d.profileId()).c_str());
         } else {
-            dashboardUrls_.emplace(d.name, d.url);
+            dashboards_.emplace(d.name, d);
             names.push_back(d.name);
         }
     }
@@ -674,10 +682,10 @@ void FrameHost::pollLink() {
     }
     // Prewarm only the first valid dashboard. Once the tab strip is populated, new state must
     // not navigate back to the first dashboard while another one is active.
-    if (board != nullptr && dashboardUrls_.empty() && s.phase == sync::LinkPhase::Connected) {
-        std::string name;
-        const auto url = sync::boardAddress(s.sessions.dashboards(), &name);
-        if (!url.empty()) board->offer(url, name, view->windowApp.surface.dashboardStyle(name));
+    if (board != nullptr && dashboards_.empty() && s.phase == sync::LinkPhase::Connected) {
+        std::string id;
+        const auto url = sync::boardAddress(s.sessions.dashboards(), &id);
+        if (!url.empty()) board->offer(url, id, view->windowApp.surface.dashboardStyle(id));
     }
     // The AIs first, so that an AI's new tab shows its session in this same state.
     if (s.phase == sync::LinkPhase::Connected) {
@@ -2545,7 +2553,8 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         if (model->tab_count() != 0 && model->tab(model->active()).kind == TabKind::Dashboard) {
             const auto& name = model->tab(model->active()).name;
             const std::string url = dashboardUrl(name);
-            if (!url.empty()) board->offer(url, name, view->windowApp.surface.dashboardStyle(name));
+            const auto id = dashboardId(name);
+            if (!url.empty()) board->offer(url, id, view->windowApp.surface.dashboardStyle(id));
         }
         board->frame(time, display);
     }
