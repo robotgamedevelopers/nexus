@@ -20,7 +20,7 @@ struct PraxTerminalsProbe {
         t.labels_[id] = TabLabel();
         t.pids_[id] = kPid;
         t.seen_[id] = ForegroundSeen{7, 42, "far"};
-        t.titles_[id] = "vim";
+        t.titles_[id].taken = "vim";
         t.dirs_[id] = "/tmp";
         t.scales_[id] = 1.5f;
         t.held_[id].push_back(PraxTerminals::Held{PrAppEvent{}, "ls"});
@@ -40,7 +40,7 @@ struct PraxTerminalsProbe {
 
     static bool movedWhole(PraxTerminals& t, std::size_t id) {
         const bool frame = t.pids_.at(id) == kPid && t.seen_.at(id).seq == 7 && t.seen_.at(id).remote == "far" &&
-            t.titles_.at(id) == "vim" && t.dirs_.at(id) == "/tmp" && t.scales_.at(id) == 1.5f &&
+            t.titles_.at(id).taken == "vim" && t.dirs_.at(id) == "/tmp" && t.scales_.at(id) == 1.5f &&
             t.held_.at(id).size() == 1 && t.held_.at(id)[0].text == "ls";
         std::lock_guard<std::mutex> lock(t.mutex_);
         return frame && t.shells_.at(id) == kPid && t.watch_.at(id).group == 43 && t.watch_.at(id).remote == "near";

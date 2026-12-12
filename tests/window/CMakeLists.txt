@@ -178,10 +178,11 @@ if(NEXUS_WINDOW_LOGIC)
     set_tests_properties(server_choice_unit PROPERTIES LABELS unit)
 
     # A terminal tab's label in ssh (src/remote.h): the destination's parsing and matching, the machine list through a fake
-    # command runner, and the label across sessions. Pure logic.
+    # command runner, and the label across sessions, with a title waiting for the foreground poll (terminal_watch.h).
+    # Pure logic.
     add_executable(nexus_remote_tests test_remote.cpp)
     target_compile_options(nexus_remote_tests PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_remote_tests PRIVATE nexus_window_logic)
+    target_link_libraries(nexus_remote_tests PRIVATE nexus_window_logic nexus_terminal_watch)
     add_test(NAME remote_unit COMMAND nexus_remote_tests)
     set_tests_properties(remote_unit PROPERTIES LABELS unit)
 
