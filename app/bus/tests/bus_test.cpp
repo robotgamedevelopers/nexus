@@ -344,6 +344,40 @@ void test_reconcile_and_wake_failures() {
     (void)m2;
 }
 
+void test_timer_restart_and_conflict() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    std::uint64_t from = 0, to = 0;
+    std::string occurrence;
+    {
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "timer restart: init");
+        check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "timer restart: register");
+        check(bus.open_session("emma", from).ok && bus.open_session("rowan", to).ok,
+              "timer restart: sessions");
+        const auto wake = bus.schedule(ScheduleRequest{from, {}, "rowan", "timer", "note", "", "5m", "5m", "test"});
+        check(wake.status.ok, "timer restart: schedule");
+        occurrence = wake.id + "@" + std::to_string(wake.due_at_ms);
+    }
+    clock.advance(16 * 60'000);
+    {
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.simulate_restart_recovery().ok, "timer restart: before firing");
+        store.inject_conflict_once();
+        check(bus.tick() == 1, "timer restart: count only committed occurrence after conflict");
+    }
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.simulate_restart_recovery().ok && bus.tick() == 0, "timer restart: no duplicate tick");
+    const auto state = bus.snapshot();
+    check(state.messages.size() == 1 && state.messages.front().id == occurrence &&
+          state.messages.front().to_session == to && state.fired_occurrences.count(occurrence) == 1,
+          "timer restart: message and occurrence marker survive");
+    check(state.wakes.size() == 1 && state.wakes.front().due_at_ms == clock.now_ms() + 4 * 60'000,
+          "timer restart: next due remains on original cadence");
+}
+
 void test_scheduled_and_repeating() {
     std::printf("-- scheduled_and_repeating\n");
     MemoryStoreBackend store;
@@ -944,6 +978,7 @@ int main() {
     test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
     test_reconcile_and_wake_failures();
+    test_timer_restart_and_conflict();
     test_scheduled_and_repeating();
     test_board_cas_and_concurrency();
     test_store_refusals_cas_and_corruption();

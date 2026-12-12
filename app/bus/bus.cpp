@@ -1625,6 +1625,7 @@ std::size_t BusEngine::tick() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         const Status mst = mutate([&](BusState& st) {
+            fired_count = 0; // Only count wakes from the final CAS attempt.
             if (st.read_only) return Status::Ok();
             drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
