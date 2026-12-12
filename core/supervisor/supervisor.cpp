@@ -1,6 +1,8 @@
 // nexus core, layer 7: paired (app server, app window) swap state machine and survival recovery.
 #include "supervisor/supervisor.h"
 
+#include <limits>
+
 #include "interface/interface.h"
 
 namespace nexus::core::supervisor {
@@ -9,6 +11,17 @@ namespace {
 
 bool elapsed_at_least(std::int64_t now, std::int64_t since, std::int64_t threshold) { if (threshold <= 0) return true;
     return now >= since && (static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(since)) >= static_cast<std::uint64_t>(threshold); }
+std::int64_t add_clamped_ms(std::int64_t base, std::int64_t delta) {
+    if (delta <= 0) return base;
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    return (base > kMax - delta) ? kMax : (base + delta);
+}
+std::string sanitize_record_text(const std::string& in) {
+    if (in.find('\0') == std::string::npos) return in;
+    std::string out = in;
+    for (char& c : out) if (c == '\0') c = ' ';
+    return out;
+}
 Status refuse(Code code, const std::string& what) { return {code, 0, what}; }
 std::string format_exit(const platform::ExitStatus& st) { return (st.signaled ? "signal " : "exit code ") + std::to_string(st.code); }
 // An exit, with what the peer saw when it saw it (a closed connection, a refused frame), when it said.
@@ -47,9 +60,10 @@ void Supervisor::sync_external_shuns() { SupervisorRecord disk;
     if (!disk.held_processes.empty()) record_.held_processes = std::move(disk.held_processes); }
 
 void Supervisor::add_shun(const std::string& build_id, const std::string& reason, std::int64_t now) { if (build_id.empty() || build_id == record_.last_good) return;
+    const std::string clean_reason = sanitize_record_text(reason);
     erase_str(record_.good_ring, build_id);
-    for (ShunEntry& e : record_.shun) if (e.id == build_id) { e.reason = reason; e.at_ms = now; return; }
-    record_.shun.push_back({build_id, reason, now}); } void Supervisor::push_good_ring(const std::string& build_id) { if (build_id.empty()) return;
+    for (ShunEntry& e : record_.shun) if (e.id == build_id) { e.reason = clean_reason; e.at_ms = now; return; }
+    record_.shun.push_back({build_id, clean_reason, now}); } void Supervisor::push_good_ring(const std::string& build_id) { if (build_id.empty()) return;
     erase_str(record_.good_ring, build_id);
     record_.good_ring.insert(record_.good_ring.begin(), build_id);
     if (record_.good_ring.size() > kMaxGoodRing) record_.good_ring.resize(kMaxGoodRing);
@@ -72,7 +86,7 @@ bool Supervisor::crash_loop_reached(std::int64_t) { return static_cast<int>(lg_c
 void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason, bool persist_record) { stop_and_revoke(cand_pair_); stop_and_revoke(lg_pair_);
     active_pair_ = 0; lg_idle_ = false; clear_cand_state();
     lg_pending_surface_ = 0; lg_has_new_surface_ = false; restart_ready_to_present_ = false; presented_surface_ = 0; peer_.switch_presentation(0, 0, ++record_.next_frame_seq);
-    record_.probation.clear(); record_.rescue_build = build_id; record_.rescue_reason = reason; if (persist_record) (void)save_record_durable();
+    record_.probation.clear(); record_.rescue_build = build_id; record_.rescue_reason = sanitize_record_text(reason); if (persist_record) (void)save_record_durable();
     pending_start_fail_.clear();
     phase_ = Phase::rescue; }
 
@@ -220,7 +234,17 @@ Status Supervisor::rollback_to(const std::string& build_id) { sync_external_shun
         return Status{}; } return swap(target); }
 
 Status Supervisor::unshun(const std::string& build_id) { sync_external_shuns();
-    for (auto it = record_.shun.begin(); it != record_.shun.end(); ++it) if (it->id == build_id) { record_.shun.erase(it); return save_record_durable(); }
+    for (auto it = record_.shun.begin(); it != record_.shun.end(); ++it) {
+        if (it->id == build_id) {
+            const SupervisorRecord prev = record_;
+            record_.shun.erase(it);
+            if (Status s = save_record_durable(); !s.ok()) {
+                record_ = prev;
+                return s;
+            }
+            return Status{};
+        }
+    }
     return refuse(Code::not_found, "unshun " + build_id + ": not on shun list"); }
 
 Status Supervisor::shun(const std::string& build_id, const std::string& reason) {
@@ -435,7 +459,7 @@ Status Supervisor::step() {
                     // The promotion's save failed (a full disk, the record's lock held): the candidate stays in
                     // probation and the save is tried again in a second; nothing ends the daemon for it.
                     record_ = std::move(saved);
-                    promote_retry_at_ms_ = now + std::min<std::int64_t>(options_.probation_ms, 1000);
+                    promote_retry_at_ms_ = add_clamped_ms(now, std::min<std::int64_t>(options_.probation_ms, 1000));
                     emit(Step::promote_retry, cand_id_, false, s.what);
                     return s;
                 }
