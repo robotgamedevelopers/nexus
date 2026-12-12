@@ -887,6 +887,19 @@ void Store::drain_watch_queue() {
     }
     watch_draining_ = true;
     watch_drainer_thread_ = std::this_thread::get_id();
+    struct DrainGuard {
+        Store* self;
+        std::unique_lock<std::mutex>* lock;
+        ~DrainGuard() {
+            if (!lock->owns_lock()) {
+                lock->lock();
+            }
+            self->active_callback_watcher_ = 0;
+            self->watch_draining_ = false;
+            self->watch_drainer_thread_ = std::thread::id{};
+            self->watch_cv_.notify_all();
+        }
+    } drain_guard{this, &lk};
 
     while (!pending_watch_batches_.empty()) {
         PendingWatchBatch pending = std::move(pending_watch_batches_.front());
@@ -928,10 +941,6 @@ void Store::drain_watch_queue() {
             watch_cv_.notify_all();
         }
     }
-
-    watch_draining_ = false;
-    watch_drainer_thread_ = std::thread::id{};
-    watch_cv_.notify_all();
 }
 
 std::uint64_t Store::seq() const {

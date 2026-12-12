@@ -1,6 +1,7 @@
 #include "store.h"
 
 #include <atomic>
+#include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1386,6 +1387,41 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
     std::printf("  PASS test_watch_commit_order_and_unwatch_barrier_m1\n");
 }
 
+
+void test_watch_callback_exception_resets_drain_state() {
+    MemFs fs;
+    std::unique_ptr<Store> st;
+    CHECK(Store::open(fs, "/exc-store", OpenOptions{}, st).is_ok());
+
+    const WatcherId wid = st->watch(WatchFilter{}, [](const WatchBatch&) {
+        throw std::runtime_error("watcher boom");
+    });
+    bool threw = false;
+    try {
+        auto tx = st->begin();
+        CHECK(tx->put("card", "k1", Bytes{'v', '1'}).is_ok());
+        (void)tx->commit();
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // Without RAII cleanup in drain_watch_queue(), watch_draining_ and active_callback_watcher_
+    // stay stuck, deadlocking unwatch() and subsequent commits from another thread.
+    std::atomic<bool> done{false};
+    std::thread t([&] {
+        st->unwatch(wid);
+        auto tx = st->begin();
+        CHECK(tx->put("card", "k2", Bytes{'v', '2'}).is_ok());
+        CHECK(tx->commit().is_ok());
+        done.store(true);
+    });
+    t.join();
+    CHECK(done.load());
+    CHECK(st->close().is_ok());
+    std::printf("  [PASS] test_watch_callback_exception_resets_drain_state\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1414,6 +1450,7 @@ int main(int argc, char** argv) {
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
         test_watch_commit_order_and_unwatch_barrier_m1();
+        test_watch_callback_exception_resets_drain_state();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");
