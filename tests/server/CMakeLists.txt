@@ -91,7 +91,7 @@ add_test(NAME server_unit_usage_card_locked COMMAND usage_card_test)
 set_tests_properties(server_unit_usage_card_locked PROPERTIES LABELS unit TIMEOUT 30)
 
 add_executable(window_call_test window_call_test.cpp)
-target_link_libraries(window_call_test PRIVATE nexus_ui_call)
+target_link_libraries(window_call_test PRIVATE nexus_ui_call nexus_drivers nexus_durable)
 target_compile_options(window_call_test PRIVATE ${warnings})
 add_test(NAME server_unit_window_call COMMAND window_call_test)
 set_tests_properties(server_unit_window_call PROPERTIES LABELS unit TIMEOUT 30)
