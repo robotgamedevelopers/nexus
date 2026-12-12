@@ -15,6 +15,7 @@ function(vault_test name source label)
 endfunction()
 
 vault_test(vault_unit_test vault_test.cpp unit)
+vault_test(redactor_pem_indent_test redactor_pem_indent_test.cpp unit)
 find_package(Threads REQUIRED)
 target_link_libraries(vault_unit_test PRIVATE Threads::Threads)
 
