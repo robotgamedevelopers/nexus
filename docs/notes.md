@@ -192,7 +192,8 @@ Limits:
 
 | Limit | Value |
 |---|---|
-| Open notes per author | 50 |
+| Open notes per author | no limit |
+| Free space on the server's notes volume, for a post | at least 5% (`kBoardFreeFloorPercent`); under it a post is refused, naming the free space |
 | Note length | 4000 characters |
 
 ## What persists, and where

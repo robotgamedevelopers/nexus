@@ -3633,6 +3633,12 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         return n == nullptr ? std::string() : sync::readText(*n);
     }
     if (a == "board post") {
+        // No cap on how many notes one AI has open; the disk floor stands in for it (sync::boardDiskRefusal).
+        std::error_code spaceError;
+        const std::filesystem::space_info disk = std::filesystem::space(book->dir(), spaceError);
+        if (!spaceError)
+            if (std::string full = sync::boardDiskRefusal(disk.available, disk.capacity); !full.empty())
+                return refuse(full);
         const std::string to = withoutNexusPrefix(q.to);
         const bool toIsAI = !to.empty() && reg->aiNamed(to) != nullptr;
         const auto posted = [to, ai](const std::string& note, std::size_t files) {
