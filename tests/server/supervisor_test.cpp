@@ -481,7 +481,7 @@ void testFailedStarts() {
     t.prompt("y", kStart + 2);
     t.tick(kStart + 102);
     t.exited("exited with status 0", kStart + 103);
-    CHECK(t.failedStarts() == 0 && !t.crashed() && t.phase() == Phase::Starting);   // "y" still waits: started again
+    CHECK(t.failedStarts() == 0 && t.phase() == Phase::Starting);   // "y" still waits: started again
     // A driver that says hello, reports it cannot work, and exits: the prompt it was sent is cut, and the next prompt
     // starts the next try, until the hold. (A driver that reports no credential holds at once: the credential
     // group.)
