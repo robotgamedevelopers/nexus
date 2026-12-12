@@ -46,9 +46,14 @@ var (
 	buildErr  error
 )
 
-// bin builds nova-sandbox once for the package's functional tests.
+// bin builds nova-sandbox once for the package's functional tests. NEXUS_SANDBOX_TEST_BIN names a built one
+// instead: a root-owned copy an AppArmor profile is attached to (the fleet's sandbox-apparmor play), where the
+// relay runs on a restricted Ubuntu; a test build in a login's temporary directory never can.
 func bin(t *testing.T) string {
 	t.Helper()
+	if p := os.Getenv("NEXUS_SANDBOX_TEST_BIN"); p != "" {
+		return p
+	}
 	buildOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "nova-sandbox-bin-")
 		if err != nil {
