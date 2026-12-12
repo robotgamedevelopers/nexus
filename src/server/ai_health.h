@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "accounts/registry.h"
+#include "policy/timers.h"
 #include "server/ai_readiness.h"
 #include "server/driver_table.h"
 
@@ -50,9 +51,9 @@ namespace nexus::server::health {
 // The longest a driver started with --check may take to say ready or why not before it is ended and the AI shown not
 // ready. A judgement, not measured: a driver and the AI launcher start in a second or two, and the harness's own
 // no-model start (`--version`) has ten seconds inside the driver; past twenty, a person would be waiting on it.
-constexpr Millis kProbeMs = 20 * 1000;
+constexpr Millis kProbeMs = policy::kDefaultTimers.probeMs;
 // The most checks that run at once: each is one short process.
-constexpr std::size_t kProbesAtOnce = 3;
+constexpr std::size_t kProbesAtOnce = policy::kDefaultTimers.probesAtOnce;
 // The most of a probe's output kept (its hello and one error are far smaller); the rest is read and dropped.
 constexpr std::size_t kProbeOutputBytes = 64 * 1024;
 
@@ -173,6 +174,7 @@ struct ProbeResult {
     bool timedOut = false;              // ended at the deadline
     bool exited = false;                // ended by itself
     int status = 0;                     // its wait status
+    Millis timeoutMs = kProbeMs;        // policy interval when this process was started
 };
 
 // The verdict on a probe's output for the subject.
@@ -225,6 +227,7 @@ private:
         pid_t pid = -1;
         int out = -1;
         Millis deadline = 0;
+        Millis timeoutMs = 0;
         std::string bytes;
         bool timedOut = false;
         bool eof = false;

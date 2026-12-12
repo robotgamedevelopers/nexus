@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "policy/timers.h"
+
 namespace nexus::server {
 
 // A body staged to disk as it arrived (server/bus_frame.h): a private file already unlinked, so reached only through
@@ -104,7 +106,7 @@ public:
     // serve's one decision of it, public so a test reads the schedule itself and not the jitter of a hook's start.
     static std::chrono::steady_clock::duration refusedRetryAfter(int refusals, std::chrono::steady_clock::duration cap);
     // The policy's timers (policy/limits.h bus_*): the restart wait after a hook exits, its cap while an inbox keeps
-    // refusing, nova-bus's deadline for one delivery, and the release wait. From the next decision on.
+    // refusing, the listener's deadline for one delivery, and the release wait. From the next decision on.
     void setTiming(std::chrono::milliseconds retry, std::chrono::milliseconds refusedRetryCap,
                    std::chrono::milliseconds deliveryTimeout, std::chrono::milliseconds releaseWait) {
         retry_ = retry;
@@ -131,10 +133,10 @@ private:
     std::function<void(const std::string&)> report_;
     std::map<std::string, std::unique_ptr<Hook>> hooks_;
     std::vector<std::unique_ptr<Hook>> stopping_;
-    std::chrono::steady_clock::duration releaseWait_;
-    std::chrono::steady_clock::duration retry_ = std::chrono::seconds(2);
-    std::chrono::steady_clock::duration refusedRetryCap_ = std::chrono::seconds(30);
-    std::chrono::steady_clock::duration deliveryTimeout_ = std::chrono::seconds(8);
+    std::chrono::steady_clock::duration releaseWait_ = std::chrono::milliseconds(policy::kDefaultTimers.busReleaseWaitMs);
+    std::chrono::steady_clock::duration retry_ = std::chrono::milliseconds(policy::kDefaultTimers.busRetryMs);
+    std::chrono::steady_clock::duration refusedRetryCap_ = std::chrono::milliseconds(policy::kDefaultTimers.busRefusedRetryCapMs);
+    std::chrono::steady_clock::duration deliveryTimeout_ = std::chrono::milliseconds(policy::kDefaultTimers.busDeliveryTimeoutMs);
     std::function<bool(pid_t, bool)> runningCheck_;
     std::function<void(const std::string&)> claimed_;
     void reapStopped();
