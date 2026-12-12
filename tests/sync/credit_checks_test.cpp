@@ -583,6 +583,10 @@ void hub_rotation_skips_accounts_known_out() {
     w.hub.usageLooked("two", UsageReading{100, -1, 100, false, kReset});
     std::string reason;
     CHECK(w.hub.nextSubscription(2, {}, reason) == "two");
+    w.hub.reportLimit("two", kReset);
+    CHECK(w.hub.nextSubscription(2, {}, reason).empty());
+    w.hub.reportAnswered(1, "two");
+    CHECK(w.hub.nextSubscription(2, {}, reason) == "two");
     // two is known out (ada's turn reached its limit): bea's rotation from one finds no account.
     w.hub.reportLimit("two", kReset + 600);
     // A later meter update cannot erase the turn's refusal or change its reset time.

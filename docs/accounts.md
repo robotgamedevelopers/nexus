@@ -330,9 +330,10 @@ nothing. It holds nothing back either: your prompt always goes (hiding the bubbl
 from the press while it tries), and a turn answered with no error or a lookup reading available clears the bubble and
 credit hold across every conversation using that account.
 
-The automatic switch at a usage limit (Auto) asks nothing: it uses what is already known, skips accounts known to be
-out, and with all of them out leaves the conversation out of credits and says so once in the server log, with the
-soonest reset known (docs/policy.md, "Credits at a switch").
+An automatic switch at a usage limit (Auto) makes no lookup. It skips a subscription for lack of credits only
+when an actual turn reached its limit. A meter at 100% used cannot prevent a start or exclude an account from
+rotation. Above 100%, the meter shows the percentage used. With every account out, the conversation stays out
+of credits and the server logs the soonest known reset once (docs/policy.md, "Credits at a switch").
 
 ### Continuing after a usage limit
 

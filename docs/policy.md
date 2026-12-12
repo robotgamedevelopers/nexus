@@ -1571,8 +1571,9 @@ account. yes. correct."). The server answers it from what it knows, or looks the
 - **It holds nothing.** A bubble shown from an answer puts no hold on the account: the person's prompt goes and is the
   check, a turn answered with no error removes the bubble, and a wake or a bus message that reaches the limit takes
   the rules above ("Out of credits").
-- **The server's own switch.** The rotation at a limit asks nothing of the account it moves to, and never moves a
-  session to an account known to be out (until its reset time, or for the reuse time when none was given). With
+- **The server's own switch.** Rotation asks nothing of the account it moves to. Only a turn reporting a usage
+  limit excludes an account for lack of credits, until reset or for the reuse time if no reset was given.
+  A meter lookup cannot create, extend or clear that exclusion. A successful turn clears it. With
   every other account known out, the session stays, out of credits, and the server log says so once, with the
   soonest reset known; the transcript says nothing more, as above.
 

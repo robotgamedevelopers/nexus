@@ -50,6 +50,7 @@ tlc_test(tlc_accounts_limit MCAccounts MCAccountsLimit.cfg pass WORKERS 4 NIGHTL
 
 # One unfinished turn: signed-in subscription order, explicit pins, finite exhaustion and transcript continuity.
 tlc_test(tlc_accounts_credit_handoff CreditHandoff CreditHandoff.cfg pass)
+tlc_test(tlc_accounts_credit_meter_rejected CreditHandoff WCreditMeter.cfg invariant PROPERTY NoPrematureStop)
 tlc_test(tlc_accounts_credit_bounce_rejected CreditHandoff WCreditBounce.cfg invariant PROPERTY NeverReturn)
 tlc_test(tlc_accounts_credit_pin_rejected CreditHandoff WCreditIgnorePin.cfg invariant PROPERTY PinHolds)
 tlc_test(tlc_accounts_credit_duplicate_rejected CreditHandoff WCreditDuplicate.cfg invariant PROPERTY WorkIntact)

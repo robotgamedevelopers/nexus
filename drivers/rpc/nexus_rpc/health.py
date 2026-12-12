@@ -42,9 +42,9 @@ def fmt_cost(usd):
 
 def _quota_text(minutes, model, used_percent):
     span = f"{minutes // 1440}d" if minutes % 1440 == 0 else f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
-    pct = max(0, min(100, math.floor(used_percent + 0.5)))
+    pct = max(0, math.floor(used_percent + 0.5))
     label = f"{span} {model}" if model else span
-    return f"{label} {100 - pct}% left"
+    return f"{label} {pct}% used" if pct > 100 else f"{label} {100 - pct}% left"
 
 
 class SessionMeter:
