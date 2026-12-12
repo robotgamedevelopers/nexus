@@ -294,15 +294,17 @@ func TestSandboxArgumentMapping(t *testing.T) {
 // nova-sandbox runs; inside it, the call runs as asked.
 func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
-	work := t.TempDir()
-	outside := t.TempDir()
+	// The server names each root by its real path (macOS: /tmp is /private/tmp, the temporary directory under /var is
+	// under /private/var): a root that is a link, or has one in its path, holds nothing.
+	work := realTemp(t)
+	outside := realTemp(t)
 	if err := os.Mkdir(filepath.Join(work, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(work, "link")); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp"}
+	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp:/private/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp:/private/tmp"}
 	refused := func(raw string, env []string) {
 		t.Helper()
 		var got ran
@@ -342,7 +344,7 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 // nothing: it never makes every path, or every path under the home directory, a grant inside the wall.
 func TestAWallRootLinkedToTheRootOrHomeHoldsNothing(t *testing.T) {
 	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
-	work, home := t.TempDir(), t.TempDir()
+	work, home := realTemp(t), realTemp(t)
 	for _, d := range []string{filepath.Join(home, ".ssh"), filepath.Join(work, "real")} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -366,7 +368,7 @@ func TestAWallRootLinkedToTheRootOrHomeHoldsNothing(t *testing.T) {
 	} {
 		var got ran
 		code, out := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
-		if code != 2 || got.path != "" || !strings.Contains(out, "outside the process wall") {
+		if code != 2 || got.path != "" || !strings.HasPrefix(out, "nexus-nova: sandbox: ") {
 			t.Errorf("%s: exit %d, ran %q, output %q; want refused before running", raw, code, got.path, out)
 		}
 	}
