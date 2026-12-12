@@ -1,4 +1,4 @@
-"""Check driver event pairing on repeated, stale, successful and failed MSP items."""
+"""Pair repeated, stale, successful and failed compactions through both RPC readers."""
 
 import argparse
 from pathlib import Path
@@ -9,20 +9,45 @@ from nexus_rpc import driver
 from nexus_rpc.compaction import Compaction
 
 
+def muse_events(rng):
+    yield from [("start", 1), ("start", 1), ("failed", 1), ("start", 1), ("start", 2), ("ok", 2)]
+    while True:
+        yield rng.choice(("start", "ok", "failed")), rng.randint(1, 6)
+
+
+def grok_events(rng):
+    # Grok pairs by stream order. A replay of the previous start cannot reopen it.
+    key = 1
+    while True:
+        yield "start", key
+        yield "start", key
+        yield ("failed" if key == 1 else "ok" if key == 2 else rng.choice(("ok", "failed"))), key
+        yield "start", key
+        key += 1
+
+
 def walk(seed, steps, faulty):
     rng = random.Random(seed)
+    grok = seed % 2 == 0
+    events = grok_events(rng) if grok else muse_events(rng)
     reader = Compaction()
-    events = [("start", 1), ("start", 1), ("failed", 1), ("start", 1), ("start", 2), ("ok", 2)]
-    events += [(rng.choice(("start", "ok", "failed")), rng.randint(1, 6)) for _ in range(steps)]
     rows = []
-    for op, key in events[:steps]:
-        item = {"kind": "compaction", "itemId": str(key), "turnId": "turn"}
-        if op == "start":
-            item["status"] = "inProgress"
-        else:
-            item.update(status="completed", outcome="compacted" if op == "ok" else "failed")
+    for _ in range(steps):
+        op, key = next(events)
         with patch.object(driver, "emit") as emit:
-            reader.muse("item/started" if op == "start" else "item/completed", item, "turn")
+            if grok:
+                if op == "start":
+                    reader.grok({"sessionUpdate": "auto_compact_started"}, {"eventId": str(key)})
+                else:
+                    reader.grok({"sessionUpdate": "auto_compact_completed", "tokens_after": 31,
+                                 "compaction_recorded": op == "ok"}, {"eventId": f"end-{key}"})
+            else:
+                item = {"kind": "compaction", "itemId": str(key), "turnId": "turn"}
+                if op == "start":
+                    item["status"] = "inProgress"
+                else:
+                    item.update(status="completed", outcome="compacted" if op == "ok" else "noop")
+                reader.muse("item/started" if op == "start" else "item/completed", item, "turn")
             emitted = emit.call_args_list
         report = "none"
         if emitted:

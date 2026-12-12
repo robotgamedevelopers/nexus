@@ -331,13 +331,15 @@ foreach(fault no-sweep pending-only)
              PROPERTY TraceMatches PYWALK PYSCRIPT muse_roster_walk.py DATA MuseRosterTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
-# The RPC driver's root compaction item pairing and a false completion after failure.
+# Odd seeds exercise MSP items, even seeds exercise Grok ACP updates.
 tlc_test(tlc_driver_compaction DriverCompaction DriverCompaction.cfg pass)
-tlc_test(tlc_driver_compaction_trace DriverCompactionTrace DriverCompactionTrace.cfg pass
-         PYWALK PYSCRIPT compaction_walk.py DATA DriverCompactionTraceData SEED 1 STEPS 80)
-tlc_test(tlc_driver_compaction_false_success DriverCompactionTrace DriverCompactionTrace.cfg
-         invariant PROPERTY TraceMatches PYWALK PYSCRIPT compaction_walk.py DATA DriverCompactionTraceData
-         SEED 1 STEPS 80 FAULTY success)
+foreach(seed 1 2)
+    tlc_test(tlc_driver_compaction_trace_${seed} DriverCompactionTrace DriverCompactionTrace.cfg pass
+             PYWALK PYSCRIPT compaction_walk.py DATA DriverCompactionTraceData SEED ${seed} STEPS 80)
+    tlc_test(tlc_driver_compaction_false_success_${seed} DriverCompactionTrace DriverCompactionTrace.cfg
+             invariant PROPERTY TraceMatches PYWALK PYSCRIPT compaction_walk.py DATA DriverCompactionTraceData
+             SEED ${seed} STEPS 80 FAULTY success)
+endforeach()
 
 # Codex's actual goal RPC reader, pending mutations, and ordinary/autonomous turn handoff.
 tlc_test(tlc_codex_goal_driver_spec CodexGoalDriver CodexGoalDriver.cfg pass)

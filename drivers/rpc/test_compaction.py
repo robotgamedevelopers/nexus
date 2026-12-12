@@ -38,8 +38,17 @@ class Compaction(unittest.TestCase):
     def test_root_only_once(self):
         for harness in ("grok", "muse"):
             start, end = messages(harness)
-            child = [(m, dict(p, sessionId="child")) for m, p in (start, end)]
+            child = []
+            for method, params in (start, end):
+                foreign = dict(params, sessionId="child")
+                if harness == "grok":
+                    foreign["_meta"] = {"eventId": "child-" + params["_meta"]["eventId"]}
+                else:
+                    foreign["item"] = dict(params["item"], itemId="child-item")
+                child.append((method, foreign))
             with self.subTest(harness=harness):
+                self.assertEqual(self.replay(harness, child), [])
+                self.assertEqual(self.replay(harness, [start, child[1], end]), [START, OK])
                 self.assertEqual(self.replay(harness, child + [start, start, end, end, start, end]), [START, OK])
                 self.assertEqual(self.replay(harness, [end]), [])
                 self.assertEqual(self.replay(harness, [start]), [START])
@@ -55,6 +64,15 @@ class Compaction(unittest.TestCase):
         self.assertEqual(self.replay("muse", [change(start, turnId="old"), end]), [])
         self.assertEqual(self.replay("muse", [start, change(end, itemId="other"), change(end, turnId="old"),
                                                end]), [START, OK])
+
+    def test_grok_unrecorded_summary_does_not_count_as_a_compaction(self):
+        start, (method, p) = messages("grok")
+        for recorded in (False, None, "false"):
+            unrecorded = dict(p, update=dict(p["update"], compaction_recorded=recorded))
+            self.assertEqual(self.replay("grok", [start, (method, unrecorded)]), [START, FAILED])
+        legacy = dict(p["update"])
+        del legacy["compaction_recorded"]
+        self.assertEqual(self.replay("grok", [start, (method, dict(p, update=legacy))]), [START, OK])
 
     def test_grok_refuses_replay_and_unrelated_updates(self):
         start, end = messages("grok")

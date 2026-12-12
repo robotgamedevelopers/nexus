@@ -1,18 +1,18 @@
 {
   "muse": {
-    "source": "https://github.com/BrokkAi/muse-acp/tree/a19254d4aa8219c6d77e591c743c0d403326b43b/tests/protocol",
-    "basis": "MSP v1 stable/msp.schema.json Item and CompactionOutcome, hand-authored transcripts/compact-command-round-trip rows 8 and 9. Synthetic IDs and reduced fields.",
+    "source": "Muse 1.4.7-R6101.1 binary, tbh_protocol item/started, item/completed and CompactionOutcome",
+    "basis": "Synthetic root-turn items. The outcome enum distinguishes compacted from noop.",
     "messages": [
-      ["item/started", {"sessionId":"root","item":{"kind":"compaction","itemId":"c1","turnId":"turn","status":"inProgress","trigger":"manual"}}],
-      ["item/completed", {"sessionId":"root","item":{"kind":"compaction","itemId":"c1","turnId":"turn","status":"completed","trigger":"manual","outcome":"compacted"}}]
+      ["item/started", {"sessionId":"root","item":{"kind":"compaction","itemId":"c1","turnId":"turn","status":"inProgress"}}],
+      ["item/completed", {"sessionId":"root","item":{"kind":"compaction","itemId":"c1","turnId":"turn","status":"completed","outcome":"compacted"}}]
     ]
   },
   "grok": {
-    "source": "https://github.com/murray17/rovai-ai/blob/7e0844d219fc4f7c4ba2de43de274803d8b48b31/docs/versions/v1.28/model-context-change-grok-native-rules.md",
-    "basis": "Grok 0.2.118 direct ACP qualification, section 4 and checklist-report.md. Synthetic projection of the reported start and completion, with distinct event IDs.",
+    "source": "Grok 1.0.106 binary, SessionUpdate auto_compact_started/completed/failed/cancelled, x.ai/session_notification and _meta.eventId",
+    "basis": "Synthetic updates using the direct ACP notification envelope present in the Grok 1.0.88 fixtures. Each event has a separate ID.",
     "messages": [
-      ["_x.ai/session_notification", {"sessionId":"root","_meta":{"eventId":"begin"},"update":{"sessionUpdate":"auto_compact_started"}}],
-      ["_x.ai/session_notification", {"sessionId":"root","_meta":{"eventId":"end"},"update":{"sessionUpdate":"auto_compact_completed","tokens_after":31}}]
+      ["_x.ai/session_notification", {"sessionId":"root","_meta":{"eventId":"begin"},"update":{"sessionUpdate":"auto_compact_started","tokens_used":96000,"context_window":100000,"percentage":96,"no_estimate":false}}],
+      ["_x.ai/session_notification", {"sessionId":"root","_meta":{"eventId":"end"},"update":{"sessionUpdate":"auto_compact_completed","tokens_before":96000,"tokens_after":31000,"summary_preview":null,"compaction_recorded":true}}]
     ]
   }
 }

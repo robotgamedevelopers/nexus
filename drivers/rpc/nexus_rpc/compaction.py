@@ -50,4 +50,6 @@ class Compaction:
                 return
             self.seen.add(event)
             if self.active:
-                self._report(self.active, kind == "auto_compact_completed")
+                # Older completions may omit the flag. An explicit false never records a cut.
+                self._report(self.active, kind == "auto_compact_completed"
+                             and update.get("compaction_recorded", True) is True)

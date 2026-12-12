@@ -57,23 +57,30 @@ walk (`tests/server/compaction_walk.cpp`) writes traces that TLC checks are beha
 |---|---|---|
 | Claude | yes | From the vendor's own types and code, with no session run. `@anthropic-ai/claude-agent-sdk` 0.3.322 `sdk.d.ts`: `SDKStatusMessage` `{type: "system", subtype: "status", status: "compacting" \| "requesting" \| null, compact_result?: "success" \| "failed", compact_error?}` and `SDKCompactBoundaryMessage` `{subtype: "compact_boundary", compact_metadata}`. The bundled Claude Code 2.1.322 binary's strings show the order: status `"compacting"` at the start, again every 30 s while it runs, then `null` with `compact_result`. One path ends with `null` and no result: the driver counts that as compacted only when a `compact_boundary` came in between. Claude Code also compacts an idle conversation (its `idleCompaction` setting), and that is reported too. |
 | Codex | yes | From `codex app-server generate-ts` (codex-cli 0.153.4 installed; generating the schema runs no session). The thread item `{type: "contextCompaction", id}` arrives in `item/started` and `item/completed`, the same notifications as every other item. The rpc driver reads them on the root thread only. The deprecated `thread/compacted` notification is not used. A compaction that fails has no item of its own in the schema, so Codex's end is always ok. |
-| Muse | MSP v1 | A root turn's `compaction` item starts with `item/started` and ends with `item/completed` for the same item. Only status `completed` with outcome `compacted` records a cut. A no-op, failure, cancellation or unknown outcome clears the bubble. |
-| Grok | Direct ACP | `_x.ai/session_notification` on the current session, with a live event ID and `update.sessionUpdate` of `auto_compact_started`, then `auto_compact_completed` with a nonnegative integer `tokens_after`. Failure and cancellation clear the open bubble. |
+| Muse | MSP | A root turn's `compaction` item starts with `item/started` and ends with `item/completed` for the same item. Only status `completed` with outcome `compacted` records a cut. A no-op, failure, cancellation or unknown outcome clears the bubble. |
+| Grok | Direct ACP | `_x.ai/session_notification` on the current session, with a live event ID and `update.sessionUpdate` of `auto_compact_started`, then `auto_compact_completed` with a nonnegative integer `tokens_after`. A false `compaction_recorded` flag, failure or cancellation clears the open bubble without storing an entry. |
 | Antigravity | open | The ACP fixtures have no compaction signal. Record an actual change of context on that stream before adding an adapter. A falling token count, a command listing and a message mentioning compaction are insufficient. |
 
 ### Evidence for the RPC readers
 
-The reduced inputs in `drivers/rpc/fixtures/compaction.json` are synthetic. They preserve the fields read by
-the driver and contain no session content. For Muse, the [generated MSP v1 schema](https://github.com/BrokkAi/muse-acp/blob/a19254d4aa8219c6d77e591c743c0d403326b43b/tests/protocol/stable/msp.schema.json)
-defines Item and CompactionOutcome. Its [hand-authored example](https://github.com/BrokkAi/muse-acp/blob/a19254d4aa8219c6d77e591c743c0d403326b43b/tests/protocol/transcripts/compact-command-round-trip/transcript.ndjson#L8-L9)
-pairs those two notifications. Muse runs MSP in this driver.
+The review of the Muse 1.4.7-R6101.1 binary found `tbh_protocol` item notifications
+`item/started` and `item/completed`, and the `CompactionOutcome` values `compacted` and `noop`.
+The driver reads Muse's MSP stream. Its root session, turn and item must match.
 
-For Grok, the [direct ACP wire description](https://github.com/murray17/rovai-ai/blob/7e0844d219fc4f7c4ba2de43de274803d8b48b31/docs/versions/v1.28/model-context-change-grok-native-rules.md)
-documents the start/completion observation and the completion envelope. The [0.2.118 qualification](https://github.com/murray17/rovai-ai/blob/7e0844d219fc4f7c4ba2de43de274803d8b48b31/qualification/runtime-platform/macos-arm64-grok-build-v1.json)
-checks the event ID, session and replay exclusion. Grok 1.0.92 retains all four event names. The two
-negative event names are tested as synthetic cancellations. Capture the installed versions to verify emission
-and identify any changed fields. The driver ignores a terminal event without a start and stores no summary.
+The Grok 1.0.88 recordings in `drivers/rpc/fixtures` establish the direct ACP envelope
+`_x.ai/session_notification` with `sessionId` and `update.sessionUpdate`. They include
+notifications without event IDs and no recorded compaction. The driver requires a distinct
+`_meta.eventId` for each compaction notification and ignores replay. The review of the
+Grok 1.0.106 binary found `x.ai/session_notification`, `_meta.eventId` and these
+`SessionUpdate` variants and fields.
 
-`drivers/rpc/test_compaction.py` exercises the live turn handlers. `models/DriverCompaction.tla` covers
-pairing within a stream. Its trace check runs the MSP reader through repeated starts, out-of-order
-ends and consecutive items. Counting a failed end as success must violate `TraceMatches`.
+- `auto_compact_started` carries `tokens_used`, `context_window`, `percentage` and `no_estimate`.
+- `auto_compact_completed` carries `tokens_before`, `tokens_after`, `summary_preview` and
+  `compaction_recorded`. A missing flag is accepted for compatibility. The driver forwards no summary.
+- `auto_compact_failed` and `auto_compact_cancelled` end an open compaction unsuccessfully.
+
+`drivers/rpc/fixtures/compaction.json` contains synthetic examples derived from those binary
+definitions. Current-version recordings are still needed to verify emission. The driver ignores
+a terminal event without a start. `drivers/rpc/test_compaction.py` exercises both turn handlers,
+including separate child streams. `models/DriverCompaction.tla` covers pairing within a stream.
+The Muse and Grok trace checks each reject a false success through `TraceMatches`.
