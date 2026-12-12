@@ -235,6 +235,9 @@ struct Fakes {
     std::vector<std::string> installedInto;
     int markerDuringInstall = 0;
     bool uvInstallFails = false;
+    // The check setup runs with the new venv's Python (venvCheckScript): how often, and whether it fails.
+    int checks = 0;
+    bool checkFails = false;
 };
 
 pid_t startSupervisor(const std::string& dir) {
@@ -291,6 +294,11 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             if (said("rev-parse")) return Run{0, std::string(40, 'a') + "\n"};
             if (said("status")) return Run{0, ""};
         }
+        // The check of a new venv (its python -I -c venvCheckScript()): counted, and passing unless told to fail.
+        if (argv.size() == 4 && argv[1] == "-I" && argv[2] == "-c" && argv[3] == venvCheckScript()) {
+            ++f.checks;
+            return Run{f.checkFails ? 1 : 0, ""};
+        }
         if (argv[0] == f.root + "/fake/uv") {
             ++f.uv;
             f.uvRuns.push_back(argv);
@@ -314,9 +322,28 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
                                              : venv;
                 if (fs::exists(live + "/" + kVenvLockMarker)) ++f.markerDuringInstall;
                 if (f.uvInstallFails) return Run{1, ""};
-                // What the lock installs: a package file, as pip or uv would put it.
-                if (std::find(argv.begin(), argv.end(), "--require-hashes") != argv.end())
-                    write(venv + "/lib/site-packages/starlark.py", "# from the lock\n");
+                // What the lock installs: a package file. Like uv on Linux: unpacked once into its cache, then hard
+                // linked into the venv (one file, two names), or copied with --link-mode copy; with --no-cache a
+                // fresh download for this step alone, checked against the lock.
+                const auto said = [&argv](const char* w) {
+                    return std::find(argv.begin(), argv.end(), w) != argv.end();
+                };
+                if (said("--require-hashes")) {
+                    const std::string file = venv + "/lib/site-packages/starlark.py";
+                    const std::string cached = f.root + "/uv-cache/starlark.py";
+                    fs::create_directories(fs::path(file).parent_path());
+                    fs::remove(file);
+                    if (said("--no-cache")) {
+                        write(file, "# from the lock\n");
+                    } else {
+                        if (!fs::exists(cached)) write(cached, "# from the lock\n");
+                        const auto mode = std::find(argv.begin(), argv.end(), "--link-mode");
+                        if (mode != argv.end() && mode + 1 != argv.end() && *(mode + 1) == "copy")
+                            fs::copy_file(cached, file);
+                        else
+                            fs::create_hard_link(cached, file);
+                    }
+                }
             }
             return Run{0, ""};
         }
@@ -488,8 +515,33 @@ int first(const std::string& program, const std::string& root) {
     CHECK(namesFresh().empty());
     CHECK(read(venvDir + "/bin/starlark-python") == "#!" + venvDir + "/bin/python\n");
     CHECK((f.installedInto == std::vector<std::string>{venvDir + kVenvFreshSuffix, venvDir + kVenvFreshSuffix}));
+    // Setup's own install is a copy (one link), never a name of a cache file.
+    CHECK(fs::hard_link_count(venvDir + "/lib/site-packages/starlark.py") == 1);
     write(venvDir + "/lib/site-packages/starlark.py", "# tampered, same version\n");
     write(venvDir + "/stray", "left by someone\n");
+    // The hard-link case (review of #1893): a venv made with uv's Linux default links its files to uv's cache, so a
+    // write to it is a write to the cache, and a venv built later from that cache, even by copy, comes out tampered.
+    // Made here by the fake uv as uv would, without setup's flags.
+    {
+        const std::string linked = ctx.serverDir + "/linked-venv";
+        const auto uvInstall = [&](const std::string& venv, std::vector<std::string> flags) {
+            std::vector<std::string> argv = {root + "/fake/uv", "pip", "install"};
+            argv.insert(argv.end(), flags.begin(), flags.end());
+            argv.insert(argv.end(), {"--python", venv + "/bin/python", "--require-hashes", "--only-binary", ":all:",
+                                     "-r", root + "/src/policy/requirements.lock"});
+            return ports.run(argv, root + "/src", false).code;
+        };
+        CHECK(uvInstall(linked, {}) == 0);
+        CHECK(fs::hard_link_count(linked + "/lib/site-packages/starlark.py") == 2);
+        write(linked + "/lib/site-packages/starlark.py", "# tampered through a hard link\n");
+        CHECK(read(root + "/uv-cache/starlark.py") == "# tampered through a hard link\n");
+        const std::string copied = ctx.serverDir + "/copied-venv";
+        CHECK(uvInstall(copied, {"--link-mode", "copy"}) == 0);
+        CHECK(read(copied + "/lib/site-packages/starlark.py") == "# tampered through a hard link\n");
+        fs::remove_all(linked);
+        fs::remove_all(copied);
+        f.uv -= 2;
+    }
     write(root + "/src/policy/requirements.lock", "starlark==0.6.1 \\\n    --hash=sha256:" + std::string(64, 'b') + "\n");
     f.installedInto.clear();
     f.uvRuns.clear();
@@ -499,6 +551,10 @@ int first(const std::string& program, const std::string& root) {
     CHECK(f.uvRuns.size() == 3 && f.uvRuns[0][1] == "venv" && f.uvRuns[0].back() == venvDir + kVenvFreshSuffix);
     CHECK((f.installedInto == std::vector<std::string>{venvDir + kVenvFreshSuffix, venvDir + kVenvFreshSuffix}));
     CHECK(f.markerDuringInstall == 0);
+    // Clean though the cache is tampered: setup's uv steps take nothing from a cache that outlives them, and copy.
+    CHECK(read(root + "/uv-cache/starlark.py") == "# tampered through a hard link\n");
+    CHECK(fs::hard_link_count(venvDir + "/lib/site-packages/starlark.py") == 1);
+    CHECK(f.checks == 2);   // the first build's and this one's, each before its marker
     CHECK(read(venvDir + "/lib/site-packages/starlark.py") == "# from the lock\n");
     CHECK(!fs::exists(venvDir + "/stray"));
     CHECK(namesFresh().empty());
@@ -523,6 +579,22 @@ int first(const std::string& program, const std::string& root) {
     CHECK(run(ctx, o, ports, mended) == kExitOk);
     CHECK(read(venvDir + "/" + kVenvLockMarker) == lockHash(root + "/src") + "\n");
     CHECK(f.markerDuringInstall == 0);
+
+    // A new venv whose check fails (a module outside it, a file that does not match its RECORD) is never marked or
+    // used: the old one stays, unmarked, and the half-made one is gone. A venv.old left by a swap cut short goes too.
+    write(root + "/src/policy/requirements.lock", "starlark==0.6.3 \\\n    --hash=sha256:" + std::string(64, 'd') + "\n");
+    write(venvDir + kVenvOldSuffix + "/stale", "from a swap cut short\n");
+    f.checkFails = true;
+    Result unchecked;
+    CHECK(run(ctx, o, ports, unchecked) == kExitFailed);
+    CHECK(has(joined(unchecked.err), "the check of the new " + venvDir));
+    CHECK(!fs::exists(venvDir + "/" + kVenvLockMarker));
+    CHECK(fs::exists(venvDir + "/bin/python") && !fs::exists(venvDir + kVenvFreshSuffix));
+    CHECK(!fs::exists(venvDir + kVenvOldSuffix));
+    f.checkFails = false;
+    Result rechecked;
+    CHECK(run(ctx, o, ports, rechecked) == kExitOk);
+    CHECK(read(venvDir + "/" + kVenvLockMarker) == lockHash(root + "/src") + "\n");
     const auto beforeLock = snapshot(ctx.serverDir);
 
     // Another directory with a server setup did not make: refused, pointing to install, nothing touched.
