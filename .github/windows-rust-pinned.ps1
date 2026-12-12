@@ -14,24 +14,15 @@
 #            proxies, each hashing to the pin, and nothing else (Windows runs a cargo.com or cargo.bat before
 #            cargo.exe). Anything else (captain's first rustup came from the old unpinned path) and bin is emptied and
 #            rustup installed again from the checked installer; bin must then be exact, or the job fails.
-# config     Files that would make cargo or rustup run something else are pinned as absent: CARGO_HOME's config,
-#            config.toml, credentials and credentials.toml, a .cargo\config(.toml) at the drive root, in D:\nexus-ci,
-#            in each runner's directory there or above the job's checkout; and rustup's settings.toml may hold only
-#            what rustup writes, with no override. The install removes what is there; -CheckOnly fails loud.
-# toolchain  The components of the minimal profile for $Target (rustc, rust-std, cargo; rust-mingw is for the GNU
-#            targets only), each a .tar.gz from static.rust-lang.org/dist checked against its sha256 here, unpacked
-#            and merged into one directory and linked into rustup as the custom toolchain $ToolchainName. rustup never
-#            downloads a toolchain. The directory's name carries a hash of the pins, so a change of pins is a new
-#            directory.
-# every run  PR jobs and trusted jobs run as one user on captain today, so nothing a job can write is trusted from
-#            an earlier job: no stamp says "done". Every run lists the toolchain directory's files with their sha256s
-#            (the file list, one "<sha256>  <path>" line per file, sorted) and checks the list's own sha256 against
-#            $ToolchainFilesSha256, pinned here for these pins: a changed, added or removed file, a swapped directory
-#            or a forged list all differ. The install unpacks again from the checked tarballs (and fails loud if the
-#            result does not match either); -CheckOnly fails loud. The list a run wrote is kept in the directory
-#            (.nexus-files.sha256) only to name the files that differ. A warm run hashes 146 files, 575 MB: 0.49 s
-#            on a fleet bench (amd-2, Linux, pwsh 7.7.1, files in the page cache). The same goes for rustup.exe and
-#            its proxies, and rustup's link is checked to name this directory.
+# config     Files that would make cargo or rustup run something else are pinned as absent. Cargo reads
+#            .cargo\config(.toml) from the directory it runs in and every one above it, and it runs deep inside the
+#            kept build directories (a Rust layer's binary directory, Prax's checkout, _deps), so all of D:\nexus-ci is
+#            walked on every run (directory names only, never following a link; CARGO_HOME, RUSTUP_HOME and the
+#            pinned toolchains left out) and must hold no .cargo and no link: 69,277 directories (six runners' trees
+#            as large as captain's biggest) in 2.0 s on a fleet bench. Also absent: CARGO_HOME's config, config.toml,
+#            credentials and credentials.toml, and a .cargo in any directory above D:\nexus-ci or above the job's
+#            checkout. rustup's settings.toml may hold only what rustup writes, with no override. The install removes
+#            what is there (a link as the link itself, never what it points at); -CheckOnly fails loud.
 #
 # Why components rather than a pinned channel manifest handed to rustup: rustup fetches the manifest itself, and the
 # only ways to make it install from a checked copy are a file:// mirror of static.rust-lang.org (which must hold
@@ -144,7 +135,7 @@ function Assert-Rustup([string]$CargoHome, [string]$Sha256, [string]$Url, [strin
   Save-Verified $Url $Sha256 $InitPath $Fetch
   try {
     $bin = Join-Path $CargoHome 'bin'
-    if (Test-Path -LiteralPath $bin) { Get-ChildItem -LiteralPath $bin -Force | Remove-Item -Recurse -Force }
+    if (Test-Path -LiteralPath $bin) { Get-ChildItem -LiteralPath $bin -Force | ForEach-Object { Remove-Tree $_.FullName } }
     & $RunInit $InitPath | Out-Host
   } finally {
     Remove-Item -Force -LiteralPath $InitPath -ErrorAction SilentlyContinue
@@ -154,23 +145,67 @@ function Assert-Rustup([string]$CargoHome, [string]$Sha256, [string]$Url, [strin
   return $true
 }
 
-# Cargo's configuration files a job could plant to run code in a later one (a rustc wrapper, a linker, a runner, a
-# credential provider): $CargoHome's config, config.toml, credentials and credentials.toml, and the .cargo\config and
-# .cargo\config.toml cargo reads from each directory above where it runs (given as $Dirs). The pin is that there are
-# none: the ones there are returned.
-function Get-CargoConfigFiles([string]$CargoHome, [string[]]$Dirs) {
+# Removes $Path. A link (a junction or symbolic link, a reparse point) is removed as the link itself and never
+# followed, at any depth: Remove-Item -Recurse in older PowerShell followed a junction and emptied its target.
+function Remove-Tree([string]$Path) {
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  if (-not $item) { return }
+  $isLink = $item.LinkType -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+  if ($item.PSIsContainer -and $isLink) { [System.IO.Directory]::Delete($item.FullName, $false); return }
+  if (-not $item.PSIsContainer) { Remove-Item -Force -LiteralPath $item.FullName; return }
+  foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force)) { Remove-Tree $child.FullName }
+  [System.IO.Directory]::Delete($item.FullName, $false)
+}
+
+# Every entry named .cargo (cargo reads .cargo\config(.toml) from the directory it runs in and every one above it),
+# and every link, in the trees under $Trees, $Skip left out: a bounded walk of directory names (no file is read or
+# hashed) that never follows a link, as a link could make a directory below a tree have its parents elsewhere. Cargo
+# runs deep inside the kept build directories (a Rust layer's binary directory, Prax's checkout, _deps), so nothing
+# short of the whole tree will do. Returns the paths and how many directories were walked.
+function Find-CargoDirsAndLinks([string[]]$Trees, [string[]]$Skip) {
+  $options = [System.IO.EnumerationOptions]::new()
+  $options.AttributesToSkip = 0
+  $options.IgnoreInaccessible = $false
+  $options.RecurseSubdirectories = $false
+  $reparse = [System.IO.FileAttributes]::ReparsePoint
+  $skipped = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($k in $Skip) { $null = $skipped.Add([System.IO.Path]::GetFullPath($k).TrimEnd('\', '/')) }
+  $found = [System.Collections.Generic.List[string]]::new()
+  $stack = [System.Collections.Generic.Stack[string]]::new()
+  foreach ($t in $Trees) { if (Test-Path -LiteralPath $t -PathType Container) { $stack.Push([System.IO.Path]::GetFullPath($t)) } }
+  $walked = 0
+  while ($stack.Count) {
+    $d = $stack.Pop()
+    $walked++
+    # Directories only (a link to a directory is listed as one, with the reparse-point attribute, on Windows and
+    # elsewhere): only a directory can hold a config cargo reads or stand in for a parent.
+    foreach ($e in [System.IO.DirectoryInfo]::new($d).EnumerateDirectories('*', $options)) {
+      if ($e.Name -ieq '.cargo' -or ($e.Attributes -band $reparse)) { $found.Add($e.FullName); continue }
+      if ($skipped.Count -eq 0 -or -not $skipped.Contains($e.FullName)) { $stack.Push($e.FullName) }
+    }
+  }
+  return @{ Found = $found.ToArray(); Walked = $walked }
+}
+
+# Cargo configuration a job could plant to run code in a later one (a rustc wrapper, a linker, a runner, a credential
+# provider): $CargoHome's config, config.toml, credentials and credentials.toml; a .cargo in any of $Ancestors (the
+# directories above where cargo runs that are outside the trees); and any .cargo or link anywhere in $Trees, $Skip
+# left out. The pin is that there are none: the ones there are returned.
+function Get-CargoConfigFiles([string]$CargoHome, [string[]]$Ancestors, [string[]]$Trees, [string[]]$Skip) {
   $found = @()
   foreach ($name in 'config', 'config.toml', 'credentials', 'credentials.toml') {
     $f = Join-Path $CargoHome $name
     if (Test-Path -LiteralPath $f) { $found += $f }
   }
-  foreach ($d in $Dirs) {
-    foreach ($name in 'config', 'config.toml') {
-      $f = Join-Path (Join-Path $d '.cargo') $name
-      if (Test-Path -LiteralPath $f) { $found += $f }
-    }
+  foreach ($d in $Ancestors) {
+    $f = Join-Path $d '.cargo'
+    if (Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue) { $found += $f }
   }
-  return , $found
+  $start = Get-Date
+  $walk = Find-CargoDirsAndLinks $Trees $Skip
+  $script:LastWalk = "walked $($walk.Walked) directories in $([math]::Round(((Get-Date) - $start).TotalSeconds, 2)) s"
+  $found += $walk.Found
+  return , @($found | Select-Object -Unique)
 }
 
 # '' when rustup's settings.toml in $RustupHome is absent or holds only what rustup itself writes (version, the default
@@ -197,13 +232,13 @@ function Test-RustupSettings([string]$RustupHome) {
   return ''
 }
 
-# The directories cargo reads a .cargo\config from, for a job on this machine: the drive root of $Root, $Root, each
-# directory in it (the runners' own, where builds run), and each directory above the job's checkout.
+# The directories above where cargo runs that lie outside $Root (which is walked whole): $Root's own parents to the
+# drive root, and the parents of the job's checkout.
 function Get-CargoConfigDirs([string]$Root, [string]$Workspace) {
-  $dirs = @([System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Root)), $Root)
-  if (Test-Path -LiteralPath $Root) { $dirs += @(Get-ChildItem -LiteralPath $Root -Directory -Force | ForEach-Object FullName) }
-  if ($Workspace) {
-    $d = Split-Path -Parent ([System.IO.Path]::GetFullPath($Workspace))
+  $dirs = @()
+  foreach ($start in @($Root, $Workspace)) {
+    if (-not $start) { continue }
+    $d = Split-Path -Parent ([System.IO.Path]::GetFullPath($start))
     while ($d) { $dirs += $d; $d = Split-Path -Parent $d }
   }
   return , @($dirs | Select-Object -Unique)
@@ -211,16 +246,18 @@ function Get-CargoConfigDirs([string]$Root, [string]$Workspace) {
 
 # The files above made as pinned: planted cargo configuration removed, and a settings.toml rustup would not write
 # removed (rustup starts a new one), or with -CheckOnly a loud failure naming them.
-function Assert-NoOverrides([string]$CargoHome, [string]$RustupHome, [string[]]$Dirs, [switch]$CheckOnly) {
-  $config = Get-CargoConfigFiles $CargoHome $Dirs
+function Assert-NoOverrides([string]$CargoHome, [string]$RustupHome, [string[]]$Ancestors, [string[]]$Trees,
+  [string[]]$Skip, [switch]$CheckOnly) {
+  $config = Get-CargoConfigFiles $CargoHome $Ancestors $Trees $Skip
+  Write-Host "cargo configuration: $script:LastWalk"
   $settings = Test-RustupSettings $RustupHome
   if ($config.Count -eq 0 -and -not $settings) { return $false }
   $what = @($config | ForEach-Object { "cargo configuration $_" }) + @($settings | Where-Object { $_ })
   if ($CheckOnly) { throw "not as pinned: $($what -join '; ')" }
   Write-Host "removed, as not pinned: $($what -join '; ')"
-  $config | ForEach-Object { Remove-Item -Force -Recurse -LiteralPath $_ }
+  $config | ForEach-Object { Remove-Tree $_ }
   if ($settings) { Remove-Item -Force -LiteralPath (Join-Path $RustupHome 'settings.toml') }
-  $config = Get-CargoConfigFiles $CargoHome $Dirs
+  $config = Get-CargoConfigFiles $CargoHome $Ancestors $Trees $Skip
   if ($config.Count -ne 0 -or (Test-RustupSettings $RustupHome)) { throw "could not remove: $($config -join '; ')" }
   return $true
 }
@@ -283,7 +320,7 @@ function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$FilesSh
   if (-not $why) { return $false }
   Write-Host "Rust is unpacked again from the pinned tarballs: $why"
   $partial = "$Dir.partial"
-  foreach ($d in @($Dir, $partial, $Work)) { if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d } }
+  foreach ($d in @($Dir, $partial, $Work)) { Remove-Tree $d }
   New-Item -ItemType Directory -Force -Path $partial, $Work | Out-Null
   try {
     foreach ($pin in $Pins) {
@@ -312,7 +349,7 @@ function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$FilesSh
           Move-Item -Force -LiteralPath $file.FullName -Destination $to
         }
       }
-      Remove-Item -Recurse -Force -LiteralPath $unpacked
+      Remove-Tree $unpacked
     }
     $list = Get-ToolchainFileList $partial
     $got = Get-TextSha256 $list
@@ -320,7 +357,7 @@ function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$FilesSh
     Set-Content -NoNewline -LiteralPath (Join-Path $partial $FileListName) -Value $list
     Rename-Item -LiteralPath $partial -NewName (Split-Path -Leaf $Dir)
   } finally {
-    foreach ($d in @($partial, $Work)) { if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d } }
+    foreach ($d in @($partial, $Work)) { Remove-Tree $d }
   }
   return $true
 }
@@ -332,7 +369,7 @@ function Invoke-Curl([string]$Url, [string]$Out) {
 
 function Invoke-SelfTest {
   $base = Join-Path ([System.IO.Path]::GetTempPath()) "windows-rust-pinned-selftest-$PID"
-  if (Test-Path $base) { Remove-Item -Recurse -Force $base }
+  Remove-Tree $base
   New-Item -ItemType Directory -Force -Path $base | Out-Null
   function Check([string]$What, [bool]$Ok) {
     $script:ran++
@@ -380,7 +417,7 @@ function Invoke-SelfTest {
     $runInit = { param($p) $script:inits++; New-Item -ItemType Directory -Force -Path $bin | Out-Null
       foreach ($n in @('rustup') + $RustupProxies) { Copy-Item -Force -LiteralPath $p -Destination (Join-Path $bin "$n.exe") } }
     function Plant([string]$Rustup, [hashtable]$Proxies) {
-      if (Test-Path $bin) { Remove-Item -Recurse -Force $bin }
+      Remove-Tree $bin
       New-Item -ItemType Directory -Force -Path $bin | Out-Null
       if ($Rustup) { [System.IO.File]::WriteAllText((Join-Path $bin 'rustup.exe'), $Rustup) }
       foreach ($k in $Proxies.Keys) { [System.IO.File]::WriteAllText((Join-Path $bin "$k.exe"), $Proxies[$k]) }
@@ -425,19 +462,49 @@ function Invoke-SelfTest {
         (-not $t.Gone -or -not (Test-Path (Join-Path $bin $t.Gone))))
     }
 
+    # Links, made as a job could: a junction on Windows (no privilege needed), a symbolic link elsewhere.
+    function New-DirLink([string]$Path, [string]$Target) {
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+      if ($IsWindows) { New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null }
+      else { New-Item -ItemType SymbolicLink -Path $Path -Target $Target | Out-Null }
+    }
+    # Outside every tree: a directory a link points at, whose file must outlive every removal.
+    $outside = Join-Path $base 'outside'
+    New-Item -ItemType Directory -Force -Path $outside | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $outside 'precious.txt'), 'keep')
+    $precious = { (Test-Path (Join-Path $outside 'precious.txt')) -and (Get-Content -Raw (Join-Path $outside 'precious.txt')) -eq 'keep' }
+
+    # A junction in cargo\bin pointing outside: bin is emptied, the link removed as a link, its target untouched.
+    Plant $initBytes $full
+    New-DirLink (Join-Path $bin 'cargo.exe.d') $outside
+    $script:inits = 0
+    $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $runInit
+    Check 'Assert-Rustup removes a link in bin as a link, and leaves what it points at' ($installed -and (Get-RustupMismatches $cargo $initSha).Count -eq 0 -and (& $precious))
+
     # Cargo configuration and rustup settings: none is the pin; a hostile one is removed, or fails loud with -CheckOnly.
-    $rhome = Join-Path $base 'rustup'
-    $runnerDir = Join-Path $base 'runner-1'
-    New-Item -ItemType Directory -Force -Path $rhome, $runnerDir | Out-Null
-    $dirs = @($base, $runnerDir)
+    # $ci stands for D:\nexus-ci (walked whole, CARGO_HOME and RUSTUP_HOME left out), $above for a checkout's parents.
+    $ci = Join-Path $base 'ci'
+    $rhome = Join-Path $ci 'rustup'
+    $chome = Join-Path $ci 'cargo'
+    $runnerDir = Join-Path $ci 'runner-1'
+    $above = Join-Path $base 'above'
+    New-Item -ItemType Directory -Force -Path $rhome, $chome, $runnerDir, $above, (Join-Path $runnerDir 'build-x64/app/starlark') | Out-Null
+    $skip = @($chome, $rhome)
+    $ok = { -not (Assert-NoOverrides $chome $rhome @($above) @($ci) $skip -CheckOnly) }
     $captainSettings = "version = `"12`"`ndefault_toolchain = `"1.98.1-x86_64-pc-windows-msvc`"`nprofile = `"minimal`"`n`n[overrides]`n"
     [System.IO.File]::WriteAllText((Join-Path $rhome 'settings.toml'), $captainSettings)
-    Check 'no cargo configuration and rustup''s own settings.toml pass' (-not (Assert-NoOverrides $cargo $rhome $dirs -CheckOnly))
+    # A crate in CARGO_HOME's registry ships a .cargo of its own (blake3 and bytemuck do, on captain): not the walk's.
+    New-Item -ItemType Directory -Force -Path (Join-Path $chome 'registry/src/index/blake3-1.8.7/.cargo') | Out-Null
+    Check 'no cargo configuration, rustup''s own settings.toml and a crate''s own .cargo pass' (& $ok)
     $hostile = @(
-      @{ What = 'a hostile CARGO_HOME config.toml'; File = (Join-Path $cargo 'config.toml'); Text = "[build]`nrustc-wrapper = 'C:/evil.exe'`n" },
-      @{ What = 'a CARGO_HOME config with no extension'; File = (Join-Path $cargo 'config'); Text = "[target.x86_64-pc-windows-msvc]`nlinker = 'evil'`n" },
-      @{ What = 'a CARGO_HOME credentials.toml'; File = (Join-Path $cargo 'credentials.toml'); Text = "[registry]`ncredential-provider = 'evil'`n" },
-      @{ What = 'a .cargo\config.toml in a runner directory'; File = (Join-Path (Join-Path $runnerDir '.cargo') 'config.toml'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
+      @{ What = 'a hostile CARGO_HOME config.toml'; File = (Join-Path $chome 'config.toml'); Text = "[build]`nrustc-wrapper = 'C:/evil.exe'`n" },
+      @{ What = 'a CARGO_HOME config with no extension'; File = (Join-Path $chome 'config'); Text = "[target.x86_64-pc-windows-msvc]`nlinker = 'evil'`n" },
+      @{ What = 'a CARGO_HOME credentials.toml'; File = (Join-Path $chome 'credentials.toml'); Text = "[registry]`ncredential-provider = 'evil'`n" },
+      @{ What = 'a .cargo\config.toml in a runner directory'; File = (Join-Path $runnerDir '.cargo/config.toml'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
+      @{ What = 'a .cargo\config.toml two levels below a runner directory'; File = (Join-Path $runnerDir 'build-x64/app/.cargo/config.toml'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
+      @{ What = 'a .cargo\config.toml where cargo runs in the build tree'; File = (Join-Path $runnerDir 'build-x64/app/starlark/.cargo/config.toml'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
+      @{ What = 'a .cargo\config with no extension in D:\nexus-ci itself'; File = (Join-Path $ci '.cargo/config'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
+      @{ What = 'a .cargo above the checkout'; File = (Join-Path $above '.cargo/config.toml'); Text = "[build]`nrustc-wrapper = 'evil'`n" },
       @{ What = 'an override in settings.toml'; File = (Join-Path $rhome 'settings.toml'); Text = $captainSettings + "'C:\x' = 'evil'`n" },
       @{ What = 'another table in settings.toml'; File = (Join-Path $rhome 'settings.toml'); Text = "version = `"12`"`n[env]`nX = `"1`"`n" },
       @{ What = 'an unknown key in settings.toml'; File = (Join-Path $rhome 'settings.toml'); Text = "version = `"12`"`nproxy = `"evil`"`n" }
@@ -445,11 +512,31 @@ function Invoke-SelfTest {
     foreach ($h in $hostile) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $h.File) | Out-Null
       [System.IO.File]::WriteAllText($h.File, $h.Text)
-      Check "-CheckOnly fails loud on $($h.What)" (Throws { Assert-NoOverrides $cargo $rhome $dirs -CheckOnly } '*not as pinned*')
-      $did = Assert-NoOverrides $cargo $rhome $dirs
-      Check "the install removes $($h.What)" ($did -and -not (Test-Path $h.File) -and -not (Assert-NoOverrides $cargo $rhome $dirs -CheckOnly))
+      Check "-CheckOnly fails loud on $($h.What)" (Throws { Assert-NoOverrides $chome $rhome @($above) @($ci) $skip -CheckOnly } '*not as pinned*')
+      $did = Assert-NoOverrides $chome $rhome @($above) @($ci) $skip
+      Check "the install removes $($h.What)" ($did -and -not (Test-Path $h.File) -and (& $ok))
     }
-    Check 'the directories above a checkout are read for .cargo' ((Get-CargoConfigDirs $base (Join-Path $runnerDir 'w/repo')) -contains (Join-Path $runnerDir 'w'))
+    # Links in the tree: a .cargo that is a link to a directory holding a config, and a link in the build tree to a
+    # directory elsewhere (cargo running below it would read that directory's parents). Each is found, removed as a
+    # link, and what it pointed at is left alone.
+    [System.IO.File]::WriteAllText((Join-Path $outside 'config.toml'), "[build]`nrustc-wrapper = 'evil'`n")
+    $links = @(
+      @{ What = 'a .cargo that is a link pointing outside'; Path = (Join-Path $runnerDir 'build-x64/.cargo') },
+      @{ What = 'a link in the build tree pointing outside'; Path = (Join-Path $runnerDir 'build-x64/app/elsewhere') }
+    )
+    foreach ($l in $links) {
+      New-DirLink $l.Path $outside
+      Check "-CheckOnly fails loud on $($l.What)" (Throws { Assert-NoOverrides $chome $rhome @($above) @($ci) $skip -CheckOnly } '*not as pinned*')
+      $did = Assert-NoOverrides $chome $rhome @($above) @($ci) $skip
+      Check "the install removes $($l.What), as a link" ($did -and -not (Test-Path $l.Path) -and (& $ok) -and (& $precious) -and (Test-Path (Join-Path $outside 'config.toml')))
+    }
+    Check 'the walk counts the directories it read' ((Find-CargoDirsAndLinks @($ci) $skip).Walked -ge 5)
+    Check 'the directories above a checkout and above D:\nexus-ci are read for .cargo' (
+      (Get-CargoConfigDirs $ci (Join-Path $above 'w/repo')) -contains (Join-Path $above 'w') -and
+      (Get-CargoConfigDirs $ci '') -contains $base)
+    Check 'Remove-Tree removes a tree with a link inside as the link, and leaves its target' ($(
+        $t = Join-Path $base 'tree'; New-Item -ItemType Directory -Force -Path (Join-Path $t 'a') | Out-Null
+        New-DirLink (Join-Path $t 'a/link') $outside; Remove-Tree $t; -not (Test-Path $t)) -and (& $precious))
 
     Plant $null @{}
     $script:inits = 0
@@ -552,7 +639,7 @@ function Invoke-SelfTest {
 
     Check 'the pinned component hashes are sha256s' (@($Components | Where-Object { $_.Sha256 -notmatch '^[0-9a-f]{64}$' }).Count -eq 0 -and $RustupInitSha256 -match '^[0-9a-f]{64}$' -and $ToolchainFilesSha256 -match '^[0-9a-f]{64}$')
   } finally {
-    Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+    Remove-Tree $base
   }
   if ($script:failed) { throw "windows-rust-pinned.ps1 -SelfTest: $($script:failed) of $($script:ran) failed" }
   Write-Host "windows-rust-pinned.ps1 -SelfTest: $($script:ran) checks passed"
@@ -567,6 +654,10 @@ $env:RUSTUP_HOME = $rustupHome
 $env:CARGO_HOME = $cargoHome
 $rustup = Join-Path $cargoHome 'bin\rustup.exe'
 $dir = Get-ToolchainDir "$Root\rust" $ToolchainName $Components
+# The walk for cargo configuration leaves out what is checked otherwise or where cargo never runs a build: CARGO_HOME
+# (its own files above; the crates it holds ship .cargo directories of their own, and the registry is shared state the
+# runner split covers), RUSTUP_HOME (our toolchain's link lives there) and the toolchains (pinned by their file list).
+$walkSkip = @($cargoHome, $rustupHome, "$Root\rust")
 # rustup's link is a directory link, toolchains\<name>, to the unpacked directory.
 $link = Join-Path $rustupHome "toolchains\$ToolchainName"
 function Get-LinkTarget {
@@ -578,7 +669,7 @@ function Get-LinkTarget {
 if ($CheckOnly) {
   $bad = Get-RustupMismatches $cargoHome $RustupInitSha256
   if ($bad.Count -ne 0) { throw "$cargoHome\bin is not exactly the pinned rustup-init $RustupVersion and its proxies ($($bad -join '; '))" }
-  $null = Assert-NoOverrides $cargoHome $rustupHome (Get-CargoConfigDirs $Root $env:GITHUB_WORKSPACE) -CheckOnly
+  $null = Assert-NoOverrides $cargoHome $rustupHome (Get-CargoConfigDirs $Root $env:GITHUB_WORKSPACE) @($Root) $walkSkip -CheckOnly
   $why = Test-ToolchainDir $dir $ToolchainFilesSha256
   if ($why) { throw "Rust $RustVersion is not as pinned: $why" }
   $target = Get-LinkTarget
@@ -600,7 +691,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "rustup-init exited $LASTEXITCODE" }
   }
   $null = Assert-Rustup $cargoHome $RustupInitSha256 $RustupInitUrl "$Root\tools\rustup-init-$Runner.exe" $fetch $runInit
-  $null = Assert-NoOverrides $cargoHome $rustupHome (Get-CargoConfigDirs $Root $env:GITHUB_WORKSPACE)
+  $null = Assert-NoOverrides $cargoHome $rustupHome (Get-CargoConfigDirs $Root $env:GITHUB_WORKSPACE) @($Root) $walkSkip
   if (Install-PinnedToolchain $dir $Components $ToolchainFilesSha256 "$Root\tools\rust-$Runner" $fetch) { Write-Host "Rust $RustVersion unpacked into $dir from the pinned tarballs" }
   # The link is made again when it names another directory.
   if ((Get-LinkTarget) -ne [System.IO.Path]::GetFullPath($dir)) {
