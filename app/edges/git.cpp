@@ -10,6 +10,8 @@
 #include <system_error>
 
 #if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -313,7 +315,9 @@ Status check_push_guard_dir(const std::string& guard_dir, std::string& out_hooks
 
 bool is_forbidden_local_git_config_key(const std::string& section, const std::string& key) {
     if (section == "filter" || section == "include" || section == "includeif" ||
-        section == "sendemail" || section == "alias") {
+        section == "sendemail" || section == "alias" ||
+        section == "difftool" || section == "mergetool" ||
+        section == "browser" || section == "man") {
         return true;
     }
     if (section == "diff") {
@@ -324,7 +328,8 @@ bool is_forbidden_local_git_config_key(const std::string& section, const std::st
     }
     if (section == "core") {
         return key == "sshcommand" || key == "fsmonitor" || key == "hookspath" ||
-               key == "pager" || key == "editor" || key == "askpass" || key == "gitproxy";
+               key == "pager" || key == "editor" || key == "askpass" ||
+               key == "gitproxy" || key == "alternaterefscommand";
     }
     if (section == "gpg") {
         return key == "program";
@@ -338,7 +343,7 @@ bool is_forbidden_local_git_config_key(const std::string& section, const std::st
     if (section == "remote") {
         return key == "uploadpack" || key == "receivepack";
     }
-    if (section == "uploadpack") {
+    if (section == "uploadpack" || section == "receive") {
         return key == "packobjectshook";
     }
     return false;
@@ -358,10 +363,47 @@ bool read_bounded_regular_file(const std::filesystem::path& path, std::size_t ma
         out_reason = "missing " + path.string();
         return false;
     }
-    if (!fs::is_regular_file(path, ec) || ec) {
-        out_reason = "not a regular file: " + path.string();
+    if (!fs::is_regular_file(lst)) {
+        out_reason = "not a regular non-symlink file: " + path.string();
         return false;
     }
+#if !defined(_WIN32)
+    int flags = O_RDONLY | O_NOFOLLOW;
+#if defined(O_CLOEXEC)
+    flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(path.c_str(), flags);
+    if (fd < 0) {
+        out_reason = "cannot open (O_NOFOLLOW) " + path.string();
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        static_cast<std::uint64_t>(st.st_size) > static_cast<std::uint64_t>(max_bytes)) {
+        ::close(fd);
+        out_reason = "file too large or non-regular: " + path.string();
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            out_reason = "read error on " + path.string();
+            return false;
+        }
+        if (n == 0) break;
+        const std::size_t got = static_cast<std::size_t>(n);
+        if (out_bytes.size() + got > max_bytes) {
+            ::close(fd);
+            out_reason = "file exceeds limit: " + path.string();
+            return false;
+        }
+        out_bytes.append(buf, got);
+    }
+    ::close(fd);
+#else
     const auto sz = fs::file_size(path, ec);
     if (ec || sz > max_bytes) {
         out_reason = "file too large or unreadable: " + path.string();
@@ -380,6 +422,7 @@ bool read_bounded_regular_file(const std::filesystem::path& path, std::size_t ma
             return false;
         }
     }
+#endif
     if (out_bytes.find('\0') != std::string::npos) {
         out_reason = "NUL byte in " + path.string();
         return false;
@@ -627,11 +670,11 @@ bool resolve_repo_git_dirs(const std::string& repo_dir, std::filesystem::path& o
                 return false;
             }
             if (fs::exists(lst)) {
-                if (fs::is_directory(dotgit, ec) && !ec) {
+                if (fs::is_directory(lst)) {
                     out_git_dir = dotgit;
                     break;
                 }
-                if (fs::is_regular_file(dotgit, ec) && !ec) {
+                if (fs::is_regular_file(lst)) {
                     std::string bytes;
                     if (!read_bounded_regular_file(dotgit, 64u * 1024u, bytes, out_reason)) return false;
                     const std::string line = trim_ascii_ws(bytes);
@@ -647,13 +690,14 @@ bool resolve_repo_git_dirs(const std::string& repo_dir, std::filesystem::path& o
                     }
                     const fs::path tpath(target);
                     out_git_dir = tpath.is_absolute() ? tpath.lexically_normal() : (cur / tpath).lexically_normal();
-                    if (!fs::is_directory(out_git_dir, ec) || ec) {
-                        out_reason = "gitdir target is not a directory";
+                    const fs::file_status gdlst = fs::symlink_status(out_git_dir, ec);
+                    if (ec || !fs::is_directory(gdlst)) {
+                        out_reason = "gitdir target is not a non-symlink directory";
                         return false;
                     }
                     break;
                 }
-                out_reason = ".git is neither a directory nor a regular gitdir file";
+                out_reason = ".git is neither a non-symlink directory nor a regular gitdir file";
                 return false;
             }
             const fs::path parent = cur.parent_path();
@@ -685,8 +729,9 @@ bool resolve_repo_git_dirs(const std::string& repo_dir, std::filesystem::path& o
         const fs::path tpath(target);
         out_common_dir = tpath.is_absolute() ? tpath.lexically_normal()
                                              : (out_git_dir / tpath).lexically_normal();
-        if (!fs::is_directory(out_common_dir, ec) || ec) {
-            out_reason = "commondir target is not a directory";
+        const fs::file_status cmnlst = fs::symlink_status(out_common_dir, ec);
+        if (ec || !fs::is_directory(cmnlst)) {
+            out_reason = "commondir target is not a non-symlink directory";
             return false;
         }
     } else {

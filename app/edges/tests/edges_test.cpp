@@ -2497,6 +2497,62 @@ void git_engine_neutralizes_repo_controlled_config_and_hooks_h10(const std::stri
         CHECK_OK(git.remove_worktree(emma, repo, wt));
     }
 
+    // 6. Symlinked .git/config, symlinked .git dir, symlinked config.worktree, and extra code-running keys MUST be refused.
+    {
+        const std::string ext_dir = base + "/ext_target";
+        fs::create_directories(ext_dir);
+        const std::string ext_cfg = ext_dir + "/clean_config";
+        write_file(ext_cfg, "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
+
+        // 6a. Symlinked .git/config -> clean external file
+        const std::string repo_sym_cfg = base + "/repo_sym_cfg";
+        init_repo(repo_sym_cfg);
+        write_file(repo_sym_cfg + "/f.txt", "hi\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo_sym_cfg, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo_sym_cfg, "commit", "-q", "-m", "c1"}) == 0);
+        fs::remove(repo_sym_cfg + "/.git/config");
+        fs::create_symlink(ext_cfg, repo_sym_cfg + "/.git/config");
+        std::string head40;
+        std::vector<std::string> dirty;
+        CHECK_REFUSED(git.head_sha(emma, repo_sym_cfg, head40), Code::invalid);
+        CHECK_REFUSED(git.dirty_files(emma, repo_sym_cfg, dirty), Code::invalid);
+
+        // 6b. Symlinked .git -> clean repo's .git directory
+        const std::string repo_clean_src = base + "/repo_clean_src";
+        init_repo(repo_clean_src);
+        write_file(repo_clean_src + "/f.txt", "hi\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo_clean_src, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo_clean_src, "commit", "-q", "-m", "c1"}) == 0);
+        const std::string repo_sym_dotgit = base + "/repo_sym_dotgit";
+        fs::create_directories(repo_sym_dotgit);
+        fs::create_symlink(repo_clean_src + "/.git", repo_sym_dotgit + "/.git");
+        CHECK_REFUSED(git.head_sha(emma, repo_sym_dotgit, head40), Code::invalid);
+
+        // 6c. Additional code-running keys (core.alternateRefsCommand, receive.packObjectsHook, difftool/mergetool/browser/man)
+        std::string clean_cfg;
+        {
+            std::ifstream in(repo_clean_src + "/.git/config", std::ios::binary);
+            clean_cfg.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        for (const std::string& snip : std::vector<std::string>{
+                 "[core]\n\talternateRefsCommand = /bin/sh\n",
+                 "[receive]\n\tpackObjectsHook = /bin/sh\n",
+                 "[difftool \"x\"]\n\tcmd = /bin/sh\n",
+                 "[mergetool \"x\"]\n\tcmd = /bin/sh\n",
+                 "[browser \"x\"]\n\tcmd = /bin/sh\n",
+                 "[man \"x\"]\n\tcmd = /bin/sh\n",
+             }) {
+            write_file(repo_clean_src + "/.git/config", clean_cfg + "\n" + snip);
+            CHECK_REFUSED(git.dirty_files(emma, repo_clean_src, dirty), Code::invalid);
+        }
+        write_file(repo_clean_src + "/.git/config", clean_cfg);
+
+        // 6d. Symlinked config.worktree inside .git/ must also be refused.
+        fs::create_symlink(ext_cfg, repo_clean_src + "/.git/config.worktree");
+        CHECK_REFUSED(git.dirty_files(emma, repo_clean_src, dirty), Code::invalid);
+        fs::remove(repo_clean_src + "/.git/config.worktree");
+    }
+
     CHECK_OK(held.shutdown());
 #else
     (void)git_bin;
