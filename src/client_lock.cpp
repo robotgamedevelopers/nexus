@@ -1,10 +1,14 @@
 #include "client_lock.h"
 
+#include <cmath>
 #include <utility>
 
 namespace nexus {
 
-ClientLock::ClientLock(double idleSeconds) : idleSeconds_(idleSeconds < 1 ? 1 : idleSeconds) {}
+ClientLock::ClientLock(double idleSeconds)
+    : idleSeconds_((!std::isfinite(idleSeconds) || idleSeconds < 1.0)
+                       ? 1.0
+                       : (idleSeconds > 86400.0 ? 86400.0 : idleSeconds)) {}
 
 std::uint64_t ClientLock::prompt() {
     if (state_ != LockState::Locked) {
@@ -22,7 +26,7 @@ bool ClientLock::answer(std::uint64_t attempt, LockAnswer a, double now) {
     case LockAnswer::Granted:
         state_ = LockState::Unlocked;
         reason_ = LockReason::None;
-        lastInput_ = now;
+        lastInput_ = std::isfinite(now) ? now : 0.0;
         break;
     case LockAnswer::Failed: lock(LockReason::Failed); break;
     case LockAnswer::Cancelled: lock(LockReason::Cancelled); break;
@@ -36,12 +40,18 @@ void ClientLock::relock(LockReason why) {
 }
 
 void ClientLock::tick(double now) {
+    if (!std::isfinite(now)) {
+        return;
+    }
     if (state_ == LockState::Unlocked && now - lastInput_ >= idleSeconds_) {
         lock(LockReason::Idle);
     }
 }
 
 bool ClientLock::input(double now) {
+    if (!std::isfinite(now)) {
+        return false;
+    }
     tick(now);
     if (state_ != LockState::Unlocked) {
         return false;
