@@ -561,6 +561,11 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
+| `touch_send` | `"Send"` (full send on the prompt) |
+| `touch_force` | `"Force"` (force full send) |
+| `touch_newline` | `"↵"` (line break at the selection) |
+| `touch_clear` | `"Clear"` (discard the local composer) |
+| `touch_stop` | `"Stop"` (clear the composer and stop this session) |
 | `hide_mode_item` | `"Hide mode"`: the account menu's row that toggles hide mode, as Command-H does, checked while it is on |
 | `model_item` | `"Model: {model}"`: the account menu's row that opens the model picker, as Command-M does |
 | `model_item_unknown` | `"Model"`: that row while the session's model is not known |

@@ -20,6 +20,8 @@ struct DeviceFacts {
     // keys follow the desktop's rules, so a tap outside the prompt does not end editing (FrameHost::watchTap). With
     // none, a tap on the prompt brings up the on-screen keyboard. Never set by the build: false until a frame says so.
     bool hardwareKeyboard = false;
+    // The software keyboard occupies part of the viewport this frame (roomAboveKeyboard).
+    bool softwareKeyboard = false;
 };
 
 // This build's facts.

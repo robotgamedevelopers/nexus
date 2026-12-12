@@ -24,6 +24,7 @@
 #include "pr/text.h"
 #include "pr/text_font.h"
 #include "pr/ui.h"
+#include "pr/ui_text_edit.h"
 
 #include "account_menu.h"
 #include "ui_compositor.h"
@@ -459,6 +460,84 @@ void keyRowsDoWhatTheirKeysDo() {
         CHECK(byTouch.switches().empty());
         // The key did something: hide mode turned on, or its picker opened.
         CHECK(c.row == 3 ? byTouch.view.hideMode : byTouch.view.choiceKind == (c.row == 4 ? "model" : "effort"));
+    }
+}
+
+// Real finger events over the prompt keys, through FrameHost and its fake link. A busy AI distinguishes
+// Force from Send even without a held bubble. Stop must send exactly one stop on lift, ahead of any draft.
+void touchPromptKeys(const char* idiom, PrVec2 size) {
+    enum Key { Send, Force, Newline, Clear, Stop };
+    const struct { Key key; const char* label; bool held; } cases[] = {
+        {Send, "Send", true}, {Send, "Send", false}, {Force, "Force", false},
+        {Newline, "↵", false}, {Clear, "Clear", true}, {Stop, "Stop", true},
+    };
+    for (const auto& [key, label, held] : cases) {
+        Window w(size);
+        w.view.idiom = idiom;
+        w.view.phoneMenu = false;
+        w.view.tapEndsEditing = true;
+        w.frame();
+        CHECK(w.view.promptKeys == kPrLayoutNodeNone);
+        w.view.device.softwareKeyboard = true;
+        w.view.serverCursor = [](std::size_t) { return CursorState::Busy; };
+        prUiSetTouchPans(w.ui, true);
+        auto& m = w.model;
+        const auto i = m.active();
+        if (held) {
+            m.set_draft(i, "held");
+            CHECK(m.hold_draft(i));
+        }
+        m.set_draft(i, "draft");
+        w.view.prompted = ~std::size_t(0);
+        w.frame();
+        w.frame();
+        const auto row = w.view.promptKeys;
+        CHECK(row != kPrLayoutNodeNone);
+        if (!row) continue;
+        std::vector<PrLayoutNode> buttons;
+        for (auto b = prLayoutNodeFirstChild(w.tree, row); b; b = prLayoutNodeNextSibling(w.tree, b)) {
+            const auto bounds = w.bounds(b);
+            CHECK(bounds.right - bounds.left >= 43.99f && bounds.bottom - bounds.top >= 43.99f);
+            CHECK(bounds.left >= 0 && bounds.right <= size.x && bounds.top >= 0 && bounds.bottom <= size.y);
+            buttons.push_back(b);
+        }
+        CHECK(buttons.size() == 5);
+        if (buttons.size() != 5) continue;
+        CHECK(w.looks(buttons[key]).text == label);
+        if (key == Newline) prUiTextEditSetSelection(w.ui, w.view.prompt, {1, 3});
+        const auto at = w.centre(buttons[key]);
+        const auto before = w.link.sent.size();
+        w.press(at);
+        CHECK(w.link.sent.size() == before);
+        if (key == Newline) {
+            const auto selection = prUiTextEditSelection(w.ui, w.view.prompt);
+            CHECK(selection.anchor == 1 && selection.caret == 3);
+        }
+        w.lift(at);
+        const auto& sent = w.link.sent;
+        CHECK(!w.view.promptDismissed);
+        if (key == Send || key == Force) {
+            const bool takeQueue = key == Force || held;
+            CHECK(sent.size() == before + (takeQueue ? 2 : 1));
+            if (sent.size() > before) {
+                CHECK(sent[before].kind == sync::ActionKind::Queue && sent[before].session == kRowan);
+                CHECK(sent[before].text == (held ? "held\n\ndraft" : "draft"));
+                if (takeQueue) CHECK(sent.back().kind == sync::ActionKind::TakeQueue);
+            }
+        } else if (key == Stop) {
+            CHECK(sent.size() == before + 1 && sent.back().kind == sync::ActionKind::Stop && sent.back().session == kRowan);
+        } else {
+            CHECK(sent.size() == before);
+        }
+        const auto after = sent.size();
+        w.frame();
+        CHECK(sent.size() == after);
+        CHECK(m.tab(i).held.empty());
+        CHECK(m.tab(i).draft == (key == Newline ? "d\nft" : ""));
+        if (key == Newline) CHECK(prUiTextEditSelection(w.ui, w.view.prompt).caret == 2);
+        w.view.device.hardwareKeyboard = true;
+        w.frame();
+        CHECK(w.view.promptKeys == kPrLayoutNodeNone);
     }
 }
 
@@ -1365,6 +1444,8 @@ int main() {
     pressOnAnotherTabNeverOpens();
     theCurrentAccountIsMarked();
     keyRowsDoWhatTheirKeysDo();
+    touchPromptKeys("phone", {375, 510});
+    touchPromptKeys("pad", {820, 780});
     theMenuSitsUnderTheHighlight(PrVec2{1376, 1032}, "iPad 13-inch");
     theMenuSitsUnderTheHighlight(PrVec2{402, 874}, "iPhone 17 Pro");
     aDoubleClickOnTheTabOpensNoAccountMenu();

@@ -1127,6 +1127,7 @@ struct View {
     bool touchPans() const { return !menuShown; }
     PrLayoutNode menuViewport = kPrLayoutNodeNone;
     PrLayoutNode menuContent = kPrLayoutNodeNone;
+    PrLayoutNode promptKeys = kPrLayoutNodeNone; // a phone or tablet's touch keys are part of the prompt for taps
     PrLayoutNode promptMic = kPrLayoutNodeNone;  // the phone prompt's microphone, inside the prompt's box
     // An AI's page on the phone: its back chevron and its title, centred on the window's width under the chevron; the
     // title as shown (shortened with an ellipsis to the room both sides of the chevron leave) and its full text.

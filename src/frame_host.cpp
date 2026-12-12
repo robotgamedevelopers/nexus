@@ -2766,7 +2766,7 @@ void FrameHost::watchTap(const PrAppEvent& e) {
     case PrAppEventKind_PointerUp: {
         if (!tapping_) break;
         tapping_ = false;
-        if (inside(tree, view->promptBox, tapDown_)) break;
+        if (inside(tree, view->promptBox, tapDown_) || inside(tree, view->promptKeys, tapDown_)) break;
         for (const PrLayoutNode tab : view->tabNodes) {
             if (inside(tree, tab, tapDown_)) return;     // a tab switches, as it does
         }
