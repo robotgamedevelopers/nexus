@@ -1282,8 +1282,8 @@ jobs:
   # Windows side): a fresh clone of this commit into a new directory, nothing cached (Prax and its downloads fetched as
   # the page's build fetches them), the page's own configure and build (`-A x64`, `--config Release`, NEXUS_LTO left on
   # as for a build to keep) and its unit tests (`ctest -C Release -L unit`). The server's side of Windows is the Linux
-  # build inside WSL2, which linux-from-source follows on Ubuntu. Rust is the machine's (D:\nexus-ci, the pinned toolchain
-  # windows-build installs; the page's rustup-init, once per machine). Nightly only, never per pull request; the parked
+  # build inside WSL2, which linux-from-source follows on Ubuntu. Rust is the machine's (D:\nexus-ci, the pinned rustup and
+  # toolchain of .github/windows-rust-pinned.ps1, as windows-build has them). Nightly only, never per pull request; the parked
   # Windows jobs (docs/ci-tiers.md) stay parked.
   windows-from-source:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-from-source '))
@@ -1300,19 +1300,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = 'D:\nexus-ci'
-          $toolchain = '1.98.1-x86_64-pc-windows-msvc'
-          $rustup = "$root\cargo\bin\rustup.exe"
-          if (-not (Test-Path $rustup)) { throw "no rustup at $rustup on $env:COMPUTERNAME: the windows-build action installs it (run windows.yml once)" }
-          $env:RUSTUP_HOME = "$root\rustup"
-          $env:CARGO_HOME = "$root\cargo"
-          & $rustup run $toolchain cargo --version
-          if ($LASTEXITCODE -ne 0) { throw "Rust $toolchain is not installed under $root (the windows-build action installs it)" }
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          # rustup and Rust as windows-build has them, every file checked against its pinned sha256 (installed if missing).
+          $toolchain = & ./.github/windows-rust-pinned.ps1 -Root $root -Runner $runner
+          if ($toolchain -isnot [string] -or -not $toolchain) { throw "windows-rust-pinned.ps1 named no toolchain ('$toolchain')" }
           "$root\cargo\bin" >> $env:GITHUB_PATH
           "RUSTUP_HOME=$root\rustup" >> $env:GITHUB_ENV
           "CARGO_HOME=$root\cargo" >> $env:GITHUB_ENV
           "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
           # A short path, as the page asks (Windows' path-length limit), new each run.
-          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $src = "$root\$runner\from-source"
           if (Test-Path $src) { Remove-Item -Recurse -Force $src }
           New-Item -ItemType Directory -Force -Path (Split-Path $src) | Out-Null
