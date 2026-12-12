@@ -25,11 +25,17 @@ std::string jsonString(const std::string& text) {
     return out + "\"";
 }
 
-// Whether `text` parses as JSON; with `ok`, whether it is an object whose "ok" is true, and its "why".
-bool parse(const std::string& text, bool* ok = nullptr, std::string* why = nullptr) {
+// A receipt needs a boolean outcome. Missing receipts cannot confirm a refusal.
+bool parse(const std::string& text, bool* ok = nullptr, std::string* why = nullptr, bool* unknown = nullptr) {
     PrJson* doc = prJsonCreate();
     const bool json = doc && prJsonParse(doc, {text.data(), text.size()}, nullptr);
-    if (json && ok) *ok = prJsonKind(doc, prJsonMember(doc, 0, {"ok", 2})) == PrJsonKind_True;
+    if (json && ok) {
+        const auto status = prJsonKind(doc, prJsonMember(doc, 0, {"ok", 2}));
+        *ok = status == PrJsonKind_True;
+        if (unknown)
+            *unknown = (!*ok && status != PrJsonKind_False) ||
+                       prJsonKind(doc, prJsonMember(doc, 0, {"unknown", 7})) == PrJsonKind_True;
+    }
     if (json && why) {
         const auto member = prJsonMember(doc, 0, {"why", 3});
         if (prJsonKind(doc, member) == PrJsonKind_String) {
@@ -105,9 +111,12 @@ driver::BusResult uiCall(const UiLayer& layer, const UiPlace& place, const std::
 driver::BusResult uiAnswer(const std::string& nonce, const std::string& where, const std::string& answer) {
     driver::BusResult r{nonce, {}, {}};
     bool ok = false;
+    bool unknown = false;
     std::string why;
-    if (!parse(answer, &ok, &why)) {
-        r.error = "nexus_ui refused: the layer gave no answer it could read.";
+    if (!parse(answer, &ok, &why, &unknown) || unknown) {
+        r.error = "nexus_ui outcome unknown on " + where + ". " +
+                  (why.empty() ? "The window returned no readable receipt." : why) +
+                  " Check the current settings before retrying a change.";
     } else if (ok) {
         r.receipt = "The window on " + where + ": " + answer;
     } else {

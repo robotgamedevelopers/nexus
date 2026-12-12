@@ -13,8 +13,19 @@ use std::process::{Command, Stdio};
 const REPO: &str = ".ui-layer.git";
 const BRANCH: &str = "refs/heads/main";
 
-/// Keep the handle from before reading the layer until the history append. A crashed writer releases the lock.
-pub(crate) fn lock(dir: &Path) -> Result<File> {
+/// Hold this guard from before reading the layer through history publication.
+pub(crate) struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // A concurrent Git spawn can temporarily share this open file description
+        // between fork and exec. Closing our descriptor alone can leave the lock
+        // held until that child runs. Explicitly unlock before closing instead.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock(dir: &Path) -> Result<WriterLock> {
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -23,7 +34,7 @@ pub(crate) fn lock(dir: &Path) -> Result<File> {
         .open(dir.join(".ui-layer.lock"))
         .context("opening the window settings lock")?;
     file.try_lock().context("window settings are busy, try again")?;
-    Ok(file)
+    Ok(WriterLock(file))
 }
 
 struct Git<'a> {
@@ -129,6 +140,22 @@ mod tests {
 
     const FIRST: &str = r#"{"version":1,"settings":{"overlay_opacity":0.6}}"#;
     const SECOND: &str = r#"{"version":1,"settings":{"overlay_opacity":0.7}}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_duplicated_descriptor_does_not_extend_the_writer_lock() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let guard = lock(dir)?;
+        // Model the child between fork and exec, without scheduling or sleeps.
+        let inherited = guard.0.try_clone()?;
+        assert!(lock(dir).is_err());
+        drop(guard);
+        let _next = lock(dir)?;
+        drop(inherited);
+        assert!(lock(dir).is_err());
+        Ok(())
+    }
 
     #[test]
     fn history_holds_only_the_approved_layer() -> Result<()> {

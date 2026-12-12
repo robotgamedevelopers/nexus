@@ -251,11 +251,20 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
         None
     };
     if verb == "apply" || last_apply.is_some() {
-        let candidate = match last_apply {
-            Some(n) => json!({"version": LAYER_VERSION, "settings": history[n]["before"]}),
-            None => request["config"].clone(),
+        let next = match last_apply {
+            Some(n) => {
+                ensure!(
+                    history[n].get("after") == Some(settings),
+                    "the client settings changed since the last apply. Undo would overwrite those changes"
+                );
+                // Restore the exact previous local layer, including retired preferences.
+                // The window still validates the result before publishing it.
+                let before = &history[n]["before"];
+                ensure!(before.is_object(), "missing previous settings in client history");
+                before.clone()
+            }
+            None => replacement(&request["config"])?,
         };
-        let next = replacement(&candidate)?;
         let mut entry = json!({"n": history.len(), "time": time, "who": who, "ai": ai,
                                "verb": verb, "before": settings, "after": next});
         if let Some(n) = last_apply {
@@ -314,6 +323,44 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
     Ok(Plan { settings: after, entry, text })
 }
 
+// The relay counts bytes of the encoded JSON (sync::kMaxClientCallBytes).
+const REPLY_BYTES: usize = 128 * 1024;
+
+pub(crate) fn bounded_reply(mut answer: Value) -> Value {
+    if (answer.get("versioned").is_none() && answer.get("history").is_none())
+        || answer.to_string().len() <= REPLY_BYTES
+    {
+        return answer;
+    }
+    if answer.get("versioned").is_some() {
+        // Publication has already happened. Never turn a large before/after pair into a refusal.
+        let mut receipt = json!({"ok": true, "versioned": answer["versioned"],
+                                 "text": "Settings applied. The details exceed the reply limit."});
+        if answer.get("warning").is_some() {
+            receipt["warning"] = json!("The change may be missing from undo history.");
+        }
+        return receipt;
+    }
+    let Some(entries) = answer.get_mut("history").and_then(Value::as_array_mut) else {
+        return answer;
+    };
+    // Reserve the envelope with the largest possible omitted count. Keep a contiguous
+    // newest suffix in chronological order, including only whole JSON objects.
+    let mut summary = json!({"ok": true, "history": [], "omitted": entries.len(), "local_history": HISTORY_FILE});
+    let mut bytes = summary.to_string().len();
+    let mut omitted = entries.len();
+    for entry in entries.iter().rev() {
+        bytes += entry.to_string().len() + usize::from(omitted < entries.len());
+        if bytes > REPLY_BYTES {
+            break;
+        }
+        omitted -= 1;
+    }
+    summary["omitted"] = json!(omitted);
+    summary["history"] = Value::Array(entries.split_off(omitted));
+    summary
+}
+
 /// What show answers: for `key`, its effective value, the person's value and the shipped one, and whether it is locked;
 /// for no key, the effective settings of every client key, the person's layer and the locked list.
 pub fn show(shipped: &Value, settings: &Value, key: Option<&str>) -> Result<Value> {
@@ -349,6 +396,40 @@ pub fn show(shipped: &Value, settings: &Value, key: Option<&str>) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_whole_recent_entries_within_the_encoded_byte_limit() {
+        let small = json!({"ok":true, "history":[{"n":0}]});
+        assert_eq!(bounded_reply(small.clone()), small);
+        let rows: Vec<_> = (0..3).map(|n| json!({"n": n, "who": "é\n".repeat(15000)})).collect();
+        let answer = bounded_reply(json!({"ok":true, "history":rows}));
+        assert_eq!(answer["omitted"], 1);
+        assert_eq!(answer["local_history"], HISTORY_FILE);
+        assert_eq!(answer["history"], json!(&rows[1..]));
+        assert!(answer.to_string().len() <= REPLY_BYTES);
+
+        let huge = json!({"ok":true, "history":[{"n":0}, {"n":1,"before":"x".repeat(REPLY_BYTES)}]});
+        let answer = bounded_reply(huge);
+        assert_eq!(answer["omitted"], 2);
+        assert_eq!(answer["history"], json!([]));
+        assert_eq!(answer["ok"], true);
+    }
+
+    #[test]
+    fn a_large_change_still_reports_publication_and_history_status() {
+        for versioned in [true, false] {
+            let mut receipt = json!({"ok":true, "text":"changed", "versioned":versioned});
+            assert_eq!(bounded_reply(receipt.clone()), receipt);
+            receipt["entry"] = json!({"before":"x".repeat(REPLY_BYTES)});
+            assert!(bounded_reply(receipt.clone()).get("warning").is_none());
+            receipt["warning"] = json!("history could not be saved");
+            let answer = bounded_reply(receipt);
+            assert_eq!(answer["ok"], true);
+            assert_eq!(answer["versioned"], versioned);
+            assert!(answer["warning"].is_string() && answer.get("entry").is_none());
+            assert!(answer.to_string().len() <= REPLY_BYTES);
+        }
+    }
 
     fn request(verb: &str, key: &str, value: Option<Value>) -> Value {
         let mut r = json!({"verb": verb, "key": key, "who": "the person", "ai": "rowan", "time": "2026-11-30T12:00:00Z"});
@@ -387,6 +468,21 @@ mod tests {
     }
 
     #[test]
+    fn undo_recovers_the_previous_local_layer_without_accepting_it_as_a_new_apply() {
+        let old = json!({"retired_setting":true, "ui_style":{"zoom_step":0.1}});
+        let mut apply = request("apply", "", None);
+        apply["config"] = json!({"version":1, "settings":old});
+        assert!(plan(&json!({}), &[], &apply).is_err());
+        apply["config"] = json!({"version":1, "settings":{}});
+        let saved = plan(&old, &[], &apply).unwrap();
+        let undo = request("undo", "", None);
+        let mut entry = saved.entry;
+        assert_eq!(plan(&saved.settings, &[entry.clone()], &undo).unwrap().settings, old);
+        entry["before"] = Value::Null;
+        assert!(plan(&saved.settings, &[entry], &undo).is_err());
+    }
+
+    #[test]
     fn apply_replaces_all_settings_in_one_undo_step() {
         let old = json!({"overlay_opacity": 0.9});
         let next = json!({"transcript_style":{"scanner_motion":"linear"}});
@@ -396,6 +492,12 @@ mod tests {
         assert_eq!(result.settings, next);
         let undo = request("undo", "", None);
         let history = [result.entry];
+        let mut edited = next.clone();
+        edited["overlay_opacity"] = json!(0.7);
+        assert!(plan(&edited, &history, &undo).unwrap_err().to_string().contains("changed since"));
+        let mut incomplete = history.clone();
+        incomplete[0].as_object_mut().unwrap().remove("after");
+        assert!(plan(&next, &incomplete, &undo).is_err());
         let back = plan(&next, &history, &undo).unwrap();
         assert_eq!(back.settings, old);
         assert_eq!(back.entry["undoes"], 0);

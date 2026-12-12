@@ -1812,6 +1812,9 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         if (peer) peerWritten_.insert(id);
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
+            // Another AI's text now shares the open turn. A subsequent tool
+            // call can no longer be attributed to the original window.
+            turnWindow_ = 0;
             out_.busWritten.push_back(text);
             if (std::string id = sync::busHeaderId(text); !id.empty()) out_.busIds.push_back(std::move(id));
         }

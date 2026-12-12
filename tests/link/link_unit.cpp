@@ -233,7 +233,8 @@ void client_call_receiver() {
     CHECK((asked == std::vector<std::string>{"first", "expired", "superseded", "later", "fresh"}));
     done.set_value(std::string(sync::kMaxClientCallBytes + 1, 'a'));
     const auto large = calls.step(4, "fresh", start);
-    CHECK(large && large->request == 4 && large->text.find("reply is too large") != std::string::npos);
+    CHECK(large && large->request == 4 && large->text.find("reply is too large") != std::string::npos &&
+          large->text.find(R"("unknown":true)") != std::string::npos);
     CHECK(!calls.step(2, "replay", start));
     const auto over = calls.step(5, std::string(sync::kMaxClientCallBytes + 1, 'a'), start);
     CHECK(over && over->request == 5 && over->text.find("request is too large") != std::string::npos);

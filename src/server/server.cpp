@@ -62,7 +62,7 @@
 #include "server/discord_call.h"
 #include "server/mail_call.h"
 #include "server/ui_call.h"
-#include "server/window_call.h"
+#include "server/window_relay.h"
 #include "server/ui_bundle_source.h"
 #include "server/client_template.h"
 #include "launch_mode.h"
@@ -668,7 +668,11 @@ private:
     bool callChanged_ = false;
     std::string beginUi(sync::SessionId session, pid_t pid, std::uint64_t window, const std::string& ai,
                         const driver::House& h);
-    void endUi(Link& link, const std::string& answer, const std::string& error);
+    auto finishUi() {
+        return [this](const WindowCall::Target& target, const driver::BusResult& result) {
+            drivers_->finishUi(target.session, target.pid, target.turn, result);
+        };
+    }
     int listen_ = -1;
     bool stopping_ = false;
     // The stop was a handover's (`handover-stop`): the server exits as a drained one does (kDrainExit), leaving
@@ -1782,7 +1786,7 @@ void Server::control(int fd) {
     if (!client.id.empty()) {
         for (Link& s : links_) {
             if (s.client == client.id) {
-                endUi(s, {}, "Window reconnected. Check the current settings before retrying.");
+                endUi(s, {}, "Window reconnected. Check the current settings before retrying.", finishUi());
                 hub_->signInWindowGone(s.signIn);
                 hub_->windowGone(s.client);     // it reports what it views again on the new link (Sessions::viewing)
             }
@@ -2912,67 +2916,16 @@ std::string Server::beginUi(sync::SessionId session, pid_t pid, std::uint64_t wi
     gmtime_r(&t, &utc);
     char time[32];
     std::strftime(time, sizeof time, "%Y-%m-%dT%H:%M:%SZ", &utc);
-    for (Link& link : links_) {
-        if (link.id != window) continue;
-        if (!link.takesCalls) return "The requesting window does not support preference calls.";
-        std::string request;
-        std::optional<ClientPromotion> promotion;
-        if (h.verb == "promote") {
-            if (!link.takesTemplate) return "The requesting window does not take client templates.";
-            auto step = promotion.emplace().start(h.who, h.key, h.value);
-            if (!step.error.empty()) return step.error;
-            request = std::move(step.request);
-        } else if (auto why = uiRequest(ai, h, time, &request); !why.empty()) return why;
-        if (request.size() > sync::kMaxClientCallBytes) return "Window preference request exceeds 128 KiB.";
-        if (!link.call.begin(nextCall_++, nowMs(), std::move(request), {session, pid, h.turn, h.nonce}))
-            return "A preference request is already pending for this window. Wait for its answer.";
-        link.call.promotion = std::move(promotion);
-        callChanged_ = true;
-        return {};
-    }
-    return "No single connected window opened this turn. Send a fresh prompt from the window to change.";
-}
-
-void Server::endUi(Link& link, const std::string& answer, const std::string& error) {
-    if (!link.call.id) return;
-    const auto target = link.call.target;
-    auto promotion = std::move(link.call.promotion);
-    link.call = {};
-    const auto where = link.client.empty() ? "the requesting client" : link.client;
-    if (promotion) {
-        const auto publish = [&](const std::string& config, std::string& stamp, std::string& why) {
-            // The source turn may have stopped, or another window may have steered it while export ran.
-            if (!drivers_->ownsPromotion(target.session, target.pid, target.turn, link.id)) {
-                why = "The requesting window no longer owns the current turn.";
-                return false;
-            }
-            return setTemplate(dirNow(""), config, stamp, why);
-        };
-        auto step = error.empty() ? promotion->reply(answer, publish) : promotion->lost();
-        if (!step.request.empty()) {
-            // Carry the receipt only to the source. The fresh number prevents an old export being taken as an ack.
-            if (step.request.size() <= sync::kMaxClientCallBytes &&
-                link.call.begin(nextCall_++, nowMs(), std::move(step.request), target)) {
-                link.call.promotion = std::move(promotion);
-                callChanged_ = true;
-                return;
-            }
-            step = promotion->lost();
-        }
-        if (!step.receipt.empty()) step.receipt = where + ". " + step.receipt;
-        drivers_->finishUi(target.session, target.pid, target.turn, {target.nonce, step.receipt, step.error});
-        return;
-    }
-    const auto result = error.empty() ? uiAnswer(target.nonce, where, answer)
-                                      : driver::BusResult{target.nonce, {}, error};
-    drivers_->finishUi(target.session, target.pid, target.turn, result);
+    auto error = nexus::server::beginUi(links_, nextCall_, nowMs(), session, pid, window, ai, h, time);
+    if (error.empty()) callChanged_ = true;
+    return error;
 }
 
 // models/UiBundle.tla Connect and Deploy: the hub's state for the link's window, with the server's client UI bundle
 // when the link carries it.
 sync::Sessions Server::stateOf(Link& l) {
     sync::Sessions state = hub_->stateFor(l.signIn, l.client);
-    if (l.call.id) state.setClientCall(l.call.id, l.call.body);
+    publishUi(l, state);
     if (uiBundle_ && l.ui.carries(uiBundle_->stamp())) state.setUiBundle(uiBundle_->bundle());
     if (l.clientTemplate) state.setClientTemplate(l.clientTemplate);
     return state;
@@ -3007,7 +2960,7 @@ void Server::tick() {
             // can, signInWindowsChanged ends them and asks for a paste.
             hub_->signInWindowGone(it->signIn);
             hub_->windowGone(it->client);       // a window gone views nothing: its sessions are marked again
-            endUi(*it, {}, "The window disconnected. Check the current settings before retrying.");
+            endUi(*it, {}, "The window disconnected. Check the current settings before retrying.", finishUi());
             it = links_.erase(it);
             linksEnded = true;
         } else {
@@ -3146,10 +3099,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
     if (std::exchange(usageChanged_, false)) changed = true;
     if (hub_->creditsTick()) changed = true;
     for (Link& link : links_) {
-        if (link.call.expired(nowMs())) {
-            endUi(link, {}, "Window preference reply timed out. Check the current settings before retrying.");
-            changed = true;
-        }
+        if (expireUi(link, nowMs(), finishUi())) changed = true;
     }
     if (!drivers_->serve(nowMs(), &changed)) {
         *why = "the store failed; stopping without acknowledging the actions since";
@@ -3232,12 +3182,17 @@ PassOrder::Outcome Server::apply(std::string* why) {
             // Keep just the numbered action counter. A late answer can only match the same live link and request.
             if (a.kind == sync::ActionKind::ClientReply) {
                 if (!hub_->countAction(a, &refused, s.client)) break;
-                if (s.call.matches(a.request)) {
-                    if (a.text.size() <= sync::kMaxClientCallBytes)
-                        endUi(s, a.text, {});
-                    else
-                        endUi(s, {}, "The window preference reply exceeds 128 KiB.");
-                }
+                const PromotionRoute route{nextCall_, nowMs(),
+                    [this, target = s.call.target, window = s.id](const std::string& config, std::string& stamp,
+                                                                 std::string& publicationError) {
+                        // The turn may have stopped, or another window may have steered it during export.
+                        if (!drivers_->ownsPromotion(target.session, target.pid, target.turn, window)) {
+                            publicationError = "The requesting window no longer owns the current turn.";
+                            return false;
+                        }
+                        return setTemplate(dirNow(""), config, stamp, publicationError);
+                    }};
+                receiveUi(s, a, finishUi(), &route);
                 changed = true;
                 continue;
             }
@@ -3265,9 +3220,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
                 hub_->signInWindowGone(s.signIn);
                 s.signIn = named.token;
             }
-            if (a.kind == sync::ActionKind::Send) drivers_->windowSend(a.session, s.id);
-            hub_->apply(named.action, &refused, s.client);
-            drivers_->windowSend(0, 0);
+            applyFromWindow(s, named.action, *hub_, *drivers_, &refused);
             changed = true;
             if (!refused.empty())
                 std::fprintf(stderr, "nexus-server: link %llu, action %llu: %s\n",

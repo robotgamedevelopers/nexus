@@ -72,8 +72,11 @@ settings before trying again.
 - `check` (`value`) validates a complete document with the window's own rules and writes nothing.
 - `promote` (`who`) [publishes this window’s preferences](#promote-this-windows-preferences) as the server template.
 - `apply` (`value`, `who`) validates again and replaces **all** overrides in one undo step.
-- `history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI (the server
-  names the AI; a call cannot), what from what.
+- `history` shows when each change happened, who asked, the AI named by the server and the old and new values.
+  If the reply exceeds 128 KiB, the window returns the newest complete entries that fit in chronological order.
+  `omitted` counts earlier entries and `local_history` names the complete log in the client's home,
+  normally `~/.nexus/client/ui-layer-history.jsonl`. If the newest entry alone is too large, the list is empty.
+  A large change receipt still reports success, Git status and any history warning while omitting the values.
 
 Undo restores the previous change. Removing the person's layer file restores shipped defaults on the next frame.
 
