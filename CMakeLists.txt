@@ -896,7 +896,7 @@ if(NEXUS_LINK)
         set(reserve_build_type Release)
     endif()
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
-        COMMAND ${CMAKE_COMMAND} -S ${reserve_src} -B ${reserve_build}
+        COMMAND ${CMAKE_COMMAND} -G ${CMAKE_GENERATOR} -S ${reserve_src} -B ${reserve_build}
                 -DCMAKE_BUILD_TYPE=${reserve_build_type}
                 -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
         COMMAND ${CMAKE_COMMAND} --build ${reserve_build}
