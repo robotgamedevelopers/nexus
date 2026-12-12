@@ -44,12 +44,19 @@ void test('the guard goes first on PATH, with the pinned git named for it and no
     assert.ok(kGitGuardDir.endsWith('/bin/git-guard'));
 });
 
-void test('git\'s PATH keeps only folders the AI cannot write: no empty or relative entry, nothing in what it writes', () => {
+void test('git\'s PATH keeps only folders the AI cannot write or swap: no empty or relative entry, nothing it reaches', () => {
     const real = (p: string): string => p.replace(/^\/tmp(\/|$)/, '/private/tmp$1');
+    const driverBin = '/home/p/.nexus/server/current/drivers/claude/bin';
     const path = ['/usr/bin', '', '.', 'bin', '/work/ai/bin', '/tmp/x/bin', '/home/p/.local/bin', '/home/p/proj/bin',
-        '/opt/homebrew/bin', '/usr/bin', '/private/tmp/y'].join(':');
-    // The AI writes its directory, the temporary ones and (not limited) HOME, where the wall denies its PATH folders.
-    const got = gitGuardPath(path, ['/work/ai', '/private/tmp', '/home/p'], ['/home/p/.local/bin'], real);
-    assert.equal(got, [kGitGuardDir, '/usr/bin', '/home/p/.local/bin', '/opt/homebrew/bin'].join(':'));
+        '/opt/homebrew/bin', '/usr/bin', '/private/tmp/y', '/work/ai/.venv/bin', driverBin, '/home/p/.nexus/mem/bin'].join(':');
+    // The AI writes its directory, the temporary ones, HOME (not limited) and its memory folder in ~/.nexus. The wall
+    // denies its PATH folders under HOME, a virtualenv's bin and the whole of ~/.nexus.
+    const got = gitGuardPath(path, ['/work/ai', '/private/tmp', '/home/p', '/home/p/.nexus/mem'],
+        ['/home/p/.local/bin', '/work/ai/.venv/bin', '/home/p/.nexus'], real);
+    // ~/.local/bin and .venv/bin are denied but their parents are not: renaming the parent swaps them, so they go.
+    // The driver's folder stays: ~/.nexus, HOME's child, is denied whole and cannot be renamed. The memory folder in it
+    // is written, so a folder in that goes.
+    assert.equal(got, [kGitGuardDir, '/usr/bin', '/opt/homebrew/bin', driverBin].join(':'));
     assert.equal(gitGuardPath('', [], [], real), kGitGuardDir);
+    assert.equal(gitGuardPath('/w', ['/w'], ['/w'], real), kGitGuardDir, 'a writable folder itself never stays');
 });

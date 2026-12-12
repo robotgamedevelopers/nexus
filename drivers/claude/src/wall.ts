@@ -664,21 +664,32 @@ export function isExecutableFile(p: string): boolean {
 
 /**
  * The PATH the guard runs git with (NEXUS_GIT_PATH): git looks up `git-<command>`, short-named credential helpers,
- * ssh, the pager and the editor across the whole PATH, so it holds only what the AI cannot write. The guard first (a
- * hook or alias that runs git comes back through it), then each entry of `path` that is absolute and not inside a
- * directory the AI's sandbox writes (`allowWrite`), unless a deny covers it (`denyWrite`: the wall keeps every PATH
- * folder under HOME from being written). Empty and relative entries, which name the working directory, are left
- * out, as is every folder in the AI's directory, its temporary ones and what else it writes.
+ * ssh, the pager and the editor across the whole PATH, so it holds only what the AI cannot write or swap. The guard
+ * first (a hook or alias that runs git comes back through it), then each entry of `path` that is absolute and that
+ * no folder the AI's sandbox writes (`allowWrite`) reaches. A deny (`denyWrite`) on the entry itself is not enough:
+ * the sandbox lets the AI rename the entry's parent, if that is writable, and put another folder at the same path
+ * (`mv .venv .venv-aside`, then a new .venv/bin). So an entry inside a writable folder is kept only when the deny
+ * starts at that folder's own child on the way to it, which nothing the AI writes can rename (HOME's .nexus, where
+ * the driver's own programs are); and never when a writable folder is the entry itself or sits between. Empty and
+ * relative entries, which name the working directory, are left out.
  */
 export function gitGuardPath(path: string, allowWrite: readonly string[], denyWrite: readonly string[],
     realpath: (p: string) => string = realpathSync): string {
     const writable = allowWrite.flatMap((p) => bothForms(p, realpath));
     const denied = denyWrite.flatMap((p) => bothForms(p, realpath));
+    // Whether the AI can write `f` or replace it, by itself or through a folder above it.
+    const swappable = (f: string): boolean => writable.some((w) => {
+        if (!within(f, w)) return false;
+        if (f === w) return true;
+        // The deny must be on that child itself: one above `w` gives way to the allow on `w` (a memory folder in
+        // ~/.nexus is written though ~/.nexus is denied).
+        const child = `${w}/${f.slice(w.length + 1).split('/')[0] ?? ''}`;
+        return !denied.includes(child);
+    });
     const out = [kGitGuardDir];
     for (const d of path.split(':')) {
         if (d === '' || !isAbsolute(d) || out.includes(d)) continue;
-        const aiWrites = bothForms(d, realpath).some((f) => writable.some((w) => within(f, w)) && !denied.some((n) => within(f, n)));
-        if (!aiWrites) out.push(d);
+        if (!bothForms(d, realpath).some(swappable)) out.push(d);
     }
     return out.join(':');
 }
