@@ -27,6 +27,9 @@ ReportRecovered == /\ Len(Recovered) = 4
                    /\ Recovered[Index].audits = 1
                    /\ ~Recovered[Index].pending
 \* A cold adopt that loses a process must also replay its outstanding report.
-LostNotice == LostRecovered
+\* The walk emits one Boolean for the whole replay. Check it in every state
+\* so TLC reports a named invariant violation even on the initial state.
+LostNotice == /\ committed \in BOOLEAN
+              /\ LostRecovered
 OneNotice == Observed[Index].notices = (IF committed THEN 1 ELSE 0)
 =============================================================================
