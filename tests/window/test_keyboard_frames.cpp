@@ -373,6 +373,7 @@ void dashboardFillsSafeArea(const Device& d, const char* idiom) {
     Window w(d);
     w.view.board = &page;
     w.view.idiom = idiom;
+    w.view.phoneMenu = false;   // the page selected from the phone menu
     const Arrival bar{"lingering shortcut bar", -1, false, false, 55};
     for (int i = 0; i < 10; ++i) w.frame(bar, true);
     CHECK(dashboardPage(w.view));
@@ -380,8 +381,17 @@ void dashboardFillsSafeArea(const Device& d, const char* idiom) {
     w.view.help.open = true;
     CHECK(tabKeyboardRoom(w.view, 400) == 400);
     w.view.help.open = false;
-    openOnPrompt(w, "kept");
-    CHECK(w.editing);
+    const auto enterPrompt = [&] {
+        w.model.select_tab(w.tabOf("rowan"));
+        for (int i = 0; i < 5; ++i) w.frame(bar, true);
+        // The phone policy waits for a tap before focusing a prompt.
+        if (!w.view.windowApp.surface.focusPrompt) w.tap(w.promptPoint());
+        for (int i = 0; i < 5; ++i) w.frame(bar, true);
+        CHECK(w.editing && prUiFocus(w.ui) == w.view.prompt);
+    };
+    enterPrompt();
+    w.type("kept");
+    w.frame(bar, true);
     w.model.select_tab(board);
     for (int i = 0; i < 2; ++i) {
         w.frame(bar, true);
@@ -392,9 +402,8 @@ void dashboardFillsSafeArea(const Device& d, const char* idiom) {
         CHECK(bottom >= w.extent.y - w.safe.bottom - 0.5f && bottom <= w.extent.y - w.safe.bottom + 0.5f);
         if (i == 0) w.turn();
     }
-    w.model.select_tab(w.tabOf("rowan"));
-    for (int i = 0; i < 5; ++i) w.frame(bar, true);
-    CHECK(w.editing && w.promptInsideSafeArea());
+    enterPrompt();
+    CHECK(w.promptInsideSafeArea());
     CHECK(w.view.extent.y == w.rect.top - w.safe.top);
     CHECK(w.boundsOf(w.view.promptBox).bottom <= w.rect.top + 0.5f);
     CHECK(w.model.tab(w.model.active()).draft == "kept");
