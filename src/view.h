@@ -809,13 +809,6 @@ struct View {
     std::function<std::string(const std::string& service, const std::string& text)> requestService;
     std::string extensionProblem;
     int askedTextSteps = 0;                     // the text scale the keys asked for, applied at the next frame's start
-    // The share of the policy's prompt width the prompt box and the transcript's column take, applied at the next
-    // frame's start: the policy's on a desktop and a phone; on a tablet (idiom "pad") the window's width less
-    // ui_style.tablet_edge a side (promptWidthFor).
-    // The AI's replies and the person's messages take the column's whole width rather than the policy's reply_width and
-    // person_bubble_max_percent (two thirds and a half), applied at the next frame's start: false on a desktop, true on
-    // an iPad and an iPhone (main_ios.cpp, ui_flags.mobile_full_width_replies), where those shares wrap text short.
-    bool fullWidthMessages = false;
     // The dialogs typed into (the server, a secret) stand at the window's top rather than its centre: true on iOS and
     // iPadOS (main_ios.cpp), where the on-screen keyboard covers the window's lower part and a modal is placed over
     // the whole window.
@@ -1109,6 +1102,10 @@ struct View {
     // The phone's form (docs/voice.md): the device's idiom ("desktop", "pad" or "phone"), which the client policy reads
     // as ui.idiom to choose its panels, and whether the phone shows its menu of tabs (ui.menu) rather than one tab.
     std::string idiom = "desktop";
+    // Read the live policy here so a change during layout is visible to windowWantsFrame immediately.
+    bool fullWidthMessages() const {
+        return (idiom == "phone" || idiom == "pad") && windowApp.surface.flags.mobile_full_width_replies;
+    }
     // A touch screen's window (iOS, Android): the menu under an AI's tab is the double-tap account menu with the touch
     // forms of the keys (routeAccountMenu); elsewhere it is the pointer's session menu (routeSessionMenu) and a
     // double-click on the tab opens no account menu (Glenn, 2026-12-04).
