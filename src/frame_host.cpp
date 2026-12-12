@@ -3023,8 +3023,11 @@ bool FrameHost::route(const PrAppEvent& e) {
         view->selection.clear();
         view->promptDismissed = false;
         if (ui && !view->find.open && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
-                prUiFocus(ui) == kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view->prompt))
+                prUiFocus(ui) == kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view->prompt)) {
             prUiSetFocus(ui, view->prompt);
+            prUiRequestFrame(ui);
+            if (e.kind != PrAppEventKind_PointerDown) outputReturnFrame_ = view->frameSerial;
+        }
     };
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
@@ -3193,9 +3196,12 @@ bool FrameHost::route(const PrAppEvent& e) {
     }
 #endif
     if (ui == nullptr || (e.kind != PrAppEventKind_Text && e.kind != PrAppEventKind_Paste) ||
-            view->prompt == kPrLayoutNodeNone || prUiFocus(ui) != view->prompt) {
-        return false;
-    }
+            view->prompt == kPrLayoutNodeNone) return false;
+    // Prax applies a focus request at the end of the round. Copy and paste can arrive in the same batch.
+    // Let that paste reach the same prompt only while focus is still vacant.
+    if (prUiFocus(ui) != view->prompt && !(e.kind == PrAppEventKind_Paste && prUiFocus(ui) == kPrLayoutNodeNone &&
+            outputReturnFrame_ == view->frameSerial && !view->find.open && model && model->tab_count() &&
+            model->tab(model->active()).id == view->prompted)) return false;
     // Text that fits the room left (the selection it replaces counted) goes on as it came.
     // A large paste becomes an attachment above the prompt, loading at once: the one copy out of the clipboard's
     // text (valid only during this call) is made here, its checks off the frame thread.

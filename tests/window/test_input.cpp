@@ -7612,7 +7612,8 @@ void dragAITextIntoQuote() {
             CHECK(q.host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
             CHECK(q.copied == "Say \"hello\".");
             const auto e = textEvent(PrAppEventKind_Paste, PrStringView{q.copied.data(), q.copied.size()});
-            if (!q.host.event(e)) h.push(e);
+            // Paste before a frame can apply the focus request from Copy.
+            CHECK(q.host.event(e));
         } else {
             h.enter();
             CHECK(q.copied.empty());
