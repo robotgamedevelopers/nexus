@@ -356,3 +356,64 @@ func TestDenyBesideAGrant(t *testing.T) {
 	assert.Equal(t, 2, report(io.Discard, "", []refusal{refuse("bad_deny", "x")}), "a malformed --deny is a usage error")
 	assert.Equal(t, 125, report(io.Discard, "", []refusal{refuse("deny_inside", "x")}), "a deny Linux cannot hold refuses the start")
 }
+
+// TestDenyNonExistentUnderSymlinkResolvesAncestor: a --deny or --deny-sockets path whose leaf
+// does not exist yet under a symlinked parent must resolve its deepest existing ancestor so the
+// canonical path is denied on macOS (where SBPL subpath matches canonical paths) and Linux
+// deny_inside catches it against a --write on the symlink target.
+func TestDenyNonExistentUnderSymlinkResolvesAncestor(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(base)
+	require.NoError(t, err)
+	realDir := mkdir(t, base, "real")
+	linkDir := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+
+	futureDeny := filepath.Join(linkDir, "future-secret")
+	wantCanonicalDeny := filepath.Join(realDir, "future-secret")
+	futureSock := filepath.Join(linkDir, "sub", "future-socks")
+	wantCanonicalSock := filepath.Join(realDir, "sub", "future-socks")
+
+	// On darwin: both the symlink spelling and the canonical ancestor-resolved path must be in w.denies / w.denySockets.
+	w, bad := build(spec{
+		writes:      []string{realDir},
+		denies:      []string{futureDeny},
+		denySockets: []string{futureSock},
+		argv:        []string{"/bin/sh"},
+	}, "darwin")
+	require.Empty(t, bad)
+	assert.Contains(t, w.denies, wantCanonicalDeny, "canonical non-existent --deny path must be present")
+	assert.Contains(t, w.denySockets, wantCanonicalSock, "canonical non-existent --deny-sockets path must be present")
+
+	// On linux: deny_inside must refuse --deny under a symlink pointing into a --write grant even when the leaf does not exist yet.
+	_, bad = build(spec{
+		writes: []string{realDir},
+		denies: []string{futureDeny},
+		argv:   []string{"/bin/sh"},
+	}, "linux")
+	assert.Contains(t, reasons(bad), "deny_inside", "linux must refuse non-existent --deny under symlink into --write")
+}
+
+// TestDenyEvalSymlinksErrorFailsClosed: non-ErrNotExist resolution errors (such as ELOOP)
+// on --deny and --deny-sockets must refuse the start rather than fail open.
+func TestDenyEvalSymlinksErrorFailsClosed(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(base)
+	require.NoError(t, err)
+	loopA := filepath.Join(base, "loopA")
+	loopB := filepath.Join(base, "loopB")
+	require.NoError(t, os.Symlink(loopB, loopA))
+	require.NoError(t, os.Symlink(loopA, loopB))
+
+	for _, goos := range []string{"darwin", "linux"} {
+		_, bad := build(spec{
+			denies:      []string{filepath.Join(loopA, "secret")},
+			denySockets: []string{filepath.Join(loopA, "socks")},
+			argv:        []string{"/bin/sh"},
+		}, goos)
+		assert.Contains(t, reasons(bad), "bad_deny", "ELOOP on --deny must refuse on %s", goos)
+		assert.Contains(t, reasons(bad), "bad_deny_sockets", "ELOOP on --deny-sockets must refuse on %s", goos)
+	}
+}
