@@ -1,9 +1,8 @@
 // Unit test of undo close's rekey on the real desktop terminals (src/terminals.h PraxTerminals::rekey): every map keyed
 // by the tab's id moves to the new id, the frame thread's (pids_ and the rest) and the start thread's (shells_, the
 // shells whose foreground it polls, and watch_, what it last saw), so the reopened tab's label and foreground follow its
-// shell. No shell is started: a probe (a friend of the class) puts entries in the maps for a terminal that is not
-// there (a null PrTerminal, which only rekey and the probe read) and takes them out before the terminals end. No
-// clock, no socket, no process but the class's own start thread, which waits.
+// shell. A friend probe fills the maps with a null PrTerminal and synthetic foreground observations. It removes them
+// before the terminals end. No shell or socket is opened, and the test never waits on a timer.
 
 #include <cstdio>
 
@@ -12,7 +11,7 @@
 namespace nexus {
 
 struct PraxTerminalsProbe {
-    // A shell's process id no system gives (above every pid_max), so the start thread's poll finds no such process.
+    // A placeholder pid for the shell maps.
     static constexpr int kPid = 0x7ffffff0;
 
     static void fill(PraxTerminals& t, std::size_t id) {
@@ -25,6 +24,10 @@ struct PraxTerminalsProbe {
         t.scales_[id] = 1.5f;
         t.held_[id].push_back(PraxTerminals::Held{PrAppEvent{}, "ls"});
         std::lock_guard<std::mutex> lock(t.mutex_);
+        // A poll of our fake pid would replace the planted foreground group with -1. Stop polling under the
+        // same lock that takes the shell snapshot. Any poll in flight saw empty maps. The destructor joins.
+        t.ending_ = true;
+        t.wake_.notify_one();
         t.shells_[id] = kPid;
         t.watch_[id] = ForegroundSeen{9, 43, "near"};
     }
