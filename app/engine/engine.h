@@ -315,7 +315,9 @@ private:
 // address, check_link_bind_address). Writes its NEXUS CONNECT line, which holds the key, only to ready_file (0600),
 // and to stdout only with print_connect (an ssh bootstrap, where stdout is the ssh channel); prints the port
 // otherwise. Then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"` or
-// `max_ms` elapses. The link's epochs are kept in state_dir.
+// `max_ms` elapses. The link's epochs are kept in state_dir. With connect_nonce (the bootstrap's, which
+// engine_main reads on standard input when NEXUS_CONNECT_NONCE=stdin, core/link/link.h), the printed line ends with it;
+// the ready file's never does.
 [[nodiscard]] int run_ssp_server_loop(
     UnifiedServerEngine& engine,
     const std::string& bind_host,
@@ -325,7 +327,8 @@ private:
     std::int64_t max_ms,
     const std::string& state_dir,
     bool key_is_new,  // load_or_create_link_key made the key just now: only then may the epoch file be missing
-    bool print_connect = false);
+    bool print_connect = false,
+    const std::string& connect_nonce = {});
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store

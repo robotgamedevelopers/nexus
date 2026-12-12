@@ -44,7 +44,7 @@ int b64_val(unsigned char c) noexcept {
 }
 
 class ProcessCommandRunner final : public CommandRunner {
-public: Status run(const std::vector<std::string>& argv, const std::string&, std::int64_t timeout_ms,
+public: Status run(const std::vector<std::string>& argv, const std::string& input, std::int64_t timeout_ms,
                Clock& clock, int& exit_code, std::string& output) override {
         exit_code = -1;
         output.clear(); if (argv.empty()) return Status{Code::invalid, 0, "command runner: empty argv"};
@@ -62,7 +62,11 @@ public: Status run(const std::vector<std::string>& argv, const std::string&, std
         spawn_opts.handles = {{0, in_b.get()}, {1, out_b.get()}, {2, out_b.get()}};
         platform::Process child;
         ps = platform::Process::spawn(spawn_opts, child);
-        in_a.reset(); in_b.reset(); out_b.reset();
+        in_b.reset(); out_b.reset();
+        // The input (the bootstrap's nonce: a few bytes, which the pair's buffer holds whether or not the child reads),
+        // then its end. A failed write (a child that ended at once) is not an error here: its output says the rest.
+        if (ps.ok() && !input.empty()) (void)platform::write_all(in_a, input.data(), input.size());
+        in_a.reset();
         if (!ps.ok()) {
             Code c = ps.code == platform::Code::not_found ? Code::not_found
                      : (ps.code == platform::Code::invalid ? Code::invalid : Code::os);
@@ -147,19 +151,50 @@ Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
     return Status{};
 }
 
-// Stubs: the nonce is not made, read or checked yet (the tests that follow are red).
-bool connect_nonce_usable(std::string_view) { return false; }
-Status make_connect_nonce(std::string& out) { out.clear(); return Status{Code::invalid, 0, "not made"}; }
-Status read_connect_nonce(std::string_view, std::string& nonce) { nonce.clear(); return Status{Code::invalid, 0, "not read"}; }
-
-std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key, std::string_view) {
-    return "NEXUS CONNECT " + std::to_string(port) + " " + encode_key(key) + "\n";
+bool connect_nonce_usable(std::string_view nonce) {
+    return nonce.size() == kConnectNonceDigits &&
+           std::all_of(nonce.begin(), nonce.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
-// Parsed in place, over views of the output: no stream or line copy holds the key text (#1082 M-03).
-Status parse_connect(const std::string& output, ConnectInfo& out) {
+Status make_connect_nonce(std::string& out) {
+    out.clear();
+    std::uint8_t bytes[kConnectNonceDigits / 2];
+    if (platform::Status rs = platform::random_bytes(bytes, sizeof bytes); !rs.ok()) return Status{Code::os, rs.os_error, rs.what};
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (std::uint8_t b : bytes) { out.push_back(kHex[b >> 4]); out.push_back(kHex[b & 15]); }
+    secure_zero(bytes, sizeof bytes);
+    return Status{};
+}
+
+Status read_connect_nonce(std::string_view input, std::string& nonce) {
+    nonce.clear();
+    std::string_view line = input.substr(0, std::min(input.size(), kConnectNonceMaxInput));
+    const std::size_t nl = line.find('\n');
+    if (nl != std::string_view::npos) line = line.substr(0, nl);
+    else if (input.size() > kConnectNonceMaxInput) return Status{Code::protocol, 0, "the nonce on standard input is too long"};
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.empty()) return Status{Code::protocol, 0, "no nonce came on standard input"};
+    if (!connect_nonce_usable(line)) return Status{Code::protocol, 0, "the nonce on standard input is not 32 lowercase hex digits"};
+    nonce.assign(line);
+    return Status{};
+}
+
+std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key, std::string_view nonce) {
+    return "NEXUS CONNECT " + std::to_string(port) + " " + encode_key(key) +
+           (nonce.empty() ? std::string() : " nonce " + std::string(nonce)) + "\n";
+}
+
+namespace {
+
+// Parsed in place, over views of the output: no stream or line copy holds the key text (#1082 M-03). The line is the
+// last non-empty one, whole, and the only CONNECT line (audit r2, identity): a login file's text comes before the
+// server's line, so a second line, text glued onto the server's (which then no longer starts a line), or text after
+// it is refused; and with `expected` (the bootstrap's nonce), the line must carry it.
+Status parse_connect_line(const std::string& output, const std::string_view* expected, ConnectInfo& out) {
     out = ConnectInfo{};
     bool found = false;
+    bool last_is_connect = false;
+    std::string_view nonce;
     constexpr std::string_view kPrefix = "NEXUS CONNECT ";
     auto trim = [](std::string_view v) {
         while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r' || v.front() == '\n')) v.remove_prefix(1);
@@ -176,10 +211,15 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
         const std::size_t nl = output.find('\n', pos);
         const std::string_view line = trim(std::string_view(output).substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
         pos = nl == std::string::npos ? output.size() : nl + 1;
+        if (line.empty()) continue;
+        last_is_connect = false;
         if (line.substr(0, kPrefix.size()) != kPrefix) continue;
         std::size_t p = kPrefix.size();
-        const std::string_view port_tok = next_token(line, p), key_tok = next_token(line, p), extra = next_token(line, p);
-        if (port_tok.empty() || key_tok.empty() || !extra.empty()) return Status{Code::protocol, 0, "malformed NEXUS CONNECT"};
+        const std::string_view port_tok = next_token(line, p), key_tok = next_token(line, p), word = next_token(line, p);
+        const std::string_view nonce_tok = next_token(line, p), extra = next_token(line, p);
+        if (port_tok.empty() || key_tok.empty() || !extra.empty() ||
+            (!word.empty() && (word != "nonce" || !connect_nonce_usable(nonce_tok))))
+            return Status{Code::protocol, 0, "malformed NEXUS CONNECT"};
         unsigned long pv = 0;
         for (char c : port_tok) {
             if (!std::isdigit(static_cast<unsigned char>(c))) return Status{Code::protocol, 0, "bad connect port"};
@@ -193,15 +233,44 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
         if (Status ks = decode_key(key_str, key); !ks.ok()) return ks;
         if (found) {
             secure_zero(key.data(), key.size());
+            out = ConnectInfo{};
             return Status{Code::protocol, 0, "duplicate NEXUS CONNECT line"};
         }
         out.port = static_cast<std::uint16_t>(pv); out.key = std::move(key);
+        nonce = nonce_tok;
         found = true;
+        last_is_connect = true;
     }
-    return found ? Status{} : Status{Code::protocol, 0, "missing NEXUS CONNECT line"};
+    if (!found) return Status{Code::protocol, 0, "missing NEXUS CONNECT line"};
+    if (!last_is_connect) {
+        out = ConnectInfo{};
+        return Status{Code::protocol, 0, "the NEXUS CONNECT line is not the last line, whole"};
+    }
+    if (expected != nullptr) {
+        if (nonce.empty()) {
+            out = ConnectInfo{};
+            return Status{Code::protocol, 0, "the NEXUS CONNECT line has no nonce (a server from before it: update it)"};
+        }
+        // Compared in full: how far a wrong one matched says nothing.
+        unsigned char differs = expected->size() == nonce.size() ? 0 : 1;
+        for (std::size_t i = 0; i < nonce.size() && i < expected->size(); ++i)
+            differs |= static_cast<unsigned char>((*expected)[i] ^ nonce[i]);
+        if (differs != 0) {
+            out = ConnectInfo{};
+            return Status{Code::protocol, 0, "the NEXUS CONNECT line does not carry this bootstrap's nonce"};
+        }
+    }
+    return Status{};
 }
 
-Status parse_connect(const std::string& output, std::string_view, ConnectInfo& out) { return parse_connect(output, out); }
+}  // namespace
+
+Status parse_connect(const std::string& output, ConnectInfo& out) { return parse_connect_line(output, nullptr, out); }
+
+Status parse_connect(const std::string& output, std::string_view expected_nonce, ConnectInfo& out) {
+    if (!connect_nonce_usable(expected_nonce)) { out = ConnectInfo{}; return Status{Code::invalid, 0, "parse_connect: bad nonce"}; }
+    return parse_connect_line(output, &expected_nonce, out);
+}
 
 static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, const char* flag, bool with_timeout) {
     // No connection sharing (#1082 H-02): a ControlMaster socket would carry the bootstrap over a connection whose KEX
@@ -222,7 +291,8 @@ static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, cons
 std::vector<std::string> resolve_host_argv(const BootstrapOptions& opts) { return ssh_base_argv(opts, "-G", false); }
 std::vector<std::string> bootstrap_argv(const BootstrapOptions& opts) {
     auto argv = ssh_base_argv(opts, "-T", true);
-    std::string cmd = opts.remote_command;
+    // Where the nonce is, never the nonce: bootstrap writes it on standard input, which neither ps nor this line shows.
+    std::string cmd = std::string("env ") + kConnectNonceVariable + "=" + kConnectNonceOnStdin + " " + opts.remote_command;
     if (!opts.bind_address.empty()) cmd += " --bind " + quote_shell_arg(opts.bind_address);
     for (const auto& extra : opts.extra_remote_args) cmd += " " + quote_shell_arg(extra);
     argv.push_back(std::move(cmd));
@@ -270,12 +340,16 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     }
     std::string ip;
     if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
+    std::string nonce;
+    if (Status ns = make_connect_nonce(nonce); !ns.ok()) return ns;
+    ScrubBuf<std::string> scrub_nonce{nonce};
     int code = -1; std::string raw;
     ScrubBuf<std::string> scrub_raw{raw};
-    if (Status rs = runner.run(bootstrap_argv(opts), std::string(), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
+    if (Status rs = runner.run(bootstrap_argv(opts), nonce + "\n", opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
+    // A command that did not exit 0 is never read: a login file's line stands alone when nexus-server is missing.
     if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
     ConnectInfo ci;
-    if (Status cs = parse_connect(raw, ci); !cs.ok()) return cs;
+    if (Status cs = parse_connect(raw, nonce, ci); !cs.ok()) return cs;
     out.host = std::move(ip); out.connect = std::move(ci);
     return Status{};
 }
