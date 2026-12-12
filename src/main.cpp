@@ -109,6 +109,7 @@
 #include "board.h"
 #include "paste_read.h"
 #include "client_home.h"
+#include "client_bundle.h"
 #include "client_home_keep.h"
 #include "client_lock.h"
 #include "client_restart.h"
@@ -2131,6 +2132,14 @@ int nexusClientMain(int argc, char** argv) {
         }
 #endif
 #if NEXUS_LINK
+        // The UI comes from the server (client_bundle.h, docs/ui-configuration.md): the Hello says the stamp of this
+        // window's bundle at each connect, and each bundle the server sends is checked and, when taken, written as this
+        // window's applied bundle, which its policy reader adopts live. Shared by the link's thread and the frame's.
+        if (!home.empty()) {
+            const auto bundles = std::make_shared<ServerBundles>(home);
+            options.uiBundleStamp = [bundles] { return bundles->connecting(); };
+            a.host.serverBundle = [bundles](const sync::UiBundleRef& bundle) { bundles->offer(bundle); };
+        }
         a.link = std::make_unique<link::ClientPort>(std::move(options));
 #else
         a.link = std::make_unique<relay::RelayPort>(std::move(options));

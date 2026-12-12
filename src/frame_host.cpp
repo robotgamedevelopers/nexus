@@ -741,6 +741,11 @@ void FrameHost::pollLink() {
         sendAfterChoice(s.sessions);
         takeAIs(s.sessions);
         takeDashboards(s.sessions);
+        if (const sync::UiBundleRef& bundle = s.sessions.uiBundle();
+                bundle && serverBundle && bundle != serverBundleHanded_) {
+            serverBundleHanded_ = bundle;
+            serverBundle(bundle);
+        }
     }
     mirror.apply(*model, s.sessions);
     newPagesAfterApply();
