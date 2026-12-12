@@ -72,14 +72,119 @@ class RefreshCatalog(unittest.TestCase):
                 captured = catalog.generation(root)
                 if spec.get("update") == "during":
                     marker.write_text("next")
-                self.assertEqual(await start(account, captured), "original")
+                if spec.get("failed"):
+                    fetch.return_value = None
+                    models = {}
+                for _ in range(spec.get("sessions", 1)):
+                    self.assertEqual(await start(account, captured), "original")
                 self.assertEqual(json.loads(path.read_text())["checked"], clock.return_value if spec["refresh"] else 100)
-                self.assertEqual(fetch.await_count, 0 if observed else 1 + spec["refresh"])
+                self.assertEqual(fetch.await_count, 0 if observed else 1 + (spec.get("failed") or spec["refresh"]))
 
         for provider in ("codex", "muse", "grok", "antigravity"):
             for spec in corpus["cases"]:
                 with self.subTest(provider=provider, case=spec["name"]), tempfile.TemporaryDirectory() as tmp:
                     asyncio.run(exercise(provider, spec, Path(tmp)))
+
+    def test_update_during_initialize_cannot_publish_a_catalog(self):
+        class AfterCatalog(Exception):
+            pass
+
+        async def exercise(provider, root):
+            async def call(method, _params, **_kwargs):
+                if method == "initialize":
+                    (root / "refresh-generation").write_text("next")
+                    return {"agentCapabilities": {"promptCapabilities": {"embeddedContext": True},
+                            "_meta": {"antigravity": {"systemPrompt": {"append": True}}}}, "authMethods": []}
+                if method == "account/read":
+                    return {"account": {"type": "chatgpt", "planType": "plus"}}
+                if method == "session/new":
+                    return {"sessionId": "session", "models": {"availableModels": [{"modelId": "stale"}]},
+                            "_meta": {"antigravity": {"tier": {"name": "Google AI Pro"}}}}
+                if method == "_x.ai/billing":
+                    return {"subscription_tier": "SuperGrok"}
+                if method == "account/rateLimits/read":
+                    raise AfterCatalog()
+                self.fail(f"unexpected RPC {method}")
+
+            rpc = mock.Mock(call=call, notify=mock.AsyncMock(), _acp_default_efforts=None)
+            turn = mock.Mock(harness=provider, account="one", account_home=root, model=None, resume=None,
+                             project_socket=None, cwd=str(root), instructions="")
+            turn.provider.subscription_tier = mock.AsyncMock(side_effect=AfterCatalog)
+            startup = getattr(backends, provider, backends.acp)
+            # End each start at the first step after catalog selection, before it can open a prompt.
+            with mock.patch.dict(os.environ, {"NEXUS_CATALOG_DIR": str(root)}), \
+                    mock.patch.object(catalog.time, "time", return_value=100), \
+                    mock.patch.object(backends, "session_catalog", wraps=catalog.session_catalog) as discover, \
+                    mock.patch("nexus_rpc.codex_account.personal_email", return_value=None), \
+                    mock.patch.object(backends, "antigravity_quota", mock.AsyncMock()), \
+                    mock.patch.object(backends, "serve_project_methods"), \
+                    mock.patch.object(backends, "account_efforts", mock.AsyncMock(return_value=({}, []))), \
+                    mock.patch.object(backends, "acp_select", mock.AsyncMock(side_effect=AfterCatalog)):
+                with self.assertRaises(AfterCatalog):
+                    await startup(rpc, turn)
+                discover.assert_awaited_once()
+                self.assertEqual(discover.await_args.kwargs["captured"], "")
+                self.assertFalse(catalog.account_path(provider, "one", root).exists())
+                self.assertFalse((root / (provider + ".json")).exists())
+
+        for provider in ("codex", "muse", "grok", "antigravity"):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as tmp:
+                asyncio.run(exercise(provider, Path(tmp)))
+
+    def test_format_bump_refreshes_only_the_changed_provider(self):
+        async def exercise(root):
+            fetch = mock.AsyncMock(return_value=catalog.model_catalog([("same", [], True)]))
+
+            async def start(provider):
+                await catalog.session_catalog(provider, "one", fetch, captured="", directory=root)
+
+            with mock.patch.object(catalog.time, "time", return_value=100):
+                await start("codex")
+                await start("muse")
+                with mock.patch.dict(catalog.CATALOG_FORMAT, {"muse": catalog.CATALOG_FORMAT["muse"] + 1}):
+                    await start("codex")
+                    self.assertEqual(fetch.await_count, 2)
+                    await start("muse")
+                    self.assertEqual(fetch.await_count, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(exercise(Path(tmp)))
+
+    def test_manual_refresh_refuses_an_update_during_initialize(self):
+        # Both paths have a last good picker. Neither can count it as the requested write.
+        for provider in ("grok", "codex"):
+            with self.subTest(provider=provider), self.account(provider) as (root, home, fake):
+                directory = root / "catalogs"
+                catalog.save(provider, [("old", [], True)], directory=directory)
+                path = directory / (provider + ".json")
+                before = path.read_bytes()
+                cache = catalog.account_path(provider, home.name, directory)
+                catalog.write_json(cache, before.decode())
+                args = [provider, str(fake), "--catalog-dir", str(directory)]
+                if provider == "grok":
+                    args.extend(["--account", home.name])
+
+                async def call(method, _params):
+                    if method == "initialize":
+                        (directory / "refresh-generation").write_text("changed")
+                        return {}
+                    if method == "session/new":
+                        return {"models": {"availableModels": [{"modelId": "stale"}]}}
+                    if method == "model/list":
+                        return {"data": [{"id": "stale"}]}
+                    self.fail(f"unexpected RPC {method}")
+
+                proc = mock.Mock(returncode=0, wait=mock.AsyncMock())
+                rpc = mock.Mock(call=call, notify=mock.AsyncMock(), _acp_default_efforts=None)
+                with mock.patch.object(catalog.time, "time", return_value=100), \
+                        mock.patch.object(asyncio, "create_subprocess_exec", mock.AsyncMock(return_value=proc)), \
+                        mock.patch.object(refresh_catalog, "Rpc", return_value=rpc), \
+                        contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as raised:
+                    refresh_catalog.main(args)
+                self.assertIn("No catalog was written", str(raised.exception))
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(cache.read_bytes(), before)
 
     def test_model_list_is_daily_per_account_and_generation(self):
         async def exercise(provider, root):

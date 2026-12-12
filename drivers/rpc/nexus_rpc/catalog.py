@@ -14,7 +14,7 @@ from .account_runtime import ACCOUNT
 
 # Bump when a driver changes how it keeps or names offerings, including ACP effort levels.
 # A row from an older driver remains a fallback until discovery succeeds.
-CATALOG_FORMAT = 1
+CATALOG_FORMAT = {"codex": 1, "muse": 1, "grok": 1, "antigravity": 1}
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 
@@ -119,12 +119,24 @@ def read_cache(path):
     return {}
 
 
-def current_catalog(entry, captured):
+def current_catalog(provider, entry, captured):
     """Match the session's generation, the driver's row format and the 24-hour window."""
     checked = entry.get("checked")
     return (captured is not None and entry.get("generation") == captured
-            and entry.get("format") == CATALOG_FORMAT and type(checked) in (float, int)
+            and entry.get("format") == CATALOG_FORMAT[provider] and type(checked) in (float, int)
             and 0 <= time.time() - checked < 86400)
+
+
+class CatalogSuperseded(ValueError):
+    """A forced refresh must not claim the old fallback as a successful write."""
+
+
+def same_generation(captured, stamp, *, force):
+    if stamp is not None and stamp == captured:
+        return True
+    if force:
+        raise CatalogSuperseded("The catalog generation changed or could not be read. No catalog was written. Retry the refresh.")
+    return False
 
 
 async def session_catalog(provider, account, fetch, *, captured, directory=None, observed=None, observed_at=None, force=False):
@@ -135,26 +147,27 @@ async def session_catalog(provider, account, fetch, *, captured, directory=None,
         stamp = generation(directory)
         previous = read_cache(path)
         first = next(iter(previous.get("order", [])), None)
-        if stamp is None or captured != stamp:
+        if not same_generation(captured, stamp, force=force):
             return first
         # An older ACP open can complete after a newer open observed a changed offering.
         last_open = previous.get("observed_at")
         if (observed_at is not None and isinstance(last_open, (float, int)) and observed_at < last_open <= time.time()
                 and previous.get("generation") == stamp):
+            if force:
+                raise CatalogSuperseded("A newer session already refreshed the catalog. No catalog was written.")
             return first
-        if (not force and current_catalog(previous, stamp)
+        if (not force and current_catalog(provider, previous, stamp)
                 and (observed is None or all(previous.get(k) == v for k, v in observed.items()))):
             return first
         catalog = observed if observed is not None else await fetch()
-        if not catalog or generation(directory) != stamp:
-            return first
-        entry = {**catalog, "checked": time.time(), "generation": stamp, "format": CATALOG_FORMAT}
+        if not same_generation(stamp, generation(directory), force=force) or not catalog:
+            return None if force else first
+        entry = {**catalog, "checked": time.time(), "generation": stamp, "format": CATALOG_FORMAT[provider]}
         if observed_at is not None:
             entry["observed_at"] = observed_at
         data = json.dumps(entry, separators=(",", ":"))
-        if len(data) > 16384:
-            return first
-        publish(provider, {**catalog, "account": account}, directory)
+        if len(data) > 16384 or not publish(provider, {**catalog, "account": account}, directory):
+            return None if force else first
         write_json(path, data)
         return catalog["order"][0]
 
@@ -185,10 +198,6 @@ async def listed_catalog(rpc, provider):
         seen.add(cursor)
         params = {"cursor": cursor}
     return model_catalog(rows, targets, efforts)
-
-
-async def discover(rpc, provider, *, directory=None):
-    return publish(provider, await listed_catalog(rpc, provider), directory)
 
 
 def acp_values(options):

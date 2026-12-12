@@ -1,5 +1,5 @@
 {
-  "about": "One independent session per row. Seed the same account and model at a fixed instant, then start again after age seconds. The clock can move backwards. Refresh means the successful check time must advance to the new instant. An update before start changes the generation. An update during start invalidates that start.",
+  "about": "One independent scenario per row. Seed the same account and model at a fixed instant, then start again after age seconds. The clock can move backwards. Refresh means the successful check time must match the new instant. An update before start changes the generation. An update during start invalidates that start.",
   "cases": [
     {"name":"reuse before expiry", "age":86399, "refresh":false},
     {"name":"expire at one day", "age":86400, "refresh":true},
@@ -7,6 +7,8 @@
     {"name":"different account", "age":1, "otherAccount":true, "refresh":true},
     {"name":"update before start", "age":1, "update":"before", "refresh":true},
     {"name":"update during start", "age":86400, "update":"during", "refresh":false},
+    {"name":"failed discovery keeps the last good list", "age":86400, "failed":true, "refresh":false},
+    {"name":"two sessions share one discovery", "age":86400, "sessions":2, "refresh":true},
     {"name":"older driver format", "age":1, "oldFormat":true, "refresh":true}
   ]
 }

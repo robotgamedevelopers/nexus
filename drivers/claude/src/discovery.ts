@@ -6,7 +6,8 @@ import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { lockCatalog } from './catalog-lock.js';
 import { isAccountName } from './account.js';
-import { catalogKey, contextLabels, contextSize, firstCatalogModel, kModelName, type ModelRow } from './catalog.js';
+import { catalogKey, contextLabels, contextSize, firstCatalogModel, kModelName, modelAfterStart, sdkModel,
+    startModel, withSdkModels, type ModelRow } from './catalog.js';
 
 interface CacheStamp { checked?: unknown; generation?: unknown; format?: unknown }
 
@@ -101,4 +102,24 @@ export async function sessionModel(directory: string, account: string, captured:
     } finally {
         await release();
     }
+}
+
+interface CatalogStream {
+    supportedModels(): Promise<readonly ModelRow[]>;
+    setModel(model?: string): Promise<void>;
+}
+
+/** Capture before opening the SDK query. Discovery runs after billing is checked, possibly after an /update. */
+export function startWithCatalog<T extends CatalogStream>(directory: string, account: string, requested: string | undefined,
+    open: (model: string | undefined) => T, now: () => number = Date.now): T & {refreshCatalog: () => Promise<void>} {
+    const captured = refreshGeneration(directory);
+    const folder = catalogAccount(directory, account);
+    const previous = readAccountCatalog(folder);
+    const model = startModel(requested, previous);
+    const stream = open(model === undefined ? undefined : sdkModel(model, previous));
+    const refreshCatalog = () => sessionModel(directory, account, captured, () => stream.supportedModels(), now).then(async first => {
+        const after = modelAfterStart(requested, model, first === undefined ? [] : [first]);
+        if (after !== undefined) await stream.setModel(after);
+    }).catch(() => { process.stderr.write('Claude model discovery did not update the nexus catalog.\n'); });
+    return Object.assign(withSdkModels(stream, () => readAccountCatalog(folder)), {refreshCatalog});
 }

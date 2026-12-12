@@ -1970,7 +1970,7 @@ async def account_efforts(rpc, sid, configs, home, *, captured, force=False, dir
         try:
             data = json.loads(path.read_text())
             levels = data["levels"]
-            if (current_catalog(data, captured) and data["offered"] == offered
+            if (current_catalog("antigravity", data, captured) and data["offered"] == offered
                     and isinstance(levels, dict) and levels.get(current) == current_levels
                     and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
                             for group in levels.values())):
@@ -1991,7 +1991,7 @@ async def account_efforts(rpc, sid, configs, home, *, captured, force=False, dir
         levels, restored = await acp_efforts(rpc, sid, configs)
         defaults = getattr(rpc, "_acp_default_efforts", None) if rpc is not None else None
         if levels is not None and captured is not None and captured == generation(directory):
-            payload = {"checked": time.time(), "generation": captured, "format": CATALOG_FORMAT,
+            payload = {"checked": time.time(), "generation": captured, "format": CATALOG_FORMAT["antigravity"],
                        "offered": offered, "levels": levels}
             if isinstance(defaults, dict) and defaults:
                 payload["defaults"] = defaults

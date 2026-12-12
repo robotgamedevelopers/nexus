@@ -1,13 +1,14 @@
 // The same clock and session starts as drivers/rpc/test_refresh_catalog.py.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } from '../../src/discovery.js';
+import { catalogAccount, readAccountCatalog, sessionModel, startWithCatalog } from '../../src/discovery.js';
 
 interface Case {
+    failed?: boolean; sessions?: number;
     name: string; age: number; otherAccount?: boolean; oldFormat?: boolean; update?: 'before' | 'during'; refresh: boolean;
 }
 const corpus = JSON.parse(readFileSync(new URL('../../../../../tests/driver/catalog_cases.json', import.meta.url), 'utf8')) as {cases: Case[]};
@@ -20,7 +21,7 @@ for (const spec of corpus.cases) {
         let calls = 0;
         const list = () => {
             calls++;
-            return Promise.resolve([{ value: 'original' }]);
+            return Promise.resolve(spec.failed && calls > 1 ? [] : [{ value: 'original' }]);
         };
         await sessionModel(root, 'one', '', list, () => now);
         const account = spec.otherAccount ? 'two' : 'one';
@@ -33,11 +34,17 @@ for (const spec of corpus.cases) {
         now += spec.age * 1000;
         const marker = join(root, 'refresh-generation');
         if (spec.update === 'before') await writeFile(marker, 'next');
-        const captured = refreshGeneration(root);
-        if (spec.update === 'during') await writeFile(marker, 'next');
-        assert.equal(await sessionModel(root, account, captured, list, () => now), 'original');
+        for (let i = 0; i < (spec.sessions ?? 1); i++) {
+            const stream = startWithCatalog(root, account, undefined, model => {
+                assert.equal(model, spec.otherAccount ? undefined : 'original');
+                if (spec.update === 'during') writeFileSync(marker, 'next');
+                return { supportedModels: list, setModel: () => Promise.resolve() };
+            }, () => now);
+            await stream.refreshCatalog();
+        }
         const entry = JSON.parse(readAccountCatalog(folder) ?? '{}') as {checked: number};
         assert.equal(entry.checked, spec.refresh ? now : 100_000);
-        assert.equal(calls, spec.refresh ? 2 : 1);
+        assert.equal(calls, spec.refresh || spec.failed ? 2 : 1);
+        if (spec.failed) assert.equal((JSON.parse(readAccountCatalog(folder) ?? '{}') as {order: string[]}).order[0], 'original');
     });
 }
