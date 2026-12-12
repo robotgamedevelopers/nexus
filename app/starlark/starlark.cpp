@@ -150,6 +150,40 @@ extern "C" void host_invoke_trampoline(
     }
 }
 
+// host_ctx for an evaluation with a bound caller (StarlarkHost::call_as): lives on that call's stack.
+struct BoundHostCtx {
+    CapabilityHost* host;
+    const std::string* caller;
+};
+
+extern "C" void host_invoke_bound_trampoline(
+    void* host_ctx,
+    const char* cap_ptr,
+    size_t cap_len,
+    const char* args_json_ptr,
+    size_t args_json_len,
+    NexusA13RespBuf* resp) {
+    try {
+        const auto* bound = static_cast<const BoundHostCtx*>(host_ctx);
+        if (!bound || !bound->host || !bound->caller || !cap_ptr) {
+            const std::string err = "null host context";
+            nexus_a13_resp_set(resp, err.data(), err.size(), 0);
+            return;
+        }
+        std::string cap(cap_ptr, cap_len);
+        std::string args = args_json_ptr ? std::string(args_json_ptr, args_json_len) : "{}";
+        std::string out;
+        bool ok = bound->host->dispatch(cap, args, out, *bound->caller);
+        nexus_a13_resp_set(resp, out.data(), out.size(), ok ? 1 : 0);
+    } catch (const std::exception& ex) {
+        std::string msg = std::string("host exception: ") + ex.what();
+        nexus_a13_resp_set(resp, msg.data(), msg.size(), 0);
+    } catch (...) {
+        const std::string msg = "unknown host exception";
+        nexus_a13_resp_set(resp, msg.data(), msg.size(), 0);
+    }
+}
+
 extern "C" void host_test_reset_trampoline(void* host_ctx) {
     if (!host_ctx) {
         return;
@@ -336,6 +370,11 @@ void CapabilityHost::set_custom_dispatcher(CustomDispatcher dispatcher) {
     custom_dispatcher_ = std::move(dispatcher);
 }
 
+void CapabilityHost::set_caller_dispatcher(CallerDispatcher dispatcher) {
+    std::lock_guard<std::mutex> lock(mu_);
+    caller_dispatcher_ = std::move(dispatcher);
+}
+
 void CapabilityHost::set_scrubber(ScrubFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     scrubber_ = std::move(fn);
@@ -380,6 +419,12 @@ void CapabilityHost::record_audit_locked(
 
 bool CapabilityHost::dispatch(
     const std::string& capability, const std::string& args_json, std::string& out) {
+    static const std::string kNoCaller;
+    return dispatch(capability, args_json, out, kNoCaller);
+}
+
+bool CapabilityHost::dispatch(
+    const std::string& capability, const std::string& args_json, std::string& out, const std::string& caller) {
     detail::JsonValue args;
     std::string parse_err;
     if (!detail::parse_json(args_json, args, parse_err)) {
@@ -401,6 +446,7 @@ bool CapabilityHost::dispatch(
     bool emit_sink = false;
 
     CustomDispatcher custom_copy;
+    CallerDispatcher caller_copy;
     {
         std::lock_guard<std::mutex> lock(mu_);
         // Strict default-deny CapabilitySet allowlist enforced BEFORE custom_dispatcher_ runs:
@@ -538,11 +584,13 @@ bool CapabilityHost::dispatch(
 
         if (!dry_run_) {
             custom_copy = custom_dispatcher_;
+            caller_copy = caller_dispatcher_;
         }
     }
-    if (custom_copy) {
+    if (caller_copy || custom_copy) {
         bool handled = false;
-        const bool ok = custom_copy(capability, args_json, out, handled);
+        const bool ok = caller_copy ? caller_copy(caller, capability, args_json, out, handled)
+                                    : custom_copy(capability, args_json, out, handled);
         if (handled) {
             std::lock_guard<std::mutex> lock(mu_);
             record_audit_locked(capability, ok, ok ? "engine" : out);
@@ -1420,6 +1468,18 @@ bool StarlarkHost::call_into(
     std::string& out_error,
     EvalStats* out_stats,
     std::optional<EvalLimits> limits) const {
+    return call_into_bound(module_name, fn_name, args_json, out_result_json, out_error, out_stats, limits, nullptr);
+}
+
+bool StarlarkHost::call_into_bound(
+    std::string_view module_name,
+    std::string_view fn_name,
+    std::string_view args_json,
+    std::string& out_result_json,
+    std::string& out_error,
+    EvalStats* out_stats,
+    std::optional<EvalLimits> limits,
+    const std::string* bound_caller) const {
     const CompiledBundle* bundle_ptr = nullptr;
     std::shared_ptr<const CompiledBundle> snap_keepalive;
     {
@@ -1437,8 +1497,14 @@ bool StarlarkHost::call_into(
     }
 
     NexusA13HostCallbacks callbacks{};
-    callbacks.host_ctx = &host_;
-    callbacks.host_invoke = host_invoke_trampoline;
+    BoundHostCtx bound{&host_, bound_caller};
+    if (bound_caller != nullptr) {
+        callbacks.host_ctx = &bound;
+        callbacks.host_invoke = host_invoke_bound_trampoline;
+    } else {
+        callbacks.host_ctx = &host_;
+        callbacks.host_invoke = host_invoke_trampoline;
+    }
     callbacks.test_reset = nullptr;
 
     const EvalLimits eff = limits.value_or(default_limits_);
@@ -1466,6 +1532,18 @@ CallResult StarlarkHost::call(
     CallResult out{};
     out.ok = call_into(
         module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits);
+    return out;
+}
+
+CallResult StarlarkHost::call_as(
+    const std::string& caller,
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& args_json,
+    std::optional<EvalLimits> limits) const {
+    CallResult out{};
+    out.ok = call_into_bound(
+        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits, &caller);
     return out;
 }
 

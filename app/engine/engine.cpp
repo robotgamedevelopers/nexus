@@ -997,10 +997,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
     starlark_caps_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
-    starlark_caps_->set_custom_dispatcher(
-        [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
-            return dispatch_starlark_capability(cap, args, out, handled);
-        });
+    starlark_caps_->set_caller_dispatcher(
+        [this](const std::string& caller, const std::string& cap, const std::string& args, std::string& out,
+               bool& handled) { return dispatch_starlark_capability(caller, cap, args, out, handled); });
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
@@ -1223,7 +1222,28 @@ void UnifiedServerEngine::pump_sync() {
     }
 }
 
+bool UnifiedServerEngine::caller_holds_grant(const std::string& caller, const std::string& grant) const {
+    if (caller.empty() || grant.empty()) return false;
+    if (cfg_.bridge_caps != nullptr) {
+        return cfg_.bridge_caps->granted(caller, grant) || cfg_.bridge_caps->granted(caller, "admin");
+    }
+    // No capability checker configured: grant nothing to a non-admin. The admin is the vault's admin seat.
+    if (vault_ == nullptr) return false;
+    const vault::SeatRecord* rec = vault_->find_seat(caller);
+    return rec != nullptr && rec->ai_name == caller && rec->is_admin;
+}
+
 bool UnifiedServerEngine::dispatch_starlark_capability(
+    const std::string& cap,
+    const std::string& args_json,
+    std::string& out_json,
+    bool& handled) {
+    static const std::string kNoCaller;
+    return dispatch_starlark_capability(kNoCaller, cap, args_json, out_json, handled);
+}
+
+bool UnifiedServerEngine::dispatch_starlark_capability(
+    const std::string& caller,
     const std::string& cap,
     const std::string& args_json,
     std::string& out_json,
@@ -1236,6 +1256,18 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         return false;
     }
     const auto& obj = *parsed.as_object();
+
+    // Identity is bound at the transport (caller), never taken from a payload field. A payload "actor" is
+    // at most a claim that must equal the caller; any other value is refused, and the audit names the caller.
+    const std::string payload_actor =
+        (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+    const bool actor_mismatch = !payload_actor.empty() && payload_actor != caller;
+    auto refuse_identity = [&](const std::string& what, const std::string& detail) {
+        if (jobs_audit_ != nullptr) {
+            (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller.empty() ? "-" : caller, what,
+                                      "refused", detail);
+        }
+    };
 
     if (cap == "host_fault_mode") {
         handled = true;
@@ -1368,12 +1400,22 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const auto* ops = (oit != obj.end()) ? oit->second.as_array() : nullptr;
         const bool dry_run = (dit != obj.end() && jv_bool(dit->second).value_or(false));
         if (!ops) { out_json = "ops must be list"; return false; }
+        if (caller.empty()) {
+            refuse_identity("host_store_commit", "no bound caller");
+            out_json = "forbidden: no caller bound to this evaluation";
+            return false;
+        }
+        if (actor_mismatch) {
+            refuse_identity("host_store_commit", "payload actor '" + payload_actor + "' is not the caller");
+            out_json = "forbidden: actor '" + payload_actor + "' is not the caller '" + caller + "'";
+            return false;
+        }
         if (dry_run) {
             out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
                        ",\"planned\":" + std::to_string(ops->size()) + "}";
             return true;
         }
-        const std::string actor = (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string& actor = caller;  // the history row names the bound caller, never the payload
         const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
         const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         const std::uint64_t next_rev = store_->seq() + 1ULL;
@@ -1471,7 +1513,18 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "host_has_grant") {
         handled = true;
-        out_json = "true";
+        const std::string grant =
+            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
+        bool allowed = false;
+        if (caller.empty()) {
+            refuse_identity("host_has_grant", "no bound caller: " + grant);
+        } else if (actor_mismatch) {
+            refuse_identity("host_has_grant", "payload actor '" + payload_actor + "' is not the caller: " + grant);
+        } else {
+            allowed = caller_holds_grant(caller, grant);
+            if (!allowed) refuse_identity("host_has_grant", grant);
+        }
+        out_json = allowed ? "true" : "false";
         return true;
     }
 
@@ -1480,8 +1533,13 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::string to = (obj.count("to_seat") && obj.at("to_seat").as_string()) ? *obj.at("to_seat").as_string() : "emma";
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "sprint.notice";
         const std::string body = obj.count("body") ? dump_jv(obj.at("body")) : "{}";
+        if (caller.empty()) {
+            refuse_identity("bus_send", "no bound caller");
+            out_json = "forbidden: no caller bound to this evaluation";
+            return false;
+        }
         bus::SendRequest req;
-        req.from_ai = "rowan";
+        req.from_ai = caller;  // sent from the bound caller, never from the admin
         req.to = to;
         req.subject = kind;
         req.body = body;
@@ -1501,8 +1559,14 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "jobs_reserve_claim") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        // A seat claims or releases its own reservation; another seat's only the admin may (the sprint dealer).
+        if (caller.empty() || seat.empty() || (seat != caller && !caller_holds_grant(caller, "admin"))) {
+            refuse_identity(cap, caller.empty() ? "no bound caller" : "seat '" + seat + "' is not the caller");
+            out_json = "forbidden: reservation seat '" + seat + "' is not the caller";
+            return false;
+        }
+        std::lock_guard<std::mutex> g(game_mu_);
         const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
         active_reserves_[seat] = card;
         jobs::OwnedEntry oe;
@@ -1513,8 +1577,14 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "jobs_reserve_release") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        // A seat claims or releases its own reservation; another seat's only the admin may (the sprint dealer).
+        if (caller.empty() || seat.empty() || (seat != caller && !caller_holds_grant(caller, "admin"))) {
+            refuse_identity(cap, caller.empty() ? "no bound caller" : "seat '" + seat + "' is not the caller");
+            out_json = "forbidden: reservation seat '" + seat + "' is not the caller";
+            return false;
+        }
+        std::lock_guard<std::mutex> g(game_mu_);
         active_reserves_.erase(seat);
         out_json = "true";
         return true;
@@ -1654,7 +1724,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
                 const std::string fargs = a.count("args") ? dump_jv(a.at("args")) : "[]";
                 (void)reload_starlark_if_changed();
-                const auto call_res = starlark_->call(mod, fn, fargs);
+                const auto call_res = starlark_->call_as(caller_ai, mod, fn, fargs);
                 pump_sync();
                 if (!call_res.ok) {
                     return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
@@ -1700,7 +1770,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
         const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
         const std::string fargs = obj.count("args") ? dump_jv(obj.at("args")) : "[]";
-        const auto res = starlark_->call(mod, fn, fargs);
+        const auto res = starlark_->call_as(caller_ai, mod, fn, fargs);
         pump_sync();
         if (!res.ok) {
             return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";

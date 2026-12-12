@@ -243,14 +243,17 @@ void run_whole_stack_3tier_e2e(
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
         "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");
-    E2E_CHECK(s5_fleet_1.find("\"ok\":true") != std::string::npos);
+    // The shipped server has no capability checker and no admin seat, and its window link is attributed to
+    // "emma": a fleet write naming "rowan" as actor is refused (identity is bound at the transport, never
+    // taken from the payload's actor; audit r2, identity), and nothing is written.
+    E2E_CHECK(s5_fleet_1.find("forbidden") != std::string::npos);
 
     const std::string s5_fleet_2 = l6_rpc(
         eng1, 5,
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"mini-m5\","
         "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
-    E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(s5_fleet_2.find("forbidden") != std::string::npos);
 
     E2E_CHECK(l6_rpc(
         eng1, 6,
@@ -441,8 +444,9 @@ void run_whole_stack_3tier_e2e(
         eng2, 22,
         "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
         "\"fn\":\"api_list\",\"args\":[\"machine\"]}");
-    E2E_CHECK(after_fleet.find("vision") != std::string::npos);
-    E2E_CHECK(after_fleet.find("mini-m5") != std::string::npos);
+    E2E_CHECK(after_fleet.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(after_fleet.find("vision") == std::string::npos);
+    E2E_CHECK(after_fleet.find("mini-m5") == std::string::npos);
 
     const std::string after_sprint = l6_rpc(
         eng2, 23,

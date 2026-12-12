@@ -164,11 +164,23 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // With no caller bound (an evaluation outside handle_rpc): every identity-bearing capability fails closed.
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
         std::string& out_json,
         bool& handled);
+    // caller is the identity handle_rpc was given for the evaluation (bound at the transport, carried by
+    // StarlarkHost::call_as), never a payload field.
+    bool dispatch_starlark_capability(
+        const std::string& caller,
+        const std::string& cap,
+        const std::string& args_json,
+        std::string& out_json,
+        bool& handled);
+    // Whether the bound caller holds grant (or admin): the configured CapabilityChecker, else only the vault's
+    // admin seat. Empty caller or grant: false.
+    [[nodiscard]] bool caller_holds_grant(const std::string& caller, const std::string& grant) const;
 
     EngineConfig cfg_;
     bool open_ = false;
