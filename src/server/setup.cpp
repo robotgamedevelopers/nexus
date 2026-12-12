@@ -28,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <tuple>
@@ -81,7 +82,9 @@ bool writeFile(const std::string& path, const std::string& text, mode_t mode, st
         return false;
     }
     const std::string tmp = path + ".setup-tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    // A file planted at the temporary name (a symlink to somewhere else) is removed, never written through.
+    ::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) {
         *why = "cannot write " + tmp + ": " + std::strerror(errno);
         return false;
@@ -682,6 +685,34 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
     return finish();
 }
 
+std::string desktopEntryText(const std::string& tmpl, const std::string& program) {
+    // Exec= (Desktop Entry spec): a program with a space or a reserved character is a double-quoted argument, in which
+    // the quote, backtick, $ and \ take a backslash; a % is %% (field codes); and the whole value, as a string value,
+    // takes a second backslash for each backslash.
+    std::string arg = program;
+    if (program.find_first_of(" \t\n\"'\\><~|&;$*?#()`") != std::string::npos) {
+        arg = "\"";
+        for (char c : program) {
+            if (c == '"' || c == '`' || c == '$' || c == '\\') arg += '\\';
+            arg += c;
+        }
+        arg += "\"";
+    }
+    std::string exec;
+    for (char c : arg) {
+        if (c == '%') exec += "%%";
+        else if (c == '\\') exec += "\\\\";
+        else exec += c;
+    }
+    std::string out;
+    std::istringstream in(tmpl);
+    for (std::string line; std::getline(in, line);) {
+        if (line == kDesktopMark) continue;
+        out += (line.rfind("Exec=", 0) == 0 ? "Exec=" + exec : line) + "\n";
+    }
+    return out + kDesktopMark + "\n";
+}
+
 std::string windowUnit(const std::string& program, const std::string& home, const std::string& path) {
     std::string out;
     out += "[Unit]\n";
@@ -784,6 +815,85 @@ bool confirmServing(Ports& ports, ServerSeen* last) {
         *last = ports.status();
     }
     return last->serving && !last->draining;
+}
+
+// The Linux window's desktop entry and icons, under XDG_DATA_HOME (default ~/.local/share): the entry is the repo's
+// linux/nexus.desktop with Exec= at the linked program and the setup mark; the icons are the hicolor tree's (docs/icon/
+// linux). Idempotent. A nexus.desktop that is not marked is the person's own and is left, with its icons.
+void installDesktopEntry(const Ports& ports, Step& s, const std::string& source, const std::string& home,
+                         const std::string& program) {
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const std::string data = xdg && xdg[0] == '/' ? std::string(xdg) : home + "/.local/share";
+    std::string tmpl;
+    if (!readFile(source + "/linux/nexus.desktop", &tmpl)) {
+        s.note("desktop entry: " + source + "/linux/nexus.desktop is not there, so GNOME shows a generic icon");
+        return;
+    }
+    const std::string entryFile = data + "/applications/nexus.desktop", text = desktopEntryText(tmpl, program);
+    std::string had, why;
+    const bool there = readFile(entryFile, &had);
+    if (there && had.find(kDesktopMark) == std::string::npos) {
+        s.note(entryFile + " is there and is not setup's: left as it is (and the icons with it)");
+        return;
+    }
+    bool changed = false;
+    if (!there || had != text) {
+        if (s.o.dryRun) s.did((there ? "update " : "write ") + std::string("the desktop entry ") + entryFile);
+        else if (!writeFile(entryFile, text, 0644, &why)) { s.note("desktop entry: " + why); return; }
+        else s.did(std::string(there ? "updated" : "wrote") + " the desktop entry " + entryFile);
+        changed = true;
+    }
+    std::error_code ec;
+    const fs::path tree = fs::path(source) / "docs/icon/linux/hicolor";
+    std::vector<fs::path> icons;
+    for (fs::recursive_directory_iterator it(tree, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path().filename().string().rfind("nexus.", 0) == 0 &&
+            it->path().parent_path().filename() == "apps")
+            icons.push_back(it->path());
+    std::sort(icons.begin(), icons.end());
+    // The icons setup wrote are listed in a small manifest: one of them that differs is replaced (an upgrade), and a file
+    // setup did not write (a person's own icon, a stow symlink) is never touched.
+    const std::string manifestFile = data + "/nexus/setup-icons";
+    std::string manifest;
+    readFile(manifestFile, &manifest);
+    std::set<std::string> ours;
+    {
+        std::istringstream list(manifest);
+        for (std::string line; std::getline(list, line);) ours.insert(line);
+    }
+    int placed = 0, kept = 0;
+    for (const fs::path& from : icons) {
+        const std::string rel = fs::relative(from, tree, ec).string(), to = data + "/icons/hicolor/" + rel;
+        std::string want, have;
+        if (!readFile(from.string(), &want)) continue;
+        struct stat st{};
+        if (::lstat(to.c_str(), &st) == 0) {
+            if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) { ++kept; continue; }
+            if (readFile(to, &have) && have == want) continue;
+            if (!ours.count(rel)) { ++kept; continue; }
+        }
+        if (!s.o.dryRun && !writeFile(to, want, 0644, &why)) { s.note("desktop icon: " + why); continue; }
+        ours.insert(rel);
+        ++placed;
+    }
+    if (kept) s.note(std::to_string(kept) + " icon file(s) under " + data + "/icons/hicolor are not setup's: left as they are");
+    if (placed) {
+        std::string list;
+        for (const std::string& rel : ours) list += rel + "\n";
+        if (!s.o.dryRun && !writeFile(manifestFile, list, 0644, &why)) s.note("desktop icon list: " + why);
+        s.did((s.o.dryRun ? "install " : "installed ") + std::to_string(placed) + " icon files under " + data +
+              "/icons/hicolor");
+        changed = true;
+    }
+    // The caches, where the tools are: a desktop that lacks them reads the files anyway, a little later.
+    if (changed && !s.o.dryRun) {
+        if (const std::string t = ports.which("update-desktop-database"); !t.empty())
+            ports.run({t, data + "/applications"}, "/", true);
+        // Only where a cache is already there: making one hides the icons other applications add later.
+        if (const std::string t = ports.which("gtk-update-icon-cache");
+            !t.empty() && exists(data + "/icons/hicolor/icon-theme.cache"))
+            ports.run({t, "-f", "-t", data + "/icons/hicolor"}, "/", true);
+    }
 }
 
 int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
@@ -1249,6 +1359,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 s.note(link + " is there and is not setup's link: left as it is");
             }
         }
+        // The desktop entry and icon the window needs for GNOME's launcher and dock (cmake --install is the only other
+        // thing that places them, and no doc runs it): the same linux/nexus.desktop, pointed at the link above.
+        if (!ctx.macos && !ctx.wsl && ctx.window) installDesktopEntry(ports, s, source, home, bin + "/nexus");
         std::string receiver, had;
         readFile(source + "/tools/nexus-receive", &receiver);
         if (!receiver.empty() && (!readFile(bin + "/nexus-receive", &had) || had != receiver)) {
