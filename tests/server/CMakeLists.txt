@@ -1293,6 +1293,8 @@ foreach(group format lines whole)
     add_test(NAME log_stamp_unit_${group} COMMAND log_stamp_test ${group})
     set_tests_properties(log_stamp_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+add_test(NAME log_stamp_functional_inherited COMMAND log_stamp_test inherited)
+set_tests_properties(log_stamp_functional_inherited PROPERTIES LABELS functional TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(supervision_functional supervision_functional.cpp)

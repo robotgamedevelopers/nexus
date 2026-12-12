@@ -9,6 +9,7 @@
 
 #include "account_menu.h"
 #include "chat_markdown.h"
+#include "dashboard_style.h"
 #include "model.h"
 #include "policy/host.h"
 #include "scanner_glow.h"
@@ -153,6 +154,12 @@ struct AccountSurface {
     UiFlags flags;
     UiFonts fonts;
     UiScroll scroll;
+    std::map<std::string, DashboardStyle> dashboards;
+    const DashboardStyle& dashboardStyle(const std::string& id) const {
+        static const DashboardStyle plain;
+        const auto it = dashboards.find(id);
+        return it == dashboards.end() ? plain : it->second;
+    }
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};

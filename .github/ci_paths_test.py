@@ -105,7 +105,7 @@ class Selection(unittest.TestCase):
             self.assertIn(f"  {job}:\n    needs: paths\n    if: contains(fromJSON(needs.paths.outputs.jobs), '{job}')\n", jobs)
         ids = jobs.split("  ci-everywhere-legs:\n")[1].split("needs: [")[1].split("]")[0]
         self.assertEqual({s.strip() for s in ids.split(",")}, ci.ALL | {"paths"})
-        self.assertIn("ci-gate:\n    needs: [ci-everywhere-legs, ci-everywhere]\n    if: always()", jobs)
+        self.assertIn("ci-gate:\n    needs: [ci-everywhere-legs, ci-everywhere]\n    if: ${{ !cancelled() }}", jobs)
 
 
 if __name__ == "__main__":
