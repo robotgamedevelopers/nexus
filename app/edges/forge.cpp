@@ -1,5 +1,6 @@
 #include "edges/edges.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -182,6 +183,19 @@ bool check_forge_domain(const std::vector<DomainGrant>& grants, const CallerIden
     if (caller.principal.empty() || !repo.valid()) {
         why = "forge: caller and valid <org>/<repo> are required";
         return false;
+    }
+    // org and name go into the API path as they are: each must be one plain GitHub name, so neither can add a path
+    // segment ("../", "/"), a query or a fragment that turns a call on a granted org into one on another.
+    for (const std::string* part : {&repo.org, &repo.name}) {
+        const bool plain = part->size() <= 100 && *part != "." && *part != ".." &&
+                           std::all_of(part->begin(), part->end(), [](char ch) {
+                               const auto c = static_cast<unsigned char>(ch);
+                               return std::isalnum(c) != 0 || c == '-' || c == '_' || c == '.';
+                           });
+        if (!plain) {
+            why = "forge: <org>/<repo> must each be one plain name (A-Z a-z 0-9 - _ .)";
+            return false;
+        }
     }
     const std::string org = lower_ascii(repo.org);
     bool found = false;

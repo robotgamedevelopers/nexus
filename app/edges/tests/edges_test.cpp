@@ -1691,6 +1691,19 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     CHECK_REFUSED(forge.view_pr(patrick, mas_repo, 42, pr), Code::invalid);
     CHECK(http.seen.empty());
 
+    // 1b. A repo name or org carrying a path segment, query or fragment is refused before any call or token: a
+    //     robot-granted org with name "../../mas-bandwidth/nexus" would otherwise reach a mas repo's API path.
+    for (const RepoRef& bad : {RepoRef{"robotgamedevelopers", "../../repos/mas-bandwidth/nexus"},
+                               RepoRef{"robotgamedevelopers", "arena/../../../repos/mas-bandwidth/nexus"},
+                               RepoRef{"robotgamedevelopers", "arena?x=1"}, RepoRef{"robotgamedevelopers", "arena#x"},
+                               RepoRef{"robotgamedevelopers", ".."}, RepoRef{"robotgamedevelopers", "a%2f..%2fb"},
+                               RepoRef{"robotgamedevelopers/../mas-bandwidth", "nexus"}}) {
+        const int tokens_before_bad = creds.token_calls;
+        CHECK_REFUSED(forge.view_pr(patrick, bad, 42, pr), Code::invalid);
+        CHECK(http.seen.empty());
+        CHECK(creds.token_calls == tokens_before_bad);
+    }
+
     // 2. Create PR over PQ TLS succeeds.
     CreatePrRequest cpr{mas_repo, "Engine A12", "body", "feat/a12", "main", false};
     CHECK_OK(forge.create_pr(emma, cpr, pr));
