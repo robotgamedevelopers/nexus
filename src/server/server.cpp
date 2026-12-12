@@ -1080,6 +1080,14 @@ bool Server::restoreAll(std::string* why) {
             registry.accounts.size() == 1 ? "" : "s", registry.ais.size(), registry.ais.size() == 1 ? "" : "s",
             config_->dir().c_str());
     }
+#if defined(__APPLE__)
+    // Seeding and upgrading the registry can both queue a config push. A background session
+    // must reach the first wait() without launching gh or ssh against a locked login keychain.
+    if (config_->pushWanted() && config_->deferStartupPush(install::thisSession())) {
+        std::fprintf(stderr, "nexus-server: config push: startup outside the login session; the upgrade is "
+                             "committed locally and the next config commit will push it too\n");
+    }
+#endif
     // In-app sign-in, once the accounts are held: each claude account with no login is offered for a browser sign-in.
     openSignIn(host);
     pushLimits();
