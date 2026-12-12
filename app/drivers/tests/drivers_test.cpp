@@ -15,6 +15,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -5348,30 +5349,25 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 
 
 int main(int argc, char** argv) {
-    bool run_unit = true;
-    bool run_func = true;
-    if (argc > 1) {
-        if (std::strcmp(argv[1], "--unit") == 0) run_func = false;
-        else if (std::strcmp(argv[1], "--functional") == 0) run_unit = false;
-        else if (std::strcmp(argv[1], "--mock-refused") == 0) {
-            // Built against nexus_app_drivers, the library as shipped: only the gate runs, expecting refusal.
-            std::printf("Running app_drivers mock-harness gate (shipped library):\n");
-            test_mock_harness_gate(false);
-            test_fail_closed_without_a_wall();
-            test_admin_from_authority_not_record();
-            test_live_driver_restarts_when_its_wall_changes();
-            test_handover_keeps_only_a_matching_decision();
-            CHECK(g_checks.load() > 0);
-            std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
-            return 0;
-        }
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    const bool all = argc == 1;
+    const bool functional = all || mode == "--functional";
+    if (mode == "--mock-refused") {
+        // Built against nexus_app_drivers, the library as shipped: only the gate runs, expecting refusal.
+        std::printf("Running app_drivers mock-harness gate (shipped library):\n");
+        test_mock_harness_gate(false);
+        test_fail_closed_without_a_wall();
+        test_admin_from_authority_not_record();
+        test_live_driver_restarts_when_its_wall_changes();
+        test_handover_keeps_only_a_matching_decision();
+        CHECK(g_checks.load() > 0);
+        std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
+        return 0;
     }
-
-    if (run_unit) {
+    if (all || mode == "--unit") {
         std::printf("Running app_drivers unit tests:\n");
         test_json_parser_and_protocol();
         test_pq_hybrid_ed25519_and_mldsa65();
-        test_antigravity_settings_and_worker_eager_fix();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
@@ -5379,21 +5375,11 @@ int main(int argc, char** argv) {
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
-        test_committed_head_instructions_and_memory_md();
-        test_codex_generated_image_staging_and_adapter();
-        test_person_steer_preempts_antigravity_mcp_without_cancel();
-        test_r244_antigravity_quota_usage_update_and_usage_report();
-        test_r243_seal_growing_text_before_mid_turn_commands();
-        test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
-        test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
-        test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
-        test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
-        test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
@@ -5406,7 +5392,24 @@ int main(int argc, char** argv) {
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
-    if (run_func) {
+    // The committed checkout and room fixtures use real files and Git subprocesses. CTest can run
+    // them alongside the CLI fixture in separate processes; --functional still runs all three.
+    if (functional || mode == "--instructions") {
+        test_committed_head_instructions_and_memory_md();
+    }
+    if (functional || mode == "--rooms") {
+        test_antigravity_settings_and_worker_eager_fix();
+        test_codex_generated_image_staging_and_adapter();
+        test_person_steer_preempts_antigravity_mcp_without_cancel();
+        test_r244_antigravity_quota_usage_update_and_usage_report();
+        test_r243_seal_growing_text_before_mid_turn_commands();
+        test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
+        test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
+        test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
+        test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_dead_pipe_start_and_preempt_propagate_failed();
+    }
+    if (functional || mode == "--processes") {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
         test_h3_large_prompt_and_write_failure_rollback();
@@ -5419,6 +5422,10 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    if (g_checks.load() == 0) {
+        std::fprintf(stderr, "No driver tests selected for %s\n", argv[1]);
+        return 2;
+    }
     CHECK(g_checks.load() > 0);
     std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
     return 0;
