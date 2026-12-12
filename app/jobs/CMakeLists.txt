@@ -58,6 +58,15 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     add_test(NAME app_jobs_test COMMAND app_jobs_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
     set_tests_properties(app_jobs_test PROPERTIES TIMEOUT 60)
 
+    add_executable(app_jobs_audit_restart tests/audit_restart.cpp)
+    target_link_libraries(app_jobs_audit_restart PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_audit_restart PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_audit_restart PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_audit_restart")
+    add_test(NAME app_jobs_audit_restart COMMAND app_jobs_audit_restart
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_audit_restart")
+    set_tests_properties(app_jobs_audit_restart PROPERTIES LABELS functional TIMEOUT 30)
+
     # The output drain as a unit: channel selection by name and the drain loop's bounds, over scripted reads (no
     # descriptors, processes, sockets or clock).
     add_executable(app_jobs_drain_unit_test tests/drain_unit_test.cpp)
@@ -144,6 +153,17 @@ if(NEXUS_APP_JOBS_MODELS)
         jobs_tlc(app_tlc_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
                  WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)
     endforeach()
+    jobs_tlc(app_tlc_jobs_audit_restart AuditRestartTrace AuditRestartTrace.cfg pass NODEADLOCK
+             WALK app_jobs_audit_restart DATA AuditRestartData SEED 1 STEPS 37)
+    jobs_tlc(app_tlc_jobs_audit_restart_join AuditRestartTrace AuditRestartTrace.cfg invariant
+             PROPERTY PrefixSurvives NODEADLOCK WALK app_jobs_audit_restart DATA AuditRestartData
+             SEED 1 STEPS 37 FAULTY join)
+    jobs_tlc(app_tlc_jobs_audit_restart_forget AuditRestartTrace AuditRestartTrace.cfg invariant
+             PROPERTY CompleteRowRetained NODEADLOCK WALK app_jobs_audit_restart DATA AuditRestartData
+             SEED 1 STEPS 37 FAULTY forget)
+    jobs_tlc(app_tlc_jobs_audit_restart_continue AuditRestartTrace AuditRestartTrace.cfg invariant
+             PROPERTY FlushRequiresReopen NODEADLOCK WALK app_jobs_audit_restart DATA AuditRestartData
+             SEED 1 STEPS 37 FAULTY continue)
     jobs_tlc(app_tlc_jobs_trace_faulty AppJobsTrace AppJobsTrace.cfg deadlock
              WALK app_jobs_walk DATA AppJobsTraceData SEED 1 STEPS 1 FAULTY overcapacity)
 endif()
