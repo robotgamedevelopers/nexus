@@ -173,18 +173,22 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
                                                               message = mail, filtered, fd = serverDirFd_] {
                     Prepared staged;
                     if (filtered) retainFilteredBus(fd, address, recipient, stream, message, staged.problem);
-                    else prepareBusBody(dir, recipient, message, staged.body, staged.problem);
+                    else prepareBusBody(dir, address, recipient, stream, message, staged.body, staged.problem);
                     return staged;
                 });
-                writing_.emplace(recipient, Writing{workspace->second, address, message.id, filtered, std::move(result)});
+                writing_.emplace(recipient, Writing{workspace->second, address, stream, message.id, filtered,
+                                                    std::move(result)});
             } catch (const std::system_error&) {
                 return refuse(recipient, "Cannot start a message bus file writer. Check the server's available threads.");
             }
             return BusAccept::Wait;
         }
         if (it->second.result.wait_for(0ms) != std::future_status::ready) return BusAccept::Wait;
+        // The body prepared is this message's only if it is the same (Redis, stream, id): the same id on another
+        // stream is another sender's message (sync::BusLane), and must never be shown with this one's body.
         const bool current = it->second.workspace == workspace->second && it->second.address == address &&
-                             it->second.id == message.id && it->second.filtered == filtered;
+                             it->second.stream == stream && it->second.id == message.id &&
+                             it->second.filtered == filtered;
         prepared = it->second.result.get();
         writing_.erase(it);
         if (!current) return BusAccept::Wait;

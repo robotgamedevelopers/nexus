@@ -149,8 +149,11 @@ bool putBody(int dir, const char* name, const Source& body, bool privateMail, st
 } // namespace
 
 namespace {
-bool prepare(const std::string& workspace, const std::string& recipient, const std::string& messageId,
-             const Source& body, BusBody& result, std::string& why) {
+bool inboxStream(const std::string& recipient, const std::string& stream);
+
+bool prepare(const std::string& workspace, const std::string& address, const std::string& recipient,
+             const std::string& stream, const std::string& messageId, const Source& body, BusBody& result,
+             std::string& why) {
     result = {};
     why.clear();
     if (!body.file && body.size() <= kBusInlineBytes) {
@@ -175,10 +178,17 @@ bool prepare(const std::string& workspace, const std::string& recipient, const s
         ::close(root.fd);
         root.fd = next;
     }
-    // Hash the receipt identity, never the message or its subject, into a single safe path component.
-    const auto folder = "bus-" + sha256Hex(recipient + '\0' + messageId);
+    // Hash the receipt identity, never the message or its subject, into a single safe path component: (Redis, recipient,
+    // stream, id), as the receipt (sync::BusLane), so the same id on another stream is never given this one's body.
+    auto folder = "bus-" + sha256Hex(address + '\0' + recipient + '\0' + stream + '\0' + messageId);
     const Fd incoming(childDirectory(root.fd, "incoming"));
     if (incoming.fd < 0) return problem("open the incoming directory", why);
+    // A body staged before 2026-12-12 under (recipient, id), on the recipient's own inbox stream: its replay keeps it.
+    if (inboxStream(recipient, stream)) {
+        const auto legacy = "bus-" + sha256Hex(recipient + '\0' + messageId);
+        struct stat st {};
+        if (::fstatat(incoming.fd, legacy.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) folder = legacy;
+    }
     const Fd dest(childDirectory(incoming.fd, folder.c_str()));
     if (dest.fd < 0) return problem("open the attachment folder", why);
     if (!putBody(dest.fd, kName, body, false, why)) return false;
@@ -190,14 +200,16 @@ bool prepare(const std::string& workspace, const std::string& recipient, const s
 }
 } // namespace
 
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const BusMessage& message,
-                    BusBody& result, std::string& why) {
-    return prepare(workspace, recipient, message.id, Source{message.body, message.bodyFile.get()}, result, why);
+bool prepareBusBody(const std::string& workspace, const std::string& address, const std::string& recipient,
+                    const std::string& stream, const BusMessage& message, BusBody& result, std::string& why) {
+    return prepare(workspace, address, recipient, stream, message.id, Source{message.body, message.bodyFile.get()},
+                   result, why);
 }
 
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
-                    const std::string& body, BusBody& result, std::string& why) {
-    return prepare(workspace, recipient, messageId, Source{body}, result, why);
+bool prepareBusBody(const std::string& workspace, const std::string& address, const std::string& recipient,
+                    const std::string& stream, const std::string& messageId, const std::string& body, BusBody& result,
+                    std::string& why) {
+    return prepare(workspace, address, recipient, stream, messageId, Source{body}, result, why);
 }
 
 bool loadBusBody(const BusMessage& message, std::string& body, std::string& why) {
