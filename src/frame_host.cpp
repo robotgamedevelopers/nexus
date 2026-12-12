@@ -2379,6 +2379,7 @@ void FrameHost::pollBackground() {
 
 FrameHost::LoginTrace FrameHost::loginTrace(sync::SessionId session) const {
     LoginTrace t;
+    if (pickedLogin_ && pickedLogin_->session == session) t.picked = pickedLogin_->target;
     if (const auto it = pendingLogins_.find(session); it != pendingLogins_.end()) {
         t.account = it->second.account;
         t.from = it->second.switchFrom.value_or("-");

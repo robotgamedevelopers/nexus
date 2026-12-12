@@ -467,9 +467,9 @@ struct FrameHost {
     // The window's own account state for `session`, for the trace walk (tests/window/window_login_walk.cpp,
     // models/WindowLogin.tla): its pending sign-in (account, the account it switches from, "-" for none, its claim's
     // action and the flow it reopened), each account's claim (its flow and action), the accounts the tab claimed, and
-    // the action number of the switch it waits for.
+    // the switch it waits for and the deliberate choice it watches for an enrollment refusal.
     struct LoginTrace {
-        std::string account, from = "-";
+        std::string account, from = "-", picked;
         std::uint64_t action = 0, flow = 0, selection = 0;
         std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> claims;
         std::vector<std::string> owned;
