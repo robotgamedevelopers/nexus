@@ -1162,13 +1162,14 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
-  # The Linux window (NEXUS_WINDOW=ON, Wayland only) as plain Release: nexus's own code at -O3 as Prax's
-  # (nexus-build linux-window-release names NEXUS_OWN_OPTIMIZATION empty). ci.yml's linux-window and
-  # linux-window-program jobs build the window's code at -O0 to fit their 2 minutes (#1858), so this is where it is
-  # built and tested optimised on Linux, where undefined behaviour shows that -O0 hides. Its own build directory
-  # (linux-window-release), never ci.yml's linux-window, whose -O0 objects the pull requests keep warm. Every target is
-  # built, and every test registered under tests/window runs: the tier_pr ones that ci.yml's two window jobs run between
-  # them, and the tier_nightly ones. On amd-1's nexus-nightly runners, as linux-nightly.
+  # The Linux window (NEXUS_WINDOW=ON, Wayland only) as the shipped Release: nexus's own code at -O3 as Prax's, and
+  # ThinLTO on Prax's libraries (NEXUS_LTO, on by default; nexus-build linux-window-release names NEXUS_OWN_OPTIMIZATION
+  # empty). ci.yml's linux-window and linux-window-program jobs build the window's code at -O0 to fit their 2 minutes
+  # (#1858), so this is where it is built and tested optimised on Linux, where undefined behaviour shows that -O0 hides.
+  # Its own build directory (linux-window-release), never ci.yml's linux-window, whose -O0 objects the pull requests
+  # keep warm. Every target is built, and every test registered under tests/window runs: the tier_pr ones that ci.yml's
+  # two window jobs run between them, and the tier_nightly ones but the frame budget's. On amd-1's nexus-nightly
+  # runners, as linux-nightly.
   linux-window-release:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' linux-window-release '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
@@ -1181,15 +1182,16 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      # What the window's build needs from the machine (as ci.yml's linux-window job), and what the link's programs need
-      # (as linux-nightly), from the fleet's runner packages; this job installs nothing.
+      # What the window's build needs from the machine, as ci.yml's linux-window job, from the fleet's runner packages;
+      # this job installs nothing. No sshd: no test under tests/window reaches `ssh localhost` (NEXUS_E2E_SSH is the
+      # link's, tests/link), and the window's terminal tests use their own stand-in ssh (fake_ssh.cpp).
       - name: The machine's packages
         shell: bash
         run: |
           set -euo pipefail
           need=()
           for package in libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev pkg-config \
-              fonts-dejavu-core zlib1g-dev libssl-dev lld clang openssh-server openssh-client; do
+              fonts-dejavu-core zlib1g-dev libssl-dev lld clang; do
             dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
           done
           if [ ${#need[@]} -gt 0 ]; then
@@ -1209,29 +1211,25 @@ jobs:
       # Every target built, so the source times can be recorded for the next run here (.github/source-times.sh).
       - name: Record the sources' times
         run: bash .github/source-times.sh record "$NEXUS_BUILD/.nexus-ci-sources"
-      # Tests that reach this machine over `ssh localhost` do so through this job's own sshd on 127.0.0.1
-      # (.github/ssh-localhost.sh), as in linux-nightly.
-      - name: ssh localhost, through this job's own sshd
-        run: bash .github/ssh-localhost.sh "$RUNNER_TEMP/ssh-localhost"
       # Every tier_pr and tier_nightly test registered under tests/window, by name, through the ctest wrapper (which
       # fails a skipped test and a selection of none); the screenshot from a state must be among them, or the window
-      # was not configured. The model checks are the model jobs'.
+      # was not configured. The model checks are the model jobs'. The frame budget's two tests time an 8.3 ms frame on
+      # the real clock, which load from this job's own -j would break: they are frame-budget's, as macos-debug leaves
+      # them out.
       - name: The window's tests, optimised
         shell: bash
         run: |
           set -euo pipefail
+          budget='^(window_frame_budget|window_frame_budget_injected_paced)$'
           names=$(ctest --test-dir "$NEXUS_BUILD/tests/window" -N -L '^tier_(pr|nightly)$' \
-            -LE '^(model|model_nightly|claude_driver|soak)$' | sed -n 's/^ *Test *#[0-9]*: //p')
+            -LE '^(model|model_nightly|claude_driver|soak)$' -E "$budget" | sed -n 's/^ *Test *#[0-9]*: //p')
           if ! printf '%s\n' "$names" | grep -qx window_state_screenshot; then
             echo "::error::window_state_screenshot is not among the window's tests in $NEXUS_BUILD: the window was not configured (NEXUS_WINDOW, NEXUS_LINK) or its tier moved"
             exit 1
           fi
           echo "$(printf '%s\n' "$names" | wc -l | tr -d ' ') window tests: $(echo $names)"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_(pr|nightly)$' \
-            -R "^($(printf '%s\n' "$names" | paste -sd'|' -))\$" -j "$TEST_JOBS" --output-on-failure
-      - name: Stop this job's sshd
-        if: always()
-        run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
+            -R "^($(printf '%s\n' "$names" | paste -sd'|' -))\$" -E "$budget" -j "$TEST_JOBS" --output-on-failure
 
   # The Linux path of docs/setup.md as a newcomer's AI follows it (Glenn, 2026-12-02: "Let's get nexus building on linux
   # and windows"): nexus is never shipped built, so the page is the product's install. A fresh ubuntu:24.04 container
