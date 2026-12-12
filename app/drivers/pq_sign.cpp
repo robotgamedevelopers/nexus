@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 
 namespace nexus::app::drivers {
@@ -9,6 +10,47 @@ namespace nexus::app::drivers {
 namespace {
 
 // ---- Helpers ----
+
+void secure_zero(void* ptr, std::size_t len) noexcept {
+    if (!ptr || len == 0) return;
+    volatile std::uint8_t* p = static_cast<volatile std::uint8_t*>(ptr);
+    while (len-- > 0) *p++ = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+}
+
+struct ScrubGuard {
+    void* ptr;
+    std::size_t len;
+    ScrubGuard(void* p, std::size_t n) noexcept : ptr(p), len(n) {}
+    ScrubGuard(const ScrubGuard&) = delete;
+    ScrubGuard& operator=(const ScrubGuard&) = delete;
+    ~ScrubGuard() { secure_zero(ptr, len); }
+};
+
+bool ed_point_is_small_order(const std::uint8_t p[32]) noexcept {
+    static constexpr std::uint8_t kTorsion[8][32] = {
+        {0x01,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x00},
+        {0xec,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+         0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x7f},
+        {0x00,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x00},
+        {0x00,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x80},
+        {0x26,0xe8,0x95,0x8f,0xc2,0xb2,0x27,0xb0,0x45,0xc3,0xf4,0x89,0xf2,0xef,0x98,0xf0,
+         0xd5,0xdf,0xac,0x05,0xd3,0xc6,0x33,0x39,0xb1,0x38,0x02,0x88,0x6d,0x53,0xfc,0x85},
+        {0xc7,0x17,0x6a,0x70,0x3d,0x4d,0xd8,0x4f,0xba,0x3c,0x0b,0x76,0x0d,0x10,0x67,0x0f,
+         0x2a,0x20,0x53,0xfa,0x2c,0x39,0xcc,0xc6,0x4e,0xc7,0xfd,0x77,0x92,0xac,0x03,0xfa},
+        {0x26,0xe8,0x95,0x8f,0xc2,0xb2,0x27,0xb0,0x45,0xc3,0xf4,0x89,0xf2,0xef,0x98,0xf0,
+         0xd5,0xdf,0xac,0x05,0xd3,0xc6,0x33,0x39,0xb1,0x38,0x02,0x88,0x6d,0x53,0xfc,0x05},
+        {0xc7,0x17,0x6a,0x70,0x3d,0x4d,0xd8,0x4f,0xba,0x3c,0x0b,0x76,0x0d,0x10,0x67,0x0f,
+         0x2a,0x20,0x53,0xfa,0x2c,0x39,0xcc,0xc6,0x4e,0xc7,0xfd,0x77,0x92,0xac,0x03,0x7a},
+    };
+    std::uint32_t hit = 0u;
+    for (const auto& t : kTorsion) {
+        std::uint8_t diff = 0u;
+        for (std::size_t i = 0; i < 32; ++i) diff = static_cast<std::uint8_t>(diff | static_cast<std::uint8_t>(p[i] ^ t[i]));
+        hit |= (static_cast<std::uint32_t>(diff) - 1u) >> 31;
+    }
+    return hit != 0u;
+}
 
 inline std::uint32_t load_le32(const std::uint8_t* p) {
     return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
@@ -120,6 +162,7 @@ private:
         }
         h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d;
         h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
+        secure_zero(w, sizeof(w));
     }
 
     std::array<std::uint32_t, 8> h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
@@ -133,6 +176,7 @@ private:
 
 class Sha512State {
 public:
+    ~Sha512State() { secure_zero(h_.data(), h_.size() * sizeof(std::uint64_t)); secure_zero(buf_.data(), buf_.size()); }
     void update(const std::uint8_t* data, std::size_t len) {
         total_lo_ += len;
         if (total_lo_ < len) ++total_hi_;
@@ -271,6 +315,7 @@ public:
     explicit KeccakSponge(std::size_t rate_bytes) : rate_(rate_bytes) {
         std::memset(st_, 0, sizeof(st_));
     }
+    ~KeccakSponge() { secure_zero(st_, sizeof(st_)); }
 
     void absorb(const std::uint8_t* data, std::size_t len) {
         for (std::size_t i = 0; i < len; ++i) {
@@ -1152,8 +1197,9 @@ std::string bytes_to_hex(ByteSpan data) {
 }
 
 bool hex_to_bytes(std::string_view hex, Bytes& out) {
-    if (hex.size() % 2 != 0) return false;
+    if (!out.empty()) secure_zero(out.data(), out.size());
     out.clear();
+    if (hex.size() % 2 != 0) return false;
     out.reserve(hex.size() / 2);
     auto nib = [](char c, int& v) {
         if (c >= '0' && c <= '9') { v = c - '0'; return true; }
@@ -1163,7 +1209,7 @@ bool hex_to_bytes(std::string_view hex, Bytes& out) {
     };
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         int hi = 0, lo = 0;
-        if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) return false;
+        if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) { if (!out.empty()) secure_zero(out.data(), out.size()); out.clear(); return false; }
         out.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
     }
     return true;
@@ -1173,6 +1219,7 @@ void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>
                                std::array<std::uint8_t, kEd25519PublicKeyBytes>& pk,
                                std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
     Bytes az = sha512(ByteSpan(seed.data(), seed.size()));
+    ScrubGuard g_az(az.data(), az.size());
     az[0] &= 248;
     az[31] &= 63;
     az[31] |= 64;
@@ -1184,6 +1231,7 @@ void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>
 
 Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
     Bytes az = sha512(ByteSpan(sk.data(), 32));
+    ScrubGuard g_az(az.data(), az.size());
     az[0] &= 248;
     az[31] &= 63;
     az[31] |= 64;
@@ -1192,6 +1240,7 @@ Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKe
     r_st.update(ByteSpan(az.data() + 32, 32));
     r_st.update(msg);
     Bytes r = r_st.finish();
+    ScrubGuard g_r(r.data(), r.size());
     sc_reduce(r.data());
 
     const GeP3 R = ge_scalarmult(r.data(), ed_base());
@@ -1203,6 +1252,7 @@ Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKe
     k_st.update(ByteSpan(sk.data() + 32, 32));
     k_st.update(msg);
     Bytes hram = k_st.finish();
+    ScrubGuard g_hram(hram.data(), hram.size());
     sc_reduce(hram.data());
 
     sc_muladd(sig.data() + 32, hram.data(), az.data(), r.data());
@@ -1211,6 +1261,7 @@ Bytes ed25519_sign(ByteSpan msg, const std::array<std::uint8_t, kEd25519SecretKe
 
 bool ed25519_verify(ByteSpan msg, ByteSpan sig, ByteSpan pk) {
     if (sig.size() != 64 || pk.size() != 32) return false;
+    if (ed_point_is_small_order(pk.data()) || ed_point_is_small_order(sig.data())) return false;
     if ((sig[63] & 224u) != 0 && !sc_is_canonical(sig.data() + 32)) return false;
     if (!sc_is_canonical(sig.data() + 32)) return false;
 
@@ -1243,6 +1294,7 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     sp.absorb(kl, 2);
     sp.finalize();
     std::uint8_t seedbuf[128];
+    ScrubGuard g_seedbuf(seedbuf, sizeof(seedbuf));
     sp.squeeze(seedbuf, 128);
     const std::uint8_t* rho = seedbuf;
     const std::uint8_t* rhop = seedbuf + 32;
@@ -1256,13 +1308,17 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     }
     std::array<Poly, kDsaL> s1{};
     std::array<Poly, kDsaK> s2{};
+    ScrubGuard g_s1(s1.data(), s1.size() * sizeof(Poly));
+    ScrubGuard g_s2(s2.data(), s2.size() * sizeof(Poly));
     for (int i = 0; i < kDsaL; ++i) expand_s_poly(s1[i], rhop, static_cast<std::uint16_t>(i));
     for (int i = 0; i < kDsaK; ++i) expand_s_poly(s2[i], rhop, static_cast<std::uint16_t>(kDsaL + i));
 
     auto s1_hat = s1;
+    ScrubGuard g_s1h(s1_hat.data(), s1_hat.size() * sizeof(Poly));
     for (auto& p : s1_hat) poly_ntt(p);
 
     std::array<Poly, kDsaK> t1{}, t0{};
+    ScrubGuard g_t0(t0.data(), t0.size() * sizeof(Poly));
     for (int i = 0; i < kDsaK; ++i) {
         Poly t{};
         for (int j = 0; j < kDsaL; ++j) {
@@ -1305,6 +1361,9 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
 
     std::array<Poly, kDsaL> s1{};
     std::array<Poly, kDsaK> s2{}, t0{};
+    ScrubGuard g_s1(s1.data(), s1.size() * sizeof(Poly));
+    ScrubGuard g_s2(s2.data(), s2.size() * sizeof(Poly));
+    ScrubGuard g_t0(t0.data(), t0.size() * sizeof(Poly));
     for (int i = 0; i < kDsaL; ++i) { polyeta_unpack(s1[i], sk.data() + off); poly_ntt(s1[i]); off += 128; }
     for (int i = 0; i < kDsaK; ++i) { polyeta_unpack(s2[i], sk.data() + off); poly_ntt(s2[i]); off += 128; }
     for (int i = 0; i < kDsaK; ++i) { polyt0_unpack(t0[i], sk.data() + off); poly_ntt(t0[i]); off += 416; }
@@ -1327,6 +1386,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
     rpp_sp.absorb(mu, 64);
     rpp_sp.finalize();
     std::uint8_t rhopp[64];
+    ScrubGuard g_rhopp(rhopp, sizeof(rhopp));
     rpp_sp.squeeze(rhopp, 64);
 
     std::array<std::array<Poly, kDsaL>, kDsaK> A{};
@@ -1339,6 +1399,9 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
     std::uint16_t kappa = 0;
     for (;;) {
         std::array<Poly, kDsaL> y{}, y_hat{}, z{};
+        ScrubGuard g_y(y.data(), y.size() * sizeof(Poly));
+        ScrubGuard g_yh(y_hat.data(), y_hat.size() * sizeof(Poly));
+        ScrubGuard g_z(z.data(), z.size() * sizeof(Poly));
         for (int j = 0; j < kDsaL; ++j) {
             expand_mask_poly(y[j], rhopp, kappa++);
             y_hat[j] = y[j];
@@ -1384,6 +1447,7 @@ Status mldsa65_sign(ByteSpan msg, ByteSpan sk, Bytes& sig_out) {
         if (reject) continue;
 
         std::array<Poly, kDsaK> r0{}, h{};
+        ScrubGuard g_r0(r0.data(), r0.size() * sizeof(Poly));
         for (int i = 0; i < kDsaK; ++i) {
             Poly cs2{};
             poly_pointwise_montgomery(cs2, cp, s2[i]);
