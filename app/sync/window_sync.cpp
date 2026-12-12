@@ -641,10 +641,12 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
         return ds;
     }
     if (cid.empty()) return Status::make(Code::Failed, "corrupt handover payload");
+    std::uint64_t prev_seq = 0;
     for (const auto& cmd : cmds) {
-        if (cmd.cmd_seq == 0 || cmd.name.empty()) {
+        if (cmd.cmd_seq == 0 || cmd.cmd_seq <= prev_seq || cmd.cmd_seq > ncmd || cmd.name.empty()) {
             return Status::make(Code::Failed, "corrupt handover payload");
         }
+        prev_seq = cmd.cmd_seq;
     }
 
     std::lock_guard<std::mutex> g(mu_);

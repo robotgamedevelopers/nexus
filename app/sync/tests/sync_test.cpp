@@ -2776,6 +2776,29 @@ void test_protocol_watermark_rx_frame_boundary_and_malformed_frames() {
         CHECK(win.restore_handover(hw.out()).code == sync_ns::Code::Failed);
         CHECK(win.acked_command_watermark() == 0);
     }
+    // 1b. Corrupt handover containing cmd_seq > next_cmd_seq or duplicate cmd_seq must fail rather
+    //     than colliding on future send_command() calls.
+    {
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::WindowSync win(ch.window_side());
+        store_ns::Writer hw;
+        hw.u32(sync_ns::wire::kHandoverMagic);
+        sync_ns::wire::write_version(hw, sync_ns::SyncVersion{});
+        hw.str("w-bad-seq-range");
+        hw.u64(0);
+        hw.u64(1);  // next_cmd_seq = 1
+        hw.u32(0);
+        hw.u32(0);
+        hw.u32(1);
+        hw.str("w-bad-seq-range");
+        hw.u64(5);  // invalid cmd_seq > next_cmd_seq
+        hw.str("op");
+        hw.bytes({});
+        hw.u32(0);
+        hw.u64(77);
+        hw.u32(store_ns::crc32c(hw.out()));
+        CHECK(win.restore_handover(hw.out()).code == sync_ns::Code::Failed);
+    }
 
     // 2. DeltaBatch with tx_seq == 0 must fail loudly instead of silently returning Status::ok().
     {
