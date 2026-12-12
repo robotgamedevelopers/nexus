@@ -186,6 +186,6 @@ void test('a check makes no home file and runs nothing: it says what a start wou
     const none = fakeHome([]);
     assert.deepEqual(sandboxHomeFiles('linux', '/h', none, true), { made: ['/h/.bashrc', '/h/.gitconfig'] });
     assert.deepEqual(none.made, []);
-    const refused = sandboxTools('linux', { NEXUS_SANDBOX_BIN: kBin, PATH: '/usr/bin' }, fakeSystem({ ...kRestricted }).sys, true);
+    const refused = sandboxTools('linux', { NEXUS_SANDBOX_BIN: kBin, PATH: '/usr/bin' }, fakeSystem({ ...kRestricted }).sys);
     assert.ok('cause' in refused, 'a start would be refused, and so is the check');
 });

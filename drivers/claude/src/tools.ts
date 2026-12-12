@@ -110,11 +110,12 @@ export type SandboxTools =
 
 /**
  * The PATH Claude gets so its sandbox finds bwrap and socat: `path` (undefined: leave PATH as it is, off Linux), and in
- * `did` the one line saying so when the driver loaded the AppArmor profile; or why the sandbox cannot run here, which
- * refuses the start rather than run the AI unwalled.
+ * `did` the one line saying so when it is root's own copy rather than NEXUS_SANDBOX_BIN's; or why the sandbox cannot
+ * run here, which refuses the start rather than run the AI unwalled. It reads and runs nothing but lstat and reads, so a
+ * check (check.ts) gets the start's own answer.
  */
 export function sandboxTools(platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>,
-    sys: ToolsSystem = realToolsSystem, _check = false): SandboxTools {
+    sys: ToolsSystem = realToolsSystem): SandboxTools {
     if (platform !== 'linux') {
         return { path: undefined };
     }

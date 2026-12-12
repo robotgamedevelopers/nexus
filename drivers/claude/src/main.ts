@@ -57,7 +57,7 @@ const startupArgs = parseArguments(process.argv.slice(2));
 // Known before the arguments are checked, so that a check's refusal of its own arguments is a check's.
 const checking = process.argv.slice(2).includes('--check');
 if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
-    const tools = sandboxTools(process.platform, env, realToolsSystem, checking);
+    const tools = sandboxTools(process.platform, env, realToolsSystem);
     if ('path' in tools && tools.path !== undefined) {
         env['PATH'] = tools.path;
     }
