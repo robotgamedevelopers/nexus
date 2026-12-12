@@ -215,7 +215,7 @@
      ("pl-muse-grant" "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s")
      ("pl-antigravity-sweep" "Harness model lists expire daily; /update makes the next session refresh across every harness")
      ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")
-     ("pl-claude-version" "Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does")
+     ("pl-claude-version" "Check whether the Claude health check's claude --version contacts the network and suppress unnecessary traffic if observed")
      ("pl-antigravity-usage" "Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline")
      )
    :columns (("done" "done"))
@@ -238,7 +238,8 @@
   (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity reuses model-effort discovery across sessions for 24 hours" :state :done
    :evidence ("drivers/rpc/test_refresh_catalog.py test_effort_discovery_is_daily_per_account_and_manual_refresh_bypasses_it; docs/harness-updates.md"))
   (:id "t-pl-one-login" :type :task :title "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login," :state :todo)
-  (:id "t-pl-claude-version" :type :task :title "Whether the Claude health check's claude --version contacts the network is unverified; check it," :state :todo)
+  (:id "t-pl-claude-version" :type :task :title "Check whether the Claude health check's claude --version contacts the network" :state :done
+   :evidence ("docs/harness-updates.md, Checking Claude's version offline. Claude Code 2.1.346 on Linux opened no sockets on first or repeat runs and returned its version offline."))
   ; Glenn, live, 2026-11-30: "Please add all these to roadmap". The fleet worker security layers (plan:
   ; fleet-worker-security-plan.md; the security repo's fleet-workers area names the same layers L0-L5 and points here),
   ; one executable, ssh and GitHub through MCP, every AI set up the same, and the harness parity gaps.
