@@ -251,6 +251,14 @@ void test_roster_and_shared_machine_isolation() {
     auto priv_grp = specs;
     priv_grp[1].extra_groups = {"docker"};
     CHECK(has_code(plan_roster(priv_grp).refusals, "privileged_group"));
+
+    // A seat name that folds onto another's by case is that seat: refused, and the roster is not ok.
+    auto folded = specs;
+    folded.push_back({"Emma", "emma2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/emma2", "/tmp/emma2", {}, 0, {}, false, wall::TargetOS::macos});
+    const RosterPlan fp = plan_roster(folded);
+    CHECK(!fp.ok());
+    CHECK(has_code(fp.refusals, "case_folded_ai"));
+    CHECK(!has_code(plan_roster(specs).refusals, "case_folded_ai"));
 }
 
 void test_helper_verbs_and_sudoers() {
