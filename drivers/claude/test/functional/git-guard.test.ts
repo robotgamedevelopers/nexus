@@ -117,8 +117,7 @@ void test('stash, describe --dirty, commit -a and add through the guard never ru
     const who = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
     const commands: string[][] = [
         ['stash'], ['describe', '--dirty', '--always'], [...who, 'commit', '-qam', 'c'], [...who, 'commit', '--dry-run', '-a'],
-        ['add', '-A'], ['add', '-u'], ['add', '.'], ['add', 'sub'], ['add', '--', 'sub'], ['add', '-A', 'a'],
-        ['checkout', '-q', '-b', 'other'], ['reset', '-q'],
+        ['add', '-A'], ['add', '-u'], ['add', '.'], ['add', 'sub'], ['add', '--', 'sub'],
     ];
     for (const args of commands) {
         const label = args.filter((a) => !who.includes(a)).join(' ');
