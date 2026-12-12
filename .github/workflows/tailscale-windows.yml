@@ -49,7 +49,6 @@ jobs:
     env:
       OS: windows
       SHA: ${{ inputs.sha || github.sha }}
-      GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: pwsh
@@ -123,6 +122,7 @@ jobs:
       - name: Status pending (this job builds and tests this commit)
         if: ${{ inputs.status && (inputs.prime || steps.caches.outputs.primed == 'true') }}
         env:
+          GH_TOKEN: ${{ github.token }}
           STATE: pending
           DESCRIPTION: building and testing on ${{ runner.name }}
           TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -191,6 +191,7 @@ jobs:
       - name: Status (the result of this job's build and tests)
         if: ${{ always() && inputs.status }}
         env:
+          GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
           DESCRIPTION: built and tested on ${{ runner.name }} (job ${{ job.status }})
           TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
