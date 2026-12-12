@@ -2233,11 +2233,11 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
     BenchConfig bcfg;
     bcfg.machine_name = "vision";
     bcfg.worker_wall.profile_id = "bench-wall";
-    bcfg.caller_roots = {{"emma", emma_root}, {"patrick-ai", patrick_root}};
+    bcfg.caller_roots = {{"emma", emma_root}, {"patrick_ai", patrick_root}};
     BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
 
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick_ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
     CallerIdentity stella{"stella", "STELLA", AiOwner::patrick, "ss", "robotgamedevelopers"};
     TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
     TlsHandshakeInfo classical_tls{"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
