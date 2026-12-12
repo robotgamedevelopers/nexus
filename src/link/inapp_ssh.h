@@ -48,7 +48,8 @@ bool parseSshCall(const Command& c, SshCall* out, std::string* why);
 std::string ecdsaPublicLine(const std::vector<std::uint8_t>& point, const std::string& comment);
 
 // What the kept known hosts (`text`, one `<host> <type> <base64>` line each, as OpenSSH's known_hosts writes an
-// unhashed one) say of the key `type` `base64` that `host` showed.
+// unhashed one) say of the key `type` `base64` that `host` showed. Only an unseen host is New.
+// Once named, the host must match both the type and key on one of its lines.
 enum class HostKeyCheck { Known, New, Changed };
 HostKeyCheck checkHostKey(const std::string& text, const std::string& host, const std::string& type,
                           const std::string& base64);

@@ -89,14 +89,21 @@ void known_hosts_trust_on_first_use() {
     CHECK(checkHostKey("", "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::New);
     CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);
     CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp256", "AAAAother") == HostKeyCheck::Changed);
-    // Another host, or another type of key from the same host, is new, as OpenSSH has it.
+    // Only a new host (or a different port) gets first use. A new algorithm still has to match a saved pin.
     CHECK(checkHostKey(line + "\n", "space", "ecdsa-sha2-nistp256", "AAAAother") == HostKeyCheck::New);
-    CHECK(checkHostKey(line + "\n", "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::New);
+    CHECK(checkHostKey(line, "[mac]:2222", "ssh-rsa", "AAAAother") == HostKeyCheck::New);
+    CHECK(checkHostKey(line, "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Changed);
+    CHECK(checkHostKey(line, "mac", "ssh-rsa", "AAAAkey") == HostKeyCheck::Changed);
     // Hosts named together, comments and blank lines.
     const std::string text = "# kept\n\nspace,mac ecdsa-sha2-nistp256 AAAAkey\n";
     CHECK(checkHostKey(text, "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);
     CHECK(checkHostKey(text, "mac", "ecdsa-sha2-nistp256", "AAAAnew") == HostKeyCheck::Changed);
     CHECK(checkHostKey(text, "stud", "ecdsa-sha2-nistp256", "AAAAnew") == HostKeyCheck::New);
+    CHECK(checkHostKey(text, "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Changed);
+    // Existing files may already list multiple pins. An exact match anywhere still counts.
+    const std::string both = text + "mac ssh-rsa AAAAother\n";
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Known);
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAkey") == HostKeyCheck::Changed);
 }
 
 void device_key_is_made_once_and_kept(const std::string& dir) {
