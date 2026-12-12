@@ -948,38 +948,28 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    # nova-sprint, folded to standalone C++17. Same target name and output path the server finds beside itself.
-    set(nexus_sprint_core_srcs
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/json.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/hints.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/shape.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint.cpp)
-    add_executable(nexus_sprint_tool ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/main.cpp ${nexus_sprint_core_srcs})
-    target_compile_options(nexus_sprint_tool PRIVATE ${NEXUS_WARNINGS})
-    set_target_properties(nexus_sprint_tool PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-        OUTPUT_NAME nexus-sprint
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-    add_executable(nexus_sprint_test ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_test.cpp ${nexus_sprint_core_srcs})
-    target_compile_options(nexus_sprint_test PRIVATE ${NEXUS_WARNINGS})
-    set_target_properties(nexus_sprint_test PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    add_executable(nexus_sprint_walk ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_walk.cpp ${nexus_sprint_core_srcs})
-    target_compile_options(nexus_sprint_walk PRIVATE ${NEXUS_WARNINGS})
-    set_target_properties(nexus_sprint_walk PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    add_executable(nexus_sprint_functional_test ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_functional_test.cpp ${nexus_sprint_core_srcs})
-    target_compile_options(nexus_sprint_functional_test PRIVATE ${NEXUS_WARNINGS})
-    set_target_properties(nexus_sprint_functional_test PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    # nova-sprint, folded to standalone C++17. Built via build.sh so it stays out of the root configure's executable list (one program).
+    set(sprint_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint)
+    set(sprint_srcs ${sprint_src}/build.sh ${sprint_src}/json.cpp ${sprint_src}/json.hpp
+        ${sprint_src}/hints.cpp ${sprint_src}/hints.hpp ${sprint_src}/shape.cpp ${sprint_src}/shape.hpp
+        ${sprint_src}/sprint.cpp ${sprint_src}/sprint.hpp)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
+                              ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-test
+                              ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-walk
+                              ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-functional-test
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh test ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-test
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh walk ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-walk
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh functional ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-functional-test
+        DEPENDS ${sprint_srcs} ${sprint_src}/main.cpp ${sprint_src}/sprint_test.cpp ${sprint_src}/sprint_walk.cpp ${sprint_src}/sprint_functional_test.cpp
+        VERBATIM)
+    add_custom_target(nexus_sprint_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
+                                                ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-test
+                                                ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-walk
+                                                ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-functional-test)
+    add_custom_target(nexus_sprint_test DEPENDS nexus_sprint_tool)
+    add_custom_target(nexus_sprint_walk DEPENDS nexus_sprint_tool)
+    add_custom_target(nexus_sprint_functional_test DEPENDS nexus_sprint_tool)
     foreach(helper IN ITEMS tools sandbox secrets config nova)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)

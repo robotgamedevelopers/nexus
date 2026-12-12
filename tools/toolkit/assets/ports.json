@@ -861,7 +861,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint next",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/functional_test.go"
+    "evidence": "tools/sprint/sprint_functional_test.cpp"
   },
   {
     "tool": "sprint",
@@ -869,7 +869,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint check",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -877,7 +877,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint up",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -885,7 +885,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint hook",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/functional_test.go"
+    "evidence": "tools/sprint/sprint_functional_test.cpp"
   },
   {
     "tool": "sprint",
@@ -893,7 +893,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint wake",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -901,7 +901,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint unhook",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -909,7 +909,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint help",
     "scope": "Read-only, any AI",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -917,7 +917,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint version",
     "scope": "Read-only, any AI",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -925,7 +925,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint take",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/functional_test.go"
+    "evidence": "tools/sprint/sprint_functional_test.cpp"
   },
   {
     "tool": "sprint",
@@ -933,7 +933,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint finish",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/functional_test.go"
+    "evidence": "tools/sprint/sprint_functional_test.cpp"
   },
   {
     "tool": "sprint",
@@ -941,7 +941,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint read",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -949,7 +949,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint report",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -957,7 +957,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint release",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -965,7 +965,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint beat",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -973,7 +973,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint show; a summary of at most 16 KB by default, full: true for nova-sprint's whole output",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -981,7 +981,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint queue; a summary of at most 16 KB by default (counts by state and stream, the first 40 producers) whenever the queue has more than 40, full: true for nova-sprint's whole output",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -989,7 +989,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint stream add",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -997,7 +997,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint stream set",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1005,7 +1005,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint stream remove",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1013,7 +1013,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint add",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1021,7 +1021,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint judge",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1029,7 +1029,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint land",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1037,7 +1037,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint hold",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1045,7 +1045,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint unhold",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1053,7 +1053,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint retire",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1061,7 +1061,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint priority",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1069,7 +1069,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint drop",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1077,7 +1077,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint relink",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1085,7 +1085,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint replace",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1093,7 +1093,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint policy set",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1101,7 +1101,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint policy activate",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1109,7 +1109,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint policy show",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1117,7 +1117,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint policy check",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1125,7 +1125,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint stop",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1133,7 +1133,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint start",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1141,7 +1141,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint stats reset",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1149,7 +1149,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint identity; with no flags, any AI reads it (from show's snapshot when its row is a worker's)",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1157,7 +1157,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint backup",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1165,7 +1165,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint restore",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
@@ -1173,7 +1173,7 @@
     "status": "adapted",
     "nexus": "nexus_sprint clear",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
-    "evidence": "tools/sprint/main_test.go"
+    "evidence": "tools/sprint/sprint_test.cpp"
   },
   {
     "tool": "sprint",
