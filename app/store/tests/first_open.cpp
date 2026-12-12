@@ -33,6 +33,16 @@ bool put_first(Store& s) {
     return s.transact([](Transaction& tx) { return tx.put("cards", "one", Bytes{42}); }).is_ok();
 }
 
+bool check_parents() {
+    if (store_parent("store") != "." || store_parent("/store") != "/" ||
+        store_parent("base/store/") != "base") return false;
+#ifdef _WIN32
+    if (store_parent(R"(C:\store)") != R"(C:\)" ||
+        store_parent(R"(C:\base\store\)") != R"(C:\base)") return false;
+#endif
+    return true;
+}
+
 bool check_retry() {
     FirstOpenFs fs;
     std::unique_ptr<Store> s;
@@ -97,6 +107,9 @@ int main(int argc, char** argv) {
         out << "\n>>\n====\n";
         out.close();
         if (!out) return 1;
+    } else if (!check_parents()) {
+        std::fprintf(stderr, "wrong store parent directory\n");
+        return 1;
     } else if (!check_retry()) {
         std::fprintf(stderr, "parent flush failure or retry mishandled\n");
         return 1;

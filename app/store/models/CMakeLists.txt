@@ -48,3 +48,8 @@ app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg i
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY watchbefore)
 app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
+
+app_store_tlc(app_store_tlc_first_open FirstOpen FirstOpen.cfg pass
+              WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 7)
+app_store_tlc(app_store_tlc_first_open_no_parent FirstOpen witnesses/WFirstOpenNoParent.cfg invariant
+              PROPERTY FirstAckDurable WALK app_store_first_open DATA FirstOpenData SEED 1 STEPS 7 FAULTY parent)

@@ -1,0 +1,17 @@
+------------------------------- MODULE FirstOpen -------------------------------
+(* Each record captures the image just before an operation (ack follows commit).
+   The walk independently reboots every image, dropping unsynced names and bytes. *)
+EXTENDS Naturals, Sequences, FirstOpenData
+
+VARIABLE i
+Init == i = 1
+Next == IF i < Len(Trace) THEN i' = i + 1 ELSE UNCHANGED i
+Spec == Init /\ [][Next]_i
+
+PublishedBeforeLog ==
+    Trace[i].op \in {"open_append", "syncdir", "write", "sync", "ack"} => Trace[i].published
+
+FirstAckDurable ==
+    /\ Trace[Len(Trace)].op = "ack"
+    /\ Trace[i].recovered = (Trace[i].op = "ack")
+================================================================================

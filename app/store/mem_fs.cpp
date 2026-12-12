@@ -1,9 +1,19 @@
 #include "fs.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <string_view>
 
 namespace nexus::app::store {
+
+// Store directories come from the OS and can include native separators, a
+// drive root or a trailing separator. Journal filenames always use '/'.
+std::string store_parent(const std::string& dir) {
+    auto path = std::filesystem::u8path(dir);
+    if (!path.has_filename() && path.has_relative_path()) path = path.parent_path();
+    const auto parent = path.parent_path();
+    return parent.empty() ? "." : parent.u8string();
+}
 
 std::string dir_of(const std::string& path) {
     const std::size_t slash = path.rfind('/');
@@ -148,6 +158,9 @@ Status MemFs::make_dir(const std::string& dir) {
     if (!s.is_ok()) {
         return s;
     }
+    // The caller supplies the containing directory on disk. Model it here
+    // so first-open can flush that directory separately from the log name.
+    dirs_.try_emplace(store_parent(dir));
     auto it = dirs_.find(dir);
     if (it == dirs_.end()) {
         dirs_.emplace(dir, DirState{});
