@@ -16,40 +16,71 @@ WORK=${NEXUS_DEPLOY_WORK:-$HOME/NexusWorkspaces}
 SRC=${NEXUS_DEPLOY_SRC:-$WORK/nexus-cfe8810}
 DIR=~/.nexus/server
 DRY_RUN=${DRY_RUN:-0}
+# BEGIN acquire_deploy_lock
+# Holds an exclusive non-blocking flock on <lockfile> via FD 9 for the lifetime of this shell.
+acquire_deploy_lock() {
+  local lock=$1
+  mkdir -p "$(dirname "$lock")"
+  [ ! -L "$lock" ] || { echo "deploy: $lock is a symlink" >&2; return 1; }
+  exec 9>>"$lock"
+  python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || {
+    echo "deploy: another deploy holds $lock" >&2
+    return 1
+  }
+}
+# END acquire_deploy_lock
 # BEGIN restore_claude_node_modules (tests/build/deploy_node_modules_check.cmake runs exactly this block)
 # restore_claude_node_modules <last deployed sha> <log file>, in the checkout's top directory, with the PATH the build
 # below uses for node: runs `npm ci` in drivers/claude when node_modules is missing (the compiler is not there) or the lock
 # changed since that sha, says why in one `deploy:` line, and on a failure names it and returns 1.
 restore_claude_node_modules() {
-  local why=""
+  local last=$1 log=$2 why=""
+  case "$last" in
+    ""|-*|*[[:space:]]*) echo "deploy: invalid last deployed commit: $last" >&2; return 1 ;;
+  esac
+  git cat-file -e "${last}^{commit}" 2>/dev/null || {
+    echo "deploy: last deployed sha $last is not a commit in this checkout" >&2
+    return 1
+  }
   if [ ! -f drivers/claude/node_modules/typescript/bin/tsc ]; then
     why="drivers/claude/node_modules is missing"
-  elif ! git diff --quiet "$1" HEAD -- drivers/claude/package-lock.json; then
-    why="drivers/claude/package-lock.json changed since $1"
+  elif ! git diff --quiet "$last" HEAD -- drivers/claude/package-lock.json; then
+    why="drivers/claude/package-lock.json changed since $last"
   fi
   [ -n "$why" ] || return 0
   echo "deploy: $why: running npm ci in drivers/claude"
-  (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && npm ci) > "$2" 2>&1 || {
-    tail -20 "$2"
-    echo "deploy: npm ci in drivers/claude failed ($why); its log is $2"
+  (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && npm ci) > "$log" 2>&1 || {
+    tail -20 "$log"
+    echo "deploy: npm ci in drivers/claude failed ($why); its log is $log"
     return 1
   }
 }
 # END restore_claude_node_modules
+acquire_deploy_lock "$WORK/nexus-deploy.lock" || exit 1
 cd "$SRC"
 git fetch -q origin
 REF=${1:-origin/main}
-git checkout -q --detach "$REF"
+case "$REF" in
+  -*) echo "deploy: invalid ref: $REF" >&2; exit 1 ;;
+esac
+FULL_SHA=$(git rev-parse --verify "${REF}^{commit}")
+git checkout -q --detach "$FULL_SHA"
 SHA=$(git rev-parse --short=8 HEAD)
 echo "deploy: $SHA $(git log -1 --format=%s)"
 [ "$DRY_RUN" = 1 ] && echo "deploy: dry run: build, test, stage and place only"
 nice -n 10 ninja -C build-release -j 6 > build-$SHA.log 2>&1 || { tail -30 build-$SHA.log; exit 1; }
 [ -x build-release/Nexus.app/Contents/MacOS/Nexus ] || { echo "deploy: build-release/Nexus.app/Contents/MacOS/Nexus missing; is $SHA a build of the one program (#193)?"; exit 1; }
 (cd build-release && nice -n 10 ctest -L unit -j 8 --output-on-failure > ../ctest-$SHA.log 2>&1) || { tail -30 ctest-$SHA.log; echo "deploy: unit tests failed"; exit 1; }
-PASS=$(grep -oE '[0-9]+% tests passed[^\n]*' ctest-$SHA.log | tail -1)
+PASS=$(grep -oE '[0-9]+% tests passed.*' ctest-$SHA.log | tail -1)
 S=$WORK/nexus-main-$SHA-stage
 rm -rf "$S"; mkdir -p "$S"
-CUR=$(readlink "$DIR/builds/active/current"); CUR="$DIR/builds/active/$CUR"
+[ -L "$DIR/builds/active/current" ] || { echo "deploy: $DIR/builds/active/current is not a symlink"; exit 1; }
+CUR=$(readlink "$DIR/builds/active/current")
+case "$CUR" in
+  ""|/*|*..*|*/*) echo "deploy: invalid active build target: $CUR"; exit 1 ;;
+esac
+[ -d "$DIR/builds/active/$CUR/drivers" ] && [ -d "$DIR/builds/active/$CUR/bin" ] || { echo "deploy: invalid active build target: $CUR"; exit 1; }
+CUR="$DIR/builds/active/$CUR"
 # the drivers and the helpers not rebuilt below (nexus-claude-auth, nexus-policy) come from the current build; the
 # programs that are now the one program (nexus-server, nexus-signin-open, the old nexus-server.app) never do
 cp -Rp "$CUR/drivers" "$S/"; mkdir -p "$S/bin"; cp -Rp "$CUR/bin/." "$S/bin/"; chmod -R u+w "$S"
@@ -63,7 +94,8 @@ cmp -s src/server/nexus-claude-auth "$S/bin/nexus-claude-auth" || { echo "deploy
 # there and the lock is as the last deploy saw it; otherwise it is restored here with `npm ci`, never by a hand step: nexus's
 # own housekeeping removes a node_modules beside its lock in a managed root once it is quiet (docs/housekeeping.md), and
 # this checkout is one (2026-12-03: gone, and the build died on a raw "Cannot find module"). DRY_RUN=1 restores it too.
-LAST=$(cat "$WORK/nexus-deployed-sha")
+[ -s "$WORK/nexus-deployed-sha" ] || { echo "deploy: missing or empty $WORK/nexus-deployed-sha"; exit 1; }
+IFS= read -r LAST < "$WORK/nexus-deployed-sha" || true
 restore_claude_node_modules "$LAST" "$PWD/npm-ci-$SHA.log" || exit 1
 (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && node node_modules/typescript/bin/tsc -p tsconfig.json && cmake -DDRIVER=. -DFROM=../rpc/nexus_rpc -DTO=dist/src -P ../../tools/nexus-deploy-driver-files.cmake) > npm-build-$SHA.log 2>&1 || { tail -20 npm-build-$SHA.log; echo "deploy: claude driver build failed"; exit 1; }
 rsync -a --delete drivers/claude/dist/ "$S/drivers/claude/dist/"
@@ -115,10 +147,19 @@ fi
 # INTERRUPT=1 (Glenn's live yes only): `install <hash> --interrupt` (#334) never swaps: it drains with the handover's
 # interrupt grace, stops the work, ends a supervisor that cannot read the target, starts the job and confirms. Never
 # plain `handover` here: it leaves an old supervisor in place (the 2026-11-30 outage).
+# BEGIN run_server_install
+# Runs `Nexus server install` with optional whitespace-separated INSTALL_FLAGS safely under bash 3.2 `set -u`.
+run_server_install() {
+  local N=$1 H=$2 DIR=$3
+  local install_flags=()
+  if [ -n "${INSTALL_FLAGS:-}" ]; then read -r -a install_flags <<< "$INSTALL_FLAGS"; fi
+  "$N" server install "$H" --dir "$DIR" ${install_flags[@]+"${install_flags[@]}"}
+}
+# END run_server_install
 if [ "${INTERRUPT:-0}" = 1 ]; then
   set +e; "$N" server install "$H" --interrupt --dir "$DIR"; IRC=$?; set -e; echo "deploy: install --interrupt exit $IRC"
 else
-  set +e; "$N" server install "$H" --dir "$DIR" ${INSTALL_FLAGS:-}; IRC=$?; set -e; echo "deploy: install exit $IRC"
+  set +e; run_server_install "$N" "$H" "$DIR"; IRC=$?; set -e; echo "deploy: install exit $IRC"
 fi
 # the new build can take more than 8 s to serve; wait up to 90 s for it, then show the status whole (warnings too)
 SERVES=0
@@ -130,20 +171,58 @@ set +e; "$N" server status --dir "$DIR" 2>&1; set -e
 # a rolled-back install had already replaced all three).
 [ "$SERVES" = 1 ] || exit 1
 [ "$IRC" -eq 0 ] || { echo "deploy: install failed (exit $IRC); the old build serves, and its policy runtime, window and client policy are left as they were"; exit 1; }
-# the policy runtimes the driver lines run (outside the build tree): this commit's policy modules and nexus_rpc, old copies kept
-BK="$WORK/policy-runtime-bak-$SHA"; mkdir -p "$BK"
-for V in "$DIR/policy-runtime"; do
-  SP="$V/lib/python3.13/site-packages"; [ -d "$SP" ] || continue
-  tag=$(basename "$V"); mkdir -p "$BK/$tag"
-  cp -p "$SP"/nexus_policy.py "$BK/$tag/" 2>/dev/null || true; [ -d "$SP/nexus_rpc" ] && cp -Rp "$SP/nexus_rpc" "$BK/$tag/" || true
-  cp -p policy/nexus_policy.py policy/ai_identity.py policy/nova_steer.py "$SP/"
-  [ -d "$SP/nexus_rpc" ] && rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"
-  "$V/bin/python" -I -c 'import nexus_policy, nova_steer' || { echo "deploy: $V cannot import the new policy"; exit 1; }
-done
+# BEGIN policy_runtime_update
+# Atomically replaces policy modules and nexus_rpc in <runtime>, keeping full backups in <backup dir> and restoring on failure.
+policy_runtime_update() {
+  local V=$1 BK=$2 SP="$1/lib/python3.13/site-packages" f tmp
+  [ -d "$SP" ] || return 0
+  mkdir -p "$BK"
+  for f in nexus_policy.py ai_identity.py nova_steer.py; do
+    rm -f "$BK/$f" "$BK/$f.absent"
+    if [ -e "$SP/$f" ]; then
+      cp -p "$SP/$f" "$BK/$f" || return 1
+    else
+      : > "$BK/$f.absent"
+    fi
+  done
+  if [ -d "$SP/nexus_rpc" ]; then
+    rm -rf "$BK/nexus_rpc"
+    cp -Rp "$SP/nexus_rpc" "$BK/" || return 1
+  fi
+  local ok=1
+  for f in nexus_policy.py ai_identity.py nova_steer.py; do
+    tmp=$(mktemp "$SP/.$f.XXXXXX") || { ok=0; break; }
+    if ! { cp -p "policy/$f" "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$SP/$f"; }; then
+      rm -f "$tmp"
+      ok=0
+      break
+    fi
+  done
+  if [ "$ok" = 1 ] && [ -d "$SP/nexus_rpc" ]; then
+    rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/" || ok=0
+  fi
+  if [ "$ok" = 1 ] && "$V/bin/python" -I -c 'import nexus_policy, nova_steer'; then
+    return 0
+  fi
+  for f in nexus_policy.py ai_identity.py nova_steer.py; do
+    if [ -e "$BK/$f.absent" ]; then
+      rm -f "$SP/$f"
+    elif [ -e "$BK/$f" ]; then
+      tmp=$(mktemp "$SP/.$f.XXXXXX") && cp -p "$BK/$f" "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$SP/$f" || rm -f "${tmp:-}"
+    fi
+  done
+  if [ -d "$BK/nexus_rpc" ]; then
+    rsync -a --delete "$BK/nexus_rpc/" "$SP/nexus_rpc/" || true
+  fi
+  echo "deploy: $V cannot import the new policy; restored previous policy modules" >&2
+  return 1
+}
+# END policy_runtime_update
+policy_runtime_update "$DIR/policy-runtime" "$WORK/policy-runtime-bak-$SHA/policy-runtime" || exit 1
 # the window: its own copy of the same program at a stable path (docs/README.md; install does not place the client)
 python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app
 # the window's policy bundle is this commit's too (the old copy kept), applied before the window restarts
 cp -p ~/.nexus/client/policy.bundle.json "$WORK/client-policy-bak-$SHA.json"; build-release/nexus-policy apply client policy/rules; echo "deploy: client policy applied from $SHA"
 osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; sleep 3; open -g ~/Applications/Nexus.app
-git rev-parse HEAD > "$WORK/nexus-deployed-sha"
+printf '%s\n' "$FULL_SHA" > "$WORK/nexus-deployed-sha.tmp.$$" && mv -f "$WORK/nexus-deployed-sha.tmp.$$" "$WORK/nexus-deployed-sha"
 echo "deploy: done $SHA $H"
