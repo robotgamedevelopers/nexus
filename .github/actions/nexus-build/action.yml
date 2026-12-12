@@ -128,11 +128,14 @@ runs:
         case "$LTO" in ON|OFF) ;; *) echo "::error::nexus-build: lto is '$LTO', not ON or OFF"; exit 1 ;; esac
         case "$TLC_UNCAPPED" in ON|OFF) ;; *) echo "::error::nexus-build: tlc-uncapped is '$TLC_UNCAPPED', not ON or OFF"; exit 1 ;; esac
         launch+=("-DNEXUS_TLC_UNCAPPED=$TLC_UNCAPPED")
+        # Every Release configuration names NEXUS_OWN_OPTIMIZATION (CMakeLists.txt), -O0 or empty for Release's own
+        # flag: it is a cache variable, so a configure that left it out kept whatever the directory's last configure gave
+        # (a branch's, say), and naming it makes each configure give the same build whatever ran before.
         case "$CONFIG" in
           mac-release)
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${launch[@]}" \
               -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-cache_path_lto,$NEXUS_CACHES/lto" \
-              -DNEXUS_E2E_TAILNET= "-DNEXUS_LTO=$LTO" ;;
+              -DNEXUS_E2E_TAILNET= "-DNEXUS_LTO=$LTO" -DNEXUS_OWN_OPTIMIZATION= ;;
           mac-debug)
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${launch[@]}" \
               -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache -DNEXUS_E2E_TAILNET= \
@@ -154,9 +157,10 @@ runs:
             fi
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release \
               "-DCMAKE_TOOLCHAIN_FILE=$NEXUS_ANDROID_NDK/build/cmake/android.toolchain.cmake" \
-              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 "${launch[@]}" "-DNEXUS_LTO=$LTO" ;;
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 "${launch[@]}" "-DNEXUS_LTO=$LTO" -DNEXUS_OWN_OPTIMIZATION= ;;
           linux-release)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION= \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-pr)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
