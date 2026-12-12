@@ -6,7 +6,7 @@ EXTENDS Naturals, Sequences, TLC
 (* enters as a person's native command or as literal text. The oracle uses *)
 (* its origin, never its spelling. A group is the original prompts sharing *)
 (* one driver message. A turn can give untaken steers back ahead of the    *)
-(* send queue. The separate queue for later joins only on an explicit take. *)
+(* send queue. An explicit take or a successful steering turn can arm a join. *)
 (* Cap counts original inputs per episode. The next episode starts on idle. *)
 (***************************************************************************)
 CONSTANTS Cap, Fault
@@ -63,12 +63,17 @@ Finish(x, mask) ==
         w == (IF Fault = "unmarkReturn" THEN [i \in DOMAIN returned |->
                  IF returned[i] = Goal THEN Lit ELSE returned[i]] ELSE returned) \o x.waiting
         consumedGoals == GoalCount(x.written) - GoalCount(returned)
+        (* This walk advertises steering and completes with Ok. As in
+           Supervisor::message, arm the join before close serves waiting
+           prompts. Stopping can retain an explicit join but cannot arm one. *)
+        join == x.joining \/ (Fault # "explicitOnly" /\ ~x.stopping /\ Len(x.queued) > 1)
         z == [x EXCEPT !.written = <<>>, !.waiting = w, !.stopping = FALSE, !.wire = <<>>,
+                       !.joining = join,
                        !.expectedGoals = @ - GoalCount(x.opened) - consumedGoals]
     IN IF w # <<>> THEN [z EXCEPT !.opened = <<Head(w)>>, !.waiting = Tail(w),
                                    !.wire = Wire("send",Head(w))]
        ELSE IF x.queued # <<>> THEN
-            LET n == Count(x.queued,x.joining)
+            LET n == Count(x.queued,join)
                 g == Prefix(x.queued,n)
                 left == Rest(x.queued,n)
             IN [z EXCEPT !.opened = <<g>>, !.queued = left, !.joining = @ /\ left # <<>>,
