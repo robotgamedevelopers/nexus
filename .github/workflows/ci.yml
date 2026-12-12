@@ -68,6 +68,12 @@ jobs:
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
         run: bash .github/hosted-runners-check.sh
+      # The run's token reaches only the steps that use it (.github/token-exposure-check.py): every checkout drops it,
+      # no job or workflow env hands it to every step, and no write token runs beside a fork's code.
+      - name: The token check refuses each exposure, as planted
+        run: python3 -I .github/token-exposure-check.py --selftest
+      - name: The token reaches only the steps that use it
+        run: python3 -I .github/token-exposure-check.py
       # The nightly has no time limit: 7200 minutes on every job, no step timeout, no `timeout` wrapper, and every
       # configure with NEXUS_TLC_UNCAPPED=ON (this refuses a change that brings one back).
       - name: The nightly has no time limit, as planted
