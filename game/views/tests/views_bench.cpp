@@ -49,9 +49,24 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    fs::path scratch = fs::current_path() / "views_bench_scratch";
-    std::error_code ec;
-    fs::remove_all(scratch, ec);
+    // Concurrent CTest invocations can share a working directory. Claim a fresh
+    // directory atomically and only clean up the one this process created.
+    fs::path scratch;
+    for (size_t slot = 0;; ++slot) {
+        scratch = fs::current_path() / ("views_bench_scratch_" + std::to_string(slot));
+        std::error_code ec;
+        if (fs::create_directory(scratch, ec)) {
+            break;
+        }
+        if (ec) {
+            std::cerr << "cannot create " << scratch << ": " << ec.message() << "\n";
+            return 1;
+        }
+    }
+    struct DirCleanup {
+        const fs::path& path;
+        ~DirCleanup() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{scratch};
 
     auto rels = ViewsHost::default_module_paths(true);
     for (const auto& rel : rels) {
@@ -125,7 +140,6 @@ int main(int argc, char** argv) {
 
     bool ok_s3 = run_leg(false, "game_views_s3_bench");
     bool ok_all = run_leg(true, "game_views_s3_s9_bench");
-    fs::remove_all(scratch, ec);
     if (!ok_s3 || !ok_all) {
         return 1;
     }
