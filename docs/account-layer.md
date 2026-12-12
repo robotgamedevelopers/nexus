@@ -94,11 +94,11 @@ How to read the tier of a check:
 
 | | |
 |---|---|
-| Code | `Hub::signInAction` (a claim naming a session and another account, `src/sync/hub.cpp:2172`), `switchTo` (:2371), `switchSignedIn` (:2385), `dropSwitches` (:2399), `signInEnrolledAs` (:2012), `signOutAction` (:2129); the server's sign-out hook (`src/server/server.cpp:691-694`: `Drivers::retireForSignOut`, then `forgetClaude` or `forgetEnrollment`) |
+| Code | `src/sync/hub.cpp` drives the switch through `signInAction`, `switchTo`, `switchSignedIn`, `dropSwitches`, `signInEnrolled`, `signInEnrolledAs` and `signOutAction`. The server wires `signOutWith` in `src/server/server.cpp` to retire the driver and forget the login. |
 | Model | `models/LoginSwitch.tla` |
 | Invariants | `SwitchLandsSignedIn`, `WaitsWhereItIs`, `DriverOnSignedIn`, `LoginIsItsAccounts` (no liveness; `CHECK_DEADLOCK FALSE`) |
 | Reversed witnesses | `WSwitchBeforeSignIn` (`SwitchLandsSignedIn`), `WSignInAsMisfiled` (`LoginIsItsAccounts`), `WLogoutKeepsDriver` (`DriverOnSignedIn`) |
-| Trace check | `tlc_login_switch_trace_seed_{1,2,3}`, faulty `move_first` and `keep_driver` rejected (`tests/model/CMakeLists.txt:1044-1052`, walk `tests/model/login_switch_walk.cpp`): per PR (`window` shard) |
+| Trace check | The three `tlc_login_switch_trace_seed_*` walks compare the registry's learned addresses and the synthetic login store with the model after every step. The holder's cancel and runner exit form one decline. Learning another account's address must fail and remove the login. A helper that filed under the actual account instead triggers `SignInAs`. The `window` shard runs these and rejects `move_first`, `keep_driver` and `keep_refused` (see `tests/model/CMakeLists.txt` and `tests/model/login_switch_walk.cpp`). |
 | Tests | `signin_unit_hub_switch` (per PR); `claude_auth_verified` (`test_a_login_for_another_account_is_kept_under_that_account`); `link_e2e_account_switch`, `link_e2e_verified_claude` (nightly) |
 | Not modelled or not bound | The walk plays the helper's filing (a map of login files); `nexus-claude-auth` `file_login` itself is tested, not bound. No faulty trace plants a misfiled login. The refusals of a sign-out (another conversation on the login or a sign-in open, `Hub::signOutAction`; work in flight, `Drivers::retireForSignOut`, `drivers.cpp:1028-1030`) are not in the model |
 

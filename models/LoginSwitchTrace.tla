@@ -28,34 +28,45 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, LoginSwitchTraceData
 
-VARIABLES on, by, signedIn, flow, pending, driver, login, i
+VARIABLES on, by, signedIn, flow, pending, driver, login, learned, i
 
 Q == INSTANCE LoginSwitch WITH Accounts <- TraceAccounts, Sessions <- TraceSessions, None <- "none"
 
 ASSUME Len(Trace) >= 1
 
-Step(r) ==
+\* A browser enrollment with an unknown address learns it once. A collision is
+\* refused, unlike "as" where the helper already filed under the right account.
+\* The registry retains addresses across logout. The walk checks their values.
+Action(r) ==
     CASE r.op = "claim"  -> Q!Claim(r.s, r.a)
       [] r.op = "ok"     -> Q!SignInOk(r.a)
-      [] r.op = "fail"   -> Q!SignInFail(r.a)
+      [] r.op = "learn"   -> r.a \notin learned /\ Q!SignInOk(r.a)
+      [] r.op = "refuse"  -> r.a \notin learned /\ r.c \in learned /\ Q!SignInFail(r.a)
+      [] r.op \in {"fail", "decline"} -> Q!SignInFail(r.a)
       [] r.op = "as"     -> Q!SignInAs(r.a, r.c)
       [] r.op = "start"  -> Q!Start(r.s)
       [] r.op = "retire" -> Q!Retire(r.s)
       [] r.op = "logout" -> Q!Logout(r.s, r.a)
       [] OTHER           -> FALSE
 
+Step(r) ==
+    /\ learned' = IF r.op = "learn" THEN learned \cup {r.a} ELSE learned
+    /\ Action(r)
+
 \* The state after the step is the code's in record r.
 Is(r) ==
+    /\ learned' = r.learned /\ signedIn' = r.files
     /\ on' = r.on /\ signedIn' = r.signedIn /\ flow' = r.flow /\ pending' = r.pending /\ driver' = r.driver
 
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
-        on = r.on /\ signedIn = r.signedIn /\ flow = r.flow /\ pending = r.pending /\ driver = r.driver
+        /\ learned = r.learned /\ signedIn = r.files
+        /\ on = r.on /\ signedIn = r.signedIn /\ flow = r.flow /\ pending = r.pending /\ driver = r.driver
 
-traceVars == <<on, by, signedIn, flow, pending, driver, login, i>>
+traceVars == <<on, by, signedIn, flow, pending, driver, login, learned, i>>
 
 \* The code's start: each session's account and the accounts signed in are the walk's first state.
-TraceInit == Q!Init /\ on = TraceOn /\ signedIn = TraceSignedIn /\ i = 1
+TraceInit == Q!Init /\ learned = {} /\ on = TraceOn /\ signedIn = TraceSignedIn /\ i = 1
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Is(Trace[i]) /\ i' = i + 1
 
