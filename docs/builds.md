@@ -13,7 +13,20 @@ On macOS stage the build tree's `Nexus.app` whole (`ditto`) at the top of the st
 program" below); there is no separate `nexus-server.app` any more.
 The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records, and `nexus-sprint` with its LICENSE (`tools/sprint/LICENSE`, as `nexus-sprint.LICENSE`) for nova-sprint's verbs. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand. Stage `nexus-nova` (`tools/nova`, the nova-tools commands as MCP tools) beside the server too. nexus_fleet always runs the fleet's installed nova-fleet (the login's `~/.local/bin`, where `nova-fleet install` puts it, else the PATH), never a copy beside nexus-nova: its plays change the fleet, so they are the same plays every other caller runs.
 
-For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`, where UV is uv 0.13.10. The packager verifies the wheel digest, checks uv's version and the interpreter's implementation and version (it receives the extracted tree, so check the CPython archive against its published SHA-256 before extracting it), reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`, and that its plays are the pinned commit's with `python3 -I tools/fleet/check_pin.py --fetch --stage STAGE` (CI's fleet-pin job holds `tools/toolkit/assets/fleet` to the same pin). The pin follows nova-tools main: move it, refresh `tools/toolkit/assets/fleet` and `plays.txt` from that commit, and restage `drivers/fleet`; a deploy carries the current build's `drivers/fleet` forward, so it is only as new as its last staging. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
+For the fleet controller in `STAGE/drivers/fleet`, use relocatable CPython 3.13.18, uv 0.13.10, the Ansible 14.6.0 wheel and the pinned nova-tools Git repository. Prepare two independent pins for each platform from clean distributions whose archives you have checked against their published SHA-256. Record the SHA-256 of the unpacked uv executable and the digest of the entire freshly extracted Python tree, including its libraries and relative links. To compute the latter from a trusted reference extraction, run the following from the source root.
+
+```sh
+python3 -IB -c 'import runpy, sys, pathlib; print(runpy.run_path("tools/fleet/stage.py")["python_digest"](pathlib.Path(sys.argv[1])))' REFERENCE_PYTHON
+```
+
+Keep both values in the release profile, separate from the inputs being staged. Computing the expected digests from the incoming files during staging would defeat the check.
+
+```sh
+python3 -IB tools/fleet/stage.py STAGE --python-root PYTHON --python-sha256 "$PYTHON_SHA256" \
+    --collections WHEEL --source REPO --uv UV --uv-sha256 "$UV_SHA256"
+```
+
+The packager verifies the wheel and both private tool copies before running either tool. It then checks versions, installs hash-locked dependencies and reads the plays from the pinned Git commit. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`, and that its plays are the pinned commit's with `python3 -I tools/fleet/check_pin.py --fetch --stage STAGE` (CI's fleet-pin job holds `tools/toolkit/assets/fleet` to the same pin). The pin follows nova-tools main: move it, refresh `tools/toolkit/assets/fleet` and `plays.txt` from that commit, and restage `drivers/fleet`; a deploy carries the current build's `drivers/fleet` forward, so it is only as new as its last staging. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
 
 For fleet enrollment, archive a tested release built for the target OS and CPU. On the controller, copy the archive and that release’s original test evidence into the owner-only fleet profile. For example, from outside the staging directory:
 
@@ -375,8 +388,21 @@ The identity is `NEXUS_MAC_SIGN_IDENTITY`:
 Signing happens at link, before the build is tested, staged and placed: the bytes tested are the bytes hashed and
 placed, and `place` and `verify` read them back as any other file. A real signature differs on every signing, so two
 builds of the same source have different hashes (two placed builds, not one); nothing relies on their being equal.
-The signature asks for no hardened runtime (TCC does not need it, and its library validation would refuse libraries
-the server loads) and no timestamp (signing stays off the network).
+Signing requests no timestamp. With an Apple Team ID, the build signs the app and renderer with
+`--options runtime,library` for the hardened runtime and
+[macOS library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation).
+This applies to the server too, since it runs from the same executable. Team builds reject renderer sections for
+eager initializers, non-lazy Objective-C classes and categories. Local and ad hoc builds report these as warnings.
+
+The window keeps the copied module open through verification and checks its file identity and metadata before
+and after loading. These checks cannot rule out a temporary swap between observations. On team builds, macOS
+checks the signer at load. The window also checks the running process's library validation flags and compares
+the mapped CodeDirectory hash with the hash it verified from the module file before calling the renderer entry
+point. An unavailable hash or unconfirmed validation leaves the previous renderer active. A different same-team
+module's initializers could already have run inside `dlopen` before the window detects a mismatch.
+
+**Local signing and ad hoc builds** have no Apple team. They retain package and file checks without a team
+match at load. An ad hoc install also lacks the updater's signer pin. These builds trust the local user.
 
 **The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the application
 `~/.nexus/server/current/Nexus.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-. shows the

@@ -13,8 +13,10 @@
 //     process of its own session that stamps each line as it writes it to the file and ends when the last process
 //     holding the pipe ends. Drivers and helpers inherit the pipe, so each line is
 //     stamped when it reaches the file, and one written while the server stops, swaps or crashes is still written.
-// A process whose standard error is anything else (a terminal, a pipe a test reads, a relay already) is left as it is.
-// A swapped image keeps using the inherited relay, even if it predates rotation.
+// A normal start leaves other destinations alone (a terminal or a pipe a test reads).
+// An image swapped to inherits the relay as its standard error. It gathers its own stdio fragments before
+// writing to the shared pipe. Only the relay stamps those lines.
+// Keep using the inherited relay even if it predates rotation.
 
 #pragma once
 
@@ -50,8 +52,8 @@ private:
     bool atStart_ = true;
 };
 
-// Holds the start of a line until its end arrives, so that every write to server.log is whole lines. The file has
-// two writers, this process and its relay, each appending; a line written in pieces could have the other's line put
+// Holds the start of a line until its end arrives. Two writers append to the file, this process and its relay.
+// A line written in pieces could have the other's line put
 // in the middle of it (CI, 2026-12-03: one fprintf of the server's reached the file as two writes, and a driver's line
 // relayed between them was cut off from its stamp). A line longer than kMaxHeld goes out as it is, rather than be held
 // without bound; `rest` gives what is held when the writing ends.
@@ -64,6 +66,25 @@ public:
 private:
     std::string held_;
 };
+
+// Give each ready line (including its newline) to the writer in one request. A final fragment is a
+// kMaxHeld spill or the tail at shutdown. A short write still needs a separate request for the suffix.
+template<class Append>
+bool appendLines(std::string_view ready, Append append) {
+    while (!ready.empty()) {
+        const auto end = ready.find('\n');
+        const auto line = ready.substr(0, end == std::string_view::npos ? ready.size() : end + 1);
+        if (!append(line)) return false;
+        ready.remove_prefix(line.size());
+    }
+    return true;
+}
+
+// Called only after a swap. Keep ordinary terminal output and already installed file streams as they are.
+void useInheritedRelay();
+
+// A successful exec skips atexit. Drain partial lines from both installed streams before replacing this image.
+void flushBeforeExec();
 
 // What stampThisProcess did, for the process to log (a line, never a failed start).
 struct Installed {
