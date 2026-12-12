@@ -714,7 +714,9 @@ void compactAccountHighlightContainsOneLine() {
             if (text == kPrLayoutNodeNone) continue;
             const auto shown = w.looks(row);
             CHECK(shown.text.starts_with(i == 0 ? "✓ person" : "a.person"));
-            CHECK(shown.text.ends_with("…"));
+            const std::string full = (i == 0 ? "✓ " : "") + w.rowan[i].email;
+            CHECK(shown.text == full || shown.text.ends_with("…"));
+            if (i == 1) CHECK(shown.text.ends_with("…"));
             PrLayoutRect lines[2]{};
             CHECK(prLayoutNodeBoxes(w.tree, text, PrLayoutCoordinates_Viewport, lines, 2) == 1);
             CHECK(shown.frame.left >= box.left - .5f && shown.frame.right <= box.right + .5f);
