@@ -137,24 +137,29 @@ bool friendUnavailable(const FriendStatus& f) {
     return f.outOfCredits || friendZeroCredits(f) || friendDownOrSignedOut(f) || f.offDuty || f.blocked;
 }
 
-std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText) {
+std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText,
+                                  std::optional<KindsOff> watcherMuted) {
+    const auto visible = [&](NoteKind kind) { return !(watcherMuted.value_or(0) & bit(kind)); };
+    const bool credits = visible(NoteKind::Credits) && (!watcherMuted || !f.lookupOnly);
     const std::string name = displayAiName(f.name);
     const std::string kids = childrenCountText(f.children.size());
-    if (f.outOfCredits) {
+    if (credits && f.outOfCredits) {
         return name + " offline for credits; " + kids + (f.account.empty() ? "" : ", on " + f.account) + ", " +
             back(f.resetAt) + ".";
     }
-    if (f.state == "down") {
-        return name + " offline (driver down); " + kids + (f.offline.empty() ? "" : " (" + f.offline + ")") + ".";
+    if (visible(NoteKind::SessionBroke) && f.state == "down") {
+        auto detail = f.offline;
+        if (!credits && detail.ends_with(kDownCreditSuffix)) detail.resize(detail.size() - kDownCreditSuffix.size());
+        return name + " offline (driver down); " + kids + (detail.empty() ? "" : " (" + detail + ")") + ".";
     }
-    if (friendSignedOut(f)) {
+    if (visible(NoteKind::SessionBroke) && friendSignedOut(f)) {
         return name + " offline (" + f.offline + "); " + kids + ".";
     }
-    if (friendZeroCredits(f)) return meterLine(f);
-    if (f.offDuty) {
+    if (credits && friendZeroCredits(f)) return meterLine(f);
+    if (!watcherMuted && f.offDuty) {
         return name + " is " + (dutyText.empty() ? std::string("off duty") : std::string(dutyText)) + "; " + kids + ".";
     }
-    if (f.blocked) {
+    if (visible(NoteKind::Blocked) && f.blocked) {
         return name + " is waiting on a prompt; " + kids + ".";
     }
     return {};

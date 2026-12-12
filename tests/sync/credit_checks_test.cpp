@@ -439,6 +439,57 @@ void hub_friends_distinguish_lookup_and_turn_limit() {
     CHECK(w.hub.friends()[0].outOfCredits);
 }
 
+// A lookup goes to a collaborator who relies on this AI, not into every watcher's return summary.
+// An unrelated outage still has its own notification kind, even at the same time as the lookup.
+void hub_watchers_only_get_unmuted_hard_reasons() {
+    World w;
+    CHECK(w.to(1, "two"));
+    CHECK(w.hub.usageLooked("two", UsageReading{40, -1, 100, false, kReset}));
+    CHECK(w.hub.ledgerView(2).unavailable.empty());
+    const auto sees = [&](const std::string& text) {
+        const auto lines = w.hub.ledgerView(2).unavailable;
+        return lines.size() == 1 && lines.front().find(text) != std::string::npos;
+    };
+    w.hub.setActivity(1, Activity::Down);
+    w.hub.busStatus(2, "notify off credits");
+    CHECK(sees("driver down"));
+    w.hub.busStatus(2, "notify on credits");
+    w.hub.busStatus(2, "notify off session-broke");
+    CHECK(w.hub.ledgerView(2).unavailable.empty());
+    w.hub.setActivity(1, Activity::Idle);
+    std::string why;
+    CHECK(!w.hub.ledgerAsk(2, {"declare", {}, "Review with ada", {}, {}, {}, {}}, why).empty());
+    w.hub.busStatus(2, "notify off credits");
+    CHECK(sees("usage lookup"));
+    w.hub.reportLimit("two", kReset);
+    CHECK(sees("offline for credits"));
+
+    // Exercise each reason independently when several are present. The output must name the reason
+    // that passed the filter, even when a higher-priority reason was muted.
+    FriendStatus f;
+    f.name = "ada";
+    f.state = "idle";
+    f.lookupOnly = true;
+    f.leastLeft = 0;
+    f.offDuty = true;
+    f.blocked = true;
+    const auto watch = [&](KindsOff off) { return friendUnavailableLine(f, {}, off); };
+    CHECK(watch(bit(NoteKind::Credits)).find("waiting on a prompt") != std::string::npos);
+    CHECK(watch(bit(NoteKind::Blocked)).empty());
+    f.offline = "signed out of two";
+    CHECK(watch(bit(NoteKind::SessionBroke)).find("waiting on a prompt") != std::string::npos);
+    CHECK(watch(bit(NoteKind::Blocked)).find("signed out") != std::string::npos);
+    f.lookupOnly = false;
+    f.outOfCredits = true;
+    CHECK(watch(0).find("offline for credits") != std::string::npos);
+    CHECK(watch(bit(NoteKind::Credits)).find("signed out") != std::string::npos);
+    CHECK(watch(bit(NoteKind::Credits) | bit(NoteKind::SessionBroke) | bit(NoteKind::Blocked)).empty());
+    f.state = "down";
+    f.offline = "driver down: stopped (0% credits left)";
+    const auto down = watch(bit(NoteKind::Credits));
+    CHECK(down.find("stopped") != std::string::npos && down.find("credits") == std::string::npos);
+}
+
 // Unknown, and every harness with no lookup: no claim either way, the ready state, never a false "Out of credits".
 void hub_unknown_is_ready() {
     World w;
@@ -847,6 +898,7 @@ const Case kCases[] = {
     {"hub_switch_with_credits_is_ready", hub_switch_with_credits_is_ready},
     {"hub_switch_to_an_out_account_shows_its_bubble", hub_switch_to_an_out_account_shows_its_bubble},
     {"hub_friends_distinguish_lookup_and_turn_limit", hub_friends_distinguish_lookup_and_turn_limit},
+    {"hub_watchers_only_get_unmuted_hard_reasons", hub_watchers_only_get_unmuted_hard_reasons},
     {"hub_unknown_is_ready", hub_unknown_is_ready},
     {"hub_scrubbing_shows_only_the_current_accounts_bubble", hub_scrubbing_shows_only_the_current_accounts_bubble},
     {"hub_reset_time_ends_the_answer", hub_reset_time_ends_the_answer},
