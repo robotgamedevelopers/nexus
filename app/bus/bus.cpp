@@ -283,6 +283,32 @@ void BusEngine::notify_sent_and_bridge_withdraw(BusState& st, std::string_view r
     withdraw_colliding_addresses(st, reserved_lower);
 }
 
+Status BusEngine::start_keyed_home(const std::string& guid, const std::vector<std::string>& defaults, bool restart) {
+    if (const auto ms = migrate_legacy(); !ms.ok) return ms;
+    KeyedSnapshot existing;
+    if (const auto ls = store_.load_keyed(existing); !ls.ok) return ls;
+    if (existing.has_meta || existing.has_legacy) {
+        return restart ? simulate_restart_recovery() : Status::Ok();
+    }
+
+    // A durable meta row tells the next boot to skip setup. Build the initial
+    // roster with the normal validation and addressing rules, then publish all
+    // of it in one compare-and-swap so an interruption can never strand half.
+    MemoryStoreBackend staging;
+    BusEngine seed(staging, clock_, scanner_, sink_, opts_);
+    if (const auto s = seed.init_home(guid); !s.ok) return s;
+    for (const auto& name : defaults) {
+        if (const auto s = seed.add_ai(name); !s.ok) return s;
+    }
+    for (const auto& name : defaults) {
+        std::uint64_t sid = 0;
+        if (const auto s = seed.open_session(name, sid, "main", "local", true); !s.ok) return s;
+    }
+    BusState initial;
+    if (const auto s = seed.snapshot_checked(initial); !s.ok) return s;
+    return store_.commit_keyed(0, build_keyed_delta(existing, initial, false));
+}
+
 Status BusEngine::init_home(std::string server_guid, std::string epoch) {
     if (!is_guid_shape(server_guid)) {
         return Status::Refused("bad_guid", "server GUID must have UUID 8-4-4-4-12 hex shape", "supply valid UUID");

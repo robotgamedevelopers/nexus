@@ -956,23 +956,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
-    if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
-        return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
-    }
-    bus::KeyedSnapshot existing_bus;
-    (void)bus_backend_->load_keyed(existing_bus);
-    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
-        if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
-            return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
-        }
-        { auto _s = bus_->add_ai("emma"); (void)_s; }
-        { auto _s = bus_->add_ai("rowan"); (void)_s; }
-        std::uint64_t emma_sid = 0;
-        std::uint64_t rowan_sid = 0;
-        { auto _s = bus_->open_session("emma", emma_sid, "main", "local", true); (void)_s; }
-        { auto _s = bus_->open_session("rowan", rowan_sid, "main", "local", true); (void)_s; }
-    } else if (is_restart_recovery) {
-        { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
+    if (const auto bs = bus_->start_keyed_home(cfg_.server_guid, {"emma", "rowan"}, is_restart_recovery); !bs.ok) {
+        return Status{Code::os, 0, "A9 BusEngine::start_keyed_home failed: " + bs.message};
     }
     // A stored AI whose name the AI name rule now refuses keeps its bus endpoint but loses the broker (add_ai and
     // valid_ai_token refuse it): say so, one line per AI, rather than fail quietly. The refusal itself stands.
