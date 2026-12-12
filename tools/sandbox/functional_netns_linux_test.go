@@ -381,6 +381,8 @@ print("held", len(held), flush=True)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var waitErr error
+	var series []string
+	n := 0
 sample:
 	for {
 		select {
@@ -389,14 +391,18 @@ sample:
 		case <-time.After(50 * time.Millisecond):
 			f, r := procStat(cmd.Process.Pid)
 			maxFds, maxRSS = max(maxFds, f), max(maxRSS, r)
+			if n++; n%40 == 0 { // every 2 s: the series shows whether it grows with the connections made
+				series = append(series, strconv.Itoa(f)+"/"+strconv.Itoa(r))
+			}
 		}
 	}
+	t.Logf("relay parent every 2 s, fds/RSS KiB: %s", strings.Join(series, " "))
 	require.NoError(t, waitErr, errb.String())
 	assert.Contains(t, out.String(), "loop done")
 	assert.Contains(t, out.String(), "held 300")
 	t.Logf("relay parent: fds %d at start, %d at most; RSS %d KiB at start, %d KiB at most", baseFds, maxFds, baseRSS, maxRSS)
 	assert.LessOrEqual(t, maxFds, 2*relayMaxConns+32, "descriptors stay under the cap: two per connection, and the process's own")
-	assert.Less(t, maxRSS-baseRSS, 64*1024, "the resident set grows by less than 64 MiB")
+	assert.Less(t, maxRSS-baseRSS, 48*1024, "the resident set grows by less than 48 MiB, bounded by the cap, not the connections made")
 }
 
 // TestNetAllowRelayAsRoot: run as root, the command still has every capability set empty,
