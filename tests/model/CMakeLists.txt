@@ -1414,12 +1414,12 @@ tlc_test(tlc_login_switch_logout_keeps_driver_rejected LoginSwitch witnesses/WLo
          PROPERTY DriverOnSignedIn)
 # Bound to the code: the hub's walks (login_switch_walk: claims of signed-in and unsigned accounts from both sessions,
 # sign-ins that succeed and fail, drivers started and retired, /logout), each a behaviour of the spec; the move-first
-# picker, and a sign-out that leaves the driver, rejected.
+# picker, a sign-out that leaves the driver, and a refused browser login left on disk are rejected.
 foreach(seed 1 2 3)
     tlc_test(tlc_login_switch_trace_seed_${seed} LoginSwitchTrace LoginSwitchTrace.cfg pass
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault move-first keep-driver)
+foreach(fault move-first keep-driver keep-refused)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
