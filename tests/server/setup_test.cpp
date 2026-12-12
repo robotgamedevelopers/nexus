@@ -677,6 +677,47 @@ void fetch() {
                                     "antigravity", "/h/.nexus/server/harness-binaries"}));
 }
 
+// The drivers' Python (audit r2, supply): what setup installs from the network comes from policy/requirements.lock,
+// each a wheel held by its sha256, and nothing else is fetched: nexus's own two packages are built with what the lock
+// put there (no build isolation, which fetched an unpinned setuptools>=68 and ran it) and add no dependency of their own.
+void python() {
+    const std::string lock = "/src/policy/requirements.lock";
+    const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src");
+    CHECK((uvSteps == std::vector<std::vector<std::string>>{
+        {"/bin/uv", "venv", "--python", "3.12", "/s/venv"},
+        {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--require-hashes", "--only-binary", ":all:",
+         "-r", lock},
+        {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--no-build-isolation", "--no-deps",
+         "/src/policy", "/src/drivers/rpc"}}));
+    // A venv already there is not made again.
+    CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 2);
+    const auto pipSteps = pythonSteps("", "/usr/bin/python3", "/s/venv", "/s/venv/bin/python", false, "/src");
+    CHECK((pipSteps == std::vector<std::vector<std::string>>{
+        {"/usr/bin/python3", "-m", "venv", "/s/venv"},
+        {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary", ":all:", "-r",
+         lock},
+        {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--no-build-isolation", "--no-deps", "/src/policy",
+         "/src/drivers/rpc"}}));
+    // The lock itself: every requirement pinned with == and held by at least one sha256, and it names what the two
+    // packages need: starlark (policy/pyproject.toml's dependency) and setuptools (their build backend).
+    std::ifstream in(NEXUS_SOURCE_DIR "/policy/requirements.lock");
+    CHECK(in.good());
+    std::string line, all;
+    std::set<std::string> pinned;
+    while (std::getline(in, line)) {
+        all += line + "\n";
+        if (line.empty() || line[0] == '#' || line[0] == ' ') continue;
+        const auto eq = line.find("==");
+        CHECK(eq != std::string::npos);
+        if (eq != std::string::npos) pinned.insert(line.substr(0, eq));
+    }
+    CHECK(pinned == (std::set<std::string>{"setuptools", "starlark"}));
+    std::size_t hashes = 0;
+    for (std::size_t at = all.find("--hash=sha256:"); at != std::string::npos; at = all.find("--hash=sha256:", at + 1))
+        ++hashes;
+    CHECK(hashes >= pinned.size());
+}
+
 } // namespace
 
 // The confirm waits for SERVING, not draining, as handover's and install's do: a server still draining at the deadline
@@ -778,8 +819,9 @@ int main(int argc, char** argv) {
     else if (group == "admin") admin();
     else if (group == "confirm") confirm();
     else if (group == "write") writeFails();
+    else if (group == "python") python();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
