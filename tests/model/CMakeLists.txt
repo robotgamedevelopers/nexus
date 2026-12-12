@@ -248,6 +248,8 @@ add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
 set_tests_properties(attachments_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME client_signing_unit COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/client_signing.cmake")
+set_tests_properties(client_signing_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME reload_attempts_unit COMMAND reload_attempts_test)
 set_tests_properties(reload_attempts_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME prompt_quotes_unit COMMAND prompt_quotes_test)
@@ -994,6 +996,11 @@ foreach(fault stale draw idle)
     tlc_test(tlc_ios_lock_trace_faulty_${fault}_rejected ClientLockTrace ClientLockTrace.cfg invariant
              PROPERTY TraceMatches IOSLOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
+
+tlc_test(tlc_upload_order_queue_after_stop UploadOrder witnesses/WUploadQueueAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_spec UploadOrder UploadOrder.cfg pass)
+tlc_test(tlc_upload_order_after_stop UploadOrder witnesses/WUploadAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_goal_first UploadOrder witnesses/WGoalBeforeUpload.cfg invariant PROPERTY InOrder)
 
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness
 # per property (a send that takes a loading attachment, one that drops it instead of carrying it over, a load that

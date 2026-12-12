@@ -313,6 +313,11 @@ struct Harness {
         return true;
     }
 
+    void conversationOn(const char* idiom) {
+        view.idiom = idiom;
+        view.phoneMenu = false;    // a phone opens on its list of AIs until a conversation is selected
+    }
+
     void frame() {
         beginWindowFrame(view, kit, fonts);
         time += 1.0 / 60;
@@ -4312,7 +4317,7 @@ void personBubblesWrapFromTheRight() {
     for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.fullWidthMessages = mobile;
+        h.conversationOn(mobile ? "pad" : "desktop");
         const float share = mobile ? 1.f : 0.5f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
@@ -5073,8 +5078,11 @@ void sentBalanceMeasuresOnce() {
 }
 
 void workLinesClipAtReplyWidth() {
-    for (const float viewport : {650.f, 1000.f, 1600.f}) {
+    struct Case { const char* idiom; float viewport; };
+    for (const auto [idiom, viewport] : {Case{"desktop", 650.f}, Case{"desktop", 1000.f}, Case{"desktop", 1600.f},
+                                        Case{"phone", 402.f}, Case{"pad", 1024.f}}) {
         Harness h;
+        h.conversationOn(idiom);
         h.extent = h.view.extent = {viewport, 1400};
         std::string command;
         for (int i = 0; i < 100; ++i) command += "café 世界 ";
@@ -5087,7 +5095,10 @@ void workLinesClipAtReplyWidth() {
         // The panel's left inset is the prompt text's (leftEdgeInset in view.cpp), its right the bubble padding.
         const float inset = h.look.ui.prompt_border_width + h.look.prompt.paddingX * k;
         CHECK(near(bubble.left, column.left + inset));
-        CHECK((bubble.right - bubble.left) <= (column.right - column.left - inset - h.look.ui.bubble_padding_x * k) * 2.f / 3.f + 1);
+        const float room = column.right - column.left - inset - h.look.ui.bubble_padding_x * k;
+        const float limit = h.view.idiom == "desktop" ? room * 2.f / 3.f : room;
+        CHECK(bubble.right - bubble.left <= limit + 1);
+        CHECK(bubble.right - bubble.left > limit * .8f);
         auto leaf = prLayoutNodeFirstChild(h.tree, group);
         while (leaf && prLayoutNodeKind(h.tree, leaf) != PrLayoutNodeKind_Text)
             leaf = prLayoutNodeFirstChild(h.tree, leaf);
@@ -5111,14 +5122,45 @@ void workLinesClipAtReplyWidth() {
     }
 }
 
+void mobileWidthFollowsLivePolicy() {
+    for (const char* idiom : {"phone", "pad"}) {
+        Harness h;
+        // Isolate scheduling from animations already started by the harness's first frames.
+        Look look;
+        View view;
+        view.look = &look;
+        view.extent = h.extent;
+        view.idiom = idiom;
+        view.phoneMenu = false;
+        view.windowApp.transcriptStyle.replyWidth = 60;
+        view.windowApp.surface.ui.person_bubble_max_percent = 45;
+        const auto begin = [&] { return beginWindowFrame(view, h.kit, h.fonts); };
+        CHECK(begin());
+        CHECK(!begin());
+        for (bool full : {false, true}) {
+            view.windowApp.surface.flags.mobile_full_width_replies = full;
+            CHECK(windowWantsFrame(view));
+            CHECK(begin());
+            CHECK(!begin());
+            CHECK(look.transcriptStyle.replyWidth == (full ? 100 : 60));
+            CHECK(look.ui.person_bubble_max_percent == (full ? 100 : 45));
+            CHECK(!windowWantsFrame(view));
+            view.breathing = true;
+            CHECK(windowWantsFrame(view));
+            view.breathing = false;
+        }
+    }
+}
+
 void warningsUseReplyWidthFromTheLeft() {
     Harness h;
     const std::string warning = "WARNING: " + std::string(30, 'x') + " ";
     std::string text;
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
-    for (bool mobile : {false, true}) {
-        h.view.fullWidthMessages = mobile;
+    for (const char* idiom : {"desktop", "phone", "pad"}) {
+        h.conversationOn(idiom);
+        const bool mobile = h.view.idiom != "desktop";
         h.frame(); h.frame();
         const auto entry = h.entries().front();
         const auto row = h.bounds(entry);
@@ -10636,8 +10678,11 @@ void scrolledUpKeepsItsPlaceAsHeightsAreMeasured() {
 
 // With `queued` prompts in the tab's queue, drawn after the transcript: the column's last item is the newest queued
 // prompt if there is one, else the newest entry.
-void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued) {
+void appendsFollowAtTheBottomAndHoldAViewScrolledUp(std::size_t queued, const char* idiom = "desktop") {
     Harness h;
+    h.conversationOn(idiom);
+    if (h.view.idiom == "phone") h.extent = h.view.extent = {402, 874};
+    if (h.view.idiom == "pad") h.extent = h.view.extent = {1024, 900};
     // Enough entries that only those in sight and a screen either side are declared, with a spacer above them.
     constexpr int kLines = 600;
     for (int i = 0; i < kLines; ++i)
@@ -11980,6 +12025,149 @@ void stagingStaysInsideTheBudget() {
 // it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
 // next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
 // command answers as nexus-receive does.
+void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeWorker = false) {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    bool uploadFails = fail;
+    std::vector<std::string> uploaded;
+    host.uploadCommand = [&](const Command&, int, std::string_view input) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        // The header's third line is the file's name.
+        std::string header(input.substr(0, 256));
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.push_back(header.substr(at, next - at));
+        uploaded.push_back(lines.size() == 3 ? lines[2] : "");
+        if (uploadFails) {
+            reply.code = 1;
+            reply.err = "nexus-receive: the disk is full.";
+        } else {
+            reply.out = "incoming/u" + std::to_string(uploaded.size()) + "/" + uploaded.back() + "\n";
+        }
+        return reply;
+    };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 17;
+    session->info = {"f1", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    auto other = std::make_shared<sync::SessionView>();
+    other->id = 18;
+    other->info = {"f2", "codex", "a", "", ""};
+    link.state.sessions = sync::Sessions({session, other});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    link.sent.clear();
+
+    CHECK(host.stageFile("first.txt", "a"));
+    loader.run(host);
+    h.type("first");
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    CHECK(host.stageFile("goal.txt", "b"));
+    loader.run(host, 1);
+    if (stop == "other") {
+        // A stop on another AI must not clear this AI's waiting commands or worker.
+        h.type("/name kept");
+        h.enter();
+        h.commandDigit(3);
+        h.type("/stop");
+        h.enter();
+        CHECK(!link.sent.empty() && link.sent.back().kind == sync::ActionKind::Stop && link.sent.back().session == 18);
+        link.sent.clear();
+        loader.run(host);
+        host.finishUpload();
+        CHECK(link.sent.size() == 3 && link.sent[0].session == 17 && link.sent[0].text == "incoming/u1/first.txt\nfirst" &&
+              link.sent[1].kind == sync::ActionKind::TakeQueue && link.sent[2].text == "/name kept");
+        return;
+    }
+    if (!stop.empty()) {
+        // Stop while the worker waits or after it has returned, before the frame consumes its result.
+        h.type("/goal second");
+        h.enter();
+        h.frame();
+        if (fail) {
+            h.type("/model opus medium");
+            h.enter();
+        }
+        CHECK(link.sent.empty() && !h.view.outgoing.empty());
+        if (!beforeWorker) loader.run(host);
+        if (stop == "escape") h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+        else {
+            h.type(stop.c_str());
+            h.enter();
+        }
+        CHECK(!link.sent.empty() && h.view.outgoing.empty());
+        for (const auto& action : link.sent) CHECK(action.kind == sync::ActionKind::Stop);
+        if (fail) CHECK(h.view.problem.find("cancelled") != std::string::npos);
+        const auto stops = link.sent.size();
+        if (beforeWorker) loader.run(host);
+        host.finishUpload();
+        CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
+        CHECK(link.sent.size() == stops && loader.jobs.empty() && h.view.outgoing.empty());
+        CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.active().held.empty());
+        h.type("new prompt");
+        h.enter(style::kCommand);
+        CHECK(link.sent.size() > stops && link.sent[stops].text == "new prompt");
+        return;
+    }
+    for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
+        h.type(command);
+        h.enter();
+        CHECK(h.active().draft.empty() && link.sent.empty());
+    }
+    CHECK(!host.attachments().readyIn(h.active().id));
+    CHECK(loader.jobs.size() == 1);
+    for (auto query : {"/info", "/usage", "/name", "/agents"}) {
+        h.type(query);
+        h.enter();
+        CHECK(!link.sent.empty() && link.sent.back().text == query);
+    }
+    CHECK(link.sent.size() == 4);
+    link.sent.clear();
+    loader.run(host);
+    host.finishUpload();
+    // On first-upload failure the first prompt goes back to held. The queued commands
+    // still drain exactly once, and the goal has only the files it took on Enter.
+    const std::size_t offset = fail ? 0 : 2;
+    if (fail) {
+        CHECK(h.active().held == "first");
+        CHECK(h.view.problem.find("the disk is full") != std::string::npos);
+        const auto files = host.attachments().of(h.active().id);
+        CHECK(files.size() == 1 && files[0]->name == "first.txt" && files[0]->state == AttachmentState::Ready);
+        uploadFails = false;
+    }
+    CHECK(link.sent.size() == offset + 4);
+    CHECK(loader.jobs.size() == 1);
+    if (link.sent.size() != offset + 4 || loader.jobs.size() != 1) return;
+    if (!fail) {
+        CHECK(link.sent[0].text == "incoming/u1/first.txt\nfirst");
+        CHECK(link.sent[1].kind == sync::ActionKind::TakeQueue);
+    }
+    CHECK(link.sent[offset].text == "/model opus medium");
+    CHECK(link.sent[offset + 1].text == "/effort high");
+    CHECK(link.sent[offset + 2].text == "/clear" && link.sent[offset + 3].text == "/compact");
+    loader.run(host);
+    host.finishUpload();
+    CHECK(link.sent.size() == offset + 6 && link.sent[offset + 4].text == "/goal incoming/u2/goal.txt\nsecond" &&
+          link.sent[offset + 5].text == "/name changed");
+}
+
 void sendCarriesTheLoadingOnesOver() {
     Harness h(aisNamed(2), true, true);
     test::FakeLink link;
@@ -12036,7 +12224,18 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.stageFile("shot.png", png));
     CHECK(host.stageFile("notes.txt", "still loading"));
     loader.run(host, 0);                      // shot.png ready; notes.txt still loading
-    const auto sentBeforeUpload = link.sent.size();
+    // A server command runs as typed. Prepending the ready image's path to it would turn the command into
+    // a prompt. Nor should the image cause a send sound for a command that sends no prompt.
+    int sends = 0;
+    h.view.playChirp = [&](const Chirp& cue) {
+        if (&cue == &h.view.windowApp.surface.sendChirp) ++sends;
+    };
+    h.type("/model opus medium");
+    h.enter();
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::Send &&
+          link.sent.back().text == "/model opus medium" && link.sent.back().session == 17);
+    CHECK(sends == 0 && loader.jobs.size() == 1 && host.attachments().readyIn(h.active().id));
+    if (loader.jobs.size() != 1) return;
     h.type("hello");
     h.enter(style::kCommand);
     // The upload of shot.png is the one job waiting; the strip keeps notes.txt, loading, above an empty prompt.
@@ -12044,6 +12243,15 @@ void sendCarriesTheLoadingOnesOver() {
     auto list = host.attachments().of(h.active().id);
     CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
     CHECK(loader.jobs.size() == 2);
+    // The upload is still pending. Even a full send of /info goes straight to the server, leaving
+    // the pending bubble, the loading file and the upload alone.
+    h.type("/info");
+    h.enter(style::kCommand);
+    CHECK(h.active().draft.empty() && h.view.problem.empty());
+    CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::Send &&
+          link.sent.back().text == "/info" && link.sent.back().session == 17);
+    CHECK(loader.jobs.size() == 2 && uploaded.empty());
+    const auto sentBeforeUpload = link.sent.size();
     loader.run(host, 1);                      // the upload
     // While it uploads, the sending bubble already shows the image and not its "[shot.png (N bytes) #N]" line
     // (Glenn, 2026-11-29). Plant: draw the person's lines as they were (View sentPictures keeps the line).
@@ -13981,7 +14189,7 @@ void desktopRepliesWrapAtTwoThirds() {
              Case{true, 402.f}, Case{true, 1024.f}, Case{true, 1366.f}}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
-        h.view.fullWidthMessages = mobile;
+        h.conversationOn(mobile ? (viewport < 600 ? "phone" : "pad") : "desktop");
         std::string reply;
         for (int i = 0; i < 12; ++i) reply += "The nightly went red in the link walk when the window reconnected early. ";
         h.model.append(0, {EntryKind::AI, reply});
@@ -14060,7 +14268,7 @@ void compactWidthRepliesTakeTheWholeColumn() {
     float text = 0, column = 0;
     widths(&text, &column);
     CHECK(column > 100 && text < column * 0.7f);
-    h.view.fullWidthMessages = true;
+    h.conversationOn("phone");
     h.frame();
     h.frame();
     float fullText = 0, fullColumn = 0;
@@ -14321,6 +14529,78 @@ void promptReturnsToLatest() {
     }
 }
 
+// With no system fonts available Prax lays out the label but the text leaf has no glyph bounds.
+// Check the reserved clock box in that case and the actual text wherever it is measured.
+PrRect clockBounds(const Harness& h, PrLayoutNode clock) {
+    const auto text = h.bounds(clock);
+    return text.right > text.left ? text : h.bounds(prLayoutNodeParent(h.tree, clock));
+}
+
+// Keep the selection still while only the viewport changes. A reveal using the previous layout
+// sees an already-visible tab and leaves the selected end of the strip off screen after shrinking.
+void resizeKeepingHeaderSelection(Harness& h, bool captioned) {
+    const auto selected = h.model.tab_count() - 1;
+    h.model.select_tab(selected);
+    h.extent = h.view.extent = {740, 780};
+    h.frame(); h.frame();
+    h.extent = h.view.extent = {360, 780};
+    h.frame();
+    if (!h.look.tabs.reserveWidth) h.frame();
+    CHECK(h.model.active() == selected);
+    CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+    if (h.view.headerTabs == kPrLayoutNodeNone) return;
+    const auto lane = h.bounds(h.view.headerTabs);
+    const auto tab = h.bounds(h.view.tabNodes[selected]);
+    CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
+    CHECK(lane.right <= h.extent.x + 1);
+    if (captioned) {
+        CHECK(h.view.accountAnchor != kPrLayoutNodeNone);
+        if (h.view.accountAnchor == kPrLayoutNodeNone) return;
+        CHECK(h.hasText(h.view.accountAnchor, "Work"));
+        const auto button = h.bounds(h.view.accountAnchor);
+        CHECK(button.left >= tab.left - 1 && button.right <= tab.right + 1);
+    }
+}
+
+// A narrow unnotched header must scroll only its tab lane. Phones use the AI list instead.
+void narrowHeader() {
+    Harness held(aisNamed(18), true);
+    resizeKeepingHeaderSelection(held, false);
+    // The single AI group without clock or + needs the same full-width row and divider.
+    for (const auto form : {"desktop", "pad", "single"}) {
+        const bool single = std::string_view(form) == "single";
+        const bool tablet = std::string_view(form) == "pad";
+        Harness h(aisNamed(18), true, !single);
+        h.view.idiom = tablet ? "pad" : "desktop";
+        h.view.device.systemShowsClock = tablet;
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, !single};
+        for (const float width : {520.f, 390.f}) {
+            h.extent = h.view.extent = {width, 780};
+            for (const auto selected : {h.model.tab_count() - 1, std::size_t(8), std::size_t(0)}) {
+                h.model.select_tab(selected);
+                h.frame();    // no second frame to repair a reveal based on the old width
+                const auto tab = h.bounds(h.view.tabNodes[selected]);
+                const auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
+                CHECK((clock == kPrLayoutNodeNone) == (tablet || single));
+                // The date can clip inside its label. The label itself cannot cover the selected tab.
+                const float end = clock == kPrLayoutNodeNone ? width : h.bounds(prLayoutNodeParent(h.tree, clock)).left;
+                CHECK(end <= width);
+                CHECK(tab.left >= -1 && tab.right <= end + 1);
+                CHECK(h.bounds(h.window()).right <= width + 1);
+                CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+                if (h.view.headerTabs == kPrLayoutNodeNone) continue;
+                const auto lane = h.bounds(h.view.headerTabs);
+                CHECK(near(h.bounds(prLayoutNodeParent(h.tree, h.view.headerTabs)).right, width));
+                CHECK(lane.left >= -1 && lane.right <= end + 1);
+                CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
+                PrLayoutScrollInfo info{};
+                CHECK(prLayoutNodeScrollInfo(h.tree, h.view.headerTabs, &info));
+                CHECK(info.range.right.raw > 0);
+            }
+        }
+    }
+}
+
 void notchAwareHeader() {
     Harness h(aisNamed(18), true, true);
     h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
@@ -14331,7 +14611,7 @@ void notchAwareHeader() {
     CHECK(near(lane.left, 0) && near(lane.right, 428));
     auto clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
     CHECK(clock != kPrLayoutNodeNone);
-    CHECK(h.bounds(clock).left >= 572 && h.bounds(clock).right <= h.extent.x);
+    CHECK(clockBounds(h, clock).left >= 572 && clockBounds(h, clock).right <= h.extent.x);
     const auto header = prLayoutNodeParent(h.tree, h.view.headerTabs);
     CHECK(colorMatches(fillOf(h, header), 0x000000));
     CHECK(near(fillOf(h, header).a, 1));
@@ -14351,16 +14631,16 @@ void notchAwareHeader() {
     h.frame(); h.frame();
     CHECK(h.bounds(h.view.headerTabs).top >= 38);
     clock = h.findText(h.window(), "Fri 27 Nov 10:45 AM");
-    CHECK(h.bounds(clock).top >= 38);
-    CHECK(h.bounds(clock).right <= h.extent.x);
-    CHECK(h.bounds(h.view.transcript).top > h.bounds(clock).bottom);
+    CHECK(clockBounds(h, clock).top >= 38);
+    CHECK(clockBounds(h, clock).right <= h.extent.x);
+    CHECK(h.bounds(h.view.transcript).top > clockBounds(h, clock).bottom);
     h.model.select_tab(0); h.frame(); h.frame();
     CHECK(near(h.board.extent.y, h.extent.y - h.view.headerHeight));
     // Moving to an unobscured monitor restores the full-width header.
     h.view.headerNotch = {};
     h.extent = h.view.extent = {1000, 780};
     h.frame(); h.frame();
-    CHECK(h.view.headerTabs == kPrLayoutNodeNone);
+    CHECK(h.view.headerTabs != kPrLayoutNodeNone && h.bounds(h.view.headerTabs).right > 572);
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
 }
 
@@ -14438,7 +14718,7 @@ void compactHeader() {
                 const PrRect b = h.bounds(tab);
                 out.insert(out.end(), {b.left, b.top, b.right, b.bottom});
             }
-            const PrRect c = h.bounds(h.findText(h.window(), clockText));
+            const PrRect c = clockBounds(h, h.findText(h.window(), clockText));
             out.insert(out.end(), {c.left, c.top, c.right, c.bottom});
             return out;
         };
@@ -14458,7 +14738,7 @@ void compactHeader() {
         CHECK(h.view.headerTabs != kPrLayoutNodeNone);
         CHECK(h.bounds(h.view.headerTabs).right <= 428 + 1);
         const auto clock = h.findText(h.window(), clockText);
-        CHECK(clock != kPrLayoutNodeNone && h.bounds(clock).left >= 572 - 1);
+        CHECK(clock != kPrLayoutNodeNone && clockBounds(h, clock).left >= 572 - 1);
         CHECK(near(h.height(h.view.tabNodes.front()), kPill));
         h.view.headerNotch = {440, 0, 560, 100};
         h.frame(); h.frame();
@@ -14470,7 +14750,7 @@ void compactHeader() {
         h.frame(); h.frame();
         CHECK(near(h.view.headerHeight, 38 + kNow + kBorder + kDivider));
         CHECK(h.bounds(h.view.headerTabs).top >= 38 - 1);
-        CHECK(h.bounds(h.findText(h.window(), clockText)).top >= 38 - 1);
+        CHECK(clockBounds(h, h.findText(h.window(), clockText)).top >= 38 - 1);
     }
     {
         // Larger text: the strip scales with it and the pills with their own height.
@@ -14556,7 +14836,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     wait(false);
     CHECK(!h.hasText(h.window(), "Fri 27 Nov 12:46 PM"));
     h.view.headerNotch = {440, 0, 560, 38}; h.frame(); h.frame();
-    CHECK(!h.view.windowApp.surface.flags.notch_aware && h.view.headerTabs == kPrLayoutNodeNone);
+    CHECK(!h.view.windowApp.surface.flags.notch_aware && near(h.bounds(h.view.headerTabs).right, h.extent.x));
     h.time = 28; h.frame(); const auto off = ink();
     h.time = 29.4; h.frame(); CHECK(std::abs(ink() - off) < 0.01 && !h.view.energyAnimating);
     CHECK(uiFormat("{account} / {value}", {{"account", "{value}"}, {"value", "safe"}}) == "{value} / safe");
@@ -15031,6 +15311,14 @@ const InputCase kInputCases[] = {
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
     {"severalPastesInFlight", [] { severalPastesInFlight(); }},
     {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
+    {"commandsDuringUpload", [] { commandsDuringUpload(); commandsDuringUpload("", true); }},
+    {"stopDuringUpload", [] {
+        commandsDuringUpload("escape", false, true);
+        commandsDuringUpload("other");
+        commandsDuringUpload("/stop");
+        commandsDuringUpload("/stop all", true);
+        commandsDuringUpload("/stop", false, true);
+    }},
     {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
     {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
     {"pendingImagesAreTheirOwnBubbles", [] { pendingImagesAreTheirOwnBubbles(); }},
@@ -15105,6 +15393,7 @@ const InputCase kInputCases[] = {
     {"sentBubblesBalanceShortWraps", [] { sentBubblesBalanceShortWraps(); }},
     {"sentBalanceMeasuresOnce", [] { sentBalanceMeasuresOnce(); }},
     {"workLinesClipAtReplyWidth", [] { workLinesClipAtReplyWidth(); }},
+    {"mobileWidthFollowsLivePolicy", [] { mobileWidthFollowsLivePolicy(); }},
     {"warningsUseReplyWidthFromTheLeft", [] { warningsUseReplyWidthFromTheLeft(); }},
     {"conversationBubblesAndSignInCard", [] { conversationBubblesAndSignInCard(); }},
     {"signInCardInTheShippedMenu", [] { signInCardInTheShippedMenu(); }},
@@ -15132,6 +15421,8 @@ const InputCase kInputCases[] = {
     {"cutLineStaysWithItsTabAndDraft", [] { cutLineStaysWithItsTabAndDraft(); }},
     {"scrollPastTheEndCountsTheLastItemOnce", [] { scrollPastTheEndCountsTheLastItemOnce(); }},
     {"scrolledUpKeepsItsPlaceAsHeightsAreMeasured", [] { scrolledUpKeepsItsPlaceAsHeightsAreMeasured(); }},
+    {"phoneScroll", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0, "phone"); }},
+    {"tabletScroll", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0, "pad"); }},
     {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(0)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0); }},
     {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(3)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(3); }},
     {"toolLinesAreOneCompactLine", [] { toolLinesAreOneCompactLine(); }},
@@ -15250,7 +15541,14 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--long-entries") { longEntriesLayOutAsWhole(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") {
+        personBubblesWrapFromTheRight();
+        desktopRepliesWrapAtTwoThirds();
+        mobileWidthFollowsLivePolicy();
+        warningsUseReplyWidthFromTheLeft();
+        workLinesClipAtReplyWidth();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); longRunsEndWell(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
@@ -15436,7 +15734,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-band") { longReplyFirstLineSitsOnTheBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); narrowHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--problem-tab") { problemStaysWithItsTab(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
@@ -15919,6 +16217,12 @@ int main(int argc, char** argv) {
                 CHECK(colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices);
             };
             restyle(argv[2], false);
+            {
+                Harness captioned(aisNamed(18), true);
+                captioned.view.application = styled.view.application;
+                captioned.view.accountCaption = [] { return "Work"; };
+                resizeKeepingHeaderSelection(captioned, true);
+            }
             checkTextPaint(styled, "Fixture question", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture queued", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture chat", 0xf0e0d0, styled.look.tabs.fill);
