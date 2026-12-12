@@ -14,21 +14,43 @@ def _ok_msg(keys, domain, secret = "", service = ""):
         res["service"] = service
     return res
 
-def _upper_ai(ai):
-    alpha = "abcdefghijklmnopqrstuvwxyz"
-    ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    digits = "0123456789"
-    out = ""
-    for i in range(len(ai)):
-        ch = ai[i]
-        idx = alpha.find(ch)
-        if idx >= 0:
-            out += ALPHA[idx]
-        elif ALPHA.find(ch) >= 0 or digits.find(ch) >= 0:
-            out += ch
-        else:
-            out += "_"
-    return out
+# A seat's key tag, by the one seat-slug rule app/edges, app/broker, app/vault and app/users share
+# (app/common/seat_key.h, audit r2 identity B). The seat slug is ^[a-z][a-z0-9_-]{0,30}$ and may not end in the mas
+# suffix (_mas or -mas: it would name another seat's ID_<TAG>_MAS). Its tag is its upper case with '-' as '_'. Any
+# other name gets no key name at all: the old fold sent every other character to '_' and kept upper case, so Emma and
+# emma, or a.b and a_b, named the same key.
+_SEAT_FIRST = "abcdefghijklmnopqrstuvwxyz"
+_SEAT_REST = "abcdefghijklmnopqrstuvwxyz0123456789_-"
+
+def _seat_refusal(seat):
+    if type(seat) != "string" or len(seat) == 0 or len(seat) > 31 or _SEAT_FIRST.find(seat[0]) < 0:
+        return "seat name is not a seat slug (^[a-z][a-z0-9_-]{0,30}$)"
+    for i in range(len(seat)):
+        if _SEAT_REST.find(seat[i]) < 0:
+            return "seat name is not a seat slug (^[a-z][a-z0-9_-]{0,30}$)"
+    if len(seat) >= 4 and (seat.endswith("_mas") or seat.endswith("-mas")):
+        return "a seat slug may not end in the mas domain suffix (_mas or -mas)"
+    return ""
+
+def seat_key_tag(seat):
+    """The seat's key tag (upper case, '-' as '_'), or "" when the seat may hold no key."""
+    if _seat_refusal(seat):
+        return ""
+    return seat.upper().replace("-", "_")
+
+def seat_key_refusal_among(seat, others):
+    """Why seat may not hold keys beside the seats in others ("" when it may): the slug rule, or its tag is another
+    seat's ('-' and '_' name the same key). A name equal to seat is the same seat, skipped."""
+    why = _seat_refusal(seat)
+    if why:
+        return why
+    mine = seat_key_tag(seat)
+    for other in others:
+        if other == seat:
+            continue
+        if seat_key_tag(other) == mine:
+            return "its key tag ID_" + mine + " is the tag of seat '" + other + "' ('-' and '_' name the same key)"
+    return ""
 
 def _valid_ai(ai):
     if type(ai) != "string" or len(ai) == 0 or len(ai) > 64:
@@ -73,7 +95,13 @@ def resolve_credentials(ask, config = {}):
         return _fail_msg("cross-AI credential request ('" + req_ai + "' != '" + ai + "') is forbidden")
 
     domain = classify_domain(org)
-    ai_tag = _upper_ai(ai)
+    # Key and service-secret names come from the seat slug only (seat_key rule). A seat that may hold no key, or
+    # whose tag is another configured seat's, is refused every op that names a key.
+    ai_tag = seat_key_tag(ai)
+    if op in ["ssh", "bsky", "mail", "discord"]:
+        why = seat_key_refusal_among(ai, config.get("seats", []))
+        if why:
+            return _fail_msg("AI '" + ai + "' may hold no key: " + why)
 
     if op == "secrets.exec":
         if not is_admin or is_child:
@@ -171,3 +199,35 @@ def test_credentials_policy():
         fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
     if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
         fail("R241 secrets.set must refuse child subagent and raw secret values")
+
+def _expect_eq(got, want, what):
+    if got != want:
+        fail(what + ": got " + repr(got) + ", want " + repr(want))
+
+def _expect_true(cond, what):
+    if not cond:
+        fail(what)
+
+def test_credentials_seat_key_rule():
+    # The tag is the seat slug's upper case with '-' as '_' (app/common/seat_key.h).
+    _expect_eq(seat_key_tag("patrick-ai"), "PATRICK_AI", "dash folds to underscore")
+    _expect_eq(seat_key_tag("w2"), "W2", "digits kept")
+    r = resolve_credentials({"ai": "patrick-ai", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "vision"})
+    _expect_eq(r["keys"], ["ID_PATRICK_AI"], "dash seat gets its key")
+    # Names outside the slug rule get no key name: the old fold made Emma and emma, or a.b and a_b, one key.
+    for bad in ["Emma", "a.b", "emma_mas", "emma-mas", "9lives", "x" * 32]:
+        for op in ["ssh", "bsky", "mail", "discord"]:
+            rb = resolve_credentials({"ai": bad, "owner": "glenn", "workspace_org": "mas-bandwidth", "op": op, "target": "space"})
+            _expect_eq(rb["outcome"], "refused", bad + " refused for " + op)
+            _expect_eq(rb["keys"], [], bad + " gets no key for " + op)
+    # A tag that is another configured seat's is refused (patrick-ai beside patrick_ai: ID_PATRICK_AI).
+    seats = {"seats": ["patrick_ai", "emma"]}
+    rc = resolve_credentials({"ai": "patrick-ai", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "vision"}, seats)
+    _expect_eq(rc["outcome"], "refused", "tag collision refused")
+    _expect_true("patrick_ai" in rc["reason"], "names the clashing seat")
+    rm = resolve_credentials({"ai": "patrick-ai", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "mail"}, seats)
+    _expect_eq(rm["outcome"], "refused", "service secret collision refused")
+    # The seat itself in the roster is no collision.
+    ro = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space"}, seats)
+    _expect_eq(ro["keys"], ["ID_EMMA", "ID_EMMA_MAS"], "own name in roster is fine")
+    _expect_eq(seat_key_refusal_among("patrick-ai", ["patrick-ai"]), "", "same seat skipped")
