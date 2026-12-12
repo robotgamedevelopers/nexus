@@ -441,10 +441,47 @@ void test_all_five_harness_wall_and_launch_specs() {
     muse_opts.harness = Harness::Muse;
     muse_opts.binary = "/usr/bin/muse";
     muse_opts.account_home = "/srv/muse";
+    muse_opts.wall.external_wall_wrapper = true;
     HarnessLaunchSpec mspec;
     CHECK(build_launch_spec(muse_opts, mspec).is_ok());
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
+
+
+    // Round 2 Finding #8: wrap_with_wall must fail closed when !admin && !use_linux_wall.
+    {
+        WallOptions unwalled_non_admin;
+        unwalled_non_admin.admin = false;
+        unwalled_non_admin.use_linux_wall = false;
+        std::vector<std::string> wrapped_out;
+        const Status wst = wrap_with_wall(Harness::Claude, unwalled_non_admin, {"/usr/bin/claude"}, wrapped_out);
+        CHECK(wst.code() == st::Status::Code::Refused);
+        CHECK(wrapped_out.empty());
+    }
+
+    // Round 2 Finding #8: validate_memory_dir must reject ~/.config/nova-secrets, ~/.config/nova-bus, and symlinked cred dirs.
+    {
+        const fs::path mroot = fs::temp_directory_path() / "nexus_r2_validate_memdir_test";
+        std::error_code ec;
+        fs::remove_all(mroot, ec);
+        const fs::path mhome = mroot / "home";
+        const fs::path mssh = mhome / ".ssh";
+        const fs::path msecrets = mhome / ".config" / "nova-secrets";
+        const fs::path mbus = mhome / ".config" / "nova-bus";
+        fs::create_directories(mssh, ec);
+        fs::create_directories(msecrets, ec);
+        fs::create_directories(mbus, ec);
+        const fs::path sym_ssh = mroot / "sym_to_ssh";
+        fs::create_directory_symlink(mssh, sym_ssh, ec);
+        const fs::path sym_sec = mroot / "sym_to_secrets";
+        fs::create_directory_symlink(msecrets, sym_sec, ec);
+
+        CHECK(validate_memory_dir(msecrets.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mbus.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_ssh.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_sec.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        fs::remove_all(mroot, ec);
+    }
 
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
@@ -964,6 +1001,7 @@ void test_real_os_subprocess_cli() {
     ck.binary = FAKE_VENDOR_CLI_PATH;
     ck.check = true;
     ck.wall.cwd = tmp.path.string();
+    ck.wall.external_wall_wrapper = true;
     HarnessLaunchSpec cks;
     CHECK(build_launch_spec(ck, cks).is_ok());
     std::unique_ptr<ProcessHandle> cp;
@@ -2689,6 +2727,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         claude_opts.harness = Harness::Claude;
         claude_opts.binary = "/usr/bin/claude";
         claude_opts.account_home = "/srv/claude";
+        claude_opts.wall.external_wall_wrapper = true;
         HarnessLaunchSpec claude_spec;
         CHECK(build_launch_spec(claude_opts, claude_spec).is_ok());
         CHECK(claude_spec.env.at("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") == "1024");
@@ -2700,6 +2739,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         codex_opts.harness = Harness::Codex;
         codex_opts.binary = "/usr/bin/codex";
         codex_opts.account_home = "/srv/codex";
+        codex_opts.wall.external_wall_wrapper = true;
         HarnessLaunchSpec codex_spec;
         CHECK(build_launch_spec(codex_opts, codex_spec).is_ok());
         CHECK(has_arg(codex_spec.argv, "agents.max_concurrent_threads_per_session=1024"));
@@ -2711,6 +2751,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         grok_opts.harness = Harness::Grok;
         grok_opts.binary = "/usr/bin/grok";
         grok_opts.account_home = "/srv/grok";
+        grok_opts.wall.external_wall_wrapper = true;
         HarnessLaunchSpec grok_spec;
         CHECK(build_launch_spec(grok_opts, grok_spec).is_ok());
         CHECK(grok_spec.env.at("GROK_MAX_CONCURRENT_SUBAGENTS") == "1024");
@@ -2722,6 +2763,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         muse_opts.harness = Harness::Muse;
         muse_opts.binary = "/usr/bin/muse";
         muse_opts.account_home = "/srv/muse";
+        muse_opts.wall.external_wall_wrapper = true;
         HarnessLaunchSpec muse_spec;
         CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
         CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=64"));
@@ -2736,6 +2778,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         agy_opts.harness = Harness::Antigravity;
         agy_opts.binary = "/usr/bin/agy";
         agy_opts.account_home = "/srv/agy";
+        agy_opts.wall.external_wall_wrapper = true;
         HarnessLaunchSpec agy_spec;
         CHECK(build_launch_spec(agy_opts, agy_spec).is_ok());
         CHECK(agy_spec.env.find("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") == agy_spec.env.end());

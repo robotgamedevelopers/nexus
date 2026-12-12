@@ -810,6 +810,76 @@ void test_walled_job_and_driver_enforcement() {
     }
 #endif
 
+
+#if defined(__linux__)
+    // Round 2 Finding #8: per-seat tmp_dir, ro_paths cred/harness/cross-seat refusal, and plan.env/EnvArgvGuard wiring.
+    {
+        const fs::path seat_a_rw = root / "seat_a_rw";
+        const fs::path seat_b_rw = root / "seat_b_rw";
+        const fs::path fake_home = root / "fake_user_home";
+        const fs::path fake_ssh = fake_home / ".ssh";
+        const fs::path fake_harness = state_dir / "harness";
+        const fs::path other_ai = state_dir / "ais" / "other-seat" / "memory";
+        const fs::path own_ai = state_dir / "ais" / "seat-a" / "memory";
+        for (const auto& d : {seat_a_rw, seat_b_rw, fake_ssh, fake_harness, other_ai, own_ai}) {
+            fs::create_directories(d);
+        }
+
+        // (a) Per-seat tmp_dir: seat-a and seat-b must get distinct TMPDIRs (state_dir/tmp/<seat>), not shared state_dir/tmp.
+        engine::PlatformWallEnforcer enf(state_dir.string());
+        auto find_env = [](const std::vector<std::string>& env, const std::string& prefix) -> std::string {
+            for (const auto& kv : env) {
+                if (kv.rfind(prefix, 0) == 0) return kv.substr(prefix.size());
+            }
+            return {};
+        };
+
+        jobs::WallSpec sa;
+        sa.profile_id = "seat-a";
+        sa.rw_paths = {seat_a_rw.string()};
+        sa.ro_paths = {own_ai.string()};
+        core::held::SpawnRequest ra;
+        ra.directory = seat_a_rw.string();
+        ra.argv = {"/bin/true"};
+        ra.environment = {"FOO=bar", "SSH_AUTH_SOCK=/tmp/evil-agent.sock"};
+        ra.inherit_environment = true;
+        CHECK(enf.wrap(sa, ra).ok());
+        CHECK(!ra.inherit_environment);
+        const std::string tmp_a = find_env(ra.environment, "TMPDIR=");
+        CHECK(!tmp_a.empty() && tmp_a.find("/tmp/seat-a") != std::string::npos);
+        CHECK(find_env(ra.environment, "FOO=") == "bar");
+        CHECK(find_env(ra.environment, "SSH_AUTH_SOCK=").empty());
+
+        jobs::WallSpec sb;
+        sb.profile_id = "seat-b";
+        sb.rw_paths = {seat_b_rw.string()};
+        core::held::SpawnRequest rb;
+        rb.directory = seat_b_rw.string();
+        rb.argv = {"/bin/true"};
+        CHECK(enf.wrap(sb, rb).ok());
+        const std::string tmp_b = find_env(rb.environment, "TMPDIR=");
+        CHECK(!tmp_b.empty() && tmp_b.find("/tmp/seat-b") != std::string::npos);
+        CHECK(tmp_a != tmp_b);
+
+        // (b) Secret value in request.environment must be refused by EnvArgvGuard.
+        core::held::SpawnRequest rsec;
+        rsec.directory = seat_a_rw.string();
+        rsec.argv = {"/bin/true"};
+        rsec.environment = {"LEAK=ghp_1234567890abcdefghijklmnopqrstuvwxyz"};
+        CHECK(!enf.wrap(sa, rsec).ok());
+
+        // (c) ro_paths containing ~/.ssh, state_dir/harness, or state_dir/ais/<other> must be refused.
+        for (const fs::path& bad_ro : {fake_ssh, fake_harness, other_ai}) {
+            jobs::WallSpec sbad = sa;
+            sbad.ro_paths = {bad_ro.string()};
+            core::held::SpawnRequest rbad;
+            rbad.directory = seat_a_rw.string();
+            rbad.argv = {"/bin/true"};
+            CHECK(!enf.wrap(sbad, rbad).ok());
+        }
+    }
+#endif
+
     eng.close();
     fs::remove_all(root, ec);
 }
