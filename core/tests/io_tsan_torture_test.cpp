@@ -1,6 +1,7 @@
 // Kernel Squad 8 Torture: 1-byte short-I/O, EINTR storm, SCM_RIGHTS / MSG_CTRUNC FD leak,
 // integer/signed-overflow bounds, and 16-thread TSan/ASan/UBSan concurrency hammer across Core L1..L7.
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -216,10 +217,7 @@ void torture_scm_rights_msg_ctrunc_and_unexpected() {
     const int fds_before = open_fds();
 
     {
-        platform::Handle a, b;
-        CHECK_OK(platform::local_pair(a, b));
-
-        // Build 20 real FDs to trigger MSG_CTRUNC (> 8 FD cmsg buffer inside recv_handle).
+        // Retain all 20 donors until the three independent receive cases finish.
         std::vector<platform::Handle> donor;
         std::vector<int> raw_fds;
         for (int i = 0; i < 10; ++i) {
@@ -231,33 +229,57 @@ void torture_scm_rights_msg_ctrunc_and_unexpected() {
             donor.push_back(std::move(q));
         }
 
-        // Round 1..5: stuff 20 FDs into recv_handle (MSG_CTRUNC) and check zero FDs leak!
-for (int r = 0; r < 5; ++r) {
-            char hbyte = 'H';
-            CHECK(send_scm_rights(a, &hbyte, 1, raw_fds));
-            platform::Handle got_h;
-            CHECK_REFUSED(platform::recv_handle(b, got_h), platform::Code::invalid);
-            CHECK(!got_h.valid());
+        {
+            platform::Handle a, b;
+            CHECK_OK(platform::local_pair(a, b));
+            // Require the descriptor-count refusal on every round of the same stream.
+            for (int r = 0; r < 5; ++r) {
+                char hbyte = 'H';
+                const bool sent = send_scm_rights(a, &hbyte, 1, raw_fds);
+                CHECK(sent);
+                if (!sent) break;
+                platform::Handle got_h;
+                CHECK_REFUSED(platform::recv_handle(b, got_h), platform::Code::invalid);
+                CHECK(!got_h.valid());
+            }
         }
         {
+            platform::Handle a, b;
+            CHECK_OK(platform::local_pair(a, b));
             std::vector<int> max_fds(253, raw_fds[0]);
             char hbyte = 'H';
-            CHECK(send_scm_rights(a, &hbyte, 1, max_fds));
-            platform::Handle got_h;
-            CHECK_REFUSED(platform::recv_handle(b, got_h), platform::Code::invalid);
-            CHECK(!got_h.valid());
+            const bool sent = send_scm_rights(a, &hbyte, 1, max_fds);
+            CHECK(sent);
+            if (sent) {
+                platform::Handle got_h;
+                const auto status = platform::recv_handle(b, got_h);
+                auto expected = platform::Code::invalid;
+#if defined(__APPLE__)
+                // Darwin can refuse this large batch in recvmsg before the descriptor count
+                // reaches recv_handle. The stream need not be at the next message boundary.
+                if (status.code == platform::Code::os && status.os_error == EMSGSIZE) {
+                    expected = platform::Code::os;
+                }
+#endif
+                CHECK_REFUSED(status, expected);
+                CHECK(!got_h.valid());
+            }
         }
-
-        // Stuff 4 SCM_RIGHTS FDs attached to plain data read by read_some().
-        std::vector<int> four(raw_fds.begin(), raw_fds.begin() + 4);
-        const char plain[] = "STUFFED!";
-        CHECK(send_scm_rights(a, plain, 8, four));
-        char buf[16] = {};
-        std::size_t got = 0;
-        platform::Status rs = platform::read_some(b, buf, sizeof buf, got);
-        // Should cleanly reject (invalid) or at minimum never leak any of the 4 FDs!
-        CHECK(!rs.ok());
-        donor.clear();
+        {
+            // Use a fresh stream so a previous OS refusal cannot affect the plain read.
+            platform::Handle a, b;
+            CHECK_OK(platform::local_pair(a, b));
+            std::vector<int> four(raw_fds.begin(), raw_fds.begin() + 4);
+            const char plain[] = "STUFFED!";
+            const bool sent = send_scm_rights(a, plain, 8, four);
+            CHECK(sent);
+            if (sent) {
+                char buf[16] = {};
+                std::size_t got = 0;
+                CHECK_REFUSED(platform::read_some(b, buf, sizeof buf, got), platform::Code::invalid);
+                CHECK(got == 0);
+            }
+        }
     }
     CHECK(open_fds() == fds_before);
 
