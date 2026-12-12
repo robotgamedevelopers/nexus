@@ -942,6 +942,15 @@ static bool env_name(const std::string& s) {
     return true;
 }
 
+// nova-secrets' seatName (^[A-Za-z0-9_-]+$), and never a leading '-', so a seat is never read as a flag.
+static bool seat_name(const std::string& s) {
+    if (s.empty() || s[0] == '-') return false;
+    for (const char c : s) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
 // v1's agePub: ^age1(pq1[0-9a-z]{1952}|[0-9a-z]{58})$
 static bool age_public_key(const std::string& s) {
     if (s.rfind("age1", 0) != 0) return false;
@@ -1123,55 +1132,54 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         return make_refusal(action, target, dec.capability, dec.domain, {},
                             "refused: vault management host unavailable for '" + action + "'");
     }
-    // v1's own checks before it runs a verb, answered with its one fixed error (tools/secrets/mcp.go).
-    {
-        std::string seat_arg, pub_arg;
-        args.get_string("seat", seat_arg);
-        args.get_string("publicKey", pub_arg);
-        if (action == "seat remove" && ascii_iequals(seat_arg, "owner")) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed);
-        }
-        if (action == "grant") {
-            const JsonValue* gv = args.find("names");
-            bool names_ok = gv != nullptr && gv->is_array() && !gv->array_val.empty() && gv->array_val.size() <= 64;
-            if (names_ok) {
-                for (const auto& n : gv->array_val) names_ok = names_ok && n.is_string() && env_name(n.string_val);
-            }
-            if (!names_ok || !age_public_key(pub_arg)) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed);
-            }
-        }
-    }
-    CommandSpec spec;
-    spec.program = dir.nova_bin_dir + "/nova-secrets";
-    spec.argv.push_back(spec.program);
+    // Each verb hands nova-secrets exactly the form its help gives, built from checked fields only; anything else is
+    // refused before it runs, with v1's one fixed error (tools/secrets/mcp.go):
+    //   seat list                          seat list
+    //   init (publicKey)                   init --recovery <age1>
+    //   seat add (seat, publicKey)         seat add <seat> <age1>
+    //   seat remove (seat)                 seat remove <seat>          (never the owner seat, as v1)
+    //   grant (seat, publicKey, names)     grant NAME[,NAME] --to <seat> --pub <age1>   (1 to 64 names, as v1)
+    // A seat is nova-secrets' seat name ([A-Za-z0-9_-]+, tools/secrets/main.go seatName) and never starts with '-';
+    // a key is an age public key; names are grant's alone.
+    //
+    // Which store: no --store is passed, so nova-secrets acts on the store of the login the broker runs as (its
+    // NOVA_SECRETS_STORE, else ~/.config/nova-secrets/store), with that login's seat. v1 instead ran these verbs on the
+    // calling AI's own vault on its account (<server>/vault/<ai>/<account>, tools/secrets/popup.go lockedSlot); v2's
+    // per-AI vault is the A3 C++ vault, which nova-secrets cannot open (row n2-fold-sops-age, not done). Which store
+    // v2 means for these verbs is an open question; until it is decided this keeps the server login's store.
     std::string seat, pubkey;
     args.get_string("seat", seat);
     args.get_string("publicKey", pubkey);
-    if (!seat.empty() && (has_ctrl_or_nul(seat) || is_spoof_cli_flag(seat))) {
-        return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid seat");
-    }
-    if (!pubkey.empty() && has_ctrl_or_nul(pubkey)) {
-        return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid publicKey");
-    }
-    std::vector<std::string> names;
-    if (const JsonValue* nv = args.find("names"); nv && nv->is_array()) {
-        for (const auto& n : nv->array_val) {
-            if (!n.is_string() || !valid_secret_name(n.string_val)) {
-                return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid secret name in names");
-            }
+    const JsonValue* names_val = args.find("names");
+    auto failed = [&]() { return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed); };
+    if (names_val != nullptr && action != "grant") return failed();
+    CommandSpec spec;
+    spec.program = dir.nova_bin_dir + "/nova-secrets";
+    spec.argv.push_back(spec.program);
+    if (action == "seat list") {
+        spec.argv.insert(spec.argv.end(), {"seat", "list"});
+    } else if (action == "init") {
+        if (!age_public_key(pubkey)) return failed();
+        spec.argv.insert(spec.argv.end(), {"init", "--recovery", pubkey});
+    } else if (action == "seat add") {
+        if (!seat_name(seat) || !age_public_key(pubkey)) return failed();
+        spec.argv.insert(spec.argv.end(), {"seat", "add", seat, pubkey});
+    } else if (action == "seat remove") {
+        if (!seat_name(seat) || ascii_iequals(seat, "owner")) return failed();
+        spec.argv.insert(spec.argv.end(), {"seat", "remove", seat});
+    } else if (action == "grant") {
+        if (!seat_name(seat) || !age_public_key(pubkey) || names_val == nullptr || !names_val->is_array() ||
+            names_val->array_val.empty() || names_val->array_val.size() > 64) {
+            return failed();
+        }
+        std::vector<std::string> names;
+        for (const auto& n : names_val->array_val) {
+            if (!n.is_string() || !env_name(n.string_val)) return failed();
             names.push_back(n.string_val);
         }
-    }
-    if (action == "grant") {
-        // nova-secrets' own form: grant NAME[,NAME] --to <seat> --pub <age1> (v1's mcp.go calls it so).
-        if (seat.empty()) return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed);
         spec.argv.insert(spec.argv.end(), {"grant", join_strings(names, ","), "--to", seat, "--pub", pubkey});
     } else {
-        split_ws_words(action, spec.argv);
-        if (!seat.empty()) spec.argv.push_back(seat);
-        if (!pubkey.empty()) spec.argv.push_back(pubkey);
-        spec.argv.insert(spec.argv.end(), names.begin(), names.end());
+        return failed();
     }
     spec.env = clean_nova_bridge_env(inherited_env, caller);
     const CommandOutput out = runner.run(spec, 60, {});

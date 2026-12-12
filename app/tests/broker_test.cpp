@@ -1155,7 +1155,9 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     admin_emma.is_admin = true;
     admin_emma.session_id = "sess-spot5-adm";
     const std::string sec_out = extract_text(
-        call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat add","seat":"ada","publicKey":"age1ada"})"), is_err);
+        call_tool_json(srv, admin_emma, 1, "nexus_secrets",
+                       std::string(R"({"action":"seat add","seat":"ada","publicKey":"age1)") + std::string(58, 'q') + R"("})"),
+        is_err);
     CHECK(!is_err && sec_out == "Done.");  // fixed answer, as v1: nova-secrets' own output never crosses
     // seat list answers only its fixed shape (vault audit L1): the mock's line is not one, so "None.".
     const std::string seat_list_out = extract_text(
