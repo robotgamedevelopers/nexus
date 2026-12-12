@@ -33,6 +33,7 @@
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 #include "sync/signin.h"
+#include "sync/signin_exit.h"
 #include "sync/wire.h"
 
 namespace {

@@ -2,6 +2,7 @@
 
 #include "launch_mode.h"
 #include "server/login_life.h"
+#include "sync/signin_exit.h"
 
 #include <errno.h>
 #include <fcntl.h>
