@@ -229,6 +229,12 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
         return Status::fail(ErrorCode::io_error, "cannot open temp file " + tmp, {}, {}, {},
                             "verify vault directory is writable and not a symlink", errno);
     }
+    struct stat st{};
+    if (::fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        const int e = errno;
+        return Status::fail(ErrorCode::io_error, "temp file is not a regular file: " + tmp, {}, {}, {},
+                            "remove non-regular file at " + tmp, e);
+    }
     if (::fchmod(fd.fd, 0600) != 0) {
         const int e = errno;
         ::unlink(tmp.c_str());
@@ -433,9 +439,15 @@ Status SlotLock::acquire(const std::string& lock_path, SlotLock& out) {
     out.handle_ = reinterpret_cast<std::intptr_t>(h);
     return Status::success();
 #else
-    const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) {
         return Status::fail(ErrorCode::io_error, "cannot open lock " + lock_path, {}, {}, {}, {}, errno);
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        const int e = errno;
+        ::close(fd);
+        return Status::fail(ErrorCode::io_error, "lock path is not a regular file: " + lock_path, {}, {}, {}, {}, e);
     }
     while (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EINTR) continue;

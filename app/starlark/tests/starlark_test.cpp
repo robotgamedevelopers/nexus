@@ -1582,9 +1582,21 @@ void test_symlink_and_fifo_star_files_ignored_c3() {
     CHECK(rep1.module_count == 1);
     const auto c1 = host.call("game/tools/ok.star", "ok", "[]");
     CHECK(c1.ok && c1.result_json == "7");
+    const fs::path outside_dir = tmp / "outside_dir";
+    fs::create_directories(outside_dir, ec);
+    { std::ofstream f(outside_dir / "escape.star", std::ios::binary); f << "def esc():\n    return 99\n"; }
+    CHECK(::symlink(outside_dir.c_str(), (tmp / "game" / "sprint").c_str()) == 0);
+    CHECK(::symlink(outside_dir.c_str(), (tmp / "prelude_link").c_str()) == 0);
+
+    const auto rep1b = host.load_game_tree(tmp.string());
+    CHECK(rep1b.ok);
+    CHECK(rep1b.module_count == 1);
+
     const auto rep2 = host.load_from_directory((tmp / "prelude").string());
     CHECK(rep2.ok);
     CHECK(rep2.module_count == 1);
+    const auto rep_dir_sym = host.load_from_directory((tmp / "prelude_link").string());
+    CHECK(!rep_dir_sym.ok);
     fs::remove_all(tmp, ec);
     std::printf("[PASS] test_symlink_and_fifo_star_files_ignored_c3\n");
 #endif

@@ -253,8 +253,9 @@ bool collect_modules_from_dirs(
             continue;
         }
         std::filesystem::path dp(dir);
-        if (!std::filesystem::exists(dp, ec) || !std::filesystem::is_directory(dp, ec)) {
-            err = "directory does not exist: " + dir;
+        const auto dp_st = std::filesystem::symlink_status(dp, ec);
+        if (ec || std::filesystem::is_symlink(dp_st) || !std::filesystem::is_directory(dp_st)) {
+            err = "directory does not exist or is a symlink: " + dir;
             return false;
         }
         std::vector<std::filesystem::path> files;
@@ -1148,8 +1149,9 @@ bool collect_game_tree_stat_stamp(
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path game_dir = fs::path(repo_root) / "game";
-    if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        out_error = "game directory does not exist: " + game_dir.string();
+    const auto game_st = fs::symlink_status(game_dir, ec);
+    if (ec || fs::is_symlink(game_st) || !fs::is_directory(game_st)) {
+        out_error = "game directory does not exist or is a symlink: " + game_dir.string();
         return false;
     }
 
@@ -1157,7 +1159,8 @@ bool collect_game_tree_stat_stamp(
     out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
-        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
+        const auto dst = fs::symlink_status(d, ec);
+        if (ec || fs::is_symlink(dst) || !fs::is_directory(dst)) continue;
         for (const auto& entry : fs::directory_iterator(d, ec)) {
             if (ec) break;
             const auto fst = entry.symlink_status(ec);
