@@ -122,6 +122,12 @@ Status OwnedLedger::load() { return store_->load(next_id_, entries_); }
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                             const std::string& how_to_stop, OwnedEntry& out) {
+    return declare_entry(owner, what, until_spec, how_to_stop, "", "", out);
+}
+
+Status OwnedLedger::declare_entry(const std::string& owner, const std::string& what, const std::string& until_spec,
+                                  const std::string& how_to_stop, const std::string& host, const std::string& job_id,
+                                  OwnedEntry& out) {
     if (owner.empty() || what.empty() || what.size() > kMaxOwnedWhatBytes || !single_line(what)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid what (1 line, 1..200 bytes)"};
     }
@@ -151,6 +157,8 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.declared_unix = now;
     entry.until_unix = until_unix;
     entry.how_to_stop = how_to_stop;
+    entry.ssh_host = host;
+    entry.ssh_job = job_id;
     entry.past_until = (until_unix > 0 && now >= until_unix);
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     entries_.push_back(entry);
@@ -201,19 +209,8 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     if (what.size() > kMaxOwnedWhatBytes) what.resize(kMaxOwnedWhatBytes);
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
-    Status s = declare(owner, what, "", stop, out);
-    if (!s.ok()) return s;
-    for (OwnedEntry& e : entries_) {
-        if (e.owner == owner && e.id == out.id) {
-            e.ssh_host = host;
-            e.ssh_job = job_id;
-            out = e;
-            Status us = store_->upsert(e);
-            if (!us.ok()) return us;
-            break;
-        }
-    }
-    return Status{};
+    // A restart immediately after the first row write must still let a retry find this job.
+    return declare_entry(owner, what, "", stop, host, job_id, out);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {
