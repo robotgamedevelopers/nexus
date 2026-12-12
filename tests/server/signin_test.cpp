@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cerrno>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1985,6 +1986,7 @@ void windowLater(const std::string& provider, std::string* trace = nullptr, bool
     CHECK(std::count(s.events.lines.begin(), s.events.lines.end(), "account a1: " + std::string(sync::kSignInWaiting)) == 1);
     server::SignInWait wait;
     constexpr auto budget = sync::kSignInDeadlineMs + 60000;
+    const auto requested = s.now;
     auto step = [&](const char* op, Poll expected) {
         std::string said;
         CHECK(s.hub->requestSignIn("a1", &said) && !leaks(said));
@@ -1996,9 +1998,10 @@ void windowLater(const std::string& provider, std::string* trace = nullptr, bool
         CHECK(snapshot.offers().size() == 1 && snapshot.offers().front().id == 1);
         CHECK(snapshot.sessions().size() == 1 && snapshot.sessions().front()->id == 1);
         if (trace) {
-            const bool timeout = poll == Poll::TimedOut || (early && !linked && s.now > budget);
+            // Reversed witness: the old command counted from invocation, even before login.
+            const bool timeout = early ? s.now - requested >= budget : poll == Poll::TimedOut;
             if (!trace->empty()) *trace += ",\n";
-            *trace += std::string("[op |-> \"") + op + "\", shown |-> " +
+            *trace += std::string("[op |-> \"") + op + "\", announced |-> " +
                 (poll == Poll::WaitingForWindow ? "TRUE" : "FALSE") + ", expired |-> " +
                 (timeout ? "TRUE" : "FALSE") + ", starts |-> " + std::to_string(s.runner.started.size()) + "]";
         }
@@ -2768,6 +2771,18 @@ const Group kGroups[] = {
 } // namespace
 
 int main(int argc, char** argv) {
+    if ((argc == 4 || argc == 5) && std::strcmp(argv[2], "6") == 0) {
+        // tlc_test SIMPLEWALK: provider, six fixed events, destination and optional reversed witness.
+        const std::string provider = argv[1];
+        if (provider != "claude" && provider != "antigravity") return 2;
+        if (argc == 5 && std::strcmp(argv[4], "--faulty-early") != 0) return 2;
+        std::string trace;
+        windowLater(provider, &trace, argc == 5);
+        std::ofstream out(argv[3]);
+        out << "---- MODULE WindowLaterTraceData ----\nTrace == <<\n" << trace << "\n>>\n====\n";
+        out.close();
+        return out && !failures ? 0 : 1;
+    }
     bool ran = false;
     for (const Group& g : kGroups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) {

@@ -498,7 +498,9 @@
   (:id "t-bl-boot-job" :type :task :title "A boot job runs the server as the person's user with nobody logged in (macOS launch daemon, Linux unit)" :state :todo)
   (:id "t-bl-no-keychain" :type :task :title "No read of the login keychain at start: each one found and moved into nexus's own store" :state :todo)
   (:id "t-bl-install-confirm" :type :task :title "install and the supervisor work under the boot job, and move a login-session server to it" :state :todo)
-  (:id "t-bl-window-later" :type :task :title "The window connects at login to a server already running; what needs the screen waits and says so" :state :todo)
+  (:id "t-bl-window-later" :type :task :title "The window connects at login to a server already running; what needs the screen waits and says so" :state :done
+   :note "A login window receives the existing server's offers. A browser or code card waits for a claim, with a server log and one command progress line. signin_unit_window_later and WindowLaterTrace cover a delayed attach and the active deadline in memory. Boot and desktop reboot checks belong to bl-boot-job and bl-every-platform."
+   :evidence ("tests/server/signin_test.cpp signin_unit_window_later" "models/WindowLaterTrace.tla tlc_window_later_claude tlc_window_later_antigravity tlc_window_later_early"))
   (:id "t-bl-filevault" :type :task :title "FileVault: what runs after the disk unlock and before the desktop login, measured and documented" :state :todo)
   (:id "t-bl-every-platform" :type :task :title "The server before login on macOS, Linux and Windows, each proved by a reboot with auto-login off" :state :todo)
   (:id "t-bl-v2" :type :task :title "v2's core is a boot service from its first layer" :state :todo)

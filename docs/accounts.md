@@ -593,10 +593,15 @@ names none, the server has no machine: no instance is on it, and it says so in i
 The same config may say `claude <absolute path>`: the `claude` program a claude account's sign-in runs
 (browser enrollment, described in [Sign-in](secrets.md#sign-in-a-claude-account-in-the-browser)). Without it the sign-in runs the first `claude` on the server's PATH.
 
-To have an account signed in, an AI runs `nexus-server config sign-in <account>` (over ssh too). It waits, asking the
-server once a second, and prints one line: `signed in` (at once when the account already is), or `refused: <why>`
-(no such account, a provider without in-app sign-in, no server, or not signed in within the sign-in's 10 minutes and
-one more). The person signs the account in in the browser from nexus's window; the AI sees nothing of the sign-in. A
+An AI can run `nexus-server config sign-in <account>` over ssh or locally. The command polls once a second.
+If the desktop has yet to start or the window is hidden, the command reports the wait once on stderr.
+At login, the window connects to the running server and receives the pending offer. Show the window to start
+the browser or code card. The command allows ten minutes plus one minute of grace from the first poll that
+sees an active sign-in. Disconnecting does not reset that budget.
+
+Stdout still carries just one line, `signed in` (immediately for an account already signed in) or
+`refused: <why>` (for example, an unknown account, an unsupported provider, no server or an expired wait).
+The AI sees nothing of the sign-in. A
 driver started after a sign-in runs under its AI's `limit` as every driver start does (below).
 
 ### How many sub-agents an AI runs

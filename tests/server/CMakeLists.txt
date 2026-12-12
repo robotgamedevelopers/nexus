@@ -266,6 +266,12 @@ foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_c
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+foreach(provider claude antigravity)
+    tlc_test(tlc_window_later_${provider} WindowLaterTrace WindowLaterTrace.cfg pass
+             SIMPLEWALK signin_test DATA WindowLaterTraceData SEED ${provider} STEPS 6)
+endforeach()
+tlc_test(tlc_window_later_early WindowLaterTrace WindowLaterTrace.cfg invariant PROPERTY WaitForClaim
+         SIMPLEWALK signin_test DATA WindowLaterTraceData SEED claude STEPS 6 FAULTY early)
 
 # Sign-in's processes for real, functional: the runner starting a FAKE `claude` (fake_claude.cpp: a made-up URL, a
 # listener on loopback, a made-up token) under a pty, the helper, the window's gate on loopback, the replay; the test
