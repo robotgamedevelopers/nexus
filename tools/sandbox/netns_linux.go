@@ -215,7 +215,7 @@ func enterRelay(w *wall) []refusal {
 		return []refusal{refuse("sandbox_failed", "--net-allow needs the relay nova-sandbox makes for its own child; run nova-sandbox itself, never its hidden child")}
 	}
 	defer unix.Close(fd)
-	return setupRelay(kernelOps{ch: fd}, w.netAllow)
+	return setupRelay(kernelOps{ch: fd}, w.netAllow, refuseUserns)
 }
 
 // kernelOps is relayOps on the real kernel, inside the wall's namespace.
@@ -320,14 +320,29 @@ func capLastCap() int {
 }
 
 // relayCheck says whether this kernel gives this program the relay's namespace: it starts
-// itself in one, doing nothing there.
+// itself in one and sets lo up there, as a --net-allow child does first.
 func relayCheck() error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, clientVerb, "noop", "-")
+	cmd := exec.Command(self, clientVerb, "lo-up", "-")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	namespaceAttr(cmd.SysProcAttr)
-	return cmd.Run()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return errors.New(msg)
+		}
+	}
+	return err
+}
+
+// loUpClient is the check's act inside the namespace: lo up, or why not, on stdout.
+func loUpClient() error {
+	err := kernelOps{}.loUp()
+	if err != nil {
+		fmt.Printf("lo up: %v", err)
+	}
+	return err
 }

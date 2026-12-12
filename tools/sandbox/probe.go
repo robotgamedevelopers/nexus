@@ -238,7 +238,7 @@ func acceptClose(l net.Listener, seen chan struct{}) {
 //	udp <addr>      one datagram sent to a UDP address
 //	resolve <name>  a lookup through the system resolver
 //	echo <addr>     a TCP connect that sends "ping" and must read "ping" back
-//	noop -          nothing at all
+//	lo-up -         Linux: set lo up (check runs it in the relay's namespace)
 //	tfo <addr>      Linux: a TCP Fast Open send (MSG_FASTOPEN), which connects
 //	listen tcp      Linux: listen() on a TCP socket that was never bound
 func probeClient(args []string) int {
@@ -264,8 +264,8 @@ func probeClient(args []string) int {
 		}
 	case "resolve":
 		_, err = net.LookupHost(arg)
-	case "noop": // nothing: check starts it in the relay's namespace, to see that it starts
-		return 0
+	case "lo-up": // Linux: check starts it in the relay's namespace, to see lo come up there
+		err = loUpClient()
 	case "echo":
 		err = echoClient(arg)
 	case "tfo", "listen":

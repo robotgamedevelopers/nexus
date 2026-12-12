@@ -89,7 +89,7 @@ func (f *fakeOps) dropCaps() error { f.calls = append(f.calls, "drop-caps"); ret
 func TestSetupRelayOrder(t *testing.T) {
 	t.Parallel()
 	f := newFakeOps()
-	require.Empty(t, setupRelay(f, []loopbackPort{{loopV4, 80}, {loopBoth, 5432}}))
+	require.Empty(t, setupRelay(f, []loopbackPort{{loopV4, 80}, {loopBoth, 5432}}, nsRefusal))
 	assert.Equal(t, []string{
 		"lo-up", "interfaces",
 		"listen 127.0.0.1:80", "send [4 0 80] fd=11", "close 11",
@@ -110,7 +110,7 @@ func TestSetupRelayRefusals(t *testing.T) {
 		says   string
 		listen bool // whether any listener was made
 	}{
-		{"lo will not come up", func(f *fakeOps) { f.failLo = syscall.EPERM }, pairs, "set lo up", false},
+		{"lo will not come up", func(f *fakeOps) { f.failLo = syscall.ENODEV }, pairs, "set lo up", false},
 		{"not a namespace of its own", func(f *fakeOps) { f.ifaces = []string{"lo", "eth0"} }, pairs, "not in a network namespace of its own", false},
 		{"no interface at all", func(f *fakeOps) { f.ifaces = nil }, pairs, "not in a network namespace of its own", false},
 		{"listen refused", func(f *fakeOps) { f.failList[relayAddr{false, 80}] = syscall.EADDRINUSE }, pairs, "could not listen on 127.0.0.1:80", true},
@@ -121,7 +121,7 @@ func TestSetupRelayRefusals(t *testing.T) {
 	for _, c := range cases {
 		f := newFakeOps()
 		c.set(f)
-		bad := setupRelay(f, c.pairs)
+		bad := setupRelay(f, c.pairs, nsRefusal)
 		require.Len(t, bad, 1, c.name)
 		assert.Equal(t, "sandbox_failed", bad[0].reason, c.name)
 		assert.Contains(t, bad[0].text, c.says, c.name)
@@ -134,12 +134,28 @@ func TestSetupRelayRefusals(t *testing.T) {
 	}
 }
 
+// nsRefusal stands in for refuseUserns: the kernel is not read in a unit test.
+func nsRefusal(err error) refusal { return usernsRefusal(err, "1", "/opt/nova/trial/bin/nova-sandbox") }
+
+// A namespace with no capability in it (Ubuntu's AppArmor restriction) is the namespace
+// refusal, exit 125, before any listener is made.
+func TestSetupRelayNoCapability(t *testing.T) {
+	t.Parallel()
+	f := newFakeOps()
+	f.failLo = fmt.Errorf("ioctl: %w", syscall.EPERM)
+	bad := setupRelay(f, []loopbackPort{{loopV4, 80}}, nsRefusal)
+	require.Len(t, bad, 1)
+	assert.Equal(t, "net_unenforceable", bad[0].reason)
+	assert.Contains(t, bad[0].text, "apparmor_restrict_unprivileged_userns=1")
+	assert.Equal(t, []string{"lo-up"}, f.calls, "nothing after lo")
+}
+
 // localhost on a namespace with no ::1: its IPv4 half stands, and nothing is refused.
 func TestSetupRelayLocalhostWithoutIPv6(t *testing.T) {
 	t.Parallel()
 	f := newFakeOps()
 	f.failList[relayAddr{true, 5432}] = fmt.Errorf("bind: %w", syscall.EADDRNOTAVAIL)
-	require.Empty(t, setupRelay(f, []loopbackPort{{loopBoth, 5432}}))
+	require.Empty(t, setupRelay(f, []loopbackPort{{loopBoth, 5432}}, nsRefusal))
 	assert.Equal(t, [][]byte{{4, 21, 56}, relayEnd}, f.sentHdrs)
 }
 

@@ -92,11 +92,18 @@ type relayOps interface {
 // lo alone; each listener made, sent and closed; the end sent; every capability dropped.
 // A refusal leaves no command run: the child exits, the parent sees the end of the
 // socket and reports the child's status.
-func setupRelay(ops relayOps, list []loopbackPort) []refusal {
+//
+// nsRefusal says why when the namespace gives the child no capability to set lo up:
+// Ubuntu's AppArmor restriction lets the namespace be made and then denies every
+// capability in it, so this, and not the start, is where that kernel says no.
+func setupRelay(ops relayOps, list []loopbackPort, nsRefusal func(error) refusal) []refusal {
 	fail := func(format string, a ...any) []refusal {
 		return []refusal{refuse("sandbox_failed", "--net-allow: "+format, a...)}
 	}
 	if err := ops.loUp(); err != nil {
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			return []refusal{nsRefusal(err)}
+		}
 		return fail("the wall's network namespace could not set lo up: %v", err)
 	}
 	names, err := ops.interfaces()
@@ -176,11 +183,11 @@ func readRelay(recv func() ([]byte, int, error), want []relayAddr) ([]relayListe
 // is /proc/sys/kernel/apparmor_restrict_unprivileged_userns as read ("" when absent);
 // self is this program's path, which an AppArmor profile would name.
 func usernsRefusal(err error, restrict, self string) refusal {
-	why := fmt.Sprintf("this kernel refused it a user and network namespace (%v)", err)
+	why := fmt.Sprintf("this kernel refused it a usable user and network namespace (%v)", err)
 	if strings.TrimSpace(restrict) == "1" {
-		why = fmt.Sprintf("this kernel lets a program make a user namespace only when an AppArmor profile allows it "+
-			"(kernel.apparmor_restrict_unprivileged_userns=1), and none allows %s (%v); a profile attached to that path "+
-			"that allows userns, as the fleet's nexus-bwrap-apparmor writes for bubblewrap, lets it", self, err)
+		why = fmt.Sprintf("this kernel gives a program no capability in a user namespace it makes unless an AppArmor "+
+			"profile allows it userns (kernel.apparmor_restrict_unprivileged_userns=1), and none allows %s (%v); a profile "+
+			"attached to that path that allows userns, as the fleet's nexus-bwrap-apparmor writes for bubblewrap, lets it", self, err)
 	}
 	return refuse("net_unenforceable", "--net-allow on Linux runs the command in a network namespace of its own, "+
 		"where only the named loopback pairs are relayed out, and %s; the wall refuses rather than open the port on "+
