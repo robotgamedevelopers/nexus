@@ -110,7 +110,8 @@ RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl);
 void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                               std::string& out) const {
+                               std::string& out, bool* token_hit_at_end) const {
+    if (token_hit_at_end) *token_hit_at_end = false;
     std::string_view cur = input;
     // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : tbl.rules) {
@@ -137,6 +138,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
             }
             out.append(cur.data() + copied, i - copied);
             out.append(scratch.repl);
+            if (token_hit_at_end && cur[i] != '-' && i + hit_len == cur.size()) *token_hit_at_end = true;
             i += hit_len;
             copied = i;
             continue;
@@ -247,7 +249,8 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
     RedactScratch scratch;
     std::string out;
-    redactor_.scrub_into_with(*tbl, slice, scratch, out);
+    bool token_hit_at_end = false;
+    redactor_.scrub_into_with(*tbl, slice, scratch, out, &token_hit_at_end);
     if (opens_pem) {
         pem_.enter();
     } else if (forced && out == slice) {
@@ -258,7 +261,9 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
-    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
+    } else if (emit_len > 0 && token_hit_at_end && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
+        // Only a structural token cut by the emit boundary continues into the held bytes; any other redaction in
+        // the slice says nothing about them (they may be the "-----BEGIN" or "Bearer" that guards what follows).
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());
     }
