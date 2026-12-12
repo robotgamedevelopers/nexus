@@ -78,8 +78,8 @@ struct Bootstrap {
     // from before it. The link sets it afresh before every bootstrap (ClientLink::Options::uiBundleStamp).
     std::optional<std::string> uiBundle;
     // Run the command on this machine, in the login shell, with no ssh (`/bin/sh -c` and the line ssh would run):
-    // nexus-link-relay's --local, for the window on Windows whose server is the one in WSL2, beside the relay. The host
-    // is then only a name for messages.
+    // the desktop's local server or nexus-link-relay's --local in WSL2. The host is then only a name for messages.
+    // Both ends use numeric loopback regardless of udpAddress or the link's preset address.
     bool local = false;
 };
 
@@ -111,8 +111,13 @@ Command bootstrapCommand(const Bootstrap& b);
 // command printed on standard error among it, never the key), when ssh fails or prints no CONNECT line.
 bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why);
 
-// The numeric address of the host ssh reaches: ssh's own HostName for it (`ssh -G host`, run with `run`), resolved,
-// IPv4 first.
-bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why);
+// A desktop's own server has one address for both the client and the server bind. The name is
+// only a label on that path. An explicit ssh destination (including user@host) is a separate path.
+bool localServerName(std::string_view name);
+
+// Local always resolves to numeric loopback, without ssh or DNS. For a remote server, take the
+// preset numeric address if supplied, otherwise resolve ssh's HostName (ssh -G), IPv4 first.
+bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why,
+                 std::string_view preset = {});
 
 } // namespace nexus::link

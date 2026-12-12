@@ -15,6 +15,7 @@ namespace nexus::link {
 
 namespace {
 
+constexpr char kLocalAddress[] = "127.0.0.1";
 const char kConnect[] = "NEXUS CONNECT ";
 
 std::string quoted(const std::string& word) {
@@ -169,8 +170,8 @@ Command bootstrapCommand(const Bootstrap& b) {
     if (b.askRunning) {
         variables.push_back(std::string(kAskRunningVariable) + "=1");
     }
-    if (!b.udpAddress.empty()) {
-        variables.push_back(std::string(kUdpAddressVariable) + "=" + b.udpAddress);
+    if (b.local || !b.udpAddress.empty()) {
+        variables.push_back(std::string(kUdpAddressVariable) + "=" + (b.local ? kLocalAddress : b.udpAddress));
     }
     std::vector<std::string> command;
     if (!variables.empty()) {
@@ -268,7 +269,20 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
     return false;
 }
 
-bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why) {
+bool localServerName(std::string_view name) {
+    return name == "localhost" || name == kLocalAddress || name == "::1" || name == "[::1]";
+}
+
+bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why,
+                 std::string_view preset) {
+    if (b.local) {
+        *ip = kLocalAddress;
+        return true;
+    }
+    if (!preset.empty()) {
+        *ip = preset;
+        return true;
+    }
     if (!sshHostUsable(b.host, why))
         return false;
     Command c;

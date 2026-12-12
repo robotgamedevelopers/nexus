@@ -35,7 +35,7 @@ class ClientLink {
 public:
     struct Options {
         Bootstrap bootstrap;
-        std::string ip;                     // the server's numeric address; empty: resolveHost
+        std::string ip;                     // preset numeric address for a remote server only
         std::function<void()> wake;         // called on the link's thread when poll has something new
         // The window's client id (server/server.h validClientId); empty: one made for this link, "window-" and 16
         // random hex digits, so that two windows, or two launches of one, never share one.
