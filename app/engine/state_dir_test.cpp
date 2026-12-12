@@ -55,11 +55,12 @@ std::string read_all(cp::Handle& h) {
 }
 
 // `core place-app --root <root> --app <lib> --sign-seeds ... --activate`: the build id it prints.
-std::string place_app(const std::string& home, const std::string& root) {
+// NEXUS_SD_APP_LIB is the test-rpc twin (it answers store.put/store.get); NEXUS_SD_PROD_APP_LIB the production module.
+std::string place_app(const std::string& home, const std::string& root, const char* app_lib = NEXUS_SD_APP_LIB) {
     cp::Handle out_r, out_w;
     SD_CHECK(cp::local_pair(out_r, out_w).ok());
     cp::SpawnOptions sp;
-    sp.argv = {NEXUS_SD_CORE_BIN, "place-app", "--root", root, "--app", NEXUS_SD_APP_LIB, "--sign-seeds", kSignSeeds,
+    sp.argv = {NEXUS_SD_CORE_BIN, "place-app", "--root", root, "--app", app_lib, "--sign-seeds", kSignSeeds,
                "--activate"};
     sp.inherit_environment = false;
     sp.environment = clean_env(home);
@@ -158,6 +159,25 @@ void override_beats_app_root(const std::string& base) {
     std::printf("[PASS] NEXUS_ENGINE_STATE_DIR beats the parent of NEXUS_APP_ROOT\n");
 }
 
+// Security audit X1: the production module, started exactly as core starts it, refuses store.put and store.get
+// over the interface (they take any kind and key with no caller check), and nothing is written.
+void production_module_refuses_store_ops(const std::string& base) {
+    const std::string home = base + "/home-prod", root = home + "/.nexus/core";
+    fs::create_directories(home + "/.nexus");
+    const std::string id = place_app(home, root, NEXUS_SD_PROD_APP_LIB);
+    const std::string put = start_once(home, root, id,
+        "{\"op\":\"store.put\",\"kind\":\"driver_session\",\"key\":\"x1\",\"value\":\"{}\"}");
+    std::printf("production put: %s\n", put.c_str());
+    SD_CHECK(put.find("\"ok\":false") != std::string::npos);
+    SD_CHECK(put.find("test-only engine op") != std::string::npos);
+    const std::string get = start_once(home, root, id,
+        "{\"op\":\"store.get\",\"kind\":\"driver_session\",\"key\":\"x1\"}");
+    std::printf("production get: %s\n", get.c_str());
+    SD_CHECK(get.find("\"ok\":false") != std::string::npos);
+    SD_CHECK(get.find("\"found\"") == std::string::npos);
+    std::printf("[PASS] the production module refuses store.put and store.get (X1)\n");
+}
+
 // A server start of nexus-engine with `extra_env` must be refused with `want` on stderr. The core end is closed at
 // once, so an engine that does not refuse fails its handshake instead of hanging the test.
 void engine_start_is_refused(const std::string& base, const std::string& extra_env, const std::string& want) {
@@ -193,6 +213,7 @@ int main() {
     fs::create_directories(base);
     two_starts_share_one_store(base);
     override_beats_app_root(base);
+    production_module_refuses_store_ops(base);
     engine_start_is_refused(base, "", "no durable state dir");
     engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=relative-state", "NEXUS_ENGINE_STATE_DIR must be an absolute path");
     fs::remove_all(base);

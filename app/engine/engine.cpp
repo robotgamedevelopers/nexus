@@ -114,13 +114,15 @@ private:
     std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
         if (session_id != 0) {
             const std::string exact = std::to_string(session_id);
-            if (drivers_.session(exact) != nullptr) return exact;
+            const drivers::SessionSnapshot* es = drivers_.session(exact);
+            if (es != nullptr && es->launch_configured) return exact;
         }
         const std::string target_low = bus::ascii_lower(recipient_ai);
         std::string fallback;
         for (const auto& id : drivers_.session_ids()) {
             const drivers::SessionSnapshot* snap = drivers_.session(id);
-            if (snap == nullptr) continue;
+            // Only a configured session is an AI's: a recovered record with no configured launch is no recipient.
+            if (snap == nullptr || !snap->launch_configured) continue;
             if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
             if (snap->driver_alive && !snap->driver_down) return id;
             if (fallback.empty()) fallback = id;
@@ -309,6 +311,16 @@ std::string run_day1_nova_cli_bridge(
 
 std::string bytes_to_str(store::ByteSpan sp) {
     return std::string(reinterpret_cast<const char*>(sp.data()), sp.size());
+}
+
+// A stored value handed to game or view Starlark as JSON (audit X13): parsed and serialised again, never spliced, so
+// a record that is not one whole JSON value reads as null and cannot reshape the reply around it.
+std::string stored_json(store::ByteSpan sp) {
+    namespace jl = nexus::starlark::detail;
+    jl::JsonValue v;
+    std::string err;
+    if (!jl::parse_json(bytes_to_str(sp), v, err)) return "null";
+    return dump_jv(v);
 }
 
 void blend_pixel(std::uint8_t* dst, std::uint32_t rgba) noexcept {
@@ -1254,7 +1266,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             return true;
         }
         out_json = "{\"exists\":true,\"version\":" + std::to_string(rec.version) +
-                   ",\"value\":" + bytes_to_str(rec.value) + "}";
+                   ",\"value\":" + stored_json(rec.value) + "}";
         return true;
     }
 
@@ -1269,7 +1281,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             if (i > 0) arr += ",";
             arr += "{\"key\":" + jl::json_escape(recs[i].key) +
                    ",\"version\":" + std::to_string(recs[i].version) +
-                   ",\"value\":" + bytes_to_str(recs[i].value) + "}";
+                   ",\"value\":" + stored_json(recs[i].value) + "}";
         }
         arr += "]";
         out_json = std::move(arr);
@@ -1341,7 +1353,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             out_json = "null";
             return true;
         }
-        out_json = bytes_to_str(rec.value);
+        out_json = stored_json(rec.value);
         return true;
     }
 
@@ -1354,7 +1366,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         std::string arr = "[";
         for (std::size_t i = 0; i < recs.size(); ++i) {
             if (i > 0) arr += ",";
-            arr += bytes_to_str(recs[i].value);
+            arr += stored_json(recs[i].value);
         }
         arr += "]";
         out_json = std::move(arr);
@@ -1387,8 +1399,14 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
                 const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
                 if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                // fleet_history is the append-only record this commit writes; a fleet kind never names it.
+                if (kind->empty() || *kind == "history" ||
+                    kind->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos) {
+                    return store::Status::refused("fleet kind must be lowercase letters, digits, '_' or '-', and "
+                                                  "not 'history': " + *kind);
+                }
                 const auto prev_rec = tx.get("fleet_" + *kind, *name);
-                const std::string before_s = prev_rec ? bytes_to_str(prev_rec->value) : "null";
+                const std::string before_s = prev_rec ? stored_json(prev_rec->value) : "null";
                 std::string after_s = "null";
                 if (*op == "remove") {
                     if (auto es = tx.erase("fleet_" + *kind, *name); !es.is_ok()) return es;
@@ -1454,7 +1472,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const auto hr = ho.count("rev") ? jv_int(ho.at("rev")) : std::nullopt;
                 if (!hr || *hr <= after_rev) continue;
             }
-            matched.push_back(raw);
+            matched.push_back(dump_jv(hv));
         }
         const bool more = max_count > 0 && static_cast<std::int64_t>(matched.size()) > max_count;
         if (more) matched.resize(static_cast<std::size_t>(max_count));
@@ -1616,6 +1634,29 @@ std::string first_error_line(const std::string& err) {
 
 } // namespace
 
+#if !defined(NEXUS_ENGINE_TEST_RPC)
+#define NEXUS_ENGINE_TEST_RPC 0
+#endif
+
+bool UnifiedServerEngine::test_rpc_ops_in_build() noexcept { return NEXUS_ENGINE_TEST_RPC != 0; }
+
+namespace {
+
+// Audit X1: ops that take any kind, key, module or session with no per-caller check. They exist for tests only:
+// compiled in only by the test variant (nexus_app_engine_test_rpc, NEXUS_ENGINE_TEST_RPC=1) and refused in every
+// production build, whatever the caller. Production reaches the store only through the owning layer's own ops.
+bool is_test_only_op(std::string_view op) {
+    return op == "store.put" || op == "store.get" || op == "cursor.set_working" || op == "starlark.call";
+}
+
+std::string test_only_refusal(std::string_view what) {
+    return "{\"ok\":false,\"error\":\"forbidden: " + std::string(what) +
+           " is a test-only engine op, refused in production builds (security audit X1: it carries no per-caller "
+           "authorization); use the owning layer's own op\"}";
+}
+
+} // namespace
+
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     std::string reply = handle_rpc_inner(caller_ai, request_json);
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
@@ -1648,6 +1689,12 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             const auto& params = *obj.at("params").as_object();
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
+            if (tool_name == "nexus_game_call" && !test_rpc_ops_in_build()) {
+                // starlark.call by another name: any module, any fn, any args, no caller check (audit X1).
+                return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":"
+                       "\"forbidden: nexus_game_call is a test-only engine op, refused in production builds "
+                       "(security audit X1)\"}}";
+            }
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
                 const auto& a = *params.at("arguments").as_object();
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
@@ -1674,6 +1721,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
     const std::string op = (obj.count("op") && obj.at("op").as_string()) ? *obj.at("op").as_string() : "";
+    if (is_test_only_op(op) && !test_rpc_ops_in_build()) {
+        return test_only_refusal(op);
+    }
     if (op == "nova.cli.bridge") {
         if (!cfg_.day1_bridge_nova_clis) {
             return "{\"ok\":false,\"error\":\"day1_bridge_nova_clis disabled\"}";
@@ -1945,7 +1995,7 @@ bool UnifiedWindowEngine::dispatch_view_capability(
             return true;
         }
         out_json = "{\"exists\":true,\"version\":" + std::to_string(rec->version) +
-                   ",\"value\":" + bytes_to_str(rec->value) + "}";
+                   ",\"value\":" + stored_json(rec->value) + "}";
         return true;
     }
 
@@ -1958,7 +2008,7 @@ bool UnifiedWindowEngine::dispatch_view_capability(
             if (i > 0) arr += ",";
             arr += "{\"key\":" + jl::json_escape(recs[i].key) +
                    ",\"version\":" + std::to_string(recs[i].version) +
-                   ",\"value\":" + bytes_to_str(recs[i].value) + "}";
+                   ",\"value\":" + stored_json(recs[i].value) + "}";
         }
         arr += "]";
         out_json = std::move(arr);
@@ -1972,7 +2022,7 @@ bool UnifiedWindowEngine::dispatch_view_capability(
         std::string arr = "[";
         for (std::size_t i = 0; i < recs.size(); ++i) {
             if (i > 0) arr += ",";
-            arr += bytes_to_str(recs[i].value);
+            arr += stored_json(recs[i].value);
         }
         arr += "]";
         out_json = std::move(arr);
@@ -2673,6 +2723,13 @@ Status run_ssp_client_e2e(
     bool send_shutdown,
     SspClientReport& out_report) {
     out_report = SspClientReport{};
+    if (!UnifiedServerEngine::test_rpc_ops_in_build()) {
+        // The drill writes a fictional fleet machine and sprint stream into the server's store through starlark.call
+        // and cursor.set_working, test-only ops a production server refuses (security audit X1).
+        return Status{Code::invalid, 0,
+                      "ssp-client is a test drill (it writes fleet and sprint records through test-only ops): "
+                      "run it from nexus-engine-test-rpc against a nexus-engine-test-rpc ssp-server"};
+    }
     if (client_cfg.state_dir.empty()) {
         return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
     }

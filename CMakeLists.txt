@@ -82,13 +82,15 @@ if(NOT NEXUS_V1_LEGACY)
         endif()
 
         add_executable(v2_full_stack_e2e_test tests/v2_full_stack_e2e_test.cpp)
-        target_link_libraries(v2_full_stack_e2e_test PRIVATE nexus_app_engine)
+        # Drives the X1 test-only ops (store.put/get, starlark.call, cursor.set_working), so it links and spawns the
+        # test-rpc twins of the engine; production nexus-engine and application refuse those ops.
+        target_link_libraries(v2_full_stack_e2e_test PRIVATE nexus_app_engine_test_rpc)
         target_compile_options(v2_full_stack_e2e_test PRIVATE ${v2_e2e_warnings})
         target_compile_definitions(v2_full_stack_e2e_test PRIVATE
-            NEXUS_E2E_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
-            NEXUS_E2E_APP_MODULE="$<TARGET_FILE:application>"
+            NEXUS_E2E_ENGINE_BIN="$<TARGET_FILE:nexus-engine-test-rpc>"
+            NEXUS_E2E_APP_MODULE="$<TARGET_FILE:application_test_rpc>"
             NEXUS_E2E_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
-        add_dependencies(v2_full_stack_e2e_test nexus-engine application)
+        add_dependencies(v2_full_stack_e2e_test nexus-engine-test-rpc application_test_rpc)
         set_target_properties(v2_full_stack_e2e_test PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 

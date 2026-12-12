@@ -13,7 +13,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -84,10 +86,30 @@ Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&,
     return Status::ok();
 }
 
+// The tests' stand-in for the server's configuration (ais.json, accounts.json): configure() records a session's
+// launch here as well as giving it to the manager, and every manager these helpers open asks it as its launch
+// authority, so a reopened manager starts what was configured, never what a stored record says (audit X1).
+std::map<std::string, SessionConfig>& test_config() {
+    static std::map<std::string, SessionConfig> cfgs;
+    return cfgs;
+}
+
+std::optional<SessionConfig> test_launch_authority(const std::string& session_id) {
+    const auto it = test_config().find(session_id);
+    if (it == test_config().end()) return std::nullopt;
+    return it->second;
+}
+
+Status configure(DriverSessionManager& m, const SessionConfig& cfg) {
+    test_config()[cfg.session_id] = cfg;
+    return m.create_or_update_session(cfg);
+}
+
 Status open_test_mgr(st::Store& store, ProcessHost& host, std::string guid, std::string home,
                      std::unique_ptr<DriverSessionManager>& out, DriverFaultToggles faults = {},
                      std::uint64_t now_ms = 0) {
-    Status s = DriverSessionManager::open(store, host, std::move(guid), std::move(home), out, faults, now_ms);
+    Status s = DriverSessionManager::open(store, host, std::move(guid), std::move(home), out, faults, now_ms,
+                                          test_launch_authority);
     if (s.is_ok() && out) out->set_wall_wrapper(test_pass_through_wall);
     return s;
 }
@@ -97,7 +119,7 @@ Status open_swap_test_mgr(st::Store& store, ProcessHost& host, std::string guid,
                           std::unique_ptr<DriverSessionManager>& out, DriverFaultToggles faults = {},
                           std::uint64_t now_ms = 0, DriverSessionManager::AdminAuthority authority = {}) {
     Status s = DriverSessionManager::open_for_swap(store, host, std::move(guid), std::move(home), live, out, faults,
-                                                   now_ms, std::move(authority));
+                                                   now_ms, std::move(authority), test_launch_authority);
     if (s.is_ok() && out) out->set_wall_wrapper(test_pass_through_wall);
     return s;
 }
@@ -571,7 +593,7 @@ void test_credits_reset_at_hold_and_auto_wake() {
     cfg.harness = Harness::Mock;
     cfg.account = "codex-acct";
     cfg.binary = "/bin/mock";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     CHECK(mgr->submit_prompt("10", "hello", nullptr, false).is_ok());
     // Report UsageLimit with reset_at = 2000s (2,000,000 ms).
@@ -611,7 +633,7 @@ void test_poll_session_reaps_eof_on_a_later_poll_without_sleeping() {
         cfg.ai_name = "eof-ai";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->start_driver(id).is_ok());
         CHECK(mgr->session(id)->driver_alive);
     };
@@ -680,7 +702,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->session("42")->global_id == "guid-a.42");
 
         // Turn 1 opens; prompt 2 queues instead of overlapping (OneTurn).
@@ -827,6 +849,10 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
 
     HarnessUpdaterEngine eng2;
     CHECK(eng2.load_from_store(*store).is_ok());
+    // A stored book makes no harness used; a configured AI's use() does, and its state is merged in then.
+    CHECK(eng2.book("claude") == nullptr);
+    eng2.use("claude", "/configured/claude");
+    CHECK(eng2.book("claude")->program == "/configured/claude");
     CHECK(eng2.book("claude")->installed_version == "2.1.322");
     CHECK(eng2.book("claude")->refused_versions.count("2.1.321") == 1);
 
@@ -917,7 +943,7 @@ void test_real_os_subprocess_cli() {
     cfg.account_home = acp_home.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
     CHECK(mgr->start_driver("1").is_ok());
 
     CHECK(mgr->submit_prompt("1", "real subprocess ping", nullptr, false).is_ok());
@@ -1001,7 +1027,7 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
     cfg.ai_name = "emma";
     cfg.harness = Harness::Mock;
     cfg.binary = "/bin/mock";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     const std::string fake_tok = "sk-ant-api03-fictionalSecretToken9988776655";
     const std::string fake_pem_body = "MIIFAKENOFACTORYKEYBODY99887766";
@@ -1130,7 +1156,7 @@ void test_claude_steer_emits_stream_json() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Claude;
         cfg.binary = "/bin/claude";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->submit_prompt("s-claude", "initial prompt", nullptr, false).is_ok());
         const std::size_t before_steer = written.size();
         CHECK(before_steer >= 1);
@@ -1224,7 +1250,7 @@ void test_claude_steer_emits_stream_json() {
         sc.ai_name = "emma";
         sc.harness = Harness::Claude;
         sc.binary = "/bin/claude";
-        CHECK(mgr->create_or_update_session(sc).is_ok());
+        CHECK(configure(*mgr, sc).is_ok());
         CHECK(mgr->submit_prompt("s-cl-to", "initial prompt", nullptr, false).is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
         CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", true, nullptr, 1500).is_ok());
@@ -1266,7 +1292,7 @@ void test_claude_steer_emits_stream_json() {
         sc.ai_name = "emma";
         sc.harness = Harness::Claude;
         sc.binary = "/bin/claude";
-        CHECK(mgr->create_or_update_session(sc).is_ok());
+        CHECK(configure(*mgr, sc).is_ok());
         CHECK(mgr->submit_prompt("s-cl-r2", "initial prompt", nullptr, false).is_ok());
         CHECK(mgr->session("s-cl-r2")->open_turn == 1);
         CHECK(mgr->steer_open_turn("s-cl-r2", "untaken-second-result-steer", true, nullptr, 1500).is_ok());
@@ -1752,7 +1778,7 @@ void test_codex_generated_image_staging_and_adapter() {
     sc.account_home = home.string();
     sc.project_dir = cwd.string();
     sc.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(sc).is_ok());
+    CHECK(configure(*mgr, sc).is_ok());
     CHECK(mgr->submit_prompt("codex-1", "make a poster", nullptr, false).is_ok());
     CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
     CHECK(mgr->session("codex-1")->open_turn == 0);
@@ -1786,7 +1812,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     // Open a peer turn on Antigravity (QUEUES) with an active background subagent + blocked BusQuery MCP wait.
     std::uint64_t turn_num = 0;
@@ -1870,7 +1896,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     CHECK(mgr->apply_antigravity_quota_json("agy-u1", cloud_code_json, 1796500000000ULL).is_ok());
     CHECK(mgr->submit_prompt("agy-u1", "report usage", nullptr, false).is_ok());
@@ -1918,7 +1944,7 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
     CHECK(mgr->submit_prompt("agy-seal", "write a long reply", nullptr, false).is_ok());
 
     // Stream first partial chunk (held in `growing_text`, unsealed).
@@ -1970,7 +1996,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     // 1. Direct human prompt with zero tools and zero text MUST still surface ErrorCode::Harness!
     CHECK(mgr->submit_prompt("agy-silent", "Hello Emma", nullptr, false).is_ok());
@@ -2082,7 +2108,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
     CHECK(mgr->start_driver("agy-fifo").is_ok());
 
     // 1. P0 (id: 3) opens, spawns background subagent, replies, and parks waiting on subagent at t=1300ms.
@@ -2417,7 +2443,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg_closed.account_home = room_default.string();
         cfg_closed.project_dir = nbs_tmp.path.string();
         CHECK(!cfg_closed.native_bus_sender);
-        CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
+        CHECK(configure(*mgr, cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
         const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
@@ -2430,7 +2456,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg_open.account_home = room_enabled.string();
         cfg_open.project_dir = nbs_tmp.path.string();
         cfg_open.native_bus_sender = true;
-        CHECK(mgr->create_or_update_session(cfg_open).is_ok());
+        CHECK(configure(*mgr, cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
         const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
@@ -2453,7 +2479,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg.harness = Harness::Mock;
         cfg.account = "codex-main";
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         std::uint64_t t1 = 0;
         CHECK(mgr->submit_prompt("s1", "hello", &t1, false).is_ok());
@@ -2631,7 +2657,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             cfg.harness = Harness::Mock;
             cfg.account = "shared-pro";
             cfg.binary = "/bin/mock";
-            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(configure(*mgr, cfg).is_ok());
         }
         // Exhaust sib2 on shared-pro with pending wake:
         std::uint64_t t_sib2 = 0;
@@ -2975,7 +3001,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         cfg.account = "pro-acct";
         cfg.binary = "/bin/mock";
         cfg.max_subagents = 512;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         std::uint64_t t1 = 0;
         CHECK(mgr->submit_prompt("s-cred", "work", &t1, false).is_ok());
@@ -3077,7 +3103,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             cfg.ai_name = "emma";
             cfg.harness = Harness::Mock;
             cfg.binary = "/bin/mock";
-            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(configure(*mgr, cfg).is_ok());
             CHECK(mgr->submit_prompt("s-restart", "before-restart", nullptr, false).is_ok());
             store->abandon_lock_for_test();
         }
@@ -3121,7 +3147,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->submit_prompt("s-ul0", "first", nullptr, false).is_ok());
 
         proto::Error ue;
@@ -3154,7 +3180,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
         cfg.account_has_fallback = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->submit_prompt("s-qz", "first", nullptr, false).is_ok());
 
         proto::MeterUpdate mu;
@@ -3183,7 +3209,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->submit_prompt("s-derr", "first", nullptr, false).is_ok());
 
         proto::Done dn;
@@ -3214,7 +3240,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             cfg.harness = Harness::Mock;
             cfg.binary = "/bin/mock";
             cfg.account = kind == 0 ? "acct-si" : "acct-ul";
-            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(configure(*mgr, cfg).is_ok());
             CHECK(mgr->submit_prompt(cfg.session_id, "first", nullptr, false).is_ok());
 
             proto::Error er;
@@ -3255,7 +3281,7 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         std::uint64_t t1 = 0, t2 = 99;
         CHECK(mgr->submit_prompt("s-drain", "prompt-A", &t1).is_ok());
@@ -3298,7 +3324,7 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         std::uint64_t t1 = 0;
         CHECK(mgr->submit_prompt("s-fifo", "prompt-A", &t1).is_ok());
@@ -3355,7 +3381,7 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
             cfg.harness = Harness::Mock;
             cfg.binary = "/bin/mock";
             cfg.account = kind == 0 ? "acct-nc" : "acct-ul";
-            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(configure(*mgr, cfg).is_ok());
 
             CHECK(mgr->submit_prompt(cfg.session_id, "prompt-A").is_ok());
             CHECK(mgr->submit_prompt(cfg.session_id, "prompt-B").is_ok());
@@ -3403,7 +3429,7 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         CHECK(mgr->submit_prompt("s-rl", "prompt-A").is_ok());
         CHECK(mgr->submit_prompt("s-rl", "peer-B", nullptr, /*is_peer=*/true).is_ok());
@@ -3450,7 +3476,7 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         CHECK(mgr->submit_prompt("s-wk", "prompt-A").is_ok());
         CHECK(mgr->submit_prompt("s-wk", "prompt-B").is_ok());
@@ -3496,7 +3522,7 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         CHECK(mgr->submit_prompt("s-prl", "prompt-A", nullptr, false, 1000ULL).is_ok());
         CHECK(mgr->submit_prompt("s-prl", "person-B", nullptr, false, 1000ULL).is_ok());
@@ -3530,7 +3556,7 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
             cfg.ai_name = "emma";
             cfg.harness = Harness::Mock;
             cfg.binary = "/bin/mock";
-            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(configure(*mgr, cfg).is_ok());
 
             CHECK(mgr->submit_prompt("s-atom", "prompt-A", nullptr, false).is_ok());
             CHECK(mgr->submit_prompt("s-atom", "peer-B", nullptr, true).is_ok());
@@ -3597,7 +3623,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.account_home = sink_tmp.path.string();
         cfg.project_dir = sink_tmp.path.string();
         cfg.include_project_tools = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         const std::string big_prompt(1536u * 1024u, 'A');
         std::uint64_t turn = 0;
@@ -3633,7 +3659,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.account_home = oc_tmp.path.string();
         cfg.project_dir = oc_tmp.path.string();
         cfg.include_project_tools = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         const std::string huge_prompt(17u * 1024u * 1024u, 'B');
         std::uint64_t turn = 99;
@@ -3694,7 +3720,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->start_driver("h3-wf").is_ok());
 
         std::uint64_t turn = 99;
@@ -3725,7 +3751,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
 
         CHECK(mgr->start_driver("h3-mock-cap").is_ok());
         const std::uint64_t seq_before = store->seq();
@@ -3779,7 +3805,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->submit_prompt("h3-st", "open turn").is_ok());
 
         // Oversized steer on Mock (>1 MiB) MUST be refused and NOT delivered!
@@ -3854,7 +3880,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.account_home = agy_tmp.path.string();
         cfg.project_dir = agy_tmp.path.string();
         cfg.include_project_tools = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->start_driver("h3-agy").is_ok());
 
         const Status bad = mgr->submit_prompt("h3-agy", "will fail write");
@@ -3949,7 +3975,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->start_driver("h3-q").is_ok());
 
         // (a) Failed write_line while store is also failing: store must NEVER hold a phantom open turn on reload!
@@ -3980,7 +4006,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         MockProcessHost host_p;
         std::unique_ptr<DriverSessionManager> mgr_p;
         CHECK(open_test_mgr(*store_p, host_p, "srv-h3", "/state", mgr_p).is_ok());
-        CHECK(mgr_p->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr_p, cfg).is_ok());
         CHECK(mgr_p->start_driver("h3-q").is_ok());
         mem_p.fail_next_write(4);
         const Status pst = mgr_p->submit_prompt("h3-q", "write ok then persist fail");
@@ -4088,7 +4114,7 @@ struct Rig {
         cfg.ai_name = "emma";
         cfg.harness = h;
         cfg.binary = "/bin/mock";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }
     Status feed(const std::string& chunk, std::uint64_t now_ms = 1000) {
@@ -4447,7 +4473,7 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
         cfg.account_home = tmp.path.string();
         cfg.project_dir = tmp.path.string();
         cfg.include_project_tools = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         const Status ss = mgr->start_driver("dp-init");
         CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
     }
@@ -4468,7 +4494,7 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
         cfg.account_home = tmp.path.string();
         cfg.project_dir = tmp.path.string();
         cfg.include_project_tools = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         const Status ss = mgr->start_driver("dp-open");
         CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
     }
@@ -4491,7 +4517,7 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
         cfg.account_home = tmp.path.string();
         cfg.project_dir = tmp.path.string();
         cfg.include_project_tools = false;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->submit_prompt("dp-preempt", "start work", nullptr, false).is_ok());
         CHECK(mgr->begin_mcp_wait("dp-preempt", "", "nexus_bus_status").is_ok());
         const Status st_steer = mgr->steer_open_turn("dp-preempt", "stop now", /*person=*/true);
@@ -4516,7 +4542,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     mcfg.ai_name = "emma";
     mcfg.harness = Harness::Mock;
     mcfg.binary = "/bin/mock";
-    CHECK(mgr->create_or_update_session(mcfg).is_ok());
+    CHECK(configure(*mgr, mcfg).is_ok());
     CHECK(mgr->submit_prompt("s-h6-mock", "turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 1);
 
@@ -4558,7 +4584,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     ccfg.ai_name = "rowan";
     ccfg.harness = Harness::Claude;
     ccfg.binary = "/bin/claude";
-    CHECK(mgr->create_or_update_session(ccfg).is_ok());
+    CHECK(configure(*mgr, ccfg).is_ok());
     CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 1);
 
@@ -4641,7 +4667,7 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
         cfg.ai_name = "emma";
         cfg.harness = Harness::Mock;
         cfg.memory_dir = "/ws";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
     }
 
     // Plant one undecodable corrupt session record alongside healthy s-good.
@@ -4674,7 +4700,7 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
         fresh.ai_name = "emma";
         fresh.harness = Harness::Mock;
         fresh.memory_dir = "/ws";
-        CHECK(reloaded->create_or_update_session(fresh).is_ok());
+        CHECK(configure(*reloaded, fresh).is_ok());
     }
     reloaded.reset();
     CHECK(open_test_mgr(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
@@ -4747,7 +4773,7 @@ void test_mock_harness_gate(bool expect_allowed) {
     cfg.ai_name = "walled-ai";
     cfg.harness = Harness::Mock;
     cfg.binary = "/bin/mock";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     const Status started = mgr->start_driver("mock-seat");
     if (expect_allowed) {
@@ -4771,7 +4797,7 @@ void test_mock_harness_gate(bool expect_allowed) {
     SessionConfig admin_cfg = cfg;
     admin_cfg.session_id = "mock-admin";
     admin_cfg.ai_name = "admin-ai";
-    CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
+    CHECK(configure(*mgr, admin_cfg).is_ok());
     CHECK(mgr->start_driver("mock-admin").is_ok());
     CHECK(host.spawned_specs().size() == before + 1);
     CHECK(mgr->session("mock-admin")->driver_alive);
@@ -4796,7 +4822,7 @@ void test_fail_closed_without_a_wall() {
     cfg.ai_name = "walled-ai";
     cfg.harness = Harness::Claude;
     cfg.binary = "/bin/claude";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     const Status started = mgr->start_driver("walled-seat");
     CHECK(started.code() == st::Status::Code::Refused);
@@ -4824,7 +4850,7 @@ void test_fail_closed_without_a_wall() {
     mgr->set_wall_wrapper(nullptr);
     SessionConfig second = cfg;
     second.session_id = "walled-seat-2";
-    CHECK(mgr->create_or_update_session(second).is_ok());
+    CHECK(configure(*mgr, second).is_ok());
     CHECK(mgr->start_driver("walled-seat-2").code() == st::Status::Code::Refused);
     CHECK(host.spawned_specs().size() == 1);
 
@@ -4832,7 +4858,7 @@ void test_fail_closed_without_a_wall() {
     SessionConfig admin_cfg = cfg;
     admin_cfg.session_id = "admin-seat";
     admin_cfg.ai_name = "admin-ai";
-    CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
+    CHECK(configure(*mgr, admin_cfg).is_ok());
     CHECK(mgr->start_driver("admin-seat").is_ok());
     CHECK(host.spawned_specs().size() == 2);
 
@@ -4855,10 +4881,10 @@ void test_admin_from_authority_not_record() {
         cfg.ai_name = "walled-ai";
         cfg.harness = Harness::Claude;
         cfg.binary = "/bin/claude";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         cfg.session_id = "s1-mock";
         cfg.harness = Harness::Mock;
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
     }
     // The tamper: "admin":true written into each record (the record carries no admin field of its own any more).
     for (const char* id : {"s1", "s1-mock"}) {
@@ -4928,7 +4954,7 @@ void test_live_driver_restarts_when_its_wall_changes() {
     cfg.ai_name = "was-admin";
     cfg.harness = Harness::Claude;
     cfg.binary = "/bin/claude";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
     CHECK(mgr->start_driver("s2").is_ok());
     CHECK(wall_calls == 0);  // admin: unwalled, by design
     const std::int64_t admin_pid = mgr->driver_pid("s2");
@@ -4953,7 +4979,7 @@ void test_live_driver_restarts_when_its_wall_changes() {
     // A wall input changed while that turn is open: refused, config kept, driver untouched.
     SessionConfig moved = cfg;
     moved.project_dir = "/srv/elsewhere";
-    const Status refused = mgr->create_or_update_session(moved);
+    const Status refused = configure(*mgr, moved);
     CHECK(refused.code() == st::Status::Code::Conflict);
     CHECK(mgr->session("s2")->config.project_dir.empty());
     CHECK(host.spawned_specs().size() == 4);
@@ -4963,19 +4989,19 @@ void test_live_driver_restarts_when_its_wall_changes() {
     // A change that is not a wall input (the model) leaves the driver as it is.
     SessionConfig idle = cfg;
     idle.session_id = "s3";
-    CHECK(mgr->create_or_update_session(idle).is_ok());
+    CHECK(configure(*mgr, idle).is_ok());
     CHECK(mgr->start_driver("s3").is_ok());
     CHECK(wall_calls == 3 && host.spawned_specs().size() == 5);
     const std::int64_t idle_pid = mgr->driver_pid("s3");
     SessionConfig idle_moved = idle;
     idle_moved.project_dir = "/srv/elsewhere";
-    CHECK(mgr->create_or_update_session(idle_moved).is_ok());
+    CHECK(configure(*mgr, idle_moved).is_ok());
     CHECK(wall_calls == 4 && host.spawned_specs().size() == 6);
     CHECK(mgr->driver_pid("s3") != idle_pid && mgr->session("s3")->driver_alive);
     CHECK(mgr->session("s3")->config.project_dir == "/srv/elsewhere");
     SessionConfig remodel = idle_moved;
     remodel.model = "other-model";
-    CHECK(mgr->create_or_update_session(remodel).is_ok());
+    CHECK(configure(*mgr, remodel).is_ok());
     CHECK(host.spawned_specs().size() == 6);
     std::printf("  PASS test_live_driver_restarts_when_its_wall_changes\n");
 }
@@ -4999,9 +5025,9 @@ void test_handover_keeps_only_a_matching_decision() {
         cfg.ai_name = "was-admin";
         cfg.harness = Harness::Claude;
         cfg.binary = "/bin/claude";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         cfg.session_id = "h2";
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(configure(*mgr, cfg).is_ok());
         CHECK(mgr->start_driver("h1").is_ok());
         CHECK(mgr->start_driver("h2").is_ok());
         CHECK(mgr->detach_session_for_handover("h1", held["h1"]).is_ok());
@@ -5196,7 +5222,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     cfg.harness = Harness::Mock;
     cfg.account = "acct-1";
     cfg.binary = "/bin/mock";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
 
     // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and refuses prompts.
     CHECK(mgr->submit_prompt("s-signin", "initial prompt").is_ok());
@@ -5241,7 +5267,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     CHECK(mgr->session("s-signin")->sign_in_held);
 
     cfg.account = "acct-2";
-    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(configure(*mgr, cfg).is_ok());
     CHECK(!mgr->session("s-signin")->sign_in_held);
     CHECK(mgr->submit_prompt("s-signin", "prompt after account switch").is_ok());
     {
@@ -5255,7 +5281,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     // Path 3: clear_account_sign_in_hold clears sign_in_held across sibling sessions on the same account.
     SessionConfig sib = cfg;
     sib.session_id = "s-signin-sib";
-    CHECK(mgr->create_or_update_session(sib).is_ok());
+    CHECK(configure(*mgr, sib).is_ok());
     CHECK(mgr->submit_prompt("s-signin", "fail 1").is_ok());
     CHECK(mgr->submit_prompt("s-signin-sib", "fail 2").is_ok());
     {
@@ -5290,7 +5316,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     dcfg.account = "acct-down-1";
     dcfg.account_home = "/tmp/home-a";
     dcfg.binary = "/bin/mock";
-    CHECK(mgr->create_or_update_session(dcfg).is_ok());
+    CHECK(configure(*mgr, dcfg).is_ok());
     CHECK(mgr->submit_prompt("s-down-not-signin", "work before crash").is_ok());
     CHECK(mgr->handle_driver_crash("s-down-not-signin", "simulated crash").is_ok());
     CHECK(mgr->session("s-down-not-signin")->driver_down);
@@ -5298,7 +5324,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     CHECK(!mgr->resume_after_sign_in("s-down-not-signin", 7000ULL).is_ok());
     CHECK(mgr->session("s-down-not-signin")->driver_down);
     dcfg.account_home = "/tmp/home-b";
-    CHECK(mgr->create_or_update_session(dcfg).is_ok());
+    CHECK(configure(*mgr, dcfg).is_ok());
     CHECK(mgr->session("s-down-not-signin")->driver_down);
 
     // Guard 2 (Finding 3): failed open_turn_internal during resume_after_sign_in MUST NOT drop queued prompt!
@@ -5323,7 +5349,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     qcfg.harness = Harness::Mock;
     qcfg.account = "acct-q";
     qcfg.binary = "/bin/mock";
-    CHECK(mgr2->create_or_update_session(qcfg).is_ok());
+    CHECK(configure(*mgr2, qcfg).is_ok());
     // Turn 1 opens, queue a second prompt while turn 1 is open, then NoCredential + crash kills driver.
     CHECK(mgr2->submit_prompt("s-q", "turn 1").is_ok());
     CHECK(mgr2->submit_prompt("s-q", "precious queued prompt").is_ok());

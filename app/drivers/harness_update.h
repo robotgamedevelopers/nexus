@@ -99,6 +99,9 @@ public:
     static std::vector<HarnessMeta> default_metas();
 
     // Registers an active harness used by >= 1 configured AI (unused harnesses are never fetched or updated).
+    // `program` is the configured binary (the server's configuration or a packaged path), the only source of the
+    // path the updater stages over and canaries: a stored book's state (versions, BrokenOnce) is merged in, its
+    // program never. A harness no default meta names is not registered.
     void use(const std::string& harness, const std::string& program, const std::string& installed_version = {});
     bool is_used(const std::string& harness) const;
 
@@ -125,6 +128,9 @@ private:
 
     std::map<std::string, HarnessMeta> metas_;
     std::map<std::string, UpdateBook> books_;
+    // Books read from the store, held until a configured AI's use() registers their harness. A stored book never
+    // makes a harness used, and never names the program (audit X1: harness_update_book is runtime state only).
+    std::map<std::string, UpdateBook> stored_books_;
 };
 
 } // namespace nexus::app::drivers

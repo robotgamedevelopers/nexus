@@ -44,6 +44,12 @@ app_drivers_tlc(app_drivers_tlc_phantom_steer AppDrivers witnesses/WAppDriversPh
 app_drivers_tlc(app_drivers_tlc_no_encoded_check AppDrivers witnesses/WAppDriversNoEncodedCheck.cfg invariant PROPERTY QueuedOnlyIfItFits)
 app_drivers_tlc(app_drivers_tlc_retry_too_large AppDrivers witnesses/WAppDriversRetryTooLarge.cfg invariant PROPERTY TooLargeNeverKept)
 app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSubmitSkips.cfg invariant PROPERTY OldestFirst)
+# Security audit X1: the launch is the configuration's, never a stored record's (LaunchAuthority.tla).
+app_drivers_tlc(app_drivers_tlc_launch_authority LaunchAuthority LaunchAuthority.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_launch_record LaunchAuthority witnesses/WLaunchAuthorityRecordLaunch.cfg invariant
+                PROPERTY NeverLaunchPlanted)
+app_drivers_tlc(app_drivers_tlc_launch_graft LaunchAuthority witnesses/WLaunchAuthorityGraft.cfg invariant
+                PROPERTY AdminOnlyByConfig)
 
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass

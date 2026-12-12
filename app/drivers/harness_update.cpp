@@ -63,7 +63,17 @@ HarnessUpdaterEngine::HarnessUpdaterEngine(std::vector<HarnessMeta> specs) {
 
 void HarnessUpdaterEngine::use(const std::string& harness, const std::string& program,
                                const std::string& installed_version) {
-    auto& b = books_[harness];
+    if (metas_.find(harness) == metas_.end()) return;
+    auto bit = books_.find(harness);
+    if (bit == books_.end()) {
+        UpdateBook fresh;
+        if (auto sit = stored_books_.find(harness); sit != stored_books_.end()) {
+            fresh = std::move(sit->second);
+            stored_books_.erase(sit);
+        }
+        bit = books_.emplace(harness, std::move(fresh)).first;
+    }
+    auto& b = bit->second;
     b.harness = harness;
     b.program = program;
     if (!installed_version.empty()) {
@@ -188,6 +198,11 @@ UpdateResult HarnessUpdaterEngine::apply_verified_update(const std::string& harn
     UpdateBook& b = bit->second;
     res.from_version = b.installed_version;
     res.to_version = target_version;
+    if (b.program.empty()) {
+        res.end = UpdateResult::End::Failed;
+        res.why = "harness " + harness + " has no configured program path to update";
+        return res;
+    }
 
     if (!quiet) {
         b.phase = UpdatePhase::WaitingQuiet;
@@ -309,11 +324,15 @@ const UpdateBook* HarnessUpdaterEngine::book(const std::string& harness) const {
 }
 
 Status HarnessUpdaterEngine::save_to_store(store::Store& st) const {
+    std::map<std::string, const UpdateBook*> all;
+    for (const auto& [h, b] : stored_books_) all[h] = &b;
+    for (const auto& [h, b] : books_) all[h] = &b;
     return st.transact([&](store::Transaction& tx) {
-        for (const auto& [h, b] : books_) {
+        for (const auto& [h, bp] : all) {
+            const UpdateBook& b = *bp;
             JsonValue::Object o;
+            // No "program": the path the updater writes over is the configured binary's, given by use() each start.
             o["harness"] = b.harness;
-            o["program"] = b.program;
             o["installed_version"] = b.installed_version;
             o["latest_version"] = b.latest_version;
             o["target_version"] = b.target_version;
@@ -342,8 +361,10 @@ Status HarnessUpdaterEngine::load_from_store(const store::Store& st) {
         Status ps = parse_json(txt, doc);
         if (!ps.is_ok()) return ps;
         UpdateBook b;
-        b.harness = doc.get_str("harness").value_or(r.key);
-        b.program = doc.get_str("program").value_or("");
+        // The key names the harness; a stored "program" is ignored (a record never names what the updater stages
+        // over or runs as a canary), and a harness no meta names is dropped.
+        b.harness = r.key;
+        if (metas_.find(b.harness) == metas_.end()) continue;
         b.installed_version = doc.get_str("installed_version").value_or("");
         b.latest_version = doc.get_str("latest_version").value_or("");
         b.target_version = doc.get_str("target_version").value_or("");
@@ -357,7 +378,12 @@ Status HarnessUpdaterEngine::load_from_store(const store::Store& st) {
                 if (const auto* s = item.as_string()) b.refused_versions.insert(*s);
             }
         }
-        books_[b.harness] = std::move(b);
+        if (auto bit = books_.find(b.harness); bit != books_.end()) {
+            b.program = bit->second.program;  // already registered by a configured AI: keep its program
+            bit->second = std::move(b);
+        } else {
+            stored_books_[b.harness] = std::move(b);
+        }
     }
     return Status::ok();
 }

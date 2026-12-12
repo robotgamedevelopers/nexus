@@ -132,7 +132,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.cpp
         engine/jobs_store.h
         engine/jobs_store.cpp)
-    target_include_directories(nexus_app_engine PUBLIC
+    set(nexus_app_engine_includes
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
         ${CMAKE_CURRENT_SOURCE_DIR}/store
@@ -148,7 +148,8 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/starlark
         ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
-    target_link_libraries(nexus_app_engine PUBLIC
+    target_include_directories(nexus_app_engine PUBLIC ${nexus_app_engine_includes})
+    set(nexus_app_engine_links
         nexus_app_runtime
         nexus_app_broker
         nexus_app_store
@@ -176,11 +177,59 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_crypto
         nexus_core_platform
         ${CMAKE_DL_LIBS})
+    target_link_libraries(nexus_app_engine PUBLIC ${nexus_app_engine_links})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
         add_dependencies(nexus_app_engine nexus-wall-exec)
+    endif()
+
+    # Security audit X1: store.put, store.get, cursor.set_working, starlark.call and the nexus_game_call tool carry no
+    # per-caller authorization, so only this test variant of the engine answers them (NEXUS_ENGINE_TEST_RPC=1). The
+    # production targets (nexus-engine, application, Nexus.app) link nexus_app_engine, which refuses them; only test
+    # targets link the variant, and nothing at run time (config, environment, a request) turns them on.
+    add_library(nexus_app_engine_test_rpc STATIC EXCLUDE_FROM_ALL
+        engine/engine.h
+        engine/engine.cpp
+        engine/wall_enforcer.h
+        engine/wall_enforcer.cpp
+        engine/jobs_store.h
+        engine/jobs_store.cpp)
+    target_include_directories(nexus_app_engine_test_rpc PUBLIC ${nexus_app_engine_includes})
+    target_link_libraries(nexus_app_engine_test_rpc PUBLIC ${nexus_app_engine_links})
+    target_compile_options(nexus_app_engine_test_rpc PRIVATE ${app_warnings})
+    target_compile_definitions(nexus_app_engine_test_rpc PRIVATE NEXUS_ENGINE_TEST_RPC=1)
+    # A guard, not a convention: once the tree is configured, any target outside this list whose link closure reaches
+    # the test variant, or any target reaching both variants, fails the configure, so a shipped program never answers
+    # the X1 test ops. (Same walk as the drivers' nexus_app_drivers_mock_on guard.)
+    function(nexus_app_engine_check_test_rpc_links)
+        set(consumers nexus-engine-test-rpc application_test_rpc app_engine_fault_mode_test app_engine_redaction_test
+            app_engine_starlark_live_test v2_full_stack_e2e_test)
+        app_drivers_collect_targets("${CMAKE_SOURCE_DIR}" all_targets)
+        foreach(t IN LISTS all_targets)
+            if(t STREQUAL "nexus_app_engine_test_rpc")
+                continue()
+            endif()
+            app_drivers_link_closure("${t}" closure)
+            list(REMOVE_ITEM closure "${t}")
+            if("nexus_app_engine_test_rpc" IN_LIST closure)
+                if(NOT t IN_LIST consumers)
+                    message(FATAL_ERROR "${t} links nexus_app_engine_test_rpc, the engine that answers store.put, "
+                                        "store.get, cursor.set_working and starlark.call with no caller check "
+                                        "(security audit X1); only ${consumers} may (link nexus_app_engine instead)")
+                endif()
+                if("nexus_app_engine" IN_LIST closure)
+                    message(FATAL_ERROR "${t} links both nexus_app_engine and nexus_app_engine_test_rpc; link one")
+                endif()
+            endif()
+        endforeach()
+    endfunction()
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL nexus_app_engine_check_test_rpc_links)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(nexus_app_engine_test_rpc PRIVATE
+            NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
+        add_dependencies(nexus_app_engine_test_rpc nexus-wall-exec)
     endif()
 
     add_library(application SHARED engine/engine_entry.cpp)
@@ -200,6 +249,28 @@ if(NEXUS_UNIFIED_ENGINE)
     target_compile_options(nexus-engine PRIVATE ${app_warnings})
     set_target_properties(nexus-engine PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+    # Test-only twins of nexus-engine and application that answer the X1 test ops (above); never installed.
+    add_executable(nexus-engine-test-rpc EXCLUDE_FROM_ALL engine/engine_main.cpp)
+    target_link_libraries(nexus-engine-test-rpc PRIVATE nexus_app_engine_test_rpc)
+    target_compile_options(nexus-engine-test-rpc PRIVATE ${app_warnings})
+    set_target_properties(nexus-engine-test-rpc PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-rpc")
+    add_library(application_test_rpc SHARED EXCLUDE_FROM_ALL engine/engine_entry.cpp)
+    target_compile_definitions(application_test_rpc PRIVATE
+        NEXUS_APP_MODULE_EXPORTS
+        NEXUS_APP_VERSION_STR="2.0.0")
+    target_link_libraries(application_test_rpc PRIVATE nexus_app_engine_test_rpc)
+    target_compile_options(application_test_rpc PRIVATE ${app_warnings})
+    set_target_properties(application_test_rpc PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "application"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-rpc"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-rpc")
+    if(APPLE)
+        nexus_core_sign_program(application_test_rpc)
+        nexus_core_sign_program(nexus-engine-test-rpc)
+    endif()
 
     if(APPLE)
         nexus_core_sign_program(application)
@@ -255,8 +326,9 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(engine_state_dir_test PRIVATE
                 NEXUS_SD_CORE_BIN="$<TARGET_FILE:nexus_core>"
                 NEXUS_SD_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
-                NEXUS_SD_APP_LIB="$<TARGET_FILE:application>")
-            add_dependencies(engine_state_dir_test nexus_core nexus-engine application)
+                NEXUS_SD_APP_LIB="$<TARGET_FILE:application_test_rpc>"
+                NEXUS_SD_PROD_APP_LIB="$<TARGET_FILE:application>")
+            add_dependencies(engine_state_dir_test nexus_core nexus-engine application application_test_rpc)
             add_test(NAME engine_state_dir_test COMMAND engine_state_dir_test)
             set_tests_properties(engine_state_dir_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
         endif()
@@ -268,7 +340,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
 
         add_executable(app_engine_fault_mode_test engine/engine_fault_mode_test.cpp)
-        target_link_libraries(app_engine_fault_mode_test PRIVATE nexus_app_engine)
+        target_link_libraries(app_engine_fault_mode_test PRIVATE nexus_app_engine_test_rpc)
         target_compile_definitions(app_engine_fault_mode_test PRIVATE
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_engine_fault_mode_test PRIVATE ${app_warnings})
@@ -298,6 +370,13 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_driver_signin_test PRIVATE nexus_app_engine)
         add_test(NAME app_engine_driver_signin_test COMMAND app_engine_driver_signin_test)
         set_tests_properties(app_engine_driver_signin_test PROPERTIES LABELS unit TIMEOUT 60)
+        # Security audit X1: tab 143's store.get / store.put / restart / start_driver sequence, against the production
+        # engine (nexus_app_engine): every step refused, the planted binary never launched (mock host, nothing run).
+        add_executable(app_engine_rpc_store_authority_test tests/engine_rpc_store_authority_test.cpp)
+        target_link_libraries(app_engine_rpc_store_authority_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_rpc_store_authority_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_rpc_store_authority_test COMMAND app_engine_rpc_store_authority_test)
+        set_tests_properties(app_engine_rpc_store_authority_test PROPERTIES LABELS unit TIMEOUT 60)
         # The link key: random, made once, kept 0600, never on a command line; no wildcard bind (security C1, M2).
         add_executable(app_engine_link_key_test tests/engine_link_key_test.cpp)
         target_link_libraries(app_engine_link_key_test PRIVATE nexus_app_engine)
@@ -333,7 +412,7 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_per_record_test)
         set_tests_properties(app_engine_bus_per_record_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_redaction_test tests/engine_redaction_test.cpp)
-        target_link_libraries(app_engine_redaction_test PRIVATE nexus_app_engine)
+        target_link_libraries(app_engine_redaction_test PRIVATE nexus_app_engine_test_rpc)
         target_include_directories(app_engine_redaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
         target_compile_options(app_engine_redaction_test PRIVATE ${app_warnings})
         if(MSVC)
@@ -379,7 +458,7 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk)
         set_tests_properties(app_engine_jobs_walk_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_starlark_live_test tests/engine_starlark_live_test.cpp)
-        target_link_libraries(app_engine_starlark_live_test PRIVATE nexus_app_engine)
+        target_link_libraries(app_engine_starlark_live_test PRIVATE nexus_app_engine_test_rpc)
         target_include_directories(app_engine_starlark_live_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
         target_compile_definitions(app_engine_starlark_live_test PRIVATE
             NEXUS_LIVE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")

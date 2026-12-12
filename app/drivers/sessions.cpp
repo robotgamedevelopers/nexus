@@ -18,20 +18,12 @@ Bytes serialize_session(const SessionSnapshot& s) {
     JsonValue::Object o;
     o["global_id"] = s.global_id;
     o["session_id"] = s.config.session_id;
+    // Runtime state only. ai_name and harness are kept to bind the record to its configured session at recovery
+    // (a record whose AI differs from the configured one is quarantined, never grafted on); nothing that decides a
+    // launch (binary, account, account_home, project_dir, memory_dir, read_dirs, keep_out, deny_write, net_tcp,
+    // limited, model, effort) is written: it comes from the server's configuration at every start.
     o["ai_name"] = s.config.ai_name;
     o["harness"] = std::string(harness_name(s.config.harness));
-    o["account"] = s.config.account;
-    o["account_has_fallback"] = s.config.account_has_fallback;
-    o["binary"] = s.config.binary;
-    o["account_home"] = s.config.account_home;
-    o["project_dir"] = s.config.project_dir;
-    o["memory_dir"] = s.config.memory_dir;
-    o["model"] = s.config.model;
-    o["effort"] = s.config.effort;
-    o["limited"] = s.config.limited;
-    o["include_project_tools"] = s.config.include_project_tools;
-    o["native_bus_sender"] = s.config.native_bus_sender;
-    o["max_subagents"] = JsonValue(static_cast<std::uint64_t>(clamp_max_subagents(s.config.max_subagents)));
     o["next_turn"] = JsonValue(s.next_turn);
     o["open_turn"] = JsonValue(s.open_turn);
     o["vendor_session_id"] = s.vendor_session_id;
@@ -124,20 +116,11 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.session_id = *sid;
     out.config.ai_name = *ai;
     out.config.harness = *parsed_h;
-    out.config.account = doc.get_str("account").value_or("");
-    out.config.account_has_fallback = doc.get_bool("account_has_fallback").value_or(false);
-    out.config.binary = doc.get_str("binary").value_or("");
-    out.config.account_home = doc.get_str("account_home").value_or("");
-    out.config.project_dir = doc.get_str("project_dir").value_or("");
-    out.config.memory_dir = doc.get_str("memory_dir").value_or("");
-    out.config.model = doc.get_str("model").value_or("");
-    out.config.effort = doc.get_str("effort").value_or("");
-    // A stored "admin" (records written before this field was dropped) is ignored: admin is the authority's answer.
-    out.config.limited = doc.get_bool("limited").value_or(true);
-    out.config.include_project_tools = doc.get_bool("include_project_tools").value_or(true);
-    out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(false);
-    out.config.max_subagents = clamp_max_subagents(
-        static_cast<unsigned>(doc.get_u64("max_subagents").value_or(kDefaultMaxSubagents)));
+    // Launch fields a record may still carry (binary, account, account_home, project_dir, memory_dir, read_dirs,
+    // net_tcp, limited, model, effort, admin; records written before they were dropped, or forged) are ignored: a
+    // stored record carries no launch authority. The launch is the server's configuration (LaunchAuthority, or
+    // create_or_update_session), applied at recovery and at every start.
+    out.launch_configured = false;
     out.next_turn = next_turn_val;
     out.open_turn = doc.get_u64("open_turn").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
@@ -356,10 +339,12 @@ DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& hos
 
 Status DriverSessionManager::open(store::Store& store, ProcessHost& host, std::string server_guid,
                                   std::string server_home, std::unique_ptr<DriverSessionManager>& out,
-                                  DriverFaultToggles faults, std::uint64_t now_ms) {
+                                  DriverFaultToggles faults, std::uint64_t now_ms,
+                                  LaunchAuthority launch_authority) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
+    mgr->set_launch_authority(std::move(launch_authority));
     Status rs = mgr->recover_from_store(nullptr, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
@@ -371,12 +356,14 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            const std::map<std::string, HandoverProcessState>& live_handovers,
                                            std::unique_ptr<DriverSessionManager>& out,
                                            DriverFaultToggles faults, std::uint64_t now_ms,
-                                           AdminAuthority admin_authority) {
+                                           AdminAuthority admin_authority,
+                                           LaunchAuthority launch_authority) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
     // Adoption checks each driver's launch decision against the authority's answer now, so it is set first.
     mgr->set_admin_authority(std::move(admin_authority));
+    mgr->set_launch_authority(std::move(launch_authority));
     Status rs = mgr->recover_from_store(&live_handovers, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
@@ -451,12 +438,42 @@ Status DriverSessionManager::recover_from_store(
             continue;
         }
 
+        // The launch is the configuration's, never the record's. A record whose AI is not the configured session's
+        // is quarantined rather than given that session's launch (its queue would reach another AI's driver).
+        if (launch_authority_) {
+            if (const std::optional<SessionConfig> cfg = launch_authority_(s.config.session_id); cfg.has_value()) {
+                if (cfg->session_id != s.config.session_id || cfg->ai_name != s.config.ai_name) {
+                    const std::string why = "stored session's AI '" + s.config.ai_name +
+                                            "' is not the configured AI '" + cfg->ai_name + "'";
+                    std::string qkey;
+                    const store::Bytes qpayload = serialize_quarantined_record(r.key, why, now_ms, ByteSpan(r.value));
+                    Status qst = store_.transact([&](store::Transaction& tx) {
+                        Status es = tx.erase(std::string(kSessionKind), r.key);
+                        if (!es.is_ok()) return es;
+                        std::uint64_t suffix = qseq;
+                        do {
+                            qkey = r.key + "@" + std::to_string(now_ms) + "#" + std::to_string(suffix++);
+                        } while (tx.get(std::string(kQuarantinedSessionKind), qkey).has_value());
+                        qseq = suffix;
+                        return tx.put(std::string(kQuarantinedSessionKind), qkey, qpayload,
+                                      store::SchemaVersion{1, 0, 1});
+                    });
+                    if (!qst.is_ok()) return qst;
+                    corrupt_sessions_.push_back(CorruptSessionRecord{r.key, why, qkey, now_ms});
+                    continue;
+                }
+                s.config = *cfg;
+                s.launch_configured = true;
+            }
+        }
+
         std::unique_ptr<ProcessHandle> adopted_proc;
         if (live_handovers != nullptr) {
             auto hit = live_handovers->find(s.config.session_id);
             if (hit != live_handovers->end()) {
                 if (host_.adopt(hit->second, adopted_proc).is_ok() && adopted_proc != nullptr) {
-                    if (hit->second.launch_key.empty() || hit->second.launch_key != launch_key(s.config)) {
+                    if (!s.launch_configured || hit->second.launch_key.empty() ||
+                        hit->second.launch_key != launch_key(s.config)) {
                         // Started under another decision (an admin since demoted, a changed wall input) or none
                         // handed over: stop it rather than keep it; recovery below owes the RETURNED notice.
                         (void)adopted_proc->terminate(true);
@@ -500,7 +517,7 @@ Status DriverSessionManager::recover_from_store(
             Status ps = persist_session(s);
             if (!ps.is_ok()) return ps;
         }
-        if (!s.config.binary.empty()) {
+        if (s.launch_configured && !s.config.binary.empty()) {
             updater_.use(std::string(harness_name(s.config.harness)), s.config.binary);
         }
         Runtime rt;
@@ -559,6 +576,27 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
+Status DriverSessionManager::apply_configured_launch(Runtime& rt, const SessionConfig& cfg) {
+    if (cfg.session_id != rt.snap.config.session_id || cfg.ai_name.empty() || cfg.ai_name != rt.snap.config.ai_name) {
+        return Status::refused("driver refused for session " + rt.snap.config.session_id + ": the configured AI '" +
+                               cfg.ai_name + "' is not the session's AI '" + rt.snap.config.ai_name + "'");
+    }
+    if (rt.snap.config.account != cfg.account && rt.snap.launch_configured) {
+        rt.snap.credits.account_changed();
+    }
+    if (rt.snap.config.harness != cfg.harness || !rt.adapter) {
+        if (rt.snap.driver_alive && rt.proc != nullptr) stop_for_wall_change(rt);
+        rt.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
+    }
+    rt.snap.config = cfg;
+    rt.snap.launch_configured = true;
+    configure_adapter_context(rt);
+    if (!cfg.binary.empty()) {
+        updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
+    }
+    return Status::ok();
+}
+
 Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) {
     if (cfg.session_id.empty() || cfg.ai_name.empty()) {
         return Status::refused("session_id and ai_name must not be empty");
@@ -568,6 +606,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         Runtime rt;
         rt.snap.global_id = server_guid_ + "." + cfg.session_id;
         rt.snap.config = cfg;
+        rt.snap.launch_configured = true;
         rt.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
         configure_adapter_context(rt);
         Status ps = persist_session(rt.snap);
@@ -579,6 +618,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         return Status::ok();
     }
     Runtime& live = it->second;
+    if (live.snap.config.ai_name != cfg.ai_name) {
+        // The session's runtime state (queue, transcript, vendor session) is its AI's; it is never handed to another.
+        return Status::conflict("session " + cfg.session_id + " belongs to AI '" + live.snap.config.ai_name +
+                                "', not '" + cfg.ai_name + "': remove the session before configuring it for another AI");
+    }
     const bool restart = live.snap.driver_alive && live.proc != nullptr && launch_key(cfg) != live.started_key;
     if (restart && live.snap.open_turn != 0) {
         // A wall input changed under a running turn: restarting would cut it, so the update waits for the turn.
@@ -603,6 +647,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
     it->second.snap.config = cfg;
+    it->second.snap.launch_configured = true;
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
@@ -682,6 +727,23 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    // The launch comes from the server's configuration at every start, never from a stored record (audit X1).
+    if (launch_authority_) {
+        const std::optional<SessionConfig> cfg = launch_authority_(session_id);
+        if (!cfg.has_value()) {
+            return Status::refused("driver refused for session " + session_id +
+                                   ": it is not in the server's configuration (ais.json, accounts.json), and a stored "
+                                   "session record carries no launch authority");
+        }
+        Status as = apply_configured_launch(rt, *cfg);
+        if (!as.is_ok()) return as;
+    }
+    if (!rt.snap.launch_configured) {
+        return Status::refused("driver refused for session " + session_id +
+                               ": no configured launch for it in this server (configure its AI in ais.json); a "
+                               "stored session record carries no launch authority");
+    }
+    // Admin is the seat registry's answer for the configured AI, asked now.
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
         if (launch_key(rt.snap.config) == rt.started_key) return Status::ok();

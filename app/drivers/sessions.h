@@ -62,6 +62,11 @@ struct SessionConfig {
 struct SessionSnapshot {
     std::string global_id; // `<server_guid>.<session_id>`
     SessionConfig config;
+    // Whether config came from the server's configuration in this process (create_or_update_session, or the launch
+    // authority at recovery), never from a stored record. A session recovered from the store with no configured
+    // launch keeps its runtime state (queue, transcript, turn numbers) but cannot start a driver: a stored record
+    // carries no launch authority (who the session is, what it runs, what its wall reaches). Not persisted.
+    bool launch_configured = false;
     std::uint64_t next_turn = 1;
     std::uint64_t open_turn = 0; // 0: no turn open (separate from child_count!)
     std::string vendor_session_id;
@@ -162,6 +167,13 @@ public:
     // Whether an AI is admin: the server's authority, asked by ai_name at every start (the engine answers from the
     // vault's seat registry, SeatRecord::is_admin). With none set, every AI is non-admin, so walled or refused.
     using AdminAuthority = std::function<bool(const std::string& ai_name)>;
+    // The server's configuration for one session (ais.json, accounts.json and the seat registry, as the engine's
+    // config loader reads them): who it is, which harness and binary it runs, its account, and its wall inputs
+    // (project_dir, memory_dir, read_dirs, keep_out, deny_write, net_tcp). Asked by session_id at recovery and again
+    // at every start_driver; nullopt means the session is not configured, and its driver does not start. A stored
+    // driver_session record is never asked: it holds runtime state only.
+    using LaunchAuthority = std::function<std::optional<SessionConfig>(const std::string& session_id)>;
+    void set_launch_authority(LaunchAuthority fn) { launch_authority_ = std::move(fn); }
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
 
@@ -170,7 +182,8 @@ public:
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
-                       DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
+                       DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
+                       LaunchAuthority launch_authority = {});
 
     // Spot #2: Intentional Engine swap handover — reattaches held live driver processes without killing or marking down.
     static Status open_for_swap(store::Store& store, ProcessHost& host, std::string server_guid,
@@ -178,7 +191,7 @@ public:
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
                                 DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
-                                AdminAuthority admin_authority = {});
+                                AdminAuthority admin_authority = {}, LaunchAuthority launch_authority = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
@@ -195,7 +208,10 @@ public:
                                       const GitRunner& git = nullptr, const RealpathFn& realpath_fn = nullptr);
 
 
-    // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
+    // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED). The launch
+    // (binary, ai_name, harness, account, project_dir, memory_dir, read_dirs, keep_out, deny_write, net_tcp) is the
+    // configured one: the launch authority's answer now when one is set, else the config create_or_update_session
+    // gave in this process. A session with neither is refused, whatever its stored record says.
     // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
                         std::optional<int> dial_fd = std::nullopt);
@@ -292,6 +308,8 @@ private:
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
+    // Applies a configured launch to a recovered or live runtime; refuses one whose AI differs from the record's.
+    Status apply_configured_launch(Runtime& rt, const SessionConfig& cfg);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
@@ -329,6 +347,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
+    LaunchAuthority launch_authority_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;

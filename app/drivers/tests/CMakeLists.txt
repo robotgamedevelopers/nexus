@@ -40,4 +40,12 @@ if(APP_DRIVERS_TESTS)
     )
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Security audit X1: a stored driver_session or harness_update_book record carries no launch authority. Against
+    # the library as shipped; in-memory store, mock host (nothing executed), no clock.
+    add_executable(app_drivers_launch_authority_test session_launch_authority_test.cpp)
+    target_link_libraries(app_drivers_launch_authority_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_launch_authority_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_launch_authority COMMAND app_drivers_launch_authority_test)
+    set_tests_properties(app_drivers_launch_authority PROPERTIES LABELS unit TIMEOUT 60)
 endif()

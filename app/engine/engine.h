@@ -159,6 +159,11 @@ public:
     // structured Engine/Game commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
 
+    // Whether this build answers the test-only ops (store.put, store.get, cursor.set_working, starlark.call and the
+    // nexus_game_call tool): only the test variant, nexus_app_engine_test_rpc compiled with NEXUS_ENGINE_TEST_RPC=1.
+    // Every production build (nexus-engine, application, Nexus.app) refuses them (security audit X1).
+    [[nodiscard]] static bool test_rpc_ops_in_build() noexcept;
+
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
