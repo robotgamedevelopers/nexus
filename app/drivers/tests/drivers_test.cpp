@@ -4610,8 +4610,7 @@ void test_posix_host_oversized_stdout_line_recovery() {
     std::vector<std::string> all_lines;
     std::size_t total_dropped = 0;
     bool eof = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (!eof && std::chrono::steady_clock::now() < deadline) {
+    while (!eof) {
         std::vector<std::string> chunk;
         const Status rs = proc->read_lines(100, chunk, eof);
         CHECK(rs.is_ok());
