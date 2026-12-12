@@ -52,7 +52,7 @@ func (s *execServer) call(t *testing.T, ai, account string, request map[string]a
 
 var freeForm = map[string]any{"action": "exec", "only": []string{"API_KEY"}, "command": []string{"deploy"}}
 
-func TestFreeFormExecRunsOnlyForTheAdminAIOrAnAIGrantedIt(t *testing.T) {
+func TestFreeFormExecRunsOnlyForTheAdminAI(t *testing.T) {
 	s := newExecServer(t)
 
 	// The admin AI holds it with no grant at all, and keeps what exec gave it before.
@@ -92,16 +92,18 @@ func TestFreeFormExecRunsOnlyForTheAdminAIOrAnAIGrantedIt(t *testing.T) {
 	assert.Error(t, err)
 	assert.Empty(t, s.runs)
 
-	// The operator grants it in tool-grants, and takes it away there.
+	// A grant does not open it on v2 (audit r2 vault F4): this helper has no wall to run a granted AI's command in
+	// (v1's exec_wall.go), so a non-admin AI's command would run unwalled as the server login. It is refused before
+	// anything runs, granted or not, as the v2 broker's policy refuses it (app/broker/policy.cpp v2-secrets-exec-scope).
 	s.grants(t, "stella secrets.exec\n")
-	text, err = s.call(t, "stella", "work", freeForm)
-	require.NoError(t, err)
-	assert.NotContains(t, text, "sk-sealed-two")
-	require.Len(t, s.runs, 1)
+	_, err = s.call(t, "stella", "work", freeForm)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "SECRETS EXEC REFUSED reason=wall")
+	assert.Empty(t, s.runs, "a granted non-admin AI never runs a command unwalled")
 	s.grants(t, "# none\n")
 	_, err = s.call(t, "stella", "work", freeForm)
 	assert.Error(t, err)
-	assert.Len(t, s.runs, 1)
+	assert.Empty(t, s.runs)
 }
 
 func TestTheAdminMarkIsReadOnlyFromFilesNoOneElseCanWrite(t *testing.T) {
