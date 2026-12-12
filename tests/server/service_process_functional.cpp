@@ -208,15 +208,35 @@ void rotation() {
             "rotation did not recover");
     fs::remove(path);
     fs::create_symlink(previous, path);
-    require(!appendLog(path, "unexpected", 4) && contents(previous) == kept, "followed active log link");
+    static int warnings = 0;
+    const auto record = [] { ++warnings; };
+    require(!appendLog(path, "unexpected", 4, 0, record) && contents(previous) == kept, "followed active log link");
+    require(appendLog(path, "", 4, 0, record) && !appendLog(path, "again", 4, 0, record) && warnings == 1,
+            "failure outside the log was silent or repeated");
+    fs::remove(path);
+    require(appendLog(path, "back", 4, 0, record), "log failed to recover");
+    fs::remove(path);
+    fs::create_directory(path);
+    require(!appendLog(path, "next", 4, 0, record) && warnings == 2, "second outage went unreported");
 }
 
 void detachedOutput(const std::string& self) {
     Temp temp;
     ServiceProcesses services(self, temp.leasePath());
+    // Block the logger's first append until shutdown is underway. The group
+    // can disappear before either stream has reached the file.
+    const int held = ::open((temp.path / "service.log").c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+    require(held >= 0 && ::flock(held, LOCK_EX) == 0, "hold service log");
     services.configure({spec(self, temp.path, "detached")}, 10000);
     require(eventually([&] { services.tick(10000); return starts(temp.path) == 1; }), "detached child not ready");
+    std::thread release([held] {
+        std::this_thread::sleep_for(250ms);
+        ::close(held);
+    });
     services.stop();
+    const auto atStop = contents(temp.path / "service.log");
+    release.join();
+    require(atStop.find("fixture stderr") != std::string::npos, "guard returned before draining queued output");
     std::ofstream(temp.path / "write") << "go";
     require(eventually([&] {
         return fs::exists(temp.path / "survived") && contents(temp.path / "service.log").find("after guard") != std::string::npos;

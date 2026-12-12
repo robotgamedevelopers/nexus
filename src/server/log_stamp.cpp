@@ -31,16 +31,7 @@ bool digit(char c) {
 // Writes all of `bytes` to `fd`, retrying an interrupted or short write. False when the descriptor refuses.
 bool writeAll(int fd, const std::string& path, bool rotate, const char* bytes, std::size_t size) {
     if (!path.empty()) return appendLog(path, std::string_view(bytes, size), rotate ? kGenerationBytes : kFollowOnly, kStampSize);
-    while (size > 0) {
-        const ssize_t n = ::write(fd, bytes, size);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
-        bytes += n;
-        size -= static_cast<std::size_t>(n);
-    }
-    return true;
+    return !size || reportAppend(appendBytes(fd, std::string_view(bytes, size)));
 }
 
 // One of this process's own stdio streams, stamped, written to the file a whole line at a time (the stream is

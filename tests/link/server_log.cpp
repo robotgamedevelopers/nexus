@@ -130,6 +130,13 @@ int main(int argc, char** argv) {
     CHECK(::mkdir(top.c_str(), 0700) == 0 && ::mkdir(dir.c_str(), 0700) == 0 && ::mkdir(home.c_str(), 0700) == 0 &&
           ::mkdir(work.c_str(), 0700) == 0);
     CHECK(::setenv("HOME", home.c_str(), 1) == 0);
+    // paths() fails before server.log can be resolved or the relay started.
+    const auto early = top + "/early.log";
+    const pid_t refused = start({server, "serve", "--dir", dir + "/" + std::string(512, 'x')}, early);
+    int earlyStatus = 0;
+    CHECK(refused > 0 && ::waitpid(refused, &earlyStatus, 0) == refused &&
+          WIFEXITED(earlyStatus) && WEXITSTATUS(earlyStatus) == 1);
+    CHECK(stamped(readFile(early)) && has(readFile(early), "give a shorter directory"));
     // The driver writes its line to standard error each time it runs, then answers --check as a driver does.
     const std::string driver = top + "/driver";
     CHECK(writeFile(driver,

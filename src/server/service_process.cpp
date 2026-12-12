@@ -287,7 +287,7 @@ bool childEnded(pid_t pid) {
 
 // A service can leave descendants in a different session. Its output pipe must
 // outlive the group guard, but its logger must never own the control socket or lease.
-void serviceLog(int reader, const std::string& path) {
+void serviceLog(int reader, Fd& flush, const std::string& path) {
     signal(SIGTERM, SIG_IGN);
     signal(SIGINT, SIG_IGN);
     signal(SIGHUP, SIG_IGN);
@@ -296,6 +296,19 @@ void serviceLog(int reader, const std::string& path) {
     bool reported = false;
     char buf[64 * 1024];
     for (;;) {
+        // The guard closes its write side only after the process group is gone.
+        // Poll the pipe again after observing that request, so a final write
+        // racing the first poll cannot be missed. Acknowledge by closing our end.
+        pollfd pending[] = {{reader, POLLIN, 0}, {flush.value, POLLIN, 0}};
+        if (poll(pending, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            report("logger", "poll service output", errno);
+            return;
+        }
+        if (pending[1].revents && !pending[0].revents) {
+            if (poll(pending, 1, 0) == 0) flush.reset();
+            continue;
+        }
         const auto n = read(reader, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return;
@@ -308,7 +321,7 @@ void serviceLog(int reader, const std::string& path) {
     }
 }
 
-bool finishGroup(pid_t pid, bool ordinaryExit, int& status) {
+bool finishGroup(pid_t pid, bool ordinaryExit, int& status, int flush) {
     const auto start = Clock::now();
     if (!ordinaryExit) {
         // Signal the whole group before any member has its PID reaped. If the leader
@@ -323,7 +336,22 @@ bool finishGroup(pid_t pid, bool ordinaryExit, int& status) {
     const auto until = Clock::now() + grace;
     do {
         if (!leaderDone) leaderDone = reaped(pid, status);
-        if (leaderDone && !groupAlive(pid)) return true;
+        if (leaderDone && !groupAlive(pid)) {
+            // Do not wait for EOF on the service pipe: a detached descendant
+            // may still be writing. Wait for the logger's drain acknowledgement
+            // within the existing shutdown grace, then leave it running.
+            (void)shutdown(flush, SHUT_WR);
+            pollfd drained{flush, POLLIN, 0};
+            for (;;) {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
+                const int rc = poll(&drained, 1, left > 0 ? static_cast<int>(left) : 0);
+                if (rc > 0) break;
+                if (rc < 0 && errno == EINTR) continue;
+                std::fprintf(stderr, "nexus-server: service log still draining after group exit\n");
+                break;
+            }
+            return true;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     } while (Clock::now() < until);
     return false;
@@ -389,6 +417,9 @@ int runServiceChild(int argc, char** argv) {
     int stream[2];
     if (pipe(stream) != 0) { report(name, "make service output pipe", errno); return 1; }
     Fd reader(stream[0]), writer(stream[1]);
+    int drain[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, drain) != 0) { report(name, "make service drain socket", errno); return 1; }
+    Fd guardEnd(drain[0]), loggerEnd(drain[1]);
     pid_t logger = fork();
     if (logger < 0) { report(name, "fork service logger", errno); return 1; }
     if (logger == 0) {
@@ -399,9 +430,11 @@ int runServiceChild(int argc, char** argv) {
         input.reset();
         log.reset();
         writer.reset();
-        serviceLog(reader.value, argv[7]);
+        guardEnd.reset();
+        serviceLog(reader.value, loggerEnd, argv[7]);
         _exit(0);
     }
+    loggerEnd.reset();
     reader.reset();
     log.reset();
     int gate[2], execError[2];
@@ -411,6 +444,7 @@ int runServiceChild(int argc, char** argv) {
     const pid_t child = fork();
     if (child < 0) { report(name, "fork service", errno); return 1; }
     if (child == 0) {
+        guardEnd.reset();
         close(gate[1]); close(execError[0]);
         char go = 0;
         if (read(gate[0], &go, 1) != 1 || go != 'G') _exit(1);
@@ -454,7 +488,7 @@ int runServiceChild(int argc, char** argv) {
             if (logger > 0 && reaped(logger, loggerStatus)) logger = -1;
         }
     }
-    if (!finishGroup(child, leaderDone, status)) {
+    if (!finishGroup(child, leaderDone, status, guardEnd.value)) {
         std::fprintf(stderr, "nexus-server: service %s: group %ld still present after shutdown. Keeping its lease marker\n",
             name.c_str(), static_cast<long>(child));
         return 1;

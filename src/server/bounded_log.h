@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <syslog.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -48,8 +49,7 @@ inline bool rotateLog(const std::string& path) {
 // Each writer locks its own open description and checks the name under the lock.
 // A writer that waited across a rename retries on the new inode. A refused rotation
 // must never silence a writable log. Each writer reports once until rotation recovers.
-inline bool appendLog(const std::string& path, std::string_view bytes, std::size_t limit = kGenerationBytes,
-                      std::size_t stampSize = 0) {
+inline bool tryAppendLog(const std::string& path, std::string_view bytes, std::size_t limit, std::size_t stampSize) {
     if (limit == 0) return false;
     static std::atomic_flag reported;
     int stale = 0;
@@ -80,6 +80,25 @@ inline bool appendLog(const std::string& path, std::string_view bytes, std::size
         stale = 0;
     }
     return true;
+}
+
+// Reporting through stderr could feed a broken relay back into itself. Use the
+// system log once per outage, without the path or any of the failed input.
+inline void systemLogFailure() {
+    ::syslog(LOG_ERR, "nexus-server: log append failed, output is being lost. Check log permissions and free space.");
+}
+
+inline bool reportAppend(bool ok, void (*report)() = systemLogFailure) {
+    static std::atomic_flag failed;
+    if (ok) failed.clear();
+    else if (!failed.test_and_set()) report();
+    return ok;
+}
+
+inline bool appendLog(const std::string& path, std::string_view bytes, std::size_t limit = kGenerationBytes,
+                      std::size_t stampSize = 0, void (*report)() = systemLogFailure) {
+    if (bytes.empty()) return true;
+    return reportAppend(tryAppendLog(path, bytes, limit, stampSize), report);
 }
 
 } // namespace nexus::server::logstamp

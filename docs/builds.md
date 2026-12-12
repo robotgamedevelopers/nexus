@@ -991,3 +991,8 @@ server that swaps in place inherits its original relay. If that relay predates r
 rotation waits for a fresh server start. A service has its own logger, which drains
 stdout and stderr until the last writer closes them, even if a descendant has left the
 service process group and its guard has exited.
+
+If appending fails, the writer also reports the first failure of each outage to
+the system log. This notice excludes the log path and the failed input. After a
+service group exits, the guard waits within its shutdown grace for the logger to
+drain queued output. A detached writer can continue logging after that point.
