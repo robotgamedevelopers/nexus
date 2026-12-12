@@ -217,3 +217,57 @@ func TestSeccompFilterNetTCP(t *testing.T) {
 	assert.Equal(t, filterOpts{net: netTCPPorts}, filterOptsOf(&wall{netTCP: []uint16{443}}))
 	assert.Equal(t, filterOpts{net: netTCPPorts, listen: true}, filterOptsOf(&wall{netTCP: []uint16{443}, netEphemeral: true}))
 }
+
+// TestSeccompFilterNamespaces: under --net-allow the command lives in the relay's user and
+// network namespace, and makes or enters no other. The AppArmor profile a restricted
+// Ubuntu needs for the relay (allowing userns) is inherited by the command, which could
+// otherwise make a nested user namespace with every capability in it. unshare and clone
+// with a namespace flag and setns are refused; clone3, whose flags the filter cannot read,
+// is ENOSYS, which glibc and Go take as the cue to use clone. Elsewhere nothing changes.
+func TestSeccompFilterNamespaces(t *testing.T) {
+	t.Parallel()
+	const enosys = 0x00050000 | 38
+	nrs := map[string]struct{ unshare, setns, clone, clone3 uint32 }{
+		"amd64": {272, 308, 56, 435},
+		"arm64": {97, 268, 220, 435},
+	}
+	const (
+		cloneThread = 0x003d0f00 // CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|SETTLS|PARENT_SETTID|CHILD_CLEARTID
+		newUser     = 0x10000000
+		newNet      = 0x40000000
+		newNS       = 0x00020000
+		newPid      = 0x20000000
+		newTime     = 0x00000080
+		cloneFS     = 0x00000200
+		sigchld     = 17
+	)
+	for goarch, arch := range archTable {
+		n := nrs[goarch]
+		progs := make([][]sockFilter, len(allOpts))
+		for i, o := range allOpts {
+			progs[i], _ = buildFilter(arch, o)
+		}
+		d := func(nr, arg0 uint32) data { return data{arch: arch.audit, nr: nr, arg0: arg0} }
+		for _, c := range []struct {
+			name string
+			d    data
+			want [3]uint32
+		}{
+			{"unshare user", d(n.unshare, newUser), [3]uint32{A, A, E}},
+			{"unshare net", d(n.unshare, newNet), [3]uint32{A, A, E}},
+			{"unshare mount", d(n.unshare, newNS), [3]uint32{A, A, E}},
+			{"unshare time", d(n.unshare, newTime), [3]uint32{A, A, E}},
+			{"unshare fs only", d(n.unshare, cloneFS), [3]uint32{A, A, A}},
+			{"setns", d(n.setns, 0), [3]uint32{A, A, E}},
+			{"clone a thread", d(n.clone, cloneThread), [3]uint32{A, A, A}},
+			{"clone a process", d(n.clone, sigchld), [3]uint32{A, A, A}},
+			{"clone into a user namespace", d(n.clone, newUser|sigchld), [3]uint32{A, A, E}},
+			{"clone into a pid namespace", d(n.clone, newPid|sigchld), [3]uint32{A, A, E}},
+			{"clone3", d(n.clone3, 0), [3]uint32{A, A, enosys}},
+		} {
+			for i := range allOpts {
+				assert.Equal(t, c.want[i], verdict(t, progs[i], c.d), "%s %s under %s", goarch, c.name, optsNames[i])
+			}
+		}
+	}
+}
