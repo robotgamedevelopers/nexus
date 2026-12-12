@@ -390,7 +390,7 @@ std::string defaultAIName(const Registry& registry, std::string_view harness, st
     const auto taken = [&](const std::string& name) {
         const std::string folded = lower(name);
         for (const AI& ai : registry.ais) {
-            if (lower(ai.name) == folded) return true;
+            if (lower(ai.name) == folded || lower(ai.currentName()) == folded) return true;
         }
         return false;
     };
@@ -456,7 +456,16 @@ std::vector<std::string> problems(const Registry& r) {
     using Owners = std::map<std::string_view, Owner>;
     std::map<std::pair<std::string, std::string>, Owners> projects;
     std::set<std::string> ais;
+    std::set<std::string> labels;
     for (const AI& f : r.ais) {
+        if (!f.publicName.empty()) {
+            if (!isName(f.publicName)) {
+                out.push_back("ais.json: invalid AI name for id " + f.name + " (" + kNameRule + ")");
+            } else if (!labels.insert(f.publicName).second ||
+                       (f.publicName != f.name && r.aiNamed(f.publicName))) {
+                out.push_back("ais.json: the name " + f.publicName + " belongs to another AI or id; choose another");
+            }
+        }
         if (!isName(f.name)) {
             out.push_back("ais.json: the AI \"" + f.name + "\" is not a name (" + kNameRule + "); rename it");
         }
@@ -646,7 +655,8 @@ std::string aisText(const Registry& r) {
     s += "  \"ais\": [";
     for (std::size_t i = 0; i < r.ais.size(); ++i) {
         const AI& f = r.ais[i];
-        s += std::string(i == 0 ? "\n" : ",\n") + "    {\n      \"name\": " + quoted(f.name) +
+        s += std::string(i == 0 ? "\n" : ",\n") + "    {\n      \"name\": " + quoted(f.currentName()) +
+             (f.publicName.empty() ? std::string() : ",\n      \"id\": " + quoted(f.name)) +
              (f.admin ? ",\n      \"admin\": true" : "") + ",\n      \"limit\": " + (f.limit ? "true" : "false") +
              (f.retireAtIdle ? "" : ",\n      \"retire_at_idle\": false") +
              // Written only when given, so a file without it is saved as it was.
@@ -854,10 +864,19 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
             continue;
         }
         AI f;
-        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "memory", "cairns", "old_homes",
+        bool ok = onlyKeys(r, e, {"name", "id", "admin", "limit", "retire_at_idle", "memory", "cairns", "old_homes",
                                   "max_subagents", "accounts", "default", "instances"}, "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
+        if (prJsonMember(r.doc(), e, pr("id")) != kPrJsonMissing) {
+            // Keep the original address. Neither a reordered list nor two similar rows imply a rename.
+            f.publicName = f.name;
+            ok = stringField(r, e, "id", named, true, false, &f.name) && ok;
+            if (ok && (!isName(f.name) || !isName(f.publicName))) {
+                r.errorAt(e, named + " needs a valid name and id (" + kNameRule + ")", "correct the entry");
+                ok = false;
+            }
+        }
         // Absent: nexus's own place for the AI's memory. Given: an absolute directory (isMemory).
         // false: memory off; true: on in nexus's own place, whatever the top-level "memory" says.
         if (const PrJsonValueIndex mv = prJsonMember(r.doc(), e, pr("memory"));
@@ -1134,6 +1153,9 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
                           (f.preferred.empty() ? std::string("none") : f.preferred) + ", instances " + list(names) +
                           ", limit " + (f.limit ? "true" : "false") + (f.admin ? ", admin true" : ""));
             continue;
+        }
+        if (was->currentName() != f.currentName()) {
+            out.push_back("AI " + was->currentName() + " renamed to " + f.currentName() + " (id " + f.name + ")");
         }
         if (was->admin != f.admin) {
             out.push_back("AI " + f.name + "'s admin " + (was->admin ? "true" : "false") + " -> " +

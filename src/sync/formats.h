@@ -99,7 +99,8 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // the window on its own file.
 // Dashboard.id (#1894, the optional stable dashboard profile key) reads through: an older reader skips it, and its
 // absence means the name (docs/formats.md, as #1894 decided; it left this number behind, and main stopped building).
-constexpr std::uint64_t kSchemaBuild = 0x44ea9699878371a1ull;
+// AI.public_name is optional. Older windows display the stable key and use the same sessions and drafts.
+constexpr std::uint64_t kSchemaBuild = 0x80a5986922b27beaull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before

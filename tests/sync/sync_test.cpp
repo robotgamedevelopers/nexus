@@ -3477,6 +3477,85 @@ std::vector<AIInfo> listOf(std::initializer_list<const char*> names) {
     return out;
 }
 
+// A live rename and a restart either side of its one durable config commit.
+void ai_rename() {
+    struct Keeper final : AccountsKeeper {
+        std::string committed;
+        bool interrupt = true;
+        bool keep(const accounts::Registry& next, const std::string&, std::string* why) override {
+            if (interrupt) {
+                *why = "interrupted before config commit";
+                return false;
+            }
+            committed = accounts::aisText(next);
+            return true;
+        }
+    } keeper;
+    accounts::Registry initial;
+    initial.ais = {{"ada", {}, ""}, {"bo", {}, ""}};
+    keeper.committed = accounts::aisText(initial);
+    MemoryStore store;
+    Hub hub(store);
+    hub.useAccounts(initial, &keeper);
+    withSessions(hub, {"ada", "bo"});
+    CHECK(hub.apply(create(0, "ada", 0)));
+    const auto sessions = store.ids();
+    CHECK(sessions.size() == 3);
+    Sessions live;
+    live.apply_string(hub.state().diff_from(Sessions{}));
+    Model model({});
+    AIStrip strip({"bo", "ada"}, "ada", {});
+    strip.take(model, live);
+    CHECK(model.active() == 1 && model.tab(1).displayName() == "ada");
+    const auto id = model.tab(1).id;
+    CHECK(model.set_draft(1, "keep this"));
+    CHECK(model.append(1, Entry{EntryKind::Person, "transcript"}));
+    accounts::Registry edited;
+    CHECK(accounts::readAIs(R"({"version":2,"ais":[{"name":"cy","id":"ada"},{"name":"bo"}]})",
+                            "ais.json", &edited, &initial).ok);
+    std::vector<std::string> report;
+    CHECK(!hub.applyAccounts(edited, "rename", &report));
+    CHECK(keeper.committed == accounts::aisText(initial) && hub.state().ais()[0].publicName.empty());
+    keeper.interrupt = false;
+    CHECK(hub.applyAccounts(edited, "rename", &report));
+    CHECK(keeper.committed == accounts::aisText(edited));
+    live.apply_string(hub.state().diff_from(live));
+    const auto changes = strip.take(model, live);
+    CHECK(changes.ran && changes.added.empty() && changes.removed.empty() && !changes.keptChanged);
+    CHECK(model.active() == 1 && model.tab(1).id == id && model.tab(1).displayName() == "cy");
+    CHECK(model.tab(1).draft == "keep this" && model.tab(1).transcript.size() == 1);
+    CHECK(store.ids() == sessions && sessionRows(live, model.tab(1).name, 1, {}).size() == 2);
+
+    // Recovery after commit, before a disconnected window received any change. The on-disk preferences and
+    // the sessions still refer to the same keys even if the server went through two names in the meantime.
+    accounts::Registry recovered;
+    CHECK(accounts::readAIs(keeper.committed, "ais.json", &recovered).ok && recovered.ais == edited.ais);
+    Hub restarted(store);
+    restarted.useAccounts(recovered, nullptr);
+    recovered.ais[0].publicName = "di";
+    CHECK(restarted.applyAccounts(recovered, "rename again", &report));
+    Model cold({});
+    AIStrip saved({"bo", "ada"}, "ada", {{"ada", "kept"}, {"di", "unrelated"}});
+    Sessions fresh;
+    fresh.apply_string(restarted.state().diff_from(Sessions{}));
+    saved.take(cold, fresh);
+    CHECK(cold.tab_count() == 2 && cold.active() == 1 && cold.tab(0).name == "bo");
+    CHECK(cold.tab(1).displayName() == "di" && cold.tab(1).draft == "kept");
+    CHECK(saved.kept().at("di") == "unrelated");
+    CHECK(sessionRows(fresh, cold.tab(1).name, 1, {}).size() == 2 && store.ids() == sessions);
+    CHECK(restarted.applyAccounts(initial, "undo", &report));
+    saved.take(cold, restarted.state());
+    CHECK(cold.tab(1).displayName() == "ada" && cold.tab(1).draft == "kept");
+    recovered.ais[0].publicName = "bo";
+    CHECK(!restarted.applyAccounts(recovered, "name already used", &report));
+    recovered.ais[1].publicName = "bo";
+    CHECK(!restarted.applyAccounts(recovered, "duplicate labels", &report));
+    recovered.ais[0].name = "bo";
+    CHECK(!restarted.applyAccounts(recovered, "duplicate ids", &report));
+    CHECK(!accounts::readAIs(R"({"version":2,"ais":[{"name":"di","id":""}]})", "ais.json", &edited).ok);
+    CHECK(!accounts::readAIs(R"({"version":2,"ais":[{"name":"-di","id":"ada"}]})", "ais.json", &edited).ok);
+}
+
 // The server's list crosses format 4 whole in each diff that changes it: set, changed, emptied (known, none) and
 // unset (a server that holds no AIs file). A diff carries it only when the state changed.
 void ais_cross_the_wire() {
@@ -4741,6 +4820,7 @@ const Case kCases[] = {
     {"sessions_tail_carries_open_apart", sessions_tail_carries_open_apart},
     {"mirror_holds_open_entry_apart", mirror_holds_open_entry_apart},
     {"mirror_queue_follows_the_servers", mirror_queue_follows_the_servers},
+    {"ai_rename", ai_rename},
     {"ais_cross_the_wire", ais_cross_the_wire},
     {"ais_sent_only_when_changed", ais_sent_only_when_changed},
     {"hub_keeps_one_ais_list", hub_keeps_one_ais_list},

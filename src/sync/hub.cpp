@@ -3574,6 +3574,7 @@ std::vector<ServerAI> windowRoster(const accounts::Registry& registry, const Acc
     ais.reserve(registry.ais.size());
     for (const auto& f : registry.ais) {
         ServerAI& row = ais.emplace_back(ServerAI{f.name});
+        row.publicName = f.publicName;
         if (health != nullptr) {
             if (const auto h = health->find(f.name); h != health->end()) {
                 row.readiness = h->second.readiness;
@@ -3612,7 +3613,7 @@ std::string accountRosterProblem(const accounts::Registry& registry) {
     std::size_t textBytes = 0;
     std::size_t rows = 0;
     for (const auto& f : registry.ais) {
-        textBytes += f.name.size();
+        textBytes += f.name.size() + f.publicName.size();
         rows++;
         for (const auto& name : f.accounts) {
             if (const auto account = index.find(name); account != index.end()) {

@@ -220,6 +220,7 @@ std::string writeTables(const SessionsChange& change) {
         for (const ServerAI& f : change.ais) {
             wire::AI* w = added(wire::SessionsDiffAisAdd(b.main, d->ais));
             putText(b.main, w->name, f.name, scratch);
+            if (!f.publicName.empty()) putText(b.main, w->public_name, f.publicName, scratch);
             w->can_auto_account = f.canAutoAccount;
             w->readiness = readinessOut(f.readiness);
             if (!f.readyReason.empty()) putText(b.main, w->ready_reason, f.readyReason, scratch);
@@ -408,6 +409,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
         out.ais.reserve(static_cast<std::size_t>(d->ais.size()));
         for (const wire::AI& f : d->ais) {
             ServerAI aiState{textOf(f.name)};
+            aiState.publicName = textOf(f.public_name);
             aiState.canAutoAccount = f.can_auto_account;
             aiState.readiness = readinessIn(f.readiness);
             if (aiState.readiness == Readiness::NotReady) {

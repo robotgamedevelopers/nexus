@@ -50,8 +50,11 @@ Model::Model(const std::vector<AIInfo>& ais, const std::vector<std::string>& das
             continue;
         tabs_.push_back(Tab{id++, name, {}, {}, {}, {}, TabKind::Dashboard, {}, home_group(TabKind::Dashboard)});
     }
-    for (std::size_t f = 0; f < ais.size(); ++f)
+    for (std::size_t f = 0; f < ais.size(); ++f) {
         tabs_.push_back(Tab{f, ais[f].name, ais[f].model, {}, {}, {}, TabKind::AI, {}, home_group(TabKind::AI)});
+        tabs_.back().title = ais[f].title;
+        tabs_.back().harness = ais[f].harness;
+    }
     next_id_ = id;
     if (!tabs_.empty())
         history_.push_back(tabs_[0].id);
@@ -424,6 +427,12 @@ bool Model::add_ai(AIInfo f) {
     return true;
 }
 
+void Model::label_ai(std::size_t index, std::string_view title) {
+    if (!ai_tab(index) || tabs_[index].primaryChat() || tabs_[index].title == title) return;
+    tabs_[index].title = title;
+    ++layoutRevision_;
+}
+
 bool Model::label_primary(std::string_view harness, std::string_view title) {
     for (Tab& t : tabs_) {
         if (t.primaryChat()) {
@@ -519,6 +528,7 @@ std::vector<std::string> Model::add_ais(std::vector<AIInfo> ais, std::size_t* at
         }
         added.push_back(f.name);
         fresh.push_back(Tab{next_id_++, std::move(f.name), std::move(f.model), {}, {}, {}, TabKind::AI, {}, group});
+        fresh.back().title = std::move(f.title);
     }
     if (fresh.empty()) {
         return added;
