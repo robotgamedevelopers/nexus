@@ -1,6 +1,6 @@
 // The touch forms of keys that open or change something (docs/policy.md "Touch forms of the keys"): on a touch screen
 // with no keyboard, Command-H's hide mode and Command-M's and Command-E's model and effort pickers are rows of the
-// account menu, and run what the key runs. A row's action names the key's window command; the shortcut it runs is the
+// session and account menus, and run what the key runs. A row's action names the key's window command; the shortcut it runs is the
 // one the client policy binds to the key (policy/rules/client/window.star), found among the window's bindings, so a
 // row does exactly what its key does, and is offered only while that key is bound. Pure: no Prax, no window.
 #pragma once

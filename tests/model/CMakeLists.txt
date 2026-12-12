@@ -867,6 +867,7 @@ tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace Accoun
 
 # The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property, the shipped settings.
 tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
+tlc_test(tlc_session_menu_touch SessionMenu SessionMenuTouch.cfg pass)
 # The same with the other settings: the rows stop at the ends (ui_flags session_menu_wrap_sessions; shipped on since
 # 2026-12-05) and the menu does not follow a Command tab key (session_menu_follows_tab_step; shipped on).
 tlc_test(tlc_session_menu_spec_wrap SessionMenu SessionMenuWrap.cfg pass)

@@ -341,13 +341,14 @@ while its key is bound, so a fork that unbinds a key takes its touch form away t
 
 | Key | Touch form | Runs |
 | --- | --- | --- |
-| Command-H | the account menu's "Hide mode" row, checked while hide mode is on; on the phone also its list's Hide mode row | `hide_mode` |
-| Command-M | the account menu's "Model: <model>" row | `account_action` `picker:model` |
-| Command-E | the account menu's "Effort: <effort>" row | `account_action` `picker:effort` |
+| Command-H | "Hide mode" in either touch menu, checked when on, and in the phone list | `hide_mode` |
+| Command-M | "Model: <model>" in either touch menu | `account_action` `picker:model` |
+| Command-E | "Effort: <effort>" in either touch menu | `account_action` `picker:effort` |
 
-The rows follow the accounts and the sign-in row, in that order; lifting on one runs its key's binding in the next
+Tap the selected AI tab or phone title for these rows above the sessions. They also follow the sign-in row
+in the double-tap account menu. Choosing a row runs its binding in the next
 round, as the key's press is run. The words are `hide_mode_item`, `model_item`, `model_item_unknown`, `effort_item`
-and `effort_item_unknown` (docs/ui-configuration.md). The account menu shows the same rows on macOS, under the mouse.
+and `effort_item_unknown` (docs/ui-configuration.md).
 `touch_keys_unit` checks that each row runs the binding of its key.
 
 A refused window answer is logged with its reason (`nexus: window application: ...`) and the window falls back to the

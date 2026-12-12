@@ -1169,9 +1169,7 @@ struct Builder {
             PrKitPlace whole{};
             whole.flex = PrKitFlex_Fixed;  // never squeezed: a title wider than its room is shortened, above
             prKitPlace(kit, view.phoneTitle, whole);
-            // The phone has no tab strip: an AI's name at the top of its page is where the account menu drops from, as
-            // from the active tab elsewhere (routeAccountMenu), with the touch forms of Command-H, Command-M and
-            // Command-E after its accounts (touch_keys.h).
+            // On a phone the AI title anchors both menus in place of the selected tab.
             if (tab.kind == TabKind::AI) view.menuAnchor = view.menuAnchorText = view.phoneTitle;
         }
         PrKitBoxStyle over{};
@@ -2196,7 +2194,7 @@ struct Builder {
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
             if (!current.empty()) accountDropdown(title, current);
             if (active && model.tab(i).kind == TabKind::AI) {
-                view.menuAnchor = tab;          // the session menu (routeSessionMenu), or on a touch screen the account menu
+                view.menuAnchor = tab;          // sessions on a tap, accounts on a held second tap
                 view.menuAnchorText = text;
             }
             view.tabNodes[i] = tab;
@@ -7927,7 +7925,9 @@ struct Builder {
         const auto hovered = menu.gesture.hovered();
         for (std::size_t i = 0; i < menu.rows.size(); ++i) {
             const auto& row = menu.rows[i];
-            const auto node = prUiElement(ui, layer, prHashString(sv("session-menu-row"), row.id),
+            const auto id = row.action.empty() ? prHashString(sv("session-menu-row"), row.id)
+                                               : prHashString(sv(row.action), 0);
+            const auto node = prUiElement(ui, layer, id,
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
@@ -7942,9 +7942,9 @@ struct Builder {
                 flexGroup = prLayoutFlexStyleIntern(tree, &flex);
                 prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
             }
-            const auto dot = prUiElement(ui, node, prHashString(sv("session-menu-light"), row.id),
-                                         style(ui, look, Part::SelectorLayer), 0);
-            {
+            if (row.action.empty()) {
+                const auto dot = prUiElement(ui, node, prHashString(sv("session-menu-light"), row.id),
+                                             style(ui, look, Part::SelectorLayer), 0);
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, dot));
                 auto& boxGroup = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, boxGroup);
@@ -7971,7 +7971,7 @@ struct Builder {
                 flexGroup = prLayoutFlexStyleIntern(tree, &flex);
                 prLayoutTreeFrameSetStyle(tree, dot, prLayoutStyleIntern(tree, &record));
             }
-            const float room = menu.layout.textMax - lightColumn - (row.shown ? markWidth : 0);
+            const float room = menu.layout.textMax - (row.action.empty() ? lightColumn : 0) - (row.shown ? markWidth : 0);
             const auto shown = ellipsize(row.label, room, [&](std::string_view t) { return menuTextWidth(t); });
             auto appearance = textStyle(kTabRole, PrKitTone_Primary);
             appearance.wrap = PrKitWrap_Clip;
@@ -8185,7 +8185,7 @@ struct Builder {
         pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         captureShortcuts(keys);
         view.sessionMenu.followStep = false;    // a tab key's, for its binding in this round alone
-        // A key's row of the account menu, chosen since the last round (routeAccountMenu): its key's binding, run as
+        // A shortcut from the session or account menu runs through the binding, as
         // the key's own press runs it.
         // One tap is one press (#912): the binding runs once, whatever its repeats.
         for (const auto& touched : std::exchange(view.touchShortcuts, {})) {
@@ -10515,7 +10515,7 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     return true;
 }
 
-// The account menu's rows after the accounts and the sign-in row: the touch forms of Command-H, Command-M and Command-E
+// Both touch menus offer the same rows for Command-H, Command-M and Command-E
 // (touch_keys.h), each while the policy binds its key. Hide mode is checked while it is on; the model's and the effort's
 // rows name the session's model and effort, and lifting on one opens its picker as its key does.
 static void addKeyRows(View& view, std::vector<AccountMenuRow>& rows) {
@@ -10640,20 +10640,18 @@ void followSessionMenu(View& view, PrLayoutTree* tree, bool moved) {
 bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     auto& menu = view.sessionMenu;
     auto& gesture = menu.gesture;
-    // The pointer's menu: on a touch screen the double-tap account menu stays under the tab (routeAccountMenu). There
-    // the session menu opens by Command-Up/Down alone; its keys are below, and a press anywhere closes it.
-    if (view.touchScreen && event.kind != PrAppEventKind_KeyDown && event.kind != PrAppEventKind_KeyUp &&
-            !(gesture.open() && (event.kind == PrAppEventKind_Text || event.kind == PrAppEventKind_Paste ||
-                                 event.kind == PrAppEventKind_CompositionUpdate ||
-                                 event.kind == PrAppEventKind_CompositionEnd))) {
-        if (event.kind == PrAppEventKind_PointerDown && gesture.open()) {
+    // A second tap on the same anchor belongs to the legacy account menu. A quick
+    // second tap on a row still picks that row, even if UIKit counts it as a double tap.
+    if (view.touchScreen) {
+        if (view.accounts.gesture.open()) return false;
+        if (event.kind == PrAppEventKind_PointerDown && event.pointer.clicks == 2 &&
+                gesture.open() && menu.anchor.contains(event.pointer.position.x, event.pointer.position.y)) {
             gesture.dismiss();
             menu.tab = ~std::size_t(0);
             menu.rows.clear();
             if (ui) prUiRequestFrame(ui);
-            return true;
+            return false;
         }
-        return false;
     }
     gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
     gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
@@ -10668,7 +10666,10 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         // select sound."; "when you press enter. just for feedbakc").
         const auto& row = rows[*chosen];
         if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
-        if (!row.shown && view.showSession) {
+        if (!row.action.empty()) {
+            if (const auto key = touchShortcut(view.windowApp.shortcuts, row.action))
+                view.touchShortcuts.push_back(*key);
+        } else if (!row.shown && view.showSession) {
             view.prompted = ~std::size_t(0);
             view.showSession(row.id);
         }
@@ -10799,10 +10800,16 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     view.sessionList) {
                 MenuBox box;
                 float inset = -1;
-                // A menu to pick from: two live sessions or more (one has nothing else to show).
-                if (sessionMenuAnchor(view, prUiTree(ui), box, inset) && box.contains(p.x, p.y) &&
-                        (rows = view.sessionList()).size() >= 2) {
-                    onAnchor = true;
+                if (sessionMenuAnchor(view, prUiTree(ui), box, inset) && box.contains(p.x, p.y)) {
+                    rows = view.sessionList();
+                    if (view.touchScreen) {
+                        std::vector<AccountMenuRow> keys;
+                        addKeyRows(view, keys);
+                        // Keep the shortcuts within reach even with a long list of sessions.
+                        for (auto it = keys.rbegin(); it != keys.rend(); ++it)
+                            rows.insert(rows.begin(), SessionMenuRow{0, it->text, CursorState::Idle, it->current, it->action});
+                    }
+                    onAnchor = rows.size() >= 2 || (!rows.empty() && !rows.front().action.empty());
                     menu.anchor = box;
                     menu.textInset = inset;
                 }

@@ -329,7 +329,8 @@ struct SessionMenuRow {
     std::uint64_t id = 0;
     std::string label;
     CursorState state = CursorState::Idle;     // the row's light: grey stopped, blue at work, red down
-    bool shown = false;                         // the session the tab shows: marked
+    bool shown = false;                         // the session shown or the active setting
+    std::string action{};                       // touch shortcut, empty on a live session
 };
 
 struct SessionMenuView {
@@ -1109,9 +1110,8 @@ struct View {
     // The phone's form (docs/voice.md): the device's idiom ("desktop", "pad" or "phone"), which the client policy reads
     // as ui.idiom to choose its panels, and whether the phone shows its menu of tabs (ui.menu) rather than one tab.
     std::string idiom = "desktop";
-    // A touch screen's window (iOS, Android): the menu under an AI's tab is the double-tap account menu with the touch
-    // forms of the keys (routeAccountMenu); elsewhere it is the pointer's session menu (routeSessionMenu) and a
-    // double-click on the tab opens no account menu (Glenn, 2026-12-04).
+    // On touch screens a tap adds the shortcut rows to the session menu.
+    // A held second tap still opens the account menu.
     bool touchScreen = false;
     bool phoneMenu = true;
     VoicePanel* voice = nullptr;
@@ -1327,7 +1327,7 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event);
 // press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down
 // light a row, wrapping; Escape, or a click off the rows, closes it. While it is open it is modal for keys: the window's
 // Command-Up/Down chord moves the light as Up and Down do, any other key is taken and does nothing, and nothing typed,
-// pasted or composed reaches the prompt. On a touch screen it takes the keys alone, and a press anywhere closes it.
+// pasted or composed reaches the prompt. Touch shortcuts run their binding in the next frame.
 bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
 // The image menu's gesture (image_copy.h), ahead of the selection: true when the event is the menu's. A right press on
 // a reply's image in an AI tab's transcript opens it at the pointer (ui_flags image_copy); a lift or click on its row,

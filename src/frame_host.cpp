@@ -3095,8 +3095,7 @@ bool FrameHost::route(const PrAppEvent& e) {
     } else if (pressedControl_ != kPrLayoutNodeNone && e.kind == PrAppEventKind_PointerMove) {
         return true;
     }
-    // The menu under the AI's tab takes its press, and every pointer event of that gesture: the session menu on a
-    // desktop, the account menu on a touch screen.
+    // Offer the gesture to the session menu first. A held second tap can still choose an account.
     if (routeSessionMenu(*view, ui, e)) return true;
     if (routeAccountMenu(*view, ui, e)) return true;
     // The image menu (a right press on a reply's image) takes its gesture; a finger held on an image is watched for

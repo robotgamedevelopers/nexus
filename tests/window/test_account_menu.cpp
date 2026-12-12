@@ -416,6 +416,30 @@ void theCurrentAccountIsMarked() {
     w.lift(w.centre(w.tabNode("rowan")));
 }
 
+// Touch shortcuts also work in a one-session menu. No action should visit a synthetic session.
+void sessionKeyRowsKeepTheSession() {
+    for (std::size_t i = 0; i < 3; ++i) {
+        Window w;
+        w.model.set_draft(w.model.active(), "half a thought");
+        w.view.prompted = ~std::size_t(0);
+        w.frame();
+        const auto at = w.centre(w.tabNode("rowan"));
+        w.press(at);
+        w.lift(at);
+        const auto& menu = w.view.sessionMenu;
+        CHECK(menu.gesture.open() && !w.menuShows() && menu.rowNodes.size() == 4);
+        if (menu.rowNodes.size() != 4) continue;
+        w.view.showSession = [](std::uint64_t) { CHECK(false); };
+        const auto row = w.centre(menu.rowNodes[i]);
+        w.press(row);
+        w.lift(row);
+        w.frame();
+        CHECK(!w.accountMenuShows() && w.switches().empty());
+        CHECK(w.model.tab(w.model.active()).draft == "half a thought");
+        CHECK(i == 0 ? w.view.hideMode : w.view.choiceKind == (i == 1 ? "model" : "effort"));
+    }
+}
+
 // Each key's row of the menu does what its key does (docs/policy.md "Touch forms of the keys"): lifting on Hide mode
 // toggles hide mode as Command-H does, on Model opens the model picker as Command-M does, on Effort the effort picker as
 // Command-E does, with the draft kept. One window takes the key, another the row; both end the same. Plants: a row
@@ -1364,6 +1388,7 @@ int main() {
     pressThenSidewaysDragMovesTheTab();
     pressOnAnotherTabNeverOpens();
     theCurrentAccountIsMarked();
+    sessionKeyRowsKeepTheSession();
     keyRowsDoWhatTheirKeysDo();
     theMenuSitsUnderTheHighlight(PrVec2{1376, 1032}, "iPad 13-inch");
     theMenuSitsUnderTheHighlight(PrVec2{402, 874}, "iPhone 17 Pro");
