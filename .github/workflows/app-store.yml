@@ -80,7 +80,7 @@ jobs:
             fi
           done
       - name: app/store tests
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^app_store_functional$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

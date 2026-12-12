@@ -86,7 +86,7 @@ jobs:
           bash .github/core-build.sh "${{ matrix.target }}" "$V2_BUILD"
       - name: Core's tests
         if: matrix.target == 'macos'
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^core_(macos_signing_check|(durable|lock|crypto|process|local|platform_torture|launch|window|fs_torture|chaos_process|all_layers_integration)_test)$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

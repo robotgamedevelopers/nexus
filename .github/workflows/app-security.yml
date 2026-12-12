@@ -76,8 +76,8 @@ jobs:
         run: |
           set -euo pipefail
           jobs=$TEST_JOBS
-          bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -LE '^nightly$' -j "$jobs" --output-on-failure
-          bash .github/ctest.sh --test-dir "$V2_BUILD/users" -LE '^nightly$' -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -R "${{ github.event_name == 'pull_request' && '^app_wall_test$' || '.' }}" -LE '^nightly$' -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$V2_BUILD/users" -R "${{ github.event_name == 'pull_request' && '^app_users_test$' || '.' }}" -LE '^nightly$' -j "$jobs" --output-on-failure
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A

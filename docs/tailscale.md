@@ -140,15 +140,24 @@ outside its workspace: `NEXUS_GO_MODCACHE` (modules and the toolchain), `NEXUS_G
 on Windows, `NEXUS_TAILSCALE_DOWNLOADS` (llvm-mingw) or `NEXUS_LLVM_MINGW` (an unpacked one). Each defaults to a
 directory under the build tree.
 
-The [shim workflow](../.github/workflows/tailscale.yml) runs `tailscale-macos` (arm64) and `tailscale-linux` (including the licence check) for pull requests and pushes to main. The nightly adds an x86_64 macOS slice under Rosetta. The Windows job runs on manual dispatch under the [parked-platform policy](ci-tiers.md#parked-platforms-windows-ios-and-watch).
+The [shim workflow](../.github/workflows/tailscale.yml) runs `tailscale-linux` (including the licence check) on every
+pull request. It adds `tailscale-macos` (arm64) if any of the following paths change from the merge base to the PR head,
+including deletions and either side of a rename.
 
-Each configures `src/tailscale` on its own, builds both variants of the shim and the test program, vets the code and runs `ctest -L tailscale`. On a pull request these jobs test the head commit.
+- `src/tailscale/`, `tests/tailscale/`, `cmake/tailscale.cmake`, `cmake/windows10.manifest` and `docs/tailscale.md`
+- `models/Tailscale*` and `models/witnesses/WTs*`
+- `.github/tailscale*`, `.github/ctest.sh`, `.github/job-cores.sh`
+- In `.github/workflows/`, `ci.yml`, `tailscale*.yml`, `nightly.yml` and `cache-warm.yml`
 
-**The verdict is a commit status.** Each OS's result is the status `tailscale-macos`, `tailscale-linux` or
-`tailscale-windows` on the exact commit built: a pull request's head, or the pushed commit. Only a job that built and
-tested that commit on that OS sets it, to success or failure (a cancelled or timed-out job sets failure). **A lander
-waits for `tailscale-macos` and `tailscale-linux` to be success on the head it lands**; a missing or pending one is not a pass, whatever
-the jobs show.
+An unavailable or ambiguous comparison requires both jobs. Every push to main runs both. A failure on main blocks
+release until fixed on main. The nightly adds functional coverage and an x86_64 macOS slice under Rosetta.
+Windows runs on manual dispatch under the [parked-platform policy](ci-tiers.md#parked-platforms-windows-ios-and-watch).
+
+Each job configures `src/tailscale` on its own, builds both shim variants and the test program, vets the code and
+runs the selected tests. The verdict is a commit status on the exact PR head or pushed commit. Before landing,
+require a successful `tailscale-linux` and, whenever required above, a successful `tailscale-macos`. A missing or
+pending required status blocks landing. For a fork with a read-only token, check those jobs on the same head
+directly. An unrelated PR produces no Mac status. Only a job that built and tested a commit may report success.
 
 The Go toolchain, the modules, Go's build cache and llvm-mingw live in a directory keyed by the pins
 (`src/tailscale/pins.cmake`, `go.mod`, `go.sum`), so only a pin change is cold; each is checked against its pin when used.

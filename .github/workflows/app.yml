@@ -64,7 +64,7 @@ jobs:
           eval "$v2env"
           bash .github/app-build.sh "${{ matrix.target }}" "$V2_BUILD"
       - name: App A1 tests
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^app_broker_(test|host_check)$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

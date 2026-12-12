@@ -77,7 +77,7 @@ jobs:
           test -f "$dir/libnexus_app_vault.a"
           test -x "$dir/nexus_vault_probe"
       - name: Test app/vault (macos)
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^vault_unit_test$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:
