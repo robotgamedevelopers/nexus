@@ -9,6 +9,7 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -2177,23 +2178,38 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "ok\n";
 
-    const std::filesystem::path h8_root =
-        std::filesystem::temp_directory_path() / ("nexus-h8-ws-" + std::to_string(
-#if defined(_WIN32)
-            static_cast<unsigned long>(::_getpid())
-#else
-            static_cast<unsigned long>(::getpid())
-#endif
-        ));
+    // Windows services may use a system temp directory that cannot serve as a workspace.
+    // CTest runs this test in its own build directory.
     std::error_code h8_ec;
-    std::filesystem::create_directories(h8_root, h8_ec);
+#if defined(_WIN32)
+    const auto h8_parent = std::filesystem::current_path(h8_ec);
+    const auto h8_pid = ::_getpid();
+#else
+    const auto h8_parent = std::filesystem::temp_directory_path(h8_ec);
+    const auto h8_pid = ::getpid();
+#endif
+    CHECK(!h8_ec);
+    if (h8_ec) return;
+    const auto h8_root = h8_parent / ("nexus-h8-ws-" + std::to_string(h8_pid));
+    const bool created = std::filesystem::create_directory(h8_root, h8_ec);
+    CHECK(created);
+    if (!created) {
+        std::fprintf(stderr, "H8 workspace creation failed: %s\n", h8_ec ? h8_ec.message().c_str() : "already exists");
+        return;
+    }
     const std::filesystem::path h8_file = h8_root / "fictional.txt";
     {
         std::ofstream ofs(h8_file, std::ios::binary);
         ofs << "ok\n";
+        ofs.close();
+        CHECK(ofs.good());
+        if (!ofs) {
+            std::filesystem::remove_all(h8_root, h8_ec);
+            return;
+        }
     }
-    const std::string h8_root_str = h8_root.string();
-    const std::string h8_file_str = h8_file.string();
+    const std::string h8_root_str = h8_root.u8string();
+    const std::string h8_file_str = h8_file.u8string();
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
@@ -2224,13 +2240,16 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
         if (ch == '\\' || ch == '"') h8_file_json.push_back('\\');
         h8_file_json.push_back(ch);
     }
-    (void)extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
-                                      std::string(R"({"action":"copy_to","host":"vision","path":")") + h8_file_json +
-                                          R"(","remote":"/tmp/out.txt"})"),
-                       is_err);
+    const std::string copy_reply = extract_text(
+        call_tool_json(srv, caller, 2, "nexus_ssh",
+                       std::string(R"({"action":"copy_to","host":"vision","path":")") + h8_file_json +
+                           R"(","remote":"/tmp/out.txt"})"),
+        is_err);
     std::filesystem::remove_all(h8_root, h8_ec);
+    if (is_err) std::fprintf(stderr, "H8 copy_to failed: %s\n", copy_reply.c_str());
     CHECK(!is_err);
     CHECK(runner.specs.size() == 2);
+    if (runner.specs.size() != 2) return;
 
     // Both ssh and scp must scrub HOME to /nonexistent and pass IdentityFile=none + IdentitiesOnly=yes.
     for (std::size_t idx = 0; idx < 2; ++idx) {
