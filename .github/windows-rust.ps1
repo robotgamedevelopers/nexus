@@ -2,8 +2,8 @@
 # app/ui_kit and game/views), and the crates their Cargo.lock files name, kept in the machine's nexus-ci cache:
 # D:\nexus-ci\rustup and D:\nexus-ci\cargo, shared by the machine's runners.
 #
-#   -Mode install   cache-warm.yml's windows-rust job, with no per-commit limit: rustup-init from rustup's own site,
-#                   checked against the sha256 published beside it, then the toolchain, then `cargo fetch --locked`
+#   -Mode install   cache-warm.yml's windows-rust job, with no per-commit limit: rustup-init 1.29.3 from rustup's own site,
+#                   checked against the sha256 pinned here, then the toolchain, then `cargo fetch --locked`
 #                   for each lock file, so a per-commit build runs cargo --offline (NEXUS_STARLARK_CARGO_OFFLINE=ON).
 #   -Mode check     a per-commit job: nothing is downloaded or installed; a missing toolchain fails at once, by name,
 #                   with the command that provisions it. A per-commit job that installed Rust or fetched crates spent
@@ -32,15 +32,16 @@ if ($Mode -eq 'install') {
   try { $null = $mutex.WaitOne() } catch [System.Threading.AbandonedMutexException] { Write-Host "the last holder of the Rust lock ended without releasing it; taking it" }
   try {
     if (-not (Test-Path $rustup)) {
-      $url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'
+      # A release's own URL and its digest, pinned here (audit r2, supply): the moving dist/ URL with the digest
+      # fetched beside it held whatever that host served, under the digest it served.
+      $url = 'https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe'
+      $want = '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db'
       $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
       $init = "$root\tools\rustup-init-$runner.exe"
       curl.exe -fsSL --retry 3 -o $init $url
       if ($LASTEXITCODE -ne 0) { throw "curl of rustup-init exited $LASTEXITCODE" }
-      $want = ((curl.exe -fsSL --retry 3 "$url.sha256") -split '\s+')[0].ToLower()
-      if ($LASTEXITCODE -ne 0 -or $want -notmatch '^[0-9a-f]{64}$') { throw "no sha256 for rustup-init at $url.sha256" }
       $got = (Get-FileHash -Algorithm SHA256 $init).Hash.ToLower()
-      if ($got -ne $want) { Remove-Item -Force $init; throw "rustup-init has sha256 $got, and rustup publishes $want" }
+      if ($got -ne $want) { Remove-Item -Force $init; throw "rustup-init has sha256 $got, and the pin is $want" }
       & $init -y --no-modify-path --default-toolchain none --profile minimal
       if ($LASTEXITCODE -ne 0) { throw "rustup-init exited $LASTEXITCODE" }
       Remove-Item -Force $init
