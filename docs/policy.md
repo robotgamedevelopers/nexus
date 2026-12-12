@@ -1233,7 +1233,7 @@ credits, signed out and mid-turn (`sync_unit` `every_command_answered_out_of_cre
 
 ### Conversation commands
 
-Use `/heads-down 15` to hold ordinary prompts in the current session for fifteen minutes.
+Use `/heads-down` to check the time left. Use `/heads-down 15` to hold ordinary prompts in the current session for fifteen minutes.
 The server accepts 1 to 1440 whole minutes. Once started, the timer keeps its original
 deadline even if asked again. Work already running can finish. A prompt sent or queued
 during that time waits in the same server queue. Empty Enter leaves it there. Commands,
@@ -1244,6 +1244,9 @@ and any decisions that need your attention. The server releases the held prompts
 in order when the driver can take them. Stop cancels the timer and clears the queue.
 Clearing the context cancels the timer too. The deadline survives a disconnect, a restart
 or a server swap. A timer alone does not keep an update waiting.
+The report names the scheduled expiry time in UTC or the command that ended the hold.
+Before downgrading, end active holds with `/heads-down off`. An older server ignores the
+deadline. If it leaves the session record untouched, upgrading again can revive the hold.
 
 The stock server message handler implements `/model`, `/effort`, `/compact` and `/clear`.
 The first two list choices or accept a value from the session's harness catalog. Switching

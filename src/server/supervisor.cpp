@@ -1,6 +1,7 @@
 #include "server/supervisor.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
+#include "sync/notes.h"
 #include "sync/stop_rule.h"
 
 #include <algorithm>
@@ -1966,14 +1967,17 @@ Output Supervisor::armHeadsDown(Millis now, Millis deadlineMs) {
     return finish();
 }
 
-Output Supervisor::endHeadsDown(Millis now) {
+Output Supervisor::endHeadsDown(Millis now, bool expired) {
     lastNow_ = now;
     if (headsDown()) {
+        const auto deadline = *headsDownUntil_;
         headsDownUntil_.reset();
         flush(true);   // seal a growing reply before the delayed answer
         // Drivers renders this answer from the committed interval and clears the deadline
         // in the same store record, ahead of any prompt taken by advance().
-        Effect report{Effect::What::Notice, "Heads-down ended."};
+        Effect report{Effect::What::Notice, expired
+            ? "Heads-down ended. Timer expired at " + sync::utcTime(deadline) + "."
+            : "Heads-down ended. You used /heads-down off."};
         report.answer = true;
         out_.effects.push_back(std::move(report));
         out_.durable = true;
@@ -1986,7 +1990,7 @@ Output Supervisor::endHeadsDown(Millis now) {
 Output Supervisor::tick(Millis now) {
     lastNow_ = now;
     if (headsDownUntil_ && (config_.wallMs ? config_.wallMs() : now) >= *headsDownUntil_)
-        return endHeadsDown(now);
+        return endHeadsDown(now, true);
     liftCreditsHold();
     // A wake kept through a stated wait or 5h limit hold goes once nothing holds the account (OutOfCredits.tla
     // Deliver), as it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent

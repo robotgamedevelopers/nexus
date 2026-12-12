@@ -2575,10 +2575,21 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     const auto result = std::from_chars(action.text.data() + first, end, minutes);
                     if (result.ec != std::errc{} || result.ptr != end) minutes = 0;
                 }
-                std::string problem;
+                std::string reply;
                 const auto now = goalClock_();
                 const std::uint64_t duration = minutes * 60000ull;
-                if (off) {
+                if (first == std::string::npos) {
+                    const auto until = session.info.headsDownUntilMs;
+                    if (!until) reply = "No heads-down timer is running in this session.";
+                    else if (until <= now) reply = "The heads-down timer has expired.";
+                    else {
+                        const auto seconds = 1 + (until - now - 1) / 1000;
+                        std::string left;
+                        if (seconds >= 60) left = std::to_string(seconds / 60) + "m";
+                        if (seconds % 60) left += (left.empty() ? "" : " ") + std::to_string(seconds % 60) + "s";
+                        reply = "Heads-down: " + left + " left.";
+                    }
+                } else if (off) {
                     if (responder_ && responder_->headsDown(action.session)) {
                         const bool held = !session.queue.empty();
                         const auto changes = responder_->endHeadsDown(action.session);
@@ -2588,13 +2599,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         if (ok) refresh(action.session);
                         return ok;
                     }
-                    problem = "No heads-down timer is running in this session.";
+                    reply = "No heads-down timer is running in this session.";
                 } else if (minutes == 0 || minutes > 1440 || duration > UINT64_MAX - now)
-                    problem = "Use /heads-down with 1 to 1440 whole minutes, or /heads-down off.";
+                    reply = "Use /heads-down with 1 to 1440 whole minutes, or /heads-down off.";
                 else if (mergePass(action.session) || mergeHolds(action.session))
-                    problem = "Wait for the merge before starting a timer.";
+                    reply = "Wait for the merge before starting a timer.";
                 else if (session.info.headsDownUntilMs)
-                    problem = "Heads-down is already running in this session.";
+                    reply = "Heads-down is already running in this session.";
                 else if (responder_ && responder_->armHeadsDown(action.session, now + duration)) {
                     auto info = session.info;
                     info.headsDownStartMs = now;
@@ -2606,9 +2617,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     return ok;
                 } else {
                     if (responder_) responder_->sent(action.session, false);
-                    problem = "Heads-down is unavailable in this session.";
+                    reply = "Heads-down is unavailable in this session.";
                 }
-                notices.emplace_back(answer(problem), std::string());
+                notices.emplace_back(answer(reply), std::string());
                 if (!commitNoticeOrdered(action.session, session, notices, client, action.num, why)) return false;
                 refresh(action.session);
                 return true;

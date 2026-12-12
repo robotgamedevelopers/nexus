@@ -467,7 +467,7 @@ void headsDownHoldsUntilTheServerDeadlineOrStop() {
             const auto& transcript = w.store.find(w.id)->transcript;
             CHECK(transcript.size() == before + 2);
             if (transcript.size() >= before + 2) {
-                CHECK(transcript[before]->answer && transcript[before]->text == "Heads-down ended.\nNo completed work was reported.\n1 prompt queued.");
+                CHECK(transcript[before]->answer && transcript[before]->text == "Heads-down ended. Timer expired at 2026-12-01T01:54:20Z.\nNo completed work was reported.\n1 prompt queued.");
                 CHECK(transcript[before + 1]->text == "later");
             }
         }

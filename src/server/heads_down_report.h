@@ -10,10 +10,17 @@
 
 namespace nexus::server {
 
+struct HeadsDownContext {
+    bool outOfCredits = false;
+    bool signedOut = false;
+    bool blockedPrompt = false;
+};
+
 // Render from the committed interval only. The transcript has closed replies, not a ledger of tasks or their
 // success. Quote the AI's last result and the server's last interruption separately. Never copy the queue,
 // peer messages, tool output, or the technical detail hidden behind a notice into a visible answer.
-inline std::string headsDownReport(const sync::StoredSession& session, std::size_t queued) {
+inline std::string headsDownReport(const sync::StoredSession& session, std::size_t queued,
+                                   std::string_view heading, HeadsDownContext context = {}) {
     const auto& entries = session.transcript;
     const std::size_t first = session.info.headsDownFromEntry < entries.size()
         ? static_cast<std::size_t>(session.info.headsDownFromEntry) : entries.size();
@@ -39,7 +46,8 @@ inline std::string headsDownReport(const sync::StoredSession& session, std::size
         }
     }
 
-    std::string result = "Heads-down ended.\n";
+    std::string result(heading);
+    result += "\n";
     const bool active = session.driver.openTurn != 0;
     const bool question = !active && sync::asksQuestion(reply);
     const std::string ask = question ? sync::excerpt(reply) : std::string{};
@@ -50,7 +58,7 @@ inline std::string headsDownReport(const sync::StoredSession& session, std::size
         reply = newline == std::string_view::npos ? std::string_view{} : reply.substr(0, newline);
     }
     const std::string update = sync::excerpt(reply);
-    if (active) result += "The turn was still running when the timer ended.";
+    if (active) result += "A turn was still running.";
     else if (update.empty()) result += "No completed work was reported.";
     else result += "Latest reply\n" + update;
 
@@ -59,9 +67,13 @@ inline std::string headsDownReport(const sync::StoredSession& session, std::size
             "\n" + std::to_string(interruptions) + " interruptions. Most recent reason\n";
         result += sync::excerpt(stopped);
     }
-    if (session.driver.modelLimitPending || !ask.empty()) {
+    if (session.driver.modelLimitPending || context.outOfCredits || context.signedOut || context.blockedPrompt ||
+            !ask.empty()) {
         result += "\nWaiting for you";
         if (session.driver.modelLimitPending) result += "\nChoose a model to continue after the usage limit.";
+        if (context.outOfCredits) result += "\nOut of credits. Wait for a reset or switch accounts.";
+        if (context.signedOut) result += "\nSigned out. Sign in to continue.";
+        if (context.blockedPrompt) result += "\nA prompt needs your response.";
         if (!ask.empty()) result += "\n" + ask;
     }
     if (queued != 0) result += "\n" + std::to_string(queued) + (queued == 1 ? " prompt queued." : " prompts queued.");

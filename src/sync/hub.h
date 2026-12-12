@@ -576,6 +576,9 @@ public:
     // The account is signed out as an AI's hold reads it (friends(), holdReason): refused in this run, or a verified
     // login not there. An admin's start of an AI on it starts nothing and asks for no login (Drivers::adminStart).
     bool signedOutOf(const std::string& account) const;
+    bool promptBlocked(SessionId id, const std::string& account) const {
+        return sessionBlocked(id, nullptr, account);
+    }
     // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla). The server calls
     // it each pass; it reads the AIs only when a friend's state changed since (friendsChanged), at most once every
     // kFriendsEveryMs, and once every kFriendsHeartbeatMs for the changes time makes. True when it gave a note.

@@ -2118,7 +2118,12 @@ void testHeadsDown() {
     CHECK(!s.headsDown() && out.taken == 2 && sends(out, 2, "a\n\nb"));
     CHECK((whats(out) == std::vector<What>{What::Notice, What::Prompt}));
     CHECK(!out.effects.empty() && out.effects.front().answer &&
-          out.effects.front().text == "Heads-down ended.");
+          out.effects.front().text == "Heads-down ended. Timer expired at 1970-01-01T00:00:01Z.");
+    Supervisor manual = working();
+    manual.armHeadsDown(kStart + 2, kStart + 12);
+    const auto early = manual.endHeadsDown(kStart + 3);
+    CHECK(!early.effects.empty() && early.effects.front().answer &&
+          early.effects.front().text == "Heads-down ended. You used /heads-down off.");
     CHECK(s.tick(kStart + 13).effects.empty());
     CHECK(s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 14).taken == 0);
     CHECK(s.queue().empty());

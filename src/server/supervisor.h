@@ -398,7 +398,7 @@ public:
     // Hold this session's queue until the server clock reaches the deadline. An existing turn
     // keeps working. Only the first arm sets a deadline, and the person's stop cancels it.
     Output armHeadsDown(Millis now, Millis deadlineMs);
-    Output endHeadsDown(Millis now);
+    Output endHeadsDown(Millis now, bool expired = false);
     bool headsDown() const { return headsDownUntil_.has_value(); }
 
     // The clock: a deadline at or before `now` passes.

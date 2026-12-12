@@ -2126,8 +2126,16 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             auto info = stored->info;
             info.headsDownUntilMs = info.headsDownStartMs = info.headsDownFromEntry = 0;
             changes.push_back(sync::infoChange(std::move(info)));
+            HeadsDownContext context;
+            context.outOfCredits = sup.credits().out;
+            if (hub_) {
+                const auto sid = session ? session : id;
+                const auto& account = stored->info.account;
+                context.signedOut = !account.empty() && hub_->signedOutOf(account);
+                context.blockedPrompt = hub_->promptBlocked(sid, account);
+            }
             auto answer = std::make_shared<sync::SessionEntry>(sync::SessionEntry{
-                EntryKind::Notice, headsDownReport(*stored, stored->queue.size()), true});
+                EntryKind::Notice, headsDownReport(*stored, stored->queue.size(), e.text, context), true});
             answer->answer = true;
             changes.push_back(sync::SessionChange{std::move(answer), {}});
             continue;
