@@ -830,7 +830,8 @@ The classification is policy, `transcript_style.hide_mode` in the window profile
 `kinds`, the entry kinds hide mode hides, any of `"tool"`, `"bus"` and `"notice"` (stock `["tool", "bus"]`; the AI's
 prose and the person's messages are never hidden, so `"ai"` and `"person"` are refused), and `notice_fragments`, at most
 32 case-sensitive strings naming the notices that are chatter (stock none). A malformed `hide_mode` is refused with the
-reason. An answer to the person's own command shows whatever the profile says, as the person's own messages do (Glenn,
+reason. In either mode a marked command answer or compaction stays visible even when the profile sets
+`show_notices` to false or its text matches `hidden_notice_fragments`. The person's own messages also stay visible (Glenn,
 2026-11-30: "while i was stuck in out of credits, /info didn't work"). The server marks it
 (`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort` alone (their lists) and their refusals, `/goal`'s status,
 "Context compacted", and why a command or prompt of the person's was not taken.

@@ -4168,7 +4168,7 @@ struct Builder {
         if (!switchLine(e).empty()) return false;
         return !hideModeKeeps(look.transcriptStyle, e, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
                     look.transcriptStyle.hidesTool(e.text))) ||
-               (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e.text));
+               (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e));
     }
 
     // The line above a bus message's body, as the window shows it (ui_text bus_label: "message from <sender>").
@@ -9882,7 +9882,7 @@ struct Builder {
                         if (service.kind == TabKind::AI && service.name == type->second.service &&
                                 !service.transcript.empty()) {
                             const auto& result = service.transcript.back();
-                            if (result.kind == EntryKind::AI || (result.kind == EntryKind::Notice && look.transcriptStyle.showsNotice(result.text)))
+                            if (result.kind == EntryKind::AI || (result.kind == EntryKind::Notice && look.transcriptStyle.showsNotice(result)))
                                 caption(element(window, Part::ReplyRow), result.text, textStyle(PrKitTextRole_Body,
                                     static_cast<PrKitTone>(result.kind == EntryKind::Notice ? kNoticeTone : kChatTone)));
                             break;

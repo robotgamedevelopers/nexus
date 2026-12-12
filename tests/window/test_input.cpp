@@ -6405,8 +6405,14 @@ void commandAnswersShowInHideMode() {
         Entry info{EntryKind::Notice, "**Session info**\n\n- **AI:** ada"};
         info.answer = true;
         h.model.append(0, info);
+        h.model.append(0, Entry{EntryKind::Notice, "Signed in to background"});
+        Entry status{EntryKind::Notice, "Signed in to requested"};
+        status.answer = true;
+        h.model.append(0, status);
         for (int i = 0; i < 3; ++i) h.frame();
         CHECK(h.hasText(h.window(), "Session info"));
+        CHECK(!h.hasText(h.window(), "Signed in to background"));
+        CHECK(h.hasText(h.window(), "Signed in to requested"));
         CHECK(h.hasText(h.window(), "The agent you started finished.") == !hide);
     }
 }
