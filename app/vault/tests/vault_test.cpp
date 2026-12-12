@@ -1245,11 +1245,14 @@ void test_fs_durable_fifo_symlink_and_dir_sync_hardening() {
     const fs_std::path vdir = base / "vault_root";
     CHECK_OK(fs::ensure_private_dir(vdir.string()));
 
-    // 2. FIFO at read target -> secure_read_file refuses immediately without blocking.
+    // 2. FIFO at read target -> secure_read_file refuses immediately without blocking and without stale errno.
     const fs_std::path fifo_read = vdir / "fifo_read.nv2";
     CHECK(::mkfifo(fifo_read.c_str(), 0600) == 0);
     SecretBytes read_out;
-    CHECK_REFUSED(fs::secure_read_file(fifo_read.string(), 4096, read_out, false), ErrorCode::io_error);
+    errno = EINVAL;
+    const Status fifo_read_st = fs::secure_read_file(fifo_read.string(), 4096, read_out, false);
+    CHECK(fifo_read_st.code == ErrorCode::io_error);
+    CHECK(fifo_read_st.os_error == 0);
     CHECK(read_out.empty());
 
     // 3. FIFO at durable_replace temp path -> durable_replace refuses immediately without blocking.
@@ -1259,11 +1262,14 @@ void test_fs_durable_fifo_symlink_and_dir_sync_hardening() {
     const std::string payload = "vault-data";
     CHECK_REFUSED(fs::durable_replace(target_file.string(), payload.data(), payload.size()), ErrorCode::io_error);
 
-    // 4. FIFO at SlotLock path -> SlotLock::acquire refuses immediately without blocking.
+    // 4. FIFO at SlotLock path -> SlotLock::acquire refuses immediately without blocking and without stale errno.
     const fs_std::path fifo_lock = vdir / "seat.lock";
     CHECK(::mkfifo(fifo_lock.c_str(), 0600) == 0);
     fs::SlotLock sl;
-    CHECK_REFUSED(fs::SlotLock::acquire(fifo_lock.string(), sl), ErrorCode::io_error);
+    errno = EINVAL;
+    const Status fifo_lock_st = fs::SlotLock::acquire(fifo_lock.string(), sl);
+    CHECK(fifo_lock_st.code == ErrorCode::io_error);
+    CHECK(fifo_lock_st.os_error == 0);
 
     // 5. Symlink at temp path, read path, and lock path -> all refused loudly via O_NOFOLLOW.
     const fs_std::path outside = base / "outside_file";

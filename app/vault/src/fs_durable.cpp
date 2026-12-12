@@ -244,9 +244,13 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
                             "verify vault directory is writable and not a symlink or FIFO", errno);
     }
     struct stat tmp_st{};
-    if (::fstat(fd.fd, &tmp_st) != 0 || !S_ISREG(tmp_st.st_mode)) {
-        return Status::fail(ErrorCode::io_error, "temp path is not a regular file: " + tmp, {}, {}, {},
+    if (::fstat(fd.fd, &tmp_st) != 0) {
+        return Status::fail(ErrorCode::io_error, "fstat failed on temp file: " + tmp, {}, {}, {},
                             "remove non-regular temp file and retry", errno);
+    }
+    if (!S_ISREG(tmp_st.st_mode)) {
+        return Status::fail(ErrorCode::io_error, "temp path is not a regular file: " + tmp, {}, {}, {},
+                            "remove non-regular temp file and retry", 0);
     }
     if (::fchmod(fd.fd, 0600) != 0) {
         const int e = errno;
@@ -385,8 +389,11 @@ Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBy
                             "cannot open " + path, {}, {}, {}, "ensure file exists and is not a symlink", errno);
     }
     struct stat st{};
-    if (::fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        return Status::fail(ErrorCode::io_error, "not a regular file: " + path, {}, {}, {}, {}, errno);
+    if (::fstat(fd.fd, &st) != 0) {
+        return Status::fail(ErrorCode::io_error, "fstat failed on " + path, {}, {}, {}, {}, errno);
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return Status::fail(ErrorCode::io_error, "not a regular file: " + path, {}, {}, {}, {}, 0);
     }
     if (st.st_uid != ::geteuid()) {
         return Status::fail(ErrorCode::io_error, "file owned by another user: " + path);
@@ -462,10 +469,14 @@ Status SlotLock::acquire(const std::string& lock_path, SlotLock& out) {
         return Status::fail(ErrorCode::io_error, "cannot open lock " + lock_path, {}, {}, {}, {}, errno);
     }
     struct stat lock_st{};
-    if (::fstat(fd, &lock_st) != 0 || !S_ISREG(lock_st.st_mode)) {
+    if (::fstat(fd, &lock_st) != 0) {
         const int e = errno;
         ::close(fd);
-        return Status::fail(ErrorCode::io_error, "lock path is not a regular file: " + lock_path, {}, {}, {}, {}, e);
+        return Status::fail(ErrorCode::io_error, "fstat failed on lock " + lock_path, {}, {}, {}, {}, e);
+    }
+    if (!S_ISREG(lock_st.st_mode)) {
+        ::close(fd);
+        return Status::fail(ErrorCode::io_error, "lock path is not a regular file: " + lock_path, {}, {}, {}, {}, 0);
     }
     while (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EINTR) continue;
