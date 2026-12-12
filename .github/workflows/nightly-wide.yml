@@ -4,7 +4,11 @@ name: nightly-wide
 
 on:
   schedule:
-    - cron: "37 23 * * *"
+    # One tlc-large runner serves both workflows. Give Saturday's 09:17 UTC job
+    # its estimated 14 hours plus 20 minutes before requesting the weekly run.
+    # Even the longest single check can exceed a day, so a daily request would
+    # keep another wide run waiting while the regular checks need the runner.
+    - cron: "37 23 * * 6"
   workflow_dispatch:
 
 permissions:
