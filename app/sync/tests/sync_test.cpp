@@ -1234,6 +1234,84 @@ void test_late_state_update_never_reopens_a_closed_session() {
     CHECK(engine->activity_for(2) != sync_ns::Activity::Idle);
 }
 
+void test_refused_session_state_stays_refused_after_credit_update() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "cursor-rollback", {}, store).is_ok());
+    {
+        sync_ns::SessionCursorEngine engine(*store);
+        CHECK(engine.open().is_ok());
+        CHECK(engine.register_session("alpha", 7, true).is_ok());
+        sync_ns::SessionActivityInputs in;
+        in.ai = "alpha";
+        in.session_id = 7;
+        in.account = "shared";
+        CHECK(engine.set_session_state(in).is_ok());
+        store->set_max_payload_for_test(1);
+        in.goal = "refused";
+        CHECK(!engine.set_session_state(in).is_ok());
+        store->set_max_payload_for_test(store_ns::Journal::kMaxPayloadBytes);
+        CHECK(engine.set_account_credits_out("shared", 100).is_ok());
+    }
+    CHECK(store->close().is_ok());
+    store.reset();
+    fs.clean_reboot();
+    CHECK(store_ns::Store::open(fs, "cursor-rollback", {}, store).is_ok());
+    sync_ns::SessionCursorEngine reopened(*store);
+    CHECK(reopened.open(true).is_ok());
+    CHECK(reopened.clear_account_credits_out("shared").is_ok());
+    CHECK(reopened.activity_for(7) == sync_ns::Activity::Idle);
+}
+
+void test_refused_cursor_edits_leave_handover_unchanged() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "cursor-handover", {}, store).is_ok());
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open().is_ok());
+    CHECK(engine.register_session("alpha", 7, true).is_ok());
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 7;
+    in.ai = "alpha";
+    in.account = "shared";
+    CHECK(engine.set_session_state(in).is_ok());
+    CHECK(engine.schedule_wake({"wake", "alpha", "alpha", 7, 0, true, false}).is_ok());
+    CHECK(engine.declare_ownership({"own", "alpha", 7, "task", false}).is_ok());
+    CHECK(engine.start_ssh_job({"job", 7, false, false}).is_ok());
+
+    const auto refused = [&](auto change) {
+        store_ns::Bytes before, after;
+        CHECK(engine.save_handover(before).is_ok());
+        store->set_max_payload_for_test(1);
+        CHECK(!change().is_ok());
+        store->set_max_payload_for_test(store_ns::Journal::kMaxPayloadBytes);
+        CHECK(engine.save_handover(after).is_ok());
+        CHECK(before == after);
+    };
+    refused([&] { return engine.register_session("alpha", 8, true); });
+    refused([&] { return engine.register_session("beta", 7, true); });
+    refused([&] { return engine.set_account_credits_out("shared", 100); });
+    CHECK(engine.set_account_credits_out("shared", 100).is_ok());
+    refused([&] { return engine.set_account_credits_out("shared", 200); });
+    refused([&] { return engine.clear_account_credits_out("shared"); });
+    refused([&] { return engine.schedule_wake({"new", "alpha", "alpha", 7, 0, false, false}); });
+    refused([&] { return engine.schedule_wake({"wake", "alpha", "alpha", 7, 0, false, false}); });
+    refused([&] { return engine.set_wake_retry("wake", false); });
+    refused([&] { return engine.mark_wake_delivered("wake"); });
+    refused([&] { return engine.declare_ownership({"other", "alpha", 7, "new", false}); });
+    refused([&] { return engine.release_ownership("own"); });
+    refused([&] { return engine.start_ssh_job({"other", 7, false, false}); });
+    refused([&] { return engine.finish_ssh_job("job"); });
+    refused([&] { return engine.collect_ssh_job("job"); });
+    sync_ns::SessionAgentsRecord agents;
+    agents.session_id = 7;
+    refused([&] { return engine.set_session_agents(agents); });
+    sync_ns::SessionMeter meter;
+    meter.session_id = 7;
+    refused([&] { return engine.set_session_meter(meter); });
+    CHECK(!engine.meter_for(7).has_value());
+}
+
 // A close whose store transaction fails leaves memory and disk agreeing: the session is still open in
 // both, and the close reports the failure; a reopen finds it open too. (A failed close that memory took as
 // done came back on the next open(), and a close that comes back is v1's bug again.)
@@ -2846,6 +2924,8 @@ int main(int argc, char** argv) {
         test_session_cursor_pending_waits();
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
+        test_refused_session_state_stays_refused_after_credit_update();
+        test_refused_cursor_edits_leave_handover_unchanged();
         test_failed_close_keeps_memory_and_disk_agreeing();
         test_open_writes_the_repaired_primary();
         test_session_meter_replication();
