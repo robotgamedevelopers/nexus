@@ -96,37 +96,46 @@ def grok_quota_kind(fields):
 
 
 def rate_limit(provider):
-    return Failure(f"The {provider} provider throttled the turn or was overloaded, after its program's own retries.",
-                   "rate-limit")
-
-
-# HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
-# retries (docs/driver-protocol.md rate-limit).
-THROTTLE_STATUSES = (429, 503, 529)
-
-
-def turn_throttle(error):
-    """Whether a provider's turn failure is a throttle or an overload, from its typed fields only."""
-    if not isinstance(error, dict):
-        return False
-    if error.get("code") in THROTTLE_STATUSES:
-        return True
-    data = error.get("data", error)
-    fields = data if isinstance(data, dict) else {}
-    info = fields.get("codexErrorInfo")
-    if (info in ("rateLimitExceeded", "serverOverloaded")
-            or "global_rate_limit" in (fields.get("errorKind"), fields.get("kind"), fields.get("code"))):
-        return True
-    return isinstance(info, dict) and any(
-        isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
+    return Failure(f"The {provider} provider reported a rate limit or overload.", "rate-limit")
 
 
 def grok_completion_limit(fields):
     # A prompt can be refused in the completion notice or the result's _meta after session/prompt succeeded.
     if grok_quota_kind(fields):
         raise usage_limit()
-    if turn_throttle(fields):
+    if turn_throttle("grok", fields):
         raise rate_limit("grok")
+
+
+# These are HTTP statuses. A JSON-RPC refusal normally has a negative code and a provider-specific detail.
+THROTTLE_STATUSES = (429, 503, 529)
+
+
+def turn_throttle(provider, error):
+    """Recognize terminal provider refusals only, never words in an assistant reply."""
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in THROTTLE_STATUSES:
+        return True
+    data = error.get("data", error)
+    fields = data if isinstance(data, dict) else {}
+    if provider == "grok":
+        # Grok 1.0.106 emits errorKind on prompt completion and kind in the RPC failure.
+        kind = fields.get("errorKind") or fields.get("kind") or fields.get("code")
+        return kind in ("rate_limited", "global_rate_limit", "service_unavailable", "concurrency_limit")
+    if provider == "muse":
+        # MSP wraps TurnError in data on a refused turn/start and sends it directly on turn/completed.
+        return fields.get("kind") == "overloaded"
+    if provider == "antigravity":
+        # ACP can flatten the gateway status into the failure text.
+        return fields.get("status") == "RESOURCE_EXHAUSTED" or any(
+            isinstance(text, str) and re.search(r"\bRESOURCE_EXHAUSTED\b", text)
+            for text in (error.get("message"), fields.get("message"), data))
+    info = fields.get("codexErrorInfo")
+    if info in ("rateLimitExceeded", "serverOverloaded"):
+        return True
+    return isinstance(info, dict) and any(
+        isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
 
 
 def turn_quota(provider, error):
@@ -1850,7 +1859,7 @@ async def codex_turn(rpc, turn, tid):
                 error = completed.get("error") or failure_notice
                 if turn_quota("codex", error):
                     raise usage_limit()
-                if turn_throttle(error):
+                if turn_throttle("codex", error):
                     raise rate_limit("codex")
                 # Terminal provider metadata only. Never copy arbitrary error bodies into the health readout.
                 if isinstance(error, dict) and error.get("message") in (
@@ -2330,6 +2339,8 @@ def executor_failure(said):
         name = tool.group(1).removeprefix(SERVED_PREFIX)
         return Failure(f"Antigravity failed the turn: it refused the nexus tool {name}, whose parameter schema is invalid to agy"
                        + (f" ({why})" if why else "") + ". No turn can run until that tool's schema is fixed.")
+    if turn_throttle("antigravity", {"message": said}):
+        return rate_limit("antigravity")
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
@@ -2725,13 +2736,11 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
                 turn.block(item["text"])
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)
-            if params["terminal"] == "failed":
-                error = params.get("error")
-                if turn_quota("muse", error):
-                    raise usage_limit(quota_reset("muse", error))
-                if turn_throttle(error):
-                    raise rate_limit("muse")
+            if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
+                raise usage_limit(quota_reset("muse", params.get("error")))
             if params["terminal"] != "completed":
+                if params["terminal"] == "failed" and turn_throttle("muse", params.get("error")):
+                    raise rate_limit("muse")
                 raise Failure("Muse did not complete the turn.")
             return
 

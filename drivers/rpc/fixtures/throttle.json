@@ -1,0 +1,13 @@
+[
+  {"name": "Codex overloaded", "harness": "codex", "scenario": {"response": {"error": {"code": -32000, "message": "Request rejected", "data": {"codexErrorInfo": "serverOverloaded"}}}}},
+  {"name": "Grok global_rate_limit", "harness": "grok", "scenario": {"response": {"error": {"code": -32000, "message": "Request rejected", "data": {"kind": "global_rate_limit"}}}}},
+  {"name": "Grok concurrency_limit", "harness": "grok", "scenario": {"response": {"error": {"code": -32000, "message": "Request rejected", "data": {"kind": "concurrency_limit"}}}}},
+  {"name": "Grok rate_limited", "harness": "grok", "scenario": {"response": {"error": {"code": -32000, "message": "Request rejected", "data": {"kind": "rate_limited"}}}}},
+  {"name": "Grok service_unavailable", "harness": "grok", "scenario": {"response": {"error": {"code": -32000, "message": "Request rejected", "data": {"kind": "service_unavailable"}}}}},
+  {"name": "Grok prompt completion", "harness": "grok", "scenario": {"response": {"result": {"stopReason": "cancelled"}}, "events": [{"method": "_x.ai/session/prompt_complete", "params": {"sessionId": "provider-session", "errorKind": "rate_limited"}}]}},
+  {"name": "Grok prompt result", "harness": "grok", "scenario": {"response": {"result": {"stopReason": "cancelled", "_meta": {"errorKind": "concurrency_limit"}}}}},
+  {"name": "Muse start", "harness": "muse", "scenario": {"response": {"error": {"code": -32000, "message": "Request rejected", "data": {"kind": "overloaded", "message": "Service temporarily overloaded", "retryable": true, "quota": null}}}}},
+  {"name": "Muse turn completion", "harness": "muse", "scenario": {"response": {"result": {"turnId": "t"}}, "events": [{"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t", "terminal": "failed", "error": {"kind": "overloaded", "message": "Service temporarily overloaded", "retryable": true, "quota": null}}}]}},
+  {"name": "Antigravity gateway", "harness": "antigravity", "scenario": {"response": {"error": {"code": -32000, "message": "RESOURCE_EXHAUSTED: too many requests", "data": {"status": "RESOURCE_EXHAUSTED"}}}}},
+  {"name": "Antigravity executor", "harness": "antigravity", "scenario": {"response": {"result": {"stopReason": "end_turn"}}, "events": [{"method": "session/update", "params": {"sessionId": "provider-session", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "agent executor error: rpc error: code = RESOURCE_"}}}}, {"method": "session/update", "params": {"sessionId": "provider-session", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "EXHAUSTED desc = retry later"}}}}]}}
+]

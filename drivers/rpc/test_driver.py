@@ -1391,7 +1391,7 @@ class Protocol(unittest.TestCase):
             "grok": (
                 ({"kind": "usage_pool_exhausted"}, "usage-limit"),
                 ({"kind": "global_rate_limit"}, "rate-limit"),
-                ({"kind": "concurrency_limit"}, "harness"),
+                ({"kind": "concurrency_limit"}, "rate-limit"),
             ),
             "antigravity": (
                 ({"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}, "usage-limit"),

@@ -120,6 +120,14 @@ this). The tests in `.github/python-no-runner-tests.txt` need agy, grok or Muse,
 machine carries, and no job runs them. The tests run real adapter processes and scripted vendor peers with
 temporary account homes. A skipped test fails the run.
 
+### Provider throttling
+
+A terminal provider rate limit or overload ends the turn with `rate-limit`.
+Nexus sends no automatic recovery prompt. The person can retry when ready.
+The scripted cases in `fixtures/throttle.json` exercise RPC rejections, Grok
+completion metadata, Muse's failed turn and Antigravity's executor diagnostic.
+They use synthetic data. The driver leaves normal assistant text untouched.
+
 ### Subscription exhaustion
 
 The bridge emits `usage-limit` on a turn that the provider reports failed because
