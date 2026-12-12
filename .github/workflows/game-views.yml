@@ -203,3 +203,43 @@ jobs:
           if [ "$STATE" != passed ]; then
             echo "::warning title=game-views-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
           fi
+
+  # The 100 ms bar, strict, on a quiet machine (.github/game-views-quiet-bench.sh): one window of 101 reloads per leg,
+  # pinned, median under 100 ms and p95 under 200 ms. On every push to v2 and by hand here; every night in main's
+  # nightly.yml (game-views-quiet-v2, which checks out v2: a schedule runs only from the default branch). Not a pull
+  # request leg, so not in game-views-everywhere: a loaded runner makes the per-pull-request bench read the runner, so
+  # it takes the best of 5 short windows; this job reads the code alone. It waits up to 10 minutes for the load per core
+  # to fall to 0.5; if it does not, the strict step is skipped with a "not measured" warning, never failed.
+  quiet-bench:
+    name: game-views (quiet bench)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/v2') || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-views-linux-gcc
+          rust: "true"
+      - name: Build the reload bench
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DNEXUS_VIEWS_TESTS=ON -DNEXUS_VIEWS_MODELS=OFF -DNEXUS_VIEWS_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target nexus_game_views_bench
+      - name: Wait for a quiet machine
+        id: gate
+        shell: bash
+        run: bash .github/game-views-quiet-bench.sh gate
+      - name: Strict reload bench (101 reloads, pinned, median < 100 ms, p95 < 200 ms)
+        if: steps.gate.outputs.quiet == 'true'
+        shell: bash
+        run: bash .github/game-views-quiet-bench.sh run "$NEXUS_BUILD" "$GITHUB_WORKSPACE"
