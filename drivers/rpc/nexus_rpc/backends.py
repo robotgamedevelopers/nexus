@@ -24,6 +24,11 @@ from .spawn_slots import SpawnSlots
 from pathlib import Path
 
 
+# The Claude build copies this same file next to wake.js. Keep display summaries separate from the
+# full Codex result envelope: the latter is what the model receives.
+WAKE = json.loads(Path(__file__).with_name("wake.json").read_text(encoding="utf-8"))
+
+
 class Failure(Exception):
     def __init__(self, message, code="harness", *, revoked=False, resets_at=None, fix=None):
         super().__init__(message)
@@ -1774,8 +1779,8 @@ async def codex_prompt(rpc, turn):
     prompt, images = with_images(turn, True)
     results, turn.results = turn.results, {}
     if results:
-        given = "\n\n".join(f"Sub-agent {path} finished. Its result:\n{text_}" for path, text_ in results.items())
-        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n"
+        given = "\n\n".join(WAKE["codexResult"].format(path=path) + "\n" + text_ for path, text_ in results.items())
+        prompt = (WAKE["codexIntro"] + "\n\n"
                   + sentence_cut(given, 65536)
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
@@ -1947,7 +1952,7 @@ async def codex_idle(rpc, turn):
         tid = codex_started(turn, method, params)
         if tid:
             turn.adopt = tid
-            return "Codex started a turn to continue its goal."
+            return WAKE["codexGoal"]
         codex_background(turn, method, params)
     return woke([f"{path}: {result}" for path, result in turn.results.items()])
 
@@ -2309,9 +2314,10 @@ def is_wake_or_peer_turn(turn):
         return True
     if (line.startswith("Note from ") or line.startswith("Timer from ")) and "; id nw-" in line and line.endswith(")"):
         return True
-    if line.startswith("Sub-agents finished") or re.match(r"^\d+ sub-agents? finished\b", line):
+    if line.startswith(WAKE["empty"].removesuffix(".")):
         return True
-    return False
+    return any(re.match(r"^\d+ " + re.escape(noun + WAKE["finished"]) + r"\b", line)
+               for noun in WAKE["agents"].values())
 
 
 def antigravity_silent_completion(turn, exc):
@@ -2904,12 +2910,15 @@ def sentence_cut(text, limit):
 
 
 def woke(results):
-    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result, cut at a
-    sentence's end, the whole line within 400 characters (sentence_cut)."""
-    lines = [r if len(r) <= 400 else sentence_cut(r, 398) + " …" for r in results[:16]]
-    head = (f"{len(results)} sub-agent{'s' if len(results) != 1 else ''} finished" if results
-            else "Sub-agents finished")
-    return head + (":\n" + "\n".join(f"- {line}" for line in lines) if lines else ".")
+    """The wake summary the session shows, counting even results beyond the display limit."""
+    if not results:
+        return WAKE["empty"]
+    count = len(results)
+    noun = WAKE["agents"]["one" if count == 1 else "many"]
+    limit = WAKE["maxChars"]
+    lines = [r if len(r) <= limit else sentence_cut(r, limit - 2) + " …" for r in results[:WAKE["maxLines"]]]
+    return (f"{count} {noun}" + WAKE["finished"] + WAKE["intro"]
+            + "\n".join(WAKE["bullet"] + line for line in lines))
 
 
 # What a parked host (driver.PARKS) sends that is work of its own: a session's text, thought, plan or tool, or a

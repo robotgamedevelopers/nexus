@@ -530,7 +530,9 @@ finish their results reach the AI as a new turn of their own.
   that runs nothing and has no work for the AI is ended after a grace period.
 - **`wake`.** When the harness has work for the AI with no turn open (its sub-agents finished), the driver writes one
   `wake`, its `prompt` saying which finished and the start of each result, and reads the host no further until the
-  next `send`. With the driver idle and nothing waiting, the server gives the AI the prompt (it shows nothing to the
+  next `send`. The display summary counts all results and shows up to 16, each shortened at 400 characters.
+  Both drivers read the wording and limits from `drivers/rpc/nexus_rpc/wake.json`, copied into the Claude build.
+  These display limits do not trim the results the harness receives. With the driver idle and nothing waiting, the server gives the AI the prompt (it shows nothing to the
   person) and opens the next turn for it at once, ahead of the prompts that wait, its `send` naming `wake`. A wake that crosses a `send` on the
   way (a turn open, a stop written, the driver starting or ending) is dropped: the driver gives the turn that send
   opened what the wake held, before its prompt. So each batch of finished results opens at most one turn, and none

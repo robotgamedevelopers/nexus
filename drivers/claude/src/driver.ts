@@ -62,6 +62,7 @@ import { bskyTool, offerBsky, type BskyBinding, type BskyFields } from './bsky.j
 import { mailTool, offerMail, type MailBinding, type MailFields } from './mail.js';
 import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnapshot, type MeterTokens } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
+import { wakePrompt } from './wake.js';
 import { runningReadout } from './slots.js';
 import type { SessionTitle } from './session-title.js';
 import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
@@ -70,7 +71,6 @@ import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerA
 import { isAccountName, kTokenFile } from './account.js';
 import {
     cut,
-    cutAtSentence,
     decodeServerLine,
     encode,
     isSecretWhy,
@@ -1666,12 +1666,7 @@ export class Driver {
      * crossed it; until then Claude's other messages (its agents' counts among them) go on as they come.
      */
     private wake(m: SDKMessage, replay: boolean, requested: boolean): void {
-        const lines = this.finished.slice(0, 16).map((r) => `- ${cutAtSentence(r, 400)}`);
-        const n = this.finished.length;
-        const agents = n - this.commands;
-        const parts = [...(agents > 0 ? [`${String(agents)} sub-agent${agents === 1 ? '' : 's'}`] : []),
-            ...(this.commands > 0 ? [`${String(this.commands)} background command${this.commands === 1 ? '' : 's'}`] : [])];
-        const head = n > 0 ? `${parts.join(' and ')} finished` : 'Sub-agents finished';
+        const prompt = wakePrompt(this.finished, this.commands);
         this.finished = [];
         this.commands = 0;
         this.held = [m];
@@ -1682,7 +1677,7 @@ export class Driver {
             this.claudeTurn = m.type !== 'result';
             this.syncBusy();
         }
-        this.write({ kind: 'wake', prompt: head + (lines.length > 0 ? `:\n${lines.join('\n')}` : '.') });
+        this.write({ kind: 'wake', prompt });
         this.record('wake');
     }
 

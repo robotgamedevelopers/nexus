@@ -2300,6 +2300,22 @@ class WakeSummaries(unittest.TestCase):
     """A finished sub-agent's result as a wake gives it (rough edge 5): within the same 400 characters, cut at the last
     sentence's end, else the last word, never mid-sentence. Plant: cut at the limit, and the line ends mid-word."""
 
+    def test_shared_summary_and_recognition(self):
+        corpus = HERE.parents[1] / "tests" / "driver" / "wake_cases.json"
+        cases = [c for c in json.loads(corpus.read_text(encoding="utf-8"))["cases"] if not c.get("commands")]
+        self.assertTrue(cases)
+        for case in cases:
+            prompt = backends.woke(case["results"])
+            self.assertEqual(prompt, case["prompt"])
+            self.assertTrue(backends.is_wake_or_peer_turn(SimpleNamespace(prompt=prompt)))
+            self.assertFalse(backends.is_wake_or_peer_turn(SimpleNamespace(prompt=prompt, had_person_steer=True)))
+
+    def test_count_includes_hidden_results(self):
+        lines = backends.woke(["Done. " + "x" * 400] + list(map(str, range(16)))).splitlines()
+        self.assertEqual(len(lines), 17)
+        self.assertEqual(lines[:2], ["17 sub-agents finished:", "- Done. …"])
+        self.assertEqual(lines[-1], "- 14")
+
     def test_a_long_result_ends_at_a_sentence(self):
         result = "worker: " + "The build passed on every bench. " * 11 + "Then the docs were checked and updated too"
         line = backends.woke([result]).split("\n- ", 1)[1]
