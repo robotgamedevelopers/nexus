@@ -17,8 +17,8 @@
 //
 // --faulty-stale walks a lock that takes a grant for any attempt still unanswered (an answer that came after the Mac
 // slept unlocks it). --faulty-draw walks one whose frame draws the content while the system's prompt is up.
-// --faulty-idle walks one whose idle timeout never fires. In the window walk the screen hook loses the
-// prompt screen (--faulty-draw) or the first relock after a grant (--faulty-input). TLC must reject both.
+// --faulty-idle walks one whose idle timeout never fires. The window controls use a mistaken builder
+// (--faulty-draw) or a stale input view (--faulty-input). TLC must reject both.
 
 #include "client_lock.h"
 
@@ -36,6 +36,11 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#ifdef NEXUS_LOCK_GATE_CONTROL
+// The isolated FrameHost control sees only the address of a synthetic event during its call.
+const void* lockWalkSample = nullptr;
+#endif
 
 namespace {
 
@@ -68,7 +73,7 @@ struct Lock {
     std::uint64_t requested = 0;
     Fault fault = Fault::None;
     bool keyBlocked = false, keyPassed = false, screenShown = false, contentShown = false;
-    bool afterGrant = false, droppedScreen = false, routingOk = true;
+    bool planted = false, routingOk = true;
     // Construct last. WindowLock already publishes its first screen from its constructor.
     nexus::WindowLock window;
     const ClientLock& real = window.lock();
@@ -76,14 +81,6 @@ struct Lock {
     nexus::WindowLock::Hooks hooks() {
         nexus::WindowLock::Hooks h;
         h.screen = [this](std::optional<nexus::View::LockScreen> screen) {
-            // Plant one missed screen update in the fixture. The resulting observations still come
-            // from View and FrameHost. Seed 1 sees a frame after asking, and input after an idle lock.
-            if (!droppedScreen && screen && ((fault == Fault::Draw && requested != 0) ||
-                                             (fault == Fault::Input && afterGrant))) {
-                droppedScreen = true;
-                screen.reset();
-            }
-            afterGrant = !screen;
             view.lockScreen = std::move(screen);
         };
         return h;
@@ -108,12 +105,33 @@ struct Lock {
     bool input(double now) {
         // One model input is a burst at one instant. A deliberate key resets idle, so composition
         // events (which do not reset idle) in the same burst leave the model's clock unchanged.
+        // For one locked burst, the input host sees a stale view that missed the lock
+        // publication. Keep it separate from the frame's view and observe the real event
+        // handler in both cases. The lock and its screen hook stay untouched.
+        std::unique_ptr<nexus::View> stale;
+        if (fault == Fault::Input && !planted && view.lockScreen) {
+            stale = std::make_unique<nexus::View>();
+            stale->model = &model;
+            host.view = stale.get();
+            planted = true;
+        }
+#ifdef NEXUS_LOCK_GATE_CONTROL
+        bool mark = !planted && view.lockScreen.has_value();
+        if (mark) planted = true;
+#endif
         const auto passed = [&](PrAppEventKind kind, PrAppKey key = 0) {
             PrAppEvent e{};
             e.kind = kind;
             if (kind == PrAppEventKind_KeyDown) e.keyboard.key = key;
             window.input(e, now);
-            return !host.event(e);
+#ifdef NEXUS_LOCK_GATE_CONTROL
+            if (mark) lockWalkSample = &e;
+#endif
+            const bool delivered = !host.event(e);
+#ifdef NEXUS_LOCK_GATE_CONTROL
+            lockWalkSample = nullptr;
+#endif
+            return delivered;
         };
         const bool delivered = passed(PrAppEventKind_KeyDown, PrAppKey('a'));
         for (const auto kind : {PrAppEventKind_Text, PrAppEventKind_Paste, PrAppEventKind_Drop,
@@ -123,6 +141,10 @@ struct Lock {
                 routingOk = false;
             }
         }
+#ifdef NEXUS_LOCK_GATE_CONTROL
+        mark = false;
+#endif
+        host.view = &view;
         if (view.lockScreen) {
             // The locked view takes Return, Escape and pointer input itself. Wake and timer are
             // not user input. None should be consumed by the host or reported as content delivery.
@@ -138,9 +160,32 @@ struct Lock {
         return delivered;
     }
     bool draws() {
-        if (view.lockScreen) screenShown = true;
-        else contentShown = true;
-        return !view.lockScreen;
+        struct Recorder {
+            int screens = 0, contents = 0;
+            void lockScreen(PrLayoutNode) { ++screens; }
+            void buildContent(PrLayoutNode) { ++contents; }
+        };
+        // A mistaken builder puts content in the lock surface. Only its recorded calls
+        // feed the trace, just as for the ordinary recording builder.
+        struct WrongSurface : Recorder {
+            void lockScreen(PrLayoutNode parent) { buildContent(parent); }
+        };
+        Recorder frame;
+        if (fault == Fault::Draw && !planted && real.state() == LockState::Prompting) {
+            WrongSurface wrong;
+            view.buildSurface(wrong, kPrLayoutNodeNone);
+            frame = wrong;
+            planted = true;
+        } else {
+            view.buildSurface(frame, kPrLayoutNodeNone);
+        }
+        if (frame.screens + frame.contents != 1) {
+            std::fprintf(stderr, "window_lock_walk: expected one root surface\n");
+            routingOk = false;
+        }
+        if (frame.screens) screenShown = true;
+        if (frame.contents) contentShown = true;
+        return frame.contents != 0;
     }
 };
 #else
@@ -316,8 +361,14 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
     }
 #ifdef NEXUS_WINDOW_LOCK_WALK
     if (!lock.routingOk) return 1;
-    if (fault != Fault::None && !lock.droppedScreen) {
-        std::fprintf(stderr, "window_lock_walk: missed-screen fixture did not fire\n");
+#ifdef NEXUS_LOCK_GATE_CONTROL
+    if (!lock.planted) {
+        std::fprintf(stderr, "window_lock_gate_control: no locked burst\n");
+        return 1;
+    }
+#endif
+    if (fault != Fault::None && !lock.planted) {
+        std::fprintf(stderr, "window_lock_walk: negative control did not fire\n");
         return 1;
     }
     if (!lock.keyBlocked || !lock.keyPassed || !lock.screenShown || !lock.contentShown) {

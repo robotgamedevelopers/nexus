@@ -1203,6 +1203,14 @@ struct View {
         std::string message;
     };
     std::optional<LockScreen> lockScreen;
+
+    // Dispatch exactly one root surface per frame. The headless walk records these same calls.
+    template<class Builder>
+    void buildSurface(Builder& builder, PrLayoutNode parent) const {
+        if (lockScreen) builder.lockScreen(parent);
+        else builder.buildContent(parent);
+    }
+
     std::function<void()> unlock;
 };
 

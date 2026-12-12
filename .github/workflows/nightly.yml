@@ -198,7 +198,7 @@ jobs:
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
       - name: Build the label, account-picker, window-login and window-lock trace programs
-        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk window_lock_walk
+        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk window_lock_walk window_lock_gate_control
       - name: Check tab-label, account-picker, window-login and window-lock traces
         run: |
           for family in label_trace window_account_picker_trace window_login_trace window_lock_trace; do

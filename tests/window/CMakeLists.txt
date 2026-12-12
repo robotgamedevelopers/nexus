@@ -829,6 +829,29 @@ if(NEXUS_WINDOW)
             tlc_test(tlc_window_lock_trace_faulty_${fault}_rejected ClientLockTrace ClientLockTrace.cfg invariant
                      PROPERTY TraceMatches SIMPLEWALK window_lock_walk DATA ClientLockTraceData SEED 1 STEPS 1000 FAULTY ${fault})
         endforeach()
+        # Only this synthetic walk links the extra translation unit. It resolves FrameHost
+        # before the normal static archive, whose own object stays intact. The copy requires
+        # a symbol supplied only by this test and omits the gate only for its marked burst.
+        set(host_source "${PROJECT_SOURCE_DIR}/src/frame_host.cpp")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${host_source}")
+        file(READ "${host_source}" host_original)
+        set(gate "if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);")
+        string(FIND "${host_original}" "${gate}" first_gate)
+        string(FIND "${host_original}" "${gate}" last_gate REVERSE)
+        if(first_gate LESS 0 OR NOT first_gate EQUAL last_gate)
+            message(FATAL_ERROR "Expected one FrameHost input gate for the window lock trace control")
+        endif()
+        string(REPLACE "${gate}" "if (&e != ::lockWalkSample) { ${gate} }" host_control "${host_original}")
+        set(host_copy "${CMAKE_CURRENT_BINARY_DIR}/frame_host_lock_control.cpp")
+        file(CONFIGURE OUTPUT "${host_copy}" CONTENT
+            "#ifndef NEXUS_LOCK_GATE_CONTROL\n#error Test fixture only\n#endif\nextern const void* lockWalkSample;\n${host_control}" @ONLY)
+        add_executable(window_lock_gate_control EXCLUDE_FROM_ALL ../model/lock_walk.cpp "${host_copy}")
+        target_compile_definitions(window_lock_gate_control PRIVATE NEXUS_WINDOW_LOCK_WALK=1 NEXUS_LOCK_GATE_CONTROL=1)
+        target_compile_options(window_lock_gate_control PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(window_lock_gate_control PRIVATE nexus_frame)
+        add_dependencies(model_checks window_lock_gate_control)
+        tlc_test(tlc_window_lock_trace_missing_gate_rejected ClientLockTrace ClientLockTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK window_lock_gate_control DATA ClientLockTraceData SEED 1 STEPS 1000)
         # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
         # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
         # (a stop shown idle from the press: grey ahead of the server) rejected. Command-N is walked too: its page shows

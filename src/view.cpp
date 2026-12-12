@@ -8147,10 +8147,10 @@ struct Builder {
     }
 
     void build(PrLayoutNode parent) {
-        if (view.lockScreen) {
-            lockScreen(parent);
-            return;
-        }
+        view.buildSurface(*this, parent);
+    }
+
+    void buildContent(PrLayoutNode parent) {
         // A dashboard tab selected on its press (select) has its page's latest local frame prepared behind it: once
         // the board has it the preparation ends. The selection never waits for it.
         if (view.pendingBoardId && view.board) {
