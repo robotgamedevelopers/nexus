@@ -1,10 +1,10 @@
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
 load("server/fleet.star", "fleet", "ssh_target")
+load("server/failures.star", "driver_failure", "driver_failure_ids")
 load("server/github.star", "github_call", "github_git", "github_release")
 load("server/credentials.star", "credentials")
 load("server/housekeeping.star", "housekeeping")
-load("server/failures.star", "driver_failure", "driver_failure_ids")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
