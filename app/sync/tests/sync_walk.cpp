@@ -70,9 +70,15 @@ bool write_trace(const std::string& path, const std::string& mod_name, const std
 }
 
 int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, const std::string& faulty) {
-    bool faulty_pending_grey = faulty == "pendinggrey";
+    const bool faulty_pending_grey = faulty == "pendinggrey";
+    const bool faulty_stale_primary = faulty == "staleprimary";
+    const bool faulty_split_close = faulty == "splitclose";
+    const bool faulty_late_reopen = faulty == "latereopen";
     const bool leak_refused = faulty == "leakrefused";
-    if (!faulty.empty() && !faulty_pending_grey && !leak_refused) return 2;
+    if (!faulty.empty() && !leak_refused && !faulty_pending_grey && !faulty_stale_primary && !faulty_split_close &&
+        !faulty_late_reopen) {
+        return 2;
+    }
 
     Rng rng(seed);
     store_ns::MemFs fs;
@@ -102,49 +108,127 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     s1.session_id = 1;
     s1.ai = "stella";
 
-    bool sec_open = true;
+    auto s1_clean = [&]() -> bool {
+        return !s1.open_turn && !s1.driver_starting && !s1.recovery_owed && !s1.harness_busy &&
+               s1.child_agents == 0 && !s1.queued_prompts && !s1.queued_continuations &&
+               !s1.queued_wakeable_bus && s1.goal.empty() && !s1.held && !s1.broken_config &&
+               !s1.crashed && !s1.turn_errored && !s1.model_limit_pending && !s1.credits_out;
+    };
+
     int self_wake_target = 0;  // 0=none, 1=primary(0), 2=secondary(2)
     bool wake_retry = false;
     int own_target = 0;        // 0=none, 1=primary(0), 2=secondary(2)
     int ssh_stage = 0;         // 0=none, 1=running, 2=uncollected
     bool link_drop = false;
+    std::uint64_t restarts = 0;
+    bool saw_close_p = false;
+
+    auto sid_label = [](std::uint64_t sid) -> std::string {
+        if (sid == 1) return "p";
+        if (sid == 2) return "s";
+        return "none";
+    };
+
+    auto disk_primary_sid = [&]() -> std::uint64_t {
+        auto rec = store->get(sync_ns::kKindSessionWaits, "meta/primary/stella");
+        if (!rec.has_value()) return 0;
+        store_ns::Reader rd(rec->value);
+        const std::uint64_t psid = rd.u64();
+        return (rd.ok() && rd.done()) ? psid : 0;
+    };
+
+    auto wait_target_name = [](int t) -> std::string {
+        if (t == 1) return "primary";
+        if (t == 2) return "secondary";
+        return "none";
+    };
+
+    auto ssh_state_name = [](int st) -> std::string {
+        if (st == 1) return "running";
+        if (st == 2) return "uncollected";
+        return "none";
+    };
+
+    struct FaultOverride {
+        bool grey = false;
+        bool stale_primary = false;
+        bool split_close_s = false;
+        bool late_reopen_s = false;
+    };
 
     std::vector<std::string> records;
-    auto emit_cursor = [&](const std::string& op, bool force_fault_grey = false) -> bool {
+    auto emit_cursor = [&](const std::string& op, const std::string& target = "p",
+                           FaultOverride ov = {}) -> bool {
         if (!link_drop && !pump()) return false;
-        const bool broken = s1.held || s1.broken_config || s1.crashed || s1.turn_errored || s1.model_limit_pending;
-        const bool live_work = s1.open_turn || s1.harness_busy || s1.child_agents > 0;
-        const bool trying = live_work || (!broken && (s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
-                             s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus));
-        const bool pending = trying || s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
-                             s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus ||
-                             (self_wake_target == 1 || (self_wake_target == 2 && !sec_open)) || wake_retry ||
-                             (own_target == 1 || (own_target == 2 && !sec_open)) || ssh_stage != 0 ||
-                             !s1.goal.empty();
-        sync_ns::Activity act = force_fault_grey ? sync_ns::Activity::Idle : engine->activity_for(1);
-        sync_ns::CursorLook srv_look = sync_ns::cursor_look(
-            sync_ns::with_credits(sync_ns::cursor_from(sync_ns::LinkPhase::Connected, 0, &act), s1.credits_out));
-        sync_ns::CursorState win_cs = force_fault_grey
+        const bool pri_open = engine->is_open(1);
+        const bool sec_open = ov.split_close_s ? false : (ov.late_reopen_s ? true : engine->is_open(2));
+        const bool pri_disk = store->get(sync_ns::kKindSessionWaits, "sess/1").has_value();
+        const bool sec_disk = store->get(sync_ns::kKindSessionWaits, "sess/2").has_value();
+        const std::uint64_t mem_pri = ov.stale_primary ? 1u : engine->primary_of("stella");
+        const std::uint64_t dsk_pri = disk_primary_sid();
+        const std::uint64_t obs_sid = (mem_pri == 2u && sec_open) ? 2u : (pri_open ? 1u : (sec_open ? 2u : 0u));
+        sync_ns::Activity act = ov.grey
+            ? sync_ns::Activity::Idle
+            : (obs_sid != 0 ? engine->activity_for(obs_sid) : sync_ns::Activity::Idle);
+        sync_ns::CursorState win_cs = ov.grey
             ? sync_ns::CursorState::Idle
-            : sync_ns::replicated_cursor_of(*win, 1, link_drop ? sync_ns::LinkPhase::Failed : sync_ns::LinkPhase::Connected,
-                                            link_drop ? sync_ns::kQuietMs : 50);
+            : (obs_sid != 0
+                   ? sync_ns::replicated_cursor_of(*win, obs_sid,
+                                                   link_drop ? sync_ns::LinkPhase::Failed
+                                                             : sync_ns::LinkPhase::Connected,
+                                                   link_drop ? sync_ns::kQuietMs : 50)
+                   : sync_ns::cursor_from(link_drop ? sync_ns::LinkPhase::Failed : sync_ns::LinkPhase::Connected,
+                                          link_drop ? sync_ns::kQuietMs : 50, nullptr));
         sync_ns::CursorLook win_look = sync_ns::cursor_look(win_cs);
+        const auto observed = engine->record_for(obs_sid);
+        if (!observed) return false;
+        const auto server_look = sync_ns::cursor_look(sync_ns::with_credits(
+            sync_ns::cursor_from(sync_ns::LinkPhase::Connected, 0, &act), observed->credits_out));
         auto bstr = [](bool b) { return b ? "TRUE" : "FALSE"; };
         records.push_back(
-            "[op |-> \"" + op + "\", pending |-> " + bstr(pending) + ", trying |-> " + bstr(trying) +
-            ", broken |-> " + bstr(broken) +
-            ", liveWork |-> " + bstr(live_work) + ", credits |-> " + bstr(s1.credits_out) +
-            ", linkLost |-> " + bstr(link_drop) + ", eagerLoaded |-> " + bstr(engine->eager_notes_loaded()) +
-            ", closedOpen |-> " + bstr(!sec_open && engine->is_open(2)) +
-            ", primaryOpen |-> " + bstr(engine->is_open(engine->primary_of("stella"))) +
-            ", act |-> \"" + sync_ns::activity_name(act) + "\", srvLook |-> \"" +
-            sync_ns::cursor_look_name(srv_look) + "\", winLook |-> \"" + sync_ns::cursor_look_name(win_look) + "\"]");
+            "[op |-> \"" + op + "\", target |-> \"" + target +
+            "\", eagerLoaded |-> " + bstr(engine->eager_notes_loaded()) +
+            ", priOpen |-> " + bstr(pri_open) + ", secOpen |-> " + bstr(sec_open) +
+            ", primary |-> \"" + sid_label(mem_pri) +
+            "\", priDisk |-> " + bstr(pri_disk) + ", secDisk |-> " + bstr(sec_disk) +
+            ", diskPrimary |-> \"" + sid_label(dsk_pri) +
+            "\", selfWake |-> \"" + wait_target_name(self_wake_target) +
+            "\", wakeRetry |-> " + bstr(wake_retry) +
+            ", ownHeld |-> \"" + wait_target_name(own_target) +
+            "\", sshState |-> \"" + ssh_state_name(ssh_stage) +
+            "\", restarts |-> " + std::to_string(restarts) +
+            ", broken |-> " + bstr(s1.broken_config) +
+            ", credits |-> " + bstr(observed->credits_out) +
+            ", linkLost |-> " + bstr(link_drop) +
+            ", srvLook |-> \"" + sync_ns::cursor_look_name(server_look) + "\"" +
+            ", act |-> \"" + sync_ns::activity_name(act) +
+            "\", winLook |-> \"" + sync_ns::cursor_look_name(win_look) + "\"]");
+        return true;
+    };
+
+    auto reopen_after_restart = [&]() -> bool {
+        srv->stop();
+        srv.reset();
+        engine.reset();
+        store.reset();
+        fs.clean_reboot();
+        if (!store_ns::Store::open(fs, "cursor-walk", store_ns::OpenOptions{}, store).is_ok()) return false;
+        s1.open_turn = false;
+        s1.driver_starting = false;
+        s1.harness_busy = false;
+        s1.child_agents = 0;
+        engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+        if (!engine->open(true).is_ok()) return false;
+        srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+        if (!srv->start().is_ok()) return false;
+        win->on_link_reconnected();
+        ++restarts;
         return true;
     };
 
     if (!emit_cursor("start")) return 1;
 
-    // Reject a goal change without failing the Store. A sibling credits update
+    // Reject a goal change without failing the Store. An account credits update
     // rewrites the session. Reopening it must still show no goal.
     s1.account = "shared";
     if (!engine->set_session_state(s1).is_ok()) return 1;
@@ -162,89 +246,196 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     if (!emit_cursor("after_refusal")) return 1;
     if (leak_refused) return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
 
-    for (int s = 0; s < steps; ++s) {
-        if (faulty_pending_grey && s == 0) {
-            self_wake_target = 1;
-            if (!engine->schedule_wake({"wk-fault", "stella", "stella", 0, 0, false, false}).is_ok()) return 1;
-            if (!emit_cursor("wake", true)) return 1;
-            break;
+    if (faulty_pending_grey) {
+        // Keep the deep witness from #1401. Exercise live state changes first,
+        // then drop a pending wake from both observed views on the last step.
+        for (int i = 2; i < steps; ++i) {
+            s1.open_turn = !s1.open_turn;
+            if (!engine->set_session_state(s1).is_ok() || !emit_cursor("toggle_open")) return 1;
         }
-        unsigned act = rng.below(13);
+        self_wake_target = 1;
+        if (!engine->schedule_wake({"wk-fault", "stella", "stella", 0, 0, false, false}).is_ok()) return 1;
+        FaultOverride ov;
+        ov.grey = true;
+        if (!emit_cursor("wake", "p", ov)) return 1;
+        return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
+    }
+    if (faulty_stale_primary) {
+        if (!engine->declare_ownership({"own-sp", "stella", 0, "bench", false}).is_ok()) return 1;
+        own_target = 1;
+        if (!emit_cursor("own", "p")) return 1;
+        if (!engine->close_session(1).is_ok()) return 1;
+        FaultOverride ov;
+        ov.stale_primary = true;
+        if (!emit_cursor("close", "p", ov)) return 1;
+        return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
+    }
+    if (faulty_split_close) {
+        fs.fail_next_write(16);
+        if (engine->close_session(2).is_ok()) return 1;
+        fs.clear_faults();
+        FaultOverride ov;
+        ov.split_close_s = true;
+        if (!emit_cursor("failed_close", "s", ov)) return 1;
+        if (!reopen_after_restart()) return 1;
+        if (!emit_cursor("restart")) return 1;
+        return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
+    }
+    if (faulty_late_reopen) {
+        if (!engine->close_session(2).is_ok()) return 1;
+        if (!emit_cursor("close", "s")) return 1;
+        FaultOverride ov;
+        ov.late_reopen_s = true;
+        if (!emit_cursor("late_update", "s", ov)) return 1;
+        return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
+    }
+
+    for (int s = 0; s < steps; ++s) {
+        if (!saw_close_p && s >= 2 && engine->is_open(1) && engine->is_open(2) && s1_clean() && ssh_stage == 0) {
+            saw_close_p = true;
+            if (!engine->close_session(1).is_ok()) return 1;
+            if (!emit_cursor("close", "p")) return 1;
+            sync_ns::SessionActivityInputs late{};
+            late.session_id = 1;
+            late.ai = "stella";
+            late.open_turn = true;
+            if (engine->set_session_state(late).is_ok()) return 1;
+            if (!emit_cursor("late_update", "p")) return 1;
+            continue;
+        }
+        unsigned act = rng.below(15);
+        if (!saw_close_p && s < 2) {
+            act = (s == 0) ? 5u : 3u;
+        }
         if (act < 3) {
+            if (!engine->is_open(1)) {
+                sync_ns::SessionActivityInputs late{};
+                late.session_id = 1;
+                late.ai = "stella";
+                late.open_turn = true;
+                if (engine->set_session_state(late).is_ok()) return 1;
+                if (!emit_cursor("late_update", "p")) return 1;
+                continue;
+            }
+            if (engine->primary_of("stella") != 1u) {
+                if (!engine->close_session(2).is_ok()) return 1;
+                if (!emit_cursor("close", "s")) return 1;
+                continue;
+            }
             unsigned field = rng.below(9);
-            if (field == 0) s1.open_turn = !s1.open_turn;
-            else if (field == 1) s1.driver_starting = !s1.driver_starting;
-            else if (field == 2) s1.recovery_owed = !s1.recovery_owed;
-            else if (field == 3) s1.harness_busy = !s1.harness_busy;
-            else if (field == 4) s1.child_agents = s1.child_agents ? 0u : 2u;
-            else if (field == 5) s1.queued_prompts = !s1.queued_prompts;
-            else if (field == 6) s1.queued_continuations = !s1.queued_continuations;
-            else if (field == 7) s1.queued_wakeable_bus = !s1.queued_wakeable_bus;
-            else s1.goal = s1.goal.empty() ? "benchmark-run" : "";
+            const char* op_name = "toggle_open";
+            if (field == 0) { s1.open_turn = !s1.open_turn; op_name = "toggle_open"; }
+            else if (field == 1) { s1.driver_starting = !s1.driver_starting; op_name = "toggle_start"; }
+            else if (field == 2) { s1.recovery_owed = !s1.recovery_owed; op_name = "toggle_rec"; }
+            else if (field == 3) { s1.harness_busy = !s1.harness_busy; op_name = "toggle_hbusy"; }
+            else if (field == 4) { s1.child_agents = s1.child_agents ? 0u : 2u; op_name = "toggle_child"; }
+            else if (field == 5) { s1.queued_prompts = !s1.queued_prompts; op_name = "toggle_qprompt"; }
+            else if (field == 6) { s1.queued_continuations = !s1.queued_continuations; op_name = "toggle_qcont"; }
+            else if (field == 7) { s1.queued_wakeable_bus = !s1.queued_wakeable_bus; op_name = "toggle_qbus"; }
+            else { s1.goal = s1.goal.empty() ? "benchmark-run" : ""; op_name = "toggle_goal"; }
             if (!engine->set_session_state(s1).is_ok()) return 1;
-            if (!emit_cursor("state")) return 1;
+            if (!emit_cursor(op_name)) return 1;
         } else if (act == 3) {
             self_wake_target = (self_wake_target + 1) % 3;
             if (self_wake_target == 0) {
                 if (!engine->mark_wake_delivered("wk-1").is_ok()) return 1;
-                wake_retry = false;
             } else {
                 std::uint64_t ts = (self_wake_target == 1) ? 0u : 2u;
-                if (!engine->schedule_wake({"wk-1", "stella", "stella", ts, 0, wake_retry, false}).is_ok()) return 1;
+                if (!engine->schedule_wake({"wk-1", "stella", "stella", ts, 0, false, false}).is_ok()) return 1;
             }
             if (!emit_cursor("wake")) return 1;
         } else if (act == 4) {
-            if (self_wake_target == 0) {
-                if (!engine->schedule_wake({"wk-retry", "emma", "stella", 0, 1000, !wake_retry, wake_retry}).is_ok()) return 1;
-                wake_retry = !wake_retry;
+            wake_retry = !wake_retry;
+            if (wake_retry) {
+                if (!engine->schedule_wake({"wk-retry", "emma", "stella", 0, 1000, true, false}).is_ok()) return 1;
             } else {
-                wake_retry = !wake_retry;
-                if (!engine->set_wake_retry("wk-1", wake_retry).is_ok()) return 1;
+                if (!engine->mark_wake_delivered("wk-retry").is_ok()) return 1;
             }
             if (!emit_cursor("retry")) return 1;
         } else if (act == 5) {
             own_target = (own_target + 1) % 3;
             if (own_target == 0) {
                 if (!engine->release_ownership("own-1").is_ok()) return 1;
-                if (!emit_cursor("own_release")) return 1;
             } else {
                 std::uint64_t ts = (own_target == 1) ? 0u : 2u;
                 if (!engine->declare_ownership({"own-1", "stella", ts, "inky-bench", false}).is_ok()) return 1;
-                if (!emit_cursor("own_declare")) return 1;
             }
+            if (!emit_cursor("own")) return 1;
         } else if (act == 6) {
+            if (!engine->is_open(1)) {
+                if (!engine->register_session("stella", 1, false).is_ok()) return 1;
+                if (!emit_cursor("open", "p")) return 1;
+                continue;
+            }
+            if (engine->primary_of("stella") != 1u) {
+                if (!engine->close_session(2).is_ok()) return 1;
+                if (!emit_cursor("close", "s")) return 1;
+                continue;
+            }
             ssh_stage = (ssh_stage + 1) % 3;
             if (ssh_stage == 1) {
                 if (!engine->start_ssh_job({"ssh-1", 1, false, false}).is_ok()) return 1;
-                if (!emit_cursor("ssh_start")) return 1;
             } else if (ssh_stage == 2) {
                 if (!engine->finish_ssh_job("ssh-1").is_ok()) return 1;
-                if (!emit_cursor("ssh_finish")) return 1;
             } else {
                 if (!engine->collect_ssh_job("ssh-1").is_ok()) return 1;
-                if (!emit_cursor("ssh_collect")) return 1;
             }
-        } else if (act == 7 && sec_open) {
-            sec_open = false;
-            if (!engine->close_session(2).is_ok()) return 1;
-            if (!emit_cursor("close_sec")) return 1;
-            // A driver report for session 2 that arrives after the close: refused, never a reopen.
-            sync_ns::SessionActivityInputs late{};
-            late.session_id = 2;
-            late.ai = "stella";
-            late.open_turn = true;
-            if (engine->set_session_state(late).is_ok()) return 1;
-            if (!emit_cursor("late_update")) return 1;
+            if (!emit_cursor("ssh")) return 1;
         } else if (act == 7) {
-            // The explicit open (register_session) is the only way back.
-            sec_open = true;
-            if (!engine->register_session("stella", 2, false).is_ok()) return 1;
-            if (!emit_cursor("open_sec")) return 1;
+            // Exercise CloseSession, LateUpdate, OpenSession on BOTH "p" (1) and "s" (2)!
+            const bool p_open = engine->is_open(1);
+            const bool s_open = engine->is_open(2);
+            if (!p_open) {
+                if (!engine->register_session("stella", 1, false).is_ok()) return 1;
+                if (!emit_cursor("open", "p")) return 1;
+            } else if (!s_open) {
+                if (!engine->register_session("stella", 2, false).is_ok()) return 1;
+                if (!emit_cursor("open", "s")) return 1;
+            } else if (s1_clean() && ssh_stage == 0 && rng.below(2) == 0) {
+                saw_close_p = true;
+                if (!engine->close_session(1).is_ok()) return 1;
+                if (!emit_cursor("close", "p")) return 1;
+                sync_ns::SessionActivityInputs late{};
+                late.session_id = 1;
+                late.ai = "stella";
+                late.open_turn = true;
+                if (engine->set_session_state(late).is_ok()) return 1;
+                if (!emit_cursor("late_update", "p")) return 1;
+            } else {
+                if (!engine->close_session(2).is_ok()) return 1;
+                if (!emit_cursor("close", "s")) return 1;
+                sync_ns::SessionActivityInputs late{};
+                late.session_id = 2;
+                late.ai = "stella";
+                late.open_turn = true;
+                if (engine->set_session_state(late).is_ok()) return 1;
+                if (!emit_cursor("late_update", "s")) return 1;
+            }
         } else if (act == 8) {
-            s1.crashed = !s1.crashed;
+            if (!engine->is_open(1)) {
+                if (!engine->register_session("stella", 1, false).is_ok()) return 1;
+                if (!emit_cursor("open", "p")) return 1;
+                continue;
+            }
+            if (engine->primary_of("stella") != 1u) {
+                if (!engine->close_session(2).is_ok()) return 1;
+                if (!emit_cursor("close", "s")) return 1;
+                continue;
+            }
+            s1.broken_config = !s1.broken_config;
             if (!engine->set_session_state(s1).is_ok()) return 1;
             if (!emit_cursor("fault")) return 1;
         } else if (act == 9) {
+            if (!engine->is_open(1)) {
+                if (!engine->register_session("stella", 1, false).is_ok()) return 1;
+                if (!emit_cursor("open", "p")) return 1;
+                continue;
+            }
+            if (engine->primary_of("stella") != 1u) {
+                if (!engine->close_session(2).is_ok()) return 1;
+                if (!emit_cursor("close", "s")) return 1;
+                continue;
+            }
             s1.credits_out = !s1.credits_out;
             if (!engine->set_session_state(s1).is_ok()) return 1;
             if (!emit_cursor("credits")) return 1;
@@ -254,18 +445,16 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             if (!emit_cursor("link")) return 1;
         } else if (act == 11) {
             // Restart server & reopen durable engine state eagerly (zeroing transient process fields).
-            s1.open_turn = false;
-            s1.driver_starting = false;
-            s1.harness_busy = false;
-            s1.child_agents = 0;
-            s1.turn_errored = false;
-            s1.crashed = false;
-            srv->stop();
-            engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
-            if (!engine->open(true).is_ok()) return 1;
-            srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
-            if (!srv->start().is_ok()) return 1;
-            win->on_link_reconnected();
+            if (!reopen_after_restart()) return 1;
+            if (!emit_cursor("restart")) return 1;
+        } else if (act == 12) {
+            // Exercise FailedClose on an open session (store write fault -> rollback -> memory == disk -> recover).
+            const std::uint64_t fsid = (engine->is_open(1) && (!engine->is_open(2) || rng.below(2) == 0)) ? 1u : 2u;
+            fs.fail_next_write(16);
+            if (engine->close_session(fsid).is_ok()) return 1;
+            fs.clear_faults();
+            if (!emit_cursor("failed_close", sid_label(fsid))) return 1;
+            if (!reopen_after_restart()) return 1;
             if (!emit_cursor("restart")) return 1;
         } else {
             store_ns::Bytes eng_ho, srv_ho, win_ho;
