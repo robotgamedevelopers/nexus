@@ -108,8 +108,8 @@ func TestNetAllowRelay(t *testing.T) {
 	}
 
 	// Its namespace's interfaces are lo alone.
-	code, out, _ = run(srv.addr, "/bin/sh", "-c", "ls /sys/class/net")
-	require.Equal(t, 0, code)
+	code, out, stderr = run(srv.addr, "/bin/sh", "-c", "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '")
+	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, "lo", strings.TrimSpace(out), "the namespace's only interface")
 
 	// [::1]:P names ::1 alone: 127.0.0.1:P is not reached through it.

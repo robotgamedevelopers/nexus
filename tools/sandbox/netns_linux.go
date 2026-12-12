@@ -26,14 +26,15 @@ const relayDialTimeout = 10 * time.Second
 
 // namespaceAttr puts a child in a user and network namespace of its own: this process's
 // uid and gid mapped to themselves (setgroups denied, as an unprivileged map must be),
-// and CAP_NET_ADMIN and CAP_SETPCAP there, ambient across the exec, for the child to set
-// lo up and then empty its bounding set. Neither is a capability outside the namespace.
+// and CAP_NET_ADMIN, CAP_NET_BIND_SERVICE and CAP_SETPCAP there, ambient across the exec,
+// for the child to set lo up, listen on a named port below 1024, and then empty its
+// bounding set. None is a capability outside the namespace.
 func namespaceAttr(a *syscall.SysProcAttr) {
 	a.Cloneflags |= syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET
 	a.UidMappings = []syscall.SysProcIDMap{{ContainerID: os.Geteuid(), HostID: os.Geteuid(), Size: 1}}
 	a.GidMappings = []syscall.SysProcIDMap{{ContainerID: os.Getegid(), HostID: os.Getegid(), Size: 1}}
 	a.GidMappingsEnableSetgroups = false
-	a.AmbientCaps = []uintptr{unix.CAP_NET_ADMIN, unix.CAP_SETPCAP}
+	a.AmbientCaps = []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_BIND_SERVICE, unix.CAP_SETPCAP}
 }
 
 // restrictSysctl is Ubuntu's switch for unprivileged user namespaces.
