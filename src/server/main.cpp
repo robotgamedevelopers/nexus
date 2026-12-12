@@ -199,6 +199,18 @@ int nexusServerMain(int argc, char** argv) {
     if (argc >= 2 && (std::strcmp(argv[1], "serve") == 0 || std::strcmp(argv[1], "supervise") == 0)) {
         const nexus::server::logstamp::Installed stamped = nexus::server::logstamp::stampThisProcess(
             nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs);
+        // A swapped image shares its pipe with existing drivers even for startup warnings. Skip
+        // the directory value, which can itself be "--swap". The parser below validates the fd.
+        if (!stamped.stamped && std::strcmp(argv[1], "serve") == 0) {
+            for (int i = 2; i + 1 < argc; ++i) {
+                if (std::strcmp(argv[i], "--dir") == 0) {
+                    ++i;
+                } else if (std::strcmp(argv[i], "--swap") == 0) {
+                    nexus::server::logstamp::useInheritedRelay();
+                    break;
+                }
+            }
+        }
         if (!stamped.note.empty()) std::fprintf(stderr, "nexus-server: %s\n", stamped.note.c_str());
     }
     // No core file holds a secret this process wrote (no_core.h).
@@ -319,7 +331,6 @@ int nexusServerMain(int argc, char** argv) {
         return nexus::server::newSession(paths, start ? selfPath() : std::string(), client);
     }
     if (command == "serve") {
-        if (swapFd >= 0) nexus::server::logstamp::useInheritedRelay();
         // The sandbox's bwrap and socat that the build made beside this program on Linux (cmake/sandbox.cmake), for
         // the Claude driver to find (drivers/claude/src/tools.ts; on macOS it only keeps tools from writing there):
         // from this program's own path only, over any value it was started with (server/home.h sandboxBinOf).
