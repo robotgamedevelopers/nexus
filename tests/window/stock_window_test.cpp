@@ -37,6 +37,17 @@ std::string joined(const std::vector<std::string>& titles) {
 // Keep the calculations here so a one-ulp change in geometry is visible too.
 void checkFallbacks() {
     using namespace nexus;
+    AccountSurface previous;
+    CHECK(readSurfaceFrom(R"({"tab_style":{"tab_height":44},"prompt_style":{"width":90}})", previous));
+    CHECK(previous.tabs.tabHeight == 44 && previous.prompt.width == 90);
+    CHECK(readSurfaceFrom(R"({"tab_style":{"fill":"#123456"}})", previous));
+    CHECK(previous.tabs.fill == 0x123456 && previous.tabs.tabHeight == 45.5f && previous.prompt.width == 82);
+    TranscriptStyle older;
+    std::string why;
+    CHECK(readTranscriptStyleJson(R"({"compaction":{"running":"Waiting"}})", older, why));
+    CHECK(older.compaction.running == "Waiting" && older.compaction.fill == 0x1479b0);
+    CHECK(older.scannerGap == 0.15f * 28 && older.glyphSeconds == 0.4f);
+
     const AccountSurface surface;
     const auto& tabs = surface.tabs;
     CHECK(tabs.fill == 0x1b1b1b && tabs.height == 3.1f * 28 - 6 && tabs.tabHeight == 1.75f * 26);
