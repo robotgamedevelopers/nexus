@@ -3,7 +3,13 @@
 #include "app/runtime/loader.h"
 
 #include <cstdio>
+#include <chrono>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -105,8 +111,32 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine self-check: --state-dir required\n");
             return 2;
         }
-        std::error_code ec_clean;
-        if (ephemeral_state) std::filesystem::remove_all(cfg.state_dir, ec_clean);
+        struct EphemeralGuard {
+            std::filesystem::path dir;
+            ~EphemeralGuard() {
+                if (!dir.empty()) {
+                    std::error_code ec;
+                    std::filesystem::remove_all(dir, ec);
+                }
+            }
+        } ephemeral_guard;
+        if (ephemeral_state) {
+#if defined(_WIN32)
+            const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+            const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+            const auto tick = static_cast<unsigned long long>(
+                std::chrono::steady_clock::now().time_since_epoch().count());
+            std::filesystem::path run_dir =
+                std::filesystem::path(cfg.state_dir) /
+                ("self-check-" + std::to_string(pid) + "-" + std::to_string(tick));
+            std::error_code ec_clean;
+            std::filesystem::remove_all(run_dir, ec_clean);
+            std::filesystem::create_directories(run_dir, ec_clean);
+            cfg.state_dir = run_dir.string();
+            ephemeral_guard.dir = std::move(run_dir);
+        }
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());

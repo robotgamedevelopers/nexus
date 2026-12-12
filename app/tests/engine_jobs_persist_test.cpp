@@ -9,6 +9,11 @@
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <atomic>
+#include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#endif
 #include <thread>
 #include <vector>
 #if !defined(_WIN32)
@@ -21,6 +26,29 @@ namespace engine = nexus::app::engine;
 namespace jobs = nexus::app::jobs;
 namespace platform = nexus::core::platform;
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--child-sleep") == 0) {
         std::this_thread::sleep_for(std::chrono::seconds(10));
@@ -30,7 +58,8 @@ int main(int argc, char** argv) {
     std::string self;
     CHECK(platform::self_path(self).ok());
 
-    const std::string dir = "jobs-persist-state";
+    const std::string dir = "jobs-persist-state" + unique_test_suffix();
+    ScopedDirCleanup dir_guard{dir};
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
 
