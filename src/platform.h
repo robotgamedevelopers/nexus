@@ -24,10 +24,9 @@
 
 namespace nexus {
 
-// Where the window's error lines (stderr) go when it has no terminal. On Windows nexus is a GUI program, whose stderr
-// goes nowhere unless whoever started it redirected it: then stderr is reopened, appending, onto nexus.log in `home`,
-// the window's home (%USERPROFILE%\.nexus\client, client_home.h), and that path is returned. With `home` empty, or on
-// macOS, stderr stays as it is, and the result is empty. Called once, first thing in main().
+// On macOS and Windows, append stderr to nexus.log in the client home when launch provided no destination
+// (including /dev/null on macOS). Keep a terminal, pipe or redirected file. Return the path when opened,
+// empty otherwise. Linux and iOS keep stderr as supplied.
 std::string startErrorLog(const std::string& home);
 
 #if defined(_WIN32)

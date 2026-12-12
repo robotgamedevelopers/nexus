@@ -996,6 +996,16 @@ if(NEXUS_WINDOW)
 endif()
 
 if(NEXUS_WINDOW AND APPLE)
+    # The login item's stderr without AppKit or a display. Keep the test's log files in their own directory.
+    add_executable(nexus_error_log_mac_tests test_error_log_mac.cpp ../../src/platform_mac.mm)
+    target_compile_options(nexus_error_log_mac_tests PRIVATE ${NEXUS_WARNINGS} $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    target_link_libraries(nexus_error_log_mac_tests PRIVATE prax::surface nexus_model "-framework AppKit"
+        "-framework CoreGraphics" "-framework UserNotifications")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/error_log_mac)
+    add_test(NAME error_log_mac_unit COMMAND nexus_error_log_mac_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/error_log_mac)
+    set_tests_properties(error_log_mac_unit PROPERTIES LABELS unit)
+
     add_executable(nexus_platform_priority_tests test_platform_priority.mm ../../src/platform_mac.mm)
     target_compile_options(nexus_platform_priority_tests PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
     target_link_libraries(nexus_platform_priority_tests PRIVATE prax::surface nexus_model "-framework AppKit" "-framework CoreGraphics"

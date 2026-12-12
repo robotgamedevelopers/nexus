@@ -438,7 +438,8 @@ workaround.
 ~/.nexus/server/current/bin/nexus-server status
 ```
 
-It prints `SERVING` and the build. The window's own log is `%USERPROFILE%\.nexus\client\nexus.log` on Windows.
+It prints `SERVING` and the build. The window's own log is `~/.nexus/client/nexus.log` for the macOS login item
+and `%USERPROFILE%\.nexus\client\nexus.log` on Windows.
 
 ## Next steps, only when the person asks
 
