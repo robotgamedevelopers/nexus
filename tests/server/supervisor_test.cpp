@@ -1085,6 +1085,92 @@ void testActivity() {
 
 // ---- the session's model, effort and account ----
 
+// A driver's protocol can be idle while its harness still has work. A reload alone must not kill it.
+// The two reports clear independently. No interrupted turn means no synthetic "please continue".
+void testReloadBetweenTurns() {
+    for (int change = 0; change < 3; ++change) {
+        Supervisor s = make();
+        s.setOptions("opus", "high", kStart);
+        s.prompt("work", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(ChildAgents{2}, kStart + 2);
+        s.message(Busy{true}, kStart + 3);
+        auto reload = [&](Millis at) {
+            if (change == 0) return s.setOptions("", "", at);
+            if (change == 1) return s.setPlace("/next", true, at);
+            return s.setAccount("work", at);
+        };
+        if (change % 2 == 0) CHECK(reload(kStart + 4).commands.empty());
+        Output o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(o.commands.empty());
+        if (change % 2 != 0) CHECK(reload(kStart + 6).commands.empty());
+        CHECK(s.phase() == Phase::Idle && s.holdsWork() && s.state().working);
+        CHECK(s.message(ChildAgents{0}, kStart + 7).commands.empty());
+        CHECK(s.phase() == Phase::Idle && s.holdsWork());
+        o = s.message(Busy{false}, kStart + 8);
+        CHECK(ended(s, o) && s.retiring() && s.state().waiting.empty());
+        CHECK(s.exited("ok", kStart + 9).commands.empty());
+    }
+    // A kept harness sending a wake waits for a send and cannot clear busy first. Never strand that wake
+    // or deliver it on an old account. It is already the request to go on.
+    Supervisor s = working("one");
+    s.message(Busy{true}, kStart + 2);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+    const std::vector<std::string> command{"drv", "--account", "next"};
+    CHECK(s.setAccount("next", kStart + 4, false, &command).commands.empty());
+    Output o = s.message(Wake{"results"}, kStart + 5);
+    CHECK(ended(s, o) && written(o).empty());
+    CHECK(s.state().waiting == std::vector<std::string>{"results"});
+    CHECK(hasArgs(s.exited("ok", kStart + 6), {"--account", "next"}));
+    o = s.message(Hello{1, "h"}, kStart + 7);
+    CHECK(sends(o, 2, "results") && o.effects.empty());   // fresh send, no person entry
+
+    // A changed login cannot keep the previous identity around to take new work.
+    for (bool midTurn : {false, true}) {
+        Supervisor login = working("one");
+        login.message(ChildAgents{1}, kStart + 2);
+        login.message(Busy{true}, kStart + 3);
+        const Done done{1, Outcome::Ok, std::nullopt, std::nullopt};
+        if (!midTurn) login.message(done, kStart + 4);
+        o = login.configure({"drv", "--account-email", "changed@example.test"}, "/w", "test", kStart + 5);
+        if (midTurn) {
+            CHECK(o.commands.empty() && login.state().openTurn == 1);
+            o = login.message(done, kStart + 6);
+        }
+        CHECK(ended(login, o) && login.retiring() && login.state().waiting.empty());
+    }
+
+    // A move to another machine cannot await a wake here. The driver may stay busy until it gets
+    // a send, and this server cannot give it one. Finish an open turn, then close local input.
+    for (bool midTurn : {false, true}) {
+        Supervisor away = working("one");
+        away.message(ChildAgents{1}, kStart + 2);
+        away.message(Busy{true}, kStart + 3);
+        const Done done{1, Outcome::Ok, std::nullopt, std::nullopt};
+        if (!midTurn) away.message(done, kStart + 4);
+        o = away.setPlace("/remote", false, kStart + 5);
+        if (midTurn) {
+            CHECK(o.commands.empty() && away.state().openTurn == 1);
+            o = away.message(done, kStart + 6);
+        }
+        CHECK(ended(away, o) && !away.here());
+        CHECK(away.message(Wake{"late"}, kStart + 7).commands.empty());
+        CHECK(away.exited("ok", kStart + 8).commands.empty());
+        CHECK(away.state().waiting.empty() && !away.state().working);
+        CHECK(away.setPlace("/local", true, kStart + 9).commands.empty());
+    }
+
+    // Removing authority cannot wait. A deliberate stop also ends the harness without a continuation.
+    for (bool stop : {false, true}) {
+        Supervisor t = working("one");
+        t.message(ChildAgents{2}, kStart + 2);
+        t.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(t.setPlace("/next", true, kStart + 4).commands.empty());
+        o = stop ? t.blankSlate(kStart + 5) : t.setLimited(true, kStart + 5);
+        CHECK(ended(t, o) && t.state().waiting.empty());
+    }
+}
+
 // The model and effort go to the driver as a settings line written just before the send that first runs with them
 // (the driver applies it from its next send): a change applies from the next turn written, never to a turn already
 // open, and writes and starts nothing when it is made. A new driver starts on the session's setting as it is then
@@ -4581,6 +4667,22 @@ Supervisor present(const sync::Duty& duty, std::string& owed, std::vector<std::s
 void testComingBack() {
     const auto a = busMessage("nx-1-a", "one"), b = busMessage("nx-1-b", "two");
     {
+        // Held mail needs no new driver until it can be delivered. A busy harness can keep working.
+        sync::Duty duty = sync::Duty::Off;
+        std::string owed;
+        Supervisor s = present(duty, owed);
+        s.presenceSeen(kStart + 2);
+        s.message(Busy{true}, kStart + 2);
+        s.bus(a, kStart + 3);
+        s.message(Settled{1, false}, kStart + 4);
+        s.message(doneOf(1), kStart + 5);
+        CHECK(s.setPlace("/next", true, kStart + 6).commands.empty());
+        CHECK(s.phase() == Phase::Idle && s.state().waiting == std::vector<std::string>{a});
+        duty = sync::Duty::On;
+        Output o = s.presenceSeen(kStart + 7);
+        CHECK(ended(s, o) && s.state().waiting == std::vector<std::string>{a});
+    }
+    {
         // Available: another AI's message never goes into the running turn (AvailableNoSteer); it opens the next.
         sync::Duty duty = sync::Duty::Available;
         std::string owed;
@@ -5316,6 +5418,7 @@ const Group kGroups[] = {
     {"blank_slate_ends_the_harness", testBlankSlateEndsTheHarness},
     {"blank_slate_clears_the_goal", testBlankSlateClearsTheGoal},
     {"person_prompt_while_stopped_with_goal_clear", testPersonPromptWhileStoppedWithGoalClear},
+    {"reload_between_turns", testReloadBetweenTurns},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

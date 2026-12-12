@@ -193,7 +193,7 @@ add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supe
 add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
+              hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation reload_between_turns settings account place limit activity
               holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
               blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start)
@@ -433,6 +433,17 @@ endif()
 # Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
 # took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
 # jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+tlc_test(tlc_supervisor_quiet_reload MCQuietReload MCQuietReload.cfg pass)
+tlc_test(tlc_supervisor_witness_reload_away MCQuietReload witnesses/WSupReloadAway.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_login MCQuietReload witnesses/WSupReloadLogin.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_busy MCQuietReload witnesses/WSupReloadBusy.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_held MCQuietReload witnesses/WSupReloadHeld.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_pending MCQuietReload witnesses/WSupReloadPending.cfg invariant
+         PROPERTY RetiresWhenDue)
 tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
 tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
@@ -641,6 +652,8 @@ tlc_test(tlc_resume_interrupted_witness_server_stop_untold WResumeServerStopUnto
          PROPERTY ServerStopResumed)
 tlc_test(tlc_resume_interrupted_witness_person_stop_told WResumePersonStopTold WResumePersonStopTold.cfg invariant
          PROPERTY PersonStopNotResumed)
+tlc_test(tlc_resume_interrupted_witness_reload_cuts_agents WReloadCutsAgents WReloadCutsAgents.cfg action
+         PROPERTY ReloadKeepsAgents)
 tlc_test(tlc_resume_interrupted_witness_reload_stops_turn WReloadStopsTurn WReloadStopsTurn.cfg action
          PROPERTY ReloadStopsOnlyWeaker)
 # Bound to the code: the server's walks (resume_walk: Drivers' restore, the supervisors' mark and recovery, the hub and
@@ -1658,7 +1671,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
+foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal logout_waits_for_work stale_kept_claude stale_held
         pinned_claude archived loaded_held version discord availability)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)

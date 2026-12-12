@@ -424,7 +424,8 @@ AI's, shows one row: that email. It is display alone: `accounts.json` is not cha
 signs in, as above.
 
 To clear an existing nexus login, open the AI tab, type `/logout`
-in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
+in the AI's prompt, press **Enter**, and confirm. If nexus lists active work using that login, wait for
+it to finish or type `/stop` in each listed tab, then retry `/logout`. Finish
 or cancel an in-progress sign-in first. nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
 Press **Enter** on the sign-in card to enroll that account again.
 
@@ -572,10 +573,11 @@ to differ by a letter or digit and update that instance’s `dir`.
 
 The two files must agree: every account an AI links to is set up in accounts.json, and every default is one of its
 AI's accounts. Moving an instance (its `machine` or `dir`) is an edit like any other, and every session of it is
-told. A session's driver that is running ends once no turn is open (an open turn runs to its end first), and the next
-starts where the instance now is: in the same directory it resumes the conversation; in another it starts afresh, and
-its first prompt carries a summary of the conversation so far (the harness keeps its conversations by directory). An
-instance moved to another machine starts no driver here until a driver on another machine exists (roadmap work). A
+told. An open turn finishes first. A local directory change waits for background work to finish or the
+next send. Moving off this machine closes the driver after the turn, even if agents remain, because this
+server cannot answer their wake. See [continuity](continuity.md). The next driver resumes the conversation if the directory
+is unchanged. In another directory it starts afresh with a summary of the conversation in its first prompt.
+The harness keeps its conversations by directory. A remote instance starts no driver here. A
 session that names no instance while its AI has some belongs to the AI's default instance, and is told. A
 session whose AI has no instances (every one removed, say) works here, in the directory of its AI's line in the
 drivers file. A file that is empty or missing means none.

@@ -56,6 +56,22 @@ none of these:
 - background tasks running
 - a busy harness
 
+A reload can change the next driver's account, directory, settings or limits. Between turns, the
+old driver can still have work. It stays until the last background task and the harness both report quiet,
+or a send requires the replacement. A harness that has issued a wake stays busy until it gets a send.
+Waiting for quiet before answering that wake would strand it. A local replacement receives the wake
+text as a fresh system prompt. Only the old process could adopt the harness turn behind the wake.
+
+If the instance moves to another machine, this server can no longer answer a wake. It lets an open
+turn finish and closes the local driver even if background agents remain. A late wake opens no turn
+here and is not forwarded to a remote host. A changed login also retires the driver as soon as the
+open turn ends. Held mail alone does not force a routine replacement until it becomes deliverable.
+A sign-out refuses while the account has live work and names the tabs and tasks involved.
+
+An explicit stop, removing an AI and withdrawing access still take effect immediately. When a tighter
+limit stops an open turn, the replacement gets the system prompt “The session was interrupted. Please
+continue” first. A person's stop cancels it. A routine reload adds no prompt.
+
 The Claude driver counts a background task from the SDK's `task_started` to its `task_notification`
 (`drivers/claude/src/driver.ts`). Before 2026-12-02 it counted only tasks with `is_backgrounded: true`. The SDK sets
 that field for `local_agent` and `local_bash` tasks only (`@anthropic-ai/claude-agent-sdk` 0.3.322, `sdk.d.ts`
