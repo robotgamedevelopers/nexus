@@ -433,10 +433,6 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.safeArea = f->safeArea;
     a.view.device.hardwareKeyboard = f->hardwareKeyboard;
     a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard, a.view.device.hardwareKeyboard);
-    // A tablet's prompt and column stand ui_style.tablet_edge from its sides (promptWidthFor, by View::idiom). On an
-    // iPad and an iPhone alike the AI's replies and the person's messages take the column's whole width, where a desktop
-    // holds them to two thirds (View::fullWidthMessages; ui_flags.mobile_full_width_replies). Glenn, 2026-12-02: "Both
-    // limits collapse when we are on smaller platforms like ipad and phone."
     applyMobileSettings(a.view);
     // The cover comes off once the frame before this one, drawn since the app came back, has been presented.
     a.iosLock->frameBegins();

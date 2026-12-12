@@ -21,7 +21,7 @@ inline DesktopSettings desktopSettings(const UiFlags& flags, bool overlay) {
 
 inline void applyMobileSettings(View& view) {
     const auto& flags = view.windowApp.surface.flags;
-    view.fullWidthMessages = flags.mobile_full_width_replies;
+    // View::fullWidthMessages() reads its flag at layout time, including after a live edit.
     view.dialogsAtTop = flags.mobile_top_dialogs;
     view.tapEndsEditing = flags.mobile_tap_ends_editing;
 }

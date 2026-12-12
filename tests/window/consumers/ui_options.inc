@@ -32,7 +32,12 @@ void platformOptionConsumers() {
         f.mobile_tap_ends_editing = mask & 4;
         applyMobileSettings(h.view);
         CHECK(h.view.dialogsAtTop == bool(mask & 1));
-        CHECK(h.view.fullWidthMessages == bool(mask & 2));
+        h.view.idiom = "desktop";
+        CHECK(!h.view.fullWidthMessages());
+        for (const auto* idiom : {"phone", "pad"}) {
+            h.view.idiom = idiom;
+            CHECK(h.view.fullWidthMessages() == bool(mask & 2));
+        }
         CHECK(h.view.tapEndsEditing == bool(mask & 4));
     }
 }

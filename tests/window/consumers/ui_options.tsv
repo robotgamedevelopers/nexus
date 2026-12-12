@@ -24,7 +24,7 @@ ui_flags.image_copy	src/view.cpp	flags.image_copy	tests/window/consumers/ui_opti
 ui_flags.image_copy_rich	src/frame_host.cpp	flags.image_copy_rich	tests/window/consumers/ui_options.inc#disabledImageOptions
 ui_flags.image_quote	src/frame_host.cpp	flags.image_quote	tests/window/consumers/ui_options.inc#disabledImageOptions
 ui_flags.mac_mode	src/frame_host.cpp	flags.mac_mode	tests/window/edit_keys_test.cpp#policyKeys
-ui_flags.mobile_full_width_replies	src/platform_settings.h	flags.mobile_full_width_replies	tests/window/consumers/ui_options.inc#platformOptionConsumers
+ui_flags.mobile_full_width_replies	src/view.h	windowApp.surface.flags.mobile_full_width_replies	tests/window/test_input.cpp#mobileWidthFollowsLivePolicy
 ui_flags.mobile_tap_ends_editing	src/platform_settings.h	flags.mobile_tap_ends_editing	tests/window/consumers/ui_options.inc#platformOptionConsumers
 ui_flags.mobile_top_dialogs	src/platform_settings.h	flags.mobile_top_dialogs	tests/window/consumers/ui_options.inc#platformOptionConsumers
 ui_flags.notch_aware	src/view.cpp	flags.notch_aware	tests/window/test_input.cpp#notchAwareHeader

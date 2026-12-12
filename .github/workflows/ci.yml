@@ -783,6 +783,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Reject changed fleet staging tools before execution
+        run: python3 -IB tests/driver/test_fleet_stage.py
       - name: The pinned nova-tools commit
         shell: bash
         run: |

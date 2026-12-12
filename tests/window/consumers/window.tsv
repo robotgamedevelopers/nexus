@@ -9,6 +9,7 @@ clock.visible	policy/rules/client/window.star	settings.get("visible"	tests/windo
 clock.weekdays	policy/rules/client/window.star	settings.get("weekdays"	tests/window/consumers/window.inc#windowConsumers
 close_session.confirm	policy/rules/client/window.star	close["confirm"]	tests/policy/close_command.cpp#main
 copy_message_keys	policy/rules/client/window.star	config.get("copy_message_keys"	tests/window/consumers/window.inc#windowConsumers
+dashboards	src/frame_host.cpp	surface.dashboardStyle(id)	tests/window/test_board.cpp#namedProfiles
 find_bar_keys	policy/rules/client/window.star	config.get("find_bar_keys"	tests/window/consumers/window.inc#windowConsumers
 find_keys	policy/rules/client/window.star	config.get("find_keys"	tests/window/consumers/window.inc#windowConsumers
 hide_when_apps_open	src/main.cpp	surface.hideWhenAppsOpen	tests/window/consumers/window.inc#windowConsumers
