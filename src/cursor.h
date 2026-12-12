@@ -12,19 +12,20 @@ enum class CursorState : std::uint8_t {
     None,   // no cursor: the window shows no server (no --server), or the tab is not an AI's
     Busy,   // a turn is open, starting or stopping: pulsing light blue
     Working, // the harness is waiting for one or more tools
-    Idle,   // waiting for the person: steady dark blue
+    Idle,   // waiting for the person: steady grey
     Down,   // the AI is down (its driver crashed, keeps failing to start, or has no login): steady red
     Lost,   // the window has lost the server: a hollow outline, never blue and never the idle square (stale)
+    OutOfCredits, // idle with a confirmed limit: steady red, distinct from a broken driver
 };
 
 // How the window draws each state (view.cpp; docs/policy.md "The state cursor"; models/GreyCursor.tla LookOf). Grey,
 // the solid prompt-grey cell, is drawn for Idle alone, so it always means "stopped and waiting for input" (Glenn,
-// 2026-11-30); the pulse is the AI at work; red is broken; the outline is "nexus does not know right now".
+// 2026-11-30); the pulse is the AI at work; red is broken or out of credits; the outline is "nexus does not know right now".
 enum class CursorLook : std::uint8_t {
     None,       // nothing drawn
     Grey,       // a solid cell in the prompt's grey, steady: stopped, waiting for input
     Pulse,      // the pulsing strip, one cell per active agent: working
-    Red,        // a solid red cell, steady: broken
+    Red,        // a solid red cell, steady: broken or out of credits
     Outline,    // a hollow cell, a kLostOutlinePoints stroke in the prompt's grey, steady, where Grey stands: unknown
 };
 

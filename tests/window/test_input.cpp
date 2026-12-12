@@ -6473,7 +6473,7 @@ void outOfCreditsBubbleShowsInHideMode() {
     for (const bool hide : {true, false}) {
         h.view.hideMode = hide;
         credits = CreditsShown{at, account};
-        state = CursorState::Idle;      // the server's idle, out of credits: the grey pip under the bubble
+        state = CursorState::OutOfCredits;  // the red pip under the bubble
         for (int i = 0; i < 3; ++i) h.frame();
         CHECK(count(first) == 1 && count(account) == 1 && count("Out of credits on " + account) == 0);
         CHECK(!resets.empty() && count(resets) == 1);
@@ -6508,15 +6508,14 @@ void outOfCreditsBubbleShowsInHideMode() {
         // The bubble stands under the AI's last words.
         CHECK(h.bounds(h.findText(h.window(), first)).top >
               h.bounds(h.findText(h.window(), "Thanks.")).bottom);
-        // The grey pip at rest while out (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if
-        // out of credits.", superseding 2026-11-30's "No cursor is fine."): idle draws its grey cell, as a broken AI
-        // (Down) draws its red one, each one row more than no cursor.
+        // Both red cursors take one row, as does ordinary idle.
         const auto none = rowsWith(CursorState::None);
         CHECK(rowsWith(CursorState::Idle) == none + 1);
         CHECK(rowsWith(CursorState::Down) == none + 1);
-        // At rest on the grey pip: once the strip has settled from the looks drawn above (its own pause and fade,
+        CHECK(rowsWith(CursorState::OutOfCredits) == none + 1);
+        // At rest on the red pip: once the strip has settled from the looks drawn above (its own pause and fade,
         // never the bubble's), nothing breathes, and the bubble stands once.
-        state = CursorState::Idle;
+        state = CursorState::OutOfCredits;
         h.frame();
         for (int i = 0; i < 600 && h.view.breathing; ++i) h.frame();
         CHECK(!h.view.breathing && count(first) == 1);
@@ -6573,8 +6572,7 @@ void switchChecksCreditsFrameByFrame() {
     // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
     const auto shows = [&](const std::optional<CreditsShown>& now) {
         credits = now;
-        // The server shows a session at rest idle, out of credits or not: the grey pip (sync::withCredits).
-        state = CursorState::Idle;
+        state = now ? CursorState::OutOfCredits : CursorState::Idle;
         for (int frame = 0; frame < 3; ++frame) {
             h.frame();
             CHECK(count(first) == (now ? 1 : 0));
@@ -9597,8 +9595,7 @@ void cursorsGlow() {
     CHECK(red.alpha > 0.3 && red.blur > 0);
     GlowWindow lost(1, 0, {}, CursorState::Lost);
     CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);
-    // No cursor (a tab whose state draws none): no glow and nothing breathing. Out of credits at rest now draws the grey
-    // pip (Glenn, 2026-12-10), as the stopped cursor above.
+    // A tab with no cursor has no glow and nothing breathing.
     {
         Harness h;
         h.model.append(0, Entry{EntryKind::AI, "Hello."});

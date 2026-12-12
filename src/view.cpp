@@ -766,6 +766,7 @@ PrColor cursorFill(const Look& look, CursorState state, int level) {
         }
         case CursorState::Working: c = {s.cursor_working_lightness, s.cursor_working_chroma, s.cursor_working_hue}; break;
         case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
+        case CursorState::OutOfCredits:
         case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
         case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
         case CursorState::None: break;
@@ -6126,8 +6127,7 @@ struct Builder {
                 label(badge, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
             }
         } else if (drawn == CursorLook::Red) {
-            // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
-            // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
+            // A broken driver and a resting credit limit share a steady red cell and glow.
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }

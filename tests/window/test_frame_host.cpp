@@ -1753,7 +1753,10 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
         current->activity = activity;
         current->credits = std::move(credits);
         w.link.state.phase = sync::LinkPhase::Connected;
-        w.link.state.sessions = sync::Sessions({current});
+        auto sibling = std::make_shared<sync::SessionView>(*current);
+        sibling->id = 42;
+        sibling->activity = sync::Activity::Idle;
+        w.link.state.sessions = sync::Sessions({current, sibling});
         w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
         w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
         w.link.changed = true;
@@ -1763,9 +1766,16 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
     publish(sync::Activity::Idle, out);
     const std::size_t idx = w.tabOf("chat");
     const std::size_t tabId = w.model.tab(idx).id;
-    // The grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if out
-    // of credits.").
-    CHECK(w.view.cursor(tabId) == CursorState::Idle);
+    const auto lights = [&](CursorLook shown, CursorLook other) {
+        const auto rows = w.view.sessionList();
+        CHECK(rows.size() == 2);
+        for (const auto& row : rows) {
+            CHECK(row.shown == (row.id == chat->id));
+            CHECK(cursorLook(row.state) == (row.shown ? shown : other));
+        }
+    };
+    CHECK(w.view.cursor(tabId) == CursorState::OutOfCredits);
+    lights(CursorLook::Red, CursorLook::Red);
     CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
     // Frame 1 on the press, before pollLink hears the server: blue working cursor, no "Out of credits" bubble.
     w.model.set_draft(idx, "HI!");
@@ -1773,6 +1783,7 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
     CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "HI!");
     CHECK(w.view.cursor(tabId) == CursorState::Busy && cursorLook(w.view.cursor(tabId)) == CursorLook::Pulse);
     CHECK(!w.view.outOfCredits(tabId).has_value());
+    lights(CursorLook::Pulse, CursorLook::Red);
     // While the server runs the turn (cold trajectory load + tools): stays blue with no bubble.
     publish(sync::Activity::Busy, {});
     CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
@@ -1780,13 +1791,15 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
     CHECK(w.view.cursor(tabId) == CursorState::Working && !w.view.outOfCredits(tabId).has_value());
     // Still out of credits: the turn ends at the limit, and the bubble returns immediately.
     publish(sync::Activity::Idle, out);
-    CHECK(w.view.cursor(tabId) == CursorState::Idle);
+    CHECK(w.view.cursor(tabId) == CursorState::OutOfCredits);
+    lights(CursorLook::Red, CursorLook::Red);
     CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
     // Try again -> answered: stays cleared and settles to Idle (grey).
     w.model.set_draft(idx, "HI again!");
     w.view.submit(idx, false);
     CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
     publish(sync::Activity::Idle, {});
+    lights(CursorLook::Grey, CursorLook::Grey);
     CHECK(w.view.cursor(tabId) == CursorState::Idle && cursorLook(w.view.cursor(tabId)) == CursorLook::Grey);
     CHECK(!w.view.outOfCredits(tabId).has_value());
 }

@@ -110,7 +110,7 @@
 (* I don't want other AIs to wake up that AI on messaging. I want to be    *)
 (* able to say -- stop this AI now." / "stay stopped." / "this way AIs     *)
 (* aren't wasting tokens and time when there is nothing to do."; and       *)
-(* 2026-12-10, of an AI out of credits: "I always want to see the grey     *)
+(* 2026-12-10, before the change to red: "I always want to see the grey    *)
 (* pip, even if out of credits."; "if an AI is waiting on a process or     *)
 (* some job actively, they should stay blue for the duration of that       *)
 (* wait."). `stoppedAI` is the AI's stopped state (Hub::stopped, the       *)
@@ -562,9 +562,12 @@ MailKept == pending = Sum(mail, S) + Steered
 NoTurnWhileStopped ==
     [][\A s \in S: (stoppedAI /\ turn[s] # "open" /\ turn'[s] = "open") => ~stoppedAI']_vars
 
-\* Grey iff nothing runs, while the AI is stopped or out of credits (re-d52e8105, re-5627d95c): a held wake, message or
-\* declaration shows nothing; a turn, a sub-agent or a background program that runs shows blue.
-StoppedGreyIffNotLive == \A s \in S: (stoppedAI \/ out) => (Blue(s) <=> LiveRun(s))
+\* At rest an ordinary stop shows grey and an exhausted account shows red.
+\* Only live work shows blue. Held mail and declarations cannot turn the pip blue.
+Pip(s) == IF Blue(s) THEN "blue" ELSE IF out THEN "red" ELSE "grey"
+StoppedGreyIffNotLive ==
+    \A s \in S: (stoppedAI \/ out) =>
+        Pip(s) = (IF LiveRun(s) THEN "blue" ELSE IF out THEN "red" ELSE "grey")
 
 \* The blank slate is a stop.
 BlankIsStopped == blank => stoppedAI

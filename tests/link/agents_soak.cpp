@@ -148,6 +148,7 @@ const char* cursorName(CursorState s) {
     case CursorState::Busy: return "busy";
     case CursorState::Working: return "working";
     case CursorState::Idle: return "grey";
+    case CursorState::OutOfCredits: return "out";
     case CursorState::Down: return "red";
     case CursorState::Lost: return "lost";
     }
@@ -378,7 +379,7 @@ public:
             for (const AIState& a : ais_) {
                 const std::size_t id = model_->tab(a.tab).id;
                 rest = rest && !a.truth.working() && model_->tab(a.tab).queue.empty() &&
-                    (a.shown == CursorState::Idle || a.shown == CursorState::Down) && mirror_->activity(id) != nullptr;
+                    (a.shown == CursorState::Idle || a.shown == CursorState::OutOfCredits || a.shown == CursorState::Down) && mirror_->activity(id) != nullptr;
             }
             if (rest)
                 break;
@@ -568,7 +569,7 @@ private:
             if (elapsed() < a.nextAction)
                 continue;
             a.nextAction = elapsed() + pick(300, 4000);
-            const bool idle = a.shown == CursorState::Idle || a.shown == CursorState::Down;
+            const bool idle = a.shown == CursorState::Idle || a.shown == CursorState::OutOfCredits || a.shown == CursorState::Down;
             const double r = std::uniform_real_distribution<double>(0, 1)(rng_);
             if (idle) {
                 if (r < 0.75) {
@@ -707,12 +708,12 @@ private:
                     "grey-means-stopped", a.name, "grey with prompts queued: " + state);
             const bool recovering = !a.crashes.empty() && elapsed() - a.crashes.back() < kRecoveryQuietMs;
             const bool redAllowed = a.creditsOut || recovering || recentCrashes(a) >= 3;
-            if (held(a, "red-without-cause", cursor == CursorState::Down &&
+            if (held(a, "red-without-cause", cursorLook(cursor) == CursorLook::Red &&
                     !redAllowed, kRedGraceMs))
                 violation("red-" + a.name + "-" + std::to_string(a.since["red-without-cause"]), "red-only-broken",
                     a.name, "red with no broken session and credits in: " + state + ", " +
                     std::to_string(recentCrashes(a)) + " crashes in 10 min");
-            if (held(a, "red-while-working", cursor == CursorState::Down && working && !a.creditsOut, kRedGraceMs))
+            if (held(a, "red-while-working", cursorLook(cursor) == CursorLook::Red && working && !a.creditsOut, kRedGraceMs))
                 violation("red-working-" + a.name + "-" + std::to_string(a.since["red-while-working"]),
                     "blue-while-working", a.name, "red while the AI works: " + state);
             if (held(a, "stuck-blue", (cursor == CursorState::Busy || cursor == CursorState::Working) && !working &&
@@ -803,9 +804,7 @@ private:
             if (!tab.queue.empty())
                 violation("final-queue-" + a.name, "stuck-ai", a.name, std::to_string(tab.queue.size()) +
                     " prompts still queued after 4 min of quiet");
-            // At rest: grey, with credits in or out (sync::withCredits, GreyWhileOut in
-            // models/OutOfCredits.tla), red only for a broken session, out of credits or not (RedWhenBroken).
-            const CursorState rest = CursorState::Idle;
+            const CursorState rest = a.creditsOut ? CursorState::OutOfCredits : CursorState::Idle;
             if (a.shown != rest && !(a.shown == CursorState::Down && recentCrashes(a) >= 3))
                 violation("final-cursor-" + a.name, "grey-means-stopped", a.name,
                     std::string("at rest the cursor is ") + cursorName(a.shown) + ", not " + cursorName(rest));
