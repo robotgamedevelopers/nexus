@@ -106,6 +106,7 @@ printf 'nexus-test-evidence 1\ntree %s\nresult pass\nrun %s main: Studio Release
 if [ "$DRY_RUN" = 1 ]; then
   echo "deploy: dry run: placed $H; nothing installed, the policy runtime and the client left as they are"
   echo "deploy: dry run: would update the policy runtime in $DIR/policy-runtime from $SHA"
+  echo "deploy: dry run: would install tools/nexus-ios-gate in ~/.local/bin"
   echo "deploy: dry run: would run: python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app"
   echo "deploy: dry run: would run: $N server install $H --dir $DIR ${INSTALL_FLAGS:-}"
   exit 0
@@ -140,6 +141,27 @@ for V in "$DIR/policy-runtime"; do
   [ -d "$SP/nexus_rpc" ] && rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"
   "$V/bin/python" -I -c 'import nexus_policy, nova_steer' || { echo "deploy: $V cannot import the new policy"; exit 1; }
 done
+# BEGIN install_ios_gate (tests/build/deploy_ios_gate_check.cmake runs exactly this block)
+# install_ios_gate <gate script> <bin dir>: the phone keys in authorized_keys run <bin dir>/nexus-ios-gate (docs/ios.md), so a
+# gate fix reaches them only when this puts it there. The new file is written beside the old one, chmod 0755, and renamed
+# over it (atomic: a phone never meets a half-written gate); the old one is kept as nexus-ios-gate.prev when it differs.
+# Any step failing is one named `deploy:` line and a failing return.
+install_ios_gate() {
+  local from=$1 dir=$2 to="$2/nexus-ios-gate" tmp
+  [ -f "$from" ] || { echo "deploy: nexus-ios-gate: $from is missing"; return 1; }
+  mkdir -p "$dir" || { echo "deploy: nexus-ios-gate: cannot make $dir"; return 1; }
+  tmp=$(mktemp "$dir/.nexus-ios-gate.XXXXXX") || { echo "deploy: nexus-ios-gate: cannot write in $dir"; return 1; }
+  if ! cp "$from" "$tmp" || ! chmod 0755 "$tmp"; then
+    rm -f "$tmp"; echo "deploy: nexus-ios-gate: copy to $tmp failed; the installed gate is unchanged"; return 1
+  fi
+  if [ -f "$to" ] && ! cmp -s "$to" "$tmp"; then
+    cp -p "$to" "$to.prev" || { rm -f "$tmp"; echo "deploy: nexus-ios-gate: backup to $to.prev failed; the installed gate is unchanged"; return 1; }
+  fi
+  mv -f "$tmp" "$to" || { rm -f "$tmp"; echo "deploy: nexus-ios-gate: rename over $to failed"; return 1; }
+  echo "deploy: nexus-ios-gate installed in $dir"
+}
+# END install_ios_gate
+install_ios_gate tools/nexus-ios-gate ~/.local/bin || exit 1
 # the window: its own copy of the same program at a stable path (docs/README.md; install does not place the client)
 python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app
 # the window's policy bundle is this commit's too (the old copy kept), applied before the window restarts
