@@ -1623,6 +1623,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME swap_unit_control_wiring COMMAND ${Python3_EXECUTABLE} -I
              ${CMAKE_CURRENT_SOURCE_DIR}/swap_control_wiring.py ${PROJECT_SOURCE_DIR}/src/server)
     set_tests_properties(swap_unit_control_wiring PROPERTIES LABELS unit TIMEOUT 30)
+elseif("$ENV{CI}" OR "$ENV{GITHUB_ACTIONS}")
+    message(FATAL_ERROR "swap_unit_control_wiring requires Python 3.9 or later on server CI. Set Python3_EXECUTABLE.")
+else()
+    message(WARNING "swap_unit_control_wiring omitted. Set Python3_EXECUTABLE to Python 3.9 or later to run it.")
 endif()
 
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
