@@ -1619,6 +1619,12 @@ foreach(group decisions target check descriptors file)
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
+if(Python3_Interpreter_FOUND)
+    add_test(NAME swap_unit_control_wiring COMMAND ${Python3_EXECUTABLE} -I
+             ${CMAKE_CURRENT_SOURCE_DIR}/swap_control_wiring.py ${PROJECT_SOURCE_DIR}/src/server)
+    set_tests_properties(swap_unit_control_wiring PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
 # pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
 # round. Four reversed witnesses, and swap_point_walk's traces of the server's own decision checked against

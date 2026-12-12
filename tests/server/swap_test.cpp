@@ -25,6 +25,7 @@
 #include "server/build_manifest.h"
 #include "server/builds.h"
 #include "server/swap.h"
+#include "server/swap_control.h"
 #include "server/swap_record.h"
 
 namespace {
@@ -302,6 +303,55 @@ void testTarget() {
     removeAll(work);
 }
 
+// Run the production control branch. A damaged program at request time rules out a synchronous full check.
+// Changing it before releasing the worker proves that the read-back itself was deferred, not just its result.
+void testControl(const std::string& dir, const std::string& good) {
+    std::string target, binary;
+    std::uint64_t deadline = 0;
+    Drain drain(100);
+    drain.request(1);
+    SwapCheck::ReadBack worker;
+    std::promise<std::string> done;
+    SwapCheck check([&](SwapCheck::ReadBack readBack) {
+        worker = std::move(readBack);
+        done = std::promise<std::string>();
+        return done.get_future();
+    });
+    SwapControl control{target, binary, check, deadline, drain};
+    const auto clock = [] { return std::uint64_t{42}; };
+    const std::string program = dir + "/builds/" + good + "/bin/nexus-server";
+    const auto rewrite = [&](const std::string& name) {
+        fs::permissions(program, fs::perms::owner_write, fs::perm_options::add);
+        writeFile(program, "#!/bin/sh\necho " + name + "\n", true);
+        fs::permissions(program, fs::perms::owner_write, fs::perm_options::remove);
+    };
+    // Same size and mode. Only a read-back detects the changed bytes.
+    rewrite("oops");
+    CHECK(control.request(dir, "", good, kSwapRecordVersion, clock) == "OK\n");
+    CHECK(!drain.draining() && deadline == 142);
+    CHECK(target == good && binary == program);
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Running && worker);
+    rewrite("good");
+    if (worker) done.set_value(worker());
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Whole);
+
+    worker = {};
+    CHECK(control.request(dir, "", good, kSwapRecordVersion, clock) == "OK\n");
+    rewrite("oops");
+    CHECK(worker);
+    if (worker) done.set_value(worker());
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Damaged);
+    rewrite("good");
+
+    worker = {};
+    CHECK(contains(control.request(dir, good, good, kSwapRecordVersion, clock), "is the build running"));
+    CHECK(!worker && check.state() == SwapCheck::State::None);
+    CHECK(target.empty() && binary.empty() && drain.draining());
+}
+
 // The `swap` request on the loop (the studio, 2026-12-04): the read-back of the target's bytes is never done inside it.
 // A fake clock the read-back advances by the 30 s a 1 GB build's took under load, and a fake thread the test runs:
 // the request is answered with the clock where it was, a control request after it is answered before the read-back
@@ -385,6 +435,7 @@ void testCheck() {
     CHECK(contains(why, "is the build running"));
     CHECK(!swapTargetAsked(serverDir, "", std::string(good.size(), 'a'), &binary, &why));
     CHECK(contains(why, "cannot be swapped to"));
+    testControl(serverDir, good);
     const std::string bin = serverDir + "/builds/" + good + "/bin/nexus-server";
     fs::permissions(bin, fs::perms::owner_write, fs::perm_options::add);
     writeFile(bin, "#!/bin/sh\necho changed\n", true);
