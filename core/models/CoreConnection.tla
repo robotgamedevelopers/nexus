@@ -176,6 +176,7 @@ AttackerHold ==
 AttackerRelease ==
     /\ held # {} /\ ~outage /\ Cardinality(pendingC2S) < 2
     /\ \E p \in held, ep \in Endpoints \ {clientEp}:
+        /\ \E x \in rxSeen: x > p.seq  \* the server has taken in a newer packet of the client's
         /\ pendingC2S' = pendingC2S \cup {[p EXCEPT !.ep = ep]} /\ held' = {}
     /\ UNCHANGED <<keyBits, txState, clientSeq, serverSeq, clientEp, serverPeer, serverLastRoam,
                    delivered, ackedState, rxSeen, serverNeedAck, outage, outagePkts, outageCount,
