@@ -9,7 +9,10 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -19,6 +22,7 @@
 #include <vector>
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <signal.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -2466,6 +2470,171 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+void test_broker_io_shell_social_json_hardening() {
+#if !defined(_WIN32)
+    // 1. confined_io: trailing slash on symlinked root must NOT bypass O_NOFOLLOW; empty root fails closed.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path base = fs::temp_directory_path(ec) /
+                              ("nexus_confined_root_slash_" + std::to_string(::getpid()));
+        fs::remove_all(base, ec);
+        const fs::path real_ws = base / "real_ws";
+        const fs::path sym_root = base / "sym_root";
+        fs::create_directories(real_ws, ec);
+        CHECK(!ec);
+        {
+            std::ofstream out(real_ws / "secret.txt");
+            out << "secret\n";
+        }
+        {
+            std::ofstream out(base / "staged_in");
+            out << "incoming\n";
+        }
+        fs::create_directory_symlink(real_ws, sym_root, ec);
+        CHECK(!ec);
+
+        std::string why;
+        CHECK(!confined_stage_copy_to(sym_root.string() + "/", "secret.txt",
+                                      (base / "staged_out").string(), why));
+        CHECK(!confined_commit_copy_from((base / "staged_in").string(), sym_root.string() + "/",
+                                         "written.txt", why));
+        CHECK(!fs::exists(real_ws / "written.txt", ec));
+        CHECK(!confined_stage_copy_to("", "secret.txt", (base / "staged_out2").string(), why));
+
+        fs::remove_all(base, ec);
+    }
+
+    // 2. HostProcessRunner::run: surviving descendant holding stdout open must not hang after exit.
+    {
+        HostProcessRunner runner;
+        CommandSpec spec;
+        spec.program = "/bin/sh";
+        spec.argv = {"/bin/sh", "-c", "sleep 3 </dev/null & printf '%s\\n' \"$!\"; exit 0"};
+        const auto t0 = std::chrono::steady_clock::now();
+        const CommandOutput out = runner.run(spec, 5, {});
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(out.spawn_error.empty());
+        CHECK(out.exit_code == 0);
+        CHECK(!out.timed_out);
+        CHECK(elapsed_ms < 1500);
+        const long bg_pid = std::strtol(out.stdout_text.c_str(), nullptr, 10);
+        if (bg_pid > 1) ::kill(static_cast<pid_t>(bg_pid), SIGKILL);
+    }
+#endif
+
+    // 3. social_services: URL authority userinfo/query/CRLF/IPv6 checks, cid bounds, and mail cap.
+    {
+        CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "s-soc-sec", false, {}, {}, ""};
+        auto check_bad_bsky_pds = [&](const std::string& pds_url) {
+            MockPqTlsTransport tls;
+            BrokerConfig cfg;
+            cfg.directory = sample_directory();
+            cfg.directory.bsky_accounts["emma"].pds_url = pds_url;
+            cfg.tls_transport = &tls;
+            McpServer srv(std::move(cfg));
+            bool is_err = false;
+            (void)extract_text(call_tool_json(srv, emma, 1, "nexus_bsky", R"({"action":"timeline"})"), is_err);
+            CHECK(is_err);
+            CHECK(tls.http_calls.empty());
+        };
+        check_bad_bsky_pds("https://bsky.social@evil.internal");
+        check_bad_bsky_pds("https://bsky.social?leak=1");
+        check_bad_bsky_pds("https://bsky.social#frag");
+        check_bad_bsky_pds("https://bsky.social\r\nX-Evil: 1");
+        check_bad_bsky_pds("https://bsky.social\\evil");
+        check_bad_bsky_pds("https://:443");
+
+        // Bracketed IPv6 host parses cleanly as "::1":443 without splitting inside "::1".
+        {
+            MockPqTlsTransport tls;
+            BrokerConfig cfg;
+            cfg.directory = sample_directory();
+            cfg.directory.discord_accounts["emma"].api_base = "https://[::1]:8443/api/v10";
+            cfg.tls_transport = &tls;
+            McpServer srv(std::move(cfg));
+            bool is_err = false;
+            (void)extract_text(call_tool_json(srv, emma, 1, "nexus_discord", R"({"action":"guilds"})"), is_err);
+            CHECK(!is_err);
+            CHECK(!tls.http_calls.empty());
+        }
+
+        // Discord userinfo SSRF refused before TLS/HTTP.
+        {
+            MockPqTlsTransport tls;
+            BrokerConfig cfg;
+            cfg.directory = sample_directory();
+            cfg.directory.discord_accounts["emma"].api_base = "https://discord.com@127.0.0.1/api/v10";
+            cfg.tls_transport = &tls;
+            McpServer srv(std::move(cfg));
+            bool is_err = false;
+            (void)extract_text(call_tool_json(srv, emma, 1, "nexus_discord", R"({"action":"guilds"})"), is_err);
+            CHECK(is_err);
+            CHECK(tls.http_calls.empty());
+        }
+
+        // Bluesky reply cid bounds & control chars rejected.
+        {
+            MockPqTlsTransport tls;
+            BrokerConfig cfg;
+            cfg.directory = sample_directory();
+            cfg.tls_transport = &tls;
+            McpServer srv(std::move(cfg));
+            bool is_err = false;
+            const std::string long_cid(300, 'c');
+            const std::string arg1 =
+                R"({"action":"reply","text":"hi","uri":"at://did:plc:a/app.bsky.feed.post/1","cid":")" +
+                long_cid + "\"}";
+            (void)extract_text(call_tool_json(srv, emma, 1, "nexus_bsky", arg1), is_err);
+            CHECK(is_err);
+            (void)extract_text(
+                call_tool_json(srv, emma, 2, "nexus_bsky",
+                               R"({"action":"reply","text":"hi","uri":"at://did:plc:a/app.bsky.feed.post/1","cid":"c\nid"})"),
+                is_err);
+            CHECK(is_err);
+            CHECK(tls.http_calls.empty());
+        }
+
+        // Mail read caps oversized responses at 1 MiB.
+        {
+            class HugeMailTransport final : public PqTlsTransport {
+            public:
+                bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls,
+                                  std::string&) override {
+                    out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+                    return true;
+                }
+                HttpResponse http_request(const HttpRequest&) override { return {}; }
+                bool mail_session(const std::string&, const std::string&, std::uint16_t,
+                                  const std::vector<std::string>&, PqTlsSessionInfo& out_tls,
+                                  std::vector<std::string>& out_resps, std::string&) override {
+                    out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+                    const std::string chunk(8192, 'M');
+                    out_resps.assign(200, chunk);  // ~1.6 MiB
+                    return true;
+                }
+            } huge_tls;
+            BrokerConfig cfg;
+            cfg.directory = sample_directory();
+            cfg.tls_transport = &huge_tls;
+            McpServer srv(std::move(cfg));
+            bool is_err = false;
+            const std::string mail_out =
+                extract_text(call_tool_json(srv, emma, 1, "nexus_mail", R"({"action":"read","uid":"1"})"), is_err);
+            CHECK(!is_err);
+            CHECK(mail_out.size() <= 1024u * 1024u + 128u);
+            CHECK(mail_out.find("truncated at 1 MiB") != std::string::npos);
+        }
+    }
+
+    // 4. json.cpp: non-finite double serializes as valid JSON null, never nan/inf.
+    {
+        CHECK(dump_json(JsonValue::make_double(std::numeric_limits<double>::quiet_NaN())) == "null");
+        CHECK(dump_json(JsonValue::make_double(std::numeric_limits<double>::infinity())) == "null");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2658,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_broker_io_shell_social_json_hardening();
     return check::finish("app_broker_test");
 }

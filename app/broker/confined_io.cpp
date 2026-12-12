@@ -133,7 +133,13 @@ int open_beneath(int root_fd, const std::string& rel, const std::vector<std::str
 }
 
 int open_root(const std::string& root) {
-    return ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    std::string r = root;
+    while (r.size() > 1 && r.back() == '/') r.pop_back();
+    return ::open(r.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
 #else  // _WIN32
@@ -364,7 +370,7 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why) {
-    Fd sfd(::open(staged_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    Fd sfd(::open(staged_path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
     struct stat sst {};
     if (sfd.fd < 0 || ::fstat(sfd.fd, &sst) != 0 || !S_ISREG(sst.st_mode)) {
         why = "SSH REFUSED: copy_from staged payload missing or unreadable";

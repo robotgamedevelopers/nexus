@@ -477,7 +477,13 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
         if (out_open && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(out_a, out.stdout_text, 4096, out_open);
         if (err_open && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(err_a, out.stderr_text, 4096, err_open);
 #endif
-        if (const auto ps = proc.poll(ended, es); !ps.ok() || ended) break;
+        if (const auto ps = proc.poll(ended, es); !ps.ok()) {
+            (void)proc.kill_group();
+            (void)proc.wait(es);
+            break;
+        } else if (ended) {
+            break;
+        }
         if (std::chrono::steady_clock::now() >= deadline) {
             out.timed_out = true; (void)proc.kill_group(); (void)proc.wait(es); break;
         }
@@ -485,8 +491,23 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
         if (!prog) ::Sleep(5);
 #endif
     }
-    while (out_open) read_chunk(out_a, out.stdout_text, 4096, out_open);
-    while (err_open) read_chunk(err_a, out.stderr_text, 4096, err_open);
+    auto drain_ready = [&](const core::platform::Handle& h, std::string& dst, bool& open_f) {
+        while (open_f) {
+#if defined(_WIN32)
+            DWORD avail = 0;
+            if (!PeekNamedPipe(reinterpret_cast<HANDLE>(h.get()), nullptr, 0, nullptr, &avail, nullptr) || avail == 0) {
+                break;
+            }
+            read_chunk(h, dst, avail, open_f);
+#else
+            struct pollfd pfd{static_cast<int>(h.get()), POLLIN, 0};
+            if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & (POLLIN | POLLHUP | POLLERR)) == 0) break;
+            read_chunk(h, dst, 4096, open_f);
+#endif
+        }
+    };
+    drain_ready(out_a, out.stdout_text, out_open);
+    drain_ready(err_a, out.stderr_text, err_open);
     out.exit_code = out.timed_out ? -1 : (es.signaled ? (128 + es.code) : es.code);
     return out;
 }
