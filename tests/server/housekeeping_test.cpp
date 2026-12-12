@@ -535,7 +535,8 @@ void submodule() {
         marker = (base / "FILTER-RAN").string();
     auto write = [](const std::string& p, const std::string& text) { std::ofstream(p) << text; };
     auto dirtySub = [&] {
-        write(repo + "/sub/s", "changed " + std::to_string(std::rand()) + "\n");
+        // The same size as what the submodule's index holds, and a later time: git must hash it, through the filter.
+        write(repo + "/sub/s", "t\n");
         const timespec later[2] = {{kNow + kDay, 0}, {kNow + kDay, 0}};
         ::utimensat(AT_FDCWD, (repo + "/sub/s").c_str(), later, 0);
     };
