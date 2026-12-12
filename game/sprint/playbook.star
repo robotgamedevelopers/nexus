@@ -1,9 +1,24 @@
 """Game Layer S8 role playbooks for worker, reader, and held coordinator seats."""
 
+_SHELL_UNSAFE = "\"'\\`$;&|<>"
+
+def _safe_git_identity_part(s):
+    if type(s) != "string" or not s:
+        return False
+    for ch in s.elems():
+        if ch < " " or ch == "\u007f" or ch in _SHELL_UNSAFE:
+            return False
+    return True
+
 def render_playbook(role, identity = None):
+    if type(role) != "string":
+        return "UNKNOWN ROLE PLAYBOOK: " + repr(role)
     ident_str = ""
-    if identity and identity.get("name") and identity.get("email"):
-        ident_str = "git config user.name \"" + identity["name"] + "\" && git config user.email \"" + identity["email"] + "\""
+    if type(identity) == "dict":
+        name = identity.get("name")
+        email = identity.get("email")
+        if _safe_git_identity_part(name) and _safe_git_identity_part(email):
+            ident_str = "git config user.name \"" + name + "\" && git config user.email \"" + email + "\""
     if role == "worker":
         lines = [
             "WORKER PLAYBOOK:",
@@ -33,12 +48,20 @@ def render_playbook(role, identity = None):
             "4. Never loop retry on land-rate judgements after stream active == 0.",
         ]
         return "\n".join(lines)
-    return "UNKNOWN ROLE PLAYBOOK: " + str(role)
+    return "UNKNOWN ROLE PLAYBOOK: " + role
 
 def test_playbooks():
     w = render_playbook("worker", {"name": "Emma", "email": "emma@example.com"})
     r = render_playbook("reader")
     c = render_playbook("coordinator")
     assert_true("Verdict: LAND | HOLD | FAIL" in w and "PATHS-PROPOSED:" in w, "worker playbook fields")
+    assert_true("git config user.name \"Emma\"" in w, "safe identity included")
     assert_true("never review your own" in r, "reader anti-self-review rule")
     assert_true("held=true" in c and "active == 0" in c, "coordinator held & post-done discipline")
+    w_bad_type = render_playbook("worker", "not-a-dict")
+    assert_true("git config" not in w_bad_type, "non-dict identity does not crash or emit command")
+    w_inj = render_playbook("worker", {"name": "Emma\"; rm -rf / #", "email": "e@example.com"})
+    assert_true("git config" not in w_inj, "shell metacharacters in identity refused")
+    w_nl = render_playbook("worker", {"name": "Emma\necho pwn", "email": "e@example.com"})
+    assert_true("git config" not in w_nl, "newline injection in identity refused")
+    assert_true("UNKNOWN ROLE PLAYBOOK" in render_playbook(123), "non-string role handled")

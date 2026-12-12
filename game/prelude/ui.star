@@ -31,14 +31,37 @@ UI_TOKENS = {
     "tab.tab_height": 42,
 }
 
+def _has_ctrl(s):
+    for ch in s.elems():
+        if ch < " " or ch == "\u007f":
+            return True
+    return False
+
+def _require_ident(val, what):
+    if type(val) != "string" or not val or _has_ctrl(val):
+        fail(what + " requires non-empty string without control chars")
+    return val
+
+def _require_seq(val, what):
+    if type(val) not in ("list", "tuple"):
+        fail(what + " must be a list or tuple")
+    return list(val)
+
+def _require_dict(val, what):
+    if type(val) != "dict":
+        fail(what + " must be a dict")
+    return dict(val)
+
 def _check_tone(tone):
-    if tone not in _VALID_TONES:
+    if type(tone) != "string" or tone not in _VALID_TONES:
         fail("invalid ui tone '" + str(tone) + "'")
     return tone
 
 def _merge_props(base, extra):
-    if not extra:
+    if extra == None or extra == {}:
         return base
+    if type(extra) != "dict":
+        fail("ui props must be a dict")
     out = dict(base)
     for k, v in extra.items():
         out[k] = v
@@ -64,6 +87,9 @@ def _node(
         props = {},
         children = []):
     _check_tone(tone)
+    _require_dict(props, "ui node props")
+    if type(children) not in ("list", "tuple"):
+        fail("ui node children must be a list or tuple")
     return {
         "kind": kind,
         "key": key,
@@ -90,14 +116,15 @@ def _node(
 # ---------------------------------------------------------------------------
 
 def viewport_width(ctx, default_width = 1280):
+    fallback = default_width if (type(default_width) in ("int", "float") and not (type(default_width) == "float" and str(default_width).lower() in ("nan", "inf", "-inf", "+inf")) and default_width > 0) else 1280
     if type(ctx) != "dict":
-        return default_width
+        return fallback
     vp = ctx.get("viewport")
     if type(vp) != "dict":
-        return default_width
+        return fallback
     w = vp.get("width")
-    if w == None:
-        return default_width
+    if type(w) not in ("int", "float") or (type(w) == "float" and str(w).lower() in ("nan", "inf", "-inf", "+inf")) or w <= 0:
+        return fallback
     return w
 
 def viewport_class(ctx):
@@ -137,18 +164,17 @@ def surface(
         commands = [],
         local_defaults = {},
         tokens = {}):
-    if not id:
-        fail("ui.surface requires non-empty id")
-    if root == None:
-        fail("ui.surface requires non-None root")
+    _require_ident(id, "ui.surface id")
+    if type(root) != "dict":
+        fail("ui.surface requires dict root node")
     return {
         "_nexus_type": "surface",
         "id": id,
         "title": title,
-        "watches": list(watches),
-        "commands": list(commands),
-        "local_defaults": dict(local_defaults),
-        "tokens": dict(tokens),
+        "watches": _require_seq(watches, "ui.surface watches"),
+        "commands": _require_seq(commands, "ui.surface commands"),
+        "local_defaults": _require_dict(local_defaults, "ui.surface local_defaults"),
+        "tokens": _require_dict(tokens, "ui.surface tokens"),
         "root": root,
     }
 
@@ -161,10 +187,8 @@ def command(
         capability = "",
         confirm = None,
         trace_action = ""):
-    if not id:
-        fail("ui.command requires non-empty id")
-    if not handler:
-        fail("ui.command requires non-empty handler")
+    _require_ident(id, "ui.command id")
+    _require_ident(handler, "ui.command handler")
     return {
         "id": id,
         "title": title,
@@ -177,8 +201,7 @@ def command(
     }
 
 def action(target, args = None, confirm = None):
-    if not target:
-        fail("ui.action requires non-empty target")
+    _require_ident(target, "ui.action target")
     return {
         "kind": "command",
         "target": target,
@@ -187,8 +210,7 @@ def action(target, args = None, confirm = None):
     }
 
 def set_local(state_key, value, confirm = None):
-    if not state_key:
-        fail("ui.set_local requires non-empty state_key")
+    _require_ident(state_key, "ui.set_local state_key")
     return {
         "kind": "set_local",
         "target": state_key,
@@ -294,7 +316,7 @@ def tabs(tabs = [], active = None, children = [], key = None, tone = "default", 
         key = key,
         tone = tone,
         value = active,
-        props = _merge_props({"tabs": list(tabs)}, props),
+        props = _merge_props({"tabs": _require_seq(tabs, "ui.tabs tabs")}, props),
         children = children,
     )
 
@@ -348,7 +370,7 @@ def kv_list(items = [], key = None, tone = "default", props = {}):
         "kv_list",
         key = key,
         tone = tone,
-        props = _merge_props({"items": list(items)}, props),
+        props = _merge_props({"items": _require_seq(items, "ui.kv_list items")}, props),
     )
 
 def data_table(
@@ -372,8 +394,8 @@ def data_table(
         action = on_select,
         props = _merge_props(
             {
-                "columns": list(columns),
-                "rows": list(rows),
+                "columns": _require_seq(columns, "ui.data_table columns"),
+                "rows": _require_seq(rows, "ui.data_table rows"),
                 "sort_column": sort_column,
                 "sort_descending": bool(sort_descending),
                 "filter_text": filter_text,
@@ -399,7 +421,7 @@ def empty_state(title, description = "", action = None, key = None, tone = "neut
 # ---------------------------------------------------------------------------
 
 def cursor_pip(state = "pulse", label = None, pulse_hz = 1.5, key = None, tone = "default", props = {}):
-    if state not in _VALID_CURSOR_STATES:
+    if type(state) != "string" or state not in _VALID_CURSOR_STATES:
         fail("invalid cursor_pip state '" + str(state) + "'")
     return _node(
         "cursor_pip",
@@ -441,7 +463,7 @@ def sparkline(series = [], min_value = 0.0, max_value = 0.0, label = None, key =
         label = label,
         metric_a = min_value,
         metric_b = max_value,
-        props = _merge_props({"series": list(series)}, props),
+        props = _merge_props({"series": _require_seq(series, "ui.sparkline series")}, props),
     )
 
 def log_stream(lines = [], follow_tail = True, key = None, monospace = True, tone = "default", props = {}):
@@ -451,7 +473,7 @@ def log_stream(lines = [], follow_tail = True, key = None, monospace = True, ton
         tone = tone,
         follow_tail = follow_tail,
         monospace = monospace,
-        props = _merge_props({"lines": list(lines)}, props),
+        props = _merge_props({"lines": _require_seq(lines, "ui.log_stream lines")}, props),
     )
 
 def terminal_slot(session_id, label = None, key = None, active = True, tone = "default", props = {}):
@@ -487,7 +509,7 @@ def composer(
             {
                 "placeholder": placeholder,
                 "queued": bool(queued),
-                "attachments": list(attachments),
+                "attachments": _require_seq(attachments, "ui.composer attachments"),
             },
             props,
         ),
@@ -528,7 +550,7 @@ def segmented(options = [], value = "", action = None, key = None, tone = "defau
         value = value,
         action = action,
         disabled = disabled,
-        props = _merge_props({"options": list(options)}, props),
+        props = _merge_props({"options": _require_seq(options, "ui.segmented options")}, props),
     )
 
 def select(options = [], value = "", label = None, action = None, key = None, tone = "default", disabled = False, props = {}):
@@ -540,7 +562,7 @@ def select(options = [], value = "", label = None, action = None, key = None, to
         value = value,
         action = action,
         disabled = disabled,
-        props = _merge_props({"options": list(options)}, props),
+        props = _merge_props({"options": _require_seq(options, "ui.select options")}, props),
     )
 
 def text_input(
@@ -705,4 +727,14 @@ def test_ui_responsive_and_validation():
     assert_eq(ui.responsive({"viewport": {"width": 400}}, desktop = 3, tablet = 2, phone = 1), 1)
     assert_false(ui.is_phone({}))
     assert_fails(lambda: ui.badge("X", tone = "bogus"), "invalid ui tone")
+    assert_fails(lambda: ui.badge("X", tone = []), "invalid ui tone")
     assert_fails(lambda: ui.cursor_pip(state = "purple"), "invalid cursor_pip state")
+    assert_fails(lambda: ui.cursor_pip(state = []), "invalid cursor_pip state")
+    assert_eq(ui.viewport_class({"viewport": {"width": "800"}}), "desktop")
+    assert_eq(ui.viewport_class({"viewport": {"width": True}}), "desktop")
+    assert_eq(ui.viewport_class({"viewport": {"width": float("nan")}}), "desktop")
+    assert_fails(lambda: ui.column("abc"), "list or tuple")
+    assert_fails(lambda: ui.column([], props = "bad"), "must be a dict")
+    assert_fails(lambda: ui.action("bad\nid"), "control chars")
+    assert_fails(lambda: ui.surface(123, ui.column([])), "non-empty string")
+    assert_fails(lambda: ui.segmented(options = "abc"), "list or tuple")
