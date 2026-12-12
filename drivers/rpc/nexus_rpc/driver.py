@@ -959,9 +959,18 @@ class Turn:
     async def send_mail(self, args):
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        from .bus_tool import native_message, NO_REPEAT, TIMER_NEEDS_KEY
-        if isinstance(args, dict) and "every" in args and "key" not in args:
-            return result(TIMER_NEEDS_KEY, True)
+        from .bus_tool import native_message, one_line, NO_REPEAT, TIMER_NEEDS_KEY
+        if isinstance(args, dict):
+            if isinstance(args.get("subject"), str) and not one_line(args["subject"]):
+                return result("A subject is one line, with no control characters.", True)
+            if "key" in args and not isinstance(args["key"], str):
+                return result("A key must be a string. Omit it for an unkeyed message.", True)
+            if "key" in args and not any(field in args for field in ("at", "in", "every")):
+                return result("A key names a timed message; give at, in or every with it.", True)
+            if "every" in args and "key" not in args:
+                return result(TIMER_NEEDS_KEY, True)
+            if "at" in args and "in" in args:
+                return result("Give at or in, not both.", True)
         if not native_message(args):
             return result("Supply a recipient, a subject and a message body.", True)
         # A server from before timers would take every's in or at as one wake and drop the repeat: refused here.
