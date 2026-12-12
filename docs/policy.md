@@ -57,7 +57,10 @@ starts with the applied bundle.
 ### After deploying a build
 
 After placing and handing over a new server build, or installing a new client, apply each side again from the same
-commit's `policy/rules`, but only on a host that already has a `policy.bundle.json`:
+commit's `policy/rules`, but only on a host that already has a `policy.bundle.json`. The client side is applied on the
+server's machine: the server sends that bundle to every window linked to it, on any machine, which takes it live
+([ui-configuration.md](ui-configuration.md#the-ui-comes-from-the-server)), so a window elsewhere needs no apply of its
+own:
 
 ```sh
 test -f ~/.nexus/server/policy.bundle.json && build/nexus-policy apply server policy/rules

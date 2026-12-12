@@ -97,6 +97,9 @@ struct SessionsChange {
     bool terminalsServed = false;
     std::uint64_t terminalEpoch = 0;
     std::vector<TerminalChange> terminals;
+    // The server's client UI bundle when this diff carries it (its stamp changed from the state diffed from); null
+    // otherwise, and the reader keeps the one it holds (sync/ui_bundle.h).
+    UiBundleRef uiBundle;
 };
 
 // The most one diff can be: mosh's link carries a diff inside one instruction, which its receiver decompresses into a

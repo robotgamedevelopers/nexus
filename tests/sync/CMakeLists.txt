@@ -72,6 +72,27 @@ add_executable(bus_envelope_test bus_envelope_test.cpp)
 target_link_libraries(bus_envelope_test PRIVATE nexus_sync)
 target_compile_options(bus_envelope_test PRIVATE ${warnings})
 
+# The client UI bundle from the server (src/sync/ui_bundle.h, models/UiBundle.tla): the stamp, each end's decision,
+# the state's diff and the Hello. Logic only.
+add_executable(ui_bundle_test ui_bundle_test.cpp)
+target_link_libraries(ui_bundle_test PRIVATE nexus_sync)
+target_compile_options(ui_bundle_test PRIVATE ${warnings})
+# Its walk (models/UiBundleTrace.tla): the real decisions of both ends, driven by a seeded random walk.
+add_executable(ui_bundle_walk ui_bundle_walk.cpp)
+target_link_libraries(ui_bundle_walk PRIVATE nexus_sync)
+target_compile_options(ui_bundle_walk PRIVATE ${warnings})
+# The server's source of it (src/server/ui_bundle_source.h), where the build has the server's parts: its file in the
+# test's own directory.
+if(NEXUS_SERVER_PARTS)
+    add_executable(ui_bundle_source_test ui_bundle_source_test.cpp)
+    target_link_libraries(ui_bundle_source_test PRIVATE nexus_ui_bundle_source)
+    target_compile_options(ui_bundle_source_test PRIVATE ${warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui-bundle-source-test")
+    add_test(NAME sync_unit_ui_bundle_source COMMAND ui_bundle_source_test
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui-bundle-source-test")
+    set_tests_properties(sync_unit_ui_bundle_source PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+
 add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test
     bus_envelope_test)
 
@@ -184,6 +205,8 @@ add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
 set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_ui_bundle COMMAND ui_bundle_test)
+set_tests_properties(sync_unit_ui_bundle PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_native_service COMMAND native_service_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-service-test")
 set_tests_properties(sync_unit_native_service PROPERTIES LABELS unit TIMEOUT 30)
@@ -284,6 +307,23 @@ tlc_test(tlc_hello_trace_faulty_floor_rejected HelloTrace HelloTrace.cfg deadloc
          SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY floor)
 tlc_test(tlc_hello_trace_faulty_side_rejected HelloTrace HelloTrace.cfg deadlock
          SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY side)
+
+# UiBundle.tla (models/UiBundle.tla): the client UI bundle from the server, on two windows and three bundles with every
+# server and window build mix (137,696 states, 7 s on two workers on the studio), its reversed witnesses (a link that
+# carries only while the stamps differ, a window that writes what it has not checked, one that writes over the person's
+# own edit), and the code's walks (ui_bundle_walk) checked against it, with a faulty walk rejected.
+tlc_test(tlc_ui_bundle_spec MCUiBundle MCUiBundle.cfg pass)
+tlc_test(tlc_ui_bundle_witness_unsticky WUiBundleUnsticky witnesses/WUiBundleUnsticky.cfg invariant PROPERTY InSync)
+tlc_test(tlc_ui_bundle_witness_no_check WUiBundleNoCheck witnesses/WUiBundleNoCheck.cfg action
+         PROPERTY NeverAdoptInvalid)
+tlc_test(tlc_ui_bundle_witness_no_base WUiBundleNoBase witnesses/WUiBundleNoBase.cfg action
+         PROPERTY WritesOnlyOverBase)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_ui_bundle_trace_seed_${seed} UiBundleTrace UiBundleTrace.cfg pass
+             SIMPLEWALK ui_bundle_walk DATA UiBundleTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_ui_bundle_trace_faulty_unsticky_rejected UiBundleTrace UiBundleTrace.cfg deadlock
+         SIMPLEWALK ui_bundle_walk DATA UiBundleTraceData SEED 1 STEPS 400 FAULTY unsticky)
 
 # TLC (tlc_test is tests/model's): Link.tla on six instances, all properties (states and times on four workers in a
 # login session on the studio). MCLink.cfg is two windows sharing one AI's session, one send, queue or stop each,

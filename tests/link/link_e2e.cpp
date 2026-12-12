@@ -102,6 +102,7 @@
 #include "server/install.h"
 #include "server/sha256.h"
 #include "sync/mirror.h"
+#include "sync/ui_bundle.h"
 
 extern char** environ;
 
@@ -3729,6 +3730,79 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
     return failures == 0 ? 0 : 1;
 }
 
+// ---- ui_bundle ----
+
+// The client UI bundle from the server (sync/ui_bundle.h, docs/ui-configuration.md "The UI comes from the server"),
+// through the real server and link: the bundle applied on the server's machine (its HOME's
+// .nexus/client/policy.bundle.json) reaches a window whose Hello says another stamp, and not one whose Hello says the
+// same, nor one that does not say it takes bundles (an older window); a deploy reaches every window that takes it,
+// the one that was in step too; and a deploy back to that window's Hello's stamp reaches it as well (sticky,
+// models/UiBundle.tla). The window's own check and write are client_bundle_unit's.
+int uiBundle(const std::string& binary, const std::string& dir) {
+    Server server(binary, dir);
+    CHECK(::mkdir(dir.c_str(), 0700) == 0);
+    const std::string clientHome = dir + "/home/.nexus/client";
+    std::error_code ec;
+    std::filesystem::create_directories(clientHome, ec);
+    const std::string bundlePath = clientHome + "/policy.bundle.json";
+    const std::string a = "{\"version\":1,\"side\":\"client\",\"sources\":{},\"config\":{\"a\":1}}";
+    const std::string b = "{\"version\":1,\"side\":\"client\",\"sources\":{},\"config\":{\"b\":22}}";
+    CHECK(writeFile(bundlePath, a));
+
+    // Three windows: one with no bundle of its own, one in step with the server, one from before bundles.
+    std::vector<std::unique_ptr<Window>> made;
+    const auto open = [&](std::optional<std::string> stamp) -> Window* {
+        link::Bootstrap boot = server.bootstrap("localhost");
+        boot.uiBundle = std::move(stamp);
+        link::Connect connect;
+        std::string why;
+        if (!link::bootstrap(boot, runCommand, &connect, &why)) {
+            std::fprintf(stderr, "link_e2e: %s\n", why.c_str());
+            return nullptr;
+        }
+        made.push_back(std::make_unique<Window>());
+        made.back()->session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port);
+        return made.back().get();
+    };
+    Window* bare = open(std::string());
+    Window* inStep = open(sync::uiBundleStamp(a));
+    Window* older = open(std::nullopt);
+    if (bare == nullptr || inStep == nullptr || older == nullptr) return 1;
+    std::vector<Window*> windows{bare, inStep, older};
+    const auto progress = [&] {
+        std::uint64_t n = 0;
+        for (Window* w : windows) n = n * 1000003 + w->session->stateNum();
+        return n;
+    };
+    const auto settle = [&](const std::function<bool()>& done) {
+        return whileProgressing(done, progress, [&] { step(windows, nullptr, 50); });
+    };
+    const auto holds = [](Window* w, const std::string& bytes) {
+        const sync::UiBundleRef& got = w->session->state().uiBundle();
+        return got != nullptr && got->bytes == bytes && got->stamp == sync::uiBundleStamp(bytes);
+    };
+    const auto none = [](Window* w) { return w->session->state().uiBundle() == nullptr; };
+
+    // Linked: the bare window is sent the server's bundle; the one in step and the older one are sent none.
+    CHECK(settle([&] {
+        return holds(bare, a) && inStep->session->stateNum() > 0 && older->session->stateNum() > 0;
+    }));
+    CHECK(none(inStep));
+    CHECK(none(older));
+
+    // A deploy (another size, so the server sees the file change at once): every window that takes it gets it.
+    CHECK(writeFile(bundlePath, b));
+    CHECK(settle([&] { return holds(bare, b) && holds(inStep, b); }));
+    CHECK(none(older));
+
+    // A deploy back to what the window in step said in its Hello: it reaches that window too.
+    CHECK(writeFile(bundlePath, a));
+    CHECK(settle([&] { return holds(bare, a) && holds(inStep, a); }));
+    CHECK(none(older));
+    for (Window* w : windows) w->session.reset();
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 4 && std::strcmp(argv[2], "stop") == 0) {
         int status = 0;
@@ -3768,6 +3842,9 @@ int main(int argc, char** argv) {
     if (argc == 6 && std::strcmp(argv[3], "account-switch") == 0) {
         return accountSwitch(argv[1], argv[2], argv[4], argv[5]);
     }
+    if (argc == 4 && std::strcmp(argv[3], "ui_bundle") == 0) {
+        return uiBundle(argv[1], argv[2]);
+    }
     if (argc == 4 && std::strcmp(argv[3], "takeover") == 0) {
         return takeover(argv[1], argv[2]);
     }
@@ -3793,7 +3870,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
-                         "signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
+                         "ui_bundle | signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
                          "       install_swap <nexus-fake-driver> | install_swap_idle <nexus-fake-driver> |\n"
                          "       install_stale_supervisor <nexus-fake-driver> | install_rollback_supervised <nexus-fake-driver> |\n"
                          "       install_interrupt <nexus-fake-driver> |\n"

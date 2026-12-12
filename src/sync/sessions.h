@@ -39,6 +39,7 @@
 #include "sync/secrets.h"
 #include "sync/signin.h"
 #include "sync/terminal_state.h"
+#include "sync/ui_bundle.h"
 
 namespace nexus::sync {
 
@@ -309,6 +310,12 @@ public:
     const std::vector<TerminalRef>& terminals() const { return *terminals_; }
     bool terminalsServed() const { return terminalsServed_; }
     std::uint64_t terminalEpoch() const { return terminalEpoch_; }
+    // The server's client UI bundle (sync/ui_bundle.h), after the terminals: in the state of the link of a window
+    // that takes it, once its stamp differs from the one the window's Hello said (server/server.cpp stateOf), and in
+    // a diff only where its stamp changed from the state diffed from. Null: none (a server from before it, a window
+    // that does not take it, or a window already in step). Shared, never copied.
+    const UiBundleRef& uiBundle() const { return uiBundle_; }
+    void setUiBundle(UiBundleRef bundle) { uiBundle_ = std::move(bundle); }
     // In id order, no two with one id and none with id 0; throws std::logic_error otherwise.
     void setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals);
     const TerminalView* findTerminal(TerminalId id) const;
@@ -355,6 +362,7 @@ private:
     std::uint64_t nextAction_ = 0;
     std::vector<Dashboard> dashboards_;
     SessionId viewing_ = 0;
+    UiBundleRef uiBundle_;
 };
 
 // A state kept in a file, for `nexus --state` (a screenshot of what a server's state draws) and tests' fixtures: the

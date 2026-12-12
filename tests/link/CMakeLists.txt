@@ -57,6 +57,9 @@ add_test(NAME link_e2e_older_server COMMAND link_e2e ${server} ${e2e_dir}-older 
 add_test(NAME link_e2e_flush COMMAND link_e2e ${seams} ${e2e_dir}-flush flush $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_secret COMMAND link_e2e ${server} ${e2e_dir}-secret secret $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_ais COMMAND link_e2e ${server} ${e2e_dir}-ais ais $<TARGET_FILE:nexus_fake_driver>)
+# The client UI bundle from the server (sync/ui_bundle.h): carried to the windows whose Hello says another stamp, and
+# again at each deploy; never to a window that does not take it.
+add_test(NAME link_e2e_ui_bundle COMMAND link_e2e ${server} ${e2e_dir}-ui-bundle ui_bundle)
 # In-app sign-in through the real server with the FAKE claude (tests/server/fake_claude.cpp), and its reversed witness:
 # nexus-server-leaky, which writes the forwarded query to server.log, which the run's search must find.
 add_test(NAME link_e2e_signin COMMAND link_e2e ${server} ${e2e_dir}-signin signin $<TARGET_FILE:nexus_fake_claude>)
@@ -102,10 +105,10 @@ endif()
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
     link_e2e_takeover link_e2e_install_swap link_e2e_install_swap_idle link_e2e_install_stale_supervisor
-    link_e2e_install_interrupt link_e2e_silent_window)
+    link_e2e_install_interrupt link_e2e_silent_window link_e2e_ui_bundle)
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
-    -install -install-idle -install-stale -install-interrupt -silent)
+    -install -install-idle -install-stale -install-interrupt -silent -ui-bundle)
 if(APPLE)
     list(APPEND e2e_tests link_e2e_install_rollback_supervised)
     list(APPEND e2e_dirs -install-rollback)

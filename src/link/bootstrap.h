@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -72,6 +73,10 @@ struct Bootstrap {
     // address alone, not on every interface. Empty: states none, and the server binds every interface, as before; a
     // server from before it ignores it.
     std::string udpAddress;
+    // The window takes the server's client UI bundle (sync/ui_bundle.h): its Hello names sync::kCapUiBundle and says
+    // this stamp of its own bundle (empty: it has no bundle file). Unset: it takes none and says nothing, as a window
+    // from before it. The link sets it afresh before every bootstrap (ClientLink::Options::uiBundleStamp).
+    std::optional<std::string> uiBundle;
     // Run the command on this machine, in the login shell, with no ssh (`/bin/sh -c` and the line ssh would run):
     // nexus-link-relay's --local, for the window on Windows whose server is the one in WSL2, beside the relay. The host
     // is then only a name for messages.

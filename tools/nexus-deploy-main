@@ -227,7 +227,8 @@ window_then_settings() {
   # the server and the window are this commit's now, whatever the settings step says
   git rev-parse HEAD > "$work/nexus-deployed-sha"
   sleep "${WINDOW_SETTLE:-5}"
-  # the window's policy bundle is this commit's too (the old copy kept), applied to the window that runs this commit
+  # the window's policy bundle is this commit's too (the old copy kept), applied to the window that runs this commit;
+  # the server reads it within a second and sends it to every window linked to it (docs/ui-configuration.md)
   cp -p ~/.nexus/client/policy.bundle.json "$work/client-policy-bak-$sha.json" 2>/dev/null || true
   client_policy_apply || { echo "deploy: the new window ($sha) refused this commit's own window settings: a real fault in policy/rules or the window, not an old window; it keeps its last good settings"; return 1; }
   echo "deploy: client policy applied from $sha"

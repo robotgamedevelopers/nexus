@@ -445,6 +445,10 @@ struct FrameHost {
     std::function<bool()> attending;
     std::function<void(const Notice&)> notify;
     std::function<void(sync::SessionId)> withdrawNotice;
+    // The server's client UI bundle (sync/ui_bundle.h): each one the link's state carries, once per arrival: once per
+    // link and stamp, since a link reads each bundle it is sent once and a new link reads it afresh. main.cpp hands it to the window's ServerBundles
+    // (client_bundle.h), which checks it and writes it off the frame thread. Unset: the window takes none.
+    std::function<void(const sync::UiBundleRef&)> serverBundle;
     // Each frame, after the link's state: the view report, and the notifications. `nowMs`: the window's clock.
     void stepAttention(std::uint64_t nowMs);
     // The person clicked a notification of `session`: its AI's tab is selected (the caller shows the window). False
@@ -648,6 +652,7 @@ private:
     void takeDashboards(const sync::Sessions& state);
     std::map<std::string, std::string> dashboardUrls_;   // the server's dashboards that have a tab: name to address
     std::optional<std::vector<sync::Dashboard>> dashboardsTaken_;   // the list the server last sent; none before
+    sync::UiBundleRef serverBundleHanded_;   // the client UI bundle last handed to serverBundle, as the link read it
 };
 
 } // namespace nexus

@@ -13,9 +13,10 @@ build, no deploy, no relaunch, no server restart.
    `transcript_style`, `tab_style`, `message_card`, `sounds`, ...), or a rule in `policy/rules/client/window.star`.
    For example, the scanner's motion between its keyframes: `"transcript_style": {"scanner_motion": "linear"}`
    (the shipped `"ease"` slows into each end; `"linear"` crosses at constant speed and turns at once).
-2. On the machine whose window should change (the client's machine, not the server's), run
-   `build/nexus-policy apply client policy/rules`. It compiles the client entry point, every module it loads and
-   `config.json`, and only when that succeeds replaces `~/.nexus/client/policy.bundle.json` atomically.
+2. On the server's machine, run `build/nexus-policy apply client policy/rules`. It compiles the client entry point,
+   every module it loads and `config.json`, and only when that succeeds replaces `~/.nexus/client/policy.bundle.json`
+   atomically. The server sends it to every window linked to it, on any machine ("The UI comes from the server",
+   below). Run on another machine, it changes that machine's window alone, until that window links again.
 3. That is all. The window's policy reader looks at the bundle four times a second on a thread of its own, compiles
    a changed one there, and the window adopts it at the next frame boundary, between two frames, so no frame is
    drawn half old and half new (`policy::Host::refresh`, `WindowApplication::update`).
@@ -84,6 +85,50 @@ it.
 Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the relay through the server to a window on another machine
 (today a call changes the window on the server's own machine, and says which), and editing a Starlark rule in the
 layer.
+
+## The UI comes from the server
+
+Every window linked to a server runs that server's UI rules (Glenn, 2026-12-11: "we need to update the UI too when
+we deploy. the clients connecting to a server should all have the same UI"). The server holds one client bundle: the
+one applied on its own machine, `~/.nexus/client/policy.bundle.json` beside its home (which the deploy and
+`nexus-policy apply client` there write). It reads it at its start and again within a second of the file changing,
+and its log says `client UI bundle <stamp>, for every window that takes it`. A server with no applied bundle sends
+none, and each window runs its own rules as before: it never sends its packaged rules in their place, since the window
+on its own machine shares that file and would write them there as an applied bundle, which a later build would then
+run in place of its own packaged rules. Removing the server's bundle stops sending; a window keeps the last it took
+until its own file is removed.
+
+- **The handshake.** A window says the stamp of its own bundle in its Hello when it links (`Hello.ui_bundle`, with
+  `ui-bundle` among its capabilities; the stamp is the one `policy.verdict.json` names). The server's state for that
+  link carries the server's bundle once the two differ, and from then on for the life of the link, so a later deploy
+  reaches the window too, even one back to the bundle it had (`SessionsDiff.ui_bundle_stamp` and `ui_bundle`, sent
+  only in a diff where the stamp changed). A window already in step is sent nothing.
+- **The window takes it as it takes a local apply.** The bundle is checked by the window's own validator before
+  anything is written (a client host compiles it with the person's layer beside it, then the window reads its answers
+  for an AI's tab, a dashboard and a terminal), written whole as `policy.bundle.json` by a rename, and adopted live by
+  the policy reader at the next frame boundary, which writes the verdict. No restart. The client log says
+  `took the server's UI bundle <stamp>`.
+- **A refused bundle changes nothing.** A bundle the window refuses (a newer server's setting an older window cannot
+  take, one that does not compile) is never written: the window's file and its rules stay as they were, the verdict
+  beside them names the refused stamp and why, and the client log says why. Nothing is drawn in the window. The same
+  bundle is not checked again until the window starts again.
+- **The person's layer stays theirs.** `ui-layer.json` is never sent or written by this: it stays the window's own,
+  merged on top of the server's rules, and a setting it holds wins.
+- **A local apply stands until the next link.** When the window's bundle changed on its own machine since it linked (a
+  preview with `nexus-policy apply client` there), the server's bundle does not overwrite it; the log says so, and the
+  server's is taken at the window's next link. A window that shares the server's client home (the window on the
+  server's machine) is never written behind a newer apply there.
+- **Versions.** A server from before this sends no bundle, and the window keeps working on its own file. A window
+  from before this states no `ui-bundle`, and its link carries none. Neither end is refused.
+- **Only UI policy.** What a window takes is the client policy bundle alone: no grant, identity, account, credential
+  or client config rides with it, and nothing in it is read as one. Identity stays bound at the transport.
+
+The design is `models/UiBundle.tla` (`InSync`: once nothing is in flight, every linked window that takes bundles and
+does not refuse the server's holds it; `NeverAdoptInvalid`; `OlderLeavesLocal`; `WritesOnlyOverBase`), bound to
+`src/sync/ui_bundle.h` by `tests/sync/ui_bundle_walk.cpp` through `models/UiBundleTrace.tla`. `sync_unit_ui_bundle`,
+`sync_unit_ui_bundle_source` and `client_bundle_unit` test the parts. Not yet covered: the Windows window (its link
+runs in WSL2 through the relay, which states no stamp), and the iOS and Android windows, which keep no bundle file;
+each runs on its own rules as before.
 
 ## Applying a profile
 

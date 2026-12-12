@@ -782,3 +782,16 @@ read the server's Hello (the native window's relay) knows no capabilities, and t
 lets the server answer. It reads through (rule 5): an older reader skips and counts it; absent reads empty, which
 claims least. `sync::kSchemaBuild` moved with it; no format number moved.
 
+
+### The client UI bundle
+
+Appended to the Hello and to the sessions diff (sync/ui_bundle.h; docs/ui-configuration.md "The UI comes from the
+server"): a window that takes the server's client policy bundle names `ui-bundle` (`sync::kCapUiBundle`) among its
+Hello's capabilities and says its own bundle's stamp in `Hello.ui_bundle` (empty: it has no bundle file); a server's
+Hello names neither. The server's state for that window's link then carries `SessionsDiff.ui_bundle_stamp` and
+`ui_bundle` (its bytes, as `*bytes`, never rewritten as text), in a diff only where the stamp changed from the state
+diffed from, once the server's stamp differs from the Hello's and from then on for the link's life. A reader
+recomputes the stamp from the bytes and refuses a diff whose stamp they do not make, as a malformed one. All read
+through, and no number moves: an older server skips the Hello's field and sends nothing, and an older window states no
+capability, so its link carries nothing (were it sent, it would skip both fields). Each keeps the window on its own
+file. `sync_unit_ui_bundle` tests the diff and the Hello.

@@ -44,6 +44,10 @@ public:
         // (link/client_port.h). Empty: runCommand, a child process. iOS starts no process, and passes its in-app ssh
         // (link/inapp_ssh.h), which answers the same commands.
         CommandRunner run;
+        // The window takes the server's client UI bundle (sync/ui_bundle.h): called on the link's thread before each
+        // bootstrap, it answers the stamp of the window's own bundle file then, which the Hello says. Empty: the
+        // window takes none and its Hello says nothing of it.
+        std::function<std::string()> uiBundleStamp;
     };
 
     struct Snapshot {

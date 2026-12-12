@@ -61,6 +61,7 @@
 #include "server/discord_call.h"
 #include "server/mail_call.h"
 #include "server/ui_call.h"
+#include "server/ui_bundle_source.h"
 #include "launch_mode.h"
 #include "server/housekeeping_posix.h"
 #include "server/pass.h"
@@ -83,6 +84,7 @@
 #include "sync/formats.h"
 #include "sync/hub.h"
 #include "sync/secrets.h"
+#include "sync/ui_bundle.h"
 
 extern char** environ;
 
@@ -424,6 +426,9 @@ struct Link {
     // process of the server's own user (control() checks the peer's credentials and refuses every other request). A
     // terminal runs a shell as that user, so its actions are taken only from such a link (server/terminal_book.h).
     bool owner = false;
+    // Whether its state carries the server's client UI bundle (sync/ui_bundle.h): its window's Hello said it takes
+    // one and which it has, and once the two differ it is carried for the life of the link (models/UiBundle.tla).
+    sync::UiBundleLink ui{};
 };
 
 class Server : private StartSteps, private PassSteps {
@@ -574,6 +579,13 @@ private:
     std::uint64_t limitsPushed_ = 0;
     void pushLimits();
     void refreshLimits();
+    // The client UI bundle (server/ui_bundle_source.h): read again when its file changed, at most once a second, and
+    // every link's state made again when it did. A link's state is the hub's for its window with that bundle when the
+    // link carries it (stateOf).
+    void refreshUiBundle();
+    sync::Sessions stateOf(Link& l);
+    std::unique_ptr<UiBundleSource> uiBundle_;
+    std::uint64_t nextUiBundleMs_ = 0;
     // The secret dialog's effects (docs/secrets.md): each answer to its asker's driver, each log line to server.log.
     SecretLines secretLines_{[this](sync::SessionId id, const std::string& line) {
                                  if (drivers_) {
@@ -865,6 +877,14 @@ bool Server::restoreAll(std::string* why) {
     // nexus_bus_status who's seat: admin as the drivers decide it (isAdmin), the primary conversation's included.
     hub_->adminWith([this](const sync::SessionInfo& info) { return drivers_ && drivers_->admin(info); });
     refreshLimits();   // the policy's timers and limits, before any driver starts
+    // The client UI bundle every window that takes it is sent (sync/ui_bundle.h): the one applied on this machine,
+    // beside this server's home (~/.nexus/client/policy.bundle.json); none when there is none.
+    {
+        const char* home = std::getenv("HOME");
+        uiBundle_ = std::make_unique<UiBundleSource>(
+            home && *home ? std::string(home) + "/.nexus/client/policy.bundle.json" : std::string());
+        refreshUiBundle();
+    }
     hub_->placeNewAIs(machine, paths_.home);
     hub_->onHarnessUpdate([this](sync::SessionId id, const sync::SessionInfo&) { requestHarnessUpdate(id); });
     hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
@@ -1415,7 +1435,7 @@ void Server::signInRequest(int fd, const std::string& account) {
     const bool ok = hub_->requestSignIn(account, &said);
     writeAll(fd, (ok ? "OK " : "ERROR ") + said + "\n");
     for (Link& s : links_) {
-        s.link->setState(hub_->stateFor(s.signIn, s.client));
+        s.link->setState(stateOf(s));
     }
 }
 
@@ -1782,6 +1802,8 @@ void Server::control(int fd) {
         Link s{nextId_++, client.id, clientVersion,
             std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),
             std::string(), uid == getuid()};
+        s.ui.takes = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapUiBundle);
+        s.ui.hello = client.hello.uiBundle;
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
             client.format == 0 && !client.hasHello ? 0 : format,
             client.hasHello ? sync::helloText(sync::kHello) : std::string());
@@ -1807,7 +1829,7 @@ void Server::control(int fd) {
         // A window from before sign-ins, and none newer: the accounts waiting on a sign-in are asked for by a paste.
         hub_->signInWindowsChanged();
         for (Link& l : links_) {
-            l.link->setState(hub_->stateFor(l.signIn, l.client));
+            l.link->setState(stateOf(l));
         }
     } catch (const std::exception& e) {
         writeAll(fd, std::string("ERROR ") + e.what() + "\n");
@@ -1863,7 +1885,7 @@ void Server::configApply(int fd, const std::string& request) {
             lines.push_back(n);
         }
         for (Link& s : links_) {
-            s.link->setState(hub_->stateFor(s.signIn, s.client));
+            s.link->setState(stateOf(s));
         }
     }
     if (ok && !limitsLine.empty()) lines.push_back(limitsLine);
@@ -2847,8 +2869,34 @@ void Server::refreshLimits() {
     if (limits_.generation() != limitsPushed_) pushLimits();
 }
 
+void Server::refreshUiBundle() {
+    const std::uint64_t now = static_cast<std::uint64_t>(nowMs());
+    if (!uiBundle_ || now < nextUiBundleMs_) return;
+    nextUiBundleMs_ = now + 1000;
+    std::string why;
+    const bool changed = uiBundle_->refresh(&why);
+    if (!why.empty()) std::fprintf(stderr, "nexus-server: client UI bundle: %s\n", why.c_str());
+    if (!changed) return;
+    if (uiBundle_->bundle()) {
+        std::fprintf(stderr, "nexus-server: client UI bundle %s, for every window that takes it\n",
+            uiBundle_->stamp().c_str());
+    } else {
+        std::fprintf(stderr, "nexus-server: no client UI bundle applied on this machine; the windows keep their own\n");
+    }
+    for (Link& l : links_) l.link->setState(stateOf(l));
+}
+
+// models/UiBundle.tla Connect and Deploy: the hub's state for the link's window, with the server's client UI bundle
+// when the link carries it.
+sync::Sessions Server::stateOf(Link& l) {
+    sync::Sessions state = hub_->stateFor(l.signIn, l.client);
+    if (uiBundle_ && l.ui.carries(uiBundle_->stamp())) state.setUiBundle(uiBundle_->bundle());
+    return state;
+}
+
 void Server::tick() {
     refreshLimits();
+    refreshUiBundle();
     services_->tick(nowMs());
     link::freezeClock();
     std::string why;
@@ -2884,7 +2932,7 @@ void Server::tick() {
     if (linksEnded) {
         hub_->signInWindowsChanged();   // only older windows left: a paste instead of a sign-in
         for (Link& s : links_) {
-            s.link->setState(hub_->stateFor(s.signIn, s.client));
+            s.link->setState(stateOf(s));
         }
     }
 }
@@ -3170,7 +3218,7 @@ void Server::release() {
 
 void Server::state() {
     for (Link& s : links_) {
-        s.link->setState(hub_->stateFor(s.signIn, s.client));
+        s.link->setState(stateOf(s));
     }
 }
 
