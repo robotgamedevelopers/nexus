@@ -14,6 +14,7 @@ from pathlib import Path
 from .account_runtime import enrolled, home_for, process_env, walled
 from .catalog import acp_models, catalog_root, discover, generation, listed_catalog, save, session_catalog
 from .driver import Rpc
+from .signin import SIGN_IN
 
 
 async def account_catalog(provider, binary, home, *, directory=None):
@@ -29,7 +30,7 @@ async def account_catalog(provider, binary, home, *, directory=None):
     try:
         async with asyncio.timeout(10):
             rpc = Rpc(proc)
-            if provider in ("grok", "antigravity"):
+            if provider in SIGNED_IN:
                 init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
                 if provider == "grok" and any(a.get("id") == "cached_token" for a in init.get("authMethods", [])):
                     await rpc.call("authenticate", {"methodId":"cached_token", "_meta":{"headless":True}})
@@ -56,7 +57,7 @@ async def account_catalog(provider, binary, home, *, directory=None):
 
 
 def after_login(provider, binary, home):
-    if provider == "codex":
+    if not SIGN_IN[provider].after_login:
         # Codex's workspace-scoped launch requires the actual AI workspace.
         return
     from .backends import Failure
@@ -70,17 +71,18 @@ async def refresh(provider, binary, *, directory=None):
     with tempfile.TemporaryDirectory(prefix="nexus-discovery-") as home:
         env = {"HOME": home, "PATH": os.defpath, "LANG": "en_US.UTF-8", "CODEX_HOME": home,
                "CLAUDE_CONFIG_DIR": home, "XDG_CONFIG_HOME": home}
+        protocol = SIGN_IN[provider].catalog
         commands = {
-            "claude": ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"],
-            "codex": ["app-server"],
-            "muse": ["serve", "--provider", "meta"],
+            "stream-json": ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"],
+            "app-server": ["app-server"],
+            "serve": ["serve", "--provider", "meta"],
         }
-        proc = await asyncio.create_subprocess_exec(binary, *commands[provider], cwd=home, env=env,
+        proc = await asyncio.create_subprocess_exec(binary, *commands[protocol], cwd=home, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             limit=2**20)
         try:
             async with asyncio.timeout(25):
-                if provider == "claude":
+                if protocol == "stream-json":
                     req = {"type": "control_request", "request_id": "catalog", "request": {"subtype": "initialize"}}
                     proc.stdin.write(json.dumps(req).encode() + b"\n")
                     await proc.stdin.drain()
@@ -105,7 +107,7 @@ async def refresh(provider, binary, *, directory=None):
 
 # Grok and Antigravity list their models only to a signed-in session, so their catalog is read through an account's
 # own session, as after_login reads it; the others list theirs to a harness with no login.
-SIGNED_IN = ("grok", "antigravity")
+SIGNED_IN = tuple(name for name, row in SIGN_IN.items() if row.catalog == "signed-acp")
 
 
 def _read_bytes_or_none(path):
@@ -117,10 +119,10 @@ def _read_bytes_or_none(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("provider", choices=("codex", "claude", "muse", *SIGNED_IN))
+    parser.add_argument("provider", choices=SIGN_IN)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--account", help="the signed-in account whose session lists the models "
-                        "(grok and antigravity need one; the others take none)")
+                        f"({' and '.join(SIGNED_IN)} need one; the others take none)")
     parser.add_argument("--catalog-dir", type=Path, default=catalog_root(),
                         help="directory used by the running server's model picker")
     args = parser.parse_args(argv)

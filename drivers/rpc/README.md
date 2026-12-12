@@ -85,6 +85,16 @@ current turn. nexus controls the next prompt and can restart the driver.
 
 ### Enroll a named account
 
+[`nexus_rpc/signin.json`](nexus_rpc/signin.json) is the shipped table for the
+enrollment helper and the catalog refresher. Each row names the display label,
+browser handoff (`browser`, `device`, `paste` or Claude's `external`), allowed
+page host and any required paths. The `catalog` column selects an existing
+discovery protocol. Only `signed-acp` takes an account on manual refresh.
+`after_login` separately selects discovery on successful RPC enrollment.
+Muse does both account-free manual discovery and signed-in discovery after login.
+The table contains no shell commands, account names or grants. Provider adapters
+still handle vendor prompts, and the server applies its own page checks.
+
 Add a `signin` line for each provider alongside its `driver` line. Both lines
 must point to the same installed vendor executable. Link accounts to AIs in
 the order the fork should offer them. A signed-out account marked
