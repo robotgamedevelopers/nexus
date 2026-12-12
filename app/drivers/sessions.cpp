@@ -431,7 +431,8 @@ Status DriverSessionManager::recover_from_store(
     }
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
-        SessionSnapshot s;
+        Runtime rt;
+        SessionSnapshot& s = rt.snap;
         Status ds = deserialize_session(ByteSpan(r.value), s);
         if (!ds.is_ok()) {
             std::string qkey;
@@ -472,12 +473,15 @@ Status DriverSessionManager::recover_from_store(
             }
         }
 
+        rt.adapter = std::make_unique<HarnessAdapter>(s.config.harness);
         bool mutated = false;
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
             s.durable_live = false;
             const bool was_open = (s.open_turn != 0);
+            // Keep the persisted partial answer with its original turn before the next prompt opens.
+            if (was_open && !faults_.skip_recovery_seal) seal_growing_internal(rt, false);
             s.open_turn = 0;
             s.driver_alive = false;
             s.driver_down = true;
@@ -503,11 +507,8 @@ Status DriverSessionManager::recover_from_store(
         if (!s.config.binary.empty()) {
             updater_.use(std::string(harness_name(s.config.harness)), s.config.binary);
         }
-        Runtime rt;
         if (adopted_proc) rt.started_key = live_handovers->at(s.config.session_id).launch_key;
-        rt.snap = std::move(s);
         rt.proc = std::move(adopted_proc);
-        rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }

@@ -687,6 +687,10 @@ void test_one_turn_child_separation_and_ended_work_return() {
         std::uint64_t t1 = 0, t2 = 99;
         CHECK(mgr->submit_prompt("42", "first", &t1, false).is_ok());
         CHECK(t1 == 1 && mgr->session("42")->open_turn == 1);
+        // Queueing the next prompt persists the streamed prefix of the interrupted answer.
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t1, "partial reply "}));
+        CHECK(mgr->poll_session("42", 0, 500).is_ok());
+        CHECK(mgr->session("42")->growing_text == "partial reply ");
         CHECK(mgr->submit_prompt("42", "second", &t2, false).is_ok());
         CHECK(t2 == 0 && mgr->session("42")->open_turn == 1 && mgr->session("42")->queue.size() == 1);
         CHECK(!mgr->all_turns_quiet(Harness::Mock));
@@ -710,6 +714,10 @@ void test_one_turn_child_separation_and_ended_work_return() {
     const auto* snap = mgr2->session("42");
     CHECK(snap != nullptr);
     CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
+    CHECK(snap->growing_text.empty());
+    CHECK(snap->transcript.size() == 2);
+    CHECK(snap->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::AiText);
+    CHECK(snap->transcript.back().turn == 1 && snap->transcript.back().text == "partial reply ");
 
     // Background child_agents between turns leave open_turn == 0 (`turn_open` separate from `child_count`).
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
