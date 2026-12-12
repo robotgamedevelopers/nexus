@@ -69,13 +69,6 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
     set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
 
-    add_executable(app_jobs_reserve_save tests/reserve_save.cpp)
-    target_link_libraries(app_jobs_reserve_save PRIVATE nexus_app_jobs)
-    target_include_directories(app_jobs_reserve_save PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
-    target_compile_options(app_jobs_reserve_save PRIVATE ${jobs_warnings})
-    add_test(NAME app_jobs_reserve_save COMMAND app_jobs_reserve_save)
-    set_tests_properties(app_jobs_reserve_save PROPERTIES LABELS unit TIMEOUT 30)
-
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
@@ -94,6 +87,13 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     target_compile_options(app_jobs_fuzz_smoke PRIVATE ${jobs_warnings})
     add_test(NAME app_jobs_fuzz_smoke COMMAND app_jobs_fuzz_smoke)
     set_tests_properties(app_jobs_fuzz_smoke PROPERTIES TIMEOUT 60)
+
+    add_executable(app_jobs_reserve_save tests/reserve_save.cpp)
+    target_link_libraries(app_jobs_reserve_save PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_reserve_save PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_reserve_save PRIVATE ${jobs_warnings})
+    add_test(NAME app_jobs_reserve_save COMMAND app_jobs_reserve_save)
+    set_tests_properties(app_jobs_reserve_save PROPERTIES LABELS unit TIMEOUT 30)
 
     add_executable(app_jobs_bench tests/jobs_bench.cpp)
     target_link_libraries(app_jobs_bench PRIVATE nexus_app_jobs)
@@ -138,6 +138,10 @@ if(NEXUS_APP_JOBS_MODELS)
     endfunction()
 
     jobs_tlc(app_tlc_jobs AppJobs AppJobs.cfg pass NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_reserve_save ReserveSaveTrace ReserveSaveTrace.cfg pass NODEADLOCK
+             WALK app_jobs_reserve_save DATA ReserveSaveData SEED 1 STEPS 4)
+    jobs_tlc(app_tlc_jobs_reserve_publish ReserveSaveTrace ReserveSaveTrace.cfg invariant PROPERTY SaveIsAtomic NODEADLOCK
+             WALK app_jobs_reserve_save DATA ReserveSaveData SEED 1 STEPS 4 FAULTY publish)
     jobs_tlc(app_tlc_jobs_overcapacity AppJobs witnesses/WAppJobsOvercapacity.cfg invariant PROPERTY ReserveWithinCapacity NODEADLOCK)
     jobs_tlc(app_tlc_jobs_stacktimer AppJobs witnesses/WAppJobsStackTimer.cfg invariant PROPERTY TimerOnePerKey NODEADLOCK)
     jobs_tlc(app_tlc_jobs_dropendedwork AppJobs witnesses/WAppJobsDropEndedWork.cfg invariant PROPERTY EndedWorkNeverLost NODEADLOCK)
