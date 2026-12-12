@@ -376,8 +376,8 @@ endforeach()
 tlc_test(tlc_link_trace_one_window    LinkTrace LinkTrace.cfg pass LINKWALK SEED 5 STEPS 400 WINDOWS 1)
 tlc_test(tlc_link_trace_three_windows LinkTrace LinkTrace.cfg pass LINKWALK SEED 6 STEPS 600 WINDOWS 3)
 
-# The binding can fail: a faulty Applier, mirror, tail, close or ensure must be rejected.
-foreach(fault applier mirror tail close ensure)
+# The binding can fail: seed 1 also stops a session with a nonempty queue. Losing the archive marker clears it.
+foreach(fault applier mirror tail close ensure plain-stop)
     tlc_test(tlc_link_trace_faulty_${fault}_rejected LinkTrace LinkTrace.cfg invariant PROPERTY TraceMatches
              LINKWALK SEED 1 STEPS 400 WINDOWS 2 FAULTY ${fault})
 endforeach()
