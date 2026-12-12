@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -471,6 +473,32 @@ def emit_demo():
     std::printf("[PASS] test_trace_emission_ndjson_and_tla\n");
 }
 
+// C++17 rendezvous. Let the writer race every participant once per round,
+// without depending on the scheduler to run readers during a fixed sleep.
+class ReloadRound {
+public:
+    explicit ReloadRound(int participants) : participants_(participants) {}
+
+    void meet() {
+        std::unique_lock<std::mutex> lock(mu_);
+        const int round = round_;
+        if (++waiting_ == participants_) {
+            waiting_ = 0;
+            ++round_;
+            ready_.notify_all();
+        } else {
+            ready_.wait(lock, [&] { return round_ != round; });
+        }
+    }
+
+private:
+    std::mutex mu_;
+    std::condition_variable ready_;
+    const int participants_;
+    int waiting_ = 0;
+    int round_ = 0;
+};
+
 void test_concurrent_readers_during_live_reload() {
     CapabilityHost cap_host;
     StarlarkHost host(cap_host);
@@ -499,45 +527,41 @@ def test_fail():
 
     CHECK(host.load_modules(with_user_module("route.star", v1)).ok);
 
-    std::atomic<bool> stop{false};
-    std::atomic<bool> saw_bad{false};
+    constexpr int kReaders = 6;
+    constexpr int kRounds = 16;
+    ReloadRound round(kReaders + 1);
     std::atomic<uint64_t> reads{0};
-
     std::vector<std::thread> readers;
-    for (int t = 0; t < 6; ++t) {
+    for (int t = 0; t < kReaders; ++t) {
         readers.emplace_back([&]() {
-            while (!stop.load(std::memory_order_relaxed)) {
-                auto r = host.call("route.star", "eval_route", "[10]");
-                if (!r.ok) {
-                    saw_bad.store(true);
-                    return;
+            for (int i = 0; i < kRounds; ++i) {
+                round.meet();
+                for (int n = 0; n < 2; ++n) {
+                    if (n == 1) round.meet();
+                    auto r = host.call("route.star", "eval_route", "[10]");
+                    CHECK(r.ok);
+                    const bool is_v1 = (r.result_json == "{\"out\":11,\"ver\":1}") ||
+                                       (r.result_json == "{\"ver\":1,\"out\":11}");
+                    const bool is_v2 = (r.result_json == "{\"out\":12,\"ver\":2}") ||
+                                       (r.result_json == "{\"ver\":2,\"out\":12}");
+                    CHECK(is_v1 || is_v2);
+                    if (n == 1) CHECK(i % 2 == 0 ? is_v2 : is_v1);
+                    reads.fetch_add(1, std::memory_order_relaxed);
                 }
-                const bool is_v1 = (r.result_json == "{\"out\":11,\"ver\":1}") ||
-                                   (r.result_json == "{\"ver\":1,\"out\":11}");
-                const bool is_v2 = (r.result_json == "{\"out\":12,\"ver\":2}") ||
-                                   (r.result_json == "{\"ver\":2,\"out\":12}");
-                if (!is_v1 && !is_v2) {
-                    saw_bad.store(true);
-                    return;
-                }
-                reads.fetch_add(1, std::memory_order_relaxed);
             }
         });
     }
 
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < kRounds; ++i) {
+        round.meet();
         CHECK(host.load_modules(with_user_module("route.star", (i % 2 == 0) ? v2 : v1)).ok);
         CHECK(!host.load_modules(with_user_module("route.star", broken)).ok);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        round.meet();
     }
-
-    stop.store(true);
     for (auto& th : readers) {
         th.join();
     }
-
-    CHECK(!saw_bad.load());
-    CHECK(reads.load() > 100);
+    CHECK(reads.load() == kReaders * kRounds * 2);
     std::printf("[PASS] test_concurrent_readers_during_live_reload (reads=%llu)\n",
                 static_cast<unsigned long long>(reads.load()));
 }
@@ -1501,38 +1525,39 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     }
     CHECK(host.reload_game_tree_if_changed(tmp.string()).ok);
 
-    std::atomic<bool> stop{false};
-    std::atomic<int> reloads_a{0};
-    std::atomic<int> reloads_b{0};
-    auto worker = [&](std::atomic<int>& counter) {
-        while (!stop.load(std::memory_order_relaxed)) {
-            bool ch = false;
-            auto r = host.reload_game_tree_if_changed(tmp.string(), &ch);
-            (void)r;
+    ReloadRound edits(3);
+    auto worker = [&]() {
+        for (int i = 2; i <= 12; ++i) {
+            edits.meet();
+            (void)host.reload_game_tree_if_changed(tmp.string());
             (void)host.last_error();
-            counter.fetch_add(1, std::memory_order_relaxed);
+            edits.meet();
+            // Both workers must observe this edit before the next publication.
+            CHECK(host.reload_game_tree_if_changed(tmp.string()).ok == (i % 3 != 0));
         }
     };
-    std::thread t1(worker, std::ref(reloads_a));
-    std::thread t2(worker, std::ref(reloads_b));
+    std::thread t1(worker);
+    std::thread t2(worker);
     for (int i = 2; i <= 12; ++i) {
         const fs::path dst = tmp / "game" / "tools" / "race.star";
         const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
         {
             std::ofstream f(staging, std::ios::binary);
+            // Distinct lengths also distinguish edits on filesystems with coarse timestamps.
+            f << "#" << std::string(static_cast<std::size_t>(i) * 16u, 'x') << "\n";
             if (i % 3 == 0) {
                 f << "def val(: broken_" << i << "\n";
             } else {
                 f << "def val():\n    return " << i << "\n";
             }
         }
+        edits.meet();
         fs::rename(staging, dst, ec);
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(!ec);
+        edits.meet();
     }
-    stop.store(true, std::memory_order_relaxed);
     t1.join();
     t2.join();
-    CHECK(reloads_a.load() > 0 && reloads_b.load() > 0);
     // Final edit is i=12 (broken), so fix to i=13 and verify clean recovery:
     {
         const fs::path dst = tmp / "game" / "tools" / "race.star";
@@ -1554,7 +1579,12 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--reload-bench") == 0) {
+        test_reload_benchmark_under_100ms();
+        return 0;
+    }
+    CHECK(argc == 1 || (argc == 2 && std::strcmp(argv[1], "--unit") == 0));
     test_s1_prelude_load_and_self_tests();
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
@@ -1562,7 +1592,7 @@ int main() {
     test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
-    test_reload_benchmark_under_100ms();
+    if (argc == 1) test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
     test_unhandled_capability_fails_closed_no_silent_mock();

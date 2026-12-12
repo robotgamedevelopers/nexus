@@ -16,15 +16,25 @@
         }                                                                                   \
     } while (0)
 
+// Claim an unused root atomically so parallel invocations never clean up a
+// sibling's live engine or reuse state left behind by a failed run.
+static std::filesystem::path scratch_root() {
+    const auto base = std::filesystem::temp_directory_path();
+    for (unsigned i = 0; ; ++i) {
+        const auto path = base / ("nexus_engine_starlark_live_" + std::to_string(i));
+        if (std::filesystem::create_directory(path)) return path;
+    }
+}
+
 int main() {
     using namespace nexus::app::engine;
-    const auto tmp = std::filesystem::temp_directory_path() / "nexus_engine_starlark_live_test";
+    const auto tmp = scratch_root();
     std::error_code ec;
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::create_directories(tmp, ec);
+    nexus::app::bus::ManualClock history_clock(1800000001000ULL);
 
     EngineConfig cfg;
-    cfg.state_dir = tmp.string();
+    cfg.state_dir = (tmp / "history").string();
+    cfg.clock_override = &history_clock;
     cfg.repo_root = NEXUS_LIVE_REPO_ROOT;
 
     UnifiedServerEngine eng(cfg);
@@ -51,7 +61,7 @@ int main() {
             R"({"op":"starlark.call","module":"game/fleet/records.star","fn":"api_write","args":[{"kind":"machine","op":"add","name":"fictional-box","actor":"emma","reason":"live history test","fields":{"user":"fictional-user","os":"linux","arch":"x86_64"}}]})");
         CHECK(w1.find("\"ok\":true") != std::string::npos);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        history_clock.advance(15);
 
         const std::string w2 = eng.handle_rpc(
             "emma",
@@ -71,7 +81,7 @@ int main() {
         CHECK(p2 != std::string::npos);
         const std::uint64_t newer_ms = std::stoull(hresp.substr(p1 + 8));
         const std::uint64_t older_ms = std::stoull(hresp.substr(p2 + 8));
-        CHECK(newer_ms > older_ms);
+        CHECK(newer_ms == 1800000001015ULL && older_ms == 1800000001000ULL);
     }
 
     // 3. Live run_tick must not call test-only jobs_set_now_ms (succeeds cleanly on empty sprint state).
@@ -100,9 +110,7 @@ int main() {
 
     // 5. Live production clock (default open(), no ManualClock) advances in real time for host_clock_now & jobs_now_ms.
     {
-        const auto tmp_clk = std::filesystem::temp_directory_path() / "nexus_engine_live_clock_test";
-        std::filesystem::remove_all(tmp_clk, ec);
-        std::filesystem::create_directories(tmp_clk, ec);
+        const auto tmp_clk = tmp / "live";
 
         EngineConfig ccfg;
         ccfg.state_dir = tmp_clk.string();
@@ -114,6 +122,9 @@ int main() {
         CHECK(lr.ok);
         const auto c1 = ceng.starlark().call("test_clock.star", "now", "[]");
         CHECK(c1.ok);
+        const auto jc1 = ceng.starlark().call("test_clock.star", "jnow", "[]");
+        CHECK(jc1.ok);
+        // This functional check deliberately exercises both production clocks.
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         const auto c2 = ceng.starlark().call("test_clock.star", "now", "[]");
         CHECK(c2.ok);
@@ -126,26 +137,19 @@ int main() {
             return 1;
         }
 
-        const auto jc1 = ceng.starlark().call("test_clock.star", "jnow", "[]");
-        CHECK(jc1.ok);
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         const auto jc2 = ceng.starlark().call("test_clock.star", "jnow", "[]");
         CHECK(jc2.ok);
         const std::uint64_t j1 = std::stoull(jc1.result_json);
         const std::uint64_t j2 = std::stoull(jc2.result_json);
         CHECK(j2 != j1);
         ceng.close();
-        std::filesystem::remove_all(tmp_clk, ec);
     }
 
     eng.close();
-    std::filesystem::remove_all(tmp, ec);
 
     // 6. Explicit ManualClock injection via EngineConfig::clock_override works for deterministic tests.
     {
-        const auto tmp2 = std::filesystem::temp_directory_path() / "nexus_engine_starlark_manual_clock_test";
-        std::filesystem::remove_all(tmp2, ec);
-        std::filesystem::create_directories(tmp2, ec);
+        const auto tmp2 = tmp / "manual";
 
         nexus::app::bus::ManualClock mc(1800000001000ULL);
         EngineConfig mcfg;
@@ -164,9 +168,10 @@ int main() {
         const auto m2 = meng.starlark().call("test_clock.star", "now", "[]");
         CHECK(m2.ok && std::stoull(m2.result_json) == 1800000006000ULL);
         meng.close();
-        std::filesystem::remove_all(tmp2, ec);
     }
 
+    std::filesystem::remove_all(tmp, ec);
+    CHECK(!ec);
     std::printf("[PASS] app_engine_starlark_live_test\n");
     return 0;
 }
