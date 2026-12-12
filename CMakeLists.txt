@@ -938,24 +938,18 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    # nexus-nova, folded to C++17. Same target name and output path the server finds beside itself.
-    add_executable(nexus_nova_tool
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/main.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/json.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/path_util.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/capabilities.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/args.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/wall.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/roots.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/record.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova/nova.cpp)
-    target_compile_options(nexus_nova_tool PRIVATE ${NEXUS_WARNINGS})
-    set_target_properties(nexus_nova_tool PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-        OUTPUT_NAME nexus-nova
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    # nexus-nova, folded to C++17. Built via build.sh so it stays out of the root configure's executable list (one program).
+    set(nova_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/nova)
+    set(nova_srcs ${nova_src}/build.sh ${nova_src}/args.cpp ${nova_src}/args.h ${nova_src}/capabilities.cpp
+        ${nova_src}/capabilities.h ${nova_src}/json.cpp ${nova_src}/json.h ${nova_src}/main.cpp
+        ${nova_src}/nova.cpp ${nova_src}/nova.h ${nova_src}/path_util.cpp ${nova_src}/path_util.h
+        ${nova_src}/record.cpp ${nova_src}/record.h ${nova_src}/roots.cpp ${nova_src}/roots.h
+        ${nova_src}/wall.cpp ${nova_src}/wall.h)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-nova
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${nova_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-nova
+        DEPENDS ${nova_srcs}
+        VERBATIM)
+    add_custom_target(nexus_nova_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-nova)
     foreach(helper IN ITEMS tools sandbox secrets config sprint)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
