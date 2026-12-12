@@ -304,6 +304,9 @@ private:
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
+    // What a turn slower than its driver's deadline (proto::ErrorCode::Slow) is tried again with: the server's own
+    // "please continue", as v1's recovery writes it (src/server/supervisor.h kInterruptedPrompt).
+    static constexpr std::string_view kSlowRetryPrompt = "The session was interrupted. Please continue";
     static constexpr std::string_view kSessionRecordTooLarge =
         "session record with this turn would exceed the store's max value bytes";
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";

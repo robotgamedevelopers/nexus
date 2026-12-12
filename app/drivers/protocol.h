@@ -165,6 +165,9 @@ enum class ErrorCode {
     ModelLimit,
     RateLimit,
     Unreachable,
+    // Slower than a deadline, with no failure seen (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded.
+    // We should just be slower."): the turn is tried again, never shown red (DriverSessionManager, the error path).
+    Slow,
     Other,
 };
 
