@@ -10,7 +10,7 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
-#include <atomic>
+#include "ios_notifications.h"
 #include <mutex>
 
 namespace nexus {
@@ -59,8 +59,7 @@ namespace {
 std::mutex gNotifyMutex;
 std::vector<std::uint64_t> gNotifyClicks;
 std::function<void()> gNotifyWake;
-bool gNotifyAsked = false;
-std::atomic<bool> gNotifyWhenActive{true};     // the latest post's ui_flags.notification_when_active
+nexus::IosNotifications gNotifications;
 }
 
 @interface NexusNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -88,8 +87,8 @@ std::atomic<bool> gNotifyWhenActive{true};     // the latest post's ui_flags.not
        willPresentNotification:(UNNotification*)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
     (void)center;
-    (void)notification;
-    completionHandler(gNotifyWhenActive.load() ? (UNNotificationPresentationOptionBanner |
+    const bool active = [notification.request.content.userInfo[@"whenActive"] boolValue];
+    completionHandler(active ? (UNNotificationPresentationOptionBanner |
                           UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound)
                       : UNNotificationPresentationOptionList);
 }
@@ -122,30 +121,14 @@ void notificationsStart(std::function<void()> wake) {
     center.delegate = gNotifyDelegate;
 }
 
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound,
-                      bool whenActive, bool /*active*/) {
-    // As on macOS, the centre knows whether the app is active (the delegate's willPresent), so `active` is not read.
+static void deliverNotification(std::uint64_t session, const IosNotifications::Notice& notice) {
     UNUserNotificationCenter* center = notificationCenter();
-    if (center == nil) return;
-    gNotifyWhenActive.store(whenActive);
-    if (!gNotifyAsked) {
-        gNotifyAsked = true;
-        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
-                              completionHandler:^(BOOL granted, NSError* error) {
-            if (!granted)
-                std::fprintf(stderr, "nexus: notifications are off for nexus (%s); turn them on in Settings, "
-                    "Notifications, nexus, or set ui_flags.notifications to false\n",
-                    error ? error.localizedDescription.UTF8String : "not allowed");
-        }];
-    }
     UNMutableNotificationContent* content = [UNMutableNotificationContent new];
-    NSString* titleText = [NSString stringWithUTF8String:title.c_str()];
-    NSString* bodyText = [NSString stringWithUTF8String:body.c_str()];
+    NSString* titleText = [NSString stringWithUTF8String:notice.title.c_str()];
     content.title = titleText != nil ? titleText : @"nexus";
-    content.body = bodyText != nil ? bodyText : @"";
-    content.sound = sound ? UNNotificationSound.defaultSound : nil;
+    content.sound = notice.sound ? UNNotificationSound.defaultSound : nil;
     content.threadIdentifier = identifierOf(session);
-    content.userInfo = @{@"session": @(session)};
+    content.userInfo = @{@"session": @(session), @"whenActive": @(notice.whenActive)};
     UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifierOf(session) content:content
                                                                           trigger:nil];
     [center addNotificationRequest:request withCompletionHandler:^(NSError* error) {
@@ -153,7 +136,36 @@ void postNotification(std::uint64_t session, const std::string& title, const std
     }];
 }
 
+void postNotification(std::uint64_t session, const std::string& title, const std::string& /*body*/, bool sound,
+                      bool whenActive, bool /*active*/) {
+    UNUserNotificationCenter* center = notificationCenter();
+    if (center == nil) return;
+    const auto check = gNotifications.post(session, {title, sound, whenActive});
+    if (check == IosNotifications::Check::pending) return;
+    if (check == IosNotifications::Check::request) {
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                              completionHandler:^(BOOL granted, NSError* error) {
+            if (!granted || error)
+                std::fprintf(stderr, "nexus: notifications unavailable. Check Settings > Notifications > nexus.\n");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gNotifications.complete(granted && !error, deliverNotification);
+            });
+        }];
+        return;
+    }
+    // Honour changes in Settings without asking a second time.
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* settings) {
+        const auto status = settings.authorizationStatus;
+        const bool allowed = status == UNAuthorizationStatusAuthorized ||
+            status == UNAuthorizationStatusProvisional || status == UNAuthorizationStatusEphemeral;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gNotifications.complete(allowed, deliverNotification);
+        });
+    }];
+}
+
 void withdrawNotification(std::uint64_t session) {
+    gNotifications.withdraw(session);
     UNUserNotificationCenter* center = notificationCenter();
     if (center == nil) return;
     [center removeDeliveredNotificationsWithIdentifiers:@[identifierOf(session)]];
