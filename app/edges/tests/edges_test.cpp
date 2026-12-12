@@ -2059,25 +2059,42 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     gpol.wall.profile_id = "git-wall";
     gpol.mirrors.push_back({AccessDomain::robot, base + "/mirrors/robot", "cache-robot", ""});
     gpol.mirrors.push_back({AccessDomain::mas, base + "/mirrors/mas", "cache-mas", ""});
+    RepoRef mas_repo{"mas-bandwidth", "nexus"};
+    RepoRef robot_repo{"robotgamedevelopers", "arena"};
+    gpol.local_repo_grants.push_back({repo_dir, mas_repo});
     GitEngine git(jobs, clock, audit, gpol);
 
     BenchConfig bcfg;
     bcfg.machine_name = "vision";
     bcfg.worker_wall.profile_id = "bench-wall";
+    bcfg.caller_roots.push_back({"emma", base});
+    bcfg.caller_roots.push_back({"patrick-ai", base});
     BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
 
     CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
     CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
-    RepoRef mas_repo{"mas-bandwidth", "nexus"};
-    RepoRef robot_repo{"robotgamedevelopers", "arena"};
     TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+    const BenchChannel emma_chan{emma, pq_tls};
+    const BenchChannel patrick_chan{patrick, pq_tls};
 
     // 1. Classical channel TLS refused.
-    WorkDealRequest bad_tls{"d0", "c0", emma, {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true},
-                            mas_repo, repo_dir, mirror_mas, "main", "deal-0", base + "/worktrees",
-                            {self_exe, "bench-card-good", git_bin}, {"app/edges/"}, 1, false, 60};
+    const BenchChannel classical_chan{emma, {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true}};
+    WorkDealRequest bad_tls;
+    bad_tls.deal_id = "d0";
+    bad_tls.card_id = "c0";
+    bad_tls.caller = emma;
+    bad_tls.channel_tls = pq_tls;
+    bad_tls.repo = mas_repo;
+    bad_tls.source_repo_dir = repo_dir;
+    bad_tls.mirror_path = mirror_mas;
+    bad_tls.base_ref = "main";
+    bad_tls.branch = "deal-0";
+    bad_tls.work_root = base + "/worktrees";
+    bad_tls.command_argv = {self_exe, "bench-card-good", git_bin};
+    bad_tls.allowed_paths = {"app/edges/"};
+    bad_tls.deadline_seconds = 60;
     WorkDealResult res;
-    CHECK_REFUSED(worker.run_deal(bad_tls, res), Code::invalid);
+    CHECK_REFUSED(worker.run_deal(classical_chan, bad_tls, res), Code::invalid);
     CHECK(res.verdict == Verdict::refused);
 
     // 1b. An empty or rooted PATHS pattern is refused up front, before any clone or slot, not guessed at.
@@ -2089,9 +2106,8 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
           std::vector<std::string>{"app/edges/", "a//b"}}) {
         WorkDealRequest bad_pat = bad_tls;
         bad_pat.deal_id = "d-badpat";
-        bad_pat.channel_tls = pq_tls;
         bad_pat.allowed_paths = bad_paths;
-        CHECK_REFUSED(worker.run_deal(bad_pat, res), Code::invalid);
+        CHECK_REFUSED(worker.run_deal(emma_chan, bad_pat, res), Code::invalid);
         CHECK(res.verdict == Verdict::refused);
         CHECK(res.reason.find(bad_paths.empty() ? "empty PATHS" : "PATHS pattern") != std::string::npos);
         CHECK(reserve.active_leases().empty());
@@ -2102,9 +2118,8 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     WorkDealRequest bad_mir = bad_tls;
     bad_mir.deal_id = "d-cross";
     bad_mir.caller = patrick;
-    bad_mir.channel_tls = pq_tls;
     bad_mir.repo = robot_repo;
-    CHECK_REFUSED(worker.run_deal(bad_mir, res), Code::invalid);
+    CHECK_REFUSED(worker.run_deal(patrick_chan, bad_mir, res), Code::invalid);
     CHECK(res.verdict == Verdict::refused);
 
     // 3. Busy reserve pool refuses deal with BUSY & exit_code_hint == 75 without spawning.
@@ -2117,8 +2132,7 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     CHECK_OK(reserve.execute(occ, occ_rep));
     WorkDealRequest busy_req = bad_tls;
     busy_req.deal_id = "d-busy";
-    busy_req.channel_tls = pq_tls;
-    CHECK_REFUSED(worker.run_deal(busy_req, res), Code::busy);
+    CHECK_REFUSED(worker.run_deal(emma_chan, busy_req, res), Code::busy);
     CHECK(res.verdict == Verdict::busy && res.reserve_exit_hint == 75);
     ReserveRequest rel{"release", "other", "", 1, false, false, false, 15, false, occ_rep.your_lease.token, false};
     CHECK_OK(reserve.execute(rel, occ_rep));
@@ -2127,8 +2141,7 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     WorkDealRequest good = bad_tls;
     good.deal_id = "d-good";
     good.branch = "deal/good";
-    good.channel_tls = pq_tls;
-    CHECK_OK(worker.run_deal(good, res));
+    CHECK_OK(worker.run_deal(emma_chan, good, res));
     CHECK(res.verdict == Verdict::pass);
     CHECK(is_hex40(res.head_sha));
     CHECK(std::find(res.touched_files.begin(), res.touched_files.end(), "app/edges/allowed.txt") !=
@@ -2141,7 +2154,7 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     esc.deal_id = "d-esc";
     esc.branch = "deal/esc";
     esc.command_argv = {self_exe, "bench-card-escape", git_bin};
-    CHECK_OK(worker.run_deal(esc, res));
+    CHECK_OK(worker.run_deal(emma_chan, esc, res));
     CHECK(res.verdict == Verdict::fail);
     CHECK(res.violated_paths.size() == 1 && res.violated_paths[0] == "core/held/hack.cpp");
     CHECK(reserve.active_leases().empty());
@@ -2151,9 +2164,187 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     cmd_fail.deal_id = "d-fail";
     cmd_fail.branch = "deal/fail";
     cmd_fail.command_argv = {self_exe, "bench-card-fail"};
-    CHECK_OK(worker.run_deal(cmd_fail, res));
+    CHECK_OK(worker.run_deal(emma_chan, cmd_fail, res));
     CHECK(res.verdict == Verdict::fail && res.exit_code == 2);
     CHECK(reserve.active_leases().empty());
+
+    CHECK_OK(held.shutdown());
+}
+
+// Audit r2 (identity), finding A: a deal's identity and channel facts come from the transport, never the deal. The
+// worker refuses a deal whose caller differs from the channel's, judges TLS by the channel's own handshake (not a
+// struct the requester filled in), and confines source_repo_dir and work_root to the bound seat's roots, with the
+// source repo granted (local_repo_grants) as the repo the deal names. Every refusal comes before a reserve slot,
+// a worktree or a command.
+void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
+    phase("bench_deal_identity_bound_at_transport");
+    const std::string base = abs_work("work_bench_id");
+    fs::remove_all(base);
+    const std::string emma_root = base + "/emma";
+    const std::string patrick_root = base + "/patrick";
+    const std::string outside = base + "/outside";
+    auto make_repo = [&](const std::string& dir) {
+        CHECK(run_sync_git(git_bin, {"init", "-q", "-b", "main", dir}) == 0);
+        fs::create_directories(dir + "/app/edges");
+        std::ofstream(dir + "/app/edges/allowed.txt") << "base\n";
+        CHECK(run_sync_git(git_bin, {"-C", dir, "config", "user.name", "Base"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", dir, "config", "user.email", "base@example.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", dir, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", dir, "commit", "-q", "-m", "base"}) == 0);
+    };
+    const std::string emma_repo = emma_root + "/repo";
+    const std::string patrick_repo = patrick_root + "/repo";
+    const std::string patrick_mas_copy = patrick_root + "/mas-copy";
+    const std::string patrick_ungranted = patrick_root + "/ungranted";
+    const std::string outside_repo = outside + "/repo";
+    for (const std::string& d : {emma_repo, patrick_repo, patrick_mas_copy, patrick_ungranted, outside_repo}) {
+        make_repo(d);
+    }
+
+    ManualClock clock{1700041000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+    ReservePool reserve(clock, audit, nullptr, &caps);
+
+    RepoRef mas_repo{"mas-bandwidth", "nexus"};
+    RepoRef robot_repo{"robotgamedevelopers", "arena"};
+    GitPolicy gpol;
+    gpol.pinned_git_path = git_bin;
+    gpol.wall.profile_id = "git-wall";
+    gpol.local_repo_grants = {{emma_repo, mas_repo},
+                              {patrick_repo, robot_repo},
+                              {patrick_mas_copy, mas_repo},
+                              {outside_repo, mas_repo}};
+#if !defined(_WIN32)
+    const std::string emma_link = emma_root + "/link";
+    std::error_code lec;
+    fs::create_directory_symlink(outside_repo, emma_link, lec);
+    CHECK(!lec);
+    gpol.local_repo_grants.push_back({emma_link, mas_repo});
+#endif
+    GitEngine git(jobs, clock, audit, gpol);
+
+    BenchConfig bcfg;
+    bcfg.machine_name = "vision";
+    bcfg.worker_wall.profile_id = "bench-wall";
+    bcfg.caller_roots = {{"emma", emma_root}, {"patrick-ai", patrick_root}};
+    BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
+
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity stella{"stella", "STELLA", AiOwner::patrick, "ss", "robotgamedevelopers"};
+    TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+    TlsHandshakeInfo classical_tls{"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+    const BenchChannel emma_chan{emma, pq_tls};
+    const BenchChannel patrick_chan{patrick, pq_tls};
+
+    auto deal = [&](const std::string& id, const RepoRef& repo, const std::string& src, const std::string& root) {
+        WorkDealRequest d;
+        d.deal_id = id;
+        d.card_id = "c-" + id;
+        d.channel_tls = pq_tls;
+        d.repo = repo;
+        d.source_repo_dir = src;
+        d.base_ref = "main";
+        d.branch = "deal/" + id;
+        d.work_root = root;
+        d.command_argv = {self_exe, "bench-card-good", git_bin};
+        d.allowed_paths = {"app/edges/"};
+        d.deadline_seconds = 60;
+        return d;
+    };
+    WorkDealResult res;
+    // A refused deal took no slot, made no worktree and ran nothing.
+    auto refused_cleanly = [&](const WorkDealRequest& d) {
+        CHECK(res.verdict == Verdict::refused);
+        CHECK(reserve.active_leases().empty());
+        CHECK(res.head_sha.empty() && res.touched_files.empty() && res.exit_code == -1);
+        CHECK(!fs::exists(d.work_root + "/deal-" + d.deal_id));
+    };
+
+    // 1. patrick's channel, a deal claiming emma (glenn owner, mas workspace) on emma's mas repo: refused.
+    {
+        WorkDealRequest d = deal("imp", mas_repo, emma_repo, emma_root + "/wt");
+        d.caller = emma;
+        CHECK_REFUSED(worker.run_deal(patrick_chan, d, res), Code::invalid);
+        refused_cleanly(d);
+        // A claim that differs from the channel's caller in the owner alone is refused too.
+        WorkDealRequest o = deal("imp-owner", robot_repo, patrick_repo, patrick_root + "/wt");
+        o.caller = patrick;
+        o.caller.owner = AiOwner::glenn;
+        CHECK_REFUSED(worker.run_deal(patrick_chan, o, res), Code::invalid);
+        refused_cleanly(o);
+    }
+
+    // 2. The channel's own handshake was classical; a deal that says PQ proves nothing: refused.
+    {
+        WorkDealRequest d = deal("tls", mas_repo, emma_repo, emma_root + "/wt");
+        CHECK_REFUSED(worker.run_deal(BenchChannel{emma, classical_tls}, d, res), Code::invalid);
+        refused_cleanly(d);
+    }
+
+    // 3. The rightful seat, with no claim or a claim equal to its channel's caller: PASS.
+    {
+        WorkDealRequest d = deal("ok", mas_repo, emma_repo, emma_root + "/wt");
+        CHECK_OK(worker.run_deal(emma_chan, d, res));
+        CHECK(res.verdict == Verdict::pass && is_hex40(res.head_sha));
+        WorkDealRequest same = deal("ok-same", mas_repo, emma_repo, emma_root + "/wt");
+        same.caller = emma;
+        CHECK_OK(worker.run_deal(emma_chan, same, res));
+        CHECK(res.verdict == Verdict::pass);
+        WorkDealRequest robot = deal("ok-robot", robot_repo, patrick_repo, patrick_root + "/wt");
+        CHECK_OK(worker.run_deal(patrick_chan, robot, res));
+        CHECK(res.verdict == Verdict::pass);
+        CHECK(reserve.active_leases().empty());
+    }
+
+    // 4. source_repo_dir outside the seat's roots (granted, same repo): refused.
+    {
+        WorkDealRequest d = deal("src-out", mas_repo, outside_repo, emma_root + "/wt");
+        CHECK_REFUSED(worker.run_deal(emma_chan, d, res), Code::invalid);
+        refused_cleanly(d);
+    }
+
+    // 5. work_root outside the seat's roots, plainly or through "..": refused.
+    for (const std::string& root : {outside + "/wt", emma_root + "/../outside/wt", patrick_root + "/wt"}) {
+        WorkDealRequest d = deal("wt-out", mas_repo, emma_repo, root);
+        CHECK_REFUSED(worker.run_deal(emma_chan, d, res), Code::invalid);
+        refused_cleanly(d);
+    }
+
+    // 6. Confused deputy: patrick names a robot repo but points at a mas repo in his own root; or at a repo no
+    //    grant names. Refused.
+    {
+        WorkDealRequest d = deal("mismatch", robot_repo, patrick_mas_copy, patrick_root + "/wt");
+        CHECK_REFUSED(worker.run_deal(patrick_chan, d, res), Code::invalid);
+        refused_cleanly(d);
+        WorkDealRequest u = deal("ungranted", robot_repo, patrick_ungranted, patrick_root + "/wt");
+        CHECK_REFUSED(worker.run_deal(patrick_chan, u, res), Code::invalid);
+        refused_cleanly(u);
+    }
+
+#if !defined(_WIN32)
+    // 7. A symlink inside the seat's root that leads outside it: refused.
+    {
+        WorkDealRequest d = deal("link", mas_repo, emma_link, emma_root + "/wt");
+        CHECK_REFUSED(worker.run_deal(emma_chan, d, res), Code::invalid);
+        refused_cleanly(d);
+    }
+#endif
+
+    // 8. A seat with no roots on this worker: refused every deal.
+    {
+        WorkDealRequest d = deal("noroot", robot_repo, patrick_repo, patrick_root + "/wt");
+        CHECK_REFUSED(worker.run_deal(BenchChannel{stella, pq_tls}, d, res), Code::invalid);
+        refused_cleanly(d);
+    }
 
     CHECK_OK(held.shutdown());
 }
@@ -2361,6 +2552,7 @@ int main(int argc, char** argv) {
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
+        bench_deal_identity_bound_at_transport(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }
     {

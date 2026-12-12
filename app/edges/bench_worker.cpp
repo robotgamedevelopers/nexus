@@ -46,7 +46,8 @@ BenchWorker::BenchWorker(GitEngine& git, JobManager& jobs, ReservePool& reserve,
     : git_(git), jobs_(jobs), reserve_(reserve), clock_(clock), audit_(audit), cfg_(std::move(cfg)),
       redactor_(redactor != nullptr ? redactor : &owned_redactor_) {}
 
-Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
+Status BenchWorker::run_deal(const BenchChannel& channel, const WorkDealRequest& req, WorkDealResult& out) {
+    (void)channel;
     out = WorkDealResult{};
     out.deal_id = req.deal_id;
 
