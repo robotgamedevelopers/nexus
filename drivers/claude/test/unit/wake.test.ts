@@ -16,7 +16,7 @@ void test('wake summaries match the shared corpus, including mixed agent and com
     assert.ok(cuts.length > 0);
     for (const c of cuts) {
         const text = c.prefix + c.unit.repeat(c.count);
-        const shown = [...text].slice(0, c.kept).join('') + c.suffix;
+        const shown = Array.from(text).slice(0, c.kept).join('') + c.suffix;
         assert.equal(wakePrompt([text], 0), '1 sub-agent finished:\n- ' + shown);
     }
 });
