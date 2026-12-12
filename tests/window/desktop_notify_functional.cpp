@@ -67,9 +67,14 @@ public:
             const int error = errno;
             ::close(fd_);
             fd_ = -1;
-            if ((error != ENOENT && error != ECONNREFUSED && error != EINTR) || Clock::now() >= until) {
+            if (error != ENOENT && error != ECONNREFUSED && error != EINTR) {
                 std::fprintf(stderr, "desktop_notify_functional: connect to %s failed: %s\n",
                              path.c_str(), std::strerror(error));
+                return false;
+            }
+            if (Clock::now() >= until) {
+                std::fprintf(stderr, "desktop_notify_functional: no listener appeared within %lld s at %s: %s\n",
+                             static_cast<long long>(kWait.count()), path.c_str(), std::strerror(error));
                 return false;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
