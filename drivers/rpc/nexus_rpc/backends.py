@@ -2,6 +2,9 @@
 
 import asyncio
 import base64
+from collections.abc import Callable
+from dataclasses import dataclass
+from types import MappingProxyType
 import json
 from datetime import datetime
 import os
@@ -262,7 +265,7 @@ def quota_notice(harness, said, at):
 def verification_notice(harness, said):
     """Whether `said`, a whole reply as Antigravity gave it, is its notice that the account must be verified
     (VERIFY_NOTICE_HEADS): its warning sign, then one of those heads, and no more than VERIFY_NOTICE_LIMIT."""
-    if harness != "antigravity" or not isinstance(said, str) or len(said) > VERIFY_NOTICE_LIMIT:
+    if harness not in VERIFY_NOTICES or not isinstance(said, str) or len(said) > VERIFY_NOTICE_LIMIT:
         return False
     stripped = said.strip()
     if not stripped.startswith("\u26a0"):
@@ -2039,7 +2042,7 @@ def served_methods(turn):
     project = getattr(turn, "project_enabled", False)
     get = lambda name: getattr(turn, name, None)
     return {tool["name"] for tool in project_tools.listed_tools(
-        health=bool(get("project_socket")), shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
+        health=bool(get("project_socket")), shell=project, broker=project or get("harness") in NATIVE_SHELL, toolkit_path=get("toolkit"), reserve=get("reserve"),
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
@@ -2053,7 +2056,27 @@ def serve_project_methods(rpc, turn, sid):
         rpc.project_session = sid
 
 
+def grok_agents(sid, turn, efforts, default_efforts):
+    return GrokAgents(sid)
+
+
+def antigravity_agents(sid, turn, efforts, default_efforts):
+    offered_models = list(acp_values((acp_option(turn.configs, "model") or {}).get("options", [])))
+    home = getattr(turn, "account_home", None)
+    brain_dir = (Path(home) / ".gemini/antigravity-cli/brain") if home else None
+    return AntigravityAgents(
+        sid,
+        model=getattr(turn, "effective_model", turn.model or ""),
+        effort=getattr(turn, "effective_effort", turn.effort or ""),
+        offered=offered_models,
+        efforts=efforts,
+        default_efforts=default_efforts,
+        brain_dir=brain_dir,
+    )
+
+
 async def acp(rpc, turn):
+    profile = HARNESSES[turn.harness].acp
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
     if getattr(turn, "project_socket", None):
@@ -2061,7 +2084,7 @@ async def acp(rpc, turn):
         spec = getattr(turn, "mcp_spec", None) or {"command": "/usr/bin/nc", "args": ["-U", str(turn.project_socket)]}
         options["mcpServers"] = [{"name": "nexus_project", **spec, "env": []}]
     caps = init["agentCapabilities"]
-    if turn.harness == "antigravity":
+    if profile.append_system_prompt:
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):
             raise Failure("This Antigravity version cannot append AI instructions.")
         options["_meta"] = {"antigravity": {"systemPrompt": {"append": turn.instructions}}}
@@ -2076,7 +2099,7 @@ async def acp(rpc, turn):
     # ACP load replays the conversation's whole history as notifications before its answer: drop each as it comes
     # rather than buffer it (a long conversation passed the buffer's 4096 and broke every turn, Johnny 2026-12-01).
     def capture_replay(method, params):
-        if turn.harness == "grok" and method == "_x.ai/models/update":
+        if profile.model_updates and method == "_x.ai/models/update":
             grok_models(turn, params)
 
     async def replaying(method, params):
@@ -2098,11 +2121,11 @@ async def acp(rpc, turn):
         turn.missing,
         began,
     )
-    if turn.harness == "grok":
+    if profile.model_updates:
         grok_models(turn, result.get("models"))
     # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
-        if turn.harness != "antigravity":
+        if not profile.discover_efforts:
             first = await session_catalog(turn.harness, turn.account, None, observed=acp_models(result) or {},
                                           captured=captured, observed_at=observed_at)
             turn.model = turn.model or first
@@ -2110,7 +2133,7 @@ async def acp(rpc, turn):
         logging.warning("%s did not provide a new model catalog", turn.harness)
     # ACP load can replay old transcript updates before the response.
     rpc.events.clear()
-    if turn.harness == "antigravity":
+    if not profile.billing_method:
         # agy's ACP reports its plan's tier here and nothing of its quota: its capabilities' `_meta.antigravity` names
         # only `systemPrompt` and `tier`, its `usage_update` is the context window (`used`, `size`) and a prompt's
         # `usage` its tokens (fixtures/antigravity-1.5.16-*.json; agy 1.5.20's acp packages name no quota field
@@ -2121,7 +2144,7 @@ async def acp(rpc, turn):
         await antigravity_quota(turn)
     else:
         # Grok loads this account's subscription during session/new or session/load.
-        billing = await rpc.call("_x.ai/billing", {})
+        billing = await rpc.call(profile.billing_method, {})
         turn.credential(subscription("grok", billing.get("subscription_tier")))
         # The same answer carries the plan's included usage: no other call is made for it.
         grok_quota(turn, billing)
@@ -2131,7 +2154,7 @@ async def acp(rpc, turn):
     known = True
     efforts = None
     default_efforts = None
-    if turn.harness == "antigravity":
+    if profile.discover_efforts:
         try:
             efforts, configs = await account_efforts(rpc, sid, configs, turn.account_home, captured=captured)
             default_efforts = getattr(rpc, "_acp_default_efforts", None)
@@ -2150,21 +2173,7 @@ async def acp(rpc, turn):
             known = False
     await acp_select(rpc, turn, sid, configs, known)
     turn.sid, turn.caps = sid, caps
-    if turn.harness == "grok":
-        turn.agents = GrokAgents(sid)
-    else:
-        offered_models = list(acp_values((acp_option(turn.configs, "model") or {}).get("options", [])))
-        home = getattr(turn, "account_home", None)
-        brain_dir = (Path(home) / ".gemini/antigravity-cli/brain") if home else None
-        turn.agents = AntigravityAgents(
-            sid,
-            model=getattr(turn, "effective_model", turn.model or ""),
-            effort=getattr(turn, "effective_effort", turn.effort or ""),
-            offered=offered_models,
-            efforts=efforts,
-            default_efforts=default_efforts,
-            brain_dir=brain_dir,
-        )
+    turn.agents = profile.agents(sid, turn, efforts, default_efforts)
     note = reload_note(turn, loaded=not opened)
     if note:
         turn.prompt = note + "\n\n" + turn.prompt
@@ -2225,7 +2234,7 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
             effective_model = cur_m
     if turn.effort:
         config = acp_option(configs, "effort")
-        name = "Antigravity" if turn.harness == "antigravity" else "This ACP session"
+        name = HARNESSES[turn.harness].acp.effort_label
         if not config:
             raise Failure(f"{name} has no effort levels for {turn.model or 'this model'}; it runs at the model's own.",
                           "other")
@@ -2247,7 +2256,7 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
     if hasattr(agents, "set_parent"):
         offered_models = list(acp_values((acp_option(configs, "model") or {}).get("options", [])))
         agents.set_parent(effective_model, effective_effort, offered=offered_models or None)
-    if turn.harness == "grok":
+    if HARNESSES[turn.harness].acp.model_updates:
         turn.current_meter().apply_model_window(turn.model or getattr(turn, "current_model_id", None))
 
 
@@ -2317,7 +2326,8 @@ def is_wake_or_peer_turn(turn):
 
 def antigravity_silent_completion(turn, exc):
     """Antigravity's empty-model-step ACP error as a clean end_turn result when allowed (wake/peer or post-tool), else None."""
-    if getattr(turn, "harness", None) != "antigravity":
+    row = HARNESSES.get(getattr(turn, "harness", None))
+    if not row or not row.acp or not row.acp.silent_completion:
         return None
     err = getattr(exc, "rpc_error", None)
     candidates = [str(exc)]
@@ -2361,14 +2371,15 @@ def acp_update(turn):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
     turn (executor_failure), at once when agy names the refused tool, else when the prompt ends (acp_prompt)."""
+    profile = HARNESSES[turn.harness].acp
     sid, agents = turn.sid, turn.agents
     held = []
 
     def said(chunk):
         nonlocal held
-        if turn.harness == "antigravity" and held is None and chunk.lstrip().startswith("⚠"):
+        if profile.executor_notices and held is None and chunk.lstrip().startswith("⚠"):
             held = []
-        if turn.harness != "antigravity" or held is None:
+        if not profile.executor_notices or held is None:
             turn.delta(chunk)
             return
         held.append(chunk)
@@ -2395,18 +2406,19 @@ def acp_update(turn):
             release()
         if getattr(turn, "writing", False):
             turn.end()
-        if turn.harness == "antigravity":
+        if profile.executor_notices:
             held = []
 
     def update(method, params):
         if agents:
             turn.child_agents(agents.update(method, params))
-        if turn.harness == "grok" and method == "_x.ai/models/update":
+        if profile.model_updates and method == "_x.ai/models/update":
             grok_models(turn, params, prefer_current=True)
-        if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
+        if (profile.usage_metadata and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid):
             grok_completion_limit(params)
-        report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
+        report = (profile.goal_notification(method, params)
+                  if profile.goal_notification and params.get("sessionId") == sid else None)
         if report:
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
@@ -2414,15 +2426,15 @@ def acp_update(turn):
             su = u.get("sessionUpdate")
             if su in ("tool_call", "tool_call_update"):
                 turn.tools_used = True
-                subagent_tool = (turn.harness == "antigravity"
+                subagent_tool = (profile.track_parent_steps
                                  and isinstance(u.get("toolCallId"), str) and ":" in u["toolCallId"])
                 if not subagent_tool:
                     end_step()
-                if turn.harness == "antigravity" and isinstance(u.get("toolCallId"), str):
+                if profile.track_parent_steps and isinstance(u.get("toolCallId"), str):
                     turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
             elif su in ("agent_thought_chunk", "plan", "user_message_chunk"):
                 end_step()
-                if su in ("agent_thought_chunk", "plan") and turn.harness == "antigravity":
+                if su in ("agent_thought_chunk", "plan") and profile.track_parent_steps:
                     if hasattr(turn, "note_acp_step_activity"):
                         turn.note_acp_step_activity()
         if (
@@ -2430,12 +2442,12 @@ def acp_update(turn):
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
-            if turn.harness == "antigravity" and u["content"]["text"]:
+            if profile.track_parent_steps and u["content"]["text"]:
                 turn.clear_parent_tools(push=False)
                 if hasattr(turn, "note_acp_step_activity"):
                     turn.note_acp_step_activity()
             said(u["content"]["text"])
-        if turn.harness == "grok" and params.get("sessionId") == sid:
+        if profile.usage_metadata and params.get("sessionId") == sid:
             if method == "session/update":
                 meta = params.get("_meta")
                 total = meta.get("totalTokens") if isinstance(meta, dict) else None
@@ -2471,7 +2483,7 @@ async def acp_prompt(rpc, turn):
     try:
         await _acp_prompt(rpc, turn)
     except Failure as exc:
-        if turn.harness == "antigravity" and exc.code != VERIFY_CODE:
+        if HARNESSES[turn.harness].acp.executor_notices and exc.code != VERIFY_CODE:
             details = _error_wants_verification(exc)
             if details is not None:
                 exc = account_verification(details or None)
@@ -2485,6 +2497,7 @@ async def _acp_prompt(rpc, turn):
     """One nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""
+    profile = HARNESSES[turn.harness].acp
     sid, caps = turn.sid, turn.caps
     update = acp_update(turn)
     own = turn.adopt
@@ -2514,7 +2527,7 @@ async def _acp_prompt(rpc, turn):
         ]
 
     parts = acp_parts(turn.prompt)
-    if turn.harness == "grok" and take_instructions(turn):
+    if not profile.append_system_prompt and take_instructions(turn):
         parts.insert(
             0,
             {
@@ -2530,11 +2543,11 @@ async def _acp_prompt(rpc, turn):
     # Messages the server writes into the turn go to the harness as they come: Grok takes them with _x.ai/interject
     # (fixtures/grok-1.0.88-interject-wait.json), Antigravity as a session/prompt it answers in the running turn, so
     # the turn runs on until that one is answered (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
-    if turn.harness == "grok":
-        into = ("_x.ai/interject", lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
+    if profile.interject:
+        into = (profile.interject, lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
     else:
         into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": acp_parts(said)})
-    if turn.harness == "antigravity":
+    if profile.track_parent_steps:
         turn._acp_live = True
         if hasattr(turn, "note_acp_step_activity"):
             turn.note_acp_step_activity()
@@ -2548,7 +2561,7 @@ async def _acp_prompt(rpc, turn):
     await turn.steered_end(rpc, update)
     update.release()
     metadata = result.get("_meta")
-    if turn.harness == "grok":
+    if profile.usage_metadata:
         if isinstance(metadata, dict):
             total = metadata.get("totalTokens")
             if type(total) is int and total > 0:
@@ -2558,10 +2571,10 @@ async def _acp_prompt(rpc, turn):
             turn.current_meter().finalize_live_tokens()
     else:
         acp_usage(turn, result.get("usage"))
-        if turn.harness == "antigravity":
+        if not profile.billing_method:
             await antigravity_quota(turn)
     turn.emit_meter()
-    if turn.harness == "grok" and isinstance(metadata, dict):
+    if profile.usage_metadata and isinstance(metadata, dict):
         grok_completion_limit(metadata)
     if result.get("stopReason") != "end_turn":
         raise Failure("The ACP harness ended the turn before completion.")
@@ -2609,14 +2622,6 @@ async def codex_reset_query(rpc, turn):
 
 async def grok_reset_query(rpc, turn):
     grok_quota(turn, await rpc.call("_x.ai/billing", {}))
-
-
-RESET_QUERIES = {
-    "muse": muse_reset_query,
-    "codex": codex_reset_query,
-    "grok": grok_reset_query,
-    "antigravity": antigravity_reset_query,
-}
 
 
 def muse_usage(turn, params):
@@ -2925,8 +2930,86 @@ def own_work(method, params):
     return isinstance(update, dict) and update.get("sessionUpdate") in OWN_WORK
 
 
-BACKENDS = {"codex": codex, "antigravity": acp, "grok": acp, "muse": muse}
-# The harnesses whose host outlives a turn while its sub-agents run (driver.Turn.run), or is parked (driver.PARKS):
-# the next turn on it, and what it does between turns.
-PROMPTS = {"muse": muse_prompt, "grok": acp_prompt, "codex": codex_prompt, "antigravity": acp_prompt}
-IDLE = {"muse": muse_idle, "grok": grok_idle, "codex": codex_idle}
+@dataclass(frozen=True, kw_only=True)
+class Acp:
+    """How an ACP session carries instructions, model information, steering, and usage."""
+    agents: Callable
+    append_system_prompt: bool = False
+    discover_efforts: bool = False
+    effort_label: str = "This ACP session"
+    model_updates: bool = False
+    billing_method: str | None = None
+    usage_metadata: bool = False
+    interject: str | None = None
+    goal_notification: Callable | None = None
+    executor_notices: bool = False
+    track_parent_steps: bool = False
+    silent_completion: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class Harness:
+    """The AI's configured harness selects a shipped row. No caller-supplied paths or grants."""
+    name: str
+    start: Callable
+    prompt: Callable
+    reset: Callable
+    idle: Callable | None
+    acp: Acp | None = None
+    steers: bool = True
+    queues: bool = False
+    parks: bool = False
+    reload_notice: bool = False
+    project_tools: bool = False
+    native_shell: bool = False
+    account_capacity: bool = False
+    native_goal: bool = False
+    worker_context: bool = False
+    subagent_instructions: bool = False
+    search_tools: bool = False
+    settle_on_resume: bool = False
+    private_room: bool = False
+    reconnect_tools: bool = False
+    # Only Grok currently pins a release. A new row must explicitly opt out of the check.
+    audit_version: bool = True
+    classify_prompt_refusal: bool = False
+    agent_env: tuple[str, str] | None = None
+    no_memory_env: tuple[str, str] | None = None
+
+
+# One row per RPC AI type. The adapters keep the wire formats, and the rows select which
+# ones a turn needs. The exported maps also serve the driver walks and their fault controls.
+HARNESSES = MappingProxyType({
+    "codex": Harness(
+        audit_version=False,
+        name="Codex", start=codex, prompt=codex_prompt, reset=codex_reset_query, idle=codex_idle,
+        native_shell=True, account_capacity=True, native_goal=True,
+    ),
+    "antigravity": Harness(
+        audit_version=False,
+        name="Antigravity", start=acp, prompt=acp_prompt, reset=antigravity_reset_query, idle=None,
+        queues=True, parks=True, reload_notice=True, project_tools=True, worker_context=True,
+        acp=Acp(agents=antigravity_agents, append_system_prompt=True, discover_efforts=True, effort_label="Antigravity",
+                executor_notices=True, track_parent_steps=True, silent_completion=True),
+    ),
+    "grok": Harness(
+        name="Grok", start=acp, prompt=acp_prompt, reset=grok_reset_query, idle=grok_idle,
+        project_tools=True, search_tools=True, private_room=True, audit_version=True,
+        classify_prompt_refusal=True, agent_env=("GROK_AGENT", "nexus-conversation"),
+        no_memory_env=("GROK_MEMORY", "0"),
+        acp=Acp(agents=grok_agents, model_updates=True, billing_method="_x.ai/billing", usage_metadata=True,
+                interject="_x.ai/interject", goal_notification=grok_goal),
+    ),
+    "muse": Harness(
+        audit_version=False,
+        name="Muse", start=muse, prompt=muse_prompt, reset=muse_reset_query, idle=muse_idle,
+        project_tools=True, subagent_instructions=True, settle_on_resume=True, private_room=True,
+        reconnect_tools=True,
+    ),
+})
+BACKENDS = {key: row.start for key, row in HARNESSES.items()}
+PROMPTS = {key: row.prompt for key, row in HARNESSES.items()}
+IDLE = {key: row.idle for key, row in HARNESSES.items() if row.idle is not None}
+RESET_QUERIES = {key: row.reset for key, row in HARNESSES.items()}
+NATIVE_SHELL = frozenset(key for key, row in HARNESSES.items() if row.native_shell)
+VERIFY_NOTICES = frozenset(key for key, row in HARNESSES.items() if row.acp and row.acp.executor_notices)

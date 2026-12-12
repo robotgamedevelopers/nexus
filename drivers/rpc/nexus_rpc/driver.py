@@ -22,7 +22,8 @@ from . import reach, secret_tool
 from .account_runtime import enrolled, home_for, linux_wall, mcp_spec, process_env, remove_receipt_if_current, walled
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
-from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
+from .backends import (BACKENDS, HARNESSES, IDLE, NATIVE_SHELL, PROMPTS, RESET_QUERIES, Failure,
+                       own_work, quota_reset, rate_limit, turn_quota,
                        quota_notice, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
@@ -90,12 +91,12 @@ RPC_LINE_LIMIT = 64 << 20
 # no feature flag (fixtures/grok-1.0.88-interject-*.json); Antigravity as a session/prompt sent while one runs, which
 # it answers in the running turn, its sub-agent's tool call running on
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
-STEERS = {"antigravity", "codex", "grok", "muse"}
+STEERS = frozenset(key for key, row in HARNESSES.items() if row.steers)
 # The harnesses whose message into a running turn is a prompt of its own, which the harness queues behind the prompts
 # before it and runs in order: Antigravity answers the prompt that runs once another comes, and runs the new one at once
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
 # (Turn.steered_end, Turn.running).
-QUEUES = {"antigravity"}
+QUEUES = frozenset(key for key, row in HARNESSES.items() if row.queues)
 # How long after Antigravity's foreground model/tool activity before an unanswered session/prompt is treated as parked
 # on background sub-agents (0 in deterministic virtual-clock walks).
 ANTIGRAVITY_IDLE_SETTLE = float(os.environ.get("NEXUS_AGY_IDLE_SETTLE", "0.25"))
@@ -112,7 +113,7 @@ CAIRN_SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")  # a session name in the AI
 DECIDE = "nexus-decide-"
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
 # default: every AI the server adds must run and work. Codex has its own sandboxed shell.
-PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
+PROJECT_HARNESSES = frozenset(key for key, row in HARNESSES.items() if row.project_tools)
 # How long a host kept for its sub-agents (Turn.idle) waits, once none runs, for the turn its harness begins itself to
 # give the AI their results, before it is ended. Muse begins it within a second of the last result; a judgement.
 IDLE_GRACE = 30
@@ -123,10 +124,10 @@ IDLE_GRACE = 30
 # run in that process (executeOne) puts "[Notice] All your subagents and background tasks have been stopped due to
 # server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
 # turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
-PARKS = {"antigravity"}
+PARKS = frozenset(key for key, row in HARNESSES.items() if row.parks)
 # The harnesses that tell the AI, at every load of a conversation into a new process, that a server restart stopped its
 # work (agy 1.5.20, above): the ones whose new host within a driver's life gets the driver's note (backends.reload_note).
-RELOAD_NOTICE = {"antigravity"}
+RELOAD_NOTICE = frozenset(key for key, row in HARNESSES.items() if row.reload_notice)
 # Why the last host this driver ran ended, in words that finish "because ..." (Turn.host_ended; None until one ends):
 # a new host on a harness that parks loads the conversation into a new process, which agy tells the AI was a server
 # restart, so the driver's prompt to it says what really ended the old one (backends.reload_note;
@@ -143,7 +144,7 @@ ENDED_TOOLS = "its connection to your nexus tools closed and could not be reconn
 HEALTH_WAIT = 5
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
 CHECK_DEADLINE = 10
-NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
+NAMES = {key: row.name for key, row in HARNESSES.items()}
 # The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
 CHECK_FIXES = {
     "arguments": "Correct this AI's line in the server's drivers file.",
@@ -657,7 +658,7 @@ class Turn:
         self.queue_report()
 
     def silent_steer_ok(self, ident):
-        return self.harness == "antigravity" and (
+        return self.harness in QUEUES and (
             bool(getattr(self, "tools_used", False)) or ident not in getattr(self, "person_steers", ())
         )
 
@@ -1331,6 +1332,7 @@ class Turn:
             replaced = self.tool_link
             await self.release(why=ENDED_TOOLS)
             kept = self.host
+        profile = HARNESSES[self.harness]
         resources = self.resources if kept else AsyncExitStack()
         proc, rpc = kept if kept else (None, None)
         receipt = None
@@ -1350,7 +1352,7 @@ class Turn:
             if receipt is None:
                 raise Failure("The named account needs a provider sign-in.", "no-credential")
             capacity_fd = None
-            if self.harness == "codex" and getattr(self, "account_capacity", None) is not None:
+            if profile.account_capacity and getattr(self, "account_capacity", None) is not None:
                 from .codex_capacity import reserve
                 if not 2 <= self.account_capacity <= 1024:
                     raise ValueError("invalid Codex account capacity")
@@ -1360,7 +1362,7 @@ class Turn:
                 self.max_subagents = width - 1
             options = {}
             self.tool_link = None
-            if self.harness == "codex":
+            if profile.native_shell:
                 options = {"keep_out": self.keep_out, "limited": bool(self.limit)}
                 if getattr(self, "no_sandbox", False):
                     options = {"admin": True}
@@ -1392,16 +1394,16 @@ class Turn:
             if getattr(self, "memory_dir", None):
                 # Codex's own tools reach it (its profile grants it), as the project shell does (project_tools); with
                 # neither, the AI has its index and no way to change it this conversation.
-                self.instructions += memory_text(self.memory_dir, admin or self.harness == "codex" or bool(project))
+                self.instructions += memory_text(self.memory_dir, admin or profile.native_shell or bool(project))
             grant = None
-            if not admin and (self.harness == "codex" or project):
+            if not admin and (profile.native_shell or project):
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
                 # has its own ssh alias (--git-alias), never a key or token in the sandbox. The admin has no sandbox
                 # and runs git as the login itself.
                 from .git_grant import GitGrant, codex_socket_root
                 ai = ai_name(self)
                 grant_kwargs = {"ai": ai}
-                if self.harness == "codex":
+                if profile.native_shell:
                     grant_kwargs["base"] = codex_socket_root()
                 if getattr(self, "git_host", None):
                     # Routes to second git hosts of the server's closed list (--git-host, the launcher's, once each:
@@ -1411,9 +1413,9 @@ class Turn:
                     grant_kwargs["route"] = parse_routes(self.git_host)
                 grant = await resources.enter_async_context(
                     GitGrant(getattr(self, "git_alias", None) or "github.com", **grant_kwargs))
-                if self.harness == "codex":
+                if profile.native_shell:
                     options["git_grant"] = grant
-            if (project or self.harness == "codex") and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):
+            if (project or profile.native_shell) and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):
                 # Where the AI's commands run (Codex's own sandbox, every other harness's project shell).
                 self.instructions += extra_dirs_line(self.write_dir, self.read_dir)
             native = getattr(self, "native_bus", False)
@@ -1457,10 +1459,10 @@ class Turn:
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
                     link=self.tool_link,
                     # Its own conversation's harness data (project_tools.antigravity_grants), by the id it has then.
-                    conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None,
+                    conversation=(lambda: self.args.resume) if profile.worker_context and project else None,
                     memory=getattr(self, "memory_dir", None) if project else None,
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
-                    instructions=self.instructions if self.harness == "antigravity" else None,
+                    instructions=self.instructions if profile.worker_context else None,
                     ask_secret=asker.ask if asker else None,
                     vault_set=asker.set_vault if asker else None,
                     preempt=self.preempt_handle(),
@@ -1478,15 +1480,15 @@ class Turn:
                 options["project_socket"] = socket
                 if project:
                     self.instructions += project_line(Path(self.cwd).resolve())
-                if self.harness == "muse" and project:
+                if profile.subagent_instructions and project:
                     self.instructions += MUSE_SHELL_LINE
-                if self.harness == "muse":
+                if profile.subagent_instructions:
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
                     from .muse_account import subagent_instructions
                     self.instructions += subagent_instructions()
-                if self.harness == "grok":
+                if profile.search_tools:
                     self.instructions += GROK_TOOLS_LINE
-                if self.harness == "antigravity":
+                if profile.worker_context:
                     self.cwd = str(room)
                     self.instructions += ANTIGRAVITY_WORKER_LINE
                 if native:
@@ -1495,7 +1497,7 @@ class Turn:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
                 )
-                if self.harness == "muse" and self.resume:
+                if profile.settle_on_resume and self.resume:
                     from .muse_account import settle_session_subagents
                     await asyncio.to_thread(settle_session_subagents, home, self.resume)
             except (OSError, ValueError, subprocess.SubprocessError) as err:
@@ -1503,7 +1505,7 @@ class Turn:
                     "The isolated harness could not start. Check its installed version and workspace path.",
                     "other",
                 ) from err
-            if self.harness in {"grok", "muse"} or (self.harness == "antigravity" and not options):
+            if profile.private_room or (profile.worker_context and not options):
                 self.cwd = str(home / "room")
             if project:
                 # The harness starts in its private room, never in the work directory (docs/accounts.md, "Where a
@@ -1513,12 +1515,10 @@ class Turn:
             # environment variable or a setting on its command line; nothing for a harness with none (subagent_limit).
             from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, apply as limit_subagents
             command = limit_subagents(self.harness, getattr(self, "max_subagents", SUBAGENTS_DEFAULT), command, env)
-            if self.harness == "grok":
-                env["GROK_AGENT"] = "nexus-conversation"
-                if getattr(self, "no_memory", False):
-                    # Grok's own cross-session memory, off for the whole process: GROK_MEMORY=0 wins over its
-                    # config.toml and its managed remote setting (Grok's own docs, in the 1.0.92 binary).
-                    env["GROK_MEMORY"] = "0"
+            if profile.agent_env:
+                env.update([profile.agent_env])
+            if profile.no_memory_env and getattr(self, "no_memory", False):
+                env.update([profile.no_memory_env])
             # Its stderr's last lines, for a refused login to be told from a network that is not there (reach.cut).
             started = time.time()
             tail, stderr = await reach.Tail.open()
@@ -1544,7 +1544,7 @@ class Turn:
             rpc = Rpc(proc)
             rpc.tail, rpc.started = tail, started
             rpc.names = self.names
-            if self.tool_link is not None and self.harness == "muse":
+            if self.tool_link is not None and profile.reconnect_tools:
                 # Muse reconnects a forfeited MCP server only when told (tool_link): the driver tells it.
                 rpc.link = self.tool_link
                 self.tool_link.attach(rpc.write)
@@ -1572,7 +1572,7 @@ class Turn:
                 except (OSError, ValueError):
                     code = "other"
                     cause = "The provider refused the login, and nexus could not update its enrollment receipt."
-            if code == "harness" and self.harness == "grok" and getattr(exc, "method", None) == "session/prompt":
+            if code == "harness" and profile.classify_prompt_refusal and getattr(exc, "method", None) == "session/prompt":
                 code, cause = await self.grok_refused(rpc, exc, code, cause)
             # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at):
             # its failure's own time, else the usage it reported on the turn, else one query of its usage read.
@@ -1742,7 +1742,7 @@ def extra_dirs_line(write_dirs, read_dirs):
 def broker_binding(harness, project, ai, cwd, vault):
     """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
     Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault)."""
-    return {"ai": ai, "home": cwd, "registry": vault} if harness == "codex" or project else None
+    return {"ai": ai, "home": cwd, "registry": vault} if harness in NATIVE_SHELL or project else None
 
 
 def project_enabled(harness, limit, cwd, project_root):
@@ -1823,7 +1823,7 @@ async def serve(args, reader=None):
             kind = msg["kind"]
             goal_command = msg.get("goalCommand", False)
             if (type(goal_command) is not bool or (goal_command and
-                (kind not in ("send", "steer") or args.harness != "codex" or msg.get("wake") or
+                (kind not in ("send", "steer") or not HARNESSES[args.harness].native_goal or msg.get("wake") or
                  not isinstance(msg.get("prompt" if kind == "send" else "text"), str) or
                  goal_request(msg["prompt" if kind == "send" else "text"], "") is None))):
                 raise ValueError("Invalid native goal command.")
@@ -2101,7 +2101,7 @@ def check_harness(args, provider, supports_limit):
     if proc.returncode:
         raise CheckFailure("harness", f"The {name} program {binary} exited with status {proc.returncode} when "
                            "asked for its version.", fix, path=binary, status=proc.returncode)
-    if args.harness == "grok" and not provider.audited(output):
+    if HARNESSES[args.harness].audit_version and not provider.audited(output):
         raise CheckFailure("harness", f"The Grok program {binary} is not the release verified for isolated "
                            "conversations.", "Install the verified Grok release (" +
                            provider.AUDITED_VERSION.decode() + "), or correct --binary in this AI's line in the "
@@ -2270,7 +2270,7 @@ def main():
     try:
         args = parser.parse_args()
         args.provider = provider
-        args.work_routes = work_routes if args.harness == "antigravity" else None
+        args.work_routes = work_routes if HARNESSES[args.harness].worker_context else None
         if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         step = "limit"
@@ -2360,7 +2360,7 @@ def main():
             return 0
         if args.account_capacity is not None:
             from .codex_capacity import registered_root
-            if args.harness != "codex" or not 2 <= args.account_capacity <= 1024:
+            if not HARNESSES[args.harness].account_capacity or not 2 <= args.account_capacity <= 1024:
                 raise ValueError("account capacity requires Codex and a value from 2 to 1024")
             with registered_root(args.account_home.parents[2] / "account-capacity" / args.account):
                 return asyncio.run(serve(args))

@@ -581,11 +581,42 @@ class AntigravityGrants(unittest.TestCase):
             self.assertEqual(setup["reads"], [Path("/sdk")])
 
     def test_the_driver_names_the_conversation_for_antigravity_only(self):
-        import inspect
+        from contextlib import nullcontext
+        from types import SimpleNamespace
         from nexus_rpc import driver
-        source = inspect.getsource(driver.Turn.run)
-        self.assertIn('conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None',
-                      source)
+
+        class Captured(Exception):
+            pass
+
+        # Stop at the real project_tools call, before creating a socket or starting a provider.
+        # Native bus keeps that call active even when the project tools are disabled.
+        home = Path("/fixture/account")
+        with mock.patch.multiple(driver, process_env=lambda *_: {}, home_for=lambda *_: home,
+                                 enrolled=lambda *_: object(), broker_binding=lambda *_: None,
+                                 work_temp_parent=lambda *_: None, emit=lambda *_a, **_k: None), \
+                mock.patch("nexus_rpc.git_grant.GitGrant", return_value=nullcontext()), \
+                mock.patch("nexus_rpc.git_grant.codex_socket_root", return_value=home), \
+                mock.patch.object(tempfile, "TemporaryDirectory", return_value=nullcontext("/fixture/tmp")), \
+                mock.patch("nexus_rpc.project_tools.project_tools", side_effect=Captured) as tools:
+            for harness in ("antigravity", "grok", "muse", "codex"):
+                for limited in (False, True):
+                    with self.subTest(harness=harness, limited=limited):
+                        args = SimpleNamespace(harness=harness, provider=SimpleNamespace(), account="fixture",
+                                               account_home=home, resume=None, instructions="", native_bus=True,
+                                               cwd="/fixture/work", project_root="/fixture/work", keep_out=[],
+                                               limit="cwd" if limited else None)
+                        turn = driver.Turn(args, "fixture", 1)
+                        with self.assertRaises(Captured):
+                            turn.run().send(None)
+                        conversation = tools.call_args.kwargs["conversation"]
+                        if harness == "antigravity" and limited:
+                            self.assertIsNone(conversation())
+                            args.resume = MINE
+                            self.assertEqual(conversation(), MINE)
+                            args.resume = THEIRS
+                            self.assertEqual(conversation(), THEIRS)
+                        else:
+                            self.assertIsNone(conversation)
 
 
 class AntigravityGrantsInTheWall(unittest.IsolatedAsyncioTestCase):
