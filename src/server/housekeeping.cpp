@@ -134,7 +134,7 @@ bool within(std::string_view path, std::string_view root) {
 }
 
 std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped) {
+    std::vector<std::string>* dropped, const Resolver&) {
     std::vector<std::string> kept;
     const bool homeOK = plain(home);
     // A person's own folders in the home directory: never a root, nor anything in them, whatever the policy says.
@@ -162,7 +162,9 @@ std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const 
     return out;
 }
 
-Settings floored(Settings settings, std::vector<std::string>* dropped) {
+bool runnable(const Settings&, std::string*) { return true; }
+
+Settings floored(Settings settings, std::vector<std::string>* dropped, const Resolver&) {
     settings.roots = rootFloor(settings.roots, settings.home, dropped);
     settings.temps = rootFloor(settings.temps, settings.home, dropped);
     if (!settings.jobsDir.empty()) {

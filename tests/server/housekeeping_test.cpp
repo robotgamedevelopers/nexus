@@ -387,6 +387,41 @@ void rootFloors() {
         check(rootFloor({kHome + personal}, kHome, &refused).empty() && refused.size() == 1,
             "a person's folder is never a root", personal);
     }
+    // And a person's credentials, the union of the reply images' list (reply_image.cpp homeDenied).
+    for (const char* secret : {"/.azure", "/.claude", "/.claude.json", "/.codex", "/.gemini", "/.grok", "/.netrc",
+             "/.git-credentials", "/.npmrc", "/.pypirc", "/.local/share/keyrings", "/.local/share/keyrings/x"}) {
+        std::vector<std::string> refused;
+        check(rootFloor({kHome + secret}, kHome, &refused).empty() && refused.size() == 1,
+            "a credentials folder is never a root", secret);
+    }
+    // macOS's file system ignores case by default: /users/u is the home, ~/.SSH is ~/.ssh. Refused in any case.
+    for (const std::string& folded : {std::string("/users/u"), std::string("/USERS"), kHome + "/.SSH",
+             kHome + "/library/Caches", std::string("/Users/U/.ssh"), kHome + "/.Nexus/server"}) {
+        std::vector<std::string> refused;
+        check(rootFloor({folded}, kHome, &refused).empty() && refused.size() == 1,
+            "the floor ignores case", folded);
+    }
+    // A root that is a link to a refused place is refused by where it leads (the run resolves each path).
+    const auto resolveFake = [](const std::string& p) -> std::string {
+        if (p == kRoot + "/keys") return kHome + "/.ssh";
+        if (p == kRoot + "/all") return kHome;
+        if (p == kRoot + "/fine") return "/Volumes/work/fine";
+        return {};
+    };
+    std::vector<std::string> linked;
+    check(rootFloor({kRoot + "/keys", kRoot + "/all", kRoot + "/fine"}, kHome, &linked, resolveFake) ==
+            std::vector<std::string>{kRoot + "/fine"} && linked.size() == 2,
+        "a link to ~/.ssh or the home is refused; a link elsewhere stays");
+    // A run with no root left has nothing it may manage: it is refused, not run.
+    Settings none = settings();
+    none.roots = {kHome + "/.ssh"};
+    none = floored(none);
+    std::string noRoot;
+    check(!runnable(none, &noRoot) && noRoot.find("no root") != std::string::npos, "no root left: refused", noRoot);
+    Settings empty = settings();
+    empty.roots.clear();
+    check(!runnable(empty, &noRoot), "an empty roots list: refused");
+    check(runnable(floored(settings()), &noRoot), "a root left: it runs", noRoot);
     // A name that only starts like one is not one.
     check(rootFloor({kHome + "/DocumentsBuild"}, kHome) == std::vector<std::string>{kHome + "/DocumentsBuild"},
         "the floor matches whole folder names");
