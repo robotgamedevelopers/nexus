@@ -212,10 +212,14 @@ void test_walled_job_and_driver_enforcement() {
         spec.wall.admin_unwalled = false;
         spec.wall.profile_id = "emma";
         spec.wall.rw_paths = {allowed_dir.string()};
+        // The job waits for a line on stdin before it does anything, so it is still running when submit() lends
+        // its channels and while they are inspected below. Without the gate a fast child could exit before the
+        // lend; submit() then drains and closes every lent handle (no handle outlives a finished job), and the
+        // lend checks saw an empty list: the fd-lending flake on loaded CI runners.
         spec.argv = {
             "/bin/sh",
             "-c",
-            "cat \"$1\"; cat \"$2\" 2>/dev/null || echo BLOCKED_OUTSIDE",
+            "read -r go; cat \"$1\"; cat \"$2\" 2>/dev/null || echo BLOCKED_OUTSIDE",
             "sh",
             inside_file.string(),
             outside_canary.string(),
@@ -223,15 +227,20 @@ void test_walled_job_and_driver_enforcement() {
         jobs::JobRecord rec;
         const auto st = eng.jobs().submit(spec, rec);
         CHECK(st.ok());
-#if defined(__linux__)
         if (st.ok()) {
+            CHECK(rec.state == jobs::JobState::running);
+            const auto lent = eng.jobs().lent_handles(rec.id);
+#if defined(__linux__)
             // Linux lends a fourth channel, the wall plan memfd; the engine's copy is closed at lend, and only
             // stdout and stderr are outputs (PR #1270 review, findings 1 and 2).
-            const auto lent = eng.jobs().lent_handles(rec.id);
             CHECK(lent.size() == 4 && !lent[3]->valid());
             CHECK(eng.jobs().output_handles(rec.id).size() == 2);
-        }
 #endif
+            CHECK(!lent.empty() && lent[0]->valid());
+            if (!lent.empty() && lent[0]->valid()) {
+                CHECK(core::platform::write_all(*lent[0], "go\n", 3).ok());  // stdin: release the job
+            }
+        }
         if (st.ok()) {
             for (int i = 0; i < 400; ++i) {
                 (void)eng.jobs().poll(rec.id, rec);
