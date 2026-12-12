@@ -883,6 +883,32 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+#if !defined(_WIN32)
+    // Trailing-slash / trailing-dot symlink MUST NOT bypass O_NOFOLLOW in read_memory_markdown or write_muse_room.
+    {
+        const fs::path sym_target = tmp.path / "real_mem_target";
+        fs::create_directories(sym_target);
+        write_text_file(sym_target / "MEMORY.md", "SYMLINK_TARGET_SECRET");
+        const fs::path sym_mem = server_home / ".nexus" / "server" / "ais" / "symbot" / "memory";
+        fs::create_directories(sym_mem.parent_path());
+        CHECK(::symlink(sym_target.c_str(), sym_mem.c_str()) == 0);
+        std::string sym_txt;
+        CHECK(!read_memory_markdown(sym_mem.string(), server_home.string(), {}, sym_txt).is_ok());
+        CHECK(!read_memory_markdown(sym_mem.string() + "/", server_home.string(), {}, sym_txt).is_ok());
+        CHECK(!read_memory_markdown(sym_mem.string() + "/.", server_home.string(), {}, sym_txt).is_ok());
+        CHECK(read_memory_markdown(mem_dir.string() + "/", server_home.string(), {}, sym_txt).is_ok());
+
+        const fs::path muse_target = tmp.path / "muse_target";
+        fs::create_directories(muse_target);
+        const fs::path muse_sym = tmp.path / "muse_sym";
+        CHECK(::symlink(muse_target.c_str(), muse_sym.c_str()) == 0);
+        CHECK(!write_muse_room(muse_sym.string() + "/", true).is_ok());
+        CHECK(!write_muse_room(muse_sym.string() + "/.", true).is_ok());
+        const fs::path muse_real = tmp.path / "muse_real";
+        fs::create_directories(muse_real);
+        CHECK(write_muse_room(muse_real.string() + "/", true).is_ok());
+    }
+#endif
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
                                                      "/proj", true, true);

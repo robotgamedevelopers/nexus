@@ -1245,5 +1245,25 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    {
+        // Trailing-slash symlink bypass MUST NOT fool ensure_private_dir or chmod its target.
+        const fs_std::path base = fs_std::temp_directory_path() / "nexus_vault_trailing_slash_test";
+        std::error_code ec;
+        fs_std::remove_all(base, ec);
+        fs_std::create_directories(base / "target_dir", ec);
+        ::chmod((base / "target_dir").c_str(), 0755);
+        const fs_std::path sym = base / "sym_dir";
+        CHECK(fs_std::exists(base / "target_dir"));
+        CHECK(::symlink((base / "target_dir").c_str(), sym.c_str()) == 0);
+        CHECK(!fs::ensure_private_dir(sym.string()).ok());
+        CHECK(!fs::ensure_private_dir(sym.string() + "/").ok());
+        CHECK(!fs::ensure_private_dir(sym.string() + "/.").ok());
+        struct stat tst{};
+        CHECK(::stat((base / "target_dir").c_str(), &tst) == 0 && (tst.st_mode & 0777) == 0755);
+        const fs_std::path real_sub = base / "real_sub";
+        CHECK_OK(fs::ensure_private_dir(real_sub.string() + "/"));
+        CHECK(fs_std::is_directory(real_sub));
+        fs_std::remove_all(base, ec);
+    }
     return check::finish("vault_unit_test");
 }
