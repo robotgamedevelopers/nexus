@@ -28,6 +28,15 @@ struct PolicyContext {
 std::string policyContext(const PolicyContext& context);
 bool fromPolicy(const std::string& answer, const std::string& home, Settings* settings, std::string* why);
 
+// The path as the file system resolves it (links followed), or empty when it cannot (hostRootsApart's `real`).
+std::string resolvedPath(const std::string& path);
+
+// The settings' host roots, apart from the AIs' directories (aiRoots, and `aiDirs`) and the temporary directories
+// (temps, and `temps`), each resolved and case-folded (hostRootsApart); what is dropped goes to `dropped`. Both the
+// server (on the policy's answer) and the run (on its arguments) apply it.
+void keepHostRootsApart(Settings* settings, const std::vector<std::string>& aiDirs, const std::vector<std::string>& temps,
+    std::vector<std::string>* dropped);
+
 // Free space on the volume of each path (one entry per volume).
 std::vector<Space> spaces(const std::vector<std::string>& paths);
 

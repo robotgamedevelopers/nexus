@@ -1988,7 +1988,7 @@ add_executable(housekeeping_test housekeeping_test.cpp)
 target_link_libraries(housekeeping_test PRIVATE nexus_housekeeping nexus_policy)
 target_compile_options(housekeeping_test PRIVATE ${warnings})
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
-foreach(group rules never recheck dry schedule args floor posix policy aiclone gitguard)
+foreach(group rules never recheck dry schedule args floor posix policy aiclone gitguard hostroots)
     add_test(NAME server_unit_housekeeping_${group} COMMAND housekeeping_test ${group}
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
     set_tests_properties(server_unit_housekeeping_${group} PROPERTIES LABELS unit TIMEOUT 30)

@@ -56,6 +56,8 @@ def _unique(paths):
     return out
 
 def _within(path, root):
+    path = path.lower()
+    root = root.lower()
     return path == root or path.startswith(root + "/")
 
 def _overlaps(path, roots):
@@ -78,9 +80,12 @@ def housekeeping(context, config):
     extra = [_expand(root, home) for root in settings.get("roots", [])]
     ai = work + context.get("ai_dirs", [])
     # Host roots: where housekeeping may run git to judge a clone, so never a place an AI can write. Any that is,
-    # holds or sits in an AI's work root or directory is dropped; every clone outside them is kept, never removed.
+    # holds or sits in an AI's work root or directory, or a temporary directory, case-folded, is dropped; every clone
+    # outside them is kept, never removed. The server checks again on resolved paths (housekeeping_posix.cpp
+    # keepHostRootsApart), with ai_roots.
     hosts = [_expand(root, home) for root in settings.get("host_roots", [])]
-    out["host_roots"] = _unique([root for root in hosts if not _overlaps(root, ai)])
+    out["host_roots"] = _unique([root for root in hosts if not _overlaps(root, ai + context.get("temp", []))])
+    out["ai_roots"] = _unique(ai)
     out["roots"] = _unique(ai + extra + out["host_roots"])
     out["temps"] = _unique(context.get("temp", []))
     out["jobs"] = home + "/.nexus-jobs"

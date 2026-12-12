@@ -3,7 +3,7 @@
 // trigger; the run's command line; and the real Fs on files inside this test's working directory (an open file is in
 // use, a read-only tree is erased, a keep mark holds). Time is an argument: no clock, no sockets, no network.
 //
-//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy aiclone gitguard
+//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy aiclone gitguard hostroots
 //                               (all when none)
 
 #include "server/housekeeping.h"
@@ -21,6 +21,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -329,6 +330,8 @@ void schedule() {
 void args() {
     Settings s = settings();
     s.keep = {"/k"};
+    s.hostRoots = {kRoot + "/mirrors"};
+    s.aiRoots = {kRoot + "/ada"};
     s.cache = false;
     s.spill = false;
     s.clones = true;
@@ -342,7 +345,7 @@ void args() {
     back.enabled = s.enabled;
     back.dryRun = s.dryRun;
     check(back.roots == s.roots && back.temps == s.temps && back.jobsDir == s.jobsDir && back.keep == s.keep &&
-        back.tempPrefixes == s.tempPrefixes && back.hostRoots.empty() && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
+        back.tempPrefixes == s.tempPrefixes && back.hostRoots == s.hostRoots && back.aiRoots == s.aiRoots && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
         "the same settings");
     check(dryRun && reason == "pressure: x" && busy == std::vector<std::string>{"/busy"}, "dry run, reason, busy");
     check(!parseArgs({"--home", "/h", "--quiet", "-1"}, &back, &dryRun, &reason, &busy, &why) &&
@@ -350,9 +353,6 @@ void args() {
     check(!parseArgs({"--home", "/h", "--off", "src"}, &back, &dryRun, &reason, &busy, &why) &&
         why.find("no class src") != std::string::npos, "an unknown class is refused", why);
     check(!parseArgs({"--root", "/r"}, &back, &dryRun, &reason, &busy, &why), "the home is needed");
-    // Host roots are refused at load until their guards are in (kHostRootsRefused): the run will not take one.
-    check(!parseArgs({"--home", "/h", "--root", "/r", "--host-root", "/r"}, &back, &dryRun, &reason, &busy, &why) &&
-        why == kHostRootsRefused, "a host root is refused by the run", why);
 }
 
 void rootFloors() {
@@ -498,6 +498,54 @@ void aiClones() {
         std::find(dropped.begin(), dropped.end(), "/elsewhere") != dropped.end(), "a host root must be inside a root");
 }
 
+// A host root is checked against the AIs' directories and the temporary directories, resolved and case-folded: one that
+// is, holds or sits in any of them is dropped, however it is spelt or linked (2026-12-12 review of #2009).
+void hostRoots() {
+    const std::map<std::string, std::string> links = {{"/srv/link", "/w/ada/x"}, {"/srv/ok", "/srv/ok"}};
+    auto real = [&](const std::string& p) {
+        const auto it = links.find(p);
+        return it == links.end() ? std::string() : it->second;
+    };
+    std::vector<std::string> dropped;
+    const auto kept = hostRootsApart({"/SRV/Work/ada", "/srv/link", "/tmp/m", "/srv", "/srv/ok", "/srv/work-other"},
+        {"/srv/work", "/w/ada", "/tmp"}, real, &dropped);
+    check(kept == std::vector<std::string>{"/srv/ok", "/srv/work-other"}, "only host roots apart from them all stay",
+        kept.empty() ? "none" : kept.front());
+    check(dropped == std::vector<std::string>{"/SRV/Work/ada", "/srv/link", "/tmp/m", "/srv"},
+        "one in an AI's directory by another case, one linked into one, one in a temporary directory, one holding one",
+        std::to_string(dropped.size()));
+    // On the real file system: a host root that is a link into an AI's directory, and one inside a temporary directory.
+    namespace fs = std::filesystem;
+    char fixture[] = "housekeeping-hostroots-XXXXXX";
+    if (!::mkdtemp(fixture)) {
+        check(false, "create a private housekeeping fixture", std::strerror(errno));
+        return;
+    }
+    const fs::path base = fs::absolute(fixture);
+    fs::create_directories(base / "work/ada");
+    fs::create_directories(base / "tmp/m");
+    fs::create_directories(base / "mirrors");
+    fs::create_directory_symlink(base / "work/ada", base / "linked");
+    Settings s;
+    s.home = "/nonexistent-home";
+    s.aiRoots = {(base / "work").string()};
+    s.temps = {(base / "tmp").string()};
+    s.hostRoots = {(base / "linked").string(), (base / "tmp/m").string(), (base / "mirrors").string()};
+    std::vector<std::string> out;
+    keepHostRootsApart(&s, {}, {}, &out);
+    check(s.hostRoots == std::vector<std::string>{(base / "mirrors").string()} && out.size() == 2,
+        "the real check drops the link into an AI's directory and the temporary one", std::to_string(out.size()));
+    Settings fromServer;
+    fromServer.home = s.home;
+    fromServer.hostRoots = {(base / "work/ada").string(), (base / "mirrors").string()};
+    keepHostRootsApart(&fromServer, {(base / "work/ada").string()}, {}, nullptr);
+    check(fromServer.hostRoots == std::vector<std::string>{(base / "mirrors").string()},
+        "the server's AI directories count too");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    check(!ec, "remove the private housekeeping fixture", ec.message());
+}
+
 // The real Fs and real git: a clone with a filter driver planted in its .git/config (what an AI can write) is kept and
 // no git runs in it, so the filter never runs; under a host root, one whose .git group or others may write is kept the
 // same; a host clone whose .git is this user's alone is asked of git; a plain build tree beside them still goes.
@@ -533,6 +581,40 @@ void gitGuard() {
     makeClone(hostRoot / "shared", true);
     makeClone(hostRoot / "mine", false);
     ::chmod((hostRoot / "shared/.git/config").c_str(), 0664);
+    // Under the host root, each with its .git this user's alone, but git told to read from outside the walk:
+    // include.path, includeIf and commondir, each naming config with a filter that would leave its own marker.
+    auto outsideFilter = [&](const std::string& name) {
+        const fs::path cfg = base / ("outside-" + name + ".cfg");
+        std::ofstream(cfg) << "[filter \"x\"]\n\tclean = touch " << (base / ("RAN-" + name)).string() << "; cat\n";
+        return cfg;
+    };
+    makeClone(hostRoot / "inc", false);
+    check(sh("git -C " + q(hostRoot / "inc") + " config include.path " + q(outsideFilter("inc"))), "plant include.path");
+    makeClone(hostRoot / "incif", false);
+    std::ofstream(hostRoot / "incif/.git/config", std::ios::app) << "[IncludeIf \"gitdir:/\"]\n\tpath = " <<
+        outsideFilter("incif").string() << "\n";
+    makeClone(hostRoot / "common", false);
+    const fs::path other = base / "other.git";
+    check(sh("cp -R " + q(hostRoot / "common/.git") + " " + q(other)), "copy a common directory");
+    {
+        const fs::path cfg = outsideFilter("common");
+        check(sh("git --git-dir=" + q(other) + " config include.path " + q(cfg)), "the common directory's filter");
+    }
+    std::ofstream(hostRoot / "common/.git/commondir") << other.string() << "\n";
+    // A stash whose commit carries a signature, in a clone whose own config asks for signatures shown and names a gpg
+    // that leaves a marker: the stash list must never run it.
+    makeClone(hostRoot / "signed", false);
+    const fs::path gpg = base / "fake-gpg";
+    std::ofstream(gpg) << "#!/bin/sh\ntouch " << (base / "RAN-gpg").string() << "\nexit 1\n";
+    ::chmod(gpg.c_str(), 0755);
+    const fs::path mk = base / "mk-signed.sh";
+    std::ofstream(mk) << "set -e\nd=\"$1\"\nT=$(git -C \"$d\" rev-parse 'HEAD^{tree}')\nP=$(git -C \"$d\" rev-parse HEAD)\n"
+        "C=$(printf 'tree %s\\nparent %s\\nauthor t <t@t> 1700000000 +0000\\ncommitter t <t@t> 1700000000 +0000\\n"
+        "gpgsig -----BEGIN PGP SIGNATURE-----\\n \\n iQ==\\n -----END PGP SIGNATURE-----\\n\\nWIP on main\\n' \"$T\" \"$P\" | "
+        "git -C \"$d\" hash-object -t commit -w --stdin)\n"
+        "git -C \"$d\" update-ref --create-reflog -m WIP refs/stash \"$C\"\n"
+        "git -C \"$d\" config log.showSignature true\ngit -C \"$d\" config gpg.program \"$2\"\n";
+    check(sh("sh " + q(mk) + " " + q(hostRoot / "signed") + " " + q(gpg)), "make the signed stash");
     fs::create_directories(aiRoot / "ada/proj/build");
     fs::create_directories(aiRoot / "ada/proj/src");
     std::ofstream(aiRoot / "ada/proj/build/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" +
@@ -578,6 +660,23 @@ void gitGuard() {
     check(gitfile.gitRefused == "its .git is a file naming another repository, not a directory of its own",
         "a gitfile is refused", gitfile.gitRefused);
     check(!fs::exists(marker), "and still no filter ran");
+    for (const char* name : {"inc", "incif", "common", "gpg"})
+        check(!fs::exists(base / (std::string("RAN-") + name)), "no planted command ran", name);
+    const std::pair<const char*, const char*> refused[] = {
+        {"inc", "its .git/config includes another file (include.path or includeIf)"},
+        {"incif", "its .git/config includes another file (include.path or includeIf)"},
+        {"common", "its .git/commondir names a common directory elsewhere"}};
+    for (const auto& [name, why] : refused) {
+        const Line* l = lineOf(run.lines(), (hostRoot / name).string());
+        check(fs::exists(hostRoot / name) && l && l->outcome == Outcome::Kept &&
+            l->why == "housekeeping runs no git in it: " + std::string(why), "kept, saying why", l ? l->why : name);
+    }
+    const Line* sig = lineOf(run.lines(), (hostRoot / "signed").string());
+    check(fs::exists(hostRoot / "signed") && !sig, "the signed stash's clone is asked of git, found stashed, and kept",
+        sig ? sig->why : "");
+    check(real->facts((hostRoot / "signed").string(), false, true).gitRefused.empty() &&
+        !real->facts((hostRoot / "signed").string(), false, true).clean, "it was asked, and is not clean");
+    check(!fs::exists(base / "RAN-gpg"), "and its gpg never ran");
     std::error_code ec;
     fs::remove_all(base, ec);
     check(!ec, "remove the private housekeeping fixture", ec.message());
@@ -618,11 +717,9 @@ void policy() {
     check(fromPolicy("{\"remove\": {\"spill\": false}}", kHome, &s, &why) && !s.spill && s.temp,
         "spilled tool answers can be listed only", why);
     check(s.hostRoots.empty(), "no host roots by default: housekeeping runs git in no clone");
-    // Refused at load until their guards are in: the server then keeps no house, and says why.
-    why.clear();
-    check(!fromPolicy("{\"roots\": [\"/srv/m\"], \"host_roots\": [\"/srv/m\"]}", kHome, &s, &why) &&
-        why == kHostRootsRefused, "a non-empty host_roots is refused at load", why);
-    check(fromPolicy("{\"host_roots\": []}", kHome, &s, &why) && s.hostRoots.empty(), "an empty one loads", why);
+    check(fromPolicy("{\"roots\": [\"/srv/m\"], \"host_roots\": [\"/srv/m\"], \"ai_roots\": [\"/w\"]}", kHome, &s,
+        &why) && s.hostRoots == std::vector<std::string>{"/srv/m"} && s.aiRoots == std::vector<std::string>{"/w"},
+        "host roots and AI roots read, now their guards are in", why);
     check(!fromPolicy("{\"host_roots\": \"/srv/m\"}", kHome, &s, &why), "host roots must be a list");
 }
 
@@ -632,7 +729,7 @@ int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
     const std::pair<const char*, void (*)()> groups[] = {{"rules", rules}, {"never", never}, {"recheck", recheck},
         {"dry", dry}, {"schedule", schedule}, {"args", args}, {"floor", rootFloors}, {"posix", posix}, {"policy", policy},
-        {"aiclone", aiClones}, {"gitguard", gitGuard}};
+        {"aiclone", aiClones}, {"gitguard", gitGuard}, {"hostroots", hostRoots}};
     bool ran = false;
     for (const auto& [name, fn] : groups) {
         if (!only.empty() && only != name) continue;

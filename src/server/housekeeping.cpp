@@ -3,6 +3,7 @@
 #include "server/housekeeping.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <ctime>
@@ -292,6 +293,36 @@ std::string lineText(const Line& line, std::int64_t now) {
         sizeText(line.bytes) + "): " + line.why;
 }
 
+std::vector<std::string> hostRootsApart(const std::vector<std::string>& hosts, const std::vector<std::string>& others,
+    const std::function<std::string(const std::string&)>& real, std::vector<std::string>* dropped) {
+    auto fold = [](std::string p) {
+        for (auto& c : p) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        return p;
+    };
+    // Each path's names: its words and as resolved, each case-folded.
+    auto names = [&](const std::string& p) {
+        std::vector<std::string> out{fold(p)};
+        const std::string r = real ? real(p) : std::string();
+        if (!r.empty()) out.push_back(fold(r));
+        return out;
+    };
+    std::vector<std::string> kept;
+    for (const auto& h : hosts) {
+        bool clash = false;
+        for (const auto& hn : names(h))
+            for (const auto& o : others)
+                for (const auto& on : names(o))
+                    clash = clash || within(hn, on) || within(on, hn);
+        if (clash) {
+            if (dropped) dropped->push_back(h);
+        } else {
+            kept.push_back(h);
+        }
+    }
+    return kept;
+}
+
 bool hostOnly(const std::string& path, const Settings& settings) {
     return std::any_of(settings.hostRoots.begin(), settings.hostRoots.end(),
         [&](const std::string& root) { return within(path, root); });
@@ -487,6 +518,7 @@ std::vector<std::string> runArgs(const Settings& s, bool dryRun, const std::stri
     a.push_back(s.home);
     list("--root", s.roots);
     list("--host-root", s.hostRoots);
+    list("--ai-root", s.aiRoots);
     list("--temp", s.temps);
     list("--temp-prefix", s.tempPrefixes);
     if (!s.jobsDir.empty()) {
@@ -547,10 +579,8 @@ bool parseArgs(const std::vector<std::string>& args, Settings* s, bool* dryRun, 
         };
         if (a == "--home") s->home = v;
         else if (a == "--root") s->roots.push_back(v);
-        else if (a == "--host-root") {
-            *why = std::string(kHostRootsRefused);
-            return false;
-        }
+        else if (a == "--host-root") s->hostRoots.push_back(v);
+        else if (a == "--ai-root") s->aiRoots.push_back(v);
         else if (a == "--temp") s->temps.push_back(v);
         else if (a == "--temp-prefix") s->tempPrefixes.push_back(v);
         else if (a == "--jobs") s->jobsDir = v;

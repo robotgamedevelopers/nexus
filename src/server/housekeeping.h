@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -74,6 +75,9 @@ struct Settings {
     // user would run what the AI planted in its .git (a filter, fsmonitor, a hook); such a clone is kept, never
     // removed, and the log says why. None by default.
     std::vector<std::string> hostRoots;
+    // The AIs' work roots and directories (policy ai_roots): a host root that is, holds or sits in one of them, or a
+    // temporary directory, compared resolved and case-folded (hostRootsApart), is dropped.
+    std::vector<std::string> aiRoots;
     std::vector<std::string> temps;             // the temporary directories: only nexus's own entries in them
     std::vector<std::string> tempPrefixes = {"nx-work-", "nexus-bus-", "nexus-discovery-", "nexus-module."};
     std::string jobsDir;                        // ~/.nexus-jobs
@@ -168,17 +172,14 @@ struct Judgement {
 };
 Judgement judge(Kind kind, const Facts& facts, const Settings& settings, std::int64_t now, bool managed);
 
+// The host roots that are apart from every one of `others` (the AIs' directories and the temporary directories): one
+// that is, holds or sits in any of them is dropped (to `dropped`), whether by its words, as `real` resolves both (links
+// followed), or case-folded (a case-insensitive volume names one directory many ways).
+std::vector<std::string> hostRootsApart(const std::vector<std::string>& hosts, const std::vector<std::string>& others,
+    const std::function<std::string(const std::string&)>& real, std::vector<std::string>* dropped = nullptr);
+
 // Whether housekeeping may run git in a clone at `path`: it is under one of the settings' host roots.
 bool hostOnly(const std::string& path, const Settings& settings);
-// Host roots are refused at load (the policy's answer, fromPolicy, and the run's --host-root, parseArgs) until the
-// guards they need are in: the .git walk covering include.path, includeIf and .git/commondir; signatures never shown
-// (log.showSignature, gpg.program); and each host root checked against the AIs' directories and the temporary
-// directories on resolved, case-folded paths. A non-empty host_roots then turns housekeeping off, saying so.
-inline constexpr std::string_view kHostRootsRefused =
-    "housekeeping's host_roots is refused by this build: git in a host root waits for the .git walk to cover "
-    "include.path, includeIf and .git/commondir, for signatures never to be shown, and for host roots to be checked "
-    "against the AI and temporary directories on resolved, case-folded paths; leave host_roots empty";
-
 // Why a clone outside every host root is kept (Facts::gitRefused).
 inline constexpr std::string_view kNotHostRoot =
     "it is not under a host root (housekeeping.host_roots), so an AI may write it";

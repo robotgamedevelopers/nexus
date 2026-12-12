@@ -1841,7 +1841,14 @@ bool Server::houseRefresh(std::int64_t now) {
     s.scheduled = housekeeping::scheduledFromEnvironment(std::getenv(housekeeping::kScheduledVariable));
     std::vector<std::string> dropped;
     s = housekeeping::floored(s, &dropped);
+    // Host roots apart from every AI directory and temporary directory, resolved and case-folded (the policy checks
+    // its words; this checks what the file system says).
+    std::vector<std::string> notApart;
+    housekeeping::keepHostRootsApart(&s, context.aiDirs, context.temp, &notApart);
     if (!houseProblem_.empty() || !(s == houseSettings_)) {
+        for (const auto& d : notApart)
+            std::fprintf(stderr, "nexus-server: housekeeping leaves out host root %s: it is, holds or sits in an AI's "
+                "directory or a temporary directory (resolved, case-folded); no git runs under it\n", d.c_str());
         std::string roots;
         for (const auto& r : s.roots) roots += (roots.empty() ? "" : ", ") + r;
         std::fprintf(stderr, "nexus-server: housekeeping: %s, every %s and when a disk runs low; roots %s\n",

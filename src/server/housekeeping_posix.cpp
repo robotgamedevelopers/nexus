@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -225,6 +226,40 @@ std::string ownOnlyAt(int fd, const std::string& rel, uid_t uid, dev_t dev, int 
     return why;
 }
 
+// Whether the git config file `name` in the directory open at `dirFd` has an include or includeIf section (any section
+// whose name starts with "include", case-folded, so no spelling of one gets by); a file that cannot be read whole counts.
+bool configIncludes(int dirFd, const char* name, uid_t uid) {
+    struct stat st{};
+    if (::fstatat(dirFd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return false;   // none
+    if (!S_ISREG(st.st_mode) || st.st_size > 4 * 1024 * 1024) return true;
+    ScopedFd fd(::openat(dirFd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat fst{};
+    if (!fd || ::fstat(fd.fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != uid) return true;
+    std::string text(static_cast<std::size_t>(fst.st_size) + 1, '\0');
+    std::size_t total = 0;
+    while (total < text.size()) {
+        const ssize_t n = ::read(fd.fd, text.data() + total, text.size() - total);
+        if (n > 0) total += static_cast<std::size_t>(n);
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+    text.resize(total);
+    if (static_cast<off_t>(text.size()) != fst.st_size) return true;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::size_t i = line.find_first_not_of(" \t\r");
+        if (i == std::string::npos || line[i] != '[') continue;
+        ++i;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        std::string section;
+        for (; i < line.size() && line[i] != ']' && line[i] != ' ' && line[i] != '\t' && line[i] != '"'; ++i)
+            section += static_cast<char>(std::tolower(static_cast<unsigned char>(line[i])));
+        if (section.rfind("include", 0) == 0) return true;
+    }
+    return false;
+}
+
 // Why the clone open at `cloneFd` is not provably this user's alone, so that housekeeping runs no git in it; empty
 // when it is. git run as this user in a repository someone else can write runs what they planted: a filter driver in
 // its config runs on `git status` whatever -c flags are given, as do fsmonitor, hooks and more (2026-12-12). Its
@@ -242,14 +277,25 @@ std::string notOwnOnly(int cloneFd, const struct stat& cloneSt, uid_t uid) {
     if (st.st_uid != uid) return ".git is owned by user " + std::to_string(st.st_uid) + ", not this one";
     if (st.st_mode & (S_IWGRP | S_IWOTH)) return ".git may be written by group or others";
     std::size_t count = 0;
-    return ownOnlyAt(gitFd.fd, ".git", uid, st.st_dev, 1, &count);
+    std::string why = ownOnlyAt(gitFd.fd, ".git", uid, st.st_dev, 1, &count);
+    if (!why.empty()) return why;
+    // What git reads from outside the walk: a common directory named elsewhere, and any file a config includes.
+    if (::fstatat(gitFd.fd, "commondir", &st, AT_SYMLINK_NOFOLLOW) == 0)
+        return "its .git/commondir names a common directory elsewhere";
+    for (const char* config : {"config", "config.worktree"}) {
+        if (configIncludes(gitFd.fd, config, uid)) return std::string("its .git/") + config +
+            " includes another file (include.path or includeIf)";
+    }
+    return {};
 }
 
 // Runs git with `args` in `dir`, taking no lock and asking nothing; its output, or nullopt when it did not succeed.
 // Only ever in a clone under a host root whose .git is this user's alone (notOwnOnly), and even then with no system or
 // global config, no hooks and no fsmonitor.
 std::optional<std::string> git(const std::string& dir, std::vector<std::string> args) {
-    args.insert(args.begin(), {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", dir});
+    // No signature is ever shown or checked (a stash list is a log): no gpg.program runs.
+    args.insert(args.begin(), {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c",
+        "log.showSignature=false", "-c", "gpg.program=", "-C", dir});
     int fds[2];
     if (::pipe(fds) != 0) return std::nullopt;
     posix_spawn_file_actions_t files;
@@ -418,6 +464,17 @@ bool writeWhole(const std::string& path, const std::string& text) {
 
 } // namespace
 
+std::string resolvedPath(const std::string& path) { return resolve(path); }
+
+void keepHostRootsApart(Settings* settings, const std::vector<std::string>& aiDirs, const std::vector<std::string>& temps,
+    std::vector<std::string>* dropped) {
+    std::vector<std::string> others = settings->aiRoots;
+    others.insert(others.end(), aiDirs.begin(), aiDirs.end());
+    others.insert(others.end(), settings->temps.begin(), settings->temps.end());
+    others.insert(others.end(), temps.begin(), temps.end());
+    settings->hostRoots = hostRootsApart(settings->hostRoots, others, resolvedPath, dropped);
+}
+
 std::unique_ptr<Fs> makePosixFs(std::vector<std::string> busy) { return std::make_unique<PosixFs>(std::move(busy)); }
 
 std::vector<Space> spaces(const std::vector<std::string>& paths) {
@@ -471,6 +528,11 @@ int runMain(const std::vector<std::string>& given, const std::string& dir, std::
     }
     std::vector<std::string> dropped;
     settings = floored(settings, &dropped);
+    std::vector<std::string> notApart;
+    keepHostRootsApart(&settings, {}, {}, &notApart);
+    for (const auto& d : notApart)
+        std::fprintf(stderr, "nexus-server housekeep-run: leaves out host root %s: it is, holds or sits in an AI's "
+            "directory or a temporary directory (resolved, case-folded); no git runs under it\n", d.c_str());
     for (const auto& d : dropped)
         std::fprintf(stderr, "nexus-server housekeep-run: leaves out %s: never the root, the home directory or above it, "
             "~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folder\n", d.c_str());
