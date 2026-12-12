@@ -4,6 +4,7 @@
 #include "store/journal.h"
 
 #include <algorithm>
+#include <array>
 
 namespace nexus::store {
 
@@ -11,16 +12,53 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x4E53584E;  // "NXSN"
 constexpr std::uint32_t kFormat = 1;
+constexpr std::uint32_t kBatchEnd = 0x3142584Eu;  // "NXB1"
 
-Bytes record_bytes(std::uint64_t seq, std::span<const std::uint8_t> payload) {
-    Bytes out(Journal::kRecordHeader + payload.size());
-    put_u32(out.data(), std::uint32_t(payload.size()));
-    put_u64(out.data() + 8, seq);
-    std::copy(payload.begin(), payload.end(), out.begin() + Journal::kRecordHeader);
-    std::uint32_t crc = crc32c(std::span<const std::uint8_t>(out.data(), 4));
-    crc = crc32c(std::span<const std::uint8_t>(out.data() + 8, out.size() - 8), crc);
-    put_u32(out.data() + 4, crc);
-    return out;
+// The batch end is part of the last payload, never a pseudo-record an older journal might truncate.
+// Its length and sequence can be checked independently of the record header and its CRC.
+using Trailer = std::array<std::uint8_t, Journal::kTrailer>;
+
+Trailer trailer(std::uint32_t n, std::uint64_t seq) {
+    Trailer t{};
+    put_u32(t.data(), kBatchEnd);
+    put_u32(t.data() + 4, n);
+    put_u64(t.data() + 8, seq);
+    put_u32(t.data() + 16, crc32c(std::span(t).first(16)));
+    return t;
+}
+
+// Does the first damaged record end a batch? A later short append may follow it. Its independent
+// trailer survives a damaged length or sequence. If the header agrees, tolerate one damaged byte
+// in the trailer itself too. Only use this evidence to keep bytes aside, never to replay them.
+bool damaged_end(std::span<const std::uint8_t> tail) {
+    if (tail.size() <= Journal::kRecordHeader + Journal::kTrailer)
+        return false;
+    const auto payload = tail.subspan(Journal::kRecordHeader);
+    const auto n = get_u32(tail.data());
+    if (n > Journal::kTrailer && n <= payload.size()) {
+        const auto suffix = payload.first(n).last(Journal::kTrailer);
+        const Trailer expected = trailer(n, get_u64(tail.data() + 8));
+        unsigned different = 0;
+        for (std::size_t i = 0; i < expected.size(); ++i)
+            different += expected[i] != suffix[i];
+        if (different <= 1)
+            return true;
+    }
+    // An intact footer points back to this exact start even if its header cannot be read.
+    const auto limit = std::min<std::uint64_t>(payload.size(), Journal::kMaxPayload);
+    for (std::size_t end = Journal::kTrailer + 1; end <= limit; ++end) {
+        const auto* candidate = payload.data() + end - Journal::kTrailer;
+        if (get_u32(candidate) == kBatchEnd && get_u32(candidate + 4) == end &&
+            Journal::has_trailer(payload.first(end), get_u64(candidate + 8)))
+            return true;
+    }
+    return false;
+}
+
+void seal(std::span<std::uint8_t> record) {
+    put_u32(record.data(), std::uint32_t(record.size() - Journal::kRecordHeader));
+    const auto crc = crc32c(record.first(4));
+    put_u32(record.data() + 4, crc32c(record.subspan(8), crc));
 }
 
 Bytes snapshot_bytes(std::uint64_t seq, std::span<const std::uint8_t> payload) {
@@ -104,6 +142,14 @@ std::string aside_name(const std::vector<std::string>& names, std::uint64_t last
 
 } // namespace
 
+bool Journal::has_trailer(std::span<const std::uint8_t> payload, std::uint64_t seq) {
+    if (payload.size() <= kTrailer || payload.size() > kMaxPayload)
+        return false;
+    const auto suffix = payload.last(kTrailer);
+    const Trailer expected = trailer(std::uint32_t(payload.size()), seq);
+    return std::equal(expected.begin(), expected.end(), suffix.begin());
+}
+
 Journal::Journal(Fs& fs, std::string dir, Fault fault, Observer* observer)
     : fs_(fs), dir_(std::move(dir)), fault_(fault), observer_(observer) {}
 
@@ -129,6 +175,7 @@ Status Journal::open(Recovery& out) {
     failed_ = false;
     log_.reset();
     unwritten_.clear();
+    framed_end_.reset();
     Status s = fs_.make_dir(dir_);
     if (!s.is_ok())
         return fail(s);
@@ -262,15 +309,18 @@ Status Journal::open(Recovery& out) {
             whole = covered_whole;
             upto = snap_seq;
         }
-        if ((whole > 0 && fault_ != Fault::NoKeepAside) || covered) {
+        out.damaged_end = whole == 0 && damaged_end(std::span(log).subspan(cut));
+        if (out.damaged_end || (whole > 0 && fault_ != Fault::NoKeepAside) || covered) {
             const std::string name = aside_name(names, last);
             const std::string at = dir_ + "/" + name;
             if (!(s = fs_.write_new(at, std::span<const std::uint8_t>(log.data() + cut, log.size() - cut))).is_ok() ||
                 !(s = fs_.sync_dir(dir_)).is_ok())
                 return fail(Status::failed(
-                    "journal " + dir_ + ": the log is damaged at byte " + std::to_string(cut) + ", with " +
-                    std::to_string(whole) + " whole record" + (whole == 1 ? "" : "s") + " after it (to record " +
-                    std::to_string(upto) + "); they could not be kept aside in " + at + " (" + s.message() +
+                    "journal " + dir_ + ": the log is damaged at byte " + std::to_string(cut) +
+                    (out.damaged_end ? " in a record with a batch trailer" :
+                     ", with " + std::to_string(whole) + " whole record" + (whole == 1 ? "" : "s") +
+                     " after it (to record " + std::to_string(upto) + ")") +
+                    "; the cut bytes could not be kept aside in " + at + " (" + s.message() +
                     "), so the log was left as it is; free the disk, then start the server again"));
             out.aside = name;
             out.aside_records = whole;
@@ -301,7 +351,7 @@ Status Journal::open(Recovery& out) {
     return Status::ok();
 }
 
-Status Journal::append(std::span<const std::uint8_t> payload) {
+Status Journal::append(std::span<const std::uint8_t> payload, Payload kind) {
     Status s = check();
     if (!s.is_ok())
         return s;
@@ -310,11 +360,23 @@ Status Journal::append(std::span<const std::uint8_t> payload) {
     if (payload.size() > max_payload_)
         return Status::refused("journal " + dir_ + ": a record of " + std::to_string(payload.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds");
-    // The record waits in memory for the batch's one write (sync).
-    Bytes rec = record_bytes(last_ + 1, payload);
-    unwritten_.insert(unwritten_.end(), rec.begin(), rec.end());
-    ++last_;
-    log_bytes_ += rec.size();
+    if (kind == Payload::Framed && kTrailer > max_payload_ - payload.size())
+        return Status::refused("journal " + dir_ + ": record and batch trailer exceed the size limit; shorten the record");
+    // A following record ends the previous one without a trailer. Delay its checksum until we
+    // know that, so even a single large record is checksummed just once.
+    if (framed_end_)
+        seal(std::span(unwritten_).subspan(*framed_end_));
+    const auto start = unwritten_.size();
+    unwritten_.resize(start + kRecordHeader);
+    put_u64(unwritten_.data() + start + 8, ++last_);
+    unwritten_.insert(unwritten_.end(), payload.begin(), payload.end());
+    if (kind == Payload::Framed) {
+        framed_end_ = start;
+    } else {
+        seal(std::span(unwritten_).subspan(start));
+        framed_end_.reset();
+    }
+    log_bytes_ += kRecordHeader + payload.size();
     return Status::ok();
 }
 
@@ -326,6 +388,14 @@ Status Journal::sync() {
         return Status::ok();
     // AppendRec, once per record since the last sync: the batch at the end of the log in one write, not yet durable.
     if (!unwritten_.empty()) {
+        if (framed_end_) {
+            const auto n = std::uint32_t(unwritten_.size() - *framed_end_ - kRecordHeader + kTrailer);
+            const Trailer t = trailer(n, last_);
+            unwritten_.insert(unwritten_.end(), t.begin(), t.end());
+            seal(std::span(unwritten_).subspan(*framed_end_));
+            log_bytes_ += kTrailer;
+            framed_end_.reset();
+        }
         if (!(s = log_->append(unwritten_)).is_ok()) {
             return fail_unsynced(s);
         }

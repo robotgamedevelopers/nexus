@@ -38,6 +38,7 @@ public:
     Bytes bytes();
     std::string str();
     bool ok() const { return ok_; }
+    std::size_t remaining() const { return in_.size() - pos_; }
     bool done() const { return pos_ == in_.size(); }
 
 private:

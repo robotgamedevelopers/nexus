@@ -557,6 +557,7 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
         report->fresh = s->journal_.last_seq() == 0;
         report->records = rec.records.size();
         report->cut_bytes = rec.cut_bytes;
+        report->damaged_end = rec.damaged_end;
         report->aside = rec.aside;
         report->aside_records = rec.aside_records;
         report->aside_last = rec.aside_last;
@@ -819,7 +820,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
                                std::to_string(applied(client)) + ", so its next action is " +
                                std::to_string(applied(client) + 1) + ", not " + std::to_string(num));
     }
-    Status s = journal_.append(encode_record(session, changes, client, num));
+    Status s = journal_.append(encode_record(session, changes, client, num), Journal::Payload::Framed);
     if (s.is_ok() && !batching_) {
         s = held_alive();
     }
@@ -992,7 +993,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
     if (!r.ok() || (!framed && !r.done())) {
         return unreadable(dir_, what);
     }
-    if (framed && !r.done()) {
+    if (framed && !r.done() && !(r.remaining() == Journal::kTrailer && Journal::has_trailer(rec, seq))) {
         ++skipped_;
     }
     if (format == 1) {

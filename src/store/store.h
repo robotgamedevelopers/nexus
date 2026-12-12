@@ -190,9 +190,10 @@ struct StoreOptions {
 struct OpenReport {
     bool fresh = false;          // nothing there: a new store
     std::uint64_t records = 0;   // records replayed after the snapshot
-    std::uint64_t cut_bytes = 0; // bytes of torn tail cut from the log
+    bool damaged_end = false;   // a complete batch trailer identified a damaged final record, kept aside
+    std::uint64_t cut_bytes = 0; // bytes cut from the log
     // Whole records found past the cut (damage inside the log): the side file the cut bytes were kept in, before the
-    // cut, in the store's directory; how many whole records it holds; the highest number. Empty and 0 when none.
+    // cut, in the store's directory; how many whole records it holds; the highest number. Counts are 0 for damaged_end alone.
     std::string aside;
     std::uint64_t aside_records = 0;
     std::uint64_t aside_last = 0;

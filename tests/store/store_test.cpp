@@ -243,6 +243,8 @@ void test_journal() {
         CHECK(o.j->compact(span_of("12345")).code() == Status::Code::Refused);
         CHECK(fs.calls() == at && !fs.has("j/snapshot") && !fs.has("j/snapshot.tmp") && !o.j->failed());
         CHECK(o.j->last_seq() == 3 && o.j->durable_seq() == 3);
+        o.j->test_max_payload(Journal::kTrailer + 1);
+        CHECK(o.j->append(Bytes{1, 2}, Journal::Payload::Framed).code() == Status::Code::Refused);
         o.j->test_max_payload(Journal::kMaxPayload);
     }
     fs.crash(fs.plan_all(false));
@@ -1459,6 +1461,29 @@ void test_formats() {
         }
         const Bytes log = base.data("store/log");
         const auto begin = Journal::kRecordHeader + get_u32(log.data());
+        CHECK(begin + Journal::kRecordHeader + get_u32(log.data() + begin) == log.size());
+        CHECK(!Journal::has_trailer(std::span(log).subspan(Journal::kRecordHeader,
+              begin - Journal::kRecordHeader), 1));
+        CHECK(Journal::has_trailer(std::span(log).subspan(begin + Journal::kRecordHeader), 2));
+        StoreReaders readers;
+        CHECK_OK(Store::inspect_readers(base, "store", readers));
+        CHECK(readers.record_reader == 3 && readers.record_seq == 1);
+        {
+            MemFs failed = base;
+            failed.corrupt("store/log", begin);
+            const auto before = failed.data("store/log");
+            failed.fail_at(1);  // cannot create the side file
+            CHECK(!open_store(failed).st.is_ok());
+            CHECK(failed.data("store/log") == before);
+        }
+        {
+            MemFs extra = base;
+            extra.corrupt("store/log", begin);
+            CHECK_OK(extra.append("store/log", span_of("partial")));
+            Opened o = open_store(extra);
+            CHECK_OK(o.st);
+            CHECK(o.report.damaged_end && o.report.cut_bytes == log.size() - begin + 7);
+        }
         for (std::size_t i = begin; i < log.size(); ++i) {
             MemFs damaged = base;
             damaged.corrupt("store/log", i);
@@ -1466,7 +1491,7 @@ void test_formats() {
             Opened o = open_store(damaged);
             CHECK_OK(o.st);
             CHECK(o.report.records == 1 && o.report.aside_records == 0);
-            CHECK(!o.report.aside.empty());
+            CHECK(o.report.damaged_end && !o.report.aside.empty());
             if (!o.report.aside.empty())
                 CHECK(damaged.durable("store/" + o.report.aside) == Bytes(before.begin() + begin, before.end()));
 
@@ -1836,7 +1861,9 @@ void test_instance() {
         Journal j(fs, "store");
         Journal::Recovery r;
         CHECK_OK(j.open(r));
-        CHECK(!r.records.empty() && r.records.back() == want.out());
+        CHECK(!r.records.empty() && Journal::has_trailer(r.records.back(), j.last_seq()));
+        CHECK(!r.records.empty() && r.records.back().size() == want.out().size() + Journal::kTrailer &&
+              std::equal(want.out().begin(), want.out().end(), r.records.back().begin()));
     }
     fs.crash(fs.plan_all(false));
     {
@@ -1928,7 +1955,9 @@ void test_ended_work() {
         Journal j(fs, "store");
         Journal::Recovery r;
         CHECK_OK(j.open(r));
-        CHECK(!r.records.empty() && r.records.back() == want.out());
+        CHECK(!r.records.empty() && Journal::has_trailer(r.records.back(), j.last_seq()));
+        CHECK(!r.records.empty() && r.records.back().size() == want.out().size() + Journal::kTrailer &&
+              std::equal(want.out().begin(), want.out().end(), r.records.back().begin()));
     }
     fs.crash(fs.plan_all(false));
     const std::vector<std::string> lines{"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
@@ -2039,7 +2068,9 @@ void test_closed() {
         Journal j(fs, "store");
         Journal::Recovery r;
         CHECK_OK(j.open(r));
-        CHECK(!r.records.empty() && r.records.back() == want.out());
+        CHECK(!r.records.empty() && Journal::has_trailer(r.records.back(), j.last_seq()));
+        CHECK(!r.records.empty() && r.records.back().size() == want.out().size() + Journal::kTrailer &&
+              std::equal(want.out().begin(), want.out().end(), r.records.back().begin()));
     }
     fs.crash(fs.plan_all(false));
     StoreOptions small;

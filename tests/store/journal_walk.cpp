@@ -26,6 +26,7 @@
 #include "store/fs.h"
 #include "store/journal.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -358,9 +359,55 @@ std::string fmt_step(const Step& st) {
     return o.str();
 }
 
+// The layout refinement of Journal's AppendRec and Recover. One write contains two records,
+// only the second sealed. Replay each possible prefix of that record, then each one-byte fault.
+// Also exercise the old opaque layout so a new reader cannot require the trailer.
+int layout_walk(const char* path) {
+    std::ofstream out(path);
+    out << "---- MODULE JournalTraceData ----\nTrace == <<\n";
+    bool first = true;
+    for (const bool framed : {false, true}) {
+        const auto kind = framed ? Journal::Payload::Framed : Journal::Payload::Opaque;
+        MemFs fs;
+        Journal j(fs, kDir);
+        Journal::Recovery r;
+        if (!j.open(r).is_ok() || !j.append(Bytes(3, 1), kind).is_ok() ||
+            !j.append(Bytes(5, 2), kind).is_ok() || !j.sync().is_ok())
+            return 1;
+        const Bytes log = fs.data("j/log");
+        const auto lens = record_lens(log);
+        if (lens.size() != 2)
+            return 1;
+        for (std::uint64_t i = 0; i <= 2 * lens[1]; ++i) {
+            const auto keep = std::min(i, lens[1]);
+            const auto bad = i - keep;
+            MemFs copy(fs);
+            if (!copy.truncate("j/log", lens[0] + keep).is_ok())
+                return 1;
+            if (bad)
+                copy.corrupt("j/log", lens[0] + bad - 1);
+            Journal opened(copy, kDir);
+            if (!opened.open(r).is_ok())
+                return 1;
+            if (!first) out << ",\n";
+            first = false;
+            out << "[framed |-> " << (framed ? "TRUE" : "FALSE")
+                << ", prior |-> " << lens[0] << ", size |-> " << lens[1] << ", kept |-> " << keep
+                << ", bad |-> " << bad << ", replay |-> " << r.records.size()
+                << ", cut |-> " << r.cut_bytes << ", damaged |-> " << (r.damaged_end ? "TRUE" : "FALSE")
+                << ", saved |-> " << (r.aside.empty() ? 0 : copy.durable("j/" + r.aside).size()) << "]";
+        }
+    }
+    out << "\n>>\n====\n";
+    out.close();
+    return out ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--layout") == 0)
+        return layout_walk(argv[2]);
     const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--cut-fails] [--fault accept-torn|cut-too-far|no-truncate|"
                         "no-sync|no-open-sync|no-fail-cut|no-keep-aside|refuse-covered] <out.tla>\n";
     if (argc < 4) {

@@ -182,3 +182,15 @@ TLA2TOOLS_JAR=/path/to/tla2tools.jar ctest --test-dir build -R tlc_journal -L '^
 ```
 
 `model` runs the two instances, the ten witnesses, five code traces (seeds 1 to 5, 1000 steps each) and the four faulty traces; `model_nightly` runs `JournalLarge`. `-R tlc_store_lock` runs StoreLock's five instances, eleven witnesses, five code traces and five faulty traces (CI shard `store-lock`). Each run has its own directory under `build/tests/store/tlc/<test>/` with its `tlc.log` (and the trace's `JournalTraceData.tla`), four TLC workers, and a 60 second cap (300 on the nightly). The runner is `tests/store/tlc.cmake`, which follows `tests/model/tlc.cmake`.
+
+### Batch end layout
+
+`JournalLayout.tla` refines the last `AppendRec` of a batch and the `KeepAside` decision at recovery.
+`journal_walk --layout` writes two records to MemFs with each layout. For both, the first record has
+a 16-byte header and 3 bytes of payload. The second has 5 payload bytes and, in the framed case, a
+20-byte extension. The walk opens every prefix of that record, then the complete record damaged at
+each byte. TLC checks the declared boundary seen by the old reader, the count replayed, the length
+cut, the damage report and the durable side-file length. The ordinary journal walk continues to
+exercise opaque payloads. `JNoTrailer` loses a damaged complete record (`DamageKept`).
+`JOutsideTrailer` puts the extension beyond the declared record, stranding the next append for an
+older reader (`ReaderFloor`).

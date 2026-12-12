@@ -130,6 +130,11 @@ endfunction()
 # The spec, every invariant, no error: four writes (310k states), and records of two lengths. Eight TLC workers on the
 # spec (16 s on a loaded tlc runner host), four on the lengths (ctest counts each worker as one of its slots), eight on
 # the nightly instance.
+store_tlc_test(tlc_journal_layout JournalLayout JournalLayout.cfg pass WALK --layout)
+store_tlc_test(tlc_journal_layout_missing JournalLayout witnesses/JNoTrailer.cfg invariant
+               PROPERTY DamageKept WALK --layout)
+store_tlc_test(tlc_journal_layout_outside JournalLayout witnesses/JOutsideTrailer.cfg invariant
+               PROPERTY ReaderFloor WALK --layout)
 store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)

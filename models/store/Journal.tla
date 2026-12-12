@@ -8,6 +8,8 @@
 (* now and the units that survive a crash; a directory with its names now,*)
 (* its names that survive, and the changes in between.                    *)
 (*                                                                         *)
+(* JournalLayout.tla refines the last record of a framed batch. Its       *)
+(* trailer is part of n, so the old reader takes the same AppendRec.      *)
 (* A unit is one byte in the code. A record of n units is the tuple       *)
 (* <<1, s, i, n, w>> at its i-th unit: record number s, the write w that  *)
 (* put it there (a ghost: two writes of one number differ, as their bytes *)
