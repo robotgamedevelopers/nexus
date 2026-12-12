@@ -89,6 +89,21 @@ int main() {
     // A driver started limited to its directory gets its own directory and the temporary ones to write, never another
     // AI's directory or the work root above them; its configured directories as far as the wall grants them.
     const std::string emma = home + "/NexusWorkspaces/emma";
+    // The extra roots must change the result. A read under an existing system root would pass even if
+    // --read-dir were ignored. Use siblings under the server's work root that this AI cannot otherwise reach.
+    const std::string cache = home + "/NexusWorkspaces/cache";
+    const std::string docs = home + "/NexusWorkspaces/docs";
+    const ProcessWall base = limitedWall(wall, {"driver", "--cwd", emma, "--limit", "cwd"}, context.temp);
+    const ProcessWall extraDirs = limitedWall(wall, {"driver", "--cwd", emma, "--limit", "cwd",
+        "--write-dir", cache, "--read-dir", docs}, context.temp);
+    for (const auto& root : {cache, docs}) {
+        const std::string file = root + "/nested/file";
+        check(!covers(base.read, file) && !covers(base.write, file), "no access before the grant", file);
+        check(covers(extraDirs.read, file), "both grants allow reading", file);
+        check(covers(extraDirs.write, file) == (root == cache), "only the writable grant allows writing", file);
+        const std::string sibling = root + "-other/file";
+        check(!covers(extraDirs.read, sibling) && !covers(extraDirs.write, sibling), "no sibling access", sibling);
+    }
     const ProcessWall limited = limitedWall(wall, {"driver", "--account", "a", "--cwd", emma, "--limit", "cwd",
         "--keep-out", home + "/NexusWorkspaces/emma/k", "--write-dir", home + "/NexusWorkspaces/shared",
         "--write-dir", home + "/Music", "--read-dir", "/opt/homebrew/share", "--read-dir", home + "/Documents"},

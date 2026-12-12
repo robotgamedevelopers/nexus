@@ -1,6 +1,6 @@
 // The token wall's pieces (src/wall.ts), and the account's Claude state kept apart from its login (src/account.ts
 // openConfigDir): what the sandbox, the deny rules and the hook are built from, and what the hook refuses, over a fake
-// file system. No process, no socket, no time; files only inside the test's working directory. The wall end to end,
+// file system. No process, no socket, no time; files only inside the test's scratch directories. The wall end to end,
 // against the real Claude, is the functional test (test/functional/wall.test.ts).
 
 import assert from 'node:assert/strict';
@@ -17,6 +17,7 @@ import {
     bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, kSystemReads, hasWildcard, limitedRefusal, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, wayOut, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
+import { parseArguments } from '../../src/driver.js';
 import { kSocketRoot } from '../../src/git-grant.js';
 import { LeakScan } from '../leak-scan.js';
 
@@ -742,6 +743,41 @@ void test('the wall refuses a home, directory or keep-out holding a wildcard cha
     assert.throws(start('/h', '/w/[ab]'), /\/w\/\[ab\] holds a wildcard character/);
     assert.throws(start('/h[1]', '/w'), /\/h\[1\] holds a wildcard character/);
     assert.throws(start('/h', '/w', ['/data/*']), /\/data\/\* holds a wildcard character/);
+});
+
+void test('extra directories reach the sandbox and file hooks with distinct read and write grants', async (t) => {
+    // The driver's own tree is protected, so put these fixture directories outside it.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'grants-')));
+    t.after(() => { rmSync(root, { recursive: true, force: true }); });
+    const home = join(root, 'home');
+    const cwd = join(root, 'work');
+    const cache = join(root, 'cache');
+    const docs = join(root, 'reference files');
+    const outside = join(root, 'cache-other');
+    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'),
+        configDir: join(home, '.nexus/server/harness/claude/a'), token: 'not-a-token' };
+    for (const dir of [account.configDir, cwd, cache, docs, outside]) mkdirSync(dir, { recursive: true });
+    for (const granted of [false, true]) {
+        const args = parseArguments(['--account', 'a', '--cwd', cwd, '--limit', 'cwd',
+            ...(granted ? ['--read-dir', docs, '--write-dir', cache] : [])]);
+        assert.ok(!('error' in args));
+        const options = wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: cwd },
+            { hook: true }, true, [], args.writeDirs, args.readDirs);
+        const hook = options.hooks.PreToolUse?.[0]?.hooks[0];
+        assert.ok(hook);
+        for (const dir of [cache, docs, outside]) {
+            const read = granted && dir !== outside;
+            const write = granted && dir === cache;
+            assert.equal(options.sandbox.filesystem?.allowRead?.includes(dir), read, dir);
+            assert.equal(options.sandbox.filesystem.allowWrite?.includes(dir), write, dir);
+            for (const tool of ['Read', 'Write']) {
+                const result: unknown = await hook({ hook_event_name: 'PreToolUse', tool_name: tool, cwd,
+                    tool_input: { file_path: join(dir, 'file') } } as never, undefined, { signal: new AbortController().signal });
+                const decision = (result as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision;
+                assert.equal(decision !== 'deny', tool === 'Read' ? read : write, tool + ' ' + dir);
+            }
+        }
+    }
 });
 
 // The driver's sockets (the git grant's, the work routes' and the bus listener's) live where no sandbox writes: /tmp

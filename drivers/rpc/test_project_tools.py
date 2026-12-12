@@ -232,6 +232,30 @@ class RoomEnvironment(unittest.TestCase):
             self.assertIsNone(nova_reserve_dir(str(real / "var/absent")))
             self.assertIsNone(nova_reserve_dir(str(real / "absent/nova-reserve")))
 
+    def test_directory_grants_match_the_codex_profile_and_project_shell(self):
+        # Inspect the commands only. Codex gets a filesystem table; Grok, Muse and Antigravity share the project shell.
+        import tomllib
+        from nexus_rpc.codex_account import PROFILE, permission_settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home, work, cache, docs, other = (root / name for name in ("home", "work", "cache", "reference files",
+                                                                       "cache-other"))
+            for directory in (home, work, cache, docs, other):
+                directory.mkdir()
+            for granted in (False, True):
+                with self.subTest(granted=granted), mock.patch.dict(os.environ, {"HOME": str(home)}, clear=True):
+                    extra = dict(write_dirs=[str(cache)], read_dirs=[str(docs), str(cache)]) if granted else {}
+                    _, settings, _ = permission_settings(home / "account", work, limited=True, **extra)
+                    profile = tomllib.loads("\n".join(settings))["permissions"][PROFILE]["filesystem"]
+                    setup = room_setup(path=str(work), reserve=lambda: None, **extra)
+                    argv, _ = shell_command("/wall", work, root / "temp", "true", setup)
+                    shell = {argv[i + 1]: flag[2:] for i, flag in enumerate(argv) if flag in ("--write", "--read")}
+                    for path, mode in ((cache, "write"), (docs, "read"), (other, None)):
+                        expected = mode if granted else None
+                        self.assertEqual(profile.get(str(path)), expected, path)
+                        self.assertEqual(shell.get(str(path)), expected, path)
+
     def test_extra_directories_are_the_walls_writes_and_reads(self):
         # ais.json's writable_dirs and readable_dirs, for every harness that works in this shell (the Nexus parity
         # audit, 2026-11-30: Grok, Muse and Antigravity were refused them).
