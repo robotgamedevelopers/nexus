@@ -764,6 +764,22 @@ std::string digest(const Store& s, const std::vector<std::string>& clients) {
 }
 
 void test_store() {
+    // A sync failure while reopening an existing log must reach the server as an
+    // I/O error. A reader holding the same lock has a separate start contract.
+    {
+        MemFs disk;
+        CHECK_OK(open_store(disk).st);
+        disk.fail_sync_at(1);
+        const Status io = open_store(disk).st;
+        CHECK(io.code() == Status::Code::Failed && io.is_io_error());
+        std::unique_ptr<FileLock> reader;
+        CHECK_OK(disk.lock("store", LockMode::Shared, reader));
+        const Status locked = open_store(disk).st;
+        CHECK(locked.code() == Status::Code::Failed && !locked.is_io_error());
+        reader.reset();
+        CHECK_OK(open_store(disk).st);
+    }
+
     MemFs fs;
     Opened o = open_store(fs);
     CHECK_OK(o.st);

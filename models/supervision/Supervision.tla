@@ -28,7 +28,8 @@
 (*   - Child exit 75 (`kDrainExit`): supervisor resets `crashes` and       *)
 (*     immediately starts the active `current` build once `handover/` is   *)
 (*     unlocked.                                                           *)
-(*   - Child crash (`exit != 0, 75`, including post-SERVING crashes):      *)
+(*   - Store I/O failure (74): retry after backoff, retaining the count.   *)
+(*   - Child crash (other exits, including post-SERVING crashes):           *)
 (*     increments `crashes`; at `MaxCrashesBeforeRollback`, acquires       *)
 (*     `handover/`'s exclusive lock, shuns `current`, switches             *)
 (*     `builds/active` back to `previous` (if non-zero and not shunned),   *)
@@ -75,6 +76,7 @@ None == "none"
 HandoverHolder == "ho"
 
 ExitStop == 0
+ExitStore == 74
 ExitDrain == 75
 ExitCrash == 1
 
@@ -85,7 +87,7 @@ ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
                 "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills",
-                "spawn_waits_spawned", "halt_stops_serving", "swap_not_adopted"}
+                "spawn_waits_spawned", "halt_stops_serving", "swap_not_adopted", "store_crashes"}
 ASSUME Swaps \subseteq Builds
 ASSUME Unreadable \subseteq Builds
 
@@ -334,7 +336,7 @@ SupWatch(s) ==
     /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory,
                    races, supDeaths, handovers, stops, works>>
 
-\* Reap exited child and decide: stop (0), drain-restart (75), rollback, backoff-restart, or halt.
+\* Reap exited child and decide: stop (0), retry store (74), drain-restart (75), rollback, backoff-restart, or halt.
 SupReap(s) ==
     /\ pc[s] = "reap"
     /\ child.state = "exited"
@@ -361,6 +363,9 @@ SupReap(s) ==
                      /\ PersistDisk(sbuild[s], 0, sshunned[s], FALSE, FALSE)
                      /\ pc' = [pc EXCEPT ![s] = "check"]
                      /\ UNCHANGED <<sbuild, sshunned, stopped, halted>>
+            [] code = ExitStore /\ Bug # "store_crashes" ->
+                /\ pc' = [pc EXCEPT ![s] = "backoff"]
+                /\ UNCHANGED <<SupLocals, disk, stopped, halted>>
             [] OTHER ->
                 LET rawC == scrashes[s] + 1
                     nextC == IF Bug = "no_halt_bound" /\ rawC > MaxRestarts THEN MaxRestarts + 1 ELSE rawC
@@ -580,6 +585,28 @@ Next ==
     \/ Done
 
 Spec == Init /\ [][Next]_vars
+
+\* A disk can stay full forever, so check this environment separately from the liveness
+\* instances that assume a working disk. I/O can fail during open or after serving.
+StoreOpenFailure(s) ==
+    /\ pc[s] = "spawn" /\ child.state = "down"
+    /\ hlock \in {None, s} /\ cur = sbuild[s] /\ ~disk.stopped
+    /\ child' = [b |-> cur, state |-> "exited", code |-> ExitStore]
+    /\ pc' = [pc EXCEPT ![s] = "reap"]
+    /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
+
+StoreWriteFailure ==
+    /\ child.state = "serving"
+    /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitStore]
+    /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
+
+StoreSpec == Init /\ [][Next \/ StoreWriteFailure \/ (\E s \in SupActors : StoreOpenFailure(s))]_vars
+
+StoreRetry ==
+    [][\A s \in SupActors :
+        (pc[s] = "reap" /\ child.code = ExitStore /\ SupReap(s)) =>
+            /\ pc'[s] = "backoff"
+            /\ UNCHANGED <<SupLocals, disk, cur, prev, stopped, halted>>]_vars
 
 Live ==
     /\ Spec

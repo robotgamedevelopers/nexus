@@ -128,6 +128,7 @@ public:
     std::map<std::string, int> crashQuota;  // optional transient crash count before becoming healthy
     ChildObs current;
     std::vector<std::string> spawned;
+    int storeFailuresAtStart = 0;
     int drainCalls = 0;
     int stopCalls = 0;
     int downLooks = 0;  // looks that answer as no server (a swap's exec, the control socket gone for a moment)
@@ -145,6 +146,12 @@ public:
     store::Status spawn(const std::string& expectedBuild, std::uint64_t, ChildObs* out) override {
         spawned.push_back(expectedBuild);
         const Mode m = modes.count(expectedBuild) ? modes[expectedBuild] : Mode::Healthy;
+        if (storeFailuresAtStart > 0) {
+            --storeFailuresAtStart;
+            current = ChildObs{ChildState::Exited, expectedBuild, kStoreExit};
+            *out = current;
+            return store::Status::ok();
+        }
         if (m == Mode::StartupFail) {
             current = ChildObs{ChildState::Exited, expectedBuild, 1};
             *out = current;
@@ -530,6 +537,50 @@ void testHandoverStop() {
     }
 }
 
+// A disk failure on open or after serving cannot spend or erase the build's crash budget.
+void testStoreFailure() {
+    store::MemFs fs;
+    FakePlacement placement;
+    placement.cur = kB2;
+    placement.prev = kB1;
+    FakeHandoverGate gate(fs);
+    FakeChildPort child;
+    child.storeFailuresAtStart = 2;
+    std::uint64_t clock = 0;
+    int watches = 0;
+    int retries = 0;
+    bool stop = false;
+    Options opts;
+    opts.max_crashes_before_rollback = 2;
+    opts.max_restarts = 3;
+    opts.now_ms = [&] { return clock; };
+    opts.sleep_ms = [&](std::uint64_t ms) { clock += ms; };
+    opts.stop_requested = [&] { return stop; };
+    opts.hook = [&](const std::string& step) {
+        if (step == "backoff") {
+            ++retries;
+            const auto state = loadStateFromMem(fs);
+            CHECK(state.crashes == (watches == 0 ? 0u : 1u));
+            CHECK(!state.stopped && !state.halted && state.shunned.empty());
+        }
+        if (step == "watch") {
+            CHECK(child.current.build == kB2);
+            if (++watches == 1) {
+                child.current = ChildObs{ChildState::Exited, kB2, 1};  // one real crash
+            } else if (watches <= 4) {
+                child.current = ChildObs{ChildState::Exited, kB2, kStoreExit};
+            } else {
+                stop = true;
+            }
+        }
+    };
+    SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
+    Result result;
+    CHECK(loop.run(result) == kExitOk);
+    CHECK(retries == 6 && clock >= 6 * opts.backoff_ms);
+    CHECK(placement.switchCount == 0 && child.spawned.size() == 7);
+}
+
 void testRollback() {
     store::MemFs fs;
     FakePlacement placement;
@@ -841,6 +892,7 @@ int main(int argc, char** argv) {
         testHandoverStop();
     }
     if (group == "all" || group == "rollback") {
+        testStoreFailure();
         testRollback();
     }
     if (group == "all" || group == "dual_fail") {

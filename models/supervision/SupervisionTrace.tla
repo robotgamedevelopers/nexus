@@ -67,6 +67,7 @@ Step(r) ==
       [] r.op = "stable"       -> S!ChildStable(r.p)
       [] r.op = "sup_die"      -> S!SupDie(r.p)
       [] r.op = "late_crash"   -> S!ChildLateCrash
+      [] r.op = "store_failure" -> S!StoreWriteFailure
       [] r.op = "user_stop"    -> S!UserStop
       [] r.op = "ho_begin"     -> S!HandoverBegin(r.t)
       [] r.op = "ho_swap"      -> S!HandoverSwap(r.t)

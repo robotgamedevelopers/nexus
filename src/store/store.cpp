@@ -527,7 +527,8 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
                                 "itself): " + st.message());
         }
         if (!st.is_ok()) {
-            return Status::failed("store " + dir + ": its lock cannot be taken: " + st.message());
+            const auto failure = st.is_io_error() ? Status::io_error : Status::failed;
+            return failure("store " + dir + ": its lock cannot be taken: " + st.message());
         }
     }
     Journal::Recovery rec;
@@ -547,7 +548,7 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
     // reading the older one again.
     if (s->legacy_read_) {
         if (!(st = s->journal_.compact(s->encode_snapshot())).is_ok()) {
-            return Status::failed("store " + dir + ": its AI tabs were read as sessions, but writing them in the "
+            return Status::io_error("store " + dir + ": its AI tabs were read as sessions, but writing them in the "
                                   "sessions format failed (" + st.message() + "); the store is as it was, so run "
                                   "nexus-server again once the disk takes writes");
         }

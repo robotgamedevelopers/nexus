@@ -942,7 +942,11 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
    counts as a drain (a handover's stop), never a person's stop. Every outcome a supervisor reports (stopped, failed,
    a spawn failure) is also appended to `<server dir>/server.log`, so a server that did not start says why there. `SIGTERM` or `SIGINT` sent to `supervise` during OS
    shutdown stops `serve` cleanly and exits `0` without setting `supervise/stopped`, so the next boot starts `current`.
-4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 75`) `2` times
+   A supervised `serve` reports a store I/O failure with exit 74 (`EX_IOERR`), including a full disk at open,
+   a failed commit or flush, or a failed store while ending drivers. The supervisor waits its usual retry delay
+   (500 ms by default) and checks the current build again. The failure leaves the crash count and shunned builds
+   unchanged. A held reader or an incompatible format still takes the ordinary start failure path.
+4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 74, 75`) `2` times
    (`kDefaultMaxCrashesBeforeRollback`) after starting and an unshunned `previous` build exists in `builds/active`, the
    supervisor acquires `handover/`'s exclusive lock, checks whether `previous` can read `<server dir>/store` and
    `nexus-config` on disk via `Builds::rollbackTo`, and either switches `builds/active` back to `previous` (recording

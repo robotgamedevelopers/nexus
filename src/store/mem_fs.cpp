@@ -58,11 +58,11 @@ Status MemFs::step(const char* what, const std::string& path) {
     if (fail_sync_at_ != 0 && calls_ == fail_sync_at_ && std::string_view(what) == "sync") {
         fail_sync_at_ = 0;
         sync_failed_ = true;
-        return Status::failed(std::string("memfs: injected I/O error on sync ") + path);
+        return Status::io_error(std::string("memfs: injected I/O error on sync ") + path);
     }
     if (fail_truncate_ && std::string_view(what) == "truncate") {
         fail_truncate_ = false;
-        return Status::failed(std::string("memfs: injected I/O error on truncate ") + path);
+        return Status::io_error(std::string("memfs: injected I/O error on truncate ") + path);
     }
     if (fail_at_ != 0 && calls_ == fail_at_) {
         dead_ = true;

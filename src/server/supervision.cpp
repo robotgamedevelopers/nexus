@@ -1664,6 +1664,13 @@ struct SupervisorLoop::Run {
                     break;
                 }
 
+                if (code == kStoreExit) {
+                    // The disk may still be full. Leave both the durable and in-memory crash count
+                    // alone and recheck current after the ordinary retry delay (Supervision.StoreRetry).
+                    next = Step::Backoff;
+                    break;
+                }
+
                 const std::uint32_t rawC = scrashes + 1;
                 const std::uint32_t nextC =
                     (fault(Fault::NoHaltBound) && rawC > sup.options_.max_restarts) ? (sup.options_.max_restarts + 1)

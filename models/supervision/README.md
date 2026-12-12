@@ -25,7 +25,7 @@ Variables:
 | `hTarget`, `explicitPick` | target of an in-flight or completed explicit `handover <hash>` (unshuns that build once) |
 | `cur`, `prev` | `builds/active` current and previous build |
 | `disk` | durable `<server dir>/supervise/state`: `[build, crashes, shunned, halted, stopped]` |
-| `child` | supervised server process: `b` (`0` or `1..3`), `state` (`"down"`, `"serving"`, `"exited"`), `code` (`0`, `75`, `1`) |
+| `child` | supervised server process: `b` (`0` or `1..3`), `state` (`"down"`, `"serving"`, `"exited"`), `code` (`0`, `74`, `75`, `1`) |
 | `stopped`, `halted` | service-level clean-stop (`nexus-server stop`) and exhausted-bounds halt (`exit 78`) flags |
 | `rbHistory` | ghost set of builds rolled back from since the last explicit handover to them |
 | `races`, `supDeaths`, `handovers`, `stops` | bounds |
@@ -36,7 +36,7 @@ Actions, one per step of `SupervisorLoop::Run` (`Options::hook`):
   (`supervise/` settled and `supervise/state` read; honors `disk.stopped` and `disk.halted` across restarts), `SupUnlock`;
 - lifecycle and supervision loop: `SupCheck` (waits while external `handover` holds `hlock`, refuses untested `cur`,
   adopts a serving child, or dispatches to `spawn`, `reap`, `rb_lock`, or halt), `SupSpawn`, `SupWatch` (moves to `reap`
-  when `child` exits, or drains a stale `child.b # cur` when `hlock = None`), `SupReap` (`0` -> `stopped`; `75` ->
+  when `child` exits, or drains a stale `child.b # cur` when `hlock = None`), `SupReap` (`0` -> `stopped`; `74` -> `backoff`; `75` ->
   `check`; crash -> `rb_lock`, `backoff`, or halt `78`), `SupBackoff`, `ChildStable` (resets `crashes` past stability
   window while keeping `shunned`);
 - post-start rollback under the handover lock: `SupRbLock` (takes `hlock`), `SupRollback` (adds failed `cur` to
@@ -58,6 +58,7 @@ Properties:
 | `NeverRollsBackToShunned` | action | `rollback` never switches `cur` to a build already in `rbHistory` |
 | `StopStaysStopped` | action | reaping `ExitStop` (`0`) marks `stopped`, and while `disk.stopped` holds no child spawns |
 | `DrainRestartsCurrent` | action | reaping `ExitDrain` (`75`) never marks the service `stopped` |
+| `StoreRetry` | action | reaping a store I/O failure leaves the build, crash count and disk state unchanged and retries through backoff |
 | `SupervisorSettles` | temporal | supervision always settles: serving a healthy tested build, `stopped`, or `halted` |
 | `NeverDrainsCurrent` | action | a supervisor never drains a child that serves `current`, as a swapped child does though it is not the build the supervisor spawned |
 | `SettledHealthy` | temporal | when `Initial` is healthy and no `UserStop` occurs, handover to a `LateBroken` build rolls back after post-start crashes and settles serving `Initial` |
@@ -68,6 +69,7 @@ Properties:
 | config | what | when | result |
 |---|---|---|---|
 | `Supervision.cfg` | two supervisors, builds `{1, 2}`, `LateBroken = {2}`, lock race, supervisor death, handover, stop | per commit | pass: 1,914 distinct states, 13 s on 4 workers |
+| `SupervisionStore.cfg` | `StoreSpec` allows repeated I/O failures at open and during service. The liveness instances assume a working disk. | nightly | pass, 609 distinct states |
 | `SupervisionRollback.cfg` | `RollbackLive`: handover from healthy `1` to `LateBroken` `2` with supervisor death (`SettledHealthy`) | per commit | pass: 748 distinct states, 19 s on 4 workers |
 | `SupervisionDualFail.cfg` | both `{1, 2}` in `LateBroken`, supervisor death + handover (`NeverRollsBackToShunned`, `SupervisorSettles`) | per commit | pass: 2,936 distinct states, 11 s on 4 workers |
 | `SupervisionLarge.cfg` | builds `{1, 2, 3}`, `StartupBroken = {3}`, `LateBroken = {2}`, two handovers, two supervisor deaths, stop | nightly | pass: 17,856 distinct states, 23 s on 8 workers |
@@ -85,6 +87,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `SNoHandoverLock` | `rollback` switches `builds/active` without `handover/`'s `flock` | `HandoverSerialized` | 46 |
 | `SServeUntested` | untested build accepted as `current` | `CurrentTested` | 24 |
 | `SStopRestarts` | `ExitStop` (`0`) restarts instead of staying stopped | `StopStaysStopped` | 9 |
+| `SStoreCrashes` | exit 74 counts as a build crash | `StoreRetry` | 38 |
 | `SDrainStops` | `ExitDrain` (`75`) stops supervision instead of starting `current` | `DrainRestartsCurrent` | 43 |
 | `SNoPostStartRollback` | post-start crashes keep restarting broken `current` instead of rolling back to `previous` | `SettledHealthy` | 58 |
 | `SPingPongRollback` | `shunned` ignored on rollback so two broken builds ping-pong forever | `NeverRollsBackToShunned` | 190 |
@@ -99,7 +102,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 
 `SupervisionTrace.tla` checks traces of `src/server/supervision.cpp` emitted by `tests/server/supervision_walk.cpp` over
 real `Builds` folders and real `PosixFs` files and `flock`s. Accepted (`TraceUnfinished` violated at the final record):
-seeds `1`, `2`, `3` at 350 steps (`tlc_supervision_trace_seed_*`). Rejected (`pass`, no behaviour reaches the end): all
+seeds 1–5 at 350 steps and seed 6 for a store failure through restart (`tlc_supervision_trace_seed_*`). Rejected (`pass`, no behaviour reaches the end): all
 9 C++ faults (`tlc_supervision_trace_*_rejected`):
 
 | fault | seed | states matched | where the trace leaves the model |

@@ -21,6 +21,7 @@
 #include "server/drain.h"
 #include "server/handover.h"
 #include "server/launch_agent.h"
+#include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "store/fs.h"
 

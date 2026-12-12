@@ -3332,6 +3332,8 @@ int Server::run() {
                 close(listen_);
                 unlinkOwnSocket();
             }
+            if ((step == StartOrder::Step::Open && store_.openIoError()) ||
+                (step == StartOrder::Step::Restore && store_.failed())) return kStoreExit;
             return kFailedExit;
         }
     }
@@ -3395,7 +3397,7 @@ int Server::run() {
         }
         if (pass.next() == PassOrder::Step::Failed) {
             std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
-            status = 1;
+            status = store_.failed() ? kStoreExit : kFailedExit;
             break;
         }
         // The control socket last: a new link may end an earlier one, and the links' fds above are by index.
@@ -3471,7 +3473,7 @@ int Server::run() {
     if (!endDrivers() && status == 0) {
         std::fprintf(stderr, "nexus-server: the store failed while the drivers were ended; their turns are cut when "
             "the server next starts\n");
-        status = 1;
+        status = store_.failed() ? kStoreExit : kFailedExit;
     }
     // The bus hooks released and waited for before the services end: the bus's Redis may be one of them, and a hook
     // asked to release after its Redis has gone leaves its presence key for the next server's hook to wait out

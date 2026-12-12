@@ -267,7 +267,7 @@ Status Journal::open(Recovery& out) {
             const std::string at = dir_ + "/" + name;
             if (!(s = fs_.write_new(at, std::span<const std::uint8_t>(log.data() + cut, log.size() - cut))).is_ok() ||
                 !(s = fs_.sync_dir(dir_)).is_ok())
-                return fail(Status::failed(
+                return fail(Status::io_error(
                     "journal " + dir_ + ": the log is damaged at byte " + std::to_string(cut) + ", with " +
                     std::to_string(whole) + " whole record" + (whole == 1 ? "" : "s") + " after it (to record " +
                     std::to_string(upto) + "); they could not be kept aside in " + at + " (" + s.message() +

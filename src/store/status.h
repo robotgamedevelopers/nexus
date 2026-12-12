@@ -22,6 +22,14 @@ public:
     static Status refused(std::string why) { return Status(Code::Refused, std::move(why)); }
     static Status not_found(std::string why) { return Status(Code::NotFound, std::move(why)); }
     static Status failed(std::string why) { return Status(Code::Failed, std::move(why)); }
+    // Keep an I/O failure distinct from a format rejection or a lock timeout at open.
+    // All three remain Failed to callers that do not supervise the server.
+    static Status io_error(std::string why) {
+        Status s = failed(std::move(why));
+        s.io_error_ = true;
+        return s;
+    }
+    bool is_io_error() const { return io_error_; }
     static Status busy(std::string why) { return Status(Code::Busy, std::move(why)); }
 
     bool is_ok() const { return code_ == Code::Ok; }
@@ -31,6 +39,7 @@ public:
 private:
     Status(Code code, std::string message) : code_(code), message_(std::move(message)) {}
     Code code_ = Code::Ok;
+    bool io_error_ = false;
     std::string message_;
 };
 
