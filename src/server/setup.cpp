@@ -15,6 +15,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -370,6 +373,53 @@ bool venvMatchesLock(const std::string& venv, const std::string& hash) {
     if (hash.empty() || !readFile(venv + "/" + kVenvLockMarker, &had)) return false;
     while (!had.empty() && (had.back() == '\n' || had.back() == '\r' || had.back() == ' ')) had.pop_back();
     return had == hash;
+}
+
+namespace {
+
+// Swaps the two paths in one step, where the system can: Linux renameat2 RENAME_EXCHANGE, macOS renamex_np RENAME_SWAP.
+bool exchangePaths(const std::string& a, const std::string& b) {
+#if defined(__linux__) && defined(SYS_renameat2)
+    constexpr unsigned kExchange = 1u << 1;   // RENAME_EXCHANGE (linux/fs.h)
+    return ::syscall(SYS_renameat2, AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), kExchange) == 0;
+#elif defined(__APPLE__)
+    return ::renamex_np(a.c_str(), b.c_str(), RENAME_SWAP) == 0;
+#else
+    (void)a;
+    (void)b;
+    errno = ENOSYS;
+    return false;
+#endif
+}
+
+} // namespace
+
+bool replaceDir(const std::string& fresh, const std::string& live, std::string* why) {
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(live, ec))) {
+        if (::rename(fresh.c_str(), live.c_str()) == 0) return true;
+        *why = "cannot rename " + fresh + " to " + live + ": " + std::strerror(errno);
+        return false;
+    }
+    if (exchangePaths(fresh, live)) {
+        fs::remove_all(fresh, ec);   // now the old one
+        return true;
+    }
+    // No exchange here (a file system without it): the old one aside as .old, the fresh one in, the old one gone;
+    // put back if the fresh one cannot go in.
+    const std::string old = live + kVenvOldSuffix;
+    fs::remove_all(old, ec);
+    if (::rename(live.c_str(), old.c_str()) != 0) {
+        *why = "cannot rename " + live + " to " + old + ": " + std::strerror(errno);
+        return false;
+    }
+    if (::rename(fresh.c_str(), live.c_str()) != 0) {
+        *why = "cannot rename " + fresh + " to " + live + ": " + std::strerror(errno);
+        (void)::rename(old.c_str(), live.c_str());
+        return false;
+    }
+    fs::remove_all(old, ec);
+    return true;
 }
 
 std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir) {
@@ -1160,14 +1210,28 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         if (o.dryRun) {
             s.did("make the drivers' Python environment " + venv + " with nexus_policy and nexus_rpc");
         } else {
-            const auto steps = pythonSteps(uv, python3, venv, venvPython, executable(venvPython), source);
+            // Never into the venv there: pip and uv keep a package already installed at the pinned version without
+            // checking its hash, so a changed file in it would outlive the lock. The old one stops being ready first
+            // (its marker goes), a fresh one is made beside it from the lock, marked once every step has passed, and
+            // only then put in its place; the running server's drivers use the old one until that moment.
+            std::error_code ec;
+            fs::remove(venv + "/" + kVenvLockMarker, ec);
+            const std::string fresh = venv + kVenvFreshSuffix;
+            fs::remove_all(fresh, ec);
+            const auto steps = pythonSteps(uv, python3, fresh, fresh + "/bin/python", false, source);
             for (const auto& step : steps) {
                 const Run p = ports.run(step, source, false);
-                if (p.code != 0)
+                if (p.code != 0) {
+                    fs::remove_all(fresh, ec);
                     return s.fail(kExitFailed, "`" + step[0] + " " + step[1] + "` for " + venv + " exited " +
                                                std::to_string(p.code) + " (its output is above)");
+                }
             }
-            if (!writeFile(venv + "/" + kVenvLockMarker, venvLock + "\n", 0644, &why)) return s.fail(kExitFailed, why);
+            if (!writeFile(fresh + "/" + kVenvLockMarker, venvLock + "\n", 0644, &why) ||
+                !replaceDir(fresh, venv, &why)) {
+                fs::remove_all(fresh, ec);
+                return s.fail(kExitFailed, why);
+            }
             s.did("made the drivers' Python environment " + venv);
         }
     }

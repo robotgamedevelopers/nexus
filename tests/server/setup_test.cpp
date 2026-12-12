@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -760,6 +761,42 @@ void venvLock() {
     fs::remove_all(root, ec);
 }
 
+// The fresh venv goes in place of the old: what was in the old one (a package file changed at the same version, a stray
+// file) does not survive, nothing is left beside it, and a venv not there yet is a plain rename. Files only.
+void venvSwap() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_venvswap." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string live = (root / "venv").string(), fresh = live + kVenvFreshSuffix;
+    const auto put = [](const std::string& path, const std::string& text) {
+        fs::create_directories(fs::path(path).parent_path());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto get = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    std::string why;
+    // None there yet.
+    put(fresh + "/lib/starlark.py", "first\n");
+    CHECK(replaceDir(fresh, live, &why));
+    CHECK(get(live + "/lib/starlark.py") == "first\n" && !fs::exists(fresh));
+    // One there, changed at the same version and with a stray file: replaced whole.
+    put(live + "/lib/starlark.py", "tampered\n");
+    put(live + "/stray", "x\n");
+    put(fresh + "/lib/starlark.py", "second\n");
+    CHECK(replaceDir(fresh, live, &why));
+    CHECK(get(live + "/lib/starlark.py") == "second\n");
+    CHECK(!fs::exists(live + "/stray") && !fs::exists(fresh) && !fs::exists(live + kVenvOldSuffix));
+    // A fresh one that is not there: refused with why, the old one untouched.
+    why.clear();
+    CHECK(!replaceDir(fresh, live, &why) && !why.empty());
+    CHECK(get(live + "/lib/starlark.py") == "second\n");
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 // The confirm waits for SERVING, not draining, as handover's and install's do: a server still draining at the deadline
@@ -863,8 +900,9 @@ int main(int argc, char** argv) {
     else if (group == "write") writeFails();
     else if (group == "python") python();
     else if (group == "venvlock") venvLock();
+    else if (group == "venvswap") venvSwap();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python|venvlock\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python|venvlock|venvswap\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
