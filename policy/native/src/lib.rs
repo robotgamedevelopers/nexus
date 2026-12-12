@@ -72,7 +72,7 @@ fn stage_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<te
 
 const BUNDLE_FILE: &str = "policy.bundle.json";
 
-// UiBundle.tla Deliver and Edit: the final comparison and rename are one step relative to
+// UiBundle.tla Deliver and LocalEdit: the final comparison and rename are one step relative to
 // nexus-policy apply. Lock a stable sibling, since replacing the bundle changes its inode.
 // Neither compilation nor the wait for a verdict runs under this lock.
 fn publish_bundle(
@@ -1008,6 +1008,59 @@ pub unsafe extern "C" fn nexus_star_close_v1(p: *mut Host) {
 pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
     if !p.is_null() {
         drop(unsafe { CString::from_raw(p) });
+    }
+}
+
+// Split the two writes at publication to exercise the interleavings without a scheduler.
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_verdicts_publish_only_their_own_bytes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        // The former shared staging name might still belong to another writer.
+        let occupied = dir.join("policy.verdict.json.tmp");
+        std::fs::write(&occupied, b"pending")?;
+        let frame = stage_verdict(dir, "local", true, "")?;
+        write_verdict(dir, "server", false, "bad setting")?;
+        assert_eq!(verdict_for(dir, "server"), Some((false, "bad setting".into())));
+        assert_eq!(verdict_for(dir, "local"), None);
+        frame.persist(dir.join(VERDICT_FILE))?;
+        assert_eq!(verdict_for(dir, "local"), Some((true, String::new())));
+        assert_eq!(verdict_for(dir, "server"), None);
+        assert_eq!(std::fs::read(occupied)?, b"pending");
+        assert_eq!(std::fs::read_dir(dir)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn local_apply_wins_on_either_side_of_the_server_commit() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        let path = dir.join(BUNDLE_FILE);
+        apply_bundle(dir, b"old")?;
+        let expected = stamp(b"old");
+
+        // A local apply finished during validation. The server must leave its file alone.
+        apply_bundle(dir, b"edit")?;
+        assert!(!publish_bundle(dir, Some(&expected), |_| panic!("replaced a local edit"))?);
+        assert_eq!(read(&path)?, b"edit");
+
+        // The local writer arrives after comparison, immediately before replacement. Its
+        // separate handle cannot acquire the publication lock until the server is done.
+        let other = std::fs::File::options().read(true).write(true).open(dir.join("policy.bundle.lock"))?;
+        assert!(publish_bundle(dir, Some(&stamp(b"edit")), |target| {
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            std::fs::write(target, b"server")?;
+            Ok(())
+        })?);
+        other.try_lock()?;
+        drop(other);
+        apply_bundle(dir, b"final")?;
+        assert_eq!(read(&path)?, b"final");
+        Ok(())
     }
 }
 
