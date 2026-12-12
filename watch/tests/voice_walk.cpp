@@ -115,11 +115,15 @@ int main(int argc, char** argv) {
     trace.push_back(record("transcript", t.transcript(heard, "Bo, how is the build?"), false, heard, "", "", t));
     const bool choosing = t.phase() == Phase::Choosing;
     const auto prompt = t.choose();
-    trace.push_back(record("choose", choosing, false, 0, routeOf(t.lastMatch(), ais), prompt ? prompt->aiName : "", t));
+    if (!prompt || prompt->aiName != "Bo") {
+        std::fprintf(stderr, "voice_walk: reconnect requires a pending prompt for Bo.\n");
+        return 2;
+    }
+    trace.push_back(record("choose", choosing, false, 0, routeOf(t.lastMatch(), ais), prompt->aiName, t));
     t.lost("gone");
     trace.push_back(record("lost", true, false, 0, "", "", t));
     trace.push_back(record("back", t.back(), false, 0, "", "", t));
-    const auto number = prompt ? prompt->num : 0;
+    const auto number = prompt->num;
     trace.push_back(record("applied", t.applied(number), false, number, "", "", t));
 
     // The reply arrives while locked. Read it once on unlock and exercise both press refusals.
