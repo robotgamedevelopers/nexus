@@ -29,7 +29,8 @@ Step(row) ==
       [] row.op = "observe"  -> L!Observe(row.a)
       [] OTHER               -> FALSE
 
-vars == <<L!vars, pos>>
+\* Give TLC local variables to bind in the terminal UNCHANGED step.
+vars == <<issued, applied, disk, writing, transport, retained, done, pos>>
 Init == L!Init /\ pos = 1
 Next ==
     \/ /\ pos < Len(Trace) /\ pos' = pos + 1 /\ Step(Trace[pos'])
