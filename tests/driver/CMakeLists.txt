@@ -530,7 +530,7 @@ if(TARGET nexus_roadmap_tool)
 endif()
 
 if(TARGET nexus_cairn_test)
-    add_test(NAME driver_cairn COMMAND nexus_cairn_test "${PROJECT_SOURCE_DIR}/tools/cairn")
+    add_test(NAME driver_cairn COMMAND "${CMAKE_BINARY_DIR}/nexus-cairn-test" "${PROJECT_SOURCE_DIR}/tools/cairn")
     set_tests_properties(driver_cairn PROPERTIES LABELS unit TIMEOUT 120)
 endif()
 

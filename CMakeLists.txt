@@ -918,36 +918,19 @@ if(NEXUS_LINK)
         DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/paths.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
         VERBATIM)
     add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
-    # nova-cairn, folded to C++17. Same target name and output path the server finds beside itself.
-    set(cairn_core_srcs
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/util.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/store.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/memory.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/verify.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/selftalk.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/call.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/cli.cpp)
-    add_executable(nexus_cairn_tool
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/main.cpp
-        ${cairn_core_srcs})
-    target_compile_options(nexus_cairn_tool PRIVATE ${NEXUS_WARNINGS})
-    set_target_properties(nexus_cairn_tool PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-        OUTPUT_NAME nexus-cairn
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-    find_package(Threads REQUIRED)
-    add_executable(nexus_cairn_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn/tests/cairn_test.cpp
-        ${cairn_core_srcs})
-    target_include_directories(nexus_cairn_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn")
-    target_compile_options(nexus_cairn_test PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_cairn_test PRIVATE Threads::Threads)
-    set_target_properties(nexus_cairn_test PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    # nova-cairn, folded to C++17. Built via build.sh so it stays out of the root configure's executable list (one program).
+    set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
+    set(cairn_srcs ${cairn_src}/build.sh ${cairn_src}/util.cpp ${cairn_src}/util.hpp
+        ${cairn_src}/store.cpp ${cairn_src}/store.hpp ${cairn_src}/memory.cpp ${cairn_src}/memory.hpp
+        ${cairn_src}/verify.cpp ${cairn_src}/verify.hpp ${cairn_src}/selftalk.cpp ${cairn_src}/selftalk.hpp
+        ${cairn_src}/call.cpp ${cairn_src}/call.hpp ${cairn_src}/cli.cpp ${cairn_src}/cli.hpp)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn-test
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${cairn_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
+        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${cairn_src}/build.sh test ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn-test
+        DEPENDS ${cairn_srcs} ${cairn_src}/main.cpp ${cairn_src}/tests/cairn_test.cpp
+        VERBATIM)
+    add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn-test)
+    add_custom_target(nexus_cairn_test DEPENDS nexus_cairn_tool)
     set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
     # Every source of the helper (run.go and proc_unix.go too, not main.go alone), so a change to any rebuilds it.
     file(GLOB reserve_inputs CONFIGURE_DEPENDS ${reserve_src}/*.go)
