@@ -457,6 +457,7 @@ struct FrameHost {
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.
     std::string dashboardUrl(const std::string& name) const;
+    std::string dashboardId(const std::string& name) const;
     std::string soundScope() const;
     // The account `session`'s tab is signing in to now (startLogin until settleLogin ends it), else empty: the row the
     // sign-in card highlights (AccountPicker::open signingIn).
@@ -518,6 +519,27 @@ private:
         bool blipped = false;                   // its press blipped (blipped_): taken back if it fails
     };
     std::future<UploadResult> upload_;
+    void completeUpload(UploadResult result);
+    struct ActiveUpload {
+        std::string ai, original;
+        sync::SessionId session;
+        size_t tab;
+        bool blipped;
+        std::shared_ptr<std::atomic_bool> cancelled;
+    };
+    std::optional<ActiveUpload> activeUpload_;
+    void cancelUploads(const std::string& ai);
+    // Freeze the target and the goal's ready files on Enter. Later edits and tab changes
+    // must not change what is sent after this upload (UploadOrder.tla).
+    struct Submission {
+        sync::Action action;
+        size_t tab;
+        std::string ai, instance;
+        std::vector<Attachment> files;
+        bool command, afterChoice, blipped;
+    };
+    std::deque<Submission> afterUpload_;
+    void deliver(Submission submission);
     sync::Sessions accountState_;
     std::optional<std::string> serverCapabilities_;   // what the server says it does (LinkState); none: not known
     sync::AttentionReporter viewReporter_;
@@ -643,10 +665,10 @@ private:
     // an AI's logged, the kept drafts saved when they changed, and the notice for a strip without AIs.
     void takeAIs(const sync::Sessions& state);
     // The server's dashboards (sync/dashboards.h): a tab for each in the model (Model::sync_dashboards), and each one's
-    // address by name, which the board opens while that tab shows. A dashboard the window cannot show, a name given
+    // address and profile ID by name. A dashboard the window cannot show, a name or ID given
     // twice, or one past kDashboardsMax gets no tab, and says so on stderr.
     void takeDashboards(const sync::Sessions& state);
-    std::map<std::string, std::string> dashboardUrls_;   // the server's dashboards that have a tab: name to address
+    std::map<std::string, sync::Dashboard> dashboards_;   // by tab name, with its address and stable profile id
     std::optional<std::vector<sync::Dashboard>> dashboardsTaken_;   // the list the server last sent; none before
 };
 

@@ -105,7 +105,11 @@ looks at:
    it can keep the limit here, and starts the harness without a model (`--version`), and, for Codex in a git
    checkout, that the AI can commit there (a lock file made and removed in `.git` from inside its own sandbox); for
    Muse, that a session starts (no prompt is sent), its refusal named in Muse's own words; and
-   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why.
+   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why. A check that runs out of time (the probe's
+   `probe_ms`, or a step past the driver's own deadline, `errno` `ETIMEDOUT`) found nothing wrong, only something
+   slow: it leaves the AI unknown, with what was slow, never not ready, so no tab goes red on a loaded machine (Studio,
+   2026-12-12: the credential broker took 26 s at a load average over 100 and every idle tab of rowan's went red; a
+   timeout is not a failure). A start that really fails still says so in its session.
 
 Each AI is then ready, or not ready with one plain sentence saying why and one action that fixes it. A not-ready AI's
 tab shows its state cursor steady red, never a notice in its transcript (a failure is the log and the red cursor, as for
@@ -560,6 +564,13 @@ and the new name gets a new tab, and the old name's sessions stay with the old n
 one change, which would carry the sessions, the tab and its draft to the new name, is not built (`docs/roadmap.sexp`
 `ai-rename`).
 
+Two AIs linked to the same Claude account on the same machine must use distinct Claude project folders.
+Claude derives the folder name from the working path by replacing punctuation, separators and other
+characters outside ASCII letters and digits with dashes. For example, `/work/a.b`, `/work/a-b` and
+`/work/a/b` would share memory and transcripts. The registry checks the configured instance paths
+even for an account that is not the default. If it reports a collision, rename one working directory
+to differ by a letter or digit and update that instance’s `dir`.
+
 The two files must agree: every account an AI links to is set up in accounts.json, and every default is one of its
 AI's accounts. Moving an instance (its `machine` or `dir`) is an edit like any other, and every session of it is
 told. A session's driver that is running ends once no turn is open (an open turn runs to its end first), and the next
@@ -585,7 +596,7 @@ like any others (an account no longer linked moves, and so on), and their queued
 
 The server's machine is the name the `machine` fields are compared with. It is the server's short host name (the
 `hostname` up to its first `.`), unless the server's config, `~/.nexus/server/config` (one `key value` per line,
-`#` for a comment; `dashboard <url> <name>` lines, one per dashboard tab, are the one setting given more than once,
+`#` for a comment; `dashboard [id=<id>] <url> <name>` lines, one per dashboard tab, are the one setting given more than once,
 `docs/formats.md`), says `machine <name>`, the name the fleet knows it by. An instance is on this server's machine when
 its `machine` equals, ignoring case, either that name or the full host name: on a Mac whose `hostname` is
 `studio.local`, both `studio` and `studio.local` are this machine. When the host name cannot be read and the config

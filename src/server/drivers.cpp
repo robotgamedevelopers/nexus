@@ -2126,7 +2126,8 @@ bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
     const MessageShown how = e.problemCode.empty() ? MessageShown::Quiet :
         driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
     const std::string cause = e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]";
-    if (how == MessageShown::Broken) log(id, "failure (session broken): " + e.text + cause);
+    if (e.problemCode == "rate-limit") log(id, "provider rate limit (no automatic retry): " + e.text + cause);
+    else if (how == MessageShown::Broken) log(id, "failure (session broken): " + e.text + cause);
     else if (e.what == Effect::What::Stopped) log(id, "turn stopped");
     else if (e.what == Effect::What::Cut || !e.problemCode.empty()) log(id, "turn cut short: " + e.text + cause);
     else log(id, e.text + cause);
