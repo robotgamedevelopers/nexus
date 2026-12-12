@@ -375,13 +375,15 @@ std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames) 
         "UV_CONSTRAINT", "UV_BUILD_CONSTRAINT", "UV_PRERELEASE", "UV_RESOLUTION", "UV_EXCLUDE_NEWER",
         "UV_TORCH_BACKEND",
         "UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_PYTHON_DOWNLOADS", "UV_PYTHON_INSTALL_MIRROR",
-        "UV_PYPY_INSTALL_MIRROR", "UV_PYTHON_DOWNLOADS_JSON_URL", "UV_SYSTEM_PYTHON", "UV_BREAK_SYSTEM_PACKAGES"};
-    // Kept: they change only where uv caches, how it waits, what it prints, and whether it trusts the system's
-    // certificates (a company proxy's): none changes what is installed, which the lock's hashes hold.
-    static const char* const kKept[] = {"UV_CACHE_DIR", "UV_NO_CACHE", "UV_NATIVE_TLS", "UV_HTTP_TIMEOUT",
-                                        "UV_REQUEST_TIMEOUT", "UV_HTTP_RETRIES", "UV_CONCURRENT_DOWNLOADS",
-                                        "UV_CONCURRENT_BUILDS", "UV_CONCURRENT_INSTALLS", "UV_NO_PROGRESS",
-                                        "UV_LINK_MODE"};
+        "UV_PYPY_INSTALL_MIRROR", "UV_PYTHON_DOWNLOADS_JSON_URL", "UV_SYSTEM_PYTHON", "UV_BREAK_SYSTEM_PACKAGES",
+        // Where uv caches and how it puts files in the venv change what the venv is: a cache shared by hard link (uv's
+        // Linux default) or symlink carries a write to the live venv into the next one built from it (#1893 review).
+        "UV_CACHE_DIR", "UV_LINK_MODE"};
+    // Kept: they change only how uv waits, what it prints, whether it uses a cache at all (none is safer), and whether
+    // it trusts the system's certificates (a company proxy's): none changes what is installed, which the hashes hold.
+    static const char* const kKept[] = {"UV_NO_CACHE", "UV_NATIVE_TLS", "UV_HTTP_TIMEOUT", "UV_REQUEST_TIMEOUT",
+                                        "UV_HTTP_RETRIES", "UV_CONCURRENT_DOWNLOADS", "UV_CONCURRENT_BUILDS",
+                                        "UV_CONCURRENT_INSTALLS", "UV_NO_PROGRESS"};
     return envCleared("UV_", std::vector<std::string>(std::begin(kAlways), std::end(kAlways)),
                       std::vector<std::string>(std::begin(kKept), std::end(kKept)), envNames);
 }
