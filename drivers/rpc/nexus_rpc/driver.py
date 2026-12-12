@@ -239,7 +239,8 @@ def refused(method, err):
 
 
 class Rpc:
-    def __init__(self, proc):
+    def __init__(self, proc, *, harness=None):
+        self.harness = harness
         self.proc = proc
         self.project_methods = set()
         self.project_session = None
@@ -299,6 +300,16 @@ class Rpc:
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
                 continue    # the answer to one of our approval/decide commands: the outcome comes as events
+            # Codex can report this before thread/start answers. Do not queue it behind a call
+            # that may never return. Once the root thread is known, ignore its children's failures.
+            if (self.harness == "codex" and msg.get("method") == "mcpServer/startupStatus/updated"
+                    and "id" not in msg):
+                params = msg.get("params")
+                if (isinstance(params, dict) and params.get("name") == "nexus" and params.get("status") == "failed"
+                        and (self.goal is None or params.get("threadId") == self.goal.sid)):
+                    why = redacted(params.get("error") or params.get("failureReason"))
+                    raise Failure("Codex could not load the nexus toolbox" + (f": {why}" if why else "."),
+                                  fix="Check the nexus tool server and restart the session.")
             if self.link is not None and msg.get("method") == "mcpServer/forfeited" and "id" not in msg:
                 # The harness ended the connection to the AI's tools: tell it to reconnect (tool_link).
                 params = msg.get("params")
@@ -1541,7 +1552,7 @@ class Turn:
                 raise
             finally:
                 os.close(stderr)
-            rpc = Rpc(proc)
+            rpc = Rpc(proc, harness=self.harness)
             rpc.tail, rpc.started = tail, started
             rpc.names = self.names
             if self.tool_link is not None and self.harness == "muse":
@@ -2177,7 +2188,7 @@ def check_session(args, provider):
             raise
         finally:
             os.close(stderr)
-        rpc = Rpc(proc)
+        rpc = Rpc(proc, harness=args.harness)
         rpc.tail, rpc.started = tail, started
         try:
             await start(rpc, home)

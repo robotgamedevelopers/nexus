@@ -1419,6 +1419,18 @@ class Protocol(unittest.TestCase):
                         self.assertEqual(events[-1]["outcome"], "error")
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
 
+    def test_codex_toolbox_failure_reaches_the_tab_even_when_turn_start_never_answers(self):
+        event = {"method": "mcpServer/startupStatus/updated", "params": {
+            "threadId": "provider-session", "name": "nexus", "status": "failed", "error": "tools/list failed"}}
+        with self.driver("codex") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps({"events": [event]}))
+            reply = self.reply(p, 1)
+            self.assertEqual(reply[-1]["outcome"], "error", reply)
+            self.assertEqual(reply[-2]["code"], "harness", reply)
+            self.assertIn("tools/list failed", reply[-2]["cause"])
+            self.assertIn("nexus tool server", reply[-2]["fix"])
+            self.assertFalse([e for e in reply if e["kind"] == "text"], reply)
+
     def test_antigravity_toolbox_refusal_fails_the_turn_loudly(self):
         # agy 1.5.16 refused Emma's whole toolbox on 2026-11-30 (a lookahead in nexus_sprint's schema): it answered
         # each prompt with its agent executor error as reply text, and a held prompt hung her with nothing shown.

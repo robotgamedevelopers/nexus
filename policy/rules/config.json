@@ -102,6 +102,7 @@
     "effort_unavailable": "{AI}'s {harness} doesn't offer that effort level, so it keeps the one it had. /effort lists the choices.",
     "setting_refused": "{harness} didn't recognise that setting, so {AI} keeps the one it had.",
     "image_not_seen": "{AI} couldn't see a pasted image as a picture and got its file path instead. Details says why.",
+    "toolbox_failed": "{AI}'s tools are unavailable. {cause}",
     "extra_usage": "{AI}'s {harness} account is now using paid extra usage. {AI} carries on."
   },
   "centered_account_menu": true,

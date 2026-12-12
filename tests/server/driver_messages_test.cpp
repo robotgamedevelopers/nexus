@@ -176,6 +176,13 @@ void the_ids_are_the_right_ones() {
                                          "could not be checked.") == "provider_unreachable");
     CHECK(driverMessageId("harness", "Codex reported that application network permission was revoked.") ==
           "provider_access_denied");
+    for (const auto cause : {"Codex could not load the nexus toolbox: RPC handshake failed",
+                             "Antigravity failed the turn: it refused the nexus tool nexus_sprint",
+                             "Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed",
+                             "The harness refused session/new: building toolbox: tools/list failed"}) {
+        CHECK(driverMessageId("harness", cause) == "toolbox_failed");
+    }
+    CHECK(driverMessageShown("toolbox_failed") == MessageShown::Shown);
     CHECK(driverMessageShown("provider_access_denied") == MessageShown::Broken);
     CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
@@ -227,7 +234,7 @@ void the_policy_words_every_shown_id() {
     for (const auto id : driverMessageIds()) {
         if (driverMessageShown(id) == MessageShown::Shown) shown.push_back(id);
     }
-    CHECK(shown.size() == 6);
+    CHECK(shown.size() == 7);
     for (const auto id : shown) {
         if (words.find("\"" + std::string(id) + "\":") == std::string::npos) {
             std::fprintf(stderr, "policy/rules/config.json driver_messages words no %.*s\n", int(id.size()), id.data());
@@ -241,6 +248,8 @@ void the_policy_words_every_shown_id() {
         return hub.policyNotice("driver_error", {{"id", std::string(id)}, {"ai", ai}, {"harness", harnessName(harness)},
                                                  {"harness_id", harness}, {"cause", causeInWords(cause)}});
     };
+    CHECK(said("toolbox_failed", "ada", "codex", "Codex could not load the nexus toolbox: handshake failed") ==
+          "Ada's tools are unavailable. Codex could not load the nexus toolbox: handshake failed");
     CHECK(said("extra_usage", "rowan", "claude") == "Rowan's Claude account is now using paid extra usage. Rowan carries on.");
     CHECK(said("model_unavailable", "ada", "codex") ==
           "Ada's Codex doesn't offer that model, so it keeps the one it had. /model lists the choices.");
