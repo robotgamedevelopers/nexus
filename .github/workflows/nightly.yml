@@ -54,6 +54,20 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: The machine's packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=()
+          for package in libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev pkg-config \
+              fonts-dejavu-core zlib1g-dev libssl-dev lld clang; do
+            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
+          done
+          if [ ${#need[@]} -gt 0 ]; then
+            echo "::error::$(hostname -s) lacks ${need[*]}: they are fleet runner packages; run nova-fleet runner-packages -- -l $(hostname -s)"
+            exit 1
+          fi
       - uses: ./.github/actions/fleet-build
         with:
           name: mock-first-run-${{ matrix.config }}
