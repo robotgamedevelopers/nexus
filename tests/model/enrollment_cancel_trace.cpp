@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
             if (phase == 8) desk.exited("account", 1, "stopped");
             const auto before = *desk.stateOf(1);
             const bool matching = flags & 1, owner = flags & 2, nonempty = flags & 4;
-            const auto id = (matching || fault == "id") ? 1 : 2;
+            const SessionId id = (matching || fault == "id") ? 1u : 2u;
             const std::string token = !nonempty ? "" : (owner || fault == "owner") ? "window" : "other";
             const auto effects = desk.cancel(id, token);
             const auto after = *desk.stateOf(1);
