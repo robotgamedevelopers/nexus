@@ -34,11 +34,11 @@ public:
             try {
                 result = work_.get();
             } catch (...) {
-                result = failed;
+                result = R"({"ok":false,"unknown":true,"why":"The window could not return a settings receipt."})";
             }
             if (running_) {
                 if (result.size() > sync::kMaxClientCallBytes)
-                    result = R"({"ok":false,"why":"The settings reply is too large."})";
+                    result = R"({"ok":false,"unknown":true,"why":"The settings reply is too large."})";
                 return reply(running_, std::move(result));
             }
         }

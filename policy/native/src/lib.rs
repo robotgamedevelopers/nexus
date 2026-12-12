@@ -929,7 +929,7 @@ pub unsafe extern "C" fn nexus_ui_v1(
     .unwrap_or_else(|_| Err(anyhow!("the customization layer panicked")));
     message(
         match result {
-            Ok(answer) => answer,
+            Ok(answer) => ui_layer::bounded_reply(answer),
             Err(e) => json!({"ok": false, "why": format!("{e:#}")}),
         }
         .to_string(),

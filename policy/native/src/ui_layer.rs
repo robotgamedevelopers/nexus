@@ -320,6 +320,44 @@ pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan
     Ok(Plan { settings: after, entry, text })
 }
 
+// The relay counts bytes of the encoded JSON (sync::kMaxClientCallBytes).
+const REPLY_BYTES: usize = 128 * 1024;
+
+pub(crate) fn bounded_reply(mut answer: Value) -> Value {
+    if (answer.get("versioned").is_none() && answer.get("history").is_none())
+        || answer.to_string().len() <= REPLY_BYTES
+    {
+        return answer;
+    }
+    if answer.get("versioned").is_some() {
+        // Publication has already happened. Never turn a large before/after pair into a refusal.
+        let mut receipt = json!({"ok": true, "versioned": answer["versioned"],
+                                 "text": "Settings applied. The details exceed the reply limit."});
+        if answer.get("warning").is_some() {
+            receipt["warning"] = json!("The change may be missing from undo history.");
+        }
+        return receipt;
+    }
+    let Some(entries) = answer.get_mut("history").and_then(Value::as_array_mut) else {
+        return answer;
+    };
+    // Reserve the envelope with the largest possible omitted count. Keep a contiguous
+    // newest suffix in chronological order, including only whole JSON objects.
+    let mut summary = json!({"ok": true, "history": [], "omitted": entries.len(), "local_history": HISTORY_FILE});
+    let mut bytes = summary.to_string().len();
+    let mut omitted = entries.len();
+    for entry in entries.iter().rev() {
+        bytes += entry.to_string().len() + usize::from(omitted < entries.len());
+        if bytes > REPLY_BYTES {
+            break;
+        }
+        omitted -= 1;
+    }
+    summary["omitted"] = json!(omitted);
+    summary["history"] = Value::Array(entries.split_off(omitted));
+    summary
+}
+
 /// What show answers: for `key`, its effective value, the person's value and the shipped one, and whether it is locked;
 /// for no key, the effective settings of every client key, the person's layer and the locked list.
 pub fn show(shipped: &Value, settings: &Value, key: Option<&str>) -> Result<Value> {
@@ -355,6 +393,40 @@ pub fn show(shipped: &Value, settings: &Value, key: Option<&str>) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_whole_recent_entries_within_the_encoded_byte_limit() {
+        let small = json!({"ok":true, "history":[{"n":0}]});
+        assert_eq!(bounded_reply(small.clone()), small);
+        let rows: Vec<_> = (0..3).map(|n| json!({"n": n, "who": "é\n".repeat(15000)})).collect();
+        let answer = bounded_reply(json!({"ok":true, "history":rows}));
+        assert_eq!(answer["omitted"], 1);
+        assert_eq!(answer["local_history"], HISTORY_FILE);
+        assert_eq!(answer["history"], json!(&rows[1..]));
+        assert!(answer.to_string().len() <= REPLY_BYTES);
+
+        let huge = json!({"ok":true, "history":[{"n":0}, {"n":1,"before":"x".repeat(REPLY_BYTES)}]});
+        let answer = bounded_reply(huge);
+        assert_eq!(answer["omitted"], 2);
+        assert_eq!(answer["history"], json!([]));
+        assert_eq!(answer["ok"], true);
+    }
+
+    #[test]
+    fn a_large_change_still_reports_publication_and_history_status() {
+        for versioned in [true, false] {
+            let mut receipt = json!({"ok":true, "text":"changed", "versioned":versioned});
+            assert_eq!(bounded_reply(receipt.clone()), receipt);
+            receipt["entry"] = json!({"before":"x".repeat(REPLY_BYTES)});
+            assert!(bounded_reply(receipt.clone()).get("warning").is_none());
+            receipt["warning"] = json!("history could not be saved");
+            let answer = bounded_reply(receipt);
+            assert_eq!(answer["ok"], true);
+            assert_eq!(answer["versioned"], versioned);
+            assert!(answer["warning"].is_string() && answer.get("entry").is_none());
+            assert!(answer.to_string().len() <= REPLY_BYTES);
+        }
+    }
 
     fn request(verb: &str, key: &str, value: Option<Value>) -> Value {
         let mut r = json!({"verb": verb, "key": key, "who": "the person", "ai": "rowan", "time": "2026-11-30T12:00:00Z"});
