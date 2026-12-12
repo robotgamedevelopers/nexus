@@ -1723,6 +1723,19 @@ if(NEXUS_SERVER_PARTS)
     # A server that ignores NEXUS_HOUSEKEEPING=off starts a timer or pressure run the spec has no step for.
     tlc_test(tlc_housekeeping_trace_faulty_unscheduled HousekeepingTrace HousekeepingTrace.cfg deadlock
              SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500 FAULTY unscheduled)
+    add_executable(terminal_pointer_walk terminal_pointer_walk.cpp)
+    target_include_directories(terminal_pointer_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(terminal_pointer_walk PRIVATE ${warnings})
+    add_dependencies(model_checks terminal_pointer_walk)
+    tlc_test(tlc_terminals_pointer_spec TerminalPointer TerminalPointer.cfg pass)
+    tlc_test(tlc_terminals_pointer_orphan TerminalPointer witnesses/WTerminalPointer.cfg invariant
+             PROPERTY OnlyOwnRelease)
+    tlc_test(tlc_terminals_pointer_trace TerminalPointerTrace TerminalPointerTrace.cfg pass
+             SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1 STEPS 200)
+    tlc_test(tlc_terminals_pointer_faulty TerminalPointerTrace TerminalPointerTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1
+             STEPS 200 FAULTY shift)
+
     # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
     # ServerTerminalsTrace.tla.
     add_executable(terminals_walk terminals_walk.cpp)

@@ -11,9 +11,9 @@
 //     closed and opened again) gets a tab of its own at the end of the terminals, the selection staying where it was:
 //     a window that links again finds every terminal as it left it.
 //   - Keys, text and pastes typed while the tab shows go to the shell as TerminalInput, translated by the screen's own
-//     input rules under the modes the program set (TerminalView::modes, which the paint sets on the copy); a release
-//     and a pointer are the view's (selection, scrolling). The key row (Escape, Tab, Control, the arrows) sends the
-//     same as the keys would.
+//     input rules under the modes the program set (TerminalView::modes, which the paint sets on the copy); the pointer goes
+//     to the program only under its mouse modes. Shift leaves selection to the view. The key row (Escape, Tab,
+//     Control, the arrows) sends the same as the keys would.
 //   - The view's extent, when it changes, goes to the server as TerminalResize.
 //   - A shell that ended stays in its tab with the line that says how (the server writes it on the screen) and takes
 //     no input; one lost to the server's restart shows kTerminalRestarted; either stays until the tab is closed. One
@@ -43,6 +43,7 @@
 #include "sync/actions.h"
 #include "sync/sessions.h"
 #include "sync/terminal_state.h"
+#include "terminal_pointer.h"
 #include "view.h"
 
 struct PrTerminal;
@@ -95,7 +96,7 @@ public:
     // Whether a new terminal can be asked for now: the server runs them, is heard, and runs fewer than its most.
     bool available() const override;
 
-    // An event while the tab `id` shows: a key, text or paste goes to its shell (true, taken); the rest is the view's.
+    // An event while the tab `id` shows: its shell takes keys, text, paste and requested mouse reports.
     bool typed(std::size_t id, const PrAppEvent& e) override;
     // The key row's keys: the bytes the screen's input rules make of `key` with `modifiers`, sent to the tab's shell.
     void key(std::size_t id, PrAppKey key, PrAppModifierFlags modifiers);
@@ -116,6 +117,9 @@ public:
 
 private:
     struct Tab {
+        TerminalPointer capture;
+        std::uint8_t button = 0;
+        PrVec2 lastPoint{};
         std::string opener;                 // the token this window named it by; empty for one adopted
         std::uint64_t createAction = 0;     // the number of its TerminalCreate, while it waits for its terminal
         sync::TerminalId terminal = 0;      // 0 while it waits
@@ -133,6 +137,8 @@ private:
 
     Tab* find(std::size_t id);
     void paint(Tab& t);
+    bool pointer(Tab& t, const PrAppEvent& e);
+    void cancelPointer(Tab& t);
     void send(sync::Action action);
     void sendBytes(Tab& t, std::string bytes);
     PrTextFontDesc font(const PrFontFamily& family) const;

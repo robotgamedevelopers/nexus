@@ -241,6 +241,21 @@ void mouseReports() {
     wheel.scroll.delta.y = -1;
     CHECK(w.host.event(wheel));
     report("\x1b[<64;", 'M');
+    CHECK(pointer(PrAppEventKind_PointerDown, at));
+    report("\x1b[<0;", 'M');
+    w.terminals->update(w.model.tab(w.model.active()).id);  // hidden with a press outstanding
+    report("\x1b[<0;", 'm');
+    pointer(PrAppEventKind_PointerUp, at);
+    CHECK(w.link.sent.empty());
+    w.serve("1003,1006");
+    w.frame();
+    w.link.sent.clear();
+    CHECK(pointer(PrAppEventKind_PointerMove, {at.x + 20, at.y}));
+    report("\x1b[<35;", 'M');
+    CHECK(pointer(PrAppEventKind_PointerDown, at));
+    report("\x1b[<0;", 'M');
+    CHECK(pointer(PrAppEventKind_PointerCancel, {}));
+    report("\x1b[<0;", 'm');
     w.serve();
     w.frame();
     w.link.sent.clear();
