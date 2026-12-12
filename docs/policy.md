@@ -385,6 +385,12 @@ none of the login's GH_* or GITHUB_* variables (`src/server/github_call.h`). Wha
 extension and alias commands never run, and no `--jq` naming the environment does. A release goes through the
 repository's own release tool (`tools/release.py` today), never a bare tag.
 
+The RPC compatibility broker uses the same server tables. Its separately installed wheel carries a generated
+snapshot in `drivers/rpc/nexus_rpc/github_policy.json`. Run `python3 drivers/rpc/test_github_policy.py --write`
+after editing the literal tables in `policy/rules/server/github.star`. Review the resulting change before updating
+the SHA-256 pin in `broker_tools.py`. Missing or mismatched data refuses GitHub calls. The driver never loads a
+conversation's policy files. The parity test compares allowed arguments and refusals with the reviewed release.
+
 ## The process wall
 
 Glenn, 2026-11-30: "by default it accesses the one work directory where the AIs are under, and tmp dirs and that's
