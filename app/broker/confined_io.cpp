@@ -301,7 +301,33 @@ void discard_copy(HANDLE file) {
     (void)SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition));
 }
 
-// The native FileRenameInformation class accepts a directory handle and a relative leaf.
+// A replacement inherits the directory's descriptor. Refuse before copying any bytes if that
+// would change the existing owner, group or DACL. Compare the same self-relative projection of
+// each descriptor, including ACL control flags. A comparison we cannot make is a refusal.
+bool copy_descriptor(HANDLE file, std::vector<unsigned char>& descriptor) {
+    constexpr SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                            DACL_SECURITY_INFORMATION;
+    DWORD bytes = 0;
+    if (GetKernelObjectSecurity(file, fields, nullptr, 0, &bytes) ||
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes == 0) return false;
+    descriptor.resize(bytes);
+    return GetKernelObjectSecurity(file, fields, descriptor.data(), bytes, &bytes) != 0 &&
+           bytes == descriptor.size();
+}
+
+// Only the unnamed data stream is copied. Reject named streams, including a list too long
+// for this single-entry buffer, rather than quietly dropping them when replacing the file.
+bool only_default_stream(HANDLE file) {
+    alignas(FILE_STREAM_INFO) unsigned char storage[sizeof(FILE_STREAM_INFO) + 64]{};
+    if (!GetFileInformationByHandleEx(file, FileStreamInfo, storage, static_cast<DWORD>(sizeof(storage)))) return false;
+    const auto* stream = reinterpret_cast<const FILE_STREAM_INFO*>(storage);
+    constexpr wchar_t unnamed[] = L"::$DATA";
+    constexpr auto bytes = sizeof(unnamed) - sizeof(wchar_t);
+    return stream->NextEntryOffset == 0 && stream->StreamNameLength == bytes &&
+           std::memcmp(stream->StreamName, unnamed, bytes) == 0;
+}
+
+// Both native rename classes accept a directory handle and a relative leaf.
 bool publish_copy(HANDLE file, HANDLE parent, const std::wstring& leaf) {
     using SetInfo = LONG(NTAPI*)(HANDLE, NtIoStatusBlock*, PVOID, ULONG, ULONG);
     const auto module = GetModuleHandleW(L"ntdll.dll");
@@ -311,11 +337,24 @@ bool publish_copy(HANDLE file, HANDLE parent, const std::wstring& leaf) {
     const auto bytes = static_cast<DWORD>(leaf.size() * sizeof(wchar_t));
     std::vector<unsigned char> storage(sizeof(FILE_RENAME_INFO) + bytes);
     auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
-    info->ReplaceIfExists = TRUE;
+    // FileRenameInformationEx interprets the first DWORD as flags, even when the SDK
+    // declares only the legacy BOOLEAN field. Existing readers keep the old snapshot.
+    constexpr ULONG flags = 0x01UL | 0x02UL;  // REPLACE_IF_EXISTS | POSIX_SEMANTICS
+    std::memcpy(storage.data(), &flags, sizeof(flags));
     info->RootDirectory = parent;
     info->FileNameLength = bytes;
     std::memcpy(info->FileName, leaf.data(), bytes);
     NtIoStatusBlock io{};
+    constexpr ULONG fileRenameInformationEx = 65;
+    const LONG status = set(file, &io, info, static_cast<ULONG>(storage.size()), fileRenameInformationEx);
+    if (status >= 0) return true;
+    constexpr LONG invalidClass = static_cast<LONG>(0xC0000003UL);
+    constexpr LONG unsupported = static_cast<LONG>(0xC00000BBUL);
+    if (status != invalidClass && status != kStatusInvalidParameter && status != unsupported) return false;
+    // Older Windows and filesystems can replace a closed destination with the legacy class.
+    // Do not retry sharing, permission or I/O errors and never truncate a live destination.
+    constexpr ULONG replace = 1;
+    std::memcpy(storage.data(), &replace, sizeof(replace));
     constexpr ULONG fileRenameInformation = 10;
     return set(file, &io, info, static_cast<ULONG>(storage.size()), fileRenameInformation) >= 0;
 }
@@ -577,10 +616,15 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     std::vector<Handle> held;
     // Validate an existing leaf without creating an empty file at the public name.
     LONG status = 0;
-    Handle previous = win_open_beneath(root, parts, GENERIC_WRITE, kFileOpen, held, &status);
+    std::vector<unsigned char> original;
+    Handle previous = win_open_beneath(root, parts, GENERIC_WRITE | READ_CONTROL, kFileOpen, held, &status);
     if (previous.ok()) {
         if (!win_plain_single_file(previous.h)) {
             why = "SSH REFUSED: copy_from destination must be a regular file with one link and no reparse point";
+            return false;
+        }
+        if (!only_default_stream(previous.h) || !copy_descriptor(previous.h, original)) {
+            why = "SSH REFUSED: cannot preserve copy_from destination streams or permissions";
             return false;
         }
         previous = Handle{};
@@ -594,10 +638,19 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     for (;;) {
         const auto temp = u8_to_w(copy_temp_name(parts.back()));
         status = 0;
-        pending = nt_open_at(parent, temp, GENERIC_WRITE | DELETE, 0, kFileCreate, kFileNonDirectoryFile, &status);
+        pending = nt_open_at(parent, temp, GENERIC_WRITE | DELETE | READ_CONTROL, 0, kFileCreate,
+                             kFileNonDirectoryFile, &status);
         if (pending.ok()) break;
         if (status != kNameCollision) {
             why = "SSH REFUSED: cannot create copy_from temporary file in destination directory";
+            return false;
+        }
+    }
+    if (!original.empty()) {
+        std::vector<unsigned char> replacement;
+        if (!copy_descriptor(pending.h, replacement) || replacement != original) {
+            discard_copy(pending.h);
+            why = "SSH REFUSED: replacement would change copy_from destination permissions";
             return false;
         }
     }
