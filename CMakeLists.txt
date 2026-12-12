@@ -1337,6 +1337,15 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
     set_tests_properties(build_unit_deploy_node_modules_detects_skip_missing PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
+    # The deploy's guards (tests/build/deploy_guards_test.py): a commit behind the last deployed one is refused, a
+    # policy runtime that cannot import the new policy gets its old modules back, and the ssh gate and the attachment
+    # receiver already installed follow the deployed commit.
+    find_program(NEXUS_DEPLOY_PYTHON3 python3)
+    if(NEXUS_DEPLOY_PYTHON3)
+        add_test(NAME build_unit_deploy_guards COMMAND "${NEXUS_DEPLOY_PYTHON3}" -I
+            "${PROJECT_SOURCE_DIR}/tests/build/deploy_guards_test.py" "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(build_unit_deploy_guards PROPERTIES LABELS unit TIMEOUT 60)
+    endif()
 endif()
 
 # The same deploy restarts the window onto the new app (never during a sign-in) before it applies the new window
