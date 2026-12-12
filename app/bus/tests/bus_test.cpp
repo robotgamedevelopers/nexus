@@ -961,6 +961,11 @@ void test_time_and_schedule_integer_bounds() {
     check(next_due(0, 1, kMax) == kMax, "time-bounds: next_due saturates steps+1 overflow");
     check(next_due(kMax - 5, 10, kMax) == kMax, "time-bounds: next_due saturates start+offset overflow");
     check(next_due(1000, 60'000ull, 1061'000ull) == 1081'000ull, "time-bounds: next_due normal");
+
+    // Multi-byte UTF-8 (>= 0x80) and UINT64_MAX formatting must work cleanly under -Wsign-conversion & UBSan.
+    check(utf8_chars("a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x9A\x80") == 4, "time-bounds: utf8_chars multi-byte");
+    check(!utc_time(kMax).empty(), "time-bounds: utc_time near UINT64_MAX");
+    check(!utc_minute(kMax).empty(), "time-bounds: utc_minute near UINT64_MAX");
 }
 
 int main() {
