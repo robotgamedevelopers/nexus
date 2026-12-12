@@ -141,7 +141,9 @@ public: virtual ~Observer() = default;
 
 struct Options {
     SchemaVersion core_version{1, 0};
-    std::int64_t check_timeout_ms = 30000, probation_ms = kProbationMs, heartbeat_timeout_ms = 5000;
+    // 60 s each (record::Config heartbeat_timeout_ms says why): a candidate slow to start, or a peer slow to beat, on a
+    // loaded machine is slow, not failed; an exit or a failed self-check is still seen at once.
+    std::int64_t check_timeout_ms = 60000, probation_ms = kProbationMs, heartbeat_timeout_ms = 60000;
     std::int64_t crash_loop_window_ms = 300000, max_frame_wait_ms = 32;
     int crash_loop_limit = 3;
     bool monitor_running_heartbeats = true, headless = false, monitor_idle_heartbeats = false;

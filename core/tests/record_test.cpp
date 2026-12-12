@@ -440,6 +440,9 @@ void config_reader(const std::string& root) {
     CHECK(!cfg.found && cfg.first_start_deadline_ms == 60000 && cfg.first_start_poll_ms == 100 &&
           cfg.probation_ms == 120000 && cfg.ballast_bytes == record::default_ballast_bytes &&
           cfg.slot_bytes == record::default_slot_bytes);
+    // Slow, not hung (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be
+    // slower."): a side is hung only after 60 s without a beat.
+    CHECK(cfg.heartbeat_timeout_ms == 60000);
 
     write_raw(dir + "/config",
               "# core configuration\r\n"

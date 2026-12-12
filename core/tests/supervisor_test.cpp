@@ -1004,6 +1004,10 @@ void test_candidate_handover_isolated_until_promotion() {
 }
 
 int main() {
+    // Slow, not failed (Glenn, 2026-12-12: "It's just us being overloaded. We shouldn't be red because we are
+    // overloaded. We should just be slower."): a candidate gets 60 s to start, and a peer is hung only after 60 s
+    // with no beat; an exit is still seen at once.
+    CHECK(supervisor::Options{}.check_timeout_ms == 60000 && supervisor::Options{}.heartbeat_timeout_ms == 60000);
     test_place_and_refusals();
     test_acceptance_failure_modes();
     test_promotion_and_handover();
