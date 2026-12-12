@@ -13,31 +13,36 @@
 set -euo pipefail
 
 prepare() {
-    local root=$1 key=$2
+    local root=${1%/} key=$2
+    [ -n "$root" ] || root=/
+    case "$key" in
+        ""|.|..|*/*|*[!A-Za-z0-9._-]*)
+            echo "::error::tailscale-cache.sh: invalid cache key '$key'" >&2
+            exit 2
+            ;;
+    esac
     local dir="$root/$key"
+    mkdir -p "$root"
+    local lock="$root/prune.lock"
+    [ ! -L "$lock" ] || { echo "::error::tailscale-cache.sh: $lock is a symlink" >&2; exit 1; }
+    exec 9>>"$lock"
+    python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
     mkdir -p "$dir/go/mod" "$dir/go/build"
     touch "$dir"
-    lock="$root/prune.lock"
-    # The lock is a file made with O_EXCL (bash's noclobber), not a directory: mkdir is not atomic everywhere (the
-    # uutils mkdir of Ubuntu 26.04 lets two concurrent calls both succeed, seen on intel).
-    until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
-        if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
-        sleep 0.2
-    done
-    trap 'rm -f "$lock"' EXIT
     # Go's module cache is read-only, hence the chmod before the removal: one directory at a time, chmod then rm, since
     # find's `-exec chmod {} + -exec rm {} +` runs its two batches in no set order (macOS's find ran rm first).
     local old list
     list=$(mktemp)
-    find "$root" -mindepth 1 -maxdepth 1 -type d ! -path "$dir" -mtime +7 -print0 > "$list"
+    trap 'rm -f "${list:-}"' RETURN
+    find "$root" -mindepth 1 -maxdepth 1 -type d ! -name "$key" -mtime +7 -print0 > "$list"
     while IFS= read -r -d '' old; do
         echo "$old" >&2
         chmod -R u+w "$old"
         rm -rf "$old"
     done < "$list"
-    rm "$list"
-    rm "$lock"
-    trap - EXIT
+    rm -f "$list"
+    list=""
+    exec 9>&-
     echo "$dir"
 }
 
@@ -68,7 +73,7 @@ selftest() {
         done
         [ "$failed" = 0 ] || exit 1
         local left
-        left=$(cd "$root" && ls -A | sort | tr '\n' ' ')
+        left=$(cd "$root" && ls -A | grep -vx 'prune\.lock' | sort | tr '\n' ' ')
         if [ "$left" != "fresh " ]; then
             echo "selftest: round $round left '$left' in the root, not 'fresh' alone" >&2
             exit 1

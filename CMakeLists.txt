@@ -101,6 +101,15 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    if(UNIX)
+        find_package(Python3 3.9 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME v2_ci_helpers_security
+                COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/ci/ci_helpers_security_test.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(v2_ci_helpers_security PROPERTIES LABELS unit TIMEOUT 30)
+        endif()
+    endif()
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -1342,6 +1351,15 @@ endif()
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
 # says which (tests/tiers.txt names these tests where it is on).
+if(UNIX)
+    find_package(Python3 3.9 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME build_unit_ci_helpers_security
+            COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/ci/ci_helpers_security_test.py"
+                    "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(build_unit_ci_helpers_security PROPERTIES LABELS unit TIMEOUT 30)
+    endif()
+endif()
 set(NEXUS_POLICY_TOOL_TESTS OFF)
 if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(NEXUS_POLICY_TOOL_TESTS ON)

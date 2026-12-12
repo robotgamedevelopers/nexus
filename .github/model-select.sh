@@ -25,6 +25,7 @@ for row in "${rows[@]}"; do
   if [ -z "$got" ]; then echo "::error::the row '$row' selects no model test" >&2; exit 1; fi
   names="$names $got"
 done
+set -f
 picked=$(printf '%s\n' $names | LC_ALL=C sort -u | awk -v i="$i" -v n="$n" '(NR - i) % n == 0 && NR >= i')
 if [ -z "$picked" ]; then echo "::error::slice $slice of these rows selects no model test" >&2; exit 1; fi
 printf '^(%s)$\n' "$(printf '%s\n' $picked | paste -sd'|' -)"

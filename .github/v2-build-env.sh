@@ -20,7 +20,7 @@
 set -euo pipefail
 name=${1:?usage: v2env=\$(bash .github/v2-build-env.sh NAME); eval \"\$v2env\"}
 case "$name" in
-  *[!A-Za-z0-9._-]*) echo "::error::v2-build-env.sh: '$name' is not a plain directory name" >&2; exit 1 ;;
+  ""|.|..|*..*|*[!A-Za-z0-9._-]*) echo "::error::v2-build-env.sh: '$name' is not a plain directory name" >&2; exit 1 ;;
 esac
 if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
   echo "::error::v2-build-env.sh runs only on the fleet's own runners, not on '${RUNNER_ENVIRONMENT:-}' ones" >&2
@@ -40,7 +40,12 @@ if [ ${#missing[@]} -gt 0 ]; then
   exit 1
 fi
 build="$RUNNER_WORKSPACE/v2-build/$name"
-case "$build" in "$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout" >&2; exit 1 ;; esac
+case "$build" in
+  "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout" >&2; exit 1 ;;
+esac
+case "$GITHUB_WORKSPACE" in
+  "$build"|"$build"/*) echo "::error::the checkout $GITHUB_WORKSPACE is inside the build directory $build" >&2; exit 1 ;;
+esac
 mkdir -p "$build" "$caches/ccache"
 # The runner this directory belongs to, written once: a directory that names another runner is not this one's.
 if [ -f "$build/.nexus-ci-runner" ] && [ "$(cat "$build/.nexus-ci-runner")" != "$RUNNER_NAME" ]; then
@@ -71,6 +76,10 @@ vars=(
   "TEST_JOBS=$cores"
 )
 for v in "${vars[@]}"; do
+  case "$v" in
+    *$'
+'*|*$''*) echo "::error::v2-build-env.sh: variable contains newline: ${v%%=*}" >&2; exit 1 ;;
+  esac
   printf 'export %q\n' "$v"
   if [ -n "${GITHUB_ENV:-}" ]; then echo "$v" >> "$GITHUB_ENV"; fi
 done

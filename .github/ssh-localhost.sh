@@ -31,7 +31,10 @@ if [ "${1-}" = --stop ]; then
     echo "no sshd.pid under $dir: this job's sshd never started, nothing to stop"
     exit 0
   fi
-  pid=$(cat "$dir/sshd.pid")
+  pid=$(cat "$dir/sshd.pid"); pid=${pid%$'\r'}
+  case "$pid" in
+    ''|*[!0-9]*|0*) echo "::error::invalid sshd.pid '$pid' under $dir" >&2; exit 1 ;;
+  esac
   if ! kill -0 "$pid" 2>/dev/null; then
     echo "this job's sshd (pid $pid) has already ended"
     exit 0
@@ -51,7 +54,11 @@ if [ ! -x "$sshd" ]; then
   exit 1
 fi
 if [ -f "$dir/sshd.pid" ]; then
-  kill "$(cat "$dir/sshd.pid")" 2>/dev/null || true
+  old_pid=$(cat "$dir/sshd.pid"); old_pid=${old_pid%$'\r'}
+  case "$old_pid" in
+    ''|*[!0-9]*|0*) ;;
+    *) kill "$old_pid" 2>/dev/null || true ;;
+  esac
 fi
 rm -rf "$dir"
 mkdir -p "$dir"
@@ -97,9 +104,10 @@ Host localhost
   StrictHostKeyChecking yes
   CheckHostIP no
 EOF
+dir_sq=${dir//\'/\'\\\'\'}
 cat > "$dir/ssh" <<EOF
 #!/bin/sh
-exec /usr/bin/ssh -F "$dir/ssh_config" "\$@"
+exec /usr/bin/ssh -F '$dir_sq/ssh_config' "\$@"
 EOF
 chmod 755 "$dir/ssh"
 for _ in $(seq 50); do
