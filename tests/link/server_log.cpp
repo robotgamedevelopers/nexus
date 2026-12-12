@@ -142,10 +142,6 @@ int main(int argc, char** argv) {
     // An unknown key in the config: one more line of the server's own, written before it serves.
     CHECK(writeFile(dir + "/config", "port 9\n", 0600));
 
-    // Begin at the size limit. Both the server and its relay must follow the new name,
-    // even though each inherited a descriptor for the file now named server.log.1.
-    CHECK(writeFile(log, "previous generation\n", 0600));
-    CHECK(::truncate(log.c_str(), 16 * 1024 * 1024) == 0);
     const pid_t pid = start({server, "serve", "--dir", dir}, log);
     CHECK(pid > 0);
     CHECK(waitUntil([&] { return run({server, "status", "--dir", dir}) == 0; }, 30));
@@ -155,9 +151,6 @@ int main(int argc, char** argv) {
     int status = 0;
     CHECK(waitUntil([&] { return ::waitpid(pid, &status, WNOHANG) == pid; }, 30));
 
-    struct stat previous{}, current{};
-    CHECK(::stat((log + ".1").c_str(), &previous) == 0 && previous.st_size == 16 * 1024 * 1024);
-    CHECK(::stat(log.c_str(), &current) == 0 && (current.st_mode & 0777) == 0600 && current.st_ino != previous.st_ino);
     const std::string text = readFile(log);
     std::istringstream lines(text);
     std::string line;

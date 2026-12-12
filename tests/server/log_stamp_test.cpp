@@ -75,45 +75,6 @@ void lines() {
 // Each write is whole lines: a line's start is held until its end comes, so the other writer of server.log (the
 // relay, or the server) never puts its line in the middle of one.
 void whole() {
-    // One shared allowance, including stamps. Report only the input bytes dropped.
-    {
-        RelayBudget budget;
-        const auto full = std::string(RelayBudget::kBytes - kStampSize - 1, 'x') + "\n";
-        CHECK(budget.take(full, 100) == stamp(100) + full);
-        CHECK(budget.take("extra\n", 101).empty());
-        CHECK(budget.take("extra again\n", 60099).empty());
-        CHECK(budget.waitMs(60099) == 1);
-        CHECK(budget.waitMs(60100) == 0);
-        CHECK(budget.take({}, 60100) == stamp(60100) +
-            "nexus-server: driver and helper log limit reached, dropped 2 lines, 18 input bytes\n");
-        CHECK(budget.waitMs(60100) == -1);
-        CHECK(budget.take("after\n", 60101) == stamp(60101) + "after\n");
-        CHECK(budget.take(full, 60102).empty());
-        CHECK(budget.waitMs(0) == 0);
-        CHECK(budget.take("after clock reset\n", 0) == stamp(0) +
-            "nexus-server: driver and helper log limit reached, dropped 1 line, 1048551 input bytes\n" +
-            stamp(0) + "after clock reset\n");
-        CHECK(budget.take({}, 1, true).empty());
-    }
-    {
-        RelayBudget budget;
-        CHECK(budget.take("good\npartial", 10) == stamp(10) + "good\n");
-        CHECK(budget.take(std::string(RelayBudget::kBytes, 'x'), 11).empty());
-        CHECK(budget.take("\ny", 12).empty());
-        CHECK(budget.take({}, 13, true) == stamp(13) +
-            "nexus-server: driver and helper log limit reached, dropped 2 lines, 1048585 input bytes\n");
-        CHECK(budget.take({}, 14, true).empty());
-    }
-    {
-        RelayBudget budget;
-        CHECK(budget.take(std::string(RelayBudget::kBytes, 'x'), 10).empty());
-        CHECK(budget.take("tail\nok\n", 60010) == stamp(60010) +
-            "nexus-server: driver and helper log limit reached, dropped 1 line, 1048576 input bytes\n" +
-            stamp(60010) + "ok\n");
-        CHECK(budget.take("partial", 60011).empty());
-        CHECK(budget.take({}, 60012, true) == stamp(60011) + "partial\n" + stamp(60012) +
-            "nexus-server: driver and helper log limit reached, dropped 0 lines, 5 input bytes\n");
-    }
     {
         WholeLines w;
         CHECK(w.take("2026 nexus-server: process 4462").empty());

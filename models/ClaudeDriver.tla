@@ -6,8 +6,8 @@
 (*                                                                         *)
 (*   phase     the harness's credential check: checking, ready, or ended   *)
 (*             (the driver exits; nothing more is written)                 *)
-(*   resume    an unanswered --resume id ("given"), which the harness      *)
-(*             may not know; a new or answered session has "none"          *)
+(*   resume    the harness was started with a --resume id ("given"), which *)
+(*             Claude may not know; a new session starts with "none"      *)
 (*   open      the open turn, 0 for none                                   *)
 (*   stage     the open turn's prompt: waiting (behind the credential check*)
 (*             or an unanswered interrupt), applying (its settings going   *)
@@ -175,9 +175,7 @@ FinishWith(outcome, before) ==
     /\ carry' = NoChanges
     /\ pending' = Over(carry, pending)
     /\ own' = "none"
-    \* A result confirms the query has answered. A prompt withdrawn before Take does not.
-    /\ resume' = IF outcome = "stopped" /\ stage # "taken" THEN resume ELSE None
-    /\ UNCHANGED <<phase, intFor, inUse, last, secrets, asks, sent, want, turnWant, woke>>
+    /\ UNCHANGED <<phase, resume, intFor, inUse, last, secrets, asks, sent, want, turnWant, woke>>
 
 Finish(outcome) == FinishWith(outcome, CloseText)
 

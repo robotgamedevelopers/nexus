@@ -11,10 +11,10 @@
 //     is written, from the clock given;
 //   - its descriptors 2 (and 1, when the same file) become a pipe to a relay, `nexus-server log-relay` (relayMain), a
 //     process of its own session that stamps each line as it writes it to the file and ends when the last process
-//     holding the pipe ends. Drivers and helpers inherit the pipe, so each line within the shared allowance is
+//     holding the pipe ends. Everything the server starts inherits the pipe, so a driver's or a helper's line is
 //     stamped when it reaches the file, and one written while the server stops, swaps or crashes is still written.
 // A process whose standard error is anything else (a terminal, a pipe a test reads, a relay already) is left as it is.
-// A swapped image keeps the inherited descriptor for children but restores direct stdio for its own lines.
+// An image swapped to inherits the relay as its standard error, so its lines are stamped by the relay.
 
 #pragma once
 
@@ -75,34 +75,13 @@ struct Installed {
 // Stamps this process's server.log as the top of this file says, when its standard error is a regular file.
 // `relayCommand` is the start of the command line that runs this program in server mode (home.h serverCommand), to
 // which `log-relay` is added. Call it first, while the process has one thread.
-Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock,
-                           const std::string& logPath = {}, bool swapped = false);
-
-// The pipe combines children before we see the bytes. Charge whole stamped lines to
-// one allowance and count dropped input bytes, including newlines but excluding stamps.
-// An oversized line is discarded through its end, even across a window boundary.
-class RelayBudget {
-public:
-    static constexpr std::size_t kBytes = 1024 * 1024;
-    static constexpr int kWindowMs = 60'000;
-    std::string take(std::string_view bytes, std::int64_t now, bool eof = false);
-    int waitMs(std::int64_t now) const; // -1 for no outstanding summary
-
-private:
-    std::string summary(std::int64_t now);
-    std::int64_t start_ = -1;
-    std::size_t left_ = kBytes;
-    std::string line_;
-    bool dropping_ = false;
-    std::uint64_t droppedLines_ = 0;
-    std::uint64_t droppedBytes_ = 0;
-};
+Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock);
 
 // Copies `in` to `out` until `in` ends, stamping each line from `clock`: the relay's whole work. 0 at the end of
 // `in`; 1 when `in` cannot be read. A write that fails is dropped and the copying goes on, so a writer never blocks.
-int relay(int in, int out, const WallClock& clock, const std::string& path = {});
+int relay(int in, int out, const WallClock& clock);
 
 // `nexus-server log-relay`: relay(0, 1, systemWallMs), ignoring the signals a service manager sends its group.
-int relayMain(const std::string& path = {});
+int relayMain();
 
 } // namespace nexus::server::logstamp

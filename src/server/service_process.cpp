@@ -1,5 +1,4 @@
 #include "server/service_process.h"
-#include "server/bounded_log.h"
 
 #include "launch_mode.h"
 
@@ -285,48 +284,14 @@ bool childEnded(pid_t pid) {
     return rc == 0 && info.si_pid == pid;
 }
 
-// Service children own the pipe, not a particular generation of the log. Keep draining
-// across TERM and after exit. Bound each pass so a busy service cannot postpone shutdown.
-struct ServiceOutput {
-    Fd input;
-    std::string path;
-    bool reported = false;
-
-    void drain() {
-        char buf[64 * 1024];
-        for (unsigned i = 0; input.value >= 0 && i != 32; ++i) {
-            const auto n = ::read(input.value, buf, sizeof buf);
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && errno == EAGAIN) break;
-            if (n <= 0) { input.reset(); break; }
-            if (logstamp::appendLog(path, {buf, static_cast<std::size_t>(n)})) {
-                reported = false;
-            } else if (!reported) {
-                std::fprintf(stderr, "nexus-server: could not append to service log %s\n", path.c_str());
-                reported = true;
-            }
-        }
-    }
-
-    bool stopped() {
-        pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {input.value, POLLIN, 0}};
-        const int ready = ::poll(fds, 2, 50);
-        const bool stop = guardStopping || fds[0].revents || (ready < 0 && errno != EINTR);
-        if (fds[1].revents) drain();
-        return stop;
-    }
-};
-
-bool finishGroup(pid_t pid, bool ordinaryExit, int& status, ServiceOutput& output) {
+bool finishGroup(pid_t pid, bool ordinaryExit, int& status) {
     const auto start = Clock::now();
     if (!ordinaryExit) {
         // Signal the whole group before any member has its PID reaped. If the leader
         // exits, its descendants have received TERM too and are cleaned up below.
         kill(-pid, SIGTERM);
-        while (!childEnded(pid) && Clock::now() - start < grace) {
-            output.drain();
+        while (!childEnded(pid) && Clock::now() - start < grace)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
     }
     kill(-pid, SIGKILL);
     // No signals after this reap. A surviving process group keeps its ID allocated until its last member exits.
@@ -334,7 +299,6 @@ bool finishGroup(pid_t pid, bool ordinaryExit, int& status, ServiceOutput& outpu
     const auto until = Clock::now() + grace;
     do {
         if (!leaderDone) leaderDone = reaped(pid, status);
-        output.drain();
         if (leaderDone && !groupAlive(pid)) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     } while (Clock::now() < until);
@@ -398,12 +362,6 @@ int runServiceChild(int argc, char** argv) {
         if (!readDue(dir.value, name, previousPeriod, due)) { report(name, "read scheduled claim", errno); return 1; }
         if (previousPeriod == period && due > claim) return deferred;
     }
-    int stream[2];
-    if (pipe(stream) != 0 || fcntl(stream[0], F_SETFL, O_NONBLOCK) != 0) {
-        report(name, "make service output pipe", errno); return 1;
-    }
-    ServiceOutput output{Fd(stream[0]), argv[7]};
-    Fd sendOutput(stream[1]);
     int gate[2], execError[2];
     if (pipe(gate) != 0 || pipe(execError) != 0 || fcntl(execError[1], F_SETFD, FD_CLOEXEC) != 0) {
         report(name, "make service launch pipe", errno); return 1;
@@ -411,21 +369,19 @@ int runServiceChild(int argc, char** argv) {
     const pid_t child = fork();
     if (child < 0) { report(name, "fork service", errno); return 1; }
     if (child == 0) {
-        close(gate[1]); close(execError[0]); output.input.reset();
+        close(gate[1]); close(execError[0]);
         char go = 0;
         if (read(gate[0], &go, 1) != 1 || go != 'G') _exit(1);
         close(gate[0]);
         signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGPIPE, SIG_DFL);
-        if (dup2(sendOutput.value, STDOUT_FILENO) >= 0 && dup2(sendOutput.value, STDERR_FILENO) >= 0 &&
+        if (dup2(log.value, STDOUT_FILENO) >= 0 && dup2(log.value, STDERR_FILENO) >= 0 &&
                 dup2(input.value, STDIN_FILENO) >= 0) {
-            sendOutput.reset();
             execve(command.c_str(), argv + 8, childEnv.data());
         }
         const int error = errno;
         (void)!write(execError[1], &error, sizeof error);
         _exit(127);
     }
-    sendOutput.reset();
     close(gate[0]); close(execError[1]);
     // The child is blocked before exec. The guard alone sets its group: on Darwin two concurrent setpgid calls
     // can return EPERM even when both request this same group. A guard that dies closes the gate without a launch.
@@ -449,9 +405,9 @@ int runServiceChild(int argc, char** argv) {
     close(execError[0]);
     bool leaderDone = false;
     if (launched && write(STDIN_FILENO, "R", 1) == 1) {
-        while (!(leaderDone = childEnded(child)) && !output.stopped()) {}
+        while (!(leaderDone = childEnded(child)) && !ownerGone(50)) {}
     }
-    if (!finishGroup(child, leaderDone, status, output)) {
+    if (!finishGroup(child, leaderDone, status)) {
         std::fprintf(stderr, "nexus-server: service %s: group %ld still present after shutdown. Keeping its lease marker\n",
             name.c_str(), static_cast<long>(child));
         return 1;
