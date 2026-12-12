@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 MAX_CONTEXT = 256 * 1024
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}")
@@ -149,11 +150,29 @@ from wall_floor import FLOOR  # noqa: E402
 # The directories an AI's tools write, from the server (src/server/drivers.cpp wallEnv) and then from this launcher for
 # the driver: colon-joined.
 WRITERS_VARIABLE = "NEXUS_AI_WRITERS"
+# The part of the list that is not the AI's own (Writers.others), handed on to the driver beside it.
+OTHERS_VARIABLE = "NEXUS_AI_OTHER_WRITERS"
+# The part of the server's list that is the driver's own (what its own drivers-file line gives it to write), a JSON
+# array from the server (src/policy/host.h kAIOwnWritersVariable).
+OWN_WRITERS_VARIABLE = "NEXUS_AI_OWN_WRITERS"
+# The driver's own directory and temporary one, only where no other AI names them (src/policy/host.h
+# kAIOwnDirsVariable): a JSON array from the server.
+OWN_DIRS_VARIABLE = "NEXUS_AI_OWN_DIRS"
+
+
+def _json_paths(value):
+    """A JSON array of paths, or None when `value` is not one."""
+    try:
+        items = json.loads(value) if value else None
+    except ValueError:
+        return None
+    return items if isinstance(items, list) and all(isinstance(p, str) for p in items) else None
 
 
 def _fold(path):
-    """A path as compared with the floor and the writers: on macOS, whose file systems ignore case by default, in one
-    case (~/.SSH is ~/.ssh). A fold only ever refuses more."""
+    """A path as compared with the floor and the writers: in Unicode's NFC (é one way or the other), and on macOS,
+    whose file systems ignore case by default, in one case (~/.SSH is ~/.ssh). A fold only ever refuses more."""
+    path = unicodedata.normalize("NFC", str(path))
     return path.lower() if sys.platform == "darwin" else path
 
 
@@ -182,40 +201,121 @@ def real_path(path):
     return real
 
 
-def write_grants(config, environ=None):
+class Writers(set):
+    """The one list of directories an AI's tools write (a set of paths, each as given and as it resolves), with
+    `others`: the part that is not the AI's own (another AI's home, writable_dirs or directory, the temporary
+    directories but its own), which a directory it writes must not be or hold."""
+    others = frozenset()
+    # What its own drivers-file line gives it to write: among the others, which a directory it writes may be, never hold.
+    own_line = frozenset()
+    # False when the server named no list (a launcher run by hand): then no configured directory is granted.
+    complete = True
+
+
+def write_grants(config, environ=None, name=None, cwd=None):
     """The one list of directories an AI's tools write, where a configured directory strictly inside one could be
     renamed and a link put in its place by that AI: what the server names (WRITERS_VARIABLE: each AI's directory in
-    ais.json, its instances', the temporary directories), and each registry row's home checkout and writable_dirs. With
-    no list from the server (a launcher run by hand), the temporary directories stand in for its part. Each as given
-    and as it resolves."""
+    ais.json, its instances', the temporary directories, the nova-reserve ledger, the drivers file's lines' write
+    directories), and each registry row's home checkout and writable_dirs. With no list from the server (a launcher run
+    by hand), `complete` is False and no configured directory is granted: nothing stands in for the server's part.
+    Each as given and as it resolves. `others` leaves out what is the AI `name`'s own, compared normalized and folded,
+    only where no other AI or source names the same directory: the server's NEXUS_AI_OWN_DIRS (its directory and
+    temporary one) and its registry home; its own registry writable_dirs are never another's unless another row names
+    them. What its own drivers-file line gives it to write (OWN_WRITERS_VARIABLE, from the server, less any another
+    registry row names) stays among the others, and a directory it writes may be
+    one (`own_line`: it writes them already) but never hold one, since the other AIs on its line open them by name
+    (models/ConfiguredDirs.tla, LineRule "is"). Every writer,
+    its own included, still counts for "strictly inside": another AI on its line, or on its registry row's
+    directories, could rename the directory inside it."""
     environ = os.environ if environ is None else environ
-    out = set()
-    def add(path):
+    out, others = Writers(), set()
+    def forms(path):
         if isinstance(path, str) and os.path.isabs(path) and path != "/":
-            out.add(os.path.normpath(path))
-            out.add(os.path.realpath(path))
+            return {os.path.normpath(path), os.path.realpath(path), real_path(path)}
+        return set()
+    def keys(paths):
+        """Each path as compared: normalized and folded (case on macOS, Unicode NFC)."""
+        return {_fold(os.path.normpath(p)) for p in paths}
+    # What the server names as this driver's own (NEXUS_AI_OWN_DIRS: its directory and temporary one, only where no
+    # other AI names them) and its own line's directories (NEXUS_AI_OWN_WRITERS).
+    own_dirs, own_line = set(), set()
+    for p in _json_paths(environ.get(OWN_DIRS_VARIABLE)) or ():
+        own_dirs |= forms(p)
+    for p in _json_paths(environ.get(OWN_WRITERS_VARIABLE)) or ():
+        own_line |= forms(p)
+    other_rows, my_home = set(), set()
     for item in registry_items(config, "list"):
         fields = item.get("fields") if isinstance(item, dict) else None
         startup = fields.get("startup") if isinstance(fields, dict) else None
         if not isinstance(startup, dict):
             continue
-        add(startup.get("home"))
+        row = forms(startup.get("home"))
         for d in startup.get("writable_dirs") or []:
-            add(d)
-    server = environ.get(WRITERS_VARIABLE)
-    for p in (server.split(":") if server is not None else [environ.get("TMPDIR"), "/tmp", "/private/tmp"]):
-        add(p)
+            row |= forms(d)
+        out |= row
+        if name is not None and fields.get("name") == name:
+            my_home = forms(startup.get("home"))
+        else:
+            other_rows |= row
+    server = server_writers(environ)
+    server_others = set()
+    for p in server or ():
+        f = forms(p)
+        out |= f
+        if not keys(f) & keys(own_dirs):
+            server_others |= f
+    # Its own, which a directory it writes may be or hold, only where no other AI or source names the same directory
+    # (models/ConfiguredDirs.tla, OwnDirRule "unique"): the server's own directories, and its registry home unless
+    # another row or the server's others name it too.
+    # The server names its own directories against what it knows; the registry's rows it cannot know: one another AI's
+    # row names (its home, its writable_dirs) is that AI's too, never this one's own alone.
+    mine = {d for d in own_dirs if _fold(os.path.normpath(d)) not in keys(other_rows)}
+    if not keys(my_home) & keys(other_rows | server_others):
+        mine |= my_home
+    others = {o for o in other_rows | server_others if _fold(os.path.normpath(o)) not in keys(mine)}
+    # Its own line's directories, less any another AI's registry row names: those it may be, never hold.
+    own_line = {o for o in own_line if _fold(os.path.normpath(o)) not in keys(other_rows)}
     out.discard("/")
+    out.others = frozenset(others - {"/"})
+    out.own_line = frozenset(own_line)
+    out.complete = server is not None
     return out
 
 
-def directory_refusal(path, grants, home=None):
+# The host's nova-reserve ledger, which every walled shell writes (src/policy/host.h kNovaReserveDir).
+NOVA_RESERVE_DIR = "/var/tmp/nova-reserve"
+
+
+def server_writers(environ=None):
+    """The server's part of the list (WRITERS_VARIABLE, a JSON array of paths, which loses none to a separator), or
+    None when it named none (a launcher run by hand): then no configured directory is granted, rather than a partial
+    list being taken for the whole. A list that is not a JSON array of strings is refused, never read as empty."""
+    environ = os.environ if environ is None else environ
+    value = environ.get(WRITERS_VARIABLE)
+    if value is None:
+        return None
+    try:
+        items = json.loads(value)
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or not all(isinstance(p, str) for p in items):
+        raise ValueError(f"{WRITERS_VARIABLE} is not a JSON array of paths")
+    return items
+
+
+
+
+
+def directory_refusal(path, grants, home=None, for_write=False):
     """Why a configured readable or writable directory is refused, or "" when it is not. The wall grants a directory by
     its name and every layer under it resolves the name, so a link anywhere in it would grant the link's target (~/.ssh,
     ~/Documents, another AI's directory): it must be a directory that is its own real path (real_path: on macOS in the
     case it has on disk too). Never the home directory or above it, nor on the floor (FLOOR), as given or as it
     resolves. Never strictly inside a directory some AI writes (write_grants), whose writer could swap it for a link
     after this check."""
+    if not getattr(grants, "complete", True):
+        return (f"is not granted: the server named no list of the directories AIs write ({WRITERS_VARIABLE}), so none "
+                "can be checked; start the AI from nexus-server")
     if not os.path.isabs(path) or not os.path.isdir(path):
         return "is not an existing directory"
     real = real_path(path)
@@ -235,10 +335,17 @@ def directory_refusal(path, grants, home=None):
         if _fold(real) != _fold(g) and _under(real, g):
             return (f"is inside {g}, a directory an AI writes, which could rename it and put a link in its place; "
                     "give a directory no AI writes the parent of")
+    # A directory written is never another AI's writer, nor holds one: this AI could rename that one and put a link in
+    # its place (the work root holding another AI's directory, a volume holding its registry home).
+    own_line = {_fold(o) for o in getattr(grants, "own_line", ())}
+    for g in sorted(getattr(grants, "others", grants)) if for_write else ():
+        if _under(g, real) and not (_fold(g) == _fold(real) and _fold(g) in own_line):
+            return (f"{'is' if _fold(g) == _fold(real) else 'holds'} {g}, a directory another AI writes, which this AI "
+                    "could then rename and put a link in its place")
     return ""
 
 
-def resolve(config, name, harness=None, writers=None):
+def resolve(config, name, harness=None, writers=None, cwd=None, check_dirs=True):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("invalid AI name")
     items = registry_items(config, "show", name)
@@ -302,12 +409,16 @@ def resolve(config, name, harness=None, writers=None):
         if not isinstance(roots, list) or any(not isinstance(d, str) or not os.path.isabs(d) or
                 os.path.normpath(d) != d or d == "/" or any(c in d for c in "\x00\r\n*?[]") for d in roots):
             raise ValueError(f"{name}: {key} must be a list of absolute directories")
+        # Not checked for a driver that is given none (the admin's, --no-sandbox, or the identity shown): what it is not
+        # given cannot hurt, and a check that fails must never keep the admin from starting.
+        if not check_dirs:
+            return roots
         if roots and grants is None:
-            grants = write_grants(config)
+            grants = write_grants(config, name=name, cwd=cwd)
         for d in roots:
-            refused = directory_refusal(d, grants)
+            refused = directory_refusal(d, grants, for_write=key == "writable_dirs")
             if refused:
-                raise ValueError(f"{name}: {key}: {d} {refused}")
+                raise ValueError(f"{name}: nova-config's startup.{key}: {d} {refused}")
         return roots
     prompt = "\n\n".join(pieces)
     return prompt, {"no_sandbox": no_sandbox, "ai": name, "harness": route, "model": model, "home": home,

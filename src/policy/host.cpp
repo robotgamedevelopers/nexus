@@ -807,11 +807,65 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
     return root + "/nexus-ai-" + (name.empty() ? "ai" : name) + "-" + hex;
 }
 
+std::string jsonStrings(const std::vector<std::string>& items) {
+    std::string out = "[";
+    for (const std::string& item : items) {
+        if (out.size() > 1) out += ',';
+        out += '"';
+        for (const char ch : item) {
+            const auto u = static_cast<unsigned char>(ch);
+            if (ch == '"' || ch == '\\') {
+                out += '\\';
+                out += ch;
+            } else if (u < 0x20) {
+                char hex[8];
+                std::snprintf(hex, sizeof hex, "\\u%04x", u);
+                out += hex;
+            } else {
+                out += ch;
+            }
+        }
+        out += '"';
+    }
+    return out + "]";
+}
+
+std::string RefusedDir::text() const {
+    return flag + " " + dir + " " + why;
+}
+
+namespace {
+// A writer as compared: absolute, its `.` and `..` parts and trailing slashes gone (never skipped for them); empty
+// when it is not absolute.
+std::string normalWriter(const std::string& w) {
+    if (w.empty() || w[0] != '/') return {};
+    std::string s = std::filesystem::path(w).lexically_normal().generic_string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+} // namespace
+
+std::string comparablePath(const std::string& path) {
+    return foldCase(normalWriter(path));
+}
+
+std::vector<std::string> comparableForms(const std::string& path) {
+    std::vector<std::string> out;
+    const std::string w = normalWriter(path);
+    if (w.empty()) return out;
+    for (const std::string& form : {w, canonicalOrPlain(w)}) {
+        const std::string c = comparablePath(form);
+        if (!c.empty() && std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+    }
+    return out;
+}
+
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
-    const std::vector<std::string>& writers, bool forWrite) {
+    const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own,
+    const std::vector<std::string>& ownWrites) {
     if (!plain(path) || path.find(':') != std::string::npos) return "is not a plain absolute path";
 #ifdef _WIN32
-    (void)roots, (void)home, (void)writers, (void)forWrite;
+    (void)roots, (void)home, (void)writers, (void)forWrite, (void)own, (void)ownWrites;
     return "is not granted: the server's walls are POSIX ones";
 #else
     std::error_code ec;
@@ -834,12 +888,36 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
             return under(path, r) || under(path, canonicalOrPlain(r));
         }))
         return "is outside the process wall";
-    for (const std::string& w : writers) {
-        if (!plain(w)) continue;
+    auto isOwn = [&](const std::string& form) {
+        return std::any_of(own.begin(), own.end(), [&](const std::string& o) {
+            return plain(o) && (foldCase(o) == foldCase(form) || foldCase(canonicalOrPlain(o)) == foldCase(form));
+        });
+    };
+    // Inside any writer at all, this AI's own line's included: whoever else writes it (every AI on that line) could
+    // rename the directory and put a link in its place.
+    std::vector<std::string> all = writers;
+    all.insert(all.end(), ownWrites.begin(), ownWrites.end());
+    for (const std::string& entry : all) {
+        const std::string w = normalWriter(entry);
+        if (w.empty()) continue;
         for (const std::string& form : {w, canonicalOrPlain(w)})
             if (foldCase(form) != foldCase(path) && under(path, form))
                 return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in its "
                     "place; give a directory no AI writes the parent of";
+    }
+    // A directory written is never another AI's writer, nor holds one: its writer could rename that one and put a link
+    // in its place. `ownWrites` (what the driver's own line gives it to write) it may be, as it writes them already,
+    // but never hold: the other AIs on its line open them by name (models/ConfiguredDirs.tla, LineRule "is").
+    for (std::size_t i = 0; forWrite && i < all.size(); ++i) {
+        const bool lineOwn = i >= writers.size();
+        const std::string w = normalWriter(all[i]);
+        if (w.empty()) continue;
+        for (const std::string& form : {w, canonicalOrPlain(w)}) {
+            const bool same = foldCase(form) == foldCase(path);
+            if (under(form, path) && !isOwn(form) && !(lineOwn && same))
+                return (same ? "is " : "holds ") + form + ", a directory another AI writes, which this AI could then "
+                    "rename and put a link in its place";
+        }
     }
     return {};
 #endif
@@ -847,22 +925,20 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
 
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
-    std::vector<std::string>* refused) {
+    std::vector<RefusedDir>* refused, const std::vector<std::string>& ownWrites,
+    const std::vector<std::string>* ownDirs) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
     // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
     // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
     if (std::find(argv.begin(), argv.end(), "--no-sandbox") != argv.end()) return wall;
     std::string cwd;
     std::vector<std::string> writeDirs, readDirs, keepOuts;
-    for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
-        const std::string& flag = argv[i];
-        const std::string& value = argv[i + 1];
+    // Both forms a driver's parser takes: `--write-dir /x` and `--write-dir=/x`.
+    for (const auto& [flag, value] : argvFlags(argv)) {
         if (flag == "--cwd") cwd = value;
         else if (flag == "--write-dir") writeDirs.push_back(value);
         else if (flag == "--read-dir") readDirs.push_back(value);
         else if (flag == "--keep-out") keepOuts.push_back(value);
-        else continue;
-        ++i;
     }
     auto grants = [](const std::vector<std::string>& roots, const std::string& path) {
         return plain(path) && std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(path, r); });
@@ -876,10 +952,13 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     // An AI's configured directories (ais.json writable_dirs and readable_dirs) are named by the server and resolved by
     // every layer under it, so each must be its own real path, off the floor and inside no other AI's writes
     // (configuredDirRefusal): else a link put in its place would be what is granted.
+    // Its own, which a directory it writes may be or hold: only what the server names as such (`ownDirs`: its
+    // directory and temporary one where no other AI or source names them, Drivers::wallEnv). None by default.
+    const std::vector<std::string> own = ownDirs != nullptr ? *ownDirs : std::vector<std::string>{};
     auto configured = [&](const std::vector<std::string>& roots, const std::string& d, bool forWrite) {
-        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite);
+        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite, own, ownWrites);
         if (why.empty()) return true;
-        if (refused) refused->push_back(std::string(forWrite ? "--write-dir " : "--read-dir ") + d + " " + why);
+        if (refused) refused->push_back(RefusedDir{forWrite ? "--write-dir" : "--read-dir", d, why});
         return false;
     };
     for (const auto& d : writeDirs)
@@ -896,17 +975,42 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     return out;
 }
 
-std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<std::string>& refused) {
-    std::vector<std::string> kept;
-    for (std::size_t i = 0; i < argv.size(); ++i) {
-        if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir")) {
-            const std::string named = argv[i] + " " + argv[i + 1] + " ";
-            if (std::any_of(refused.begin(), refused.end(), [&](const std::string& r) { return r.rfind(named, 0) == 0; })) {
+std::vector<std::pair<std::string, std::string>> argvFlags(const std::vector<std::string>& argv) {
+    static const char* const kNamed[] = {"--cwd", "--write-dir", "--read-dir", "--keep-out"};
+    std::vector<std::pair<std::string, std::string>> out;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        for (const char* name : kNamed) {
+            const std::string flag = name;
+            if (argv[i] == flag && i + 1 < argv.size()) {
+                out.emplace_back(flag, argv[i + 1]);
                 ++i;
-                continue;
+                break;
+            }
+            if (argv[i].rfind(flag + "=", 0) == 0) {
+                out.emplace_back(flag, argv[i].substr(flag.size() + 1));
+                break;
             }
         }
-        kept.push_back(argv[i]);
+    }
+    return out;
+}
+
+std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<RefusedDir>& refused) {
+    auto isRefused = [&](const std::string& flag, const std::string& dir) {
+        return std::any_of(refused.begin(), refused.end(), [&](const RefusedDir& r) { return r.flag == flag && r.dir == dir; });
+    };
+    std::vector<std::string> kept;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir") &&
+            isRefused(argv[i], argv[i + 1])) {
+            ++i;
+            continue;
+        }
+        bool dropped = false;
+        for (const std::string flag : {"--read-dir", "--write-dir"})
+            if (i > 0 && argv[i].rfind(flag + "=", 0) == 0 && isRefused(flag, argv[i].substr(flag.size() + 1)))
+                dropped = true;
+        if (!dropped) kept.push_back(argv[i]);
     }
     return kept;
 }

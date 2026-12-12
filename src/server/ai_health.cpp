@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <string_view>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -302,7 +303,8 @@ public:
 
 class PosixProbes : public ProbeHost {
 public:
-    pid_t spawn(const std::vector<std::string>& argv, int* out, std::string* why) override {
+    pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* out,
+        std::string* why) override {
         if (argv.empty()) {
             *why = "no program is configured";
             return -1;
@@ -340,7 +342,18 @@ public:
         for (std::string& a : args) raw.push_back(a.data());
         raw.push_back(nullptr);
         pid_t pid = -1;
-        const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), environ);
+        // This process's environment, each NAME in `env` replaced by its NAME=VALUE there.
+        std::vector<std::string> vars = env;
+        for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+            const std::string_view kv(*e);
+            const auto name = kv.substr(0, kv.find('=') + 1);
+            if (std::none_of(env.begin(), env.end(), [&](const std::string& v) { return v.compare(0, name.size(), name) == 0; }))
+                vars.emplace_back(kv);
+        }
+        std::vector<char*> envp;
+        for (std::string& v : vars) envp.push_back(v.data());
+        envp.push_back(nullptr);
+        const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), envp.data());
         posix_spawn_file_actions_destroy(&files);
         posix_spawnattr_destroy(&attr);
         ::close(pipeFds[1]);
@@ -434,6 +447,7 @@ std::vector<Subject> subjects(const World& w) {
         if (const auto cut = w.unreachable.find(s.account); cut != w.unreachable.end()) s.unreachable = cut->second;
         const ResolvedDriver r = resolveDriver(w.table, ai.name, w.tablePath, s.accountProvider);
         s.harness = harnessOf(w.table, ai.name, s.accountProvider);
+        s.line = LineOf{r.harness, r.primary};
         s.harnessFromAccount = !w.table.ais.contains(ai.name) && !s.harness.empty();
         s.driverProblem = r.problem;
         s.command = r.command;
@@ -765,11 +779,12 @@ Probes::~Probes() {
     }
 }
 
-void Probes::start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now) {
+void Probes::start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now,
+    const std::vector<std::string>& env) {
     Running p;
     p.ticket = ticket;
     std::string why;
-    p.pid = host_.spawn(argv, &p.out, &why);
+    p.pid = host_.spawn(argv, env, &p.out, &why);
     if (p.pid < 0) {
         Done d{ticket, {}};
         d.result.spawnError = why.empty() ? std::string("it could not be started") : why;

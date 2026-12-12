@@ -149,6 +149,10 @@ std::vector<std::string> wallTemp(const char* tmpdir) {
 // The temporary directory of its own for the AI working in `cwd` (policy::aiTemp), inside this server's TMPDIR as the
 // file system resolves it (or /tmp): made private to this login if it is not there, and refused (empty) unless it is
 // a directory of ours, not a link, that no one else can enter.
+// The TMPDIR of a walled AI that has no temporary directory of its own: one nothing can be written in, never the
+// server's own, shared one.
+constexpr const char* kNoTemp = "/var/empty/nexus-no-temporary-directory";
+
 std::string ownTemp(const std::string& cwd) {
     const char* given = std::getenv("TMPDIR");
     std::error_code ec;
@@ -682,7 +686,7 @@ ResolvedDriver Drivers::resolveUnpinned(sync::SessionId id) const {
         if (!table.errors.empty() || !table.primary || !table.primary->matches(stored->info) ||
                 !table.primaryDrivers.contains(table.primary->harness))
             return {{}, {}, "The primary harness configuration changed. Reconnect to the current workspace."};
-        r = {table.primaryDrivers.at(table.primary->harness), table.primary->cwd, {}};
+        r = {table.primaryDrivers.at(table.primary->harness), table.primary->cwd, {}, table.primary->harness, true};
         if (std::find(r.command.begin(), r.command.end(), "--account") == r.command.end())
             r.command.insert(r.command.end(), {"--account", stored->info.account});
         if (!table.primary->resume.empty() && stored->driver.nextTurn == 1 && stored->driver.session.empty())
@@ -799,7 +803,8 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
     return out;
 }
 
-std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refusedOut) const {
+std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, std::vector<policy::RefusedDir>* refusedOut,
+    const StartOf& start) const {
     policy::WallContext context;
     context.home = options_.home;
     std::string problem;
@@ -837,16 +842,18 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     // never /tmp, /private/tmp or the login's whole temporary directory, where other AIs' and the person's files are.
     std::vector<std::string> temp = context.temp;
     std::vector<std::string> extra;
+    std::string cwd;
+    for (const auto& [flag, value] : policy::argvFlags(argv))
+        if (flag == "--cwd") cwd = value;
     if (std::find(argv.begin(), argv.end(), "--no-sandbox") == argv.end()) {
-        std::string cwd;
-        for (std::size_t i = 1; i + 1 < argv.size(); ++i)
-            if (argv[i] == "--cwd") cwd = argv[i + 1];
         temp.clear();
         const std::string own = ownTemp(cwd);
         if (!own.empty()) {
             temp.push_back(own);
             extra = {"TMPDIR=" + own, "TMPPREFIX=" + own + "/zsh"};
         } else {
+            // Never the server's own, shared temporary directory: a TMPDIR nothing can be written in.
+            extra = {std::string("TMPDIR=") + kNoTemp, std::string("TMPPREFIX=") + kNoTemp + "/zsh"};
             std::fprintf(stderr, "nexus-server: no temporary directory of its own for the AI in %s: it writes none\n",
                 cwd.c_str());
         }
@@ -856,10 +863,57 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     std::vector<std::string> writers = context.aiDirs;
     writers.insert(writers.end(), context.temp.begin(), context.temp.end());
     writers.insert(writers.end(), temp.begin(), temp.end());
-    std::vector<std::string> refused;
-    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
-    for (const std::string& r : refused)
-        std::fprintf(stderr, "nexus-server: the wall does not grant %s\n", r.c_str());
+    // The host's nova-reserve ledger, which every walled shell writes (`nova-reserve run`): a writer too.
+    writers.push_back(policy::kNovaReserveDir);
+    // The directories the drivers file's lines name for the AIs on a harness to write (--write-dir, in either form):
+    // every AI on that line writes them, so a configured directory inside one, the AI's own line's included (another
+    // AI on that line writes it too), is refused. The line this driver starts on is chosen by its key, as
+    // resolveDriver chose it (lineWriteDirs), never by its words, which the start substitutes and adds to. The
+    // registry's writable_dirs, every AI's, are the launcher's to add (policy/ai_identity.py write_grants).
+    std::vector<std::string> ownLine, otherLines;
+    lineWriteDirs(table, start.line, &ownLine, &otherLines);
+    writers.insert(writers.end(), otherLines.begin(), otherLines.end());
+    // What another AI or source names, in every form the exemption compares (policy::comparableForms: as given and
+    // as it resolves, normalized and folded): every other AI's directory, the shared temporary directories, the
+    // ledger, every other line's directories.
+    std::vector<std::string> named;
+    auto name = [&](const std::string& p) {
+        for (const std::string& f : policy::comparableForms(p)) named.push_back(f);
+    };
+    for (const auto& [aiName, ai] : table.ais)
+        if (aiName != start.ai && !ai.cwd.empty()) name(ai.cwd);
+    if (registry != nullptr)
+        for (const auto& ai : registry->ais)
+            if (ai.name != start.ai)
+                for (const auto& in : ai.instances)
+                    if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName)) name(in.dir);
+    for (const std::string& w : context.temp) name(w);
+    name(policy::kNovaReserveDir);
+    for (const std::string& w : otherLines) name(w);
+    auto namedIn = [](const std::vector<std::string>& list, const std::string& p) {
+        const auto forms = policy::comparableForms(p);
+        return std::any_of(forms.begin(), forms.end(), [&](const std::string& f) {
+            return std::find(list.begin(), list.end(), f) != list.end();
+        });
+    };
+    auto namedElsewhere = [&](const std::string& p) { return namedIn(named, p); };
+    // Its own, exempt from "is or holds", only where no other AI or source names the same directory: its directory and
+    // its temporary one (which the other AIs on its line do not write), never a shared one. Its own line's directories
+    // the other AIs on that line write and open: a directory it writes may be one (it writes it already), never hold one
+    // (`ownWrites`, again only where no other source names it).
+    const std::vector<std::string> lineNamed = named;
+    for (const std::string& w : ownLine) name(w);
+    std::vector<std::string> ownDirs;
+    for (const std::string& d : temp)
+        if (!d.empty() && !namedElsewhere(d)) ownDirs.push_back(d);
+    if (!cwd.empty() && !namedElsewhere(cwd)) ownDirs.push_back(cwd);
+    std::vector<std::string> ownWrites;
+    for (const std::string& w : ownLine)
+        if (!namedIn(lineNamed, w)) ownWrites.push_back(w);
+    std::vector<policy::RefusedDir> refused;
+    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused, ownWrites, &ownDirs);
+    for (const policy::RefusedDir& r : refused)
+        std::fprintf(stderr, "nexus-server: the wall does not grant %s\n", r.text().c_str());
     if (refusedOut != nullptr) *refusedOut = refused;
     wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
     std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
@@ -869,18 +923,39 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     // The one list of directories an AI writes, from this server (each AI's directory in ais.json, its instances', the
     // temporary ones): the launcher adds the registry's homes and writable_dirs (policy/ai_identity.py write_grants)
     // and hands the whole list on to the driver, so every layer refuses a configured directory inside the same ones.
-    std::vector<std::string> writerList;
-    for (const std::string& w : writers)
-        if (!w.empty() && w[0] == '/' && w.find(':') == std::string::npos &&
-            std::find(writerList.begin(), writerList.end(), w) == writerList.end())
-            writerList.push_back(w);
-    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::joinWall(writerList));
+    // A JSON array, so no path is lost to a separator (a colon is a legal character in a directory's name).
+    // Every writer, this driver's own line's included (a directory inside one is refused), and apart the ones that are
+    // its own (NEXUS_AI_OWN_WRITERS), which the launcher keeps out of the other AIs' writers.
+    auto normalList = [](const std::vector<std::string>& in) {
+        std::vector<std::string> out;
+        for (std::string w : in) {
+            if (w.empty() || w[0] != '/') continue;
+            w = std::filesystem::path(w).lexically_normal().generic_string();
+            while (w.size() > 1 && w.back() == '/') w.pop_back();
+            if (std::find(out.begin(), out.end(), w) == out.end()) out.push_back(w);
+        }
+        return out;
+    };
+    std::vector<std::string> all = writers;
+    all.insert(all.end(), ownWrites.begin(), ownWrites.end());
+    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::jsonStrings(normalList(all)));
+    env.push_back(std::string(policy::kAIOwnWritersVariable) + "=" + policy::jsonStrings(normalList(ownWrites)));
+    env.push_back(std::string(policy::kAIOwnDirsVariable) + "=" + policy::jsonStrings(normalList(ownDirs)));
     env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
     env.push_back(std::string(policy::kToolAnswerVariable) + "=" +
         (options_.toolAnswer.empty() ? policy::toolAnswerEnv(policy::ServerLimits{}) : options_.toolAnswer));
     env.push_back(std::string(policy::kChildStallVariable) + "=" + std::to_string(options_.childStallMs));
+    return env;
+}
+
+std::vector<std::string> Drivers::startEnv(std::vector<std::string>& argv, const StartOf& start,
+    std::vector<policy::RefusedDir>* refused) const {
+    std::vector<policy::RefusedDir> dropped;
+    std::vector<std::string> env = wallEnv(argv, &dropped, start);
+    argv = policy::withoutRefusedDirs(argv, dropped);
+    if (refused != nullptr) *refused = std::move(dropped);
     return env;
 }
 
@@ -2422,19 +2497,20 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             // directory an AI writes) is never passed to the driver, which would grant it itself: it starts without
             // it, and the session says which and why.
             std::vector<std::string> argv = c.argv;
-            std::vector<std::string> refused;
-            const std::vector<std::string> env = wallEnv(argv, &refused);
+            std::vector<policy::RefusedDir> refused;
+            const ResolvedDriver line = resolve(id);
+            const std::vector<std::string> env = startEnv(argv, StartOf{aiOf(id), LineOf{line.harness, line.primary}},
+                &refused);
             if (!refused.empty()) {
-                argv = policy::withoutRefusedDirs(argv, refused);
                 std::string text = "The wall did not grant " + std::string(refused.size() == 1 ? "a directory" :
-                    "directories") + " configured for " + aiOf(id) + ", and it starts without " +
-                    (refused.size() == 1 ? "it" : "them") + ":";
-                for (const std::string& r : refused) {
-                    text += "\n- " + r;
-                    log(id, "the wall does not grant " + r);
+                    "directories") + " that ais.json names for " + aiOf(id) + " (its old homes, read), and it starts "
+                    "without " + (refused.size() == 1 ? "it" : "them") + ":";
+                for (const policy::RefusedDir& r : refused) {
+                    text += "\n- " + r.text();
+                    log(id, "the wall does not grant " + r.text() + " (from ais.json)");
                 }
-                text += "\nName a directory that is its own real path, off ~/.ssh, ~/.nexus and the credential stores, "
-                    "and inside no AI's directory, in ais.json, and start it again.";
+                text += "\nName a directory that is its own real path, off ~/.ssh, ~/.nexus and the credential stores "
+                    "(policy/wall_floor.txt), and inside no AI's directory, in ais.json, and start it again.";
                 Output notice;
                 notice.effects.push_back(Effect{Effect::What::Notice, text, 0});
                 more.push_back(std::move(notice));

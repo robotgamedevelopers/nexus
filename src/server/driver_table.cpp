@@ -198,7 +198,28 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
         else if (r.command[i] == "{harness}") r.command[i] = harness;
     }
     r.cwd = f != table.ais.end() ? f->second.cwd : table.home;
+    r.harness = harness;
     return r;
+}
+
+void lineWriteDirs(const DriverTable& table, const LineOf& line, std::vector<std::string>* own,
+                   std::vector<std::string>* others) {
+    auto writeDirs = [](const std::vector<std::string>& words, std::vector<std::string>* out) {
+        static const std::string flag = "--write-dir";
+        for (std::size_t i = 1; i < words.size(); ++i) {
+            if (words[i] == flag && i + 1 < words.size()) {
+                out->push_back(words[++i]);
+            } else if (words[i].rfind(flag + "=", 0) == 0) {
+                out->push_back(words[i].substr(flag.size() + 1));
+            }
+        }
+    };
+    for (const bool primary : {false, true}) {
+        for (const auto& [harness, words] : primary ? table.primaryDrivers : table.drivers) {
+            const bool mine = primary == line.primary && harness == line.harness;
+            writeDirs(words, mine ? own : others);
+        }
+    }
 }
 
 } // namespace nexus::server

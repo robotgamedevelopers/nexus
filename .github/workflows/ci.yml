@@ -269,6 +269,8 @@ jobs:
           python3.15 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/venv/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-mac-tests.txt
+          # The policy's own (APFS's case and Unicode normalization: policy/test_ai_identity_dirs.py).
+          "$runtime/venv/bin/python" .github/python-tests.py --tier native --start policy --list .github/python-mac-tests.txt
 
 
   # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall) and

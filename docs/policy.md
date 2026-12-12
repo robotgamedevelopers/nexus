@@ -512,19 +512,42 @@ slot in the host's one ledger, counted with every other build on the machine, an
   link put in one's place would make the wall grant the link's target (`~/.ssh`, `~/Documents`, another AI's
   directory). Each is granted only as an existing directory that is its own real path (no link in any component),
   never the home directory or above it, never `~/.ssh`, `~/.nexus`, `~/.config/nova-bus` or a credential store (nor
-  one holding them), and never strictly inside a directory an AI writes, whose writer could rename it. The floor is
-  one list, `policy/wall_floor.txt`, which `policy/wall_floor_gen.py` writes into every layer (a test fails while a
-  copy differs). Who writes what is one list too, `NEXUS_AI_WRITERS`: the server names each AI's `ais.json` directory,
-  its instances' and the temporary directories, and the launcher adds the registry's homes and `writable_dirs` and
-  hands the whole on to the driver. `policy/ai_identity.py` refuses the driver's start on a bad registry directory;
-  the server starts a driver without a refused `ais.json` read directory (`policy::withoutRefusedDirs`) and says so in
-  the session; the Claude and RPC drivers check each one again before they grant it. On macOS a real path is taken in
-  its case on disk and the floor and the writers are compared in one case, so `~/.SSH` is `~/.ssh`. nexus-nova and
-  nova-sandbox hold a wall root that is a link, or has one in its path, to nothing, judge each grant as it resolves,
-  and never grant the floor; on Linux nova-sandbox opens a granted directory with `openat2(RESOLVE_NO_SYMLINKS)` where
-  the kernel has it. `models/ConfiguredDirs.tla` holds that a granted path is its own name, off the floor and inside
-  the wall's roots; its reversed witnesses (the name alone checked, the real path alone, which a swap between the
-  check and the open defeats, or the registry's writers alone) are caught.
+  one holding them), never strictly inside a directory an AI writes, whose writer could rename it, and, written, never
+  another AI's writer nor holding one (the work root holding another AI's directory), since this AI could then rename
+  that one. The floor is one list, `policy/wall_floor.txt`, which `policy/wall_floor_gen.py` writes into every layer
+  (a test fails while a copy differs). Who writes what is one list too, `NEXUS_AI_WRITERS`, a JSON array (no path is
+  lost to a separator): the server names each AI's `ais.json` directory, its instances', the temporary directories
+  and the nova-reserve ledger; the launcher adds the registry's homes and `writable_dirs`, checks every configured
+  directory against the whole, and hands it on to the driver with `NEXUS_AI_OTHER_WRITERS`, the part that is not the
+  AI's own; the server's list holds as well the directories every drivers-file line gives its AIs to write, the
+  driver's own line's included (another AI on that line writes them too, so a directory inside one is refused), and
+  `NEXUS_AI_OWN_WRITERS` names the ones that are the driver's own (its own line's, which no other source names), which
+  a directory it writes may be (it writes them already) but never hold: the other AIs on its line open them by name.
+  The line is the one the driver starts on, chosen by its key as the server resolved it (`lineWriteDirs`), never by
+  its words. `NEXUS_AI_OWN_DIRS` names its own directory and temporary one where no other AI or source names them
+  (compared normalized and folded), which a directory it writes may be or hold; a directory two AIs share is neither's
+  own. A walled AI with no temporary directory of its own gets a `TMPDIR` nothing can be written in, never the server's. A driver handed no list grants no configured directory, and neither does a launcher run by hand, with no
+  list from the server: a partial list is never taken for the whole. The admin (`--no-sandbox`) is given no configured
+  directory, so none is checked for it, and nothing here keeps it from starting. Every layer reads both forms a
+  driver's parser takes (`--write-dir /x` and `--write-dir=/x`), compares paths in Unicode's NFC, and grants the very
+  path it checked, resolved once (a second resolution could find a link swapped in between). `policy/ai_identity.py` refuses the driver's
+  start on a bad directory and says whether `ais.json` or the registry named it; the server starts a driver without a
+  refused `ais.json` read directory (`policy::withoutRefusedDirs`, which drops whole `--read-dir` pairs) and says so
+  in the session; a readiness probe starts with the same environment and refusals (`Drivers::startEnv`); the Claude
+  and RPC drivers check each one again before they grant it, and refuse a walled AI whose own directory is not its
+  own real path. The server's own check (`policy::configuredDirRefusal`) knows only the server's list: a driver
+  started without the launcher is held only that far (`models/ConfiguredDirs.tla`, `WConfiguredDirsServerOnly`). On
+  macOS a real path is taken in its case on disk and the floor and the writers are compared in one case, so `~/.SSH`
+  is `~/.ssh`. nexus-nova and nova-sandbox hold a wall root that is a link, or has one in its path, to nothing, judge
+  each grant as it resolves, and never grant the floor; on Linux nova-sandbox opens a granted directory with
+  `openat2(RESOLVE_NO_SYMLINKS)` where the kernel has it. `models/ConfiguredDirs.tla` holds that a granted path is its
+  own name, off the floor and inside the wall's roots; its reversed witnesses (the name alone checked, the real path
+  alone, which a swap between the check and the open defeats, the registry's writers alone, the server's alone, or a
+  directory written that holds another AI's) are caught.
+
+The configured-directory rules shipped in two pull requests, #1861 (the swap closed at every layer) and #1989 (its
+follow-ups: a directory written holds no other AI's writer, the lists fail closed, one resolution per grant). They
+ship in the same release: #1861 alone leaves the gaps #1989 closes, and #1989 is built on it.
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.

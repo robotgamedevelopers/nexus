@@ -35,7 +35,10 @@ class Accounts(unittest.TestCase):
         self.home.mkdir(parents=True, mode=0o700)
         self.cwd = self.root / "workspace"
         self.cwd.mkdir()
-        env = mock.patch.dict(os.environ, {"HOME": str(self.operator)})
+        # The lists the launcher hands on (NEXUS_AI_WRITERS, NEXUS_AI_OTHER_WRITERS): without them no configured
+        # directory is granted.
+        env = mock.patch.dict(os.environ, {"HOME": str(self.operator), "NEXUS_AI_WRITERS": json.dumps([str(self.cwd)]),
+                                           "NEXUS_AI_OTHER_WRITERS": "[]"})
         env.start()
         self.addCleanup(env.stop)
 

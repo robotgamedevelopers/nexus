@@ -34,6 +34,18 @@ inline constexpr const char* kWallFloorStores[] = {
     ".grok",
     ".config/muse",
     ".local/share/muse",
+    ".cache/huggingface",
+    ".terraform.d",
+    ".ollama",
+    ".ansible",
+    "Library/LaunchAgents",
+    ".local/bin",
+    ".pgpass",
+    ".vault-token",
+    ".password-store",
+    ".config/rclone",
+    "Library/Application Support",
+    "Library/Cookies",
 };
 
 } // namespace nexus::policy

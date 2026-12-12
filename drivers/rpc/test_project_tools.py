@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -241,7 +242,8 @@ class RoomEnvironment(unittest.TestCase):
             for d in (home / ".ssh", cache, docs):
                 d.mkdir(parents=True)
             (root / "docs-link").symlink_to(docs)
-            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            with mock.patch.dict(os.environ, {"HOME": str(home), "NEXUS_AI_WRITERS": json.dumps(["/nonexistent/w"]),
+                                              "NEXUS_AI_OTHER_WRITERS": "[]"}):
                 setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: None, write_dirs=[str(cache)],
                                    read_dirs=[str(docs)])
                 self.assertEqual(setup["writes"], [cache])

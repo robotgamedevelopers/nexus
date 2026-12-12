@@ -2,6 +2,7 @@
 // directory for an AI with none or one starting ~/, every line it does not understand, and what an AI with no
 // driver is told. Logic only: the file's text is a string.
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -131,8 +132,41 @@ void seed() {
 
 } // namespace
 
+// The drivers-file line a driver starts on gives it its own write directories, chosen by the line's key as
+// resolveDriver chose it, never by its words: the documented line (docs/policy.md) has {ai} and --account, which the
+// start substitutes and adds to, so its words never begin the start's argv.
+void lineWrites() {
+    const DriverTable t = parseDriverTable(
+        "driver claude /usr/local/bin/node /x/driver.js --ai {ai} --account main --write-dir /D --write-dir=/E\n"
+        "driver codex /x/rpc --ai {ai} --harness {harness} --write-dir /F\n"
+        "primary claude main /work/primary\nprimary-driver claude /x/primary --write-dir /P\n"
+        "ai ada claude /work/ada\nai bo codex /work/bo\n", "/home/me");
+    CHECK(t.errors.empty());
+    const ResolvedDriver ada = resolveDriver(t, "ada", "/drivers");
+    CHECK(ada.harness == "claude" && !ada.primary);
+    CHECK((ada.command == std::vector<std::string>{"/usr/local/bin/node", "/x/driver.js", "--ai", "ada", "--account",
+        "main", "--write-dir", "/D", "--write-dir=/E"}));
+    // Its words do not begin the start's argv ({ai} became ada): matched by words, the line was never found.
+    const std::vector<std::string>& raw = t.drivers.at("claude");
+    CHECK(!std::equal(raw.begin(), raw.end(), ada.command.begin()));
+    std::vector<std::string> own, others;
+    lineWriteDirs(t, LineOf{ada.harness, ada.primary}, &own, &others);
+    CHECK((own == std::vector<std::string>{"/D", "/E"}));
+    CHECK((others == std::vector<std::string>{"/F", "/P"}));
+    own.clear();
+    others.clear();
+    lineWriteDirs(t, LineOf{"claude", true}, &own, &others);
+    CHECK((own == std::vector<std::string>{"/P"}));
+    CHECK((others == std::vector<std::string>{"/D", "/E", "/F"}));
+    own.clear();
+    others.clear();
+    lineWriteDirs(t, LineOf{"muse", false}, &own, &others);
+    CHECK(own.empty() && others.size() == 4);
+}
+
 int main() {
     lines();
+    lineWrites();
     refusals();
     resolve();
     seed();

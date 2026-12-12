@@ -132,6 +132,11 @@ function checkLimit(args: Arguments, sys: CheckSystem, tools: { cause: string; f
             throw new Failed('limit', `this AI is limited to its directory, and ${args.cwd} does not resolve`, fix,
                 { path: args.cwd });
         }
+        if (resolved !== (args.cwd.replace(/\/+$/, '') || '/')) {
+            throw new Failed('limit', `this AI is limited to its directory, and ${args.cwd} is not its own real path (it is `
+                + `${resolved}): a link in it would be what the wall grants`, 'name the directory itself, by its real path, '
+                + 'as the instance\'s "dir" in ais.json', { path: args.cwd });
+        }
         const why = limitedStartRefusal({ ...args, cwd: resolved }, sys);
         if (why !== undefined) {
             throw new Failed('limit', why, fix);

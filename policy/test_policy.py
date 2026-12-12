@@ -31,7 +31,7 @@ class PersonalPolicy(unittest.TestCase):
         # The server's list of directories an AI writes (src/server/drivers.cpp wallEnv): this test's temporary one, so
         # where the system's temporary directory is (/tmp on Linux) decides no configured directory's case.
         writers = os.environ.get("NEXUS_AI_WRITERS")
-        os.environ["NEXUS_AI_WRITERS"] = str(self.tmp)
+        os.environ["NEXUS_AI_WRITERS"] = json.dumps([str(self.tmp)])
         self.addCleanup(lambda: os.environ.pop("NEXUS_AI_WRITERS", None) if writers is None
                         else os.environ.update(NEXUS_AI_WRITERS=writers))
 
@@ -549,6 +549,29 @@ class PersonalPolicy(unittest.TestCase):
         self.assertNotIn("--write-dir", flags)
         refused = subprocess.run([*claude, "--no-sandbox", "--limit", "cwd"], capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
+        # Nothing about the configured directories keeps the admin from starting: not a list from the server that is
+        # not JSON, not one missing, not a writable_dirs inside another AI's writer (here: the temporary directory).
+        inside = self.tmp / "inside"
+        inside.mkdir(exist_ok=True)
+        startup["writable_dirs"] = [str(inside)]
+        publish()
+        for writers in ("a:b", None):
+            env = {k: v for k, v in os.environ.items() if k != "NEXUS_AI_WRITERS"}
+            if writers is not None:
+                env["NEXUS_AI_WRITERS"] = writers
+            run = subprocess.run([*claude, "--no-sandbox"], capture_output=True, text=True, env=env)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("--no-sandbox", json.loads(run.stdout)[0])
+        # The walled AI with the same: refused, and a launcher run with no list from the server grants nothing.
+        self.assertNotEqual(subprocess.run(claude, capture_output=True, text=True).returncode, 0)
+        startup["writable_dirs"] = [str(shared / "own")]
+        publish()
+        env = {k: v for k, v in os.environ.items() if k != "NEXUS_AI_WRITERS"}
+        self.assertNotEqual(subprocess.run(claude, capture_output=True, text=True, env=env).returncode, 0)
+        # The server's --read-dir in the single-token form is read as the two-word one: a link is refused either way.
+        (root / "docs-link").symlink_to(shared / "docs")
+        for form in (["--read-dir", str(root / "docs-link")], ["--read-dir=" + str(root / "docs-link")]):
+            self.assertNotEqual(subprocess.run([*claude, *form], capture_output=True, text=True).returncode, 0, form)
         startup.pop("no_sandbox")
         startup.pop("writable_dirs")
         startup.pop("bus_owner")
