@@ -1,7 +1,8 @@
-load("commands.star", _COMMANDS = "COMMANDS", _family_model = "family_model")
 """Server application for a submitted conversation message."""
 
 load("server/sessions.star", "new_session")
+# Load sessions first. The Starlark compiler reuses frozen heap chunks across imports (see compile_alone).
+load("commands.star", _COMMANDS = "COMMANDS", _family_model = "family_model")
 
 def _text(value):
     for char in ["\\", "`", "*", "_", "[", "]", "<", ">"]:
