@@ -742,7 +742,9 @@ Claude reports its rate-limit windows; Codex its `account/rateLimits/updated` wi
 window and weekly; Grok the `config.creditUsagePercent` of the `_x.ai/billing` answer its session start reads, the
 window's minutes from its `currentPeriod` start and end. Antigravity's ACP reports no window, so its driver reports the
 account and model buckets from its Cloud Code quota lookup when available. The drivers round live
-percentages to the nearest integer, with half points rounded up, including overages.
+percentages to the nearest integer, with half points rounded up, including overages. Cloud Code
+supplies a remaining fraction rather than an overage percentage. Its reader bounds the fraction to
+[0, 1] before converting it to percent used, so a remaining fraction of 0.875 reports 13% used.
 
 ## Compaction
 

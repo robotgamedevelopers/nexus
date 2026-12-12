@@ -5372,6 +5372,23 @@ const Group kGroups[] = {
         CHECK(finish(6, 1.0) == std::vector<std::string>{"turn 6 estimated cost $0"});
         CHECK(finish(7, 1.0, Outcome::Error).empty());
         CHECK(finish(8, 1.5).empty());
+
+        // A replacement may report its id after the first total, or never name it at all.
+        for (bool reportsId : {false, true}) {
+            Supervisor changed = working();
+            (void)changed.message(Session{"first"}, kStart + 2);
+            (void)changed.message(Done{1, Outcome::Ok, 0.10, std::nullopt}, kStart + 3);
+            (void)changed.prompt("next", kStart + 4);
+            if (reportsId) {
+                (void)changed.message(Session{"second"}, kStart + 5);
+            } else {
+                (void)changed.message(Error{"lost", "none", std::nullopt, ErrorCode::SessionNotFound}, kStart + 5);
+            }
+            CHECK(changed.message(Done{2, Outcome::Ok, 0.30, std::nullopt}, kStart + 6).notes.empty());
+            (void)changed.prompt("next", kStart + 7);
+            CHECK(changed.message(Done{3, Outcome::Ok, 0.40, std::nullopt}, kStart + 8).notes ==
+                  std::vector<std::string>{"turn 3 estimated cost $0.1"});
+        }
     }},
     {"session_usage", [] {
         Supervisor s = working("hi");

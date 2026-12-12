@@ -1354,6 +1354,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
               sentence(lastCause_)
             : config_.name + "'s driver reports: " + sentence(lastCause_) + " " + sentence(lastFix_);
         const bool current = !e->turn || (*e->turn == open && open != 0);
+        if (current && e->code == ErrorCode::SessionNotFound) turnCost_.start(true);
         // A usage limit while the driver's own reading shows Fable alone used up is Fable's limit: a model limit,
         // which holds that model and never the account (OutOfCredits.tla ModelLimit; Glenn, 2026-12-02).
         const bool fableOnly = e->code == ErrorCode::UsageLimit && fableOnlyLimit(driverQuota_, driverModel_);

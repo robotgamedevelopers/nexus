@@ -611,10 +611,10 @@ def fetch_cloud_code_quota(access_token: str, *, post=None, timeout: float = 4.0
         if not isinstance(entry, dict) or entry.get("disabled") is True:
             continue
         rem = entry.get("remainingFraction")
-        if type(rem) not in (int, float) or isinstance(rem, bool):
+        if type(rem) not in (int, float) or (isinstance(rem, float) and not math.isfinite(rem)):
             continue
-        frac = max(0.0, min(1.0, float(rem)))
-        used = max(0, min(100, round((1.0 - frac) * 100.0)))
+        frac = max(0.0, min(1.0, rem))
+        used = math.floor((1.0 - frac) * 100.0 + 0.5)
         model_id = entry.get("modelId")
         model = model_id.strip() if isinstance(model_id, str) else ""
         if " " in model or "\t" in model or "\n" in model:
