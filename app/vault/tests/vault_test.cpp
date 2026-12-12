@@ -18,6 +18,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1233,6 +1234,40 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_durable_replace_and_lock_reject_fifo() {
+    phase("durable_replace_and_lock_reject_fifo");
+#if !defined(_WIN32)
+    std::error_code ec;
+    const fs_std::path root =
+        fs_std::temp_directory_path(ec) / ("nexus_vault_fifo_" + std::to_string(static_cast<long long>(::getpid())));
+    fs_std::remove_all(root, ec);
+    CHECK_OK(fs::ensure_private_dir(root.string()));
+
+    const std::string target = (root / "secret.bin").string();
+    const std::string tmp_fifo = target + ".tmp";
+    CHECK(::mkfifo(tmp_fifo.c_str(), 0600) == 0);
+    const int rfd = ::open(tmp_fifo.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    CHECK(rfd >= 0);
+
+    const std::string payload = "VAULT_SECRET_MUST_NOT_LEAK_TO_FIFO";
+    const Status dr = fs::durable_replace(target, payload.data(), payload.size());
+    CHECK(!dr.ok());
+    char buf[64]{};
+    const ssize_t got = ::read(rfd, buf, sizeof buf);
+    CHECK(got <= 0);
+    CHECK(!fs_std::exists(target, ec));
+    ::close(rfd);
+
+    const std::string lock_fifo = (root / "vault.lock").string();
+    CHECK(::mkfifo(lock_fifo.c_str(), 0600) == 0);
+    fs::SlotLock lock;
+    CHECK(!fs::SlotLock::acquire(lock_fifo, lock).ok());
+    CHECK(!lock.held());
+
+    fs_std::remove_all(root, ec);
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1280,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_durable_replace_and_lock_reject_fifo();
     return check::finish("vault_unit_test");
 }

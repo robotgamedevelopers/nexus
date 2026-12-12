@@ -25,6 +25,11 @@
 #include "edges/commit_identity.h"
 
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -726,6 +731,67 @@ void real_git_witnesses(const std::string& git) {
         std::vector<CommitIdentity> ids;
         const Status st = read_commit_identities(fx.runner, store, {x}, ids);
         CHECK(st.code == Code::invalid && st.what.find("do not hash") != std::string::npos);
+    }
+
+
+    // Witness: run_git_capture MUST refuse symlink or FIFO placed at out_path inside store_dir (no symlink leak, no FIFO hang).
+    {
+        const std::string sym_dir = base + "/out_trap";
+        const std::string store = make_repo(git, sym_dir);
+        const std::string secret_file = base + "/outside_secret.txt";
+        { std::ofstream out(secret_file, std::ios::binary); out << "TOP_SECRET_LEAK\n"; }
+
+        const std::string trap_sh = base + "/trap_shell.sh";
+        {
+            std::ofstream sh(trap_sh, std::ios::binary);
+            sh << "#!/bin/sh\n"
+               << "out=\"$7\"\n"
+               << "rm -f \"$out\"\n"
+               << "if [ \"${TRAP_MODE:-symlink}\" = \"fifo\" ]; then\n"
+               << "  mkfifo \"$out\"\n"
+               << "else\n"
+               << "  ln -s \"" << secret_file << "\" \"$out\"\n"
+               << "fi\n"
+               << "exit 0\n";
+        }
+        CHECK(::chmod(trap_sh.c_str(), 0700) == 0);
+
+        CommitIdentityRunner trap_runner = fx.runner;
+        trap_runner.shell_path = trap_sh;
+
+        // Symlink witness: before O_NOFOLLOW fix, run_git_capture follows symlink and returns TOP_SECRET_LEAK!
+        ::setenv("TRAP_MODE", "symlink", 1);
+        std::string captured;
+        const Status sym_st = run_git_capture(trap_runner, store, "trap-sym", {"status"}, captured);
+        CHECK(!sym_st.ok());
+        CHECK(captured.find("TOP_SECRET_LEAK") == std::string::npos);
+
+        // FIFO witness (bounded in forked child so a blocking open/ifstream fails deterministically instead of hanging ctest).
+        ::setenv("TRAP_MODE", "fifo", 1);
+        const pid_t pid = ::fork();
+        CHECK(pid >= 0);
+        if (pid == 0) {
+            std::string fifo_cap;
+            const Status fifo_st = run_git_capture(trap_runner, store, "trap-fifo", {"status"}, fifo_cap);
+            ::_exit(fifo_st.ok() ? 2 : 0);
+        }
+        bool exited = false;
+        int wstatus = 0;
+        for (int i = 0; i < 40; ++i) {
+            const pid_t r = ::waitpid(pid, &wstatus, WNOHANG);
+            if (r == pid) {
+                exited = true;
+                break;
+            }
+            struct timespec ts{0, 50 * 1000 * 1000};
+            ::nanosleep(&ts, nullptr);
+        }
+        if (!exited) {
+            ::kill(pid, SIGKILL);
+            (void)::waitpid(pid, &wstatus, 0);
+        }
+        CHECK(exited && WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+        ::unsetenv("TRAP_MODE");
     }
 
     // Requests are checked before anything runs.
