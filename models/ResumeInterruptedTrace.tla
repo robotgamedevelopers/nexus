@@ -79,6 +79,7 @@ RestoredPaid == Q!RestoredPaid
 MarkIsWork == Q!MarkIsWork
 ServerStopResumed == Q!ServerStopResumed
 PersonStopNotResumed == Q!PersonStopNotResumed
+PersonStopEndsAgents == Q!PersonStopEndsAgents
 ResumeLeaves == Q!ResumeLeaves
 ReloadStopsOnlyWeaker == Q!ReloadStopsOnlyWeaker
 ReloadKeepsTurn == Q!ReloadKeepsTurn
