@@ -289,7 +289,7 @@ public:
         if (it != roots_->end()) {
             raw = ::openat(it->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         } else {
-            raw = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            raw = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         }
         if (raw < 0) {
             return os_error("opendir", dir);
@@ -327,6 +327,10 @@ public:
         }
         if (st.st_size <= 0) {
             return Status::ok();
+        }
+        constexpr std::uint64_t kMaxStoreFileBytes = 256ull * 1024ull * 1024ull;
+        if (static_cast<std::uint64_t>(st.st_size) > kMaxStoreFileBytes) {
+            return Status::failed(path + " exceeds maximum readable store file size");
         }
         out.resize(static_cast<std::size_t>(st.st_size));
         std::size_t got = 0;
@@ -395,7 +399,7 @@ public:
         if (it != roots_->end()) {
             return full_sync(it->second, dir);
         }
-        Fd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        Fd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (dfd.get() < 0) {
             return os_error("open", dir);
         }
@@ -438,7 +442,7 @@ public:
 
     Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) override {
         out.reset();
-        Fd fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        Fd fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (fd.get() < 0) {
             return os_error("open", dir);
         }
@@ -551,7 +555,7 @@ private:
         if (it != roots_->end()) {
             return it->second;
         }
-        owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         return owned_temp.get();
     }
 

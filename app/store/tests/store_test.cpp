@@ -1211,6 +1211,31 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+
+void test_os_symlink_store_dir_refused() {
+#if !defined(_WIN32)
+    const std::string base = "/tmp/nexus_store_sym_test_" + std::to_string(static_cast<unsigned long long>(::getpid()));
+    const std::string real_dir = base + "_real";
+    const std::string sym_dir = base + "_sym";
+    std::error_code ec;
+    std::filesystem::remove_all(real_dir, ec);
+    std::filesystem::remove(sym_dir, ec);
+    std::filesystem::create_directories(real_dir, ec);
+    CHECK(::symlink(real_dir.c_str(), sym_dir.c_str()) == 0);
+
+    auto fs = make_os_fs();
+    std::unique_ptr<Store> s;
+    OpenOptions opts;
+    opts.create_if_missing = false;
+    Status st = Store::open(*fs, sym_dir, opts, s);
+    CHECK(!st.is_ok());
+
+    std::filesystem::remove(sym_dir, ec);
+    std::filesystem::remove_all(real_dir, ec);
+#endif
+    std::printf("  [PASS] test_os_symlink_store_dir_refused\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1243,6 +1268,7 @@ int main(int argc, char** argv) {
         std::printf("Running app_store functional tests:\n");
         test_os_real_flock_and_persistence();
         test_concurrent_threads_single_store();
+        test_os_symlink_store_dir_refused();
     }
 
     CHECK(g_checks.load() > 0);

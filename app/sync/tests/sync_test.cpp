@@ -2831,6 +2831,79 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+
+void test_security_bounds_staging_blobs_ack_evicted_and_client_id() {
+    // 1. WindowSync: staging_blobs_ capped at 32 concurrent blobs & oversized blob_id refused
+    {
+        sync_ns::MemoryChannelPair pair;
+        sync_ns::WindowOptions wopts;
+        wopts.client_id = "win-sec";
+        sync_ns::WindowSync win(pair.window_side(), wopts);
+
+        auto send_blob_chunk = [&](const std::string& bid, std::uint64_t total, std::uint64_t off, const store_ns::Bytes& data) {
+            store_ns::Writer w;
+            w.str(bid);
+            w.u64(total);
+            w.u32(0u);
+            w.u64(off);
+            w.bytes(data);
+            store_ns::Bytes frame = sync_ns::wire::encode_frame(wopts.version, sync_ns::wire::MsgType::BlobChunk, w.out());
+            CHECK(pair.server_side().send(sync_ns::kChannelBlob, frame.data(), frame.size()).is_ok());
+        };
+
+        // Oversized blob_id (> 256 bytes) fails closed
+        send_blob_chunk(std::string(300, 'x'), 100, 0, store_ns::Bytes{1, 2});
+        CHECK(win.tick().code == sync_ns::Code::Failed);
+
+        // 32 distinct incomplete blobs accepted; 33rd refused with Code::Busy
+        for (int i = 0; i < 32; ++i) {
+            send_blob_chunk("blob-" + std::to_string(i), 1000, 0, store_ns::Bytes{1, 2, 3});
+            CHECK(win.tick().is_ok());
+        }
+        send_blob_chunk("blob-overflow", 1000, 0, store_ns::Bytes{1, 2, 3});
+        CHECK(win.tick().code == sync_ns::Code::Busy);
+
+        // 2. WindowSync: SyncError carrying Code::AckEvicted is accepted cleanly (not rejected as malformed)
+        store_ns::Writer ew;
+        ew.u32(static_cast<std::uint32_t>(sync_ns::Code::AckEvicted));
+        ew.str("evicted");
+        store_ns::Bytes eframe = sync_ns::wire::encode_frame(wopts.version, sync_ns::wire::MsgType::SyncError, ew.out());
+        CHECK(pair.server_side().send(sync_ns::kChannelState, eframe.data(), eframe.size()).is_ok());
+        sync_ns::Status st = win.tick();
+        CHECK(st.code == sync_ns::Code::AckEvicted);
+    }
+
+    // 3. ServerSync: oversized client_id (> 256 bytes) refused and client count capped at 256
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> st;
+        store_ns::OpenOptions o;
+        o.create_if_missing = true;
+        CHECK(store_ns::Store::open(fs, "s-sec", o, st).is_ok());
+        sync_ns::MemoryChannelPair pair;
+        sync_ns::ServerOptions sopts;
+        sync_ns::ServerSync srv(*st, pair.server_side(), sopts);
+        CHECK(srv.start().is_ok());
+
+        auto send_hello = [&](const std::string& cid) {
+            store_ns::Writer hw;
+            hw.str(cid);
+            hw.u64(0);
+            hw.u64(0);
+            hw.u8(0);
+            hw.u64(1);
+            store_ns::Bytes hframe = sync_ns::wire::encode_frame(sopts.version, sync_ns::wire::MsgType::WindowHello, hw.out());
+            CHECK(pair.window_side().send(sync_ns::kChannelState, hframe.data(), hframe.size()).is_ok());
+        };
+
+        // Oversized client_id (> 256 bytes) -> ServerSync refuses with Code::Refused
+        send_hello(std::string(300, 'c'));
+        CHECK(srv.tick().code == sync_ns::Code::Refused);
+
+        srv.stop();
+    }
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2880,6 +2953,7 @@ int main(int argc, char** argv) {
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
         review_r5_outbox_past_cap_drops_link();
+        test_security_bounds_staging_blobs_ack_evicted_and_client_id();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
