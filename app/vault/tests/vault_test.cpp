@@ -1463,6 +1463,83 @@ void test_r2_accept_after_crashed_rekey_never_seals_to_stale_recipient() {
     fs_std::remove_all(aside, ec);
 }
 
+void test_r2_second_store_never_sweeps_an_in_flight_rekey() {
+    phase("audit r2 vault: a second store's write or load never sweeps the staged key of an in-flight rekey");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_r2_two_stores";
+    fs_std::remove_all(root, ec);
+    PqIdentity emma, carl, emma_new, carl_new;
+    CHECK_OK(generate_pq_identity(emma_new));
+    CHECK_OK(generate_pq_identity(carl_new));
+    {
+        VaultStore setup(root.string());
+        CHECK_OK(setup.load());
+        CHECK_OK(setup.create_seat_identity("emma", "emma", Owner::glenn, emma, true, true));
+        CHECK_OK(setup.create_seat_identity("carl", "carl", Owner::patrick, carl, false, false));
+        CHECK_OK(setup.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), emma, 256));
+        CHECK_OK(setup.accept_secret("carl", "SECRET_C", SecretBytes("carl-value"), carl, 256));
+    }
+    // Two stores (two processes) on one vault root.
+    VaultStore a(root.string());
+    CHECK_OK(a.load());
+    VaultStore b(root.string());
+    CHECK_OK(b.load());
+
+    // carl is left with a pending intent: b's rekey of carl stops at the key rename.
+    const std::string carl_key = (root / "keys" / "carl.nxkey").string();
+    fs::set_fault_hook_for_test([carl_key](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::rename_temp && path == carl_key) {
+            return Status::fail(ErrorCode::io_error, "simulated crash replacing carl.nxkey during rekey");
+        }
+        return Status::success();
+    });
+    CHECK_REFUSED(b.rekey_seat("carl", carl, carl_new.pub.bech32, true, &carl_new), ErrorCode::io_error);
+    fs::set_fault_hook_for_test({});
+    CHECK(fs_std::exists(root / "intents" / "carl.intent", ec));
+
+    // b rekeys emma. Between staging emma's files and writing emma's intent, store a writes to carl (settling
+    // carl's intent) and a third store loads the vault. Then emma's rekey stops at the key rename.
+    const fs_std::path emma_staged_key = root / "keys" / "emma.nxkey.staged";
+    const std::string emma_intent_tmp = (root / "intents" / "emma.intent").string() + ".tmp";
+    const std::string emma_key = (root / "keys" / "emma.nxkey").string();
+    bool fired = false;
+    bool staged_key_after_write = false;
+    bool staged_key_after_load = false;
+    fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::open_temp && path == emma_intent_tmp && !fired) {
+            fired = true;
+            // a still holds the registry from before carl's rekey, so the old identity passes its first check.
+            (void)a.accept_secret("carl", "SECRET_D", SecretBytes("delta-value"), carl, 256);
+            staged_key_after_write = fs_std::exists(emma_staged_key);
+            VaultStore c(root.string());
+            (void)c.load();
+            staged_key_after_load = fs_std::exists(emma_staged_key);
+        }
+        if (op == fs::FsOp::rename_temp && path == emma_key) {
+            return Status::fail(ErrorCode::io_error, "simulated crash replacing emma.nxkey during rekey");
+        }
+        return Status::success();
+    });
+    (void)b.rekey_seat("emma", emma, emma_new.pub.bech32, true, &emma_new);
+    fs::set_fault_hook_for_test({});
+    CHECK(fired);
+    CHECK(staged_key_after_write);
+    CHECK(staged_key_after_load);
+
+    // A fresh load finishes emma's rekey: the seat opens with the new local key.
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        PqIdentity disk;
+        CHECK_OK(vs.load_local_identity("emma", disk));
+        CHECK(disk.pub.bech32 == emma_new.pub.bech32);
+        SecretBytes out;
+        CHECK_OK(vs.unwrap_secret("emma", "emma", "SECRET_A", disk, out));
+        CHECK(out.view_utf8() == "alpha-value");
+    }
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1480,5 +1557,6 @@ int main() {
     test_r2_rekey_dir_fsync_after_seat_rename_keeps_intent();
     test_r2_mint_dir_fsync_after_seat_rename_rolls_forward();
     test_r2_accept_after_crashed_rekey_never_seals_to_stale_recipient();
+    test_r2_second_store_never_sweeps_an_in_flight_rekey();
     return check::finish("vault_unit_test");
 }
