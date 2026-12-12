@@ -1,5 +1,11 @@
 {
   "native_fallbacks": {
+    "geometry": {
+      "tab_size": 26,
+      "bubble_padding_x": 29.960001,
+      "tool_pitch": 28.391998,
+      "overlay_strip_fill": 1
+    },
     "prompt_style": {
       "fill": "#303030",
       "selection": "#3d5a80",
@@ -54,18 +60,9 @@
       "markdown": true,
       "conversation_panel": true,
       "scanner_curve": [
-        [
-          0,
-          0
-        ],
-        [
-          0.5,
-          1
-        ],
-        [
-          1,
-          0
-        ]
+        [0, 0],
+        [0.5, 1],
+        [1, 0]
       ],
       "scanner_motion": "ease"
     },
@@ -89,6 +86,8 @@
       "title_large": true
     },
     "surface": {
+      "account_auto_label": "auto",
+      "centered_account_menu": false,
       "show_tabs": true,
       "reorder_tabs": true,
       "prompt_command": false,
@@ -155,60 +154,15 @@
       "dim": 0.5
     },
     "help_colors": {
-      "background": [
-        0.047,
-        0.059,
-        0.075,
-        1.0
-      ],
-      "title": [
-        0.95,
-        0.95,
-        0.95,
-        1.0
-      ],
-      "intro": [
-        0.75,
-        0.75,
-        0.76,
-        1.0
-      ],
-      "section": [
-        0.95,
-        0.95,
-        0.95,
-        1.0
-      ],
-      "heading": [
-        0.53,
-        0.77,
-        1.0,
-        1.0
-      ],
-      "key": [
-        0.98,
-        0.98,
-        0.98,
-        1.0
-      ],
-      "key_fill": [
-        0.19,
-        0.19,
-        0.2,
-        1.0
-      ],
-      "text": [
-        0.66,
-        0.67,
-        0.68,
-        1.0
-      ],
-      "rule": [
-        0.2,
-        0.2,
-        0.21,
-        1.0
-      ]
+      "background": [0.047, 0.059, 0.075, 1.0],
+      "title": [0.95, 0.95, 0.95, 1.0],
+      "intro": [0.75, 0.75, 0.76, 1.0],
+      "section": [0.95, 0.95, 0.95, 1.0],
+      "heading": [0.53, 0.77, 1.0, 1.0],
+      "key": [0.98, 0.98, 0.98, 1.0],
+      "key_fill": [0.19, 0.19, 0.2, 1.0],
+      "text": [0.66, 0.67, 0.68, 1.0],
+      "rule": [0.2, 0.2, 0.21, 1.0]
     },
     "copy_chirp": {
       "start_hz": 1600,

@@ -290,9 +290,16 @@ whose menu is open, shown), `archive_session` (Command-W: asks to archive the se
 `select_tab` (Command-Left/Right and Command-1/2/3: the tab, as with no menu). A client `config.json` that sets `session_menu_passes` (a list of window actions) replaces the list.
 
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
-These are implementation invariants, not presentation defaults. CMake generates `nexus_ui_defaults.inc` from the
-shipped JSON; do not edit the generated file. The following tables inventory the new profile fields; the JSON is
-canonical, and `docs/policy.md` documents the existing style groups.
+CMake generates `nexus_ui_defaults.inc` and `nexus_ui_fallbacks.h` from the shipped `policy/rules/config.json`.
+Edit that file and reconfigure to change the built-in defaults. The tables below inventory the new profile fields.
+See `docs/policy.md` for the existing style groups.
+
+A native record supplies the initial values before the window gets a policy answer and for members an older
+answer omits. It takes matching fields directly from the shipped groups. The build reads `native_fallbacks`
+for missing or historically different values, including the exact rounding of older geometry calculations.
+For example, an omitted tab height still gives a 45.5-point pill, while the shipped profile requests 42 points.
+A live profile changes the window through the usual groups such as `tab_style`. Editing `native_fallbacks` in
+a local override has no effect. The stock window test checks both paths.
 
 ## ui_style
 

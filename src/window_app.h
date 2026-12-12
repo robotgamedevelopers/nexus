@@ -460,8 +460,8 @@ public:
     std::optional<bool> closable;
     uint64_t layoutGeneration = 0;
     std::string label;
-    std::string autoAccountLabel = "auto";
-    bool centeredAccounts = false;
+    std::string autoAccountLabel = ui_default::surface::account_auto_label;
+    bool centeredAccounts = ui_default::surface::centered_account_menu;
     bool signInOnSelect = false;
     AccountSurface surface;
     SignInAccount signInAccount;

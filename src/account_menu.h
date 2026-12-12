@@ -119,14 +119,15 @@ struct MenuBox {
 
 // The menu's look and measures, from the client policy's account_menu (policy/rules/config.json, docs/policy.md).
 struct AccountMenuStyle {
-    float rowHeight = ui_default::account_menu::row_height;           // points: a finger's row; never less than kMinRowHeight
-    float gap = ui_default::account_menu::gap;                  // points between the bottom of the tab's highlight and the menu's top
-    float paddingX = ui_default::account_menu::padding_x;            // points either side of a row's text
-    float radius = ui_default::account_menu::radius;              // the menu's corners
-    float maxWidthEm = ui_default::account_menu::max_width_em;          // the widest the menu grows, in the tab label's em
-    float tabMoveThreshold = ui_default::account_menu::tab_move_threshold;    // points sideways from the press past which the press is the tab's move
-    float dialogTextEm = ui_default::account_menu::dialog_text_em;        // the widest a row's text is in the signed-in accounts dialog and the /account
-                                    // card, in their text's em
+    float rowHeight = ui_default::account_menu::row_height;    // points, never less than kMinRowHeight
+    float gap = ui_default::account_menu::gap;                 // from the tab's highlight to the menu's top
+    float paddingX = ui_default::account_menu::padding_x;      // either side of a row's text
+    float radius = ui_default::account_menu::radius;           // the menu's corners
+    float maxWidthEm = ui_default::account_menu::max_width_em; // in the tab label's em
+    // Points sideways from the press past which the press is the tab's move.
+    float tabMoveThreshold = ui_default::account_menu::tab_move_threshold;
+    // Widest row in the signed-in accounts dialog and /account card, in their text's em.
+    float dialogTextEm = ui_default::account_menu::dialog_text_em;
     unsigned fill = ui_default::account_menu::fill;
     unsigned ink = ui_default::account_menu::ink;
     unsigned hoverFill = ui_default::account_menu::hover_fill;

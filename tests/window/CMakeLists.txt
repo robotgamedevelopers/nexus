@@ -1,3 +1,9 @@
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui_fallbacks")
+add_test(NAME window_unit_ui_fallbacks COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/ui_fallbacks.cmake)
+set_tests_properties(window_unit_ui_fallbacks PROPERTIES LABELS unit
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui_fallbacks")
+
 # The tests of the window's code. Those of its logic need NEXUS_WINDOW_LOGIC (CMakeLists.txt: it starts processes
 # through Prax's lib/process); the hitch detector's, the settings files' and the board scroller's build everywhere, native
 # Windows included; those that draw or set text need NEXUS_WINDOW.
