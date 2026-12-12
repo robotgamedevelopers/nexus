@@ -70,6 +70,10 @@ func probe(stdout io.Writer, env []string) int {
 				rc = ee.ExitCode()
 			}
 		}
+		if rc == 125 && slices.Contains(s.flags, "--net-allow") {
+			line(s.name, s.expect, "wall_refused", " note=--net-allow is not enforceable on this machine (no user namespace for this program: nova-sandbox check says why); the wall refuses it rather than open the port on every address")
+			return false
+		}
 		if rc == 125 && slices.Contains(s.flags, "--net-deny") {
 			line(s.name, s.expect, "wall_refused", " note=--net-deny is not enforceable on this machine; the wall refuses it rather than pretend")
 			return false
@@ -233,6 +237,8 @@ func acceptClose(l net.Listener, seen chan struct{}) {
 //	dial <addr>     a connect: an absolute path is a unix socket, anything else TCP
 //	udp <addr>      one datagram sent to a UDP address
 //	resolve <name>  a lookup through the system resolver
+//	echo <addr>     a TCP connect that sends "ping" and must read "ping" back
+//	lo-up -         Linux: set lo up (check runs it in the relay's namespace)
 //	tfo <addr>      Linux: a TCP Fast Open send (MSG_FASTOPEN), which connects
 //	listen tcp      Linux: listen() on a TCP socket that was never bound
 func probeClient(args []string) int {
@@ -258,6 +264,10 @@ func probeClient(args []string) int {
 		}
 	case "resolve":
 		_, err = net.LookupHost(arg)
+	case "lo-up": // Linux: check starts it in the relay's namespace, to see lo come up there
+		err = loUpClient()
+	case "echo":
+		err = echoClient(arg)
 	case "tfo", "listen":
 		err = rawClient(kind, arg)
 	default:
@@ -267,4 +277,26 @@ func probeClient(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// echoClient sends "ping" to addr and wants it back whole: data crosses the connection
+// both ways, not only the connect.
+func echoClient(addr string) error {
+	c, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write([]byte("ping")); err != nil {
+		return err
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c, buf); err != nil {
+		return err
+	}
+	if string(buf) != "ping" {
+		return fmt.Errorf("got %q back", buf)
+	}
+	return nil
 }

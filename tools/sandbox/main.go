@@ -43,13 +43,16 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --net-allow <h:port>  under --net-deny, reopen TCP connect to one loopback pair. The host
                         is localhost (both), 127.0.0.1 or [::1]; the port 1-65535. A
                         wildcard, a range, a list, port 0 or any other host is refused.
-                        Each kernel widens it one way, and no other: macOS, that port on
-                        the loopback address and on the machine's own addresses of that
-                        family (sandbox-exec's localhost is every local address, never a
-                        remote one); Linux, that port on every address, both families,
-                        remote too (Landlock checks the port alone). UDP stays closed, and
-                        on Linux listen, accept and TCP Fast Open are refused on every
-                        socket. Repeatable.
+                        Linux: the command runs in a network namespace of its own, lo
+                        alone, and nova-sandbox relays each named pair to the same
+                        address and port outside; nothing else leaves, and listen, accept
+                        and TCP Fast Open stay refused. A kernel that refuses this program
+                        a user namespace (Ubuntu's AppArmor restriction, with no profile
+                        allowing it userns) refuses --net-allow, exit 125; check says
+                        which. macOS: that port on the loopback address and on the
+                        machine's own addresses of that family (sandbox-exec's localhost
+                        is every local address, never a remote one). UDP stays closed.
+                        Repeatable.
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
@@ -234,8 +237,13 @@ func launch(args []string, stderr io.Writer, env []string, wait bool) int {
 		}
 		extra, args = []*os.File{f}, withDialFd(args, dialChildFd)
 	}
+	// --net-allow on Linux: the child goes into a namespace of its own, and this process relays (netns.go).
+	hook, rf := relayHookFor(w)
+	if rf != nil {
+		return report(stderr, "", []refusal{*rf})
+	}
 	// The child builds the wall again from the same flags and outer wall, and passes only `kept` on to the command.
-	return supervise(args, append(kept, outerEnv(env)...), extra, stderr)
+	return supervise(args, append(kept, outerEnv(env)...), extra, hook, stderr)
 }
 
 // cwdRefusal resolves the working directory and refuses one outside the wall.

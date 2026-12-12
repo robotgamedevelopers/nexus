@@ -102,14 +102,17 @@ func ownListener(t *testing.T, port int) (*counted, string) {
 
 // TestNetAllowReachesOnlyTheNamedPair runs a connect inside the wall to two loopback
 // ports, one named by --net-allow and one not, on each family. The named pair is
-// reached, the other port never is. On macOS the family is the pair's own: 127.0.0.1:P
-// does not open [::1]:P, though it opens P on the machine's own IPv4 addresses
-// (sandbox-exec's localhost). On Linux Landlock checks the port alone, so the named
-// port opens on every address, both families. Each widening is asserted here, so that
-// a change to it is seen.
+// reached, the other port never is, and the family is the pair's own: 127.0.0.1:P does
+// not open [::1]:P. macOS also opens P on the machine's own IPv4 addresses
+// (sandbox-exec's localhost), its one widening; Linux relays the pair alone out of the
+// command's own namespace, so the machine's own address is refused there. Both are
+// asserted, so that a change to either is seen.
 func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
+	if relayNotRun(t, job, "TestNetAllowReachesOnlyTheNamedPair") {
+		return
+	}
 	self := bin(t)
 	port, a4, a6 := loopbackPair(t)
 	_, b4, b6 := loopbackPair(t)
@@ -149,13 +152,8 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 		refused("unnamed port, IPv6", v6, b6)
 		refused("unnamed port, IPv4, under an IPv6 pair", v6, b4)
 		refused("unnamed port, IPv6, under an IPv4 pair", v4, b6)
-		if linux {
-			reached("Linux: the port opens on the other family too", v4, a6)
-			reached("Linux: the port opens on the other family too", v6, a4)
-		} else {
-			refused("macOS: 127.0.0.1:P does not open [::1]:P", v4, a6)
-			refused("macOS: [::1]:P does not open 127.0.0.1:P", v6, a4)
-		}
+		refused("127.0.0.1:P does not open [::1]:P", v4, a6)
+		refused("[::1]:P does not open 127.0.0.1:P", v6, a4)
 		both := []string{fmt.Sprintf("localhost:%d", port)}
 		reached("localhost, IPv4", both, a4)
 		reached("localhost, IPv6", both, a6)
@@ -165,14 +163,18 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 		t.Log("no IPv6 loopback on this host: the ::1 steps were not run")
 	}
 
-	// The machine's own address on the allowed port: each kernel's widening, as the help
-	// names it. Linux opens the port on every address; macOS's localhost is every
-	// address of this machine, of the pair's family.
+	// The machine's own address on the allowed port. Linux relays the named pair alone
+	// out of the command's own namespace, so the address is not reached; macOS's
+	// localhost is every address of this machine, of the pair's family: its widening.
 	if o, why := ownListener(t, port); o == nil {
-		t.Logf("%s: the every-address step was not run", why)
+		t.Logf("%s: the own-address step was not run", why)
 	} else {
 		own, _, _ := net.SplitHostPort(o.addr)
-		reached("the port opens on the machine's own address, of the pair's family", v4, o)
+		if linux {
+			refused("Linux: the machine's own address is not the named pair", v4, o)
+		} else {
+			reached("macOS: the port opens on the machine's own address, of the pair's family", v4, o)
+		}
 		refused("the machine's own address, on a port not named", v4, mustListen(t, own, b4))
 		if a6 != nil && !linux {
 			refused("macOS: an IPv6 pair does not open the machine's own IPv4 address", []string{fmt.Sprintf("[::1]:%d", port)}, o)

@@ -46,9 +46,14 @@ var (
 	buildErr  error
 )
 
-// bin builds nova-sandbox once for the package's functional tests.
+// bin builds nova-sandbox once for the package's functional tests. NEXUS_SANDBOX_TEST_BIN names a built one
+// instead: a root-owned copy an AppArmor profile is attached to (the fleet's sandbox-apparmor play), where the
+// relay runs on a restricted Ubuntu; a test build in a login's temporary directory never can.
 func bin(t *testing.T) string {
 	t.Helper()
+	if p := os.Getenv("NEXUS_SANDBOX_TEST_BIN"); p != "" {
+		return p
+	}
 	buildOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "nova-sandbox-bin-")
 		if err != nil {
@@ -69,11 +74,49 @@ type buildError struct{ out string }
 
 func (e *buildError) Error() string { return e.out }
 
+var (
+	relayOnce sync.Once
+	relayNo   bool
+)
+
+// relayRefused says whether this machine refuses --net-allow: a Linux kernel that gives
+// nova-sandbox no user namespace for the relay (check's note says so). macOS never does.
+func relayRefused(t *testing.T) bool {
+	t.Helper()
+	relayOnce.Do(func() {
+		_, out, _ := sandbox(t, os.TempDir(), "check")
+		relayNo = strings.Contains(out, "net-allow refused")
+	})
+	return relayNo
+}
+
+// relayNotRun, on a host that refuses --net-allow, proves that refusal (exit 125 for want of
+// a usable user namespace, and the command never ran) and logs a NOT RUN line naming what
+// was not run, which .github/go-tests.sh reports; the caller then stops. Nothing is skipped:
+// the relay itself runs in functional_netns_linux_test.go on a host that has one (the
+// go-functional-wsl2 job). Elsewhere it returns false and the caller goes on.
+func relayNotRun(t *testing.T, job, what string) bool {
+	t.Helper()
+	if !relayRefused(t) {
+		return false
+	}
+	marker := filepath.Join(job, "relay-not-run-marker")
+	code, _, stderr := sandbox(t, job, "--write", job, "--net-deny", "--net-allow", "127.0.0.1:1", "--", "/bin/sh", "-c", "touch "+marker)
+	assert.Equal(t, 125, code, stderr)
+	assert.Contains(t, stderr, "reason=net_unenforceable")
+	assert.Contains(t, stderr, "user namespace")
+	_, err := os.Stat(marker)
+	assert.True(t, os.IsNotExist(err), "the command never started")
+	t.Logf("NOT RUN: %s: --net-allow is refused on this host (no usable user namespace for the relay)", what)
+	return true
+}
+
 // sandbox runs nova-sandbox with args from dir; returns exit code, stdout, stderr.
 func sandbox(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
 	cmd := exec.Command(bin(t), args...)
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir}, dir
+	cmd.SysProcAttr = testProcAttr()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -109,11 +152,21 @@ func TestCheckAndProbe(t *testing.T) {
 	assert.Contains(t, out, "name=write_outside expect=deny got=deny")
 	assert.Contains(t, out, "name=read_named expect=allow got=allow")
 	assert.Contains(t, out, "name=unix_deny expect=deny got=deny")
-	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny", "tcp_allow expect=allow got=allow",
-		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny", "tcp_other_deny expect=deny got=deny",
-		"udp_deny_allowmode expect=deny got=deny"}
+	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny",
+		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny"}
+	allowMode := []string{"tcp_allow expect=allow got=allow", "tcp_other_deny expect=deny got=deny", "udp_deny_allowmode expect=deny got=deny"}
 	if runtime.GOOS == "linux" { // the macOS probe has no listen steps
-		steps = append(steps, "listen_control expect=allow got=allow", "listen_deny expect=deny got=deny")
+		steps = append(steps, "listen_control expect=allow got=allow")
+		allowMode = append(allowMode, "listen_deny expect=deny got=deny")
+	}
+	for _, step := range allowMode {
+		if relayRefused(t) { // every --net-allow step is the wall's refusal, said as such
+			t.Logf("NOT RUN: TestCheckAndProbe, probe step %s: --net-allow is refused on this host", strings.Fields(step)[0])
+			step = step[:strings.LastIndex(step, "got=")] + "got=wall_refused note=--net-allow is not enforceable"
+			assert.Contains(t, out, "name="+step)
+			continue
+		}
+		steps = append(steps, step)
 	}
 	for _, step := range steps {
 		assert.Contains(t, out, "name="+step+"\n")
@@ -326,6 +379,9 @@ func TestNetDenyRefusesAConnect(t *testing.T) {
 		t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 	}
 	assert.Equal(t, 1, code, "the kernel refused the connect")
+	if relayNotRun(t, job, "TestNetDenyRefusesAConnect, the --net-allow connect") {
+		return
+	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", l.Addr().String())...)
 	assert.Equal(t, 0, code, "--net-allow opens the named loopback port back up: "+stderr)
 }
@@ -360,6 +416,9 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)
 	assert.Equal(t, 1, code, "socket(AF_INET, SOCK_DGRAM) is refused: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
+	if relayNotRun(t, job, "TestNetDenyClosesUDP, UDP under --net-allow") {
+		return
+	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", addr)...)
 	assert.Equal(t, 1, code, "--net-allow reopens TCP only, even on the datagram's own port: "+stderr)
 	assert.False(t, got(500*time.Millisecond))

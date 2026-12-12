@@ -181,6 +181,24 @@ void dashboardsAreTheServersList() {
     CHECK(w.host.dashboardUrl("Dashboard").empty());
 }
 
+void dashboardProfilesSurviveRenames() {
+    Window w("");
+    policy::Host profile("client");
+    w.view.windowApp.update(profile, "dashboard", "", false, false, 0, 2);
+    const auto look = [&](const std::string& label) {
+        return w.view.windowApp.surface.dashboardStyle(w.host.dashboardId(label));
+    };
+    w.link.dashboards({{"Dashboard", "https://board.test/", "sprint"}});
+    w.host.pollLink();
+    CHECK(look("Dashboard").style == "@sprint" && look("Dashboard").script == "@sprint");
+    w.link.dashboards({{"Work queue", "https://board.test/", "sprint"}, {"Dashboard", "https://other.test/"},
+        {"Copy", "https://copy.test/", "sprint"}});
+    w.host.pollLink();
+    CHECK(look("Work queue").style == "@sprint" && look("Work queue").script == "@sprint");
+    CHECK(w.host.dashboardId("Dashboard") == "Dashboard" && look("Dashboard") == DashboardStyle{});
+    CHECK(w.host.dashboardUrl("Copy").empty());
+}
+
 // A dashboard the window cannot show (a bad address), a name given twice, and one past the most a window shows get no
 // tab; the rest of the list does.
 void aDashboardTheWindowCannotShowHasNoTab() {
@@ -1831,6 +1849,7 @@ int main() {
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();
     extensionTargetsItsConfiguredConversation();
     dashboardsAreTheServersList();
+    dashboardProfilesSurviveRenames();
     aDashboardTheWindowCannotShowHasNoTab();
     theFirstStateWithNoDashboardsLeavesNoTab();
     removedTabIsNoChoice();

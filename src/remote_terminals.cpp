@@ -11,7 +11,9 @@
 #include "pr/hash.h"
 #include "pr/kit_box.h"
 #include "pr/kit_button.h"
+#include "pr/layout_query.h"
 #include "pr/terminal.h"
+#include "pr/ui.h"
 #include "pr/vterm.h"
 #include "pr/vterm_input.h"
 
@@ -98,6 +100,7 @@ bool RemoteTerminals::open(std::size_t id) {
 void RemoteTerminals::received(const sync::Sessions& state, bool connected, Model& model) {
     connected_ = connected;
     if (!connected) {
+        for (auto& entry : tabs_) cancelPointer(entry.second);
         return;     // the tabs keep what they show until the server is heard again
     }
     served_ = state.terminalsServed();
@@ -268,7 +271,10 @@ void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
 }
 
 void RemoteTerminals::update(std::size_t id) {
-    if (Tab* t = find(id)) paint(*t);
+    if (Tab* t = find(id)) {
+        cancelPointer(*t);  // A hidden tab will no longer see the release.
+        paint(*t);
+    }
 }
 
 bool RemoteTerminals::ended(std::size_t id) {
@@ -431,12 +437,81 @@ void TerminalKeys::key(PrVterm* vterm, PrVec2 cell, PrAppKey key, PrAppModifierF
     *bytes += takeOutput(vterm);
 }
 
+void RemoteTerminals::cancelPointer(Tab& t) {
+    if (!t.capture.owner()) return;
+    PrAppEvent cancel{};
+    cancel.kind = PrAppEventKind_PointerCancel;
+    cancel.pointer.id = *t.capture.owner();
+    pointer(t, cancel);
+}
+
+bool RemoteTerminals::pointer(Tab& t, const PrAppEvent& e) {
+    using Event = TerminalPointer::Event;
+    Event event;
+    switch (e.kind) {
+        case PrAppEventKind_PointerDown: event = Event::Press; break;
+        case PrAppEventKind_PointerMove: event = Event::Move; break;
+        case PrAppEventKind_PointerUp:
+        case PrAppEventKind_PointerCancel: event = Event::Release; break;
+        case PrAppEventKind_Scroll: event = Event::Wheel; break;
+        default: return false;
+    }
+    const bool cancel = e.kind == PrAppEventKind_PointerCancel;
+    const bool live = connected_ && t.terminal && t.fate == sync::TerminalFate::Running;
+    if (!t.held || (!cancel && (!kit_ || !live))) return false;
+    if (event == Event::Press && e.pointer.button > 2) return false;
+    if (e.kind == PrAppEventKind_PointerUp && e.pointer.button != t.button) return false;
+    const PrVec2 cell = prTerminalCellExtent(t.view);
+    const PrVec2 origin = prTerminalScreenOrigin(t.view); // first cell, excluding the command gutter
+    PrVec2 local = t.lastPoint;
+    const bool wheel = event == Event::Wheel;
+    if (cell.x <= 0 || cell.y <= 0) return false;
+    if (!cancel) {
+        const PrLayoutNode node = prTerminalNode(t.view);
+        if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(kit_->tree, node) ||
+            !prUiLocalPoint(kit_->ui, node, wheel ? e.scroll.position : e.pointer.position, &local)) return false;
+    }
+    PrAppEvent input = e;
+    if (cancel) {
+        input.kind = PrAppEventKind_PointerUp;
+        input.pointer.button = t.button;
+    }
+    std::string bytes;
+    {
+        Locked screen(t.view);
+        const PrUVec2 extent = prVtermExtent(screen.vterm);
+        const auto columns = std::min(extent.x, t.held->columns);
+        const auto rows = std::min(extent.y, t.held->rows);
+        if (!columns || !rows) return false;
+        const bool hit = local.x >= origin.x && local.y >= origin.y &&
+            local.x < origin.x + cell.x * columns && local.y < origin.y + cell.y * rows;
+        const bool reporting = (prVtermModes(screen.vterm) & PrVtermModeFlag_MouseReports) != 0;
+        if (!t.capture.route(event, wheel ? 0 : e.pointer.id, hit,
+                (e.modifiers & PrAppModifierFlag_Shift) != 0, reporting)) return false;
+        // The copy can be larger than the server while resizing. Clamp a captured drag to their overlap.
+        if (!hit) {
+            local.x = std::clamp(local.x, origin.x, origin.x + cell.x * (columns - 0.5f));
+            local.y = std::clamp(local.y, origin.y, origin.y + cell.y * (rows - 0.5f));
+        }
+        prAppEventSetPosition(&input, local);
+        if (!wheel) t.lastPoint = local;
+        if (event == Event::Press) t.button = e.pointer.button;
+        const PrVtermInputDesc desc{.origin = origin, .cellExtent = cell};
+        screen.drop();
+        prVtermInputEvent(screen.vterm, &input, &desc);
+        if (live) bytes = takeOutput(screen.vterm);
+        else screen.drop();
+    }
+    if (!bytes.empty()) sendBytes(t, std::move(bytes));
+    return true;
+}
+
 bool RemoteTerminals::typed(std::size_t id, const PrAppEvent& e) {
     Tab* t = find(id);
     if (t == nullptr || t->view == nullptr) return false;
     const bool typed = e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_Text ||
         e.kind == PrAppEventKind_Paste;
-    if (!typed) return false;
+    if (!typed) return pointer(*t, e);
     if (e.kind == PrAppEventKind_KeyDown && e.keyboard.composing) return false;
     if (t->terminal == 0 || t->fate != sync::TerminalFate::Running) {
         // Nothing to type into (waiting, ended, lost): a key that would type is taken and goes nowhere; the rest, such
