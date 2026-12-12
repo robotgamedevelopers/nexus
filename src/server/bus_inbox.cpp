@@ -5,7 +5,10 @@
 
 #include <chrono>
 #include <cstdio>
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <fstream>
 #include <unistd.h>
 #include <sstream>
@@ -19,9 +22,28 @@ void reportBus(const std::string& reason) {
 }
 }
 
-BusInbox::BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd)
+std::vector<std::string> localAddresses() {
+    std::vector<std::string> out;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) != 0) return out;
+    for (const ifaddrs* it = list; it; it = it->ifa_next) {
+        if (!it->ifa_addr) continue;
+        char text[INET6_ADDRSTRLEN] = {};
+        const auto family = it->ifa_addr->sa_family;
+        const void* raw = family == AF_INET ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(it->ifa_addr)->sin_addr)
+                        : family == AF_INET6 ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(it->ifa_addr)->sin6_addr)
+                                             : nullptr;
+        if (raw && ::inet_ntop(family, raw, text, sizeof text)) out.emplace_back(text);
+    }
+    ::freeifaddrs(list);
+    return out;
+}
+
+BusInbox::BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd,
+                   std::vector<std::string> ownAddresses)
     : listeners(home, self, reportBus), serverDirFd_(::fcntl(serverDirFd, F_DUPFD_CLOEXEC, 3)),
-      home_(home), machine_(std::move(machine)), host_(std::move(host)), sprint_({}, {}, {}, {}, reportBus) {
+      home_(home), machine_(std::move(machine)), host_(std::move(host)), ownAddresses_(std::move(ownAddresses)),
+      sprint_({}, {}, {}, {}, reportBus) {
     // A new bus hook for an AI has a new session id: the sprint hook the AI made on the one before is kept by its rehook
     // (server/bus_sprint.h SprintDesk::rehook; Emma and Stella, 2026-12-01: every server restart unhooked them).
     listeners.setClaimed([this](const std::string& inbox) {
@@ -75,7 +97,7 @@ void BusInbox::refresh(const std::string& driversFile, const accounts::Registry*
         const auto workspace = workspaces_.find(w.first);
         const auto address = addresses.find(w.first);
         return (workspace == workspaces_.end() || w.second.workspace != workspace->second ||
-                address == addresses.end() || w.second.address != address->second)
+                address == addresses.end() || w.second.address != canonicalBusAddress(address->second, ownAddresses_))
             && w.second.result.wait_for(0ms) == std::future_status::ready;
     });
 }
@@ -92,13 +114,17 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     const auto workspace = workspaces_.find(recipient);
     const auto source = grants_.addresses().find(recipient);
     if (workspace == workspaces_.end() || source == grants_.addresses().end()) return BusAccept::Retry;
-    const auto& address = source->second;
+    // A message is (Redis, stream, id), never (recipient, id): ids are unique only within a stream (sync::BusLane). The
+    // Redis by its one name however it is dialled, and the stream the inbox's hook reads.
+    const auto address = canonicalBusAddress(source->second, ownAddresses_);
+    const auto stream = busInboxStream(recipient, listeners.prefixedNames());
+    const auto lane = busLane(address, recipient, stream);
     // A receipt a server from before 2026-11-30 wrote to the store for a filtered message: read, never written now.
-    if (hub.hasIgnoredBusReceipt(recipient, message.id, address)) return BusAccept::Admit;
+    if (hub.hasIgnoredBusReceipt(recipient, lane, message.id, source->second)) return BusAccept::Admit;
     // A filtered message's receipt is its retained envelope, not a store record: on the studio, mail filtered out of a
     // busy inbox was 423 of 598 store records, one write a second. A replay of one retained stays filtered, whatever
     // its sender is now, and is retained again (the same bytes, synced again) before it is acknowledged.
-    const bool retained = filteredBusRetained(serverDirFd_, address, recipient, message.id);
+    const bool retained = filteredBusRetained(serverDirFd_, address, recipient, stream, message.id);
     // A sender whose name holds '/': no AI outside Nexus may have one (owner, 2026-11-30), so its mail is refused,
     // never delivered. It is retained and acknowledged as filtered mail is, so nothing behind it waits on it.
     const bool slashed = message.from.find('/') != std::string::npos;
@@ -110,7 +136,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
                                                   : grants_.sender(recipient, message.id, message.from);
     if (peer == BusPeer::Pending) return BusAccept::Wait;
     const bool filtered = peer == BusPeer::Other;
-    if (!filtered && hub.hasBusReceipt(recipient, message.id)) return BusAccept::Admit;
+    if (!filtered && hub.hasBusReceipt(recipient, lane, message.id)) return BusAccept::Admit;
     // The sprint's message as the AI is shown it: a nag is acknowledged with nothing shown or kept, and a deal is taken
     // first (its take runs off the poll loop: asked again on a later pass).
     BusMessage sprintShown, sprintRead;
@@ -146,10 +172,10 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
         auto it = writing_.find(recipient);
         if (it == writing_.end()) {
             try {
-                auto result = std::async(std::launch::async, [dir = workspace->second, recipient, address, message = mail,
-                                                              filtered, fd = serverDirFd_] {
+                auto result = std::async(std::launch::async, [dir = workspace->second, recipient, address, stream,
+                                                              message = mail, filtered, fd = serverDirFd_] {
                     Prepared staged;
-                    if (filtered) retainFilteredBus(fd, address, recipient, message, staged.problem);
+                    if (filtered) retainFilteredBus(fd, address, recipient, stream, message, staged.problem);
                     else prepareBusBody(dir, recipient, message, staged.body, staged.problem);
                     return staged;
                 });
@@ -189,7 +215,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     if (!sprintSaid.note.empty()) display += "\n\n" + sprintSaid.note;
 
     std::string why;
-    if (!hub.receiveBus(recipient, message.id, message.from, display, prompt, &why))
+    if (!hub.receiveBus(recipient, lane, message.id, message.from, display, prompt, &why))
         return refuse(recipient, why);
     errors_.erase(recipient);
     return BusAccept::Admit;
