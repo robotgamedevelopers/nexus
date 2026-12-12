@@ -112,7 +112,9 @@ struct ConnectInfo {
 };
 
 // Runs argv with `input` written on its standard input, then closed (empty: nothing). The bootstrap's nonce goes there,
-// where neither ps nor the remote line can show it.
+// where neither ps nor the remote line can show it. `output` is the command's standard output alone: its standard
+// error is never in it (process_command_runner gives it this process's own), so what is written there after the
+// CONNECT line cannot refuse it.
 class CommandRunner {
 public: virtual ~CommandRunner() = default;
     virtual Status run(const std::vector<std::string>& argv, const std::string& input, std::int64_t timeout_ms,

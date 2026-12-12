@@ -59,7 +59,13 @@ public: Status run(const std::vector<std::string>& argv, const std::string& inpu
         platform::SpawnOptions spawn_opts;
         spawn_opts.argv = argv;
         spawn_opts.argv[0] = resolved;
-        spawn_opts.handles = {{0, in_b.get()}, {1, out_b.get()}, {2, out_b.get()}};
+        // Standard output alone is read for the CONNECT line; standard error is kept apart from it, as the desktop
+        // window does (src/link/bootstrap.cpp): ssh's own warnings, a logout file, or a server that logs after it
+        // printed its line come there, and the line must stay the last of standard output, whole. It goes to this
+        // process's own standard error (the log), where it is seen; none when this process has none.
+        spawn_opts.handles = {{0, in_b.get()}, {1, out_b.get()}};
+        if (const platform::native_handle err = platform::standard_handle(2); err != platform::invalid_handle)
+            spawn_opts.handles.push_back({2, err});
         platform::Process child;
         ps = platform::Process::spawn(spawn_opts, child);
         in_b.reset(); out_b.reset();

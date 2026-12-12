@@ -333,6 +333,14 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     CHECK_LINK_OK(link::bootstrap(p_opts, link::system_clock(), link::process_command_runner(), pres));
     CHECK(pres.host == "127.0.0.1" && pres.connect.port == 60077 && pres.connect.key.size() == 32);
 
+    // Standard error after the line is not output: the line is still the last of standard output, and is taken
+    // (#1759 review, Medium: v2 read both streams as one, so this refused a legitimate connection).
+    link::BootstrapOptions stderr_opts = p_opts;
+    stderr_opts.extra_remote_args = {"--fake-ssh-stderr-after"};
+    link::BootstrapResult sres;
+    CHECK_LINK_OK(link::bootstrap(stderr_opts, link::system_clock(), link::process_command_runner(), sres));
+    CHECK(sres.connect.port == 60078 && sres.connect.key.size() == 32);
+
     link::BootstrapOptions fail_opts = p_opts;
     fail_opts.extra_remote_args = {"--fake-ssh-fail"};
     CHECK(link::bootstrap(fail_opts, link::system_clock(), link::process_command_runner(), pres).code == link::Code::os);
@@ -1130,6 +1138,22 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> k(32, 0x1A);
             std::printf("%s", link::format_connect_line(60077, k, nonce).c_str());
             std::fflush(stdout);
+            return 0;
+        }
+        if (arg.find("--fake-ssh-stderr-after") != std::string::npos) {
+            // The server's line, then standard error after it: a logout file, ssh's late warning, a server that logs.
+            std::string input, nonce;
+            char c = 0;
+            while (input.size() <= link::kConnectNonceMaxInput && std::fread(&c, 1, 1, stdin) == 1) {
+                input += c;
+                if (c == '\n') break;
+            }
+            if (!link::read_connect_nonce(input, nonce).ok()) return 3;
+            std::vector<std::uint8_t> k(32, 0x1B);
+            std::printf("%s", link::format_connect_line(60078, k, nonce).c_str());
+            std::fflush(stdout);
+            std::fprintf(stderr, "link_test: standard error after the CONNECT line (expected here)\n");
+            std::fflush(stderr);
             return 0;
         }
         if (arg.find("--fake-ssh-fail") != std::string::npos) {
