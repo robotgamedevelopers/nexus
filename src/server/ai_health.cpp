@@ -96,6 +96,15 @@ Verdict notReady(std::string check, std::string reason, std::string fix) {
     return Verdict{Readiness::NotReady, line(std::move(reason)), line(std::move(fix)), std::move(check)};
 }
 
+// A check that ran out of time: unknown, never not ready (judge). `what` says what was slow.
+Verdict timedOut(const Subject& s, std::string check, const std::string& what) {
+    return Verdict{Readiness::Unknown, line("the start check timed out, which says nothing of whether " + s.name +
+                                            " can start: " + what),
+                   line("Nothing to fix for the timeout: the check runs again by itself, and a start that fails says "
+                        "so in its session. If it keeps timing out, the machine may be loaded."),
+                   std::move(check)};
+}
+
 // A reset time (Unix seconds) as the person reads it: "2026-12-08 06:04 UTC".
 std::string creditsTime(std::uint64_t at) {
     const auto t = static_cast<std::time_t>(at);
@@ -680,6 +689,12 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
                            line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
                                 "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
         }
+        // A step of the check that ran out of time (`errno` ETIMEDOUT: a harness or the credential broker past the
+        // driver's deadline) found nothing wrong: it was only slow. A timeout is not a failure (Glenn, 2026-12-04), so
+        // it never shows the AI broken: unknown, with what was slow, and checked again by itself; a start that
+        // really fails says so in its own session. (Studio, 2026-12-12, load average over 100: nexus-claude-auth took
+        // 26 s and exited 0, and every idle tab of rowan's went red on "did not finish within 10 seconds".)
+        if (e.errnoName == "ETIMEDOUT") return timedOut(s, e.check.empty() ? "driver" : e.check, e.cause);
         // The provider could not be reached to check the login (the drivers' reach.py): no lost login, and never told
         // as one. Not ready while it lasts; the check runs again by itself (ReadinessBook recheck), deep, since it
         // stopped short of the provider's answer.
@@ -719,9 +734,8 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
     }
     if (!hello) {
         if (r.timedOut) {
-            return notReady("driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
-                            " s of its start.", "See ~/.nexus/server/server.log for what it wrote; correct the "
-                            "`driver " + s.harness + "` line of the drivers file, or install the driver again.");
+            return timedOut(s, "driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
+                            " s of its start");
         }
         return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " before its hello.",
                         "See ~/.nexus/server/server.log for what it wrote; correct the `driver " + s.harness +
@@ -744,10 +758,8 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
                             "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
     }
     if (r.timedOut) {
-        return notReady("harness", s.name + "'s driver did not finish its start check within " +
-                        std::to_string(kProbeMs / 1000) + " s: its harness, " + s.harness + ", is slow to start or "
-                        "hangs.", "Start " + s.harness + " by hand to see what it waits for (a first-run prompt, an "
-                        "update, a network share); the check runs again by itself.");
+        return timedOut(s, "harness", s.name + "'s driver did not finish its start check within " +
+                        std::to_string(kProbeMs / 1000) + " s: its harness, " + s.harness + ", is slow to start");
     }
     return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " without saying it can start.",
                     "See ~/.nexus/server/server.log for what it wrote; install the driver again.");

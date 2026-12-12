@@ -402,7 +402,7 @@ class Rpc:
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit(quota_reset(quota_provider, err))
-                    elif quota_provider and turn_throttle(err):
+                    elif quota_provider and turn_throttle(quota_provider, err):
                         raise rate_limit(quota_provider)
                     else:
                         code = "harness"

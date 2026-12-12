@@ -15,7 +15,9 @@
 #
 # The rest are optional: --model <model>, --effort <low|medium|high|xhigh|max>, and
 # --setting-sources <user,project,local> to load Claude's settings files; none load by default, and their hooks never
-# run (they would run outside the sandbox).
+# run (they would run outside the sandbox). With project or local enabled, the working directory,
+# .claude, the selected files and .mcp.json must belong to the driver user, without links or group/other
+# writes. The wall also protects .claude as a directory for that session.
 # --claude <path>: the person's own Claude Code, the one Claude the driver runs (it installs none of its own), the
 # same path as `claude <path>` in the server's config (setup writes both). Without it the driver runs the configured
 # claude, else the one on its PATH or where Claude Code's installers put it; it refuses to start with none, or with a
