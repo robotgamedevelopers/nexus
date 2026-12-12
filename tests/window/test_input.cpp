@@ -11980,6 +11980,149 @@ void stagingStaysInsideTheBudget() {
 // it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
 // next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
 // command answers as nexus-receive does.
+void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeWorker = false) {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    bool uploadFails = fail;
+    std::vector<std::string> uploaded;
+    host.uploadCommand = [&](const Command&, int, std::string_view input) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        // The header's third line is the file's name.
+        std::string header(input.substr(0, 256));
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.push_back(header.substr(at, next - at));
+        uploaded.push_back(lines.size() == 3 ? lines[2] : "");
+        if (uploadFails) {
+            reply.code = 1;
+            reply.err = "nexus-receive: the disk is full.";
+        } else {
+            reply.out = "incoming/u" + std::to_string(uploaded.size()) + "/" + uploaded.back() + "\n";
+        }
+        return reply;
+    };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 17;
+    session->info = {"f1", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    auto other = std::make_shared<sync::SessionView>();
+    other->id = 18;
+    other->info = {"f2", "codex", "a", "", ""};
+    link.state.sessions = sync::Sessions({session, other});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    link.sent.clear();
+
+    CHECK(host.stageFile("first.txt", "a"));
+    loader.run(host);
+    h.type("first");
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    CHECK(host.stageFile("goal.txt", "b"));
+    loader.run(host, 1);
+    if (stop == "other") {
+        // A stop on another AI must not clear this AI's waiting commands or worker.
+        h.type("/name kept");
+        h.enter();
+        h.commandDigit(3);
+        h.type("/stop");
+        h.enter();
+        CHECK(!link.sent.empty() && link.sent.back().kind == sync::ActionKind::Stop && link.sent.back().session == 18);
+        link.sent.clear();
+        loader.run(host);
+        host.finishUpload();
+        CHECK(link.sent.size() == 3 && link.sent[0].session == 17 && link.sent[0].text == "incoming/u1/first.txt\nfirst" &&
+              link.sent[1].kind == sync::ActionKind::TakeQueue && link.sent[2].text == "/name kept");
+        return;
+    }
+    if (!stop.empty()) {
+        // Stop while the worker waits or after it has returned, before the frame consumes its result.
+        h.type("/goal second");
+        h.enter();
+        h.frame();
+        if (fail) {
+            h.type("/model opus medium");
+            h.enter();
+        }
+        CHECK(link.sent.empty() && !h.view.outgoing.empty());
+        if (!beforeWorker) loader.run(host);
+        if (stop == "escape") h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+        else {
+            h.type(stop.c_str());
+            h.enter();
+        }
+        CHECK(!link.sent.empty() && h.view.outgoing.empty());
+        for (const auto& action : link.sent) CHECK(action.kind == sync::ActionKind::Stop);
+        if (fail) CHECK(h.view.problem.find("cancelled") != std::string::npos);
+        const auto stops = link.sent.size();
+        if (beforeWorker) loader.run(host);
+        host.finishUpload();
+        CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
+        CHECK(link.sent.size() == stops && loader.jobs.empty() && h.view.outgoing.empty());
+        CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.active().held.empty());
+        h.type("new prompt");
+        h.enter(style::kCommand);
+        CHECK(link.sent.size() > stops && link.sent[stops].text == "new prompt");
+        return;
+    }
+    for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
+        h.type(command);
+        h.enter();
+        CHECK(h.active().draft.empty() && link.sent.empty());
+    }
+    CHECK(!host.attachments().readyIn(h.active().id));
+    CHECK(loader.jobs.size() == 1);
+    for (auto query : {"/info", "/usage", "/name", "/agents"}) {
+        h.type(query);
+        h.enter();
+        CHECK(!link.sent.empty() && link.sent.back().text == query);
+    }
+    CHECK(link.sent.size() == 4);
+    link.sent.clear();
+    loader.run(host);
+    host.finishUpload();
+    // On first-upload failure the first prompt goes back to held. The queued commands
+    // still drain exactly once, and the goal has only the files it took on Enter.
+    const std::size_t offset = fail ? 0 : 2;
+    if (fail) {
+        CHECK(h.active().held == "first");
+        CHECK(h.view.problem.find("the disk is full") != std::string::npos);
+        const auto files = host.attachments().of(h.active().id);
+        CHECK(files.size() == 1 && files[0]->name == "first.txt" && files[0]->state == AttachmentState::Ready);
+        uploadFails = false;
+    }
+    CHECK(link.sent.size() == offset + 4);
+    CHECK(loader.jobs.size() == 1);
+    if (link.sent.size() != offset + 4 || loader.jobs.size() != 1) return;
+    if (!fail) {
+        CHECK(link.sent[0].text == "incoming/u1/first.txt\nfirst");
+        CHECK(link.sent[1].kind == sync::ActionKind::TakeQueue);
+    }
+    CHECK(link.sent[offset].text == "/model opus medium");
+    CHECK(link.sent[offset + 1].text == "/effort high");
+    CHECK(link.sent[offset + 2].text == "/clear" && link.sent[offset + 3].text == "/compact");
+    loader.run(host);
+    host.finishUpload();
+    CHECK(link.sent.size() == offset + 6 && link.sent[offset + 4].text == "/goal incoming/u2/goal.txt\nsecond" &&
+          link.sent[offset + 5].text == "/name changed");
+}
+
 void sendCarriesTheLoadingOnesOver() {
     Harness h(aisNamed(2), true, true);
     test::FakeLink link;
@@ -12036,7 +12179,18 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.stageFile("shot.png", png));
     CHECK(host.stageFile("notes.txt", "still loading"));
     loader.run(host, 0);                      // shot.png ready; notes.txt still loading
-    const auto sentBeforeUpload = link.sent.size();
+    // A server command runs as typed. Prepending the ready image's path to it would turn the command into
+    // a prompt. Nor should the image cause a send sound for a command that sends no prompt.
+    int sends = 0;
+    h.view.playChirp = [&](const Chirp& cue) {
+        if (&cue == &h.view.windowApp.surface.sendChirp) ++sends;
+    };
+    h.type("/model opus medium");
+    h.enter();
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::Send &&
+          link.sent.back().text == "/model opus medium" && link.sent.back().session == 17);
+    CHECK(sends == 0 && loader.jobs.size() == 1 && host.attachments().readyIn(h.active().id));
+    if (loader.jobs.size() != 1) return;
     h.type("hello");
     h.enter(style::kCommand);
     // The upload of shot.png is the one job waiting; the strip keeps notes.txt, loading, above an empty prompt.
@@ -12044,6 +12198,15 @@ void sendCarriesTheLoadingOnesOver() {
     auto list = host.attachments().of(h.active().id);
     CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
     CHECK(loader.jobs.size() == 2);
+    // The upload is still pending. Even a full send of /info goes straight to the server, leaving
+    // the pending bubble, the loading file and the upload alone.
+    h.type("/info");
+    h.enter(style::kCommand);
+    CHECK(h.active().draft.empty() && h.view.problem.empty());
+    CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::Send &&
+          link.sent.back().text == "/info" && link.sent.back().session == 17);
+    CHECK(loader.jobs.size() == 2 && uploaded.empty());
+    const auto sentBeforeUpload = link.sent.size();
     loader.run(host, 1);                      // the upload
     // While it uploads, the sending bubble already shows the image and not its "[shot.png (N bytes) #N]" line
     // (Glenn, 2026-11-29). Plant: draw the person's lines as they were (View sentPictures keeps the line).
@@ -15031,6 +15194,14 @@ const InputCase kInputCases[] = {
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
     {"severalPastesInFlight", [] { severalPastesInFlight(); }},
     {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
+    {"commandsDuringUpload", [] { commandsDuringUpload(); commandsDuringUpload("", true); }},
+    {"stopDuringUpload", [] {
+        commandsDuringUpload("escape", false, true);
+        commandsDuringUpload("other");
+        commandsDuringUpload("/stop");
+        commandsDuringUpload("/stop all", true);
+        commandsDuringUpload("/stop", false, true);
+    }},
     {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
     {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
     {"pendingImagesAreTheirOwnBubbles", [] { pendingImagesAreTheirOwnBubbles(); }},

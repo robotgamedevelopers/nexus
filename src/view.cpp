@@ -6442,7 +6442,7 @@ struct Builder {
             // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
                     ((!sent.empty() && (!view.windowApp.surface.promptCommand || !View::goalSetText(sent).empty())) ||
-                     (view.attachments && view.attachments->readyIn(tab.id))) &&
+                     (!view.windowApp.surface.promptCommand && view.attachments && view.attachments->readyIn(tab.id))) &&
                     !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
@@ -8833,8 +8833,10 @@ struct Builder {
         const std::string draft = model.tab(active).draft;
         // The window's flag for a draft that is a Nexus command was read from the draft this frame: the text is one.
         const bool command = std::exchange(view.windowApp.surface.promptCommand, true);
+        const bool query = std::exchange(view.windowApp.surface.promptQuery, false);
         model.set_draft(active, text);
         promptKey(active, "Enter");
+        view.windowApp.surface.promptQuery = query;
         view.windowApp.surface.promptCommand = command;
         if (active < model.tab_count()) model.set_draft(active, draft);
     }

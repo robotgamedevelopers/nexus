@@ -995,6 +995,11 @@ foreach(fault stale draw idle)
              PROPERTY TraceMatches IOSLOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
+tlc_test(tlc_upload_order_queue_after_stop UploadOrder witnesses/WUploadQueueAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_spec UploadOrder UploadOrder.cfg pass)
+tlc_test(tlc_upload_order_after_stop UploadOrder witnesses/WUploadAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_goal_first UploadOrder witnesses/WGoalBeforeUpload.cfg invariant PROPERTY InOrder)
+
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness
 # per property (a send that takes a loading attachment, one that drops it instead of carrying it over, a load that
 # stages while locked, an upload put back out of paste order, a budget checked only as loads end), code traces, and

@@ -175,7 +175,7 @@ struct AccountSurface {
     TabStyle tabs;
     PromptStyle prompt;
     AccountMenuStyle accountMenu;   // the menu under an AI's tab (account_menu.h), from the policy's account_menu
-    bool showTabs = true, reorderTabs = true, promptCommand = false;
+    bool showTabs = true, reorderTabs = true, promptCommand = false, promptQuery = false;
     // draft_commands_only: the answer reads the draft (ui.draft) only when its first character is "/" or whitespace;
     // for any other draft it reads only that the draft is not empty. The window then asks again for a keystroke that
     // changes such a draft only when the draft starts or stops being one (WindowApplication::update), so typing plain
