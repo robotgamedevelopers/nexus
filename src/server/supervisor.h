@@ -76,8 +76,8 @@ using Millis = std::uint64_t;   // a time, in milliseconds, from any fixed start
 constexpr Millis kLimitRefusalGrace = 1'000;
 
 struct Timing {
-    Millis hello = 10'000;      // from the start to the driver's hello
-    Millis stop = 10'000;       // from a stop to its turn's done
+    Millis hello = 60'000;      // from the start to the driver's hello (slow, not failed, when it passes: endSlow)
+    Millis stop = 60'000;       // from a stop to its turn's done (the same)
     Millis endGrace = 2'000;    // from closing the driver's input to SIGTERM
     Millis termGrace = 2'000;   // from SIGTERM to SIGKILL
     Millis limitRefusalGrace = kLimitRefusalGrace;  // a limited start whose hello lacks "limit": the wait for the line after
@@ -832,6 +832,8 @@ private:
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
+    // A deadline passed (no hello, a stopped turn not ended): ended as end() does, but no failure (endSlow).
+    void endSlow(const std::string& why, Millis now);
     void problem(const std::string& code, const std::string& cause);   // the effect just made tells this failure
     void endQuietly(Millis now);
     void close(Millis now);
@@ -950,6 +952,8 @@ private:
     driver::Queue reported_;            // the driver's last whole queue report for the open turn
     std::set<std::uint64_t> everReported_;  // every id it reported for the open turn
     bool settled_ = false;              // the open turn's settled has arrived
+    bool turnSlow_ = false;             // the open turn's last error was ErrorCode::Slow: its done owes a recovery
+    bool slowEnded_ = false;            // the driver ending now was ended at a deadline (endSlow): its exit is no failure
     bool turnErrorRecovers_ = false;    // the open turn's error is one a recovery is owed for (not a limit)
     int recoveries_ = 0;                // recoveries run in the window that ends at forgetAt_
     Millis forgetAt_ = 0;
