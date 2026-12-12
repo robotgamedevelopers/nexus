@@ -815,6 +815,8 @@ foreach(cap 3 4)
     tlc_test(tlc_finger_scroll_cap_${cap} FingerScroll FingerScroll${cap}.cfg pass)
     tlc_test(tlc_finger_scroll_slot_${cap}_rejected FingerScroll witnesses/WFingerScrollSlot${cap}.cfg
              invariant PROPERTY Layout)
+    tlc_test(tlc_finger_scroll_clamp_${cap}_rejected FingerScroll witnesses/WFingerScrollClamp${cap}.cfg
+             invariant PROPERTY Layout)
 endforeach()
 tlc_test(tlc_finger_scroll_catch_rejected FingerScroll witnesses/WFingerScrollCatch.cfg
          invariant PROPERTY NoCaughtTap)
@@ -822,7 +824,7 @@ foreach(seed 1 2 3)
     tlc_test(tlc_finger_scroll_trace_seed_${seed} FingerScrollTrace FingerScrollTrace.cfg pass
              SIMPLEWALK finger_scroll_walk DATA FingerScrollTraceData SEED ${seed} STEPS 240)
 endforeach()
-foreach(fault slot catch)
+foreach(fault slot clamp catch)
     tlc_test(tlc_finger_scroll_trace_${fault}_rejected FingerScrollTrace FingerScrollTrace.cfg
              invariant PROPERTY TraceMatches SIMPLEWALK finger_scroll_walk
              DATA FingerScrollTraceData SEED 1 STEPS 240 FAULTY ${fault})

@@ -1,7 +1,7 @@
 ------------------------ MODULE FingerScrollTrace ------------------------
 EXTENDS Integers, Sequences, FingerScrollTraceData
 VARIABLES phase, zone, anchor, caught, tap, slots, history, cursor
-S == INSTANCE FingerScroll WITH Cap <- Capacity, WrongSlot <- FALSE, LostCatch <- FALSE
+S == INSTANCE FingerScroll WITH Cap <- Capacity, WrongSlot <- FALSE, LostCatch <- FALSE, NoClamp <- FALSE
 all == <<phase, zone, anchor, caught, tap, slots, history, cursor>>
 
 Step(r) ==

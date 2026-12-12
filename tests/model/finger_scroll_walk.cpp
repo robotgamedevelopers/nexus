@@ -1,5 +1,5 @@
-// finger_scroll_walk SEED STEPS OUT.tla [--faulty-slot|--faulty-catch]
-// Drive the phone list on the same 1/64 s grid as FingerScroll.tla. Event
+// finger_scroll_walk SEED STEPS OUT.tla [--faulty-slot|--faulty-clamp|--faulty-catch]
+// Drive the phone list on the same 1/80 s grid as FingerScroll.tla. Event
 // time starts again per contact. Frame time advances even during a catch.
 #include "finger_scroll.h"
 
@@ -22,6 +22,26 @@ struct FingerScrollWalk {
     double now = 0;
     bool wrapped = false, caught = false;
 
+    static constexpr double hz = 80;
+    // Exact whole units on every interval in 1..8 ticks (lcm = 840).
+    long velocity() const {
+        if (fault == "--faulty-clamp" && list.samples_ > list.times_.size()) {
+            // Omit the clamp. At first wrap, if all samples fit the window,
+            // this visits the newest slot again and measures zero time.
+            const auto last = (list.samples_ - 1) % list.times_.size();
+            auto first = last;
+            for (std::size_t k = 1; k < list.samples_; ++k) {
+                const auto i = (list.samples_ - 1 - k) % list.times_.size();
+                if (list.times_[last] - list.times_[i] > kVelocityWindow) break;
+                first = i;
+            }
+            const double dt = list.times_[last] - list.times_[first];
+            if (dt <= 0 || tick / hz - list.times_[last] > kVelocityWindow) return 0;
+            return std::lround((list.ys_[last] - list.ys_[first]) / dt * 840 / hz);
+        }
+        return std::lround(list.speedAt(tick / hz) * 840 / hz);
+    }
+
     void emit(const char* op, int y = 0, bool tap = false) {
         if (remaining-- <= 0) return;
         const auto used = std::min(list.samples_, list.times_.size());
@@ -34,9 +54,9 @@ struct FingerScrollWalk {
         out << "[op |-> \"" << op << "\", tick |-> " << tick << ", pixel |-> " << y
             << ", phase |-> \"" << fingerPhaseName(list.phase()) << "\", zone |-> " << zone
             << ", tap |-> " << (tap ? "TRUE" : "FALSE") << ", caught |-> " << (list.caught_ ? "TRUE" : "FALSE")
-            << ", n |-> " << list.samples_ << ", velocity |-> " << std::lround(list.speedAt(tick/64.0) * 60/64)
+            << ", n |-> " << list.samples_ << ", velocity |-> " << velocity()
             << ", times |-> ";
-        write(list.times_, 64);
+        write(list.times_, hz);
         out << ", ys |-> ";
         write(list.ys_, 1);
         out << "]" << (remaining ? ",\n" : "\n");
@@ -50,8 +70,8 @@ struct FingerScrollWalk {
 
     void move(int y, int dt = 1) {
         tick += dt;
-        now += dt/64.0;
-        list.move(y, tick/64.0);
+        now += dt / hz;
+        list.move(y, tick / hz);
         if (list.samples_ > list.times_.size()) {
             if (!wrapped && fault == "--faulty-slot") {
                 // At first wrap, overwrite the successor instead of the oldest slot.
@@ -65,8 +85,8 @@ struct FingerScrollWalk {
 
     void lift(int wait = 0) {
         tick += wait;
-        now += wait/64.0;
-        emit("up", 0, list.up(tick/64.0, now));
+        now += wait / hz;
+        emit("up", 0, list.up(tick / hz, now));
     }
 
     void catchMotion() {
@@ -76,7 +96,7 @@ struct FingerScrollWalk {
         lift();
     }
 
-    // Fixed opening cases force both trace defects even on a short walk.
+    // Fixed opening cases force all three trace defects even on a short walk.
     void contact(unsigned pass) {
         if (pass) {
             list = FingerScroll{};
@@ -85,10 +105,12 @@ struct FingerScrollWalk {
         }
         list.setRange(64, 256);
         down();
-        switch (pass % 8) {
+        switch (pass % 10) {
             case 0:
-                move(-10);
-                for (int i = 1; i <= 18; ++i) move(-10 - 2*i);
+                // Ten moves in five ticks. The ring wraps while every
+                // retained sample is young, then wraps again.
+                move(-10, 0);
+                for (int i = 1; i <= 18; ++i) move(-10 - 2*i, i % 2);
                 lift();
                 catchMotion();
                 break;
@@ -96,7 +118,7 @@ struct FingerScrollWalk {
                 move(-10);
                 move(-74);
                 lift();
-                list.frame(now += 1.0/64);
+                list.frame(now += 1.0 / hz);
                 emit("hit");
                 catchMotion();
                 break;
@@ -119,13 +141,27 @@ struct FingerScrollWalk {
                 list.cancel(now);
                 emit("cancel");
                 break;
+            case 5:
+                // Exactly 100 ms between samples, including the down.
+                move(-10, 0);
+                move(-58, 8);
+                lift();
+                break;
+            case 6:
+                // Exactly 100 ms between the last move and lift.
+                move(-10, 2);
+                move(-58, 3);
+                lift(8);
+                break;
             default: {
                 const int count = 4 + int(rng() % 16);
                 for (int k = 0; k < count; ++k) {
                     const int y = int(rng() % 193) - 128;
-                    move(y, int(rng() % 9)); // simultaneous moves, pauses and window boundaries
+                    // Keep random intervals clear of floating point ties at
+                    // 100 ms. Cases 5 and 6 exercise that boundary exactly.
+                    move(y, 3 * int(rng() % 4));
                 }
-                lift(pass % 8 == 7 ? 7 : 0);
+                lift(pass % 10 == 9 ? 9 : 0);
                 break;
             }
         }
@@ -150,7 +186,7 @@ struct FingerScrollWalk {
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 5) return 2;
     const std::string_view fault = argc == 5 ? argv[4] : "";
-    if (!fault.empty() && fault != "--faulty-slot" && fault != "--faulty-catch") return 2;
+    if (!fault.empty() && fault != "--faulty-slot" && fault != "--faulty-clamp" && fault != "--faulty-catch") return 2;
     nexus::FingerScrollWalk walk{{}, std::ofstream(argv[3]), std::mt19937(std::strtoul(argv[1], nullptr, 10)),
                                  fault, std::atoi(argv[2])};
     return walk.run();

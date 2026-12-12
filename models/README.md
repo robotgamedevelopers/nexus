@@ -489,16 +489,16 @@ What the model abstracts: a repository's grant is one level per repository, wher
 `FingerScroll.tla` checks the velocity ring in `src/finger_scroll.cpp`. The physical slots wrap at
 `Count % Cap`. The scan backs up from `(Count - 1) % Cap` across the samples in the last 100 ms.
 `Layout` compares the slots and speed with the tail of an independent append-only gesture history.
-At capacities 3 and 4, writing the successor on wrap breaks that invariant. Forgetting that a
+At capacities 3 and 4, writing the successor on wrap or scanning beyond the retained samples breaks that invariant. Forgetting that a
 press caught motion breaks `NoCaughtTap`.
 
 `tests/model/finger_scroll_walk.cpp` writes three seeded walks of 240 events for
 `FingerScrollTrace.tla`. Each records the production eight-slot ring in physical order, its
 sample count and velocity, phase, tap, catch and which side of the range the list is on.
-A tick is 1/64 second. Ages through six ticks fit the velocity window and seven do not.
-Each walk includes simultaneous and stale moves, two wraps, a fling caught by a press,
-a bottom impact, range changes under motion, cancellation and settling. Two faulty walks
-swap slots at wrap or forget a catch. Both must violate `TraceMatches`.
+A tick is 1/80 second. Exactly eight ticks fit the velocity window and nine do not.
+Each walk includes ten moves in five ticks, two wraps, both 100 ms boundaries, a caught fling,
+a bottom impact, range changes under motion, cancellation and settling. Three faulty walks
+swap slots at wrap, scan the newest sample twice or forget a catch. Each must violate `TraceMatches`.
 
 The finite model explores short contacts from rest at the top and a press that catches
 motion without dragging further. The trace uses the same actions with longer, varied contacts.
