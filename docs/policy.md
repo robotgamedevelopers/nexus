@@ -70,6 +70,29 @@ test -f ~/.nexus/client/policy.bundle.json && build/nexus-policy apply client po
 A host without a bundle already uses the new build's packaged rules. Then check that `nexus-server status` and the
 client's start print no `WARNING:` line.
 
+### Changing policy imports
+
+Starlark reuses heap chunks between modules on the same compiler thread. Reordering
+`load` statements can change the largest allocation counted during a compile, even
+when the policy answers stay the same. The native tests check the shipped import
+order and measure the peak for the complete client and server bundles.
+
+1. Combine the pending policy edits, including any new modules, before measuring.
+2. Run the memory test first. Read both byte counts and confirm that repeated
+   compiles stay below 512 KiB. The evaluator's heap limit remains 2 MiB.
+3. Review any changed imports in `shipped_policy_load_order` in
+   `policy/native/src/lib.rs`. Update its expected order only after measuring
+   the exact order you intend to ship. Run the full native suite.
+
+```sh
+cargo test --release --locked --lib --manifest-path policy/native/Cargo.toml a_compile_counts_its_own_memory -- --nocapture
+cargo test --release --locked --lib --manifest-path policy/native/Cargo.toml
+```
+
+The import check runs only on sources packaged at build time. It neither restricts
+the order in an applied bundle nor guarantees memory headroom for a custom fork.
+Measure a fork with its own rules in the source tree before applying them.
+
 ## Start with the keyboard-driven client
 
 Copy `policy/rules/` into your own profile directory. Use
