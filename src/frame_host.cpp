@@ -814,6 +814,7 @@ void FrameHost::completeUpload(UploadResult result) {
         if (bubble != view->outgoing.end()) {
             bubble->action = number;
             if (bubble->wakeOnSend) sendTakeQueue(session, generation);
+            bubble->uploadedDraft = std::move(result.typed);
         }
         return;
     }
@@ -867,6 +868,9 @@ void FrameHost::pollLink() {
         return;
     if (s.capabilitiesKnown) serverCapabilities_ = s.serverCapabilities;
     if (!s.cut.empty()) {
+        std::erase_if(localStops_, [&](const auto& p) {
+            return std::find(s.cut.begin(), s.cut.end(), p.second.number) != s.cut.end();
+        });
         showCut(s.cut);
         if (pickedLogin_ && std::find(s.cut.begin(), s.cut.end(), pickedLogin_->action) != s.cut.end())
             pickedLogin_.reset();
@@ -926,6 +930,17 @@ void FrameHost::pollLink() {
                     }
                     view->chirp(view->windowApp.surface.sendChirp);
                 }
+            }
+        }
+        const auto& refusals = s.sessions.staleActions();
+        if (!refusals.empty()) {
+            // Restore in reverse since the mirror prepends. Only this window's refused action
+            // numbers count, never a prompt the server accepted just before the stop.
+            for (auto it = view->outgoing.rbegin(); it != view->outgoing.rend(); ++it) {
+                if (!it->action || it->hidden || it->action >= s.sessions.nextAction() ||
+                    !std::binary_search(refusals.begin(), refusals.end(), it->action)) continue;
+                mirror.restoreDraft(*model, it->session, it->uploadedDraft.value_or(it->text));
+                unblip(it->session);
             }
         }
         std::erase_if(view->outgoing, [&](const auto& b) {
@@ -2027,6 +2042,7 @@ void FrameHost::wire() {
         else if (choice == "model") action.aiName = shown.model;
         if (action.aiName.empty()) return;
         action.kind = sync::ActionKind::ResolveLimit;
+        if (auto* session = accountState_.find(shown.session)) action.stopGeneration = composedUnder(session->info.aiName);
         action.session = shown.session;
         action.request = shown.request;
         action.account = shown.owner;
@@ -2228,6 +2244,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             request.kind = sync::ActionKind::Send;
             request.session = id;
             request.stopGeneration = composedUnder(service);
+            if (!accountState_.staleActions().empty()) request.staleSeen = accountState_.staleActions().back();
             request.text = text;
             link->send(std::move(request));
             return {};
@@ -2304,6 +2321,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 if (command && View::goalSetText(text).empty()) unblipped_.insert({tabId, text});
                 action.text = std::move(text);
                 action.stopGeneration = composedUnder(model->tab(i).name);
+                if (!accountState_.staleActions().empty()) action.staleSeen = accountState_.staleActions().back();
                 afterCreate_.enter(tabId, std::move(action));
             } else if (!why.empty()) {
                 view->problem = why;
@@ -2336,6 +2354,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             const auto tabId = model->tab(i).id;
             action.text = std::move(text);
             action.stopGeneration = composedUnder(model->tab(i).name);
+            if (!accountState_.staleActions().empty()) action.staleSeen = accountState_.staleActions().back();
             Submission submission{std::move(action), tabId, model->tab(i).name,
                 current ? current->info.instance : "",
                 command && goal.empty() ? std::vector<Attachment>{} : attachments_.take(tabId),

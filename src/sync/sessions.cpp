@@ -457,6 +457,7 @@ std::string Sessions::diff_from(const Sessions& existing) const {
     }
     change.offers = *offers_;
     change.nextAction = nextAction_;
+    change.staleActions = staleActions_;
     change.dashboards = dashboards_;    // whole in every diff
     change.viewing = viewing_;
     change.terminalsServed = terminalsServed_;
@@ -557,6 +558,7 @@ void Sessions::apply_string(const std::string& diff) {
     }
     setOffers(std::move(change.offers));
     nextAction_ = change.nextAction;
+    staleActions_ = std::move(change.staleActions);
     dashboards_ = std::move(change.dashboards);
     viewing_ = change.viewing;
     if (change.uiBundle) uiBundle_ = std::move(change.uiBundle);
@@ -564,6 +566,7 @@ void Sessions::apply_string(const std::string& diff) {
 }
 
 bool Sessions::operator==(const Sessions& x) const {
+    if (staleActions_ != x.staleActions_) return false;
     if (nextAction_ != x.nextAction_ || dashboards_ != x.dashboards_ || viewing_ != x.viewing_) return false;
     if ((uiBundle_ ? uiBundle_->stamp : std::string()) != (x.uiBundle_ ? x.uiBundle_->stamp : std::string()))
         return false;
@@ -612,6 +615,7 @@ std::string stateFile(const Sessions& state) {
     Sessions kept = state;
     kept.setOffers({});
     kept.setNextAction(0);
+    kept.setStaleActions({});
     kept.setViewing(0);
     // Nor any terminal's screen: what a shell shows is the person's, never a file's (docs/terminals.md, security).
     kept.setTerminals(state.terminalsServed(), state.terminalEpoch(), {});

@@ -326,6 +326,7 @@ table SessionsDiff
     ais_sent  bool | was = "friends_sent"
     signins       []SignInOffer
     next_action   uint64
+    stale_actions []uint64
     dashboards    []Dashboard
     viewing       uint64
     terminals_served bool
@@ -410,6 +411,7 @@ table Action
     rows        uint32
     off_machine bool
     opening     bool
+    stale_seen uint64
     stop_generation uint64
 }
 

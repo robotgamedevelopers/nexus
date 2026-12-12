@@ -10804,6 +10804,7 @@ void fableLimitOffersKeyboardAndMouseChoices() {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 19;
         session->info = {"f1", "claude", "first", "fable", ""};
+        session->info.stopGeneration = 16;
         session->info.limitRequest = request;
         session->info.limitAccount = std::move(next);
         session->info.limitModel = std::move(model);
@@ -10840,6 +10841,7 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     CHECK(link.sent.size() == 1);
     if (link.sent.size() != 1) return;
     const auto& first = link.sent.front();
+    CHECK(first.stopGeneration == 16);
     CHECK(first.kind == sync::ActionKind::ResolveLimit && first.session == 19 && first.request == 87);
     CHECK(first.account == "first" && first.text == "model" && first.aiName == "opus");
     // The choice made, the card is gone and the prompt back, never waiting for the server (fableChoiceNeverWaits).
@@ -12102,6 +12104,15 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
         CHECK(link.sent.size() == stops + 1 && loader.jobs.empty());
         CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.view.problem.empty());
+        if (stop == "/stop" && !trace) {
+            // Acknowledged without an advance, e.g. the stop was a merge pass. Retire the local guess.
+            link.state.sessions.setNextAction(link.sent.size() + 1);
+            link.changed = true;
+            host.pollLink();
+            h.type("after ack");
+            h.enter(style::kCommand);
+            CHECK(link.sent.back().text == "after ack" && link.sent.back().stopGeneration == 7);
+        }
         return;
     }
     for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
@@ -12140,6 +12151,15 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     CHECK(link.sent.size() == 8 && link.sent[6].text == "/goal incoming/u2/goal.txt\nsecond" &&
           link.sent[7].text == "/name changed");
     for (const auto& sent : link.sent) CHECK(sent.stopGeneration == 7);
+    h.type("new typing");
+    link.state.sessions.setStaleActions({1, 7});
+    link.state.sessions.setNextAction(9);
+    link.changed = true;
+    host.pollLink();
+    CHECK(h.active().draft == "first\n\n/goal second\n\nnew typing");
+    link.changed = true;
+    host.pollLink();
+    CHECK(h.active().draft == "first\n\n/goal second\n\nnew typing");
 }
 
 void sendCarriesTheLoadingOnesOver() {

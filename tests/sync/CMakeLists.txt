@@ -655,4 +655,4 @@ tlc_test(tlc_stop_generation_unchecked StopGeneration witnesses/WStopGenerationU
 tlc_test(tlc_stop_generation_restamp StopGeneration witnesses/WStopGenerationRestamp.cfg invariant PROPERTY NoLateSend)
 tlc_test(tlc_stop_generation_only_while_stopped StopGeneration witnesses/WStopGenerationOnlyWhileStopped.cfg
          invariant PROPERTY NoLateSend)
-tlc_test(tlc_stop_generation_volatile StopGeneration witnesses/WStopGenerationVolatile.cfg invariant PROPERTY BarrierDurable)
+tlc_test(tlc_stop_generation_volatile StopGeneration witnesses/WStopGenerationVolatile.cfg invariant PROPERTY NoLateSend)

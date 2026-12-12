@@ -496,13 +496,23 @@ alone, a refused one leaving the state as it was, a taken one writing back out t
 
 A blank slate advances one applied counter per AI, `nexus:stop-generation:<ai>`, including a repeated stop.
 `SessionInfo.stop_generation` is that counter plus one. A window copies it to `Action.stop_generation` when it
-takes a Send, Queue or TakeQueue, before waiting for uploads, a choice, a new session or a reconnect. The next
+takes a Send, Queue, TakeQueue or ResolveLimit, before waiting for uploads, a choice, a new session or a reconnect. The next
 prompt after this window's own stop uses the next generation while that stop is in flight. A different window
 can still make it stale. The server counts but refuses a stale action before it can release any held work.
 The generation stays advanced even when the person has prompted again. A refused store write leaves the counter
-in memory with a logged retry. Only recorded increments survive a crash.
+in memory with a logged retry. Only recorded increments survive a crash. If the store refuses the counter and the
+server restarts before the retry, a pre-stop send can be accepted. The volatile witness demonstrates this
+by restarting and delivering the earlier send. A guess ahead of the counter is accepted, as can happen when
+stopping a merge pass. The window forgets its guess when the stop is acknowledged or cut.
 
-Both fields read through in format 7. Zero means a legacy peer. An older server skips the stamp and an older
+A stale action and its visible refusal notice commit together. For sends and queues the originating link alone
+receives the refused action numbers in `SessionsDiff.stale_actions`. The window restores their typed text
+to the corresponding draft ahead of any new typing, once per outgoing bubble. Its next submission echoes the
+highest seen receipt in `Action.stale_seen`. The server drops acknowledged receipts and clears the list when
+the link ends. Receipts are volatile. A disconnected window may get the durable notice without recovering its
+draft. The Windows relay translates both fields between link and window numbering.
+
+All four fields read through in format 7. Zero means a legacy peer. An older server skips the stamp and an older
 window sends none, so protection across windows requires both ends to be updated. The store uses its existing
 counter records. No store format moves. See `StopGeneration.tla` and `hub_cross_window_stop`.
 

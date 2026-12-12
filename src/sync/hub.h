@@ -1309,6 +1309,7 @@ private:
     bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure
     std::uint64_t stopGeneration(const std::string& ai) const;
     std::map<std::string, std::uint64_t> pendingGenerations_;
+    std::map<std::string, std::vector<std::uint64_t>> staleActions_; // refusal receipts per connected window
     void writeGenerations();
     void writeStops();                           // each one unwritten, again
     std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)

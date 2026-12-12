@@ -158,6 +158,22 @@ std::string Mirror::heldOf(const Model& model, SessionId id) const {
     return kept == helds_.end() ? std::string() : kept->second;
 }
 
+// A stop in another window refused a send already in flight. Keep any newer typing
+// and put the earlier words first, including when the tab now shows another session.
+void Mirror::restoreDraft(Model& model, SessionId id, std::string text) {
+    if (!id || text.empty()) return;
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        const auto& tab = model.tab(i);
+        if (tab.kind != TabKind::AI || pending(tab.id) || session(tab.id) != id) continue;
+        if (!tab.draft.empty()) text += std::string(kHeldJoin) + tab.draft;
+        model.set_draft(i, std::move(text));
+        return;
+    }
+    auto& later = drafts_[id];
+    if (!later.empty()) text += std::string(kHeldJoin) + later;
+    later = std::move(text);
+}
+
 void Mirror::restoreHeld(Model& model, SessionId id, std::size_t tabId, std::string text) {
     for (std::size_t i = 0; i < model.tab_count(); ++i) {
         const Tab& tab = model.tab(i);

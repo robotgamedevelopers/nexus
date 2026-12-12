@@ -9,7 +9,11 @@ std::uint64_t RelayLife::send(const sync::Action& action) {
     Out o;
     o.action = true;
     o.number = ++sent_;
-    o.bytes = client_.send(action);
+    if (action.staleSeen) {
+        auto local = action;
+        local.staleSeen = action.staleSeen > base_ ? action.staleSeen - base_ : 0;
+        o.bytes = client_.send(local);
+    } else o.bytes = client_.send(action);
     out_.push_back(std::move(o));
     return sent_;
 }
@@ -55,6 +59,12 @@ bool RelayLife::poll(LinkState* out) {
     // The window's next action the server has not applied, in the window's numbers (the relay's state has it in its
     // link's), where the state's format has one at all.
     if (out->sessions.nextAction() != 0) out->sessions.setNextAction(acked_ + 1);
+    if (!out->sessions.staleActions().empty()) {
+        std::vector<std::uint64_t> numbers;
+        for (auto n : out->sessions.staleActions())
+            if (n && n <= acked_ - std::min(acked_, base_)) numbers.push_back(base_ + n);
+        out->sessions.setStaleActions(std::move(numbers));
+    }
     out->cut = std::move(untold_);
     untold_.clear();
     changed_ = false;

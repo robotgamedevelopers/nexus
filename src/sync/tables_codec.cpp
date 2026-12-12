@@ -241,6 +241,8 @@ std::string writeTables(const SessionsChange& change) {
         putText(b.main, w->url, x.url, scratch);
     }
     d->next_action = change.nextAction;
+    for (auto number : change.staleActions)
+        *added(wire::SessionsDiffStaleActionsAdd(b.main, d->stale_actions)) = number;
     for (const SignInOffer& o : change.offers) {
         wire::SignInOffer* x = added(wire::SessionsDiffSigninsAdd(b.main, d->signins));
         x->id = o.id;
@@ -317,6 +319,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
     *unknown = report.unknown;
     SessionsChange out;
     out.nextAction = d->next_action;
+    for (auto number : d->stale_actions) out.staleActions.push_back(number);
     out.viewing = d->viewing;
     out.dashboards.reserve(static_cast<std::size_t>(d->dashboards.size()));
     for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url)});

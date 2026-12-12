@@ -514,6 +514,27 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         // a hub alone runs none.
         return counted(action, describe(action) + ": this server runs no terminals", why, client);
     }
+    // Refuse before a choice, prompt or queue release can end the stop. A local prediction
+    // can be ahead (e.g. a stop of a merge pass). Only a strictly older generation is stale.
+    if (!client.empty() && action.staleSeen) {
+        if (auto it = staleActions_.find(client); it != staleActions_.end()) {
+            std::erase_if(it->second, [&](auto n) { return n <= action.staleSeen; });
+            if (it->second.empty()) staleActions_.erase(it);
+        }
+    }
+    if (action.stopGeneration && (action.kind == ActionKind::Send || action.kind == ActionKind::Queue ||
+            action.kind == ActionKind::TakeQueue || action.kind == ActionKind::ResolveLimit)) {
+        if (const auto* s = store_.find(action.session); s && action.stopGeneration < stopGeneration(s->info.aiName)) {
+            const std::string refused = "The AI was stopped. This earlier request was not sent.";
+            std::vector<SessionChange> notices{{answer(refused), {}}};
+            if (!commitNoticeOrdered(action.session, *s, notices, client, action.num, why)) return false;
+            if (!client.empty() && (action.kind == ActionKind::Send || action.kind == ActionKind::Queue))
+                staleActions_[client].push_back(action.num);
+            refresh(action.session);
+            if (why) *why = refused;
+            return false;
+        }
+    }
     if (action.kind == ActionKind::ResolveLimit) {
         // The person's choice after a limit is their act in the window: it ends the AI's stop (stopped()).
         if (!client.empty())
@@ -554,12 +575,6 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return loadSession(action, why, client);
     if (action.kind == ActionKind::View)
         return viewAction(action, why, client);
-    // Check before a prompt can end the stop, release held mail, or alter the queue. Zero is an old window.
-    if (action.stopGeneration && (action.kind == ActionKind::Send || action.kind == ActionKind::Queue ||
-                                  action.kind == ActionKind::TakeQueue)) {
-        if (const auto* s = store_.find(action.session); s && action.stopGeneration != stopGeneration(s->info.aiName))
-            return counted(action, "The AI was stopped. This earlier request was discarded.", why, client);
-    }
     if (action.kind == ActionKind::TakeQueue) {
         const StoredSession* session = store_.find(action.session);
         if (session == nullptr)
@@ -3251,6 +3266,7 @@ bool Hub::viewAction(const Action& action, std::string* why, const std::string& 
 }
 
 void Hub::windowGone(const std::string& client) {
+    staleActions_.erase(client);
     attention_.gone(client);
 }
 
@@ -4484,6 +4500,7 @@ Sessions Hub::historyPage(SessionId id, std::uint64_t epoch, std::uint64_t first
 Sessions Hub::stateFor(const std::string& opener, const std::string& client) const {
     Sessions s = state_;
     if (!client.empty()) s.setNextAction(store_.applied(client) + 1);
+    if (auto it = staleActions_.find(client); it != staleActions_.end()) s.setStaleActions(it->second);
     if (!client.empty()) s.setViewing(attention_.viewing(client));
     s.setDashboards(dashboards_);
     if (opener.empty() || signIns_.offers().empty()) {

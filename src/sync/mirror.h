@@ -189,6 +189,7 @@ public:
     // Puts `text` back before what session `id` holds (a send that did not go): in the tab that shows it, or kept for
     // its return.
     void restoreHeld(Model& model, SessionId id, std::size_t tabId, std::string text);
+    void restoreDraft(Model& model, SessionId id, std::string text);
     // Whether the tab (by Tab::id) keeps session `id`'s contents.
     bool keeps(std::size_t tabId, SessionId id) const { return kept_.contains({tabId, id}); }
 

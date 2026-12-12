@@ -1845,6 +1845,10 @@ void hub_cross_window_stop() {
         pending.stopGeneration = stamp;
         uploading.add(pending);
     }
+    Action choice = act(ActionKind::ResolveLimit, 1, "account");
+    choice.stopGeneration = stamp;
+    choice.request = 17;
+    uploading.add(choice);
     CHECK(hub.apply(Action{1, ActionKind::Stop, 3, "", "", {}}, nullptr, "other"));
     window.apply_string(hub.state().diff_from(window));
     CHECK(window.find(1)->info.stopGeneration == stamp + 1);
@@ -1855,12 +1859,21 @@ void hub_cross_window_stop() {
     std::string why;
     for (const Action& sent : Actions::parse(uploading.init_diff())) {
         CHECK(!restored.apply(sent, &why, "phone"));
-        CHECK(why.find("discarded") != std::string::npos && store.applied("phone") == sent.num);
-        CHECK(restored.stopped("ada") && store.find(1)->queue.empty() && store.find(1)->transcript.empty());
+        CHECK(why.find("not sent") != std::string::npos && store.applied("phone") == sent.num);
+        CHECK(restored.stopped("ada") && store.find(1)->queue.empty());
+        const auto& lines = store.find(1)->transcript;
+        CHECK(lines.size() == sent.num && lines.back()->kind == EntryKind::Notice && lines.back()->answer &&
+              lines.back()->text == why);
     }
-    Action fresh{4, ActionKind::Send, 1, "", "after", {}};
-    fresh.stopGeneration = stamp + 2;
+    Sessions receipt;
+    receipt.apply_string(restored.stateFor("", "phone").init_diff());
+    CHECK(receipt.staleActions() == (std::vector<std::uint64_t>{1, 2}));
+    CHECK(restored.stateFor("", "other").staleActions().empty());
+    Action fresh{5, ActionKind::Send, 1, "", "after", {}};
+    fresh.staleSeen = 2;
+    fresh.stopGeneration = stamp + 3; // ahead guess must still be accepted
     CHECK(restored.apply(fresh, &why, "phone") && !restored.stopped("ada"));
+    CHECK(restored.stateFor("", "phone").staleActions().empty());
     fresh.num++;
     fresh.stopGeneration = stamp + 1;
     CHECK(!restored.apply(fresh, &why, "phone")); // a later prompt never makes an old send current
@@ -4080,7 +4093,7 @@ struct StopRecordFails : MemoryStore {
     bool fail = true;
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client, std::uint64_t num,
                 std::string* why) override {
-        if (fail && client.starts_with("nexus:stopped:")) {
+        if (fail && (client.starts_with("nexus:stopped:") || client.starts_with("nexus:stop-generation:"))) {
             if (why) *why = "the disk is full";
             return false;
         }
@@ -4105,6 +4118,7 @@ void stop_holds_when_its_record_fails() {
     CHECK(hub.apply(numbered(num++, act(ActionKind::Stop, ada, "")), &why, "window"));
     CHECK(hub.stopped("ada"));          // the stop holds in this run, the record or not
     CHECK(store.applied("nexus:stopped:ada") == 0);
+    CHECK(store.applied("nexus:stop-generation:ada") == 0 && hub.state().find(ada)->info.stopGeneration == 2);
     CHECK(std::any_of(logged.begin(), logged.end(), [](const std::string& l) {
         return l.find("ERROR") != std::string::npos && l.find("the disk is full") != std::string::npos;
     }));
@@ -4119,6 +4133,7 @@ void stop_holds_when_its_record_fails() {
     // A hub started again reads it from the store.
     Hub again(store);
     CHECK(again.stopped("ada"));
+    CHECK(store.applied("nexus:stop-generation:ada") == 2 && again.state().find(ada)->info.stopGeneration == 3);
 }
 
 void stop_all_stops_every_session_of_the_ai() {

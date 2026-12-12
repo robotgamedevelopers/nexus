@@ -298,6 +298,8 @@ public:
     // First action from this client still unapplied when the server built this exact state.
     std::uint64_t nextAction() const { return nextAction_; }
     void setNextAction(std::uint64_t next) { nextAction_ = next; }
+    const std::vector<std::uint64_t>& staleActions() const { return staleActions_; }
+    void setStaleActions(std::vector<std::uint64_t> actions) { staleActions_ = std::move(actions); }
     // The dashboards the server offers (sync/dashboards.h), in order: one tab each at the head of a window's strip.
     const std::vector<Dashboard>& dashboards() const { return dashboards_; }
     // The session the server holds this link's window to view (sync/attention.h; 0: none), in the state of that
@@ -361,6 +363,7 @@ private:
     std::uint32_t format_ = kStateFormat;
     int unknown_ = 0;
     std::uint64_t nextAction_ = 0;
+    std::vector<std::uint64_t> staleActions_;
     std::vector<Dashboard> dashboards_;
     SessionId viewing_ = 0;
     UiBundleRef uiBundle_;
