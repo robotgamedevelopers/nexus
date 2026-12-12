@@ -3,10 +3,10 @@
 #
 # Everything is kept on the machine between jobs, on D: (C: is nearly full on captain), in a directory of the runner's
 # own, D:\nexus-ci\<runner>: the build directory (build-x64; build-x64-lto with NEXUS_LTO on), Prax's checkout at
-# its pin, Prax's downloads and cargo's target directory. Two runners never share one. The pinned Rust (1.98.1)
-# and rustup itself live in D:\nexus-ci\rustup
-# and D:\nexus-ci\cargo, shared by the machine's runners: rustup-init 1.29.3, from rustup's own site and checked against
-# the sha256 pinned here (the one rustup publishes for that release), is fetched once when the machine has no rustup. Nothing is restored from GitHub's cache.
+# its pin, Prax's downloads and cargo's target directory. Two runners never share one. rustup (D:\nexus-ci\cargo,
+# D:\nexus-ci\rustup) and the pinned Rust (1.98.1, D:\nexus-ci\rust) are shared by the machine's runners, every file
+# of both checked on every run against a sha256 pinned in .github/windows-rust-pinned.ps1 (which says how). Nothing is
+# restored from GitHub's cache.
 #
 # The build directory is configured on every run with every NEXUS_* option (the configure step), then built: MSBuild
 # rebuilds what is newer than its outputs. The runner's one checkout is shared by its build directories (build-x64,
@@ -63,40 +63,10 @@ runs:
         New-Item -ItemType Directory -Force -Path "$caches\$buildName", "$caches\prax-downloads", "$caches\cargo-target", "$root\rustup", "$root\cargo", "$root\tools" | Out-Null
         $rustupHome = "$root\rustup"
         $cargoHome = "$root\cargo"
-        $env:RUSTUP_HOME = $rustupHome
-        $env:CARGO_HOME = $cargoHome
-        # The machine's runners share rustup and the toolchain: one installs at a time (a named mutex; two installs
-        # at once break each other), and a toolchain left half installed is installed again.
-        $mutex = New-Object System.Threading.Mutex($false, 'Global\nexus-ci-rustup')
-        try { $null = $mutex.WaitOne() } catch [System.Threading.AbandonedMutexException] { Write-Output "the last holder of the Rust lock ended without releasing it; taking it" }
-        try {
-          $rustup = "$cargoHome\bin\rustup.exe"
-          if (-not (Test-Path $rustup)) {
-            # A release's own URL and its digest, pinned here (audit r2, supply): the moving dist/ URL with the digest
-            # fetched beside it held whatever that host served, under the digest it served.
-            $url = 'https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe'
-            $want = '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db'
-            $init = "$root\tools\rustup-init-$runner.exe"
-            curl.exe -fsSL --retry 3 -o $init $url
-            if ($LASTEXITCODE -ne 0) { throw "curl of rustup-init exited $LASTEXITCODE" }
-            $got = (Get-FileHash -Algorithm SHA256 $init).Hash.ToLower()
-            if ($got -ne $want) { Remove-Item -Force $init; throw "rustup-init has sha256 $got, and the pin is $want" }
-            & $init -y --no-modify-path --default-toolchain none --profile minimal
-            if ($LASTEXITCODE -ne 0) { throw "rustup-init exited $LASTEXITCODE" }
-            Remove-Item -Force $init
-          }
-          $toolchain = '1.98.1-x86_64-pc-windows-msvc'
-          & $rustup run $toolchain cargo --version *> $null
-          if ($LASTEXITCODE -ne 0) {
-            & $rustup toolchain uninstall $toolchain *> $null
-            & $rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { throw "Cannot prepare Rust $toolchain" }
-          }
-          & $rustup run $toolchain cargo --version
-          if ($LASTEXITCODE -ne 0) { throw "Rust $toolchain has no working cargo" }
-        } finally {
-          $mutex.ReleaseMutex()
-        }
+        # rustup and the toolchain, every file checked against its pinned sha256 (the script's planted cases first).
+        & ./.github/windows-rust-pinned.ps1 -SelfTest
+        $toolchain = & ./.github/windows-rust-pinned.ps1 -Root $root -Runner $runner
+        if ($toolchain -isnot [string] -or -not $toolchain) { throw "windows-rust-pinned.ps1 named no toolchain ('$toolchain')" }
         "$cargoHome\bin" >> $env:GITHUB_PATH
         "RUSTUP_HOME=$rustupHome" >> $env:GITHUB_ENV
         "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
