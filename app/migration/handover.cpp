@@ -1369,15 +1369,21 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     };
 
     if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
-    // Cutover C5 (t-v2-cutover-c5): refuse re-running cutover on an already-committed host so
-    // live v2 stores and the sole v1 service-unit backup are never overwritten or destroyed.
+    // Cutover C5 (t-v2-cutover-c5): refuse re-running cutover on an already-committed or
+    // in-probation host so live v2 stores, an already-swapped live unit, and the sole v1
+    // service-unit backup are never overwritten or corrupted.
     if (!opts.v2_root_dir.empty()) {
         std::string existing_marker;
         if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, existing_marker).ok() &&
-            existing_marker == "committed\n") {
+            (existing_marker == "committed\n" || existing_marker == "probation\n")) {
+            const bool is_probation = (existing_marker == "probation\n");
             rep.status = Status::Refused(
-                "cutover already committed on this host; roll back to v1 before re-running cutover (t-v2-cutover-c5)",
-                "run rollback_to_v1 first if you intend to re-run cutover");
+                is_probation
+                    ? "cutover is in probation on this host; roll back to v1 or recover interrupted cutover before re-running (t-v2-cutover-c5)"
+                    : "cutover already committed on this host; roll back to v1 before re-running cutover (t-v2-cutover-c5)",
+                is_probation
+                    ? "run rollback_to_v1 or recover_interrupted first before re-running cutover"
+                    : "run rollback_to_v1 first if you intend to re-run cutover");
             fill_rep();
             return rep;
         }
