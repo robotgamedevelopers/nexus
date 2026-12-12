@@ -129,29 +129,37 @@ void FrameHost::restoreLayout() {
 }
 
 std::string FrameHost::dashboardUrl(const std::string& name) const {
-    const auto url = dashboardUrls_.find(name);
-    return url == dashboardUrls_.end() ? std::string() : url->second;
+    const auto it = dashboards_.find(name);
+    return it == dashboards_.end() ? std::string() : it->second.url;
+}
+
+std::string FrameHost::dashboardId(const std::string& name) const {
+    const auto it = dashboards_.find(name);
+    return it == dashboards_.end() ? std::string() : it->second.profileId();
 }
 
 void FrameHost::takeDashboards(const sync::Sessions& state) {
     const std::vector<sync::Dashboard>& list = state.dashboards();
     if (dashboardsTaken_ && list == *dashboardsTaken_) return;
     dashboardsTaken_ = list;
-    dashboardUrls_.clear();
+    dashboards_.clear();
+    std::set<std::string> ids;
     std::vector<std::string> names;
     for (const sync::Dashboard& d : list) {
         const std::string problem = sync::dashboardProblem(d);
         if (!problem.empty()) {
             std::fprintf(stderr, "nexus: %s sent a dashboard this window cannot show (%s): it has no tab\n",
                 host.c_str(), loggable(problem).c_str());
-        } else if (dashboardUrls_.count(d.name) != 0) {
+        } else if (dashboards_.count(d.name) != 0) {
             std::fprintf(stderr, "nexus: %s sent the dashboard \"%s\" twice: the first has its tab\n", host.c_str(),
                 loggable(d.name).c_str());
         } else if (names.size() == sync::kDashboardsMax) {
             std::fprintf(stderr, "nexus: %s sent more than the %zu dashboards a window shows: \"%s\" has no tab\n",
                 host.c_str(), sync::kDashboardsMax, loggable(d.name).c_str());
+        } else if (!ids.insert(d.profileId()).second) {
+            std::fprintf(stderr, "nexus: duplicate dashboard id %s ignored\n", loggable(d.profileId()).c_str());
         } else {
-            dashboardUrls_.emplace(d.name, d.url);
+            dashboards_.emplace(d.name, d);
             names.push_back(d.name);
         }
     }
@@ -591,9 +599,144 @@ void FrameHost::unblip(sync::SessionId session) {
     if (auto quiet = blipped_.find(session); quiet != blipped_.end() && --quiet->second <= 0) blipped_.erase(quiet);
 }
 
+void FrameHost::deliver(Submission submission) {
+    auto& [action, tabId, aiName, instance, taken, command, afterChoice, blipped] = submission;
+    const auto session = action.session;
+    auto text = std::move(action.text);
+    const auto goal = View::goalSetText(text);
+    struct StagedFile {
+        std::string marker, name;
+        std::shared_ptr<const std::string> bytes;
+    };
+    std::vector<StagedFile> files;
+    std::string markers;
+    for (const auto& a : taken) {
+        files.push_back({view->windowApp.transcriptStyle.attachmentMarker(a.name, a.bytes->size(), a.id), a.name, a.bytes});
+        markers += files.back().marker + "\n";
+    }
+    const std::string typed = text;
+    action.text = text.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + text;
+    if (!files.empty() && !goal.empty()) action.text = "/goal " + markers + goal;
+    if (files.empty()) {
+        // The sent bubble shows on the press, and with it the AI at work (cursorShown), until the server's
+        // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
+        if (afterChoice) {
+            // Shown sending from the press; sent once the choice lands.
+            view->outgoing.push_back({tabId, 0, action.text, false, session});
+            afterChoice_[session].push_back({tabId, std::move(action)});
+        } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
+            auto shown = action.text;
+            const auto* before = accountState_.find(session);
+            const std::uint64_t total = before ? before->total() : 0;
+            const auto number = link->send(std::move(action));
+            view->outgoing.push_back({tabId, number, std::move(shown), false, session});
+            if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
+        } else {
+            auto sent = action.text;
+            noteSetting(session, sent, link->send(std::move(action)));
+        }
+        return;
+    }
+#if NEXUS_PROCESSES
+    view->outgoing.push_back({tabId, 0, action.text, false, session});
+    // The sending bubble shows each image at its top from the first frame, by its marker, so the message
+    // does not change shape when the upload ends and the server's own entry replaces it.
+    for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
+    auto ready = std::make_shared<std::promise<UploadResult>>();
+    upload_ = ready->get_future();
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    activeUpload_ = ActiveUpload{aiName, action.text, session, tabId, blipped, cancelled};
+    auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
+            target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
+            run = uploadCommand, blipped, cancelled, goal]() mutable {
+        UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
+        result.original = std::move(result.action.text);
+        result.action.text.clear();
+        for (const auto& file : files) {
+            if (cancelled->load()) break;
+            const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
+                std::to_string(file.bytes->size()) + "\n";
+            const Command command = receiveCommand(target, local, throughWsl);
+            // ssh and wsl.exe are started by full path only (launch_paths.h): a missing one is said, by name.
+            if (!run) {
+                if (const std::string missing = missingProgram(command.program, isFileHere); !missing.empty()) {
+                    result.error = "Attachment upload failed for " + file.name + ": " + missing + ".";
+                    break;
+                }
+            }
+            auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
+            if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
+            if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
+                !reply.out.ends_with("/" + file.name) || reply.out.find('\n') != std::string::npos) {
+                result.error = "Attachment upload failed for " + file.name + ". " +
+                    (reply.err.empty() ? "Check the server connection and nexus-receive installation." : reply.err);
+                break;
+            }
+            result.placed.emplace_back(reply.out, file.bytes);
+            // Build the wire prefix independently. A marker in typed prose is literal text.
+            if (!result.action.text.empty()) result.action.text += "\n";
+            result.action.text += reply.out;
+        }
+        if (!goal.empty()) result.action.text = "/goal " + result.action.text + "\n" + goal;
+        else if (!result.typed.empty()) result.action.text += "\n" + result.typed;
+        if (result.action.text.size() > kPromptBytes) result.error = "Attachment paths exceed the prompt limit.";
+        ready->set_value(std::move(result));
+        if (wake) wake();
+    };
+    if (attachmentLoader) attachmentLoader(std::move(job));
+    else uploadWorker_ = std::async(std::launch::async, std::move(job));
+    return;
+#else
+    // Unreachable: this build stages no file (beginAttachment), so no send takes one.
+    (void)aiName;
+    (void)instance;
+    (void)typed;
+    link->send(std::move(action));
+    return;
+#endif
+}
+
+// Both plain stop and stop-all are a blank slate for this AI across its sessions.
+// The worker can already be in receiveCommand or its result can be waiting in upload_.
+// Leave the budget charged until it returns, but remove the sending bubble on the press.
+void FrameHost::cancelUploads(const std::string& ai) {
+    bool droppedSetting = false;
+    std::erase_if(afterUpload_, [&](const Submission& item) {
+        if (item.ai != ai) return false;
+        if (item.blipped) unblip(item.action.session);
+        else droppedSetting = true;
+        attachments_.uploaded(item.files);
+        return true;
+    });
+    if (droppedSetting) view->problem = "Queued commands for " + ai + " were cancelled.";
+    if (!activeUpload_ || activeUpload_->ai != ai || activeUpload_->cancelled->exchange(true)) return;
+    const auto& upload = *activeUpload_;
+    if (upload.blipped) unblip(upload.session);
+    view->forgetSending(upload.tab, upload.original);
+    std::erase_if(view->outgoing, [&](const auto& bubble) {
+        return bubble.tab == upload.tab && bubble.session == upload.session &&
+               bubble.action == 0 && bubble.text == upload.original;
+    });
+}
+
 void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     auto result = upload_.get();
+    const bool stopped = activeUpload_->cancelled->load();
+    activeUpload_.reset();
+    if (stopped)
+        attachments_.uploaded(result.attachments);  // no late send, take-queue, or restore after stop
+    else
+        completeUpload(std::move(result));
+    // Drain on both success and failure. A deferred goal can start the next upload.
+    while (!upload_.valid() && !afterUpload_.empty()) {
+        auto next = std::move(afterUpload_.front());
+        afterUpload_.pop_front();
+        deliver(std::move(next));
+    }
+}
+
+void FrameHost::completeUpload(UploadResult result) {
     auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
         [&](const auto& b) { return b.tab == result.tab && b.session == result.action.session && b.text == result.original && b.action == 0 && !b.hidden; });
     if (result.error.empty()) {
@@ -672,10 +815,13 @@ void FrameHost::pollLink() {
             return std::find(s.cut.begin(), s.cut.end(), pending.second.action) != s.cut.end();
         });
     }
-    // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
-    // sprint tab's page, until the strip holds a tab for each dashboard.
-    if (board != nullptr && s.phase == sync::LinkPhase::Connected)
-        board->offer(sync::boardAddress(s.sessions.dashboards()));
+    // Prewarm only the first valid dashboard. Once the tab strip is populated, new state must
+    // not navigate back to the first dashboard while another one is active.
+    if (board != nullptr && dashboards_.empty() && s.phase == sync::LinkPhase::Connected) {
+        std::string id;
+        const auto url = sync::boardAddress(s.sessions.dashboards(), &id);
+        if (!url.empty()) board->offer(url, id, view->windowApp.surface.dashboardStyle(id));
+    }
     // The AIs first, so that an AI's new tab shows its session in this same state.
     if (s.phase == sync::LinkPhase::Connected) {
         for (const auto& [name, owner] : signIn.claimSessions) {
@@ -801,7 +947,14 @@ void FrameHost::pollLink() {
     // (sync/disconnected.h kDisconnectedGraceMs), and one line saying it twice is chatter (2026-12-04).
     view->status = s.phase == sync::LinkPhase::Connected ? std::string() :
         sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
+    // The in-app runner already supplies a complete caption. A long host would push the reason offscreen.
     view->refusal = s.refused && s.phase == sync::LinkPhase::Failed ? s.problem : std::string();
+    if (!NEXUS_PROCESSES && s.phase == sync::LinkPhase::Failed) {
+        view->status = s.problem;
+        // Keep the full version instructions on the update card.
+        if (!sync::refusalIn(view->refusal).empty())
+            view->status = s.problem.starts_with("This window") ? "Update this app." : "Update nexus-server.";
+    }
 }
 
 void LinkSecrets::closeVault() {
@@ -1191,16 +1344,16 @@ void FrameHost::sendAfterCreate() {
 bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
     // submit's own refusals, in its order, each local and instant: none waits on the server.
     if (i >= model->tab_count() || text == "/logout") return true;
-    if (model->tab(i).kind == TabKind::AI && mirror.pending(model->tab(i).id)) return upload_.valid();
+    const bool command = i == model->active() && view->windowApp.surface.promptCommand;
+    if (model->tab(i).kind == TabKind::AI && mirror.pending(model->tab(i).id)) return !command && upload_.valid();
     const sync::SessionId session = sync::sessionOf(*model, i, mirror);
     const auto* current = accountState_.find(session);
-    const bool command = i == model->active() && view->windowApp.surface.promptCommand;
     // At a model limit nothing is sent, unless this window's choice is on its way: then it goes once the choice lands
     // (submit, afterChoice_), but for attachments, which wait for the next send.
     if (!command && current && current->info.limitRequest &&
             (!limitSelections_.contains(current->id) || attachments_.readyIn(model->tab(i).id))) return true;
     if (!command && i == model->active() && signInTakesEnter()) return true;
-    if (upload_.valid()) return true;
+    if (!command && upload_.valid()) return true;
     if (model->tab(i).kind != TabKind::AI || session == 0) return true;
     // takePrompt: a prompt over the limit is refused; a blank one goes only with ready attachments.
     if (sync::blankText(text)) return !attachments_.readyIn(model->tab(i).id);
@@ -2066,7 +2219,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             limitSelections_.contains(current->id) && !attachments_.readyIn(model->tab(i).id);
         if (!command && current && current->info.limitRequest && !afterChoice) return;
         if (!command && i == model->active() && activateSignIn()) return;
-        if (upload_.valid()) {
+        if (!command && upload_.valid()) {
             view->problem = "An attachment is uploading. Send this bubble when it finishes.";
             return;
         }
@@ -2118,93 +2271,16 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
             const auto tabId = model->tab(i).id;
-            auto taken = attachments_.take(tabId);
-            struct StagedFile {
-                std::string marker, name;
-                std::shared_ptr<const std::string> bytes;
-            };
-            std::vector<StagedFile> files;
-            std::string markers;
-            for (const auto& a : taken) {
-                files.push_back({view->windowApp.transcriptStyle.attachmentMarker(a.name, a.bytes->size(), a.id), a.name, a.bytes});
-                markers += files.back().marker + "\n";
-            }
-            const std::string typed = text;
-            action.text = text.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + text;
-            if (files.empty()) {
-                // The sent bubble shows on the press, and with it the AI at work (cursorShown), until the server's
-                // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
-                if (afterChoice) {
-                    // Shown sending from the press; sent once the choice lands.
-                    view->outgoing.push_back({tabId, 0, action.text, false, session});
-                    afterChoice_[session].push_back({tabId, std::move(action)});
-                } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
-                    auto shown = action.text;
-                    const auto* before = accountState_.find(session);
-                    const std::uint64_t total = before ? before->total() : 0;
-                    const auto number = link->send(std::move(action));
-                    view->outgoing.push_back({tabId, number, std::move(shown), false, session});
-                    if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
-                } else {
-                    auto sent = action.text;
-                    noteSetting(session, sent, link->send(std::move(action)));
-                }
-                return;
-            }
-#if NEXUS_PROCESSES
-            const auto aiName = model->tab(i).name;
-            const auto instance = current ? current->info.instance : "";
-            view->outgoing.push_back({tabId, 0, action.text, false, session});
-            // The sending bubble shows each image at its top from the first frame, by its marker, so the message
-            // does not change shape when the upload ends and the server's own entry replaces it.
-            for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
-            auto ready = std::make_shared<std::promise<UploadResult>>();
-            upload_ = ready->get_future();
-            auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
-                    target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
-                    run = uploadCommand, blipped]() mutable {
-                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
-                result.original = std::move(result.action.text);
-                result.action.text.clear();
-                for (const auto& file : files) {
-                    const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
-                        std::to_string(file.bytes->size()) + "\n";
-                    const Command command = receiveCommand(target, local, throughWsl);
-                    // ssh and wsl.exe are started by full path only (launch_paths.h): a missing one is said, by name.
-                    if (!run) {
-                        if (const std::string missing = missingProgram(command.program, isFileHere); !missing.empty()) {
-                            result.error = "Attachment upload failed for " + file.name + ": " + missing + ".";
-                            break;
-                        }
-                    }
-                    auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
-                    if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
-                    if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
-                        !reply.out.ends_with("/" + file.name) || reply.out.find('\n') != std::string::npos) {
-                        result.error = "Attachment upload failed for " + file.name + ". " +
-                            (reply.err.empty() ? "Check the server connection and nexus-receive installation." : reply.err);
-                        break;
-                    }
-                    result.placed.emplace_back(reply.out, file.bytes);
-                    // Build the wire prefix independently. A marker in typed prose is literal text.
-                    if (!result.action.text.empty()) result.action.text += "\n";
-                    result.action.text += reply.out;
-                }
-                if (!result.typed.empty()) result.action.text += "\n" + result.typed;
-                if (result.action.text.size() > kPromptBytes) result.error = "Attachment paths exceed the prompt limit.";
-                ready->set_value(std::move(result));
-                if (wake) wake();
-            };
-            if (attachmentLoader) attachmentLoader(std::move(job));
-            else uploadWorker_ = std::async(std::launch::async, std::move(job));
+            action.text = std::move(text);
+            Submission submission{std::move(action), tabId, model->tab(i).name,
+                current ? current->info.instance : "",
+                command && goal.empty() ? std::vector<Attachment>{} : attachments_.take(tabId),
+                command, afterChoice, blipped};
+            if (upload_.valid() && !(command && view->windowApp.surface.promptQuery))
+                afterUpload_.push_back(std::move(submission));
+            else
+                deliver(std::move(submission));
             return;
-#else
-            // Unreachable: this build stages no file (beginAttachment), so no send takes one.
-            (void)current;
-            (void)typed;
-            link->send(std::move(action));
-            return;
-#endif
         }
         if (!why.empty())
             view->problem = why;
@@ -2216,6 +2292,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     view->stop = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
+            cancelUploads(model->tab(model->active()).name);
             sync::Action action;
             action.kind = sync::ActionKind::Stop;
             action.session = session;
@@ -2228,6 +2305,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         if (!model->tab_count() || !link) return;
         const Tab& tab = model->tab(model->active());
         if (tab.kind != TabKind::AI) return;
+        cancelUploads(tab.name);
         for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id), serverCapabilities_))
             link->send(std::move(action));
     };
@@ -2539,8 +2617,10 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         // The page is the active dashboard's: its address as the server gives it (one page, which a switch of
         // dashboard tabs navigates).
         if (model->tab_count() != 0 && model->tab(model->active()).kind == TabKind::Dashboard) {
-            const std::string url = dashboardUrl(model->tab(model->active()).name);
-            if (!url.empty()) board->offer(url);
+            const auto& name = model->tab(model->active()).name;
+            const std::string url = dashboardUrl(name);
+            const auto id = dashboardId(name);
+            if (!url.empty()) board->offer(url, id, view->windowApp.surface.dashboardStyle(id));
         }
         board->frame(time, display);
     }

@@ -2125,16 +2125,31 @@ struct Builder {
         }
     }
 
+    struct HeaderSpan {
+        float left = 0;
+        float right = 0;
+        bool measured = true;
+    };
+
     void strip(PrLayoutNode parent, PrKitTabs* tabs, std::size_t first, std::size_t end, const std::string& group,
-            bool exchanges, PrKitFlex flex) {
+            bool exchanges, bool fill, HeaderSpan& span) {
         syncTabs(tabs, first, end);
         PrLayoutNode row = prKitTabStrip(kit, parent, PrKitTabStrip{.key = prHashString(sv(group), 0), .tabs = tabs,
             .group = exchanges ? 0x4e78546162477270ull : 0, .reorderable = view.windowApp.surface.reorderTabs, .collapsesSingle = false, .disabled = false},
             PrKitChoiceStyle{.size = PrKitControlSize_Lg, .direction = PrKitDirection_Row});
         PrKitPlace rowPlace{};
         rowPlace.height = prKitPx(look.tabs.height * k() + look.ui.strip_border_height);
-        rowPlace.flex = flex;
+        rowPlace.flex = PrKitFlex_Fixed;
         prKitPlace(kit, row, rowPlace);
+        if (fill) {
+            // The empty tail is a drop target. Grow from the group's own width, never shrink it:
+            // the lane scrolls when the groups do not fit. A trailing + stays beside the last tab.
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+            auto flex = prLayoutFlexStyleRecord(tree, record.groups[PrLayoutGroup_Flex]);
+            flex.grow = 1;
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+            prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+        }
         PrKitTabMove moved{};
         if (prKitTabMoved(kit, row, &moved) && moved.kind == PrKitTabMoveKind_Received && moved.id == view.draggingTab)
             drop = Drop{moved.id, group, moved.index};
@@ -2175,16 +2190,6 @@ struct Builder {
             // The tab's text is the AI's name alone (Glenn, 2026-12-04: "Always, only the AI name"), whatever its sessions.
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
-            if (current.empty() && look.tabs.reserveWidth) {
-                const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
-                const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-                const auto inset = [&](PrRectSide side) {
-                    return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
-                };
-                tabPlace.width = prKitPx(tabAdvance(i, titleText) + inset(PrRectSide_Left) +
-                    inset(PrRectSide_Right));
-            }
-            prKitPlace(kit, tab, tabPlace);
             const auto title = current.empty() ? tab :
                 prKitBox(kit, tab, {}, {.direction = PrKitDirection_Column, .align = PrKitAlign_Start});
             const auto text = label(title, titleText, textStyle(static_cast<PrKitTextRole>(active ? kSelectedTabRole : kTabRole), PrKitTone_Primary));
@@ -2195,6 +2200,37 @@ struct Builder {
             colors = prLayoutColorStyleIntern(tree, &ink);
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
             if (!current.empty()) accountDropdown(title, current);
+            if (look.tabs.reserveWidth) {
+                const auto sides = [&](const PrLayoutStyle& record) {
+                    const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    const auto inset = [&](PrRectSide side) {
+                        return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
+                    };
+                    return inset(PrRectSide_Left) + inset(PrRectSide_Right);
+                };
+                float advance = tabAdvance(i, titleText);
+                if (!current.empty()) {
+                    // The wider of the title and its account button determines the selected tab's
+                    // span. Read the actual button padding, border and gap from this round's kit.
+                    const auto button = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.accountAnchor));
+                    const auto flex = prLayoutFlexStyleRecord(tree, button.groups[PrLayoutGroup_Flex]);
+                    auto& caption = view.accountMeasure;
+                    if (caption.title != current) {
+                        caption.title = current;
+                        caption.advance = std::ceil(shapedAdvance(current, kit->fonts[PrKitTextRole_Meta]));
+                    }
+                    const float chevron = look.ui.meta_size * k() * look.ui.account_chevron_scale;
+                    advance = std::max(advance, caption.advance + sides(button) + chevron +
+                        prLayoutUnitToPx(prLayoutWordPxValue(flex.columnGap.bits)));
+                }
+                tabPlace.width = prKitPx(advance + sides(prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab))));
+            }
+            if (i <= model.active()) {
+                span.measured = span.measured && tabPlace.width.kind == PrKitSizeKind_Px;
+                span.left = span.right + tabPlace.margin.left;
+                span.right = span.left + tabPlace.width.value;
+            }
+            prKitPlace(kit, tab, tabPlace);
             if (active && model.tab(i).kind == TabKind::AI) {
                 view.menuAnchor = tab;          // the session menu (routeSessionMenu), or on a touch screen the account menu
                 view.menuAnchorText = text;
@@ -2263,11 +2299,14 @@ struct Builder {
         // The + after the last tab, where a window has no Command-T to hand (the iPad's, newTerminalButton): a new
         // terminal, while one can be opened. It shares a row with the strips.
         const bool plus = view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
-        const PrLayoutNode row = many || clock || obstructed || plus ? element(window, Part::StripRow) : window;
+        // The tabs share one horizontal scrollport, even without a notch. A fixed first group or the
+        // terminal button must never push another group past the clock or widen the window.
+        const bool hasStrip = model.tab_count() || plus;
+        const PrLayoutNode row = hasStrip || clock || obstructed ? element(window, Part::StripRow) : window;
         if (lanes)
             prKitPlace(kit, row, {.height = prKitPx(std::max(height, notch.bottom)), .flex = PrKitFlex_Fixed});
         PrLayoutNode tabsParent = row;
-        if (obstructed) {
+        if (hasStrip || obstructed) {
             PrKitBoxStyle lane{};
             lane.direction = PrKitDirection_Row;
             lane.overflow = PrKitOverflow_Scroll;
@@ -2282,6 +2321,7 @@ struct Builder {
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, tabsParent, prLayoutStyleIntern(tree, &record));
         }
+        HeaderSpan span;
         for (std::size_t first = 0; first < model.tab_count();) {
             const auto& group = model.tab(first).group;
             auto end = first + 1;
@@ -2292,9 +2332,11 @@ struct Builder {
             }
             auto& tabs = view.groupStrips[group];
             if (!tabs) tabs.reset(prKitTabsCreate());
-            if (many && extensions) caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
-            strip(tabsParent, tabs.get(), first, end, group, exchanges,
-                  static_cast<PrKitFlex>(!obstructed && !plus && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
+            if (many && extensions) {
+                caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
+                if (first <= model.active()) span.measured = false;
+            }
+            strip(tabsParent, tabs.get(), first, end, group, exchanges, !plus && end == model.tab_count(), span);
             first = end;
         }
         if (plus) {
@@ -2311,17 +2353,7 @@ struct Builder {
                 }
             }
         }
-        if (obstructed && model.tab_count()) {
-            const auto selected = kitId(model.tab(model.active()));
-            const float width = (lanes ? leftWidth : view.extent.x) / k();
-            if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth)
-                prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
-            view.revealedHeaderTab = selected;
-            view.revealedHeaderWidth = width;
-        } else {
-            view.revealedHeaderTab = 0;
-            view.revealedHeaderWidth = 0;
-        }
+        float laneWidth = lanes ? leftWidth : view.extent.x;
         PrLayoutNode clockParent = row;
         if (lanes) {
             prKitBox(kit, row, {}, {.place = {.width = prKitPx(rightStart - leftWidth), .flex = PrKitFlex_Fixed}});
@@ -2329,9 +2361,9 @@ struct Builder {
                 .overflow = PrKitOverflow_Clip, .place = {.minWidth = prKitPx(0), .flex = PrKitFlex_Fill}});
         }
         if (clock) {
-            if (!obstructed && model.tab_count() == 0)
+            if (!obstructed && !hasStrip)
                 prKitPlace(kit, prKitBox(kit, row, {}, {}), {.flex = PrKitFlex_Fill});
-            auto clockStyle = textStyle(PrKitTextRole_Meta, kStatusTone);
+            auto clockStyle = textStyle(PrKitTextRole_Meta, kStatusTone, PrKitTextAlign_End);
             clockStyle.wrap = PrKitWrap_Clip;
             const auto node = label(clockParent, view.windowApp.surface.clockText, clockStyle);
             ink(node, look.colors.clock_ink);
@@ -2341,7 +2373,6 @@ struct Builder {
             place.margin.left = look.ui.clock_margin_left * k();
             place.margin.right = look.ui.clock_margin_right * k();
             place.margin.top = look.ui.clock_offset_y * k();
-            prKitPlace(kit, node, place);
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
             auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
             auto face = prTextFontStyle(font.font);
@@ -2350,10 +2381,58 @@ struct Builder {
                 const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui,
                     .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
                 view.clockFont.reset(prTextFontCreate(&desc));
+                view.clockMeasure.title.clear();
             }
             font.font = view.clockFont.get();
             record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
             prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            if (!lanes && hasStrip) {
+                // The clock and selection may change in the same frame as a resize. Use this frame's
+                // text and extent. Give a wide selected pill priority over the date on a narrow window.
+                auto& cached = view.clockMeasure;
+                if (cached.title != view.windowApp.surface.clockText) {
+                    cached.title = view.windowApp.surface.clockText;
+                    cached.advance = std::ceil(shapedAdvance(cached.title, font.font));
+                }
+                const float reserve = span.measured ? span.right - span.left : 0;
+                const float room = std::max(0.f, laneWidth - reserve);
+                place.margin.right = std::min(place.margin.right, room);
+                place.margin.left = std::min(place.margin.left, room - place.margin.right);
+                const float margins = place.margin.left + place.margin.right;
+                const float width = std::min(cached.advance, std::max(0.f, room - margins));
+                place.width = prKitPx(width);
+                laneWidth -= margins + width;
+            }
+            prKitPlace(kit, node, place);
+        }
+        if (model.tab_count()) {
+            const auto selected = kitId(model.tab(model.active()));
+            const float width = laneWidth / k();
+            const bool changed = selected != view.revealedHeaderTab || width != view.revealedHeaderWidth ||
+                (span.measured && span.right != view.revealedHeaderEnd);
+            if (changed || (view.headerRevealAfter && view.frameSerial > view.headerRevealAfter)) {
+                // Prax reveal uses the preceding layout. For reserved tab widths we already know the
+                // selected interval and the current port, even before the very first layout.
+                if (span.measured) {
+                    const float previous = prLayoutUnitToPx(prLayoutNodeScroll(tree, tabsParent).x);
+                    const float offset = std::min(span.left, std::max(previous, span.right - laneWidth));
+                    prLayoutNodeSetScroll(tree, tabsParent, {prLayoutUnitFromPx(offset), {}});
+                    view.headerRevealAfter = 0;
+                } else {
+                    // With automatic widths or extension captions, reveal once more after the new
+                    // layout. Do not pin the strip on every frame and fight the person's scrolling.
+                    prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
+                    view.headerRevealAfter = changed ? view.frameSerial : 0;
+                    if (changed) prUiRequestFrame(ui);
+                }
+            }
+            view.revealedHeaderTab = selected;
+            view.revealedHeaderEnd = span.measured ? span.right : 0;
+            view.revealedHeaderWidth = width;
+        } else {
+            view.revealedHeaderTab = 0;
+            view.revealedHeaderWidth = 0;
+            view.headerRevealAfter = 0;
         }
         if (model.tab_count() > 0 || clock || obstructed) {
             const auto divider = element(window, Part::TabDivider);
@@ -6443,7 +6522,7 @@ struct Builder {
             // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
                     ((!sent.empty() && (!view.windowApp.surface.promptCommand || !View::goalSetText(sent).empty())) ||
-                     (view.attachments && view.attachments->readyIn(tab.id))) &&
+                     (!view.windowApp.surface.promptCommand && view.attachments && view.attachments->readyIn(tab.id))) &&
                     !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
@@ -8834,8 +8913,10 @@ struct Builder {
         const std::string draft = model.tab(active).draft;
         // The window's flag for a draft that is a Nexus command was read from the draft this frame: the text is one.
         const bool command = std::exchange(view.windowApp.surface.promptCommand, true);
+        const bool query = std::exchange(view.windowApp.surface.promptQuery, false);
         model.set_draft(active, text);
         promptKey(active, "Enter");
+        view.windowApp.surface.promptQuery = query;
         view.windowApp.surface.promptCommand = command;
         if (active < model.tab_count()) model.set_draft(active, draft);
     }
@@ -10024,7 +10105,7 @@ PrKitTheme windowTheme(PrFontSet* fonts, bool overlay, int steps, float opacity,
 namespace {
 
 // The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
-// prompt width this form factor takes (promptWidthFor). On iOS and iPadOS the AI's replies and the person's messages take
+// prompt width this form factor takes (promptWidthFor). On phones and tablets the AI's replies and the person's messages take
 // the column's whole width (View::fullWidthMessages); a desktop keeps the policy's shares (reply_width, two thirds;
 // person_bubble_max_percent, a half).
 PromptStyle askedPromptOf(const View& view) {
@@ -10034,12 +10115,12 @@ PromptStyle askedPromptOf(const View& view) {
 }
 TranscriptStyle askedTranscriptOf(const View& view) {
     TranscriptStyle transcript = view.windowApp.transcriptStyle;
-    if (view.fullWidthMessages) transcript.replyWidth = 100;
+    if (view.fullWidthMessages()) transcript.replyWidth = 100;
     return transcript;
 }
 UiMetrics askedUiOf(const View& view) {
     UiMetrics ui = view.windowApp.surface.ui;
-    if (view.fullWidthMessages) ui.person_bubble_max_percent = 100;
+    if (view.fullWidthMessages()) ui.person_bubble_max_percent = 100;
     return ui;
 }
 
@@ -10065,7 +10146,10 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     const bool cardChanged = look.messageCard != view.windowApp.messageCard || look.tabs != view.windowApp.surface.tabs || look.prompt != askedPrompt;
     const bool transcriptChanged = look.transcriptStyle != askedTranscript;
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
-    if (scaleChanged || cardChanged) view.tabWidths.clear();
+    if (scaleChanged || cardChanged || look.fonts != surface.fonts) {
+        view.tabWidths.clear();
+        view.accountMeasure.title.clear();
+    }
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
         if (uiChanged || transcriptChanged) {
             view.items.clear();
