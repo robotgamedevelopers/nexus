@@ -145,6 +145,10 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      # This runner reuses its build tree across PRs. Recreate just the
+      # product before building so another branch's helpers cannot survive.
+      - name: Start with a fresh app bundle
+        run: cmake -E rm -rf "${NEXUS_BUILD:?}/Nexus.app"
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:

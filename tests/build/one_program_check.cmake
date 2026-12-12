@@ -23,7 +23,10 @@ foreach(line IN LISTS lines)
     set(target "${CMAKE_MATCH_1}")
     set(source "${CMAKE_MATCH_2}")
     math(EXPR count "${count} + 1")
-    if(source MATCHES "(^|/)tests/" OR target IN_LIST allowed)
+    # The watch project also builds its tests as part of the root configure.
+    # Do not exempt arbitrary nested tests/ directories.
+    if(source MATCHES "^tests/" OR target IN_LIST allowed OR
+       "${target} ${source}" MATCHES "^watch_(match watch/tests/match_tool|voice_walk watch/tests/voice_walk|relay_walk watch/tests/relay_walk)[.]cpp$")
         continue()
     endif()
     list(APPEND bad "${target} (${source})")

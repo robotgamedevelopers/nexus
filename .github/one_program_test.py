@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from one_program import app_extras, exceptions, git, inventory
+from one_program import app_extras, entry_points, exceptions, git, inventory, violations, sandbox_extras
 
 
 class OneProgram(unittest.TestCase):
@@ -42,15 +42,70 @@ class OneProgram(unittest.TestCase):
         self.put("drivers/tests/fixture", executable=True)
         self.put("drivers/config.json", "{}")
         Path("drivers/alias").symlink_to("new")
+        self.put("tests/fixture", executable=True)
+        self.put(".github/test", executable=True)
         changed = self.snapshot()
-        self.assertEqual(changed - base, {"bin/new", "target nexus-ui", "Go tools/new", "drivers/new"})
+        self.assertEqual(changed - base, {"bin/new", "target nexus-ui", "Go tools/new", "drivers/new",
+                                         "drivers/tests/fixture", "drivers/alias"})
         self.assertEqual(base - changed, {"bin/old"})
+
+    def test_additions_missed_by_target_and_mode_checks(self):
+        git("init", "-q")
+        self.put("tests/build/one_program_check.cmake", "set(allowed nexus)")
+        self.put("src/server/setup.cpp", 'kHelpers = {{"old", ""},};')
+        before = self.snapshot()
+        self.put("extra/__main__.py", "print(1)")
+        self.put("extra/run.py", 'if __name__ == "__main__": run()')
+        self.put("Cargo.toml", '[[bin]]\nname="extra"\npath="other.rs"')
+        self.put("native/src/bin/other.rs", "fn main() {}")
+        self.put("package.json", '{"bin":{"extra":"main.js"}}')
+        self.put("tools/extra", "echo hello", executable=True)
+        self.put("tools/receiver", "#!/usr/bin/env python3")
+        self.put("service/tests/cmd/main.go", "package main\nfunc main() {}")
+        self.put("launch.cpp", '{"node", "new.js"}; {"python3", "-I", "-m", "other"};')
+        self.assertEqual(self.snapshot() - before, {
+            "Python extra/__main__.py", "Python extra/run.py", "Cargo Cargo.toml extra other.rs",
+            "Rust native/src/bin/other.rs", "npm package.json extra main.js", "tools/extra",
+            "tools/receiver", "Go service/tests/cmd", "launch launch.cpp node new.js",
+            "launch launch.cpp python3 -m other"})
+        self.put("tests/build/one_program_check.cmake", "set(allowed nexus)\nlist(APPEND allowed extra)")
+        with self.assertRaisesRegex(ValueError, "mutation"):
+            self.snapshot()
+
+    def test_links_and_manifests(self):
+        git("init", "-q")
+        self.put("tests/build/one_program_check.cmake", "set(allowed nexus)")
+        self.put("src/server/setup.cpp", 'kHelpers = {}; writeFile(bin + "/nexus-receive", data, 0755);')
+        self.put("tests/script", "#!/bin/sh")
+        Path("alias").symlink_to("tests/script")
+        self.assertEqual(self.snapshot(), {"target nexus", "bin/nexus-receive", "alias"})
+        Path("loop").symlink_to("loop")
+        with self.assertRaisesRegex(ValueError, "cyclic"):
+            self.snapshot()
+        self.assertEqual(set(entry_points("package.json", "100644", b'{"name":"foo","bin":"bar"}')),
+                         {"npm package.json foo bar"})
+
+    def test_only_shrink(self):
+        self.assertEqual(violations({"new"}, {"new"}, {"old"}), {"new"})
+        self.assertEqual(violations(set(), {"old"}, {"old"}), {"stale old"})
+        self.assertEqual(violations(set(), set(), {"old"}), set())
+
+    def test_sandbox_copy(self):
+        self.put("sandbox/bwrap/bwrap", executable=True)
+        self.put("sandbox/socat/socat", executable=True)
+        self.put("sandbox/socat/COPYING")
+        names = {"bin/sandbox/bwrap/bwrap", "bin/sandbox/socat/socat"}
+        self.assertEqual(sandbox_extras(Path("sandbox"), names), set())
+        self.put("sandbox/socat/bonus", executable=True)
+        self.assertEqual(sandbox_extras(Path("sandbox"), names), {"bin/sandbox/socat/bonus"})
 
     def test_unreadable_lists(self):
         with self.assertRaises(ValueError):
             exceptions("set(allowed nexus)", "kHelpers = {unknown};")
         with self.assertRaises(ValueError):
             exceptions("", "kHelpers = {};")
+        with self.assertRaises(ValueError):
+            exceptions("set(allowed nexus ${more})", "kHelpers = {};")
 
     def test_app(self):
         app = Path("Nexus.app")

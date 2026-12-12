@@ -49,10 +49,16 @@ No other program is built (Glenn, 2026-11-30: "The whole point is nexus is singl
 word of this program, and what an AI uses is an MCP tool the server serves, never a program it runs. `build_unit_one_program`
 holds it: every executable target of a configure is this program, a test (its sources under a `tests/` folder), or
 on the list in `tests/build/one_program_check.cmake`, which only shrinks (`docs/roadmap.sexp`, `t-one-app`).
-CI also runs `python3 -I .github/one_program.py --base HEAD^1` on the pull request merge commit. It compares
-the target exceptions, setup's staged helpers, executable scripts in drivers and src, and Go commands against
-the base. Removing a helper therefore retires its exception. The Mac build checks the actual app with
-`--app <build>/Nexus.app`, allowing the program and its loadable client module.
+CI checks the committed tree with `python3 -I .github/one_program.py --base HEAD^1` on the pull request
+merge commit. `tests/build/one_program_allowed.txt` lists the existing exceptions by reason and roadmap task.
+Remove an entry in the PR that retires it. Adding an entry or leaving a stale one fails the check.
+
+The inventory covers executable modes, shebangs, Python entry points, literal Node and Python launches,
+Go commands, Cargo and npm binaries, CMake target exceptions and setup's helpers. It follows tracked
+links and excludes only the top-level `.github/` and `tests/` trees. This source check cannot infer arbitrary
+computed command lines. The Mac job rebuilds the app bundle and checks its executable files, allowing
+the main program and its marked client module. The Linux nightly checks the sandbox tree setup copies into
+`bin/sandbox` after building bubblewrap and socat.
 
 The server mode never touches AppKit: no application is made, so a server started by launchd or over ssh has no Dock
 icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts
