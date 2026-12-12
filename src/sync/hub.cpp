@@ -4013,7 +4013,7 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
         // Spending past the allowance says nothing about how much extra usage remains.
         const bool over = reading->weekly > 100 || reading->shortWindow > 100 ||
             std::any_of(reading->buckets.begin(), reading->buckets.end(),
-                        [](const QuotaBucket& b) { return b.usedPercent > 100; });
+                        [](const QuotaBucket& b) { return b.model.empty() && b.minutes != 0 && b.usedPercent > 100; });
         if (used && (reading->beyond || over))
             verdict = reading->beyond && (codex || agy) ? CreditVerdict::Available : CreditVerdict::Unknown;
         else if (used) verdict = CreditVerdict::Out;
@@ -5090,8 +5090,7 @@ std::string Hub::nextSubscription(SessionId id, const std::vector<std::string>& 
     for (const auto& name : subscriptionsFor(who->name)) {
         if ((provider.empty() || harnessOf(name, {}) == provider) && name != current && usable(name) &&
                 std::find(exhausted.begin(), exhausted.end(), name) == exhausted.end()) {
-            // Never to an account known to be out (Glenn, 2026-12-01; credit_checks.h knownOut): what a turn or a
-            // lookup said of it stands until its reset time, or for the reuse time when it gave none.
+            // A full meter cannot exclude a subscription. Only a turn's own refusal does that.
             if (checks_.knownOut(name, now)) {
                 if (knownOut) knownOut->push_back(name);
             } else {
@@ -5120,7 +5119,7 @@ bool Hub::rotate(SessionId id, std::string* why, const std::vector<std::string>&
     }
     const std::string was = info.account;
     std::string policyReason;
-    creditsNow();   // the reuse time as the policy has it now
+    const auto now = creditsNow();   // the reuse time as the policy has it now
     std::vector<std::string> knownOut;
     const auto next = nextSubscription(id, exhausted, policyReason, {}, &knownOut);
     if (next.empty()) {
@@ -5136,7 +5135,7 @@ bool Hub::rotate(SessionId id, std::string* why, const std::vector<std::string>&
             std::uint64_t at = 0;
             knownOut.push_back(was);
             for (const auto& name : knownOut) {
-                const auto known = checks_.known(name);
+                const auto known = checks_.turnLimit(name, now);
                 if (known.verdict == CreditVerdict::Out && known.resetAt != 0 && (at == 0 || known.resetAt < at)) {
                     at = known.resetAt;
                     soonest = name;
@@ -5438,7 +5437,8 @@ bool Hub::accountHasFallbackCredits(const std::string& account, const std::strin
     // so a later reading for the same window can replace it.
     const auto quota = quota_.find(account);
     return quota != quota_.end() && std::any_of(quota->second.begin(), quota->second.end(),
-        [](const auto& window) { return window.first.first != 0 && window.second.percent > 100; });
+        [](const auto& window) { return window.first.first != 0 && window.first.second.empty() &&
+                                       window.second.percent > 100; });
 }
 
 std::string Hub::zeroQuotaWindow(const std::string& account, const std::string& harness,

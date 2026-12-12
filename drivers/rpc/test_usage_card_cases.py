@@ -58,6 +58,11 @@ def quota_of(case):
 
 
 class UsageCardCases(unittest.TestCase):
+    def test_codex_overage(self):
+        limits = {"primary": {"windowDurationMins": 300, "usedPercent": 117},
+                  "secondary": {"windowDurationMins": 10080, "usedPercent": 2147483648}}
+        self.assertEqual(usage.codex_reading({"rateLimits": limits}), (-1, -1, 117, 0, 0))
+
     def test_every_harness_has_a_case(self):
         self.assertEqual({case["harness"] for case in CASES}, HARNESSES)
         for case in CASES:
