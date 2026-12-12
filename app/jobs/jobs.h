@@ -106,10 +106,14 @@ public:
     explicit FileAuditSink(std::string path);
     Status append(const AuditRecord& record) override;
     std::vector<AuditRecord> all() const override;
+    Status load_status() const { return load_refused_ ? Status{Code::invalid, 0, load_error_} : Status{}; }
 
 private:
     std::string path_;
     mutable std::vector<AuditRecord> cache_;
+    bool load_refused_ = false;
+    std::string load_error_;
+    bool had_incomplete_tail_ = false;
 };
 
 class AuditLog {
