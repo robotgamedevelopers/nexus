@@ -76,7 +76,31 @@ if [ -n "$(ls -A "$work/packtmp")" ]; then
 fi
 bash "$repo/.github/build-tests.sh" --pack "$work/out.tar" "$work/bdir" -R '^t1$' > /dev/null
 tar -tf "$work/out.tar" | grep -qF "sub dir/prog"
-echo "build-tests.sh --pack cleanup & spaces: ok"
+# Missing unbuilt directory must report "was not built", not "is outside" after a failed cd.
+cat > "$work/bdir/target-files.txt" <<EOF
+tgt1 $work/bdir/sub dir/prog
+tgt_missing $work/bdir/missing dir/prog
+EOF
+cat > "$work/bdir/CTestTestfile.cmake" <<'EOF'
+add_test(t1 "echo" "ok")
+add_test(t_miss "echo" "ok")
+add_test(t_empty "echo" "ok")
+EOF
+cat > "$work/bdir/test-targets.txt" <<'EOF'
+t1 tgt1
+t_miss tgt_missing
+t_empty
+EOF
+if bash "$repo/.github/build-tests.sh" --pack "$work/miss.tar" "$work/bdir" -R '^t_miss$' > "$work/miss.out" 2>&1; then
+  echo "FAIL: build-tests.sh --pack succeeded for unbuilt missing dir target" >&2
+  exit 1
+fi
+grep -q "was not built" "$work/miss.out"
+! grep -q "is outside" "$work/miss.out"
+# Selection with zero binary targets must pack cleanly without unbound-array or empty-tar failure.
+bash "$repo/.github/build-tests.sh" --pack "$work/empty.tar" "$work/bdir" -R '^t_empty$' > /dev/null
+test -s "$work/empty.tar"
+echo "build-tests.sh --pack cleanup, spaces, missing-dir & empty: ok"
 
 # 4. source-times.sh apply must clean up its temporary files even if touch fails.
 mkdir -p "$work/strepo" "$work/sttmp"

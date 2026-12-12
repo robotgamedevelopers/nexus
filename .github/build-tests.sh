@@ -65,11 +65,23 @@ if [ "$mode" = pack ]; then
   rel=()
   while IFS= read -r path; do
     [ -n "$path" ] || continue
+    if [ ! -f "$path" ]; then echo "::error::$path was not built"; exit 1; fi
     real=$(cd "$(dirname "$path")" && pwd -P)/$(basename "$path")
     case "$real" in "$abs"/*) ;; *) echo "::error::$path is outside $dir"; exit 1 ;; esac
-    if [ ! -f "$real" ]; then echo "::error::$path was not built"; exit 1; fi
     rel+=("${real#"$abs"/}")
   done <<< "$paths"
+  if [ "${#rel[@]}" -eq 0 ]; then
+    stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pack.XXXXXX")
+    trap 'rm -rf "${stage:-}"' EXIT
+    case "$tar" in
+      *.tar.zst) tar -C "$stage" -cf - . | zstd -q -T0 -12 --long=28 -f -o "$tar" ;;
+      *) tar -C "$stage" -cf "$tar" . ;;
+    esac
+    rm -rf "$stage"
+    stage=""
+    echo "packed 0 programs into $tar ($(du -h "$tar" | cut -f1))"
+    exit 0
+  fi
   case "$tar" in
     *.tar.zst)
       # What an artifact carries: a copy of each program with its symbol table stripped (an ELF program; the tests never
