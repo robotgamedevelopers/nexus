@@ -11,6 +11,7 @@
 
 #include "account_menu.h"
 #include "chat_markdown.h"
+#include "dashboard_style.h"
 #include "model.h"
 #include "policy/host.h"
 #include "scanner_glow.h"
@@ -178,6 +179,12 @@ struct AccountSurface {
     UiFlags flags;
     UiFonts fonts;
     UiScroll scroll;
+    std::map<std::string, DashboardStyle> dashboards;
+    const DashboardStyle& dashboardStyle(const std::string& id) const {
+        static const DashboardStyle plain;
+        const auto it = dashboards.find(id);
+        return it == dashboards.end() ? plain : it->second;
+    }
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{ui_default::copy_chirp::start_hz, ui_default::copy_chirp::end_hz,
@@ -204,6 +211,7 @@ struct AccountSurface {
     bool showTabs = ui_default::surface::show_tabs;
     bool reorderTabs = ui_default::surface::reorder_tabs;
     bool promptCommand = ui_default::surface::prompt_command;
+    bool promptQuery = false;
     // draft_commands_only: the answer reads the draft (ui.draft) only when its first character is "/" or whitespace;
     // for any other draft it reads only that the draft is not empty. The window then asks again for a keystroke that
     // changes such a draft only when the draft starts or stops being one (WindowApplication::update), so typing plain

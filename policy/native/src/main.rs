@@ -63,7 +63,7 @@ fn bundle(dir: &Path, side: &str) -> Result<Bundle> {
         version: 1,
         side: side.to_owned(),
         sources,
-        config: serde_json::from_slice(&read(&dir.join("config.json"))?)?,
+        config: nexus_policy_runtime::read_config(&read(&dir.join("config.json"))?)?,
     })
 }
 

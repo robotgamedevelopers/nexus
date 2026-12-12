@@ -112,6 +112,14 @@ void serverConfig() {
                            "dashboard http://c:2/  Third  one \n", "/s/config", &s, &warnings, &why));
     CHECK(s.dashboards == (std::vector<sync::Dashboard>{{"Build farm", "https://b.example/x"},
                               {"Dashboard", "http://a:1/"}, {"Third  one", "http://c:2/"}}));
+    CHECK(readServerConfig("dashboard id=sprint https://board.test/ Work queue\n"
+                           "dashboard https://other.test/ Dashboard id=plain\n", "/s/config", &s, &warnings, &why));
+    CHECK((s.dashboards == std::vector<sync::Dashboard>{{"Work queue", "https://board.test/", "sprint"},
+        {"Dashboard id=plain", "https://other.test/"}}));
+    CHECK(!readServerConfig("dashboard id= https://plain.test/ Name\n", "/s/config", &s, &warnings, &why));
+    CHECK(!readServerConfig("dashboard id=x/y https://plain.test/ Name\n", "/s/config", &s, &warnings, &why));
+    CHECK(!readServerConfig("dashboard id=work https://first.test/ Name\ndashboard https://other.test/ work\n",
+        "/s/config", &s, &warnings, &why) && has(why, "given twice"));
     // Each bad line is an error naming its line, and the good lines stand.
     CHECK(!readServerConfig("dashboard http://a:1/\n", "/s/config", &s, &warnings, &why));
     CHECK(has(why, "/s/config line 1:") && has(why, "dashboard <url> <name>") && s.dashboards.empty());
