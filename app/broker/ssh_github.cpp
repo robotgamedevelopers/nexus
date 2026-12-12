@@ -1145,27 +1145,33 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     CommandSpec spec;
     spec.program = dir.nova_bin_dir + "/nova-secrets";
     spec.argv.push_back(spec.program);
-    split_ws_words(action, spec.argv);
     std::string seat, pubkey;
     args.get_string("seat", seat);
     args.get_string("publicKey", pubkey);
-    if (!seat.empty()) {
-        if (has_ctrl_or_nul(seat) || is_spoof_cli_flag(seat)) {
-            return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid seat");
-        }
-        spec.argv.push_back(seat);
+    if (!seat.empty() && (has_ctrl_or_nul(seat) || is_spoof_cli_flag(seat))) {
+        return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid seat");
     }
-    if (!pubkey.empty()) {
-        if (has_ctrl_or_nul(pubkey)) return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid publicKey");
-        spec.argv.push_back(pubkey);
+    if (!pubkey.empty() && has_ctrl_or_nul(pubkey)) {
+        return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid publicKey");
     }
+    std::vector<std::string> names;
     if (const JsonValue* nv = args.find("names"); nv && nv->is_array()) {
         for (const auto& n : nv->array_val) {
             if (!n.is_string() || !valid_secret_name(n.string_val)) {
                 return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid secret name in names");
             }
-            spec.argv.push_back(n.string_val);
+            names.push_back(n.string_val);
         }
+    }
+    if (action == "grant") {
+        // nova-secrets' own form: grant NAME[,NAME] --to <seat> --pub <age1> (v1's mcp.go calls it so).
+        if (seat.empty()) return make_refusal(action, target, dec.capability, dec.domain, {}, kVaultOperationFailed);
+        spec.argv.insert(spec.argv.end(), {"grant", join_strings(names, ","), "--to", seat, "--pub", pubkey});
+    } else {
+        split_ws_words(action, spec.argv);
+        if (!seat.empty()) spec.argv.push_back(seat);
+        if (!pubkey.empty()) spec.argv.push_back(pubkey);
+        spec.argv.insert(spec.argv.end(), names.begin(), names.end());
     }
     spec.env = clean_nova_bridge_env(inherited_env, caller);
     const CommandOutput out = runner.run(spec, 60, {});
