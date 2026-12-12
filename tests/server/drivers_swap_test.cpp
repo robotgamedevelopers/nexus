@@ -771,7 +771,9 @@ void testLogoutWaitsForWork() {
     CHECK(contains(why, "/stop") && contains(why, "/logout"));
     r.proc().out += driver::encode(driver::ChildAgents{0}).line;
     CHECK(r.image.serve());
-    CHECK(!r.image.drivers->retireForSignOut(account).empty() && r.proc().inOpen);
+    const auto busy = r.image.drivers->retireForSignOut(account);
+    CHECK(r.proc().inOpen && contains(busy, "session " + std::to_string(r.id) + ", harness busy"));
+    CHECK(!contains(busy, "worker") && !contains(busy, "unnamed tasks"));
     r.proc().out += driver::encode(driver::Busy{false}).line;
     CHECK(r.image.serve());
     CHECK(r.image.drivers->retireForSignOut(account).empty());

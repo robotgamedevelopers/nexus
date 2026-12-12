@@ -2560,13 +2560,11 @@ void Supervisor::take() {
     }
 }
 
-// With no turn open, a driver started under an account that is no longer the session's is ended quietly: the next one
-// starts under the session's account. So is one started in a directory that is no longer the session's, or any while
-// the session's instance is on another machine, or one started under another limit than the session's now (limited or
-// not, or limited keeping out other directories). So is one told a model or effort the session has since put back to
-// the harness's default, which a settings line cannot say: the next one starts on the defaults. So is any while the
-// AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
-// reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
+// Routine changes of account, local directory, permissions or settings that require a new driver
+// let the open turn finish. Between turns they wait for background work to settle or a prompt that
+// can be delivered. A login change or a move off this machine waits only for the open turn.
+// Removal and tighter permissions stop a running turn separately and retire the driver as soon as
+// it is idle. An explicit stop also clears the harness's own tasks and timers.
 void Supervisor::retire(Millis now) {
     if (phase_ == Phase::Idle && std::exchange(endAfterStop_, false)) {
         retiring_ = true;

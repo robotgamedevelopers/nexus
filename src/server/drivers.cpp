@@ -1618,6 +1618,7 @@ std::string Drivers::retireForSignOut(const std::string& account) {
             if (!ai.empty()) blockers += ai + " ";
             blockers += "(session " + std::to_string(id);
             if (sup.driverAccount() == account) {
+                if (sup.activeAgents() == 0 && sup.turnOpen()) blockers += ", harness busy";
                 auto unnamed = sup.activeAgents() - (sup.state().openTurn != 0);
                 for (const auto& label : sup.childLabels()) {
                     if (label.empty() || !unnamed) continue;
