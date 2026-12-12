@@ -841,8 +841,15 @@ run)
     elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
     else s=; fi
     set -m 2>/dev/null
-    $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
-      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
+    # The output goes through the cap (job_out_cap.py, $7, with the cap $8 and tail $9) when this machine's python3
+    # runs; the exit is published by it once all the command wrote is in, or by the wrapper if it could not.
+    if [ -n "${7-}" ] && /usr/bin/python3 -I -c "" > /dev/null 2>&1; then
+      $s nohup /bin/sh -c '{ NEXUS_JOB_DIR="$3" "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit.code"; } | /usr/bin/python3 -I -c "$4" "$3" "$5" "$6"; [ -e "$3/exit" ] || mv -f "$3/exit.code" "$3/exit"' \
+        nexus-job "${SHELL:-/bin/sh}" "$4" "$d" "$7" "${8-}" "${9-}" > /dev/null 2>&1 < /dev/null &
+    else
+      $s nohup /bin/sh -c 'NEXUS_JOB_DIR="$3" "$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
+        nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
+    fi
     echo $! > "$d/pid"
     set +m 2>/dev/null
   fi
@@ -869,7 +876,7 @@ while [ ! -e "$d/exit" ]; do
     break
   fi
   if [ "$i" -ge "$3" ]; then
-    echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0)"
+    echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0) $(head -n 1 "$d/elided" 2>/dev/null || echo 0)"
     tail -c 131072 "$d/out" 2>/dev/null
     exit 0
   fi
@@ -877,7 +884,7 @@ while [ ! -e "$d/exit" ]; do
   i=$((i + 1))
 done
 : > "$d/collected"
-echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
+echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out") $(head -n 1 "$d/elided" 2>/dev/null || echo 0)"
 tail -c 131072 "$d/out"
 """
 # Read the complete private frame before detaching. Only the configured executable
@@ -902,6 +909,7 @@ try:
         for fd in (0, 1, 2):
             os.dup2(null.fileno(), fd)
     env = dict(os.environ) if len(sys.argv) == 2 else {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    env["NEXUS_JOB_DIR"] = str(directory)
     code = subprocess.run(argv, cwd=Path.home(), env={**env, name: value}).returncode
     status = code if code >= 0 else 128 - code
 finally:
@@ -909,6 +917,14 @@ finally:
     os.replace(directory / "exit.tmp", directory / "exit")
     os._exit(0)
 """
+
+# The cap on a job's out file (job_out_cap.py, sent with each run and run there by the machine's python3): past
+# JOB_OUT_CAP bytes the file keeps its head and the last JOB_OUT_TAIL bytes, with "[nexus: N bytes elided]" between,
+# and the job's elided file says how many (2026-12-12: a job that read its own out file back grew it to 162 GB and
+# filled amd-2's disk). NEXUS_JOB_OUT_CAP and NEXUS_JOB_OUT_TAIL (bytes) in the driver's environment change them.
+JOB_OUT_CAP = int(os.environ.get("NEXUS_JOB_OUT_CAP") or 1 << 30)
+JOB_OUT_TAIL = int(os.environ.get("NEXUS_JOB_OUT_TAIL") or 64 << 20)
+JOB_OUT_CAPPER = (Path(__file__).with_name("job_out_cap.py")).read_text()
 
 JOB = re.compile(r"[0-9a-f]{16}")
 # The AI's own timeoutSeconds (roadmap t-fh-own-timeout): any length, no ceiling (Glenn, 2026-12-05); tools.json's
@@ -951,16 +967,18 @@ def job_call(arguments):
     return "run", job, seconds, command
 
 
-def job_command(verb, job, seconds, command=None, *, private=False, local_base=None):
-    """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts."""
+def job_command(verb, job, seconds, command=None, *, private=False, local_base=None, cap=None, tail=None):
+    """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts.
+    A run's output is capped at `cap` bytes keeping the last `tail` (JOB_OUT_CAP and JOB_OUT_TAIL when not given)."""
     # The script counts in sh arithmetic: a wait past FOREVER (about 68 years) is the same as none.
     words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(served.deadline(seconds))]
     if local_base is not None:
         words.extend([command or "", PRIVATE_PROCESS if private else "", str(local_base)])
     elif verb == "run":
-        words.append(command)
-        if private:
-            words.append(PRIVATE_PROCESS)
+        words.extend([command, PRIVATE_PROCESS if private else "", ""])
+    if verb == "run" and not private:
+        words.extend([JOB_OUT_CAPPER, str(JOB_OUT_CAP if cap is None else cap),
+                      str(JOB_OUT_TAIL if tail is None else tail)])
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -993,10 +1011,19 @@ def job_reply(host, job, seconds, code, output, truncated=False):
                        "returned more than a day ago."), "refused"
     if words[0] == "nexus-job-refused":
         return refused(f"The job could not start on {host}: {' '.join(words[2:])}."), "refused"
-    total = int(words[-1]) if words[-1].isdigit() else len(rest)
+    # nexus-job-exit <job> <code> <bytes> <elided>, nexus-job-running <job> <bytes> <elided>: the out file's size, and
+    # the bytes the cap elided from its middle (job_out_cap.py).
+    at = 3 if words[0] == "nexus-job-exit" else 2
+    total = int(words[at]) if len(words) > at and words[at].isdigit() else len(rest)
+    elided = int(words[at + 1]) if len(words) > at + 1 and words[at + 1].isdigit() else 0
     cut = (f"[earlier output cut: {total} bytes in all, the whole in ~/.nexus-jobs/{job}/out on {host}]\n"
            if total > len(rest) else "")
+    if elided:
+        cut = (f"[nexus: the output passed the cap, so {elided} bytes from its middle were elided: "
+               f"~/.nexus-jobs/{job}/out on {host} keeps its start and its end, and ~/.nexus-jobs/{job}/elided says "
+               f"how many]\n") + cut
     body = cut + rest.decode(errors="replace")
+    elided_word = f" elided {elided}" if elided else ""
     if words[0] == "nexus-job-running":
         return {"content": [{"type": "text", "text": f"Still running on {host} as job {job}: the call's timeoutSeconds of "
                                                     f"{seconds} s ran out (timed out; the command did not). {wait_again} "
@@ -1009,7 +1036,7 @@ def job_reply(host, job, seconds, code, output, truncated=False):
                 "isError": True}, "exit killed"
     exit_code = int(words[2]) if len(words) > 2 and words[2].lstrip("-").isdigit() else -1
     return {"content": [{"type": "text", "text": f"Exit {exit_code}\n{body}"}], "isError": exit_code != 0}, \
-        f"exit {exit_code}"
+        f"exit {exit_code}{elided_word}"
 
 
 async def run(argv, cwd, timeout=600, *, stdin=asyncio.subprocess.DEVNULL):
