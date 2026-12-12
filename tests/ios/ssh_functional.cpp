@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
     Connect connect;
     std::string why;
     CHECK(!bootstrap(b, run, &connect, &why));
-    CHECK(why.find("host key is not the one kept") != std::string::npos);
+    CHECK(why.find("host key does not match any pin") != std::string::npos);
 
     // A device key the server does not hold: refused, saying the line to add.
     unlink((o.dir + "/known_hosts").c_str());

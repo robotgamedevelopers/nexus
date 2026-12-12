@@ -53,6 +53,9 @@ std::string ecdsaPublicLine(const std::vector<std::uint8_t>& point, const std::s
 enum class HostKeyCheck { Known, New, Changed };
 HostKeyCheck checkHostKey(const std::string& text, const std::string& host, const std::string& type,
                           const std::string& base64);
+// Offer saved key types first, retaining the default order within each group. This never changes trust.
+std::string preferredHostKeys(const std::string& text, const std::string& host);
+std::string hostKeyMismatch(const std::string& text, const std::string& host, const std::string& type);
 std::string knownHostLine(const std::string& host, const std::string& type, const std::string& base64);
 
 // The device's key, made in `dir` (the client home) on first use. `privatePem` is SEC1 PEM; `publicLine` its
@@ -64,9 +67,8 @@ struct DeviceKey {
 bool deviceKey(const std::string& dir, const std::string& comment, DeviceKey* out, std::string* why);
 
 // What the runner offers the server, as libssh2's comma-separated lists: the key exchange, ML-KEM-768 with X25519
-// (the hybrid OpenSSH 10 prefers), alone; and the host keys, ECDSA first, as this device has always asked for them, so
-// that a host key kept in known_hosts is the one the server shows again. sntrup761x25519-sha512@openssh.com, the other
-// hybrid, is not in libssh2.
+// (the hybrid OpenSSH 10 prefers), alone, and the default host keys in first-use order.
+// sntrup761x25519-sha512@openssh.com, the other hybrid, is not in libssh2.
 extern const char kInAppSshKex[];
 extern const char kInAppSshHostKeys[];
 

@@ -106,6 +106,28 @@ void known_hosts_trust_on_first_use() {
     CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAkey") == HostKeyCheck::Changed);
 }
 
+void host_key_order_preserves_the_pins() {
+    const std::string ecdsa = "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521";
+    const std::string rsa = "rsa-sha2-512,rsa-sha2-256";
+    const std::string saved = "# example\nspace,mac ssh-rsa AAAAone\nmac ssh-rsa AAAAtwo\n"
+                              "[mac]:2222 ecdsa-sha2-nistp384 AAAAthree\nother unsupported AAAAfour\n";
+    CHECK(preferredHostKeys(saved, "unknown") == ecdsa + "," + rsa);
+    CHECK(preferredHostKeys(saved, "other") == kInAppSshHostKeys);
+    CHECK(preferredHostKeys(saved, "space") == rsa + "," + ecdsa);
+    CHECK(preferredHostKeys(saved, "mac") == rsa + "," + ecdsa);
+    CHECK(preferredHostKeys(saved, "[mac]:2222") ==
+          "ecdsa-sha2-nistp384,ecdsa-sha2-nistp256,ecdsa-sha2-nistp521," + rsa);
+    const std::string both = saved + "mac ecdsa-sha2-nistp521 AAAAfive\n";
+    CHECK(preferredHostKeys(both, "mac") == "ecdsa-sha2-nistp521," + rsa +
+          ",ecdsa-sha2-nistp256,ecdsa-sha2-nistp384");
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAtwo") == HostKeyCheck::Known);
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAnew") == HostKeyCheck::Changed);
+    CHECK(checkHostKey(both, "mac", "ecdsa-sha2-nistp256", "AAAAnew") == HostKeyCheck::Changed);
+    CHECK(hostKeyMismatch(both, "mac", "ecdsa-sha2-nistp256") ==
+          "the server's ecdsa-sha2-nistp256 host key does not match any pin for mac "
+          "(pinned types: ssh-rsa, ecdsa-sha2-nistp521)");
+}
+
 void device_key_is_made_once_and_kept(const std::string& dir) {
     unlink((dir + "/ssh-key").c_str());
     unlink((dir + "/ssh-key.pub").c_str());
@@ -197,6 +219,7 @@ int main(int argc, char** argv) {
     reads_the_links_commands();
     public_line_matches_openssh();
     known_hosts_trust_on_first_use();
+    host_key_order_preserves_the_pins();
     device_key_is_made_once_and_kept(dir);
     offers_post_quantum_key_exchange_only();
     handshake_failure_names_the_step_that_failed();
