@@ -213,6 +213,8 @@ struct EndedSessionState {
     std::vector<EndedWorkLine> updates;
     std::vector<EndedWorkLine> later_updates;
     std::size_t overflow_count = 0;
+    // Written with the notice. Kept until the corresponding job's report is acknowledged.
+    std::vector<std::string> job_receipts;
 };
 
 class EndedWorkStore {
@@ -236,7 +238,9 @@ public:
     explicit EndedWorkTracker(Clock& clock, AuditLog& audit, EndedWorkStore* store = nullptr);
     [[nodiscard]] Status load();
     [[nodiscard]] Status start_session(const std::string& session_id);
-    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines);
+    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines,
+                                             std::uint64_t job_id = 0);
+    void forget_job_receipt(const std::string& session_id, std::uint64_t job_id);
     [[nodiscard]] Status restore_after_restart();
     // Preserves live = true for sessions reattached across an intentional Engine swap while marking only un-adopted live sessions driver_unknown.
     [[nodiscard]] Status adopt_across_swap(const std::set<std::string>& adopted_live_sessions);
@@ -316,6 +320,7 @@ struct JobRecord {
     ExitStatus exit_status;
     bool log_truncated = false;
     std::string log_file_path;
+    bool report_pending = false;
 };
 
 class JobStore {
@@ -367,6 +372,7 @@ public:
     std::vector<JobRecord> list() const;
 
 private:
+    friend struct JobRecoveryTestAccess;
     struct Entry {
         JobRecord record;
         LogRing ring;
@@ -376,6 +382,8 @@ private:
         std::size_t bytes_drained = 0;
         std::vector<std::string> lent_names;  // channel name of each lent handle
         std::vector<OutputChannel> outputs;   // output_channels(lent_names)
+        // Drained and stopped, but the terminal row has not committed. Never stop twice.
+        std::unique_ptr<JobRecord> pending_terminal{};
     };
 
     core::held::Manager& held_;
@@ -394,11 +402,13 @@ private:
     Entry* find(std::uint64_t id);
     const Entry* find(std::uint64_t id) const;
     Status lend_into(Entry& e);
+    Status save_terminal(Entry& e, JobState state, bool has_status, ExitStatus status);
     const vault::Redactor& active_redactor() const;
     void write_redacted_bytes(Entry& e, const std::string& bytes, std::size_t stream = 0);
     void flush_redactor(Entry& e);
     void drain_handles(Entry& e, bool final_drain = true);
-    void record_end_line(const Entry& e, EndedOutcome outcome);
+    Status report_terminal(Entry& e, bool replay = false);
+    Status record_end_line(const Entry& e, EndedOutcome outcome);
 };
 
 // ---- Timers & Repeating Ticks (RepeatWakes.tla parity) ----
