@@ -14328,8 +14328,36 @@ PrRect clockBounds(const Harness& h, PrLayoutNode clock) {
     return text.right > text.left ? text : h.bounds(prLayoutNodeParent(h.tree, clock));
 }
 
+// Keep the selection still while only the viewport changes. A reveal using the previous layout
+// sees an already-visible tab and leaves the selected end of the strip off screen after shrinking.
+void resizeKeepingHeaderSelection(Harness& h, bool captioned) {
+    const auto selected = h.model.tab_count() - 1;
+    h.model.select_tab(selected);
+    h.extent = h.view.extent = {740, 780};
+    h.frame(); h.frame();
+    h.extent = h.view.extent = {360, 780};
+    h.frame();
+    if (!h.look.tabs.reserveWidth) h.frame();
+    CHECK(h.model.active() == selected);
+    CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+    if (h.view.headerTabs == kPrLayoutNodeNone) return;
+    const auto lane = h.bounds(h.view.headerTabs);
+    const auto tab = h.bounds(h.view.tabNodes[selected]);
+    CHECK(tab.left >= lane.left - 1 && tab.right <= lane.right + 1);
+    CHECK(lane.right <= h.extent.x + 1);
+    if (captioned) {
+        CHECK(h.view.accountAnchor != kPrLayoutNodeNone);
+        if (h.view.accountAnchor == kPrLayoutNodeNone) return;
+        CHECK(h.hasText(h.view.accountAnchor, "Work"));
+        const auto button = h.bounds(h.view.accountAnchor);
+        CHECK(button.left >= tab.left - 1 && button.right <= tab.right + 1);
+    }
+}
+
 // A narrow unnotched header must scroll only its tab lane. Phones use the AI list instead.
 void narrowHeader() {
+    Harness held(aisNamed(18), true);
+    resizeKeepingHeaderSelection(held, false);
     // The single AI group without clock or + needs the same full-width row and divider.
     for (const auto form : {"desktop", "pad", "single"}) {
         const bool single = std::string_view(form) == "single";
@@ -15963,6 +15991,12 @@ int main(int argc, char** argv) {
                 CHECK(colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices);
             };
             restyle(argv[2], false);
+            {
+                Harness captioned(aisNamed(18), true);
+                captioned.view.application = styled.view.application;
+                captioned.view.accountCaption = [] { return "Work"; };
+                resizeKeepingHeaderSelection(captioned, true);
+            }
             checkTextPaint(styled, "Fixture question", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture queued", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture chat", 0xf0e0d0, styled.look.tabs.fill);

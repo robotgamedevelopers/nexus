@@ -2190,21 +2190,6 @@ struct Builder {
             // The tab's text is the AI's name alone (Glenn, 2026-12-04: "Always, only the AI name"), whatever its sessions.
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
-            if (current.empty() && look.tabs.reserveWidth) {
-                const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
-                const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-                const auto inset = [&](PrRectSide side) {
-                    return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
-                };
-                tabPlace.width = prKitPx(tabAdvance(i, titleText) + inset(PrRectSide_Left) +
-                    inset(PrRectSide_Right));
-            }
-            if (i <= model.active()) {
-                span.measured = span.measured && tabPlace.width.kind == PrKitSizeKind_Px;
-                span.left = span.right + tabPlace.margin.left;
-                span.right = span.left + tabPlace.width.value;
-            }
-            prKitPlace(kit, tab, tabPlace);
             const auto title = current.empty() ? tab :
                 prKitBox(kit, tab, {}, {.direction = PrKitDirection_Column, .align = PrKitAlign_Start});
             const auto text = label(title, titleText, textStyle(static_cast<PrKitTextRole>(active ? kSelectedTabRole : kTabRole), PrKitTone_Primary));
@@ -2215,6 +2200,37 @@ struct Builder {
             colors = prLayoutColorStyleIntern(tree, &ink);
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
             if (!current.empty()) accountDropdown(title, current);
+            if (look.tabs.reserveWidth) {
+                const auto sides = [&](const PrLayoutStyle& record) {
+                    const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    const auto inset = [&](PrRectSide side) {
+                        return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
+                    };
+                    return inset(PrRectSide_Left) + inset(PrRectSide_Right);
+                };
+                float advance = tabAdvance(i, titleText);
+                if (!current.empty()) {
+                    // The wider of the title and its account button determines the selected tab's
+                    // span. Read the actual button padding, border and gap from this round's kit.
+                    const auto button = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.accountAnchor));
+                    const auto flex = prLayoutFlexStyleRecord(tree, button.groups[PrLayoutGroup_Flex]);
+                    auto& caption = view.accountMeasure;
+                    if (caption.title != current) {
+                        caption.title = current;
+                        caption.advance = std::ceil(shapedAdvance(current, kit->fonts[PrKitTextRole_Meta]));
+                    }
+                    const float chevron = look.ui.meta_size * k() * look.ui.account_chevron_scale;
+                    advance = std::max(advance, caption.advance + sides(button) + chevron +
+                        prLayoutUnitToPx(prLayoutWordPxValue(flex.columnGap.bits)));
+                }
+                tabPlace.width = prKitPx(advance + sides(prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab))));
+            }
+            if (i <= model.active()) {
+                span.measured = span.measured && tabPlace.width.kind == PrKitSizeKind_Px;
+                span.left = span.right + tabPlace.margin.left;
+                span.right = span.left + tabPlace.width.value;
+            }
+            prKitPlace(kit, tab, tabPlace);
             if (active && model.tab(i).kind == TabKind::AI) {
                 view.menuAnchor = tab;          // the session menu (routeSessionMenu), or on a touch screen the account menu
                 view.menuAnchorText = text;
@@ -2392,22 +2408,31 @@ struct Builder {
         if (model.tab_count()) {
             const auto selected = kitId(model.tab(model.active()));
             const float width = laneWidth / k();
-            if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth) {
+            const bool changed = selected != view.revealedHeaderTab || width != view.revealedHeaderWidth ||
+                (span.measured && span.right != view.revealedHeaderEnd);
+            if (changed || (view.headerRevealAfter && view.frameSerial > view.headerRevealAfter)) {
                 // Prax reveal uses the preceding layout. For reserved tab widths we already know the
                 // selected interval and the current port, even before the very first layout.
                 if (span.measured) {
                     const float previous = prLayoutUnitToPx(prLayoutNodeScroll(tree, tabsParent).x);
                     const float offset = std::min(span.left, std::max(previous, span.right - laneWidth));
                     prLayoutNodeSetScroll(tree, tabsParent, {prLayoutUnitFromPx(offset), {}});
+                    view.headerRevealAfter = 0;
                 } else {
+                    // With automatic widths or extension captions, reveal once more after the new
+                    // layout. Do not pin the strip on every frame and fight the person's scrolling.
                     prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
+                    view.headerRevealAfter = changed ? view.frameSerial : 0;
+                    if (changed) prUiRequestFrame(ui);
                 }
             }
             view.revealedHeaderTab = selected;
+            view.revealedHeaderEnd = span.measured ? span.right : 0;
             view.revealedHeaderWidth = width;
         } else {
             view.revealedHeaderTab = 0;
             view.revealedHeaderWidth = 0;
+            view.headerRevealAfter = 0;
         }
         if (model.tab_count() > 0 || clock || obstructed) {
             const auto divider = element(window, Part::TabDivider);
@@ -10118,7 +10143,10 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     const bool cardChanged = look.messageCard != view.windowApp.messageCard || look.tabs != view.windowApp.surface.tabs || look.prompt != askedPrompt;
     const bool transcriptChanged = look.transcriptStyle != askedTranscript;
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
-    if (scaleChanged || cardChanged) view.tabWidths.clear();
+    if (scaleChanged || cardChanged || look.fonts != surface.fonts) {
+        view.tabWidths.clear();
+        view.accountMeasure.title.clear();
+    }
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
         if (uiChanged || transcriptChanged) {
             view.items.clear();

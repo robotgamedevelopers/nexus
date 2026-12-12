@@ -789,6 +789,8 @@ struct View {
     float headerHeight = 0;
     uint64_t revealedHeaderTab = 0;
     float revealedHeaderWidth = 0;
+    float revealedHeaderEnd = 0;
+    std::uint64_t headerRevealAfter = 0;
     std::shared_ptr<policy::Host> application = std::make_shared<policy::Host>("client");
     WindowApplication windowApp;
     NativeTabs nativeTabs;
@@ -796,7 +798,7 @@ struct View {
     struct TabWidth { std::string title; float advance = 0; };
     PrTextShaper* windowShaper = nullptr; // borrowed from the window for measuring tab titles
     std::vector<TabWidth> tabWidths;
-    TabWidth clockMeasure;
+    TabWidth clockMeasure, accountMeasure;
     std::vector<PrLayoutNode> tabNodes;
     bool keyboardTabSelection = false; // suppress the stationary pointer highlight until it moves
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
