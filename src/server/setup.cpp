@@ -336,6 +336,28 @@ bool fetchesHarness(const std::string& harness) {
     return harness == "grok" || harness == "antigravity" || harness == "muse";
 }
 
+std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
+                                                  const std::string& venv, const std::string& venvPython,
+                                                  bool haveVenv, const std::string& source) {
+    const std::string lock = source + "/policy/requirements.lock";
+    std::vector<std::vector<std::string>> steps;
+    std::vector<std::string> install;
+    if (!uv.empty()) {
+        if (!haveVenv) steps.push_back({uv, "venv", "--python", "3.12", venv});
+        install = {uv, "pip", "install", "--python", venvPython};
+    } else {
+        if (!haveVenv) steps.push_back({python3, "-m", "venv", venv});
+        install = {venvPython, "-m", "pip", "install", "--quiet"};
+    }
+    std::vector<std::string> pinned = install;
+    pinned.insert(pinned.end(), {"--require-hashes", "--only-binary", ":all:", "-r", lock});
+    steps.push_back(pinned);
+    std::vector<std::string> own = install;
+    own.insert(own.end(), {"--no-build-isolation", "--no-deps", source + "/policy", source + "/drivers/rpc"});
+    steps.push_back(own);
+    return steps;
+}
+
 std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir) {
     return {python, "-I", "-m", "nexus_rpc.harness_fetch", harness, dir + "/harness-binaries"};
 }
@@ -1118,22 +1140,10 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     // python: the drivers' launcher, inside the server directory.
     if (!venvReady) {
         const std::string venv = dir + "/" + kVenvName;
-        const std::vector<std::string> packages = {source + "/policy", source + "/drivers/rpc"};
         if (o.dryRun) {
             s.did("make the drivers' Python environment " + venv + " with nexus_policy and nexus_rpc");
         } else {
-            std::vector<std::vector<std::string>> steps;
-            if (!uv.empty()) {
-                if (!executable(venvPython)) steps.push_back({uv, "venv", "--python", "3.12", venv});
-                std::vector<std::string> pip = {uv, "pip", "install", "--python", venvPython};
-                pip.insert(pip.end(), packages.begin(), packages.end());
-                steps.push_back(pip);
-            } else {
-                if (!executable(venvPython)) steps.push_back({python3, "-m", "venv", venv});
-                std::vector<std::string> pip = {venvPython, "-m", "pip", "install", "--quiet"};
-                pip.insert(pip.end(), packages.begin(), packages.end());
-                steps.push_back(pip);
-            }
+            const auto steps = pythonSteps(uv, python3, venv, venvPython, executable(venvPython), source);
             for (const auto& step : steps) {
                 const Run p = ports.run(step, source, false);
                 if (p.code != 0)
