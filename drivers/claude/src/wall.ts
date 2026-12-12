@@ -1052,7 +1052,7 @@ export function hasWildcard(path: string): boolean {
  */
 export function wallOptions(account: Account, home: string, cwd: string, stderr: (data: string) => void,
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
-    layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
+    layers: { hook: boolean; projectSettings?: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
     readDirs: readonly string[] = [], memoryDir?: string, claudePath?: string): WallOptions {
     // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
     // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
@@ -1062,6 +1062,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     [home, cwd, ...keepsOut, ...(memoryDir === undefined ? [] : [memoryDir])].forEach(refuseWildcard);
     const programs = programsOf(home, process.execPath, kDriverDir, env, claudePath);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
+    // Protect the parent as well as its files, including when it did not exist at the startup check.
+    if (layers.projectSettings) wall.config.push(...bothForms(cwd).map(dir => dir + '/.claude'));
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
         ...(memoryDir === undefined ? [] : [memoryDir])])];
     // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
