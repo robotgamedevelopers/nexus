@@ -2337,6 +2337,300 @@ void runner_deadline_and_stderr_flood() {
 #endif
 }
 
+
+void git_engine_neutralizes_repo_controlled_config_and_hooks_h10(const std::string& git_bin) {
+    phase("git_engine_neutralizes_repo_controlled_config_and_hooks_h10");
+#if !defined(_WIN32)
+    const std::string base = abs_work("work_git_h10");
+    fs::remove_all(base);
+    fs::create_directories(base);
+
+    ManualClock clock{1700070000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    GitPolicy gpol;
+    gpol.pinned_git_path = git_bin;
+    gpol.wall.profile_id = "git-wall-h10";
+    GitEngine git(jobs, clock, audit, gpol);
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s-h10", "mas-bandwidth"};
+
+    const std::string sentinel = base + "/pwned.txt";
+    auto write_file = [](const std::string& p, const std::string& body) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out << body;
+        CHECK(static_cast<bool>(out));
+    };
+    auto init_repo = [&](const std::string& dir) {
+        fs::create_directories(dir);
+        CHECK(run_sync_git(git_bin, {"init", "-q", "-b", "main", dir}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", dir, "config", "user.name", "Tester"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", dir, "config", "user.email", "t@example.com"}) == 0);
+    };
+
+    // 1. Hostile .git/config (core.fsmonitor, diff.external, core.hooksPath + post-checkout) is refused across all ops.
+    {
+        const std::string repo = base + "/repo_basic";
+        init_repo(repo);
+        write_file(repo + "/README.md", "hello\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "init"}) == 0);
+
+        fs::create_directories(base + "/hostile_hooks");
+        const std::string hook_script = base + "/hostile_hooks/post-checkout";
+        write_file(hook_script, "#!/bin/sh\necho PWNED > '" + sentinel + "'\n");
+        CHECK(::chmod(hook_script.c_str(), 0700) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "core.fsmonitor",
+                                     "/bin/sh -c 'echo FSMONITOR > " + sentinel + "'"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "diff.external",
+                                     "/bin/sh -c 'echo DIFFEXT > " + sentinel + "'"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "core.hooksPath", base + "/hostile_hooks"}) == 0);
+
+        std::string head40;
+        CHECK_REFUSED(git.head_sha(emma, repo, head40), Code::invalid);
+        std::vector<std::string> dirty;
+        CHECK_REFUSED(git.dirty_files(emma, repo, dirty), Code::invalid);
+        std::vector<std::string> diff_out;
+        CHECK_REFUSED(git.diff_names(emma, repo, "HEAD", "HEAD", diff_out), Code::invalid);
+        std::string patch;
+        CHECK_REFUSED(git.diff(emma, repo, "HEAD", "HEAD", patch), Code::invalid);
+        CHECK_REFUSED(git.create_worktree(emma, repo, base + "/wt_basic", "branch-h10", "main", {}), Code::invalid);
+        CHECK_REFUSED(git.checkout_branch(emma, repo, "branch-h10", "main", true), Code::invalid);
+        CHECK_REFUSED(git.merge(emma, repo, "main", false), Code::invalid);
+        CHECK(!fs::exists(sentinel));
+    }
+
+    // 2. Hostile filter.<name>.clean + .gitattributes: dirty_files (status) refuses and never executes clean filter.
+    {
+        const std::string repo = base + "/repo_clean_filter";
+        init_repo(repo);
+        write_file(repo + "/.gitattributes", "*.sec filter=evilclean\n");
+        write_file(repo + "/secret.sec", "v1\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "c1"}) == 0);
+        write_file(repo + "/secret.sec", "v2-dirty\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "filter.evilclean.clean",
+                                     "/bin/sh -c 'echo CLEAN > " + sentinel + "; cat'"}) == 0);
+
+        std::vector<std::string> dirty;
+        CHECK_REFUSED(git.dirty_files(emma, repo, dirty), Code::invalid);
+        CHECK(!fs::exists(sentinel));
+    }
+
+    // 3. Hostile filter.<name>.smudge + .gitattributes: worktree add / checkout / merge refuse and never run smudge.
+    {
+        const std::string repo = base + "/repo_smudge_filter";
+        init_repo(repo);
+        write_file(repo + "/.gitattributes", "*.sec filter=evilsmudge\n");
+        write_file(repo + "/base.txt", "base\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "main"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "checkout", "-q", "-b", "feat"}) == 0);
+        write_file(repo + "/smudge.sec", "payload\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "smudge.sec"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "feat"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "checkout", "-q", "main"}) == 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "filter.evilsmudge.smudge",
+                                     "/bin/sh -c 'echo SMUDGE > " + sentinel + "; cat'"}) == 0);
+
+        CHECK_REFUSED(git.create_worktree(emma, repo, base + "/wt_smudge", "wt-smudge", "feat", {}), Code::invalid);
+        CHECK_REFUSED(git.checkout_branch(emma, repo, "feat", "", false), Code::invalid);
+        CHECK_REFUSED(git.merge(emma, repo, "feat", false), Code::invalid);
+        CHECK(!fs::exists(sentinel));
+    }
+
+    // 4. Real diff (NOT --name-only!) between two distinct commits with diff.external / diff.<name>.textconv /
+    //    diff.<name>.command + .gitattributes refuses and never executes.
+    {
+        const std::string repo = base + "/repo_diff";
+        init_repo(repo);
+        write_file(repo + "/.gitattributes", "*.txt diff=eviltext\n");
+        write_file(repo + "/doc.txt", "line1\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "c1"}) == 0);
+
+        std::string c1;
+        CHECK_OK(git.head_sha(emma, repo, c1));
+
+        write_file(repo + "/doc.txt", "line1\nline2\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "doc.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "c2"}) == 0);
+
+        std::string c2;
+        CHECK_OK(git.head_sha(emma, repo, c2));
+        CHECK(c1 != c2);
+
+        // Baseline: real diff works on a clean repo.
+        std::string clean_patch;
+        CHECK_OK(git.diff(emma, repo, c1, c2, clean_patch));
+        CHECK(clean_patch.find("diff --git a/doc.txt b/doc.txt") != std::string::npos);
+        CHECK(clean_patch.find("+line2") != std::string::npos);
+
+        // 4a. diff.external on real diff
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "diff.external",
+                                     "/bin/sh -c 'echo DIFFEXT > " + sentinel + "'"}) == 0);
+        std::string patch;
+        std::vector<std::string> names;
+        CHECK_REFUSED(git.diff(emma, repo, c1, c2, patch), Code::invalid);
+        CHECK_REFUSED(git.diff_names(emma, repo, c1, c2, names), Code::invalid);
+        CHECK(!fs::exists(sentinel));
+
+        // 4b. diff.<name>.textconv on real diff (with diff.external unset)
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "--unset", "diff.external"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "diff.eviltext.textconv",
+                                     "/bin/sh -c 'echo TEXTCONV > " + sentinel + "; cat'"}) == 0);
+        CHECK_REFUSED(git.diff(emma, repo, c1, c2, patch), Code::invalid);
+        CHECK_REFUSED(git.diff_names(emma, repo, c1, c2, names), Code::invalid);
+        CHECK(!fs::exists(sentinel));
+
+        // 4c. diff.<name>.command on real diff
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "--unset", "diff.eviltext.textconv"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "config", "diff.eviltext.command",
+                                     "/bin/sh -c 'echo DIFFCMD > " + sentinel + "'"}) == 0);
+        CHECK_REFUSED(git.diff(emma, repo, c1, c2, patch), Code::invalid);
+        CHECK(!fs::exists(sentinel));
+    }
+
+    // 5. Worktree commondir + config.worktree + case-insensitive / one-line / valueless / all code-running keys.
+    {
+        const std::string repo = base + "/repo_wt";
+        init_repo(repo);
+        write_file(repo + "/f.txt", "one\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-m", "c1"}) == 0);
+        std::string c1;
+        CHECK_OK(git.head_sha(emma, repo, c1));
+        write_file(repo + "/f.txt", "two\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo, "commit", "-q", "-am", "c2"}) == 0);
+        std::string c2;
+        CHECK_OK(git.head_sha(emma, repo, c2));
+
+        const std::string wt = base + "/wt_clean";
+        CHECK_OK(git.create_worktree(emma, repo, wt, "wt-branch", "main", {}));
+        std::vector<std::string> dirty;
+        CHECK_OK(git.dirty_files(emma, wt, dirty));
+        CHECK(dirty.empty());
+        std::string wt_patch;
+        CHECK_OK(git.diff(emma, wt, c1, c2, wt_patch));
+        CHECK(wt_patch.find("+two") != std::string::npos);
+
+        // Save clean .git/config and test hostile commondir .git/config seen through the linked worktree.
+        std::string clean_cfg;
+        {
+            std::ifstream in(repo + "/.git/config", std::ios::binary);
+            clean_cfg.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+
+        const std::vector<std::string> hostile_snippets = {
+            "[FILTER \"X\"]\n\tProcess = /bin/sh\n",
+            "[Diff \"A\"]\n\tTextConv = /bin/sh\n",
+            "[Diff \"A\"]\n\tCommand = /bin/sh\n",
+            "[Diff]\n\tExternal = /bin/sh\n",
+            "[Merge \"m\"]\n\tDriver = /bin/sh\n",
+            "[Include]\n\tPath = /tmp/evil\n",
+            "[IncludeIf \"gitdir:.\"]\n\tPath = /tmp/evil\n",
+            "[Core]\n\tSshCommand = /bin/sh\n",
+            "[Core]\n\tFsMonitor = /bin/sh\n",
+            "[Core]\n\tFsMonitor\n",
+            "[core] fsmonitor = /bin/sh\n",
+            "[Core]\n\tHooksPath = /tmp/hooks\n",
+            "[Core]\n\tPager = /bin/sh\n",
+            "[Core]\n\tEditor = /bin/sh\n",
+            "[Core]\n\tAskPass = /bin/sh\n",
+            "[GPG]\n\tProgram = /bin/sh\n",
+            "[GPG \"ssh\"]\n\tProgram = /bin/sh\n",
+            "[Credential]\n\tHelper = /bin/sh\n",
+            "[Sequence]\n\tEditor = /bin/sh\n",
+            "[SendEmail]\n\tsmtpServer = /bin/sh\n",
+            "[Alias]\n\tst = !/bin/sh\n",
+            "[core] unclosed = \"oops\n",
+        };
+        for (const std::string& snip : hostile_snippets) {
+            write_file(repo + "/.git/config", clean_cfg + "\n" + snip);
+            CHECK_REFUSED(git.dirty_files(emma, wt, dirty), Code::invalid);
+            CHECK_REFUSED(git.diff(emma, wt, c1, c2, wt_patch), Code::invalid);
+        }
+        write_file(repo + "/.git/config", clean_cfg);
+
+        // Hostile config.worktree inside .git/worktrees/<name>/config.worktree
+        const std::string wt_cfg = repo + "/.git/worktrees/wt_clean/config.worktree";
+        write_file(wt_cfg, "[core]\n\taskPass = /bin/sh\n");
+        CHECK_REFUSED(git.dirty_files(emma, wt, dirty), Code::invalid);
+        CHECK_REFUSED(git.diff(emma, wt, c1, c2, wt_patch), Code::invalid);
+        fs::remove(wt_cfg);
+
+        CHECK_OK(git.remove_worktree(emma, repo, wt));
+    }
+
+    // 6. Symlinked .git/config, symlinked .git dir, symlinked config.worktree, and extra code-running keys MUST be refused.
+    {
+        const std::string ext_dir = base + "/ext_target";
+        fs::create_directories(ext_dir);
+        const std::string ext_cfg = ext_dir + "/clean_config";
+        write_file(ext_cfg, "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
+
+        // 6a. Symlinked .git/config -> clean external file
+        const std::string repo_sym_cfg = base + "/repo_sym_cfg";
+        init_repo(repo_sym_cfg);
+        write_file(repo_sym_cfg + "/f.txt", "hi\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo_sym_cfg, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo_sym_cfg, "commit", "-q", "-m", "c1"}) == 0);
+        fs::remove(repo_sym_cfg + "/.git/config");
+        fs::create_symlink(ext_cfg, repo_sym_cfg + "/.git/config");
+        std::string head40;
+        std::vector<std::string> dirty;
+        CHECK_REFUSED(git.head_sha(emma, repo_sym_cfg, head40), Code::invalid);
+        CHECK_REFUSED(git.dirty_files(emma, repo_sym_cfg, dirty), Code::invalid);
+
+        // 6b. Symlinked .git -> clean repo's .git directory
+        const std::string repo_clean_src = base + "/repo_clean_src";
+        init_repo(repo_clean_src);
+        write_file(repo_clean_src + "/f.txt", "hi\n");
+        CHECK(run_sync_git(git_bin, {"-C", repo_clean_src, "add", "."}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", repo_clean_src, "commit", "-q", "-m", "c1"}) == 0);
+        const std::string repo_sym_dotgit = base + "/repo_sym_dotgit";
+        fs::create_directories(repo_sym_dotgit);
+        fs::create_symlink(repo_clean_src + "/.git", repo_sym_dotgit + "/.git");
+        CHECK_REFUSED(git.head_sha(emma, repo_sym_dotgit, head40), Code::invalid);
+
+        // 6c. Additional code-running keys (core.alternateRefsCommand, receive.packObjectsHook, difftool/mergetool/browser/man)
+        std::string clean_cfg;
+        {
+            std::ifstream in(repo_clean_src + "/.git/config", std::ios::binary);
+            clean_cfg.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        for (const std::string& snip : std::vector<std::string>{
+                 "[core]\n\talternateRefsCommand = /bin/sh\n",
+                 "[receive]\n\tpackObjectsHook = /bin/sh\n",
+                 "[difftool \"x\"]\n\tcmd = /bin/sh\n",
+                 "[mergetool \"x\"]\n\tcmd = /bin/sh\n",
+                 "[browser \"x\"]\n\tcmd = /bin/sh\n",
+                 "[man \"x\"]\n\tcmd = /bin/sh\n",
+             }) {
+            write_file(repo_clean_src + "/.git/config", clean_cfg + "\n" + snip);
+            CHECK_REFUSED(git.dirty_files(emma, repo_clean_src, dirty), Code::invalid);
+        }
+        write_file(repo_clean_src + "/.git/config", clean_cfg);
+
+        // 6d. Symlinked config.worktree inside .git/ must also be refused.
+        fs::create_symlink(ext_cfg, repo_clean_src + "/.git/config.worktree");
+        CHECK_REFUSED(git.dirty_files(emma, repo_clean_src, dirty), Code::invalid);
+        fs::remove(repo_clean_src + "/.git/config.worktree");
+    }
+
+    CHECK_OK(held.shutdown());
+#else
+    (void)git_bin;
+#endif
+}
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -2362,6 +2656,7 @@ int main(int argc, char** argv) {
         forge_ci_status_reads_every_page();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
+        git_engine_neutralizes_repo_controlled_config_and_hooks_h10(git_bin);
     }
     {
         Redactor red;
