@@ -198,6 +198,16 @@ bool adminFor(const Registry* registry, std::string_view aiName, std::string_vie
 // every AI that linked accounts and is left with none, so that no tab of it is shown. Returns what it took out, one
 // line each (empty when the registry held no Mock), for the log and the config repository's commit.
 std::vector<std::string> withoutMock(Registry* registry);
+// An AI's name as one seat: ASCII A-Z folded to a-z (never the locale's), and trailing dots and spaces dropped,
+// which Windows (NTFS, and Win32 paths) drops too, so "Rowan", "rowan" and "rowan." are one home on a
+// case-insensitive or Windows volume, one key name and one OS user.
+std::string foldName(std::string_view name);
+// The AIs that fold (foldName) onto another AI's name, one line each, naming both. In each group the admin is kept,
+// else the first listed; the others are refused. Not a problem of the files (problems() does not list them): one
+// bad line never stops the rest of the roster.
+std::vector<std::string> caseClashes(const Registry& registry);
+// Takes the AIs caseClashes refuses out of `registry` (into `refused`, if given) and says each, as caseClashes.
+std::vector<std::string> withoutCaseClashes(Registry* registry, std::vector<AI>* refused = nullptr);
 // Why: the words of the commit that takes the Mock provider out, and of each line that says what was taken out.
 inline constexpr std::string_view kMockTakenOut =
     "the Mock provider is for testing nexus itself, and this server's config does not say mock-provider on (docs/mock.md)";

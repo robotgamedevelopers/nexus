@@ -128,7 +128,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                     "[{\"ai\":\"emma\",\"owner\":\"" + std::string(is_glenn ? "glenn" : "patrick") +
                     "\",\"workspace_org\":\"" + std::string(is_mas ? "mas-bandwidth" : "robotgamedevelopers") +
                     "\",\"op\":\"ssh\",\"target\":\"space\",\"key_requested\":\"" +
-                    std::string(want_mas ? "ID_EMMA_MAS" : "ID_EMMA") + "\"},{}]";
+                    std::string(want_mas ? "ID_EMMA_MAS" : "ID_EMMA") + "\"},{\"seats\":[\"emma\"]}]";
                 CHECK(bridge.call_into("policy/credentials.star", "resolve_credentials", call_args, res, err));
                 if (want_mas && !(is_glenn && is_mas)) {
                     CHECK(res.find("\"outcome\":\"refused\"") != std::string::npos);
@@ -271,7 +271,7 @@ uint64_t run_hostile_starlark_and_concurrency(const GameHostBridge& bridge) {
                     if (!bridge.call_into(
                             "policy/credentials.star",
                             "resolve_credentials",
-                            "[{\"ai\":\"emma\",\"owner\":\"patrick\",\"workspace_org\":\"mas-bandwidth\",\"op\":\"ssh\",\"target\":\"space\",\"key_requested\":\"ID_EMMA_MAS\"},{}]",
+                            "[{\"ai\":\"emma\",\"owner\":\"patrick\",\"workspace_org\":\"mas-bandwidth\",\"op\":\"ssh\",\"target\":\"space\",\"key_requested\":\"ID_EMMA_MAS\"},{\"seats\":[\"emma\"]}]",
                             local_res,
                             local_err) ||
                         local_res.find("\"outcome\":\"refused\"") == std::string::npos) {

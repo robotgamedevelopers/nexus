@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <memory>
+#include <set>
 
 #include "pr/json.h"
 
@@ -954,6 +956,67 @@ std::vector<std::string> withoutMock(Registry* registry) {
             return true;
         }
         return false;
+    });
+    return out;
+}
+
+std::string foldName(std::string_view name) {
+    std::string out(name);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');   // ASCII only: never the locale's
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
+namespace {
+
+// The AIs a case clash refuses, each with the AI it clashes with: in each group of names one fold makes the same,
+// the admin is kept (the first admin, if more than one), else the first listed; the rest are refused.
+std::vector<std::pair<std::string, std::string>> clashRefusals(const Registry& registry) {
+    std::map<std::string, std::string> keeper;   // fold -> the name kept
+    for (const AI& f : registry.ais) {
+        if (!f.admin) continue;
+        keeper.emplace(foldName(f.name), f.name);
+    }
+    for (const AI& f : registry.ais) {
+        keeper.emplace(foldName(f.name), f.name);
+    }
+    std::vector<std::pair<std::string, std::string>> out;
+    std::set<std::string> refused;
+    for (const AI& f : registry.ais) {
+        const std::string& kept = keeper.at(foldName(f.name));
+        if (f.name != kept && refused.insert(f.name).second) out.emplace_back(f.name, kept);
+    }
+    return out;
+}
+
+std::string clashLine(const std::string& name, const std::string& kept) {
+    return "the AI \"" + name + "\" in ais.json is refused: its name is the AI \"" + kept +
+           "\"'s but for case or a trailing dot or space, and those name one seat (one home on a case-insensitive "
+           "or Windows volume, one key, one user); rename it. The other AIs run.";
+}
+
+}  // namespace
+
+std::vector<std::string> caseClashes(const Registry& registry) {
+    std::vector<std::string> out;
+    for (const auto& [name, kept] : clashRefusals(registry)) out.push_back(clashLine(name, kept));
+    return out;
+}
+
+std::vector<std::string> withoutCaseClashes(Registry* registry, std::vector<AI>* refused) {
+    std::vector<std::string> out;
+    std::set<std::string> drop;
+    for (const auto& [name, kept] : clashRefusals(*registry)) {
+        out.push_back(clashLine(name, kept));
+        drop.insert(name);
+    }
+    if (drop.empty()) return out;
+    std::erase_if(registry->ais, [&](const AI& ai) {
+        if (!drop.contains(ai.name)) return false;
+        if (refused != nullptr) refused->push_back(ai);
+        return true;
     });
     return out;
 }

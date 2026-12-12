@@ -43,14 +43,61 @@ bool is_mas_key_name(std::string_view key_name) {
 
 } // namespace
 
-VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
+namespace {
+
+std::string fold_ascii(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+// Whether the volume `dir` is on ignores case: the nearest existing directory at or above it whose name holds a
+// letter is looked up again with that letter's case flipped; the same file means the volume folds. With no such
+// directory, the platform's default (macOS and Windows fold, others do not).
+bool volume_folds_case(const std::string& dir) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(dir), ec);
+    if (ec) p = std::filesystem::path(dir);
+    for (; !p.empty(); p = p.parent_path()) {
+        if (std::filesystem::is_directory(p, ec)) {
+            std::string name = p.filename().string();
+            std::size_t at = name.size();
+            for (std::size_t i = 0; i < name.size(); ++i) {
+                const char c = name[i];
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { at = i; break; }
+            }
+            if (at < name.size()) {
+                name[at] = static_cast<char>(name[at] ^ 0x20);
+                const std::filesystem::path twin = p.parent_path() / name;
+                std::error_code tec;
+                return std::filesystem::exists(twin, tec) && std::filesystem::equivalent(p, twin, tec);
+            }
+        }
+        if (p == p.parent_path()) break;
+    }
+#if defined(__APPLE__) || defined(_WIN32)
+    return true;
+#else
+    return false;
+#endif
+}
+
+} // namespace
+
+VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)), fold_paths_(volume_folds_case(root_dir_)) {}
+
+std::string VaultStore::path_name(std::string_view seat) const {
+    return fold_paths_ ? fold_ascii(seat) : std::string(seat);
+}
 
 std::string VaultStore::seat_file_path(std::string_view seat) const {
-    return root_dir_ + "/seats/" + std::string(seat) + ".nv2";
+    return root_dir_ + "/seats/" + path_name(seat) + ".nv2";
 }
 
 std::string VaultStore::key_file_path(std::string_view seat) const {
-    return root_dir_ + "/keys/" + std::string(seat) + ".nxkey";
+    return root_dir_ + "/keys/" + path_name(seat) + ".nxkey";
 }
 
 std::string VaultStore::registry_path() const { return root_dir_ + "/registry.nvmeta"; }
@@ -58,11 +105,11 @@ std::string VaultStore::registry_path() const { return root_dir_ + "/registry.nv
 std::string VaultStore::registry_lock_path() const { return root_dir_ + "/registry.lock"; }
 
 std::string VaultStore::intent_file_path(std::string_view seat) const {
-    return root_dir_ + "/intents/" + std::string(seat) + ".intent";
+    return root_dir_ + "/intents/" + path_name(seat) + ".intent";
 }
 
 std::string VaultStore::lock_path(std::string_view seat) const {
-    return root_dir_ + "/seats/" + std::string(seat) + ".lock";
+    return root_dir_ + "/seats/" + path_name(seat) + ".lock";
 }
 
 void VaultStore::record_audit(AuditEvent ev) {
@@ -331,6 +378,16 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
                             std::string(seat));
     }
+    // A seat whose name folds onto another's (Rowan beside rowan) would share its files on a case-insensitive
+    // volume, and is that seat to anything matching without case: refused on every volume.
+    for (const auto& [existing_seat, rec] : seats_) {
+        if (fold_ascii(existing_seat) == fold_ascii(seat)) {
+            return Status::fail(ErrorCode::duplicate_seat,
+                                "seat '" + std::string(seat) + "' is seat '" + existing_seat + "' but for case",
+                                std::string(seat), existing_seat, std::string(seat),
+                                "name the seat so it differs from '" + existing_seat + "' by more than case");
+        }
+    }
     for (const auto& [existing_seat, rec] : seats_) {
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
@@ -373,6 +430,16 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     if (seats_.find(seat) != seats_.end()) {
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
                             std::string(seat));
+    }
+    // A seat whose name folds onto another's (Rowan beside rowan) would share its files on a case-insensitive
+    // volume, and is that seat to anything matching without case: refused on every volume.
+    for (const auto& [existing_seat, rec] : seats_) {
+        if (fold_ascii(existing_seat) == fold_ascii(seat)) {
+            return Status::fail(ErrorCode::duplicate_seat,
+                                "seat '" + std::string(seat) + "' is seat '" + existing_seat + "' but for case",
+                                std::string(seat), existing_seat, std::string(seat),
+                                "name the seat so it differs from '" + existing_seat + "' by more than case");
+        }
     }
     for (const auto& [existing_seat, rec] : seats_) {
         if (rec.ai_name == ai_name) {

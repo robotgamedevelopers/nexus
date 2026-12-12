@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <set>
 
 namespace nexus::app::users {
@@ -209,6 +210,15 @@ std::uint32_t canonical_ai_uid(const std::string& slug) {
     return 0;
 }
 
+std::string fold_seat_name(std::string_view name) {
+    std::string out(name);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
 RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std::uint32_t>& existing_uids) {
     RosterPlan out;
     if (specs.empty()) {
@@ -228,6 +238,7 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
     }
 
     std::set<std::string> seen_ai;
+    std::map<std::string, std::string> seen_ai_folded;
     std::set<std::string> seen_slugs;
     struct OwnedDirs {
         std::string owner;
@@ -246,6 +257,18 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
         if (!seen_ai.insert(s.ai_name).second) {
             out.refusals.push_back({"duplicate_ai", "duplicate AI seat name '" + s.ai_name + "'"});
             continue;
+        }
+        // A name that folds onto an earlier seat's (Rowan beside rowan, or rowan.) is that seat wherever a name is
+        // matched without case or trailing dots: a home on a case-insensitive or Windows volume, a key tag, an OS
+        // user. Left out alone (dropped), the rest planned; the first listed, the admin, always stays.
+        {
+            const auto [it, fresh] = seen_ai_folded.emplace(fold_seat_name(s.ai_name), s.ai_name);
+            if (!fresh) {
+                out.dropped.push_back({"case_folded_ai", "AI seat '" + s.ai_name + "' left out: its name is seat '" +
+                                                             it->second + "' but for case or a trailing dot or space; "
+                                                             "rename it. The other seats run."});
+                continue;
+            }
         }
         std::string why;
         if (!is_valid_owner_login(s.owner_user, &why)) {
