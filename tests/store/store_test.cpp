@@ -1442,6 +1442,42 @@ Bytes later_record(std::uint8_t reader) {
 // go on in this format; an unframed record holding a kind its format does not have is refused, saying so; a record or
 // snapshot of a later format is read, past what it adds, unless it declares a reader this build is not.
 void test_formats() {
+    // The last record of a complete batch is not a short write. Keep it before cutting, even if no
+    // whole record follows it. A strict prefix, including a missing final byte, is still a torn tail.
+    {
+        MemFs base;
+        {
+            Opened o = open_store(base);
+            CHECK_OK(o.st);
+            o.s->begin_batch();
+            CHECK_OK(o.s->commit(1, made("ada")));
+            CHECK_OK(o.s->commit(1, std::vector<Change>{append("last")}));
+            CHECK(base.data("store/log").empty());
+            const auto calls = base.calls();
+            CHECK_OK(o.s->flush());
+            CHECK(base.calls() == calls + 2);
+        }
+        const Bytes log = base.data("store/log");
+        const auto begin = Journal::kRecordHeader + get_u32(log.data());
+        for (std::size_t i = begin; i < log.size(); ++i) {
+            MemFs damaged = base;
+            damaged.corrupt("store/log", i);
+            const Bytes before = damaged.data("store/log");
+            Opened o = open_store(damaged);
+            CHECK_OK(o.st);
+            CHECK(o.report.records == 1 && o.report.aside_records == 0);
+            CHECK(!o.report.aside.empty());
+            if (!o.report.aside.empty())
+                CHECK(damaged.durable("store/" + o.report.aside) == Bytes(before.begin() + begin, before.end()));
+
+            MemFs torn = base;
+            CHECK_OK(torn.truncate("store/log", i));
+            Opened t = open_store(torn);
+            CHECK_OK(t.st);
+            CHECK(t.report.records == 1 && t.report.aside.empty() && t.report.cut_bytes == i - begin);
+        }
+    }
+
     // main's two records, then a step of this build's, then reopened
     {
         MemFs fs = journaled({fixture(kMainRecord2First), fixture(kMainRecord2Second)});
