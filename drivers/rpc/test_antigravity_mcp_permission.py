@@ -4,8 +4,8 @@ agy_permission_recorder.py against a scripted gateway, no Google login).
 allow: under nexus's settings (mcp(*) asked) agy asks the client, and the call runs once allowed.
 deny: under a deny of mcp(*), as nexus wrote before 2026-12-12, agy fails the call itself and never asks: Emma's
       worker tab ("Matches user-configured deny rule").
-unanswered: agy has no timeout of its own for a permission request: it holds the call and the prompt open until the
-      client answers or cancels (900 s recorded), then fails the call unrun. Nothing is ever allowed by silence, and a
+unanswered: agy set no timeout of its own on a permission request within the 900 s recorded: it held the call and the
+      prompt open until the client cancelled, then failed the call unrun. Nothing is ever allowed by silence, and a
       prompt waits on an unanswered request: so the driver answers every one as it reads it."""
 
 import asyncio
@@ -101,6 +101,40 @@ class RecordedMcpPermission(unittest.TestCase):
         self.assertEqual(message["method"], "session/update")
         self.assertEqual(pipe.sent, [{"jsonrpc": "2.0", "id": asks(allow)[0][2],
                                       "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}])
+
+    def through_read(self, edit_each, count):
+        """The recorded ask, `count` times over (each with its own id and call, then changed by `edit_each(i, params)`),
+        then the next recorded update, through Rpc.read: what the driver wrote back, by request id."""
+        allow = recorded("allow")
+        method, params, ident = asks(allow)[0]
+        after = allow["messages"][allow["messages"].index(asks(allow)[0]) + 1]
+        lines = []
+        for i in range(count):
+            each = json.loads(json.dumps(params))
+            each["toolCall"]["toolCallId"] += f"-{i}"
+            edit_each(i, each)
+            lines.append({"jsonrpc": "2.0", "id": f"{ident}-{i}", "method": method, "params": each})
+        lines.append({"jsonrpc": "2.0", "method": after[0], "params": after[1]})
+        pipe = Pipe(lines)
+        rpc = driver.Rpc(pipe)
+        rpc.project_session, rpc.project_methods = allow["session"], {"project_shell"}
+        self.assertEqual(asyncio.run(rpc.read())["method"], "session/update")
+        self.assertEqual([m["id"] for m in pipe.sent], [f"{ident}-{i}" for i in range(count)])
+        return {m["id"]: m["result"]["outcome"] for m in pipe.sent}
+
+    def test_two_asks_in_one_turn_are_each_answered(self):
+        answers = self.through_read(lambda i, params: None, 2)
+        self.assertEqual(list(answers.values()), [{"outcome": "selected", "optionId": "allow"}] * 2)
+
+    def test_another_session_or_an_unserved_tool_is_refused(self):
+        def edit(i, params):
+            if i == 0:
+                params["sessionId"] = "00000000-0000-4000-8000-000000000000"
+            else:
+                for where in (params["toolCall"]["args"], params["toolCall"]["rawInput"]):
+                    where["ToolName"] = "nexus_unserved"
+        answers = self.through_read(edit, 2)
+        self.assertEqual(list(answers.values()), [{"outcome": "selected", "optionId": "deny"}] * 2)
 
 
 if __name__ == "__main__":
