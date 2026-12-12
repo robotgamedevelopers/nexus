@@ -117,7 +117,8 @@ def antigravity_throttle(error, data, fields):
     # classified first by turn_quota; leave per-model refusals on their own path.
     words = " ".join(s for s in (error.get("message"), fields.get("message"), fields.get("reason"),
                                 fields.get("status"), data) if isinstance(s, str))
-    if re.search(r"\bQUOTA_EXHAUSTED\b|\bquota on this model\b", words, re.I):
+    if re.search(r"\b(?:QUOTA_EXHAUSTED|GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED|STOP_REASON_QUOTA_EXHAUSTED)\b"
+                 r"|\bquota on this model\b", words, re.I):
         return False
     return (error.get("code") in THROTTLE_STATUSES or
             bool(re.search(r"\b(?:RATE_LIMIT_EXCEEDED|MODEL_CAPACITY_EXHAUSTED|RESOURCE_EXHAUSTED)\b"
@@ -2733,6 +2734,9 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
     # Muse 1.4.7 reports the provider status on each retry, not on the terminal modelError.
     # Only the most recent retry of this session and turn can explain its final refusal.
     last_retry = None
+    # item/delta can name only the item (fixtures/muse-1.4.25-steer-wait.json).
+    # Remember which open items belong to this turn, including those opened before a retry.
+    open_items = set()
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -2743,8 +2747,25 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
         if method == "turn/retryScheduled" and params.get("turnId") == tid:
             # errorKind is opaque. A later retry replaces the entire observation, even without a status.
             last_retry = {"errorKind": params.get("errorKind"), "httpStatus": params.get("httpStatus")}
-        if method == "session/tokenUsage" and params.get("turnId") == tid:
+        # A successful model step ends the retry sequence. A later failure can have a different cause.
+        elif method == "session/tokenUsage" and params.get("turnId") == tid:
+            last_retry = None
             muse_usage(turn, params)
+        elif method in ("item/started", "item/completed"):
+            item = params.get("item")
+            if isinstance(item, dict) and item.get("turnId") == tid:
+                last_retry = None
+                item_id = item.get("itemId")
+                if isinstance(item_id, str):
+                    if method == "item/started":
+                        open_items.add(item_id)
+                    else:
+                        open_items.discard(item_id)
+        elif method == "item/delta":
+            item_id = params.get("itemId")
+            if (params.get("turnId") == tid or
+                    ("turnId" not in params and isinstance(item_id, str) and item_id in open_items)):
+                last_retry = None
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)

@@ -70,6 +70,14 @@ class Throttle(unittest.TestCase):
         self.assertFalse(backends.turn_throttle("antigravity", error))
         self.assertFalse(backends.turn_throttle("antigravity", {"message": error["message"]}))
 
+    def test_antigravity_quota_reasons_override_the_gateway_status(self):
+        for reason in ("GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED", "STOP_REASON_QUOTA_EXHAUSTED"):
+            with self.subTest(reason=reason):
+                self.assertFalse(backends.turn_throttle("antigravity", {
+                    "code": -32000, "message": "RESOURCE_EXHAUSTED", "data": {"reason": reason}}))
+                self.assertFalse(backends.turn_throttle("antigravity", {
+                    "message": "rpc error: code = ResourceExhausted desc = " + reason}))
+
     def test_mention_of_gateway_status_is_normal_reply_text(self):
         turn = SimpleNamespace(sid="s", harness="antigravity", agents=None, delta=Mock(), clear_parent_tools=Mock())
         update = backends.acp_update(turn)
@@ -101,6 +109,49 @@ class Throttle(unittest.TestCase):
                 ]))
                 self.fails_as(code, backends.muse_turn(rpc, turn, "t", steer=False))
                 self.assertEqual(rpc.event.await_count, len(retries) + 1)
+
+    @staticmethod
+    def muse_item(method, tid="t"):
+        return (method, {"sessionId": "s", "item": {"itemId": "i", "turnId": tid,
+                                                    "kind": "agentMessage", "text": "partial"}})
+
+    def muse_progress(self, *progress, before=(), expected="harness", message="400 context too long"):
+        turn = SimpleNamespace(sid="s", agents=Mock(), child_agents=Mock(), steered_end=AsyncMock(),
+                               block=Mock(), tokens=Mock(), current_meter=Mock())
+        rpc = SimpleNamespace(event=AsyncMock(side_effect=[
+            *before,
+            ("turn/retryScheduled", {"sessionId": "s", "turnId": "t", "errorKind": "opaque", "httpStatus": 429}),
+            *progress,
+            ("turn/completed", {"sessionId": "s", "turnId": "t", "terminal": "failed",
+                                "error": {"kind": "modelError", "message": message,
+                                          "retryable": False, "quota": None}}),
+        ]))
+        self.fails_as(expected, backends.muse_turn(rpc, turn, "t", steer=False))
+        self.assertEqual(rpc.event.await_count, len(before) + len(progress) + 2)
+
+    def test_muse_started_clears_retry(self):
+        self.muse_progress(self.muse_item("item/started"))
+
+    def test_muse_delta_clears_retry_by_open_item(self):
+        self.muse_progress(("item/delta", {"sessionId": "s", "itemId": "i", "field": "text", "delta": "ok"}),
+                           before=[self.muse_item("item/started")])
+
+    def test_muse_completed_clears_retry(self):
+        self.muse_progress(self.muse_item("item/completed"))
+
+    def test_muse_usage_clears_retry(self):
+        self.muse_progress(("session/tokenUsage", {"sessionId": "s", "turnId": "t", "promptTokens": 10}))
+
+    def test_muse_context_too_long_after_successful_step(self):
+        self.muse_progress(self.muse_item("item/completed"),
+                           ("session/tokenUsage", {"sessionId": "s", "turnId": "t", "promptTokens": 10}))
+
+    def test_muse_unrelated_progress_does_not_clear_retry(self):
+        self.muse_progress(self.muse_item("item/started", "other"),
+                           ("item/delta", {"sessionId": "s", "itemId": "i", "field": "text", "delta": "ok"}),
+                           self.muse_item("item/completed", "other"),
+                           ("session/tokenUsage", {"sessionId": "other", "turnId": "t"}),
+                           expected="rate-limit", message="Request rejected")
 
     def test_muse_vendor_retry_can_succeed(self):
         turn = SimpleNamespace(sid="s", agents=Mock(), child_agents=Mock(), steered_end=AsyncMock())
