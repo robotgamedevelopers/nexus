@@ -6,10 +6,12 @@ cancelled, so main's workflow has no push event; the branch v2's has both):
 
   pull_request closed   cancels every queued or in-progress pull_request run of that PR, matched by its number (a closed
                         or merged PR's runs test a head nobody will look at; the per-PR concurrency groups never cancel
-                        them, since no newer run joins the group). A run is the PR's when its pull_requests names that
-                        number and no other. GitHub empties pull_requests once the PR closes, so a run naming none is
+                        them, since no newer run joins the group). The PR is read again first and before each pass: one
+                        open again keeps every run, and only runs created at or before its closed_at are taken. A run is
+                        the PR's when its pull_requests names that number and no other. GitHub empties pull_requests once the PR closes, so a run naming none is
                         taken by its head branch and repository, and only when no other open PR has that head: a
-                        second PR from the same branch keeps its runs.
+                        second PR from the same branch keeps its runs. A fork's PR (a read-only token, so a cancel
+                        answers 403) is said and left, never red.
   push to v2            cancels every queued push run on v2 whose commit is an ancestor of the pushed one: a later merge
                         supersedes it. Runs on the pushed commit, and runs already in progress, are left alone. main is
                         never touched (the workflow runs on no push to main, and only v2 runs are listed).
@@ -59,11 +61,14 @@ def runs(event, branch, statuses):
             page += 1
 
 
-def sweep(event, branch, statuses, pick):
+def sweep(event, branch, statuses, pick, still=None):
     """List every matching run first, then cancel the ones pick names (cancelling while paging would shift later pages
-    and skip runs); repeat until a pass cancels nothing, at most five passes. pick(run) is a reason, or None to keep."""
+    and skip runs); repeat until a pass cancels nothing, at most five passes. pick(run) is a reason, or None to keep.
+    still(), when given, is asked before each pass; when it answers False the sweep stops there."""
     total, seen = 0, set()
     for _ in range(5):
+        if still is not None and not still():
+            break
         n = 0
         for run in [r for r in runs(event, branch, statuses) if r["id"] != OWN and r["id"] not in seen]:
             why = pick(run)
@@ -88,11 +93,15 @@ def cancel(run, why):
         raise
 
 
-def closed_pick(run, number, head_repo, branch_shared):
-    """Whether run belongs to the closed pull request number: a reason to cancel it, or None to keep it. A run whose
-    pull_requests names the number and no other is its run; one naming any other is that PR's. GitHub empties
-    pull_requests once a PR closes, so a run naming none is taken by its head repository, and only when no other open
-    pull request shares the head branch (branch_shared)."""
+def closed_pick(run, number, head_repo, branch_shared, closed_at):
+    """Whether run belongs to the closed pull request number: a reason to cancel it, or None to keep it. Only a run
+    created at or before the close (closed_at, ISO 8601 UTC as GitHub gives both) is ever taken: a later one belongs to
+    a reopened pull request, or to another from the branch. A run whose pull_requests names the number and no other is
+    its run; one naming any other is that PR's. GitHub empties pull_requests once a PR closes, so a run naming none is
+    taken by its head repository, and only when no other open pull request shares the head branch (branch_shared)."""
+    created = run.get("created_at")
+    if not created or not closed_at or created > closed_at:
+        return None
     numbers = {pr.get("number") for pr in run.get("pull_requests") or []}
     if numbers:
         return f"its pull request #{number} is closed" if numbers == {number} else None
@@ -104,13 +113,40 @@ def closed_pick(run, number, head_repo, branch_shared):
 
 
 def closed(number, branch, head_repo):
+    """Cancel the closed pull request's runs. Its state is read again first and before each pass of cancels: one open
+    again keeps every run. A fork's pull request runs this with a read-only token, whose cancel answers 403: that is
+    said, and the run is not red."""
+    state = {}
+
+    def still_closed():
+        pr = call("GET", f"pulls/{number}")
+        state["closed_at"] = pr.get("closed_at")
+        if pr.get("state") != "closed" or not state["closed_at"]:
+            print(f"#{number} is open again: its runs are kept")
+            return False
+        return True
+
+    if not still_closed():
+        return
+    try:
+        swept(number, branch, head_repo, state, still_closed)
+    except urllib.error.HTTPError as e:
+        if e.code == 403 and head_repo != REPO:
+            print(f"#{number} is from the fork {head_repo}: this run's token is read-only (403 {e.reason}), so its runs "
+                  "are left to run out; nothing cancelled")
+            e.close()
+            return
+        raise
+
+
+def swept(number, branch, head_repo, state, still_closed):
     owner = head_repo.split("/")[0]
     others = [pr["number"] for pr in call("GET", "pulls", {"state": "open", "head": f"{owner}:{branch}",
                                                            "per_page": 100}) if pr["number"] != number]
     if others:
         print(f"{branch} is also the head of open pull requests {others}: only runs naming #{number} are cancelled")
     n = sweep("pull_request", branch, ("queued", "in_progress", "waiting", "pending", "requested"),
-              lambda run: closed_pick(run, number, head_repo, bool(others)))
+              lambda run: closed_pick(run, number, head_repo, bool(others), state["closed_at"]), still_closed)
     print(f"{n} cancelled for closed #{number} ({head_repo}:{branch})")
 
 
