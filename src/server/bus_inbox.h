@@ -39,7 +39,7 @@ private:
         std::string problem;
     };
     struct Writing {
-        std::string workspace, address, id;
+        std::string workspace, address, stream, id;
         bool filtered;
         std::future<Prepared> result;
     };

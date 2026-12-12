@@ -55,13 +55,17 @@ bool filteredBusRetained(int serverDirFd, const std::string& address, const std:
                          const std::string& stream, const std::string& id);
 
 // workspace is the receiving session's registered directory on this server, never a path from the bus.
-// Successful staging of the same (recipient, messageId) reuses the same durable attachment after a crash.
+// Successful staging of the same (address, recipient, stream, messageId) reuses the same durable attachment after a
+// crash; the same id on another stream is another message, with a folder of its own (sync::BusLane). On the
+// recipient's own inbox stream a body staged before 2026-12-12 under (recipient, messageId) is reused. address is
+// canonical (canonicalBusAddress).
 // No body is refused for its size: one past kBusInlineBytes is copied into place from memory or from its staged file
 // (BusMessage::bodyFile), a buffer at a time.
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const BusMessage& message,
-                    BusBody& result, std::string& why);
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
-                    const std::string& body, BusBody& result, std::string& why);
+bool prepareBusBody(const std::string& workspace, const std::string& address, const std::string& recipient,
+                    const std::string& stream, const BusMessage& message, BusBody& result, std::string& why);
+bool prepareBusBody(const std::string& workspace, const std::string& address, const std::string& recipient,
+                    const std::string& stream, const std::string& messageId, const std::string& body, BusBody& result,
+                    std::string& why);
 
 // The whole body in memory: the message's own, or its staged file read back up to `maxBytes`. Only for the sprint's
 // mail, which the server sorts line by line (server/bus_sprint.h) and which is the sprint's own few lines.

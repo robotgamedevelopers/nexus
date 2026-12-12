@@ -188,7 +188,7 @@ int main(int argc, char** argv) {
         if (placed < 0 || rng.below(2) == 0) {
             BusBody result;
             std::string why;
-            if (!prepareBusBody(workspace.string(), "ai", frame.message(), result, why)) return fail("put in place: " + why);
+            if (!prepareBusBody(workspace.string(), "127.0.0.1:6379", "ai", "bus:ai", frame.message(), result, why)) return fail("put in place: " + why);
             if (n <= kBusInlineBytes && !frame.spilled()) {
                 if (result.promptBody != body) return fail("an inline body changed");
                 placed = static_cast<long long>(result.promptBody.size());

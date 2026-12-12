@@ -136,12 +136,13 @@ void run(const fs::path& workspace) {
     // Count bytes at the exact boundary, including multibyte UTF-8 and trailing newlines.
     std::string text(4093, 'a');
     text += "中";
-    CHECK(prepareBusBody({}, "ai", "124-0", text, out, why));
+    const std::string redis = "127.0.0.1:6379";
+    CHECK(prepareBusBody({}, redis, "ai", "bus:ai", "124-0", text, out, why));
     CHECK(out.displayBody == text && out.promptBody == text);
     CHECK(!fs::exists(workspace / "incoming"));
     text += '\n';
     const auto deliver = [&](const fs::path& dir, const std::string& who, const std::string& id) {
-        return prepareBusBody(dir.string(), who, id, text, out, why);
+        return prepareBusBody(dir.string(), redis, who, "bus:" + who, id, text, out, why);
     };
     CHECK(deliver(workspace, "ai", "124-0"));
     if (out.promptBody.empty()) return;
@@ -179,8 +180,39 @@ void run(const fs::path& workspace) {
     CHECK(fs::is_empty(outside));
     // No message is refused for its size (owner, 2026-11-30): a body past the 32 MiB the bus once refused is a file.
     const std::size_t big = 32 * 1024 * 1024 + 1;
-    CHECK(prepareBusBody(workspace.string(), "ai", "124-2", std::string(big, 'a'), out, why));
+    CHECK(prepareBusBody(workspace.string(), redis, "ai", "bus:ai", "124-2", std::string(big, 'a'), out, why));
     CHECK(!out.promptBody.empty() && fs::file_size(workspace / out.promptBody) == big);
+
+    // Two streams to one inbox mint the same id (two senders' lanes): each body is staged in a folder of its own, and
+    // a replay of each after a restart (prepared again from nothing in memory) is given its own body, never the
+    // other's. Plant: key the folder by (recipient, id) and the second is refused as "differs", or shown the first's.
+    const std::string fromBo(5000, 'b'), fromCy(5000, 'c');
+    BusBody bo, cy;
+    CHECK(prepareBusBody(workspace.string(), redis, "ai", "nb:from:bo:to:ai", "130-0", fromBo, bo, why));
+    CHECK(prepareBusBody(workspace.string(), redis, "ai", "nb:from:cy:to:ai", "130-0", fromCy, cy, why));
+    CHECK(!bo.promptBody.empty() && !cy.promptBody.empty() && bo.promptBody != cy.promptBody);
+    CHECK(readFile(workspace / bo.promptBody) == fromBo && readFile(workspace / cy.promptBody) == fromCy);
+    BusBody again;
+    CHECK(prepareBusBody(workspace.string(), redis, "ai", "nb:from:cy:to:ai", "130-0", fromCy, again, why) &&
+          again.promptBody == cy.promptBody);
+    CHECK(prepareBusBody(workspace.string(), redis, "ai", "nb:from:bo:to:ai", "130-0", fromBo, again, why) &&
+          again.promptBody == bo.promptBody);
+    CHECK(readFile(workspace / bo.promptBody) == fromBo && readFile(workspace / cy.promptBody) == fromCy);
+    // Another Redis is another lane too.
+    CHECK(prepareBusBody(workspace.string(), "127.0.0.1:6380", "ai", "nb:from:bo:to:ai", "130-0", fromCy, again, why) &&
+          again.promptBody != bo.promptBody && readFile(workspace / again.promptBody) == fromCy);
+    // A body staged before 2026-12-12 under (recipient, id): its replay on the inbox's own stream, bare or prefixed,
+    // reuses it (the file an earlier prompt named); on another stream the same id is another message.
+    const auto legacy = workspace / "incoming" / ("bus-" + sha256Hex(std::string("ai") + '\0' + "131-0"));
+    fs::create_directory(legacy);
+    std::ofstream(legacy / "message.txt", std::ios::binary) << fromBo;
+    for (const char* own : {"bus:ai", "bus:nexus/ai"}) {
+        CHECK(prepareBusBody(workspace.string(), redis, "ai", own, "131-0", fromBo, again, why));
+        CHECK(again.promptBody == "incoming/" + legacy.filename().string() + "/message.txt");
+    }
+    CHECK(prepareBusBody(workspace.string(), redis, "ai", "nb:from:cy:to:ai", "131-0", fromCy, again, why) &&
+          again.promptBody.find(legacy.filename().string()) == std::string::npos &&
+          readFile(workspace / again.promptBody) == fromCy);
 }
 // A body staged as it arrived (BusMessage::bodyFile, server/bus_frame.h) is put in place from its file, a buffer at a
 // time: as the AI's attachment, and as the filtered envelope's last field, byte for byte as one held in memory would be.
@@ -200,11 +232,12 @@ void staged(const fs::path& temp) {
     fs::create_directory(workspace);
     BusBody out;
     std::string why;
-    CHECK(prepareBusBody(workspace.string(), "ai", msg, out, why));
+    CHECK(prepareBusBody(workspace.string(), "127.0.0.1:6379", "ai", "bus:ai", msg, out, why));
     CHECK(out.displayBody == "[message.txt (" + std::to_string(text.size()) + " bytes)]");
     CHECK(!out.promptBody.empty() && readFile(workspace / out.promptBody) == text);
     const auto first = out.promptBody;
-    CHECK(prepareBusBody(workspace.string(), "ai", msg, out, why) && out.promptBody == first); // a replay: the same file
+    CHECK(prepareBusBody(workspace.string(), "127.0.0.1:6379", "ai", "bus:ai", msg, out, why) &&
+          out.promptBody == first); // a replay: the same file
     std::string loaded;
     CHECK(loadBusBody(msg, loaded, why) && loaded == text);
     loaded.clear();
