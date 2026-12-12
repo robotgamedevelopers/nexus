@@ -28,9 +28,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <thread>
 #include <tuple>
+
+extern char** environ;
 
 namespace fs = std::filesystem;
 
@@ -59,6 +62,16 @@ const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "
 std::string harnessProgram(const std::string& harness) {
     if (harness == "antigravity") return "agy";
     return harness;
+}
+
+// The names in this process's environment.
+std::vector<std::string> environmentNames() {
+    std::vector<std::string> names;
+    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+        const std::string entry = *e;
+        names.push_back(entry.substr(0, entry.find('=')));
+    }
+    return names;
 }
 
 bool readFile(const std::string& path, std::string* out) {
@@ -336,18 +349,88 @@ bool fetchesHarness(const std::string& harness) {
     return harness == "grok" || harness == "antigravity" || harness == "muse";
 }
 
+static std::vector<std::string> envCleared(const std::string& prefix, std::vector<std::string> out,
+                                           const std::vector<std::string>& kept,
+                                           const std::vector<std::string>& envNames) {
+    std::vector<std::string> more;
+    for (const std::string& name : envNames) {
+        if (name.rfind(prefix, 0) != 0) continue;
+        if (std::find(kept.begin(), kept.end(), name) != kept.end()) continue;
+        if (std::find(out.begin(), out.end(), name) != out.end()) continue;
+        if (std::find(more.begin(), more.end(), name) != more.end()) continue;
+        more.push_back(name);
+    }
+    std::sort(more.begin(), more.end());
+    out.insert(out.end(), more.begin(), more.end());
+    return out;
+}
+
+std::vector<std::string> uvEnvCleared(const std::vector<std::string>& envNames) {
+    // Always, present or not: each can add or swap an index, turn hash checking off, trust a host without TLS, hand
+    // credentials to a keyring program, or point uv at a config file or another Python.
+    static const char* const kAlways[] = {
+        "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX", "UV_FIND_LINKS", "UV_INDEX_STRATEGY",
+        "UV_NO_VERIFY_HASHES", "UV_VERIFY_HASHES", "UV_REQUIRE_HASHES", "UV_INSECURE_HOST", "UV_KEYRING_PROVIDER",
+        "UV_CONFIG_FILE", "UV_NO_BINARY", "UV_NO_BINARY_PACKAGE", "UV_NO_BUILD_ISOLATION", "UV_OVERRIDE",
+        "UV_CONSTRAINT", "UV_BUILD_CONSTRAINT", "UV_PRERELEASE", "UV_RESOLUTION", "UV_EXCLUDE_NEWER",
+        "UV_TORCH_BACKEND",
+        "UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_PYTHON_DOWNLOADS", "UV_PYTHON_INSTALL_MIRROR",
+        "UV_PYPY_INSTALL_MIRROR", "UV_PYTHON_DOWNLOADS_JSON_URL", "UV_SYSTEM_PYTHON", "UV_BREAK_SYSTEM_PACKAGES",
+        // Where uv caches and how it puts files in the venv change what the venv is: a cache shared by hard link (uv's
+        // Linux default) or symlink carries a write to the live venv into the next one built from it (#1893 review).
+        "UV_CACHE_DIR", "UV_LINK_MODE"};
+    // Kept: they change only how uv waits, what it prints, whether it uses a cache at all (none is safer), and whether
+    // it trusts the system's certificates (a company proxy's): none changes what is installed, which the hashes hold.
+    static const char* const kKept[] = {"UV_NO_CACHE", "UV_NATIVE_TLS", "UV_HTTP_TIMEOUT", "UV_REQUEST_TIMEOUT",
+                                        "UV_HTTP_RETRIES", "UV_CONCURRENT_DOWNLOADS", "UV_CONCURRENT_BUILDS",
+                                        "UV_CONCURRENT_INSTALLS", "UV_NO_PROGRESS"};
+    return envCleared("UV_", std::vector<std::string>(std::begin(kAlways), std::end(kAlways)),
+                      std::vector<std::string>(std::begin(kKept), std::end(kKept)), envNames);
+}
+
+std::vector<std::string> pipEnvCleared(const std::vector<std::string>& envNames) {
+    // pip runs with --isolated, which ignores every PIP_ variable; these go as well, so that no pip can be sent
+    // elsewhere by one: another index, a trusted host, a config file, or a target, prefix, root or user site outside
+    // the venv (PIP_TARGET installs there and exits 0). Every other PIP_ name present goes too.
+    static const char* const kAlways[] = {
+        "PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS",
+        "PIP_NO_INDEX", "PIP_TRUSTED_HOST", "PIP_CONFIG_FILE", "PIP_REQUIRE_HASHES", "PIP_ONLY_BINARY", "PIP_NO_BINARY",
+        "PIP_CONSTRAINT", "PIP_PRE", "PIP_KEYRING_PROVIDER", "PIP_CERT", "PIP_CLIENT_CERT", "PIP_PROXY",
+        "PIP_BREAK_SYSTEM_PACKAGES", "PIP_UPGRADE", "PIP_FORCE_REINSTALL", "PIP_NO_BUILD_ISOLATION", "PIP_SRC",
+        "PIP_EDITABLE"};
+    return envCleared("PIP_", std::vector<std::string>(std::begin(kAlways), std::end(kAlways)), {}, envNames);
+}
+
+std::string stepLabel(const std::vector<std::string>& step) {
+    std::size_t at = 0;
+    if (!step.empty() && step[0] == kEnvProgram) {
+        at = 1;
+        while (at + 1 < step.size() && step[at] == "-u") at += 2;
+    }
+    if (at + 1 >= step.size()) return at < step.size() ? step[at] : std::string();
+    return step[at] + " " + step[at + 1];
+}
+
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
-                                                  bool haveVenv, const std::string& source) {
+                                                  bool haveVenv, const std::string& source,
+                                                  const std::vector<std::string>& envNames) {
     const std::string lock = source + "/policy/requirements.lock";
     std::vector<std::vector<std::string>> steps;
     std::vector<std::string> install;
     if (!uv.empty()) {
-        if (!haveVenv) steps.push_back({uv, "venv", "--no-config", "--python", "3.12", venv});
-        install = {uv, "pip", "install", "--no-config", "--python", venvPython};
+        std::vector<std::string> clean = {kEnvProgram};
+        for (const std::string& name : uvEnvCleared(envNames)) clean.insert(clean.end(), {"-u", name});
+        std::vector<std::string> made = clean;
+        made.insert(made.end(), {uv, "venv", "--no-config", "--python", "3.12", venv});
+        if (!haveVenv) steps.push_back(made);
+        install = clean;
+        install.insert(install.end(), {uv, "pip", "install", "--no-config", "--python", venvPython});
     } else {
-        if (!haveVenv) steps.push_back({python3, "-m", "venv", venv});
-        install = {venvPython, "-m", "pip", "install", "--quiet"};
+        if (!haveVenv) steps.push_back({python3, "-I", "-m", "venv", venv});
+        install = {kEnvProgram};
+        for (const std::string& name : pipEnvCleared(envNames)) install.insert(install.end(), {"-u", name});
+        install.insert(install.end(), {venvPython, "-I", "-m", "pip", "install", "--isolated", "--quiet"});
     }
     std::vector<std::string> pinned = install;
     pinned.insert(pinned.end(), {"--require-hashes", "--only-binary", ":all:", "-r", lock});
@@ -1143,11 +1226,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         if (o.dryRun) {
             s.did("make the drivers' Python environment " + venv + " with nexus_policy and nexus_rpc");
         } else {
-            const auto steps = pythonSteps(uv, python3, venv, venvPython, executable(venvPython), source);
+            const auto steps =
+                pythonSteps(uv, python3, venv, venvPython, executable(venvPython), source, environmentNames());
             for (const auto& step : steps) {
                 const Run p = ports.run(step, source, false);
                 if (p.code != 0)
-                    return s.fail(kExitFailed, "`" + step[0] + " " + step[1] + "` for " + venv + " exited " +
+                    return s.fail(kExitFailed, "`" + stepLabel(step) + "` for " + venv + " exited " +
                                                std::to_string(p.code) + " (its output is above)");
             }
             s.did("made the drivers' Python environment " + venv);
