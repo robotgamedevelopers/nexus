@@ -557,7 +557,7 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | Key | Default | Range | What it is |
 |---|---|---|---|
 | `new_limit_ms` | 30000 | 1000 to 3600000 | `nexus-server new`'s last-resort wait for a server to start and answer |
-| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before it is stopped and the AI shows unknown (a timeout is no verdict) |
+| `probe_ms` | 150000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before it is stopped and the AI shows unknown (a timeout is no verdict) |
 | `probes_at_once` | 3 | 1 to 32 | how many health checks run at once |
 | `not_ready_recheck_ms` | 30000 | 1000 to 86400000 | how often an AI shown not ready is checked again |
 | `ready_recheck_ms` | 900000 | 1000 to 86400000 | how often an AI shown ready is checked again |
@@ -574,8 +574,8 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | `recovery_window_ms` | 600000 | 1000 to 86400000 | the window `max_recoveries` is counted in |
 | `recovery_backoff_ms` | `[5000, 30000, 120000]` | 1 to 16 entries, each 0 to 3600000 | the wait before each recovery, by the number already run in the window (the last repeats) |
 | `max_failed_starts` | 3 | 1 to 100 | failed driver starts in a row after which none starts until the person's next prompt |
-| `hello_ms` | 10000 | 1000 to 300000 | a driver's start to its hello |
-| `stop_ms` | 10000 | 1000 to 300000 | a stop to its turn's done |
+| `hello_ms` | 60000 | 1000 to 300000 | a driver's start to its hello; past it the driver is ended as slow, never red, and another is started |
+| `stop_ms` | 60000 | 1000 to 300000 | a stop to its turn's done; past it the driver is ended as slow, never red |
 | `end_grace_ms` | 2000 | 0 to 60000 | closing a driver's input to SIGTERM |
 | `term_grace_ms` | 2000 | 0 to 60000 | SIGTERM to SIGKILL |
 | `limit_refusal_grace_ms` | 1000 | 0 to 60000 | a limited start whose hello lacks `limit`: the wait for the line that says why |

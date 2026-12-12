@@ -20,6 +20,9 @@ struct Rule {
 const std::vector<Rule>& rules() {
     static const std::vector<Rule> kRules = {
     {"session_fresh", {"session-fresh"}, {}},
+    // Slower than a deadline, no failure seen (ErrorCode::Slow; Glenn, 2026-12-12: "We should just be slower."): what
+    // a harness that does not answer in time is, never red; the server tries it again.
+    {"harness_unresponsive", {"slow"}, {}},
     {"home_unreadable", {}, {"home folder (", "home folder "}},
     {"launcher_setup", {}, {"nexus driver policy:"}},
     // A login that could not be checked because the provider could not be reached (the drivers' reach.py and

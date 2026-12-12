@@ -334,6 +334,25 @@ void testDeadlines() {
         CHECK(o.effects.empty() && o.commands.empty() && s.phase() == Phase::Starting);
         o = s.tick(at);
         CHECK(ended(s, o) && contains(o.effects[0].text, "did not say hello within 0.1 s"));
+        // Slow, not failed (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be
+        // slower."; Supervisor.tla SlowEnd): never crashed, never red, and its exit is no failed start: the prompt
+        // that waits starts another driver at once.
+        CHECK(!s.crashed() && s.shownActivity() != sync::Activity::Down);
+        o = s.exited("ended by signal 15", at + 1);
+        CHECK(s.failedStarts() == 0 && !s.crashed() && !s.held() && s.phase() == Phase::Starting);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.shownActivity() == sync::Activity::Busy);
+    }
+    // However many in a row: never the hold on starts, never red.
+    {
+        Supervisor s = make();
+        s.prompt("x", kStart);
+        Millis now = kStart;
+        for (int i = 0; i < 2 * kMaxFailedStarts; ++i) {
+            now += 100;
+            s.tick(now);
+            s.exited("ended by signal 15", now);
+            CHECK(s.failedStarts() == 0 && !s.held() && s.shownActivity() != sync::Activity::Down);
+        }
     }
     // stop: 200 from the stop.
     for (Millis at : {kStart + 300, kStart + 301}) {
@@ -345,6 +364,10 @@ void testDeadlines() {
         o = s.tick(at);
         CHECK(ended(s, o) && (whats(o) == std::vector<What>{What::Notice, What::Cut}));
         CHECK(contains(o.effects[0].text, "did not end the stopped turn"));
+        // The person's stop, carried out: no failure, never red, no recovery owed (Supervisor.tla SlowEnd).
+        CHECK(!s.crashed() && !s.owed() && s.shownActivity() != sync::Activity::Down);
+        s.exited("ended by signal 15", at + 1);
+        CHECK(!s.crashed() && s.failedStarts() == 0 && s.shownActivity() != sync::Activity::Down);
     }
     // ending: TERM 50 after the input closed, KILL 60 after TERM, then no deadline.
     {
@@ -449,7 +472,7 @@ void testFailedStarts() {
     Output o = s.prompt("y", kStart + 10);
     CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && !s.held() && s.failedStarts() == 0);
 
-    // A hello timeout's end counts too; the driver's own fix is in the notice.
+    // A hello timeout's end does not count: slow, not failed (Glenn, 2026-12-12; Supervisor.tla SlowEnd).
     Supervisor t = make();
     t.prompt("x", kStart);
     t.message(Hello{1, "h"}, kStart);
@@ -460,7 +483,7 @@ void testFailedStarts() {
     t.prompt("y", kStart + 2);
     t.tick(kStart + 102);
     t.exited("exited with status 0", kStart + 103);
-    CHECK(t.failedStarts() == 1 && t.phase() == Phase::Starting);   // "y" still waits: started again
+    CHECK(t.failedStarts() == 0 && t.phase() == Phase::Starting);   // "y" still waits: started again
     // A driver that says hello, reports it cannot work, and exits: the prompt it was sent is cut, and the next prompt
     // starts the next try, until the hold. (A driver that reports no credential holds at once: the credential
     // group.)
@@ -2731,6 +2754,29 @@ void testRecoverSaysWhy() {
 
 void testRecover() {
     const std::string resume = kInterruptedPrompt;
+
+    // A turn whose harness was slower than its deadline (ErrorCode::Slow, the drivers' timeouts): never red, its done
+    // owes a recovery, and the AI shows at work while it waits to run (Supervisor.tla SlowErred; Glenn, 2026-12-12:
+    // "We shouldn't be red because we are overloaded. We should just be slower.").
+    {
+        Supervisor slow = recovering();
+        const std::uint64_t open = slow.state().openTurn;
+        slow.message(Error{"The harness did not answer within 60 seconds; nexus tries again.", "", open,
+            ErrorCode::Slow}, kStart + 2);
+        CHECK(!slow.turnErrored() && slow.shownActivity() == sync::Activity::Busy);
+        slow.message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(slow.phase() == Phase::Idle && !slow.turnErrored() && slow.owed() && slow.owedWork());
+        CHECK(slow.activity() == sync::Activity::Busy && slow.shownActivity() == sync::Activity::Busy);
+        CHECK(slow.recoveryDue() == kStart + 12);
+        Output o = slow.tick(kStart + 12);
+        CHECK(!slow.owed() && slow.recoveries() == 1 && slow.state().waiting == std::vector<std::string>{resume});
+        // The last error of the turn decides: a harness failure after a slow one is red, as before.
+        Supervisor both = recovering();
+        const std::uint64_t t = both.state().openTurn;
+        both.message(Error{"slow", "", t, ErrorCode::Slow}, kStart + 2);
+        harnessFails(both, kStart + 3);
+        CHECK(both.turnErrored() && both.shownActivity() == sync::Activity::Down);
+    }
 
     // Stella's case: the turn's harness fails. Red in the same step (Glenn, 2026-11-29: "if the session is broken, just
     // make the cursor red. the end."), never busy, while a recovery is owed underneath, at the first backoff

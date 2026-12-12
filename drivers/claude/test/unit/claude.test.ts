@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import type { Account } from '../../src/account.js';
-import { claudeFolders, findClaude, kMeasuredClaude, olderThan, versionOf, type VersionRun } from '../../src/claude.js';
+import { claudeFolders, findClaude, kClaudeDeadlineMs, kMeasuredClaude, olderThan, versionOf, type VersionRun } from '../../src/claude.js';
 import { prepare } from '../../src/run.js';
 import { programsOf } from '../../src/wall.js';
 
@@ -118,7 +118,11 @@ void test('a start runs the --claude it names, asks its version, and refuses one
     assert.equal(old.looked, false);
     assert.match(refusal(start(['--claude', '/u/bin/claude'], { error: 'ENOENT' }).result).cause,
         /could not be started \(No such file or directory\)/);
-    assert.match(refusal(start(['--claude', '/u/bin/claude'], 'timeout').result).cause, /did not answer --version/);
+    // A --version past its deadline is a slow machine: the version unknown, the start goes on (Glenn, 2026-12-12: "We
+    // shouldn't be red because we are overloaded. We should just be slower."). The deadline is 60 s.
+    const slow = start(['--claude', '/u/bin/claude'], 'timeout');
+    assert.ok('args' in slow.result && slow.result.args.claudePath === '/u/bin/claude', 'a slow --version starts');
+    assert.equal(kClaudeDeadlineMs, 60_000);
     assert.match(refusal(start(['--claude', '/u/bin/claude'], { status: 1, out: '' }).result).cause, /exited with status 1/);
     assert.match(refusal(start(['--claude', '/u/bin/claude'], { signal: 9 }).result).cause, /signal 9/);
     assert.match(refusal(start(['--claude', 'claude'], printed(kMeasuredClaude)).result).cause, /not an absolute path/);

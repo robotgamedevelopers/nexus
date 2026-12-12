@@ -4,7 +4,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 
 import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusal } from './account.js';
-import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, runVersionSync, type VersionRun } from './claude.js';
+import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, kClaudeDeadlineMs, runVersionSync, type VersionRun } from './claude.js';
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
 import { openMemoryDir } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
@@ -123,8 +123,17 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
     // A drivers file from before setup named --claude: the server's configured claude, else the person's on the PATH.
     const named = claudeToRun(args.claudePath, args.verified?.claude, findClaude);
     if (named !== undefined) args.claudePath = named;
-    const claude = claudeArgumentRefusal(args.claudePath, args.verified?.claude)
-        ?? claudeVersionRefusal(args.claudePath ?? '', claudeVersion(args.claudePath ?? ''));
+    // A --version past its deadline (kClaudeDeadlineMs) is a slow machine, not a broken Claude: the version is unknown,
+    // and the start goes on rather than refusing (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We
+    // should just be slower."). One that is too old, will not run, or exits badly still refuses it.
+    const named0 = claudeArgumentRefusal(args.claudePath, args.verified?.claude);
+    const versionRun = named0 === undefined ? claudeVersion(args.claudePath ?? '') : undefined;
+    if (versionRun === 'timeout') {
+        process.stderr.write(`nexus-claude-driver: ${args.claudePath ?? ''} did not answer --version within `
+            + `${kClaudeDeadlineMs / 1000} seconds; its version is unknown, and the start goes on\n`);
+    }
+    const claude = named0 ?? (versionRun === undefined || versionRun === 'timeout' ? undefined
+        : claudeVersionRefusal(args.claudePath ?? '', versionRun));
     if (claude !== undefined) {
         return { refusal: [hello, { kind: 'error', cause: claude.cause, fix: claude.fix, code: 'other' }] };
     }

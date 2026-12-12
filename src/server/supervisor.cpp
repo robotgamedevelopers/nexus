@@ -1371,8 +1371,20 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         if (!e->turn) {
             effect(Effect::What::Notice, std::move(text));
             problem(std::string(errorCodeName(code)), lastCause_);
+        } else if (*e->turn == open && open != 0 && code == ErrorCode::Slow) {
+            // Slower than a deadline, with no failure seen (ErrorCode::Slow): said, never red; the turn's done owes a
+            // recovery, so the AI shows at work and is tried again (models/Supervisor.tla SlowErred). The last error
+            // of the turn decides, as for the others.
+            effect(Effect::What::Error, std::move(text), open);
+            turnErrored_ = false;
+            turnErrorRecovers_ = false;
+            turnSlow_ = true;
+            turnAnswered_ = false;
+            limitErrored_ = false;
+            problem(std::string(errorCodeName(code)), lastCause_);
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
+            turnSlow_ = false;
             turnErrored_ = true;
             turnAnswered_ = false;
             limitErrored_ = accountLimit;
@@ -1882,7 +1894,9 @@ Output Supervisor::exited(const std::string& how, Millis now) {
         abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}), now);
     }
     limitRefusal_.clear();
-    const bool counted = !finished_ && !held_ && !down_ && !retiring_;
+    const bool counted = !finished_ && !held_ && !down_ && !retiring_ && !slowEnded_;
+    slowEnded_ = false;
+    turnSlow_ = false;
     if (counted) {
         ++failed_;
     }
@@ -1994,11 +2008,14 @@ Output Supervisor::tick(Millis now) {
     if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
         end(std::exchange(limitRefusal_, {}), now);
     } else if (phase_ == Phase::Starting) {
-        end(config_.name + "'s driver did not say hello within " + secondsText(config_.timing.hello) + ", so it was "
-            "ended. Check that " + quoted(config_.command) + " is a nexus driver (docs/driver-protocol.md).", now);
+        // Slow, not failed (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be
+        // slower."): ended, never shown red, never counted toward the hold on starts; what waits starts another.
+        endSlow(config_.name + "'s driver did not say hello within " + secondsText(config_.timing.hello) + ", so it "
+            "was ended and another is started; nothing failed that nexus saw (a loaded machine is slow).", now);
     } else if (phase_ == Phase::Stopping) {
-        end(config_.name + "'s driver did not end the stopped turn within " + secondsText(config_.timing.stop) +
-            ", so it was ended.", now);
+        // The person's stop, carried out: the driver that did not end its turn in time is ended, and is no failure.
+        endSlow(config_.name + "'s driver did not end the stopped turn within " + secondsText(config_.timing.stop) +
+            ", so it was ended; nothing failed that nexus saw.", now);
     } else if (phase_ == Phase::Ending && stage_ == Stage::Closed) {
         command(Command::Kind::Terminate);
         stage_ = Stage::Termed;
@@ -2126,6 +2143,23 @@ void Supervisor::end(const std::string& why, Millis now, const std::string& code
     endQuietly(now);
 }
 
+// A deadline passed: the driver is ended as end() ends it, its text kept and its open turn cut, but it did not fail:
+// not crashed (never red), no recovery owed, and its exit is no failed start (models/Supervisor.tla SlowEnd).
+void Supervisor::endSlow(const std::string& why, Millis now) {
+    limitRefusal_.clear();
+    flush();
+    effect(Effect::What::Notice, why);
+    problem("slow", why);
+    ending_ = why;
+    slowEnded_ = true;
+    if (state_.openTurn != 0) {
+        // A turn that had erred (or was slow) is owed the recovery its done would have owed (close).
+        if ((turnErrored_ && turnErrorRecovers_) || turnSlow_) owe(phase_ == Phase::Working, now);
+        cutOpen();
+    }
+    endQuietly(now);
+}
+
 // End the driver with no turn open: its input closed; TERM and KILL follow on deadlines.
 void Supervisor::endQuietly(Millis now) {
     limitRefusal_.clear();
@@ -2140,9 +2174,10 @@ void Supervisor::endQuietly(Millis now) {
 void Supervisor::close(Millis now) {
     // A turn that ended in an error of its harness's (Stella's resume past the driver's line limit, 2026-11-30) is
     // owed a recovery: told to go on if it was working, not if the person had stopped it.
-    if (turnErrored_ && turnErrorRecovers_) {
+    if ((turnErrored_ && turnErrorRecovers_) || turnSlow_) {
         owe(phase_ == Phase::Working, now);
     }
+    turnSlow_ = false;
     if (!turnErrored_) unreachable_.clear();    // a turn that went well reached the provider
     giveBack();
     compactionCleared("its turn ended");
@@ -2440,6 +2475,7 @@ void Supervisor::writeNext() {
     turnAnswered_ = false;
     turnErrored_ = false;
     turnErrorRecovers_ = false;
+    turnSlow_ = false;
     owed_ = false;          // a turn opens: what was owed is settled, and a failure of this one is owed anew
     owedWork_ = false;
     out_.durable = true;

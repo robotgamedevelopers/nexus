@@ -556,6 +556,12 @@ tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg
 # 2026-11-29: "if the session is broken, just make the cursor red. the end."), and its reversed witness: a recovery
 # owed shown busy, as the code from #231 to 2026-12-04.
 tlc_test(tlc_supervisor_witness_owed_busy WSupOwedBusy WSupOwedBusy.cfg invariant PROPERTY BrokenNeverBusy)
+# Slow is never red (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower."): a
+# deadline that passes ends the driver as slow, never crashed and no failed start (Supervisor.tla SlowEnd,
+# SlowAddsNoRed), and a turn's slow error owes a recovery, never red (SlowErred, SlowErrorNotRed); their reversed
+# witnesses are the code before, which read both as failures.
+tlc_test(tlc_supervisor_witness_slow_red WSupSlowRed WSupSlowRed.cfg action PROPERTY SlowAddsNoRed)
+tlc_test(tlc_supervisor_witness_slow_error_red WSupSlowErrorRed WSupSlowErrorRed.cfg action PROPERTY SlowErrorNotRed)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
