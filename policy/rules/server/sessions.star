@@ -13,9 +13,11 @@ def new_session(state, config = {}):
     if roster != None:
         if roster.get("can_auto_account", False):
             if source != None and source["ai"] == state["ai"]:
-                result["auto_account"] = source.get("auto_account", False)
+                auto_src = source.get("auto_account")
+                result["auto_account"] = False if auto_src == None else auto_src
             else:
-                result["auto_account"] = config.get("auto_accounts", True)
+                auto_cfg = config.get("auto_accounts")
+                result["auto_account"] = True if auto_cfg == None else auto_cfg
         if source == None or (result["account"] and result["account"] not in roster["linked"]):
             mode = config.get("account_default", "preferred")
             if mode == "first":

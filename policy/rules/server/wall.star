@@ -40,11 +40,15 @@ SYSTEM_READS = [
     "/dev",
 ]
 
+def _home_base(home):
+    return home.rstrip("/") if len(home) > 1 else home
+
 def _expand(path, home):
+    base = _home_base(home)
     if path == "~":
-        return home
+        return base
     if path.startswith("~/"):
-        return home + path[1:]
+        return ("" if base == "/" else base) + path[1:]
     return path
 
 def _unique(paths):
@@ -58,10 +62,18 @@ def _unique(paths):
 
 def process_wall(context, config):
     """context: home, ai_dirs, temp, install, harness_state. config: process_wall.{work_roots, reads}."""
-    settings = config.get("process_wall", {})
-    home = context["home"]
-    work = [_expand(root, home) for root in settings.get("work_roots", ["~/NexusWorkspaces"])]
-    write = _unique(work + context.get("ai_dirs", []) + context.get("temp", []))
-    extra = [_expand(path, home) for path in settings.get("reads", [])]
-    read = _unique(SYSTEM_READS + context.get("install", []) + extra + write)
-    return {"read": read, "write": write, "harness": _unique(context.get("harness_state", []))}
+    raw_settings = config.get("process_wall")
+    settings = raw_settings if type(raw_settings) == "dict" else {}
+    home = _home_base(context["home"])
+    raw_work = settings.get("work_roots")
+    work_roots = raw_work if type(raw_work) == "list" else ["~/NexusWorkspaces"]
+    work = [_expand(root, home) for root in work_roots]
+    ai_dirs = context.get("ai_dirs")
+    temps = context.get("temp")
+    install = context.get("install")
+    harness_state = context.get("harness_state")
+    raw_reads = settings.get("reads")
+    write = _unique(work + (ai_dirs if type(ai_dirs) == "list" else []) + (temps if type(temps) == "list" else []))
+    extra = [_expand(path, home) for path in (raw_reads if type(raw_reads) == "list" else [])]
+    read = _unique(SYSTEM_READS + (install if type(install) == "list" else []) + extra + write)
+    return {"read": read, "write": write, "harness": _unique(harness_state if type(harness_state) == "list" else [])}
