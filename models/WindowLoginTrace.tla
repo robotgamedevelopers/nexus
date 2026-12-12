@@ -16,7 +16,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, WindowLoginTraceData
 
-VARIABLES acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, out, op, i
+VARIABLES acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, picked, out, op, i
 
 W == INSTANCE WindowLogin WITH Accts <- {"a", "b"}, MaxAct <- TraceMaxAct, MaxFlow <- TraceMaxFlow, Fault <- "none"
 
@@ -40,13 +40,13 @@ Step(r) ==
 
 Is(r) ==
     /\ acct = r.acct /\ need = r.need /\ offer = r.offer /\ applied = r.applied /\ link = r.link
-    /\ login = r.login /\ claim = r.claim /\ owned = r.owned /\ sel = r.sel /\ out = r.out
+    /\ login = r.login /\ claim = r.claim /\ owned = r.owned /\ sel = r.sel /\ picked = r.picked /\ out = r.out
 
 IsNext(r) ==
     /\ acct' = r.acct /\ need' = r.need /\ offer' = r.offer /\ applied' = r.applied /\ link' = r.link
-    /\ login' = r.login /\ claim' = r.claim /\ owned' = r.owned /\ sel' = r.sel /\ out' = r.out
+    /\ login' = r.login /\ claim' = r.claim /\ owned' = r.owned /\ sel' = r.sel /\ picked' = r.picked /\ out' = r.out
 
-traceVars == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, out, op, i>>
+traceVars == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, picked, out, op, i>>
 
 \* The walk's first record is the window's first state (op "init"): of Init's states, the one the walk starts in.
 TraceInit == W!Init /\ Is(Trace[1]) /\ i = 2
@@ -67,4 +67,6 @@ OneSwitchInFlight == W!OneSwitchInFlight
 FlowLive == W!FlowLive
 LostHoldsNothing == W!LostHoldsNothing
 SelectionSettles == W!SelectionSettles
+PickSettles == W!PickSettles
+ChoiceSwitches == W!ChoiceSwitches
 =============================================================================
