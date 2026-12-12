@@ -193,10 +193,11 @@ case $command in
             if [ -f "$top/.gitmodules" ]; then src_args=1; else src_args=0; fi
             read_modules() { # $1: the key or regexp verb and its arguments after the source
                 if [ "$src_args" = 1 ]; then
-                    "$real" config --no-includes --file "$top/.gitmodules" "$@" 2>/dev/null
+                    "$real" -c core.fsmonitor=false config --no-includes --file "$top/.gitmodules" "$@" 2>/dev/null
                 else
-                    "$real" -C "$top" config --no-includes --blob :.gitmodules "$@" 2>/dev/null ||
-                        "$real" -C "$top" config --no-includes --blob HEAD:.gitmodules "$@" 2>/dev/null
+                    # Reading the index's copy loads the index, which runs core.fsmonitor: off, as for every git here.
+                    "$real" -C "$top" -c core.fsmonitor=false config --no-includes --blob :.gitmodules "$@" 2>/dev/null ||
+                        "$real" -C "$top" -c core.fsmonitor=false config --no-includes --blob HEAD:.gitmodules "$@" 2>/dev/null
                 fi
             }
             keys=$(read_modules --name-only --get-regexp '^submodule\..*\.path$')
