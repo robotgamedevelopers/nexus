@@ -15,9 +15,29 @@
 
 namespace nexus::android {
 
+namespace detail {
+
+// Android NDK's <jni.h> declares AttachCurrentThread(JNIEnv**, void*), while OpenJDK's declares
+// AttachCurrentThread(void**, void*); dispatch cleanly without a type-punning cast.
+template <typename VM>
+inline jint attachCurrentThread(VM* vm, JNIEnv** env) {
+    if constexpr (requires { vm->AttachCurrentThread(env, nullptr); }) {
+        return vm->AttachCurrentThread(env, nullptr);
+    } else {
+        void* raw = nullptr;
+        const jint rc = vm->AttachCurrentThread(&raw, nullptr);
+        *env = static_cast<JNIEnv*>(raw);
+        return rc;
+    }
+}
+
+} // namespace detail
+
 // Reads Activity.getIntent().getExtras() into `out`. None when the intent or its extras are null. Returns false, with
 // `why`, on any JNI attachment, lookup, type, or Java exception failure (such as BadParcelableException).
 inline bool readIntentExtras(JavaVM* vm, jobject activityObj, std::vector<Extra>* out, std::string* why) {
+    if (why) why->clear();
+    if (out) out->clear();
     if (vm == nullptr || activityObj == nullptr || out == nullptr) {
         if (why) *why = "missing Java activity to read the launch's extras";
         return false;
@@ -26,7 +46,7 @@ inline bool readIntentExtras(JavaVM* vm, jobject activityObj, std::vector<Extra>
     bool attached = false;
     const jint envStatus = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
     if (envStatus == JNI_EDETACHED) {
-        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) {
+        if (detail::attachCurrentThread(vm, &env) != JNI_OK || env == nullptr) {
             if (why) *why = "this thread could not attach to Java to read the launch's extras";
             return false;
         }
@@ -141,6 +161,7 @@ inline bool readIntentExtras(JavaVM* vm, jobject activityObj, std::vector<Extra>
         }
     }
 
+    if (!ok) out->clear();
     env->PopLocalFrame(nullptr);
     if (attached) vm->DetachCurrentThread();
     return ok;

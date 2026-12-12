@@ -1,7 +1,7 @@
 // JNI boundary hardening tests for src/android_intent_jni.h, using a strict CheckJNI-style mock JavaVM/JNIEnv:
 // every JNI call checks for pending Java exceptions (failing the test if a JNI call is made while an exception is
 // pending), checks non-null handles, and tracks local frames, local refs, and GetStringUTFChars/ReleaseStringUTFChars.
-// Runs on the build machine through qemu's user mode (cmake/android.cmake).
+// Runs on the build machine through qemu's user mode (cmake/android.cmake) or on host OpenJDK <jni.h>.
 
 #include <cstdarg>
 #include <cstdio>
@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -54,7 +55,9 @@ struct FakeJniState {
     bool detached = false;
 
     int localFrameDepth = 0;
+    int localFrameCapacity = 0;
     std::set<jobject> liveLocalRefs;
+    std::size_t peakLiveLocalRefs = 0;
     int activeUtfChars = 0;
 
     std::string throwOnFindClass;
@@ -64,6 +67,7 @@ struct FakeJniState {
     bool failGetStringUtfChars = false;
     bool throwGetStringUtfChars = false;
     bool nonStringKey = false;
+    bool nonStringValueOf = false;
     bool nullBundle = false;
     bool nullIntent = false;
 
@@ -81,6 +85,11 @@ struct FakeJniState {
         pool.push_back(o);
         auto ref = reinterpret_cast<jobject>(o);
         liveLocalRefs.insert(ref);
+        if (liveLocalRefs.size() > peakLiveLocalRefs) peakLiveLocalRefs = liveLocalRefs.size();
+        if (localFrameCapacity > 0 && liveLocalRefs.size() > static_cast<std::size_t>(localFrameCapacity)) {
+            jniViolation = true;
+            violation = "exceeded PushLocalFrame local ref capacity";
+        }
         return ref;
     }
 
@@ -103,21 +112,59 @@ struct FakeJniState {
     }
 };
 
-struct FakeVmAndEnv {
-    JNINativeInterface fn{};
-    JNIInvokeInterface vmFn{};
+struct FakeVmAndEnv;
+
+// Standard-layout wrapper boxes keep JNIEnv/JavaVM at offset 0 so C callbacks recover FakeVmAndEnv without UB offsetof.
+struct FakeEnvBox {
     JNIEnv env{};
+    FakeVmAndEnv* owner = nullptr;
+};
+
+struct FakeVmBox {
     JavaVM vm{};
+    FakeVmAndEnv* owner = nullptr;
+};
+
+using NativeTable = std::remove_const_t<std::remove_pointer_t<decltype(JNIEnv{}.functions)>>;
+using InvokeTable = std::remove_const_t<std::remove_pointer_t<decltype(JavaVM{}.functions)>>;
+
+template <typename Fn>
+void bindAttachThread(Fn& slot, jint (*ndImpl)(JavaVM*, JNIEnv**, void*), jint (*jdkImpl)(JavaVM*, void**, void*)) {
+    if constexpr (std::is_same_v<Fn, jint (*)(JavaVM*, JNIEnv**, void*)>) {
+        slot = ndImpl;
+    } else {
+        slot = jdkImpl;
+    }
+}
+
+struct FakeVmAndEnv {
+    NativeTable fn{};
+    InvokeTable vmFn{};
+    FakeEnvBox envBox{};
+    FakeVmBox vmBox{};
     FakeJniState state;
 
-    static FakeJniState& st(JNIEnv* e) {
-        return reinterpret_cast<FakeVmAndEnv*>(reinterpret_cast<char*>(e) - offsetof(FakeVmAndEnv, env))->state;
+    static FakeJniState& st(JNIEnv* e) { return reinterpret_cast<FakeEnvBox*>(e)->owner->state; }
+    static FakeVmAndEnv& self(JavaVM* v) { return *reinterpret_cast<FakeVmBox*>(v)->owner; }
+
+    static jint attachNdk(JavaVM* v, JNIEnv** outEnv, void*) {
+        auto& me = self(v);
+        me.state.attached = true;
+        *outEnv = me.state.returnNullEnvOnAttach ? nullptr : &me.envBox.env;
+        return me.state.attachReturn;
     }
-    static FakeVmAndEnv& self(JavaVM* v) {
-        return *reinterpret_cast<FakeVmAndEnv*>(reinterpret_cast<char*>(v) - offsetof(FakeVmAndEnv, vm));
+
+    static jint attachJdk(JavaVM* v, void** outEnv, void* args) {
+        JNIEnv* env = nullptr;
+        const jint rc = attachNdk(v, &env, args);
+        *outEnv = env;
+        return rc;
     }
 
     FakeVmAndEnv() {
+        envBox.owner = this;
+        vmBox.owner = this;
+
         fn.FindClass = [](JNIEnv* e, const char* name) -> jclass {
             auto& s = st(e);
             s.checkNoPending("FindClass");
@@ -139,6 +186,7 @@ struct FakeVmAndEnv {
             if (s.throwOnPushLocalFrame) s.pendingException = true;
             if (s.failPushLocalFrame) return JNI_ERR;
             ++s.localFrameDepth;
+            s.localFrameCapacity = static_cast<int>(cap);
             return JNI_OK;
         };
         fn.PopLocalFrame = [](JNIEnv* e, jobject) -> jobject {
@@ -149,6 +197,7 @@ struct FakeVmAndEnv {
             } else {
                 --s.localFrameDepth;
             }
+            s.localFrameCapacity = 0;
             s.liveLocalRefs.clear();
             return nullptr;
         };
@@ -168,8 +217,11 @@ struct FakeVmAndEnv {
             case FakeObj::Kind::Bundle: return reinterpret_cast<jclass>(&s.cBundle);
             case FakeObj::Kind::KeySet: return reinterpret_cast<jclass>(&s.cSet);
             case FakeObj::Kind::String: return reinterpret_cast<jclass>(&s.cString);
-            default: return nullptr;
+            case FakeObj::Kind::KeyArray:
+            case FakeObj::Kind::NonString:
+            case FakeObj::Kind::Class: return nullptr;
             }
+            return nullptr;
         };
         fn.IsInstanceOf = [](JNIEnv* e, jobject obj, jclass clazz) -> jboolean {
             auto& s = st(e);
@@ -246,6 +298,7 @@ struct FakeVmAndEnv {
                 s.pendingException = true;
                 return nullptr;
             }
+            if (s.nonStringValueOf) return s.makeObj(FakeObj::Kind::NonString, "bad");
             jobject valObj = va_arg(args, jobject);
             if (valObj == nullptr) return s.makeObj(FakeObj::Kind::String, "null");
             auto* v = reinterpret_cast<FakeObj*>(valObj);
@@ -288,27 +341,20 @@ struct FakeVmAndEnv {
             ++s.activeUtfChars;
             return o->text.c_str();
         };
-        fn.ReleaseStringUTFChars = [](JNIEnv* e, jstring, const char*) {
-            --st(e).activeUtfChars;
-        };
-        env.functions = &fn;
+        fn.ReleaseStringUTFChars = [](JNIEnv* e, jstring, const char*) { --st(e).activeUtfChars; };
+        envBox.env.functions = &fn;
 
         vmFn.GetEnv = [](JavaVM* v, void** outEnv, jint) -> jint {
             auto& me = self(v);
-            *outEnv = me.state.returnNullEnvOnGetEnv ? nullptr : &me.env;
+            *outEnv = me.state.returnNullEnvOnGetEnv ? nullptr : &me.envBox.env;
             return me.state.getEnvReturn;
         };
-        vmFn.AttachCurrentThread = [](JavaVM* v, JNIEnv** outEnv, void*) -> jint {
-            auto& me = self(v);
-            me.state.attached = true;
-            *outEnv = me.state.returnNullEnvOnAttach ? nullptr : &me.env;
-            return me.state.attachReturn;
-        };
+        bindAttachThread(vmFn.AttachCurrentThread, attachNdk, attachJdk);
         vmFn.DetachCurrentThread = [](JavaVM* v) -> jint {
             self(v).state.detached = true;
             return JNI_OK;
         };
-        vm.functions = &vmFn;
+        vmBox.vm.functions = &vmFn;
     }
 
     jobject activity() {
@@ -330,7 +376,7 @@ void readsExtrasAndDetaches() {
     FakeVmAndEnv f;
     std::vector<nexus::android::Extra> out;
     std::string why;
-    const bool ok = nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why);
+    const bool ok = nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why);
     expect(ok && out.size() == 2 && out[0].key == "server" && out[0].value == "me@studio" &&
                out[1].key == "lost" && out[1].value == "true",
            "reads intent extras cleanly", why);
@@ -338,19 +384,59 @@ void readsExtrasAndDetaches() {
     f.checkClean();
 }
 
-void rejectsNullHandlesAndBadGetEnv() {
+void deletesPerItemLocalRefsBeyondFrameCapacity() {
+    FakeVmAndEnv f;
+    f.state.getEnvReturn = JNI_OK;
+    f.state.entries.clear();
+    for (int i = 0; i < 40; ++i) {
+        f.state.entries.push_back({"k" + std::to_string(i), "v" + std::to_string(i)});
+    }
+    std::vector<nexus::android::Extra> out;
+    std::string why;
+    const bool ok = nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why);
+    expect(ok && out.size() == 40, "reads 40 extras inside PushLocalFrame(32) without local ref overflow", why);
+    expect(!f.state.attached && !f.state.detached, "already-attached thread is not detached");
+    expect(f.state.peakLiveLocalRefs <= 32, "live local refs stayed within frame capacity");
+    f.checkClean();
+}
+
+void handlesNullIntentAndBundleCleanly() {
+    FakeVmAndEnv f;
+    f.state.nullIntent = true;
+    std::vector<nexus::android::Extra> out{{"stale", "value"}};
+    std::string why = "stale";
+    expect(nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why) && out.empty() && why.empty(),
+           "null intent succeeds with cleared empty extras", why);
+    f.checkClean();
+
+    FakeVmAndEnv f2;
+    f2.state.nullBundle = true;
+    out = {{"stale", "value"}};
+    expect(nexus::android::readIntentExtras(&f2.vmBox.vm, f2.activity(), &out, &why) && out.empty(),
+           "null bundle succeeds with empty extras", why);
+    f2.checkClean();
+}
+
+void rejectsNullHandlesAndBadAttach() {
     FakeVmAndEnv f;
     std::vector<nexus::android::Extra> out;
     std::string why;
     expect(!nexus::android::readIntentExtras(nullptr, f.activity(), &out, &why) && !why.empty(), "null vm refused");
-    expect(!nexus::android::readIntentExtras(&f.vm, nullptr, &out, &why) && !why.empty(), "null activity refused");
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, nullptr, &out, &why) && !why.empty(), "null activity refused");
 
     f.state.getEnvReturn = JNI_EVERSION;
     f.state.returnNullEnvOnGetEnv = true;
-    why.clear();
-    expect(!nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why) && !why.empty(),
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why) && !why.empty(),
            "GetEnv JNI_EVERSION refused without dereferencing null env");
     f.checkClean();
+
+    FakeVmAndEnv f2;
+    f2.state.attachReturn = JNI_ERR;
+    f2.state.returnNullEnvOnAttach = true;
+    expect(!nexus::android::readIntentExtras(&f2.vmBox.vm, f2.activity(), &out, &why) && !why.empty(),
+           "AttachCurrentThread failure refused without DetachCurrentThread");
+    expect(!f2.state.detached, "does not detach when AttachCurrentThread failed");
+    f2.checkClean();
 }
 
 void stopsImmediatelyOnFindClassException() {
@@ -358,7 +444,7 @@ void stopsImmediatelyOnFindClassException() {
     f.state.throwOnFindClass = "java/util/Set";
     std::vector<nexus::android::Extra> out;
     std::string why;
-    expect(!nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why) &&
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why) &&
                why.find("java/util/Set") != std::string::npos,
            "FindClass exception caught and cleared before next JNI call", why);
     f.checkClean();
@@ -369,21 +455,28 @@ void stopsImmediatelyOnBundleGetBadParcelableException() {
     f.state.throwBundleGetOnKey = "lost";
     std::vector<nexus::android::Extra> out;
     std::string why;
-    expect(!nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why) &&
-               why.find("Bundle.get") != std::string::npos,
-           "Bundle.get BadParcelableException stops before String.valueOf", why);
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why) &&
+               why.find("Bundle.get") != std::string::npos && out.empty(),
+           "Bundle.get BadParcelableException clears partial out and stops before String.valueOf", why);
     f.checkClean();
 }
 
-void rejectsNonStringBundleKey() {
+void rejectsNonStringBundleKeyAndValueOf() {
     FakeVmAndEnv f;
     f.state.nonStringKey = true;
     std::vector<nexus::android::Extra> out;
     std::string why;
-    expect(!nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why) &&
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why) &&
                why.find("non-string") != std::string::npos,
            "non-string bundle key refused before GetStringUTFChars", why);
     f.checkClean();
+
+    FakeVmAndEnv f2;
+    f2.state.nonStringValueOf = true;
+    expect(!nexus::android::readIntentExtras(&f2.vmBox.vm, f2.activity(), &out, &why) &&
+               why.find("String.valueOf") != std::string::npos,
+           "non-string String.valueOf result refused before GetStringUTFChars", why);
+    f2.checkClean();
 }
 
 void handlesGetStringUtfCharsFailureCleanly() {
@@ -391,13 +484,12 @@ void handlesGetStringUtfCharsFailureCleanly() {
     f.state.throwGetStringUtfChars = true;
     std::vector<nexus::android::Extra> out;
     std::string why;
-    expect(!nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why), "GetStringUTFChars OOM refused");
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why), "GetStringUTFChars OOM refused");
     f.checkClean();
 
     FakeVmAndEnv f2;
     f2.state.failGetStringUtfChars = true;
-    why.clear();
-    expect(!nexus::android::readIntentExtras(&f2.vm, f2.activity(), &out, &why) && !why.empty(),
+    expect(!nexus::android::readIntentExtras(&f2.vmBox.vm, f2.activity(), &out, &why) && !why.empty(),
            "GetStringUTFChars null return refused");
     f2.checkClean();
 }
@@ -408,7 +500,7 @@ void handlesPushLocalFrameFailure() {
     f.state.throwOnPushLocalFrame = true;
     std::vector<nexus::android::Extra> out;
     std::string why;
-    expect(!nexus::android::readIntentExtras(&f.vm, f.activity(), &out, &why) && !why.empty(),
+    expect(!nexus::android::readIntentExtras(&f.vmBox.vm, f.activity(), &out, &why) && !why.empty(),
            "PushLocalFrame failure clears exception and skips PopLocalFrame");
     expect(f.state.attached && f.state.detached, "detaches after PushLocalFrame failure");
     f.checkClean();
@@ -419,10 +511,12 @@ void handlesPushLocalFrameFailure() {
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> cases{
         {"readsExtrasAndDetaches", readsExtrasAndDetaches},
-        {"rejectsNullHandlesAndBadGetEnv", rejectsNullHandlesAndBadGetEnv},
+        {"deletesPerItemLocalRefsBeyondFrameCapacity", deletesPerItemLocalRefsBeyondFrameCapacity},
+        {"handlesNullIntentAndBundleCleanly", handlesNullIntentAndBundleCleanly},
+        {"rejectsNullHandlesAndBadAttach", rejectsNullHandlesAndBadAttach},
         {"stopsImmediatelyOnFindClassException", stopsImmediatelyOnFindClassException},
         {"stopsImmediatelyOnBundleGetBadParcelableException", stopsImmediatelyOnBundleGetBadParcelableException},
-        {"rejectsNonStringBundleKey", rejectsNonStringBundleKey},
+        {"rejectsNonStringBundleKeyAndValueOf", rejectsNonStringBundleKeyAndValueOf},
         {"handlesGetStringUtfCharsFailureCleanly", handlesGetStringUtfCharsFailureCleanly},
         {"handlesPushLocalFrameFailure", handlesPushLocalFrameFailure},
     };
