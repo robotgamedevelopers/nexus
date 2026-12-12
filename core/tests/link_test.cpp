@@ -1041,6 +1041,13 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
             return 0;
         }
+        if (arg.find("--fake-ssh-env-check") != std::string::npos) {
+            for (const char* k : {"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"}) {
+                const char* v = std::getenv(k);
+                std::printf("%s=%s\n", k, v ? "LEAKED" : "SCRUBBED");
+            }
+            return 0;
+        }
         if (arg.find("--fake-ssh-fail") != std::string::npos) {
             std::fprintf(stderr, "Permission denied\n");
             return 255;
@@ -1059,6 +1066,29 @@ int main(int argc, char** argv) {
 
     test_post_quantum_keys_and_connect_parse();
     test_bootstrap_pq_ssh_and_process(argv[0]);
+#if !defined(_WIN32)
+    {
+        ::setenv("LD_PRELOAD", "/tmp/evil.so", 1);
+        ::setenv("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib", 1);
+        ::setenv("SSH_ASKPASS", "/tmp/evil-askpass", 1);
+        ::setenv("SSH_ASKPASS_REQUIRE", "force", 1);
+        int code = -1;
+        std::string out;
+        std::string self_exe = argv[0];
+        (void)nexus::core::platform::self_path(self_exe);
+        CHECK(nexus::core::link::process_command_runner().run(
+            {self_exe, "--fake-ssh-env-check"}, 5000, nexus::core::link::system_clock(), code, out).ok());
+        ::unsetenv("LD_PRELOAD");
+        ::unsetenv("DYLD_INSERT_LIBRARIES");
+        ::unsetenv("SSH_ASKPASS");
+        ::unsetenv("SSH_ASKPASS_REQUIRE");
+        CHECK(code == 0);
+        CHECK(out.find("LD_PRELOAD=SCRUBBED") != std::string::npos);
+        CHECK(out.find("DYLD_INSERT_LIBRARIES=SCRUBBED") != std::string::npos);
+        CHECK(out.find("SSH_ASKPASS=SCRUBBED") != std::string::npos);
+        CHECK(out.find("SSH_ASKPASS_REQUIRE=SCRUBBED") != std::string::npos);
+    }
+#endif
     test_codec_and_fragment_assembly();
     test_session_aes256_ocb_roam_outage_and_security();
     test_real_udp_loopback_roam();
