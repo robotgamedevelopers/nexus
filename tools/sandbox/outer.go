@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -64,11 +65,9 @@ func outerRoots(list string) []string {
 	return out
 }
 
-// outerFloor is the places under HOME the outer wall never grants and no root of it holds, whatever the caller named
-// (Nexus's src/policy/host.cpp wallFloor and drivers/claude/src/wall.ts kCredentialStores): the ssh keys, Nexus's own
-// state, nova-bus's settings, the macOS keychains and the person's other credential files.
-var outerFloor = []string{".ssh", ".nexus", ".config/nova-bus", "Library/Keychains", ".config/gh", ".git-credentials",
-	".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets"}
+// outerFloor (floor_gen.go, from Nexus's policy/wall_floor.txt) is the places under HOME the outer wall never grants
+// and no root of it holds, whatever the caller named: the ssh keys, Nexus's own state, nova-bus's settings, the
+// keychains and the person's other logins and credential files.
 
 // outerFloorRead is the one part of the floor a read may still reach: the Nexus server's builds.
 const outerFloorRead = ".nexus/server/builds"
@@ -78,12 +77,23 @@ func pathUnder(p, r string) bool {
 }
 
 // onFloor says whether p is, is inside or holds one of outerFloor under HOME (as given and resolved).
+// On macOS, whose file systems ignore case by default, in one case (~/.SSH is ~/.ssh; EvalSymlinks keeps the case it
+// was given): a fold only ever refuses more.
 func (o *outerWall) onFloor(p string, forRead bool) bool {
+	fold := func(s string) string {
+		if runtime.GOOS == "darwin" {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	p = fold(p)
 	for _, h := range o.homes {
+		h = fold(h)
 		for _, s := range outerFloor {
 			if forRead && s == ".nexus" && pathUnder(p, h+"/"+outerFloorRead) {
 				continue
 			}
+			s = fold(s)
 			if pathUnder(p, h+"/"+s) || pathUnder(h+"/"+s, p) {
 				return true
 			}

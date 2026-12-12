@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -106,4 +108,50 @@ func TestTheOuterFloorIsNeverGrantedEvenNamedDirectly(t *testing.T) {
 	assert.Equal(t, []string{"bad_read"}, build("--read", filepath.Join(work, "gh")))
 	assert.Equal(t, []string{"bad_write"}, build("--write", filepath.Join(home, ".nexus/server/builds/1")))
 	assert.Empty(t, build("--read", filepath.Join(home, ".nexus/server/builds/1")))
+}
+
+// Every entry of the floor (Nexus's policy/wall_floor.txt) is refused, named directly under a root that holds it, as is
+// a place inside it; on macOS in any case (~/.SSH is ~/.ssh).
+func TestEveryOuterFloorEntryIsRefused(t *testing.T) {
+	t.Parallel()
+	home, _ := dirs(t)
+	var roots []string
+	for _, s := range wallFloorFile(t) {
+		require.NoError(t, os.MkdirAll(filepath.Join(home, s, "in"), 0o700))
+		roots = append(roots, filepath.Dir(filepath.Join(home, s)), filepath.Join(home, s))
+	}
+	list := strings.Join(roots, ":")
+	env := []string{"HOME=" + home, "NEXUS_WALL_READ=" + list, "NEXUS_WALL_WRITE=" + list}
+	for _, s := range wallFloorFile(t) {
+		grants := []string{filepath.Join(home, s), filepath.Join(home, s, "in")}
+		if runtime.GOOS == "darwin" {
+			grants = append(grants, filepath.Join(home, strings.ToUpper(s)))
+		}
+		for _, g := range grants {
+			for _, flag := range []string{"--read", "--write"} {
+				_, _, bad := parseAndBuild([]string{flag, g, "--", "/bin/sh"}, env)
+				assert.Equal(t, []string{"bad_" + strings.TrimPrefix(flag, "--")}, reasons(bad), flag+" "+g)
+			}
+		}
+	}
+}
+
+// wallFloorFile is the floor's one list, policy/wall_floor.txt, which each layer's copy is generated from: every
+// entry is checked against this layer, whatever its copy says.
+func wallFloorFile(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "policy", "wall_floor.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			out = append(out, line)
+		}
+	}
+	if len(out) < 20 {
+		t.Fatalf("policy/wall_floor.txt names %d places", len(out))
+	}
+	return out
 }

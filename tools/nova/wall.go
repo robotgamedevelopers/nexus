@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -44,12 +45,9 @@ func wallList(env []string, name string) ([]string, bool) {
 	return nil, false
 }
 
-// floorStores are the places under HOME no grant reaches and no wall root holds, whatever the server named (the
-// floor of src/policy/host.cpp wallFloor, and the credential stores of drivers/claude/src/wall.ts kCredentialStores):
-// the ssh keys, nexus's own state (its logins, every session), nova-bus's settings (its mark says the caller is
-// nexus-server), the macOS keychains and the person's other credential files.
-var floorStores = []string{".ssh", ".nexus", ".config/nova-bus", "Library/Keychains", ".config/gh", ".git-credentials",
-	".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets"}
+// floorStores (floor_gen.go, from policy/wall_floor.txt) are the places under HOME no grant reaches and no wall root
+// holds, whatever the server named: the ssh keys, nexus's own state, nova-bus's settings, the keychains and the
+// person's other logins and credential files.
 
 // floorReadable is the one part of the floor a read may still reach: this server's builds (the install the wall
 // reads), never ~/.nexus above it or beside it.
@@ -59,12 +57,23 @@ func under(p, r string) bool {
 	return p == r || r == "/" || strings.HasPrefix(p, r+"/")
 }
 
+// foldFloor is how a path is compared with the floor: on macOS, whose file systems ignore case by default, in one case,
+// so ~/.SSH is ~/.ssh (filepath.EvalSymlinks keeps the case it was given). A fold only ever refuses more.
+func foldFloor(p string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
 // inFloor says whether p is, is inside or holds one of the floor's places under any of homes. A read inside this
 // server's builds directory (forRead) is not.
 func inFloor(p string, homes []string, forRead bool) bool {
+	p = foldFloor(p)
 	for _, home := range homes {
+		home = foldFloor(home)
 		for _, s := range floorStores {
-			store := home + "/" + s
+			store := home + "/" + foldFloor(s)
 			if forRead && s == ".nexus" && under(p, home+"/"+floorReadable) {
 				continue
 			}
