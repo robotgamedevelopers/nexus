@@ -620,8 +620,12 @@ bool Hub::noteBusRelay(SessionId from, const std::string& nonce, std::string* wh
 
 bool Hub::receiveBus(const std::string& recipient, const BusLane& lane, const std::string& id, const std::string& sender,
                      const std::string& displayBody, const std::string& promptBody, std::string* why) {
+    if (accounts::isName(recipient) && !laneToken(lane.token)) {
+        if (why) *why = "The message bus stream is invalid.";
+        return false;
+    }
     // Admitted before 2026-12-12, under its (recipient, id) receipt: already given, as a receipt of its own would say.
-    if (lane.legacy && laneToken(lane.token) && store_.applied(legacyBusReceiptKey(recipient, id))) {
+    if (lane.legacy && store_.applied(legacyBusReceiptKey(recipient, id))) {
         if (why) why->clear();
         return true;
     }
